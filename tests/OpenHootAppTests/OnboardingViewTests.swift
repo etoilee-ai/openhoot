@@ -172,14 +172,25 @@ final class OnboardingViewTests: XCTestCase {
     }
 
     func testDeferringSignInIgnoresLateSuccessDuringPermissionCheck() async throws {
-        try await checkSubscription(deferringSignIn: true)
+        try await checkSubscription(.deferredSignIn)
     }
 
     func testReadySubscriptionWaitsForRestoredAndRevokedPermissions() async throws {
-        try await checkSubscription(deferringSignIn: false)
+        try await checkSubscription(.permissionChanges)
     }
 
-    private func checkSubscription(deferringSignIn: Bool) async throws {
+    func testReadySubscriptionCancelsCompletionOnBackAndReconnect() async throws {
+        try await checkSubscription(.interruptedCompletion)
+    }
+
+    private enum SubscriptionScenario {
+        case deferredSignIn
+        case permissionChanges
+        case interruptedCompletion
+    }
+
+    private func checkSubscription(_ scenario: SubscriptionScenario) async throws {
+        let deferringSignIn = scenario == .deferredSignIn
         let suite = "openhoot.setup.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -196,7 +207,7 @@ final class OnboardingViewTests: XCTestCase {
         }
         let readings = PermissionReadings()
         readings.enabled.withLock {
-            $0 = deferringSignIn ? PermissionKind.allCases : PermissionKind.requiredForDictation
+            $0 = scenario == .permissionChanges ? PermissionKind.requiredForDictation : PermissionKind.allCases
         }
         let permissions = readings.makePermissions()
         var selected: [ExecutorsSnapshot.ID] = []
@@ -246,6 +257,39 @@ final class OnboardingViewTests: XCTestCase {
             try await waitForLayout(in: host) { completed == 1 }
             XCTAssertTrue(selected.isEmpty)
             XCTAssertTrue(sharing.enabled)
+            return
+        }
+
+        if scenario == .interruptedCompletion {
+            try await waitForLayout(in: host) { accessibilityNode("onboarding.later", in: host) != nil }
+            // Going back cancels the original completion, even if the same step is shown again.
+            try await whileValidating {
+                let back = try XCTUnwrap(accessibilityNode("onboarding.back", in: host))
+                XCTAssertEqual(back.accessibilityPerformPress?(), true)
+                try await waitForLayout(in: host) { accessibilityNode("onboarding.later", in: host) == nil }
+                let next = try XCTUnwrap(accessibilityNode("onboarding.next", in: host))
+                XCTAssertEqual(next.accessibilityPerformPress?(), true)
+                try await waitForLayout(in: host) { accessibilityNode("onboarding.later", in: host) != nil }
+            }
+            XCTAssertTrue(selected.isEmpty)
+            XCTAssertEqual(completed, 0)
+
+            // Even an identical ready snapshot belongs to a different helper session.
+            func canStart() -> Bool? {
+                accessibilityNode("onboarding.next", in: host)?.isAccessibilityEnabled?()
+            }
+            try await whileValidating {
+                try await waitForLayout(in: host) { canStart() == false }
+                let previous = try XCTUnwrap(model.executorSessionID)
+                model.setConnected(false)
+                model.setConnected(true)
+                model.apply(.executors(Self.ready))
+                XCTAssertNotEqual(previous, model.executorSessionID)
+            }
+            try await waitForLayout(in: host) { canStart() == true }
+            XCTAssertTrue(selected.isEmpty)
+            XCTAssertEqual(completed, 0)
+            XCTAssertFalse(sharing.enabled)
             return
         }
 
@@ -329,35 +373,6 @@ final class OnboardingViewTests: XCTestCase {
             for child in node.accessibilityChildren?() ?? [] { assertNoPermissionLabels(in: child as AnyObject) }
         }
         assertNoPermissionLabels(in: host)
-        XCTAssertFalse(sharing.enabled)
-
-        // Going back cancels the original completion, even if the same step is shown again.
-        try await whileValidating {
-            let back = try XCTUnwrap(accessibilityNode("onboarding.back", in: host))
-            XCTAssertEqual(back.accessibilityPerformPress?(), true)
-            try await waitForLayout(in: host) { accessibilityNode("onboarding.later", in: host) == nil }
-            let next = try XCTUnwrap(accessibilityNode("onboarding.next", in: host))
-            XCTAssertEqual(next.accessibilityPerformPress?(), true)
-            try await waitForLayout(in: host) { accessibilityNode("onboarding.later", in: host) != nil }
-        }
-        XCTAssertTrue(selected.isEmpty)
-        XCTAssertEqual(completed, 0)
-
-        // Even an identical ready snapshot belongs to a different helper session.
-        func canStart() -> Bool? {
-            accessibilityNode("onboarding.next", in: host)?.isAccessibilityEnabled?()
-        }
-        try await whileValidating {
-            try await waitForLayout(in: host) { canStart() == false }
-            let previous = try XCTUnwrap(model.executorSessionID)
-            model.setConnected(false)
-            model.setConnected(true)
-            model.apply(.executors(Self.ready))
-            XCTAssertNotEqual(previous, model.executorSessionID)
-        }
-        try await waitForLayout(in: host) { canStart() == true }
-        XCTAssertTrue(selected.isEmpty)
-        XCTAssertEqual(completed, 0)
         XCTAssertFalse(sharing.enabled)
 
         try await whileValidating(snapshot: [.microphone]) {

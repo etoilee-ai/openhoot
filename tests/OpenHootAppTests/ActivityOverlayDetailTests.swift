@@ -70,12 +70,16 @@ struct ActivityOverlayDetailTests {
             .frame(width: canvas.width, height: canvas.height)
             .frame(width: model.layout.width, height: model.geometry.topInset + model.rowHeight, alignment: .top)
             .clipped()
+        // This static crop has a known size and reduced motion. Lay it out once
+        // without running unrelated main-loop work or measuring the full canvas.
         let host = NSHostingView(rootView: content)
+        host.sizingOptions = []
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            contentRect: NSRect(
+                x: 0, y: 0, width: model.layout.width, height: model.geometry.topInset + model.rowHeight),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
-        settle(host)
+        host.layoutSubtreeIfNeeded()
         let bitmap = try withExtendedLifetime(window) {
             try renderPreview("external-island-status", in: host)
         }
