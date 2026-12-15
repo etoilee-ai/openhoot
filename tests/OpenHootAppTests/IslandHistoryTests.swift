@@ -133,6 +133,53 @@ struct IslandHistoryTests {
         #expect(events.count == 4)
     }
 
+    @Test func replyCardsKeepOnlyTheOriginalTaskGrant() {
+        let model = model()
+        var events: [UsageEvent] = []
+        func enable() { model.onTaskUsage = { events.append($0) } }
+        func ask(_ id: String, seq: Int) {
+            model.apply(.wake(id: id))
+            model.apply(.task(Self.task(id, seq: seq, .running)))
+            model.apply(.cue(.dispatch, taskId: id, wakeID: id))
+            model.apply(.task(Self.task(id, seq: seq, .asking)))
+        }
+        func replyAndFinish(_ id: String, seq: Int, beforeDispatch: () -> Void = {}) {
+            var reply = Self.task(id, seq: seq, .running)
+            reply.revision = 2
+            reply.clarificationAnswer = "Family"
+            model.apply(.task(reply))
+            beforeDispatch()
+            model.apply(.cue(.dispatch, taskId: id))
+            reply.clarificationAnswer = nil
+            reply.status = .done
+            model.apply(.task(reply))
+            model.apply(.taskArchived(reply))
+        }
+
+        ask("off", seq: 1)
+        enable()
+        replyAndFinish("off", seq: 1)
+        #expect(events.isEmpty)
+
+        ask("revoked", seq: 2)
+        model.onTaskUsage = nil
+        enable()
+        replyAndFinish("revoked", seq: 2)
+        #expect(events.isEmpty)
+
+        ask("delayed", seq: 3)
+        replyAndFinish("delayed", seq: 3) {
+            model.onTaskUsage = nil
+            enable()
+        }
+        #expect(events.isEmpty)
+
+        ask("eligible", seq: 4)
+        model.apply(.wake(id: "unrelated"))
+        replyAndFinish("eligible", seq: 4)
+        #expect(events == [.task(.done, failure: nil)])
+    }
+
     @Test func overlappingRequestsSurviveToastHistoryButAbandonedOnesAreForgotten() {
         let model = model()
         var events: [UsageEvent] = []

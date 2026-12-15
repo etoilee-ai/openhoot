@@ -121,13 +121,14 @@ final class AsyncTaskEngineTests: XCTestCase {
                     ]
                 ]
             },
-            execution: { task, _, _ in
+            execution: { task, _, progress in
                 turns.append(task)
                 switch turns.count {
                 case 1: return ("done", "WAIT: 等我确认\n```openhoot\n{\"listen\": true}\n```")
                 case 2:
                     return ("done", "ASK: 纪要发给谁？\n```openhoot\n{\"options\":[]}\n```")
                 case 3:
+                    progress(#"RESUMED: {"action":"整理产品组纪要"}"#)
                     return (
                         "done", "ASK: 纪要要发到群里吗？\n```openhoot\n{\"options\": [\"发\", \"不发\"]}\n```"
                     )
@@ -168,6 +169,7 @@ final class AsyncTaskEngineTests: XCTestCase {
         let asking = try XCTUnwrap(core.ledger.task(id))
         XCTAssertEqual(asking.ask?.options, [])
         let questionID = try XCTUnwrap(asking.ask?.id)
+        let beforeReply = events.all.count
         core.send(
             id: client,
             command: .taskReply(
@@ -175,6 +177,14 @@ final class AsyncTaskEngineTests: XCTestCase {
         try await until { core.ledger.task(id)?.ask?.options == ["发", "不发"] }
         XCTAssertEqual(turns[2].continuation?.reason, .reply)
         XCTAssertTrue(turns[2].continuation?.text.contains("\"产品组\"") == true)
+
+        let replyEvents = events.all.dropFirst(beforeReply)
+        let dispatch = try XCTUnwrap(
+            replyEvents.firstIndex { $0["cue"] as? String == "dispatch" && $0["taskId"] as? String == id })
+        XCTAssertNil(replyEvents[dispatch]["wakeID"])
+        let running = replyEvents[..<dispatch].compactMap { $0["task"] as? [String: Any] }.last
+        XCTAssertEqual(running?["id"] as? String, id)
+        XCTAssertEqual(running?["clarificationAnswer"] as? String, "产品组")
 
         let next = try XCTUnwrap(core.ledger.task(id))
         core.send(id: client, command: .taskReply(id: id, revision: asking.revision, answer: "重复回答"))

@@ -52,12 +52,16 @@ struct OpenHootTaskActivity {
     }
 
     mutating func dispatch(_ id: String, live: TaskSnapshot?, archived: TaskSnapshot?, wakeID: String? = nil) {
+        let prior = live ?? archived
+        // The helper publishes the running reply before its cue, even for a delayed description.
+        // Leave the original dispatch intact. A later grant cannot start tracking it again.
+        if wakeID == nil, prior?.clarificationAnswer != nil { return }
+
         // A spoken dispatch belongs to its original wake. A standalone retry starts at dispatch.
         guard onUsage != nil, wakeID.map({ requests[$0] != nil }) ?? true else {
             dispatched.removeValue(forKey: id)
             return
         }
-        let prior = live ?? archived
         dispatched[id] = Dispatch(
             live: live.map(Sample.init), archived: archived.map(Sample.init),
             previousRevision: prior?.revision,
