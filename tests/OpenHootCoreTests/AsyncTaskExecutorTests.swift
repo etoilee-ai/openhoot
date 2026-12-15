@@ -90,7 +90,6 @@ final class AsyncTaskExecutorTests: XCTestCase {
             IFS= read -r line
             printf '%s\\n' "$line" >> \(quote(inputs.path))
             printf '%s\\n' \(quote(result))
-            sleep 60
             """)
         return (arguments, inputs)
     }
