@@ -26,6 +26,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Home's dictation numbers, counted on this Mac.
     let openHootInputTally = OpenHootInputTally()
     private let usageSharing = UsageSharing()
+    let appUpdates = AppUpdateService()
     /// 语音记录's dictations, kept in OPENHOOT_HOME on this Mac.
     private(set) lazy var openHootInputHistory = loadOpenHootInputHistory()
     /// Drops dictations past 30 days while OpenHoot runs.
@@ -297,7 +298,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             model: model, meter: meter, hotkey: hotkey, port: corePort,
             recordActions: recordActions, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
-            usageSharing: usageSharing,
+            usageSharing: usageSharing, updates: appUpdates.updates,
             launchAtLogin: LaunchAtLoginModel(
                 (
                     read: {
@@ -315,6 +316,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             send: { [weak self] in self?.client.send($0) },
             resolvePort: { [weak self] in self?.resolvedCorePort })
         mainWindow.onboardingFlow.onListeningChanged = { [weak self] in self?.practiceListening($0) }
+        appUpdates.start()
         statusItem = StatusItemController { [weak self] in self?.hiddenMenu() ?? NSMenu() }
         installApplicationMenu()
         languageObserver = NotificationCenter.default.addObserver(
@@ -351,6 +353,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         speechModels.prepareForLaunch(onboarding: onboarding)
         // Decide the window's content before anything else can draw it.
         mainWindow.start(onboarding: onboarding) { [weak self] in
+            if onboarding { self?.installApplicationMenu() }
             // A pending question may listen for an answer only after shortcut practice is over.
             self?.updateIdleReplyInput()
         }

@@ -10,7 +10,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.90.1"),
-        // Release scripts use the standalone archive signer. Neither Mac executable links the updater.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
         .package(url: "https://github.com/kmgcc/apple-like-waves.git", exact: "1.3.0"),
     ],
     targets: [
@@ -146,7 +146,7 @@ let package = Package(
                 "OpenHootInterface", "OpenHootContracts", "OpenHootConfiguration", "OpenHootTelemetry",
                 "OpenHootAudioTap",
                 "OpenHootConnectors",
-                "OpenHootConnectorContracts",
+                "OpenHootConnectorContracts", .product(name: "Sparkle", package: "Sparkle"),
             ]),
         .target(name: "OpenHootPresentation", dependencies: ["OpenHootInterface", "OpenHootContracts"]),
         .target(
@@ -171,6 +171,13 @@ let package = Package(
                 "OpenHootClient",
                 "OpenHootContracts", "OpenHootTelemetry",
                 "OpenHootConnectors",
+            ],
+            linkerSettings: [
+                // Ad hoc builds can launch even when hardened runtime refuses the unsigned-team framework.
+                .unsafeFlags([
+                    "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+                    "-Xlinker", "-weak_framework", "-Xlinker", "Sparkle",
+                ])
             ]),
         .testTarget(
             name: "OpenHootCoreTests",

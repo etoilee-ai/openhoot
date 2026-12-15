@@ -6,7 +6,7 @@ Start with [your first sentence](../README.md#dictate-your-first-sentence) or ch
 
 | Goal | Guide |
 | --- | --- |
-| Install a package or build a particular revision | [Installation and manual updates](guides/release-install.md) · [Build from source](../BUILD.md) |
+| Install a package or build a particular revision | [Installation and updates](guides/release-install.md) · [Build from source](../BUILD.md) |
 | Set up a new Mac | [First launch](guides/usage.md#first-launch) · [Permissions](guides/usage.md#permissions) · [Speech models](guides/usage.md#speech-models) |
 | Dictate in another app | [Shortcuts](guides/usage.md#shortcuts) · [System audio](guides/usage.md#microphone-and-system-audio) · [Polish](guides/usage.md#polish) |
 | Give a spoken task to Codex or Claude Code | [Voice Assistant and Computer Use](guides/usage.md#voice-assistant) |

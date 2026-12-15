@@ -8,6 +8,8 @@
 
 OpenHoot requires **macOS 15 or later**. Download the [Apple silicon preview](https://openhoot.ai/download) or [choose a stable build for Apple silicon or Intel](docs/guides/release-install.md). Drag `OpenHoot.app` into Applications and open it.
 
+OpenHoot [checks for updates](docs/guides/release-install.md#update-or-switch-channels) on your installed channel at launch and daily. If the OpenHoot menu has no **Check for Updates…** command after setup, install a release with automatic updates manually once.
+
 The app includes its speech engine. On first launch, OpenHoot checks installed models and the local Hugging Face cache. It automatically downloads missing recommended speech and polish models from Hugging Face. You can cancel from the model button at the top of setup.
 
 ![OpenHoot’s Dictation setup with the shortcut, speech model and macOS permissions](docs/images/first-launch.png)
@@ -40,7 +42,7 @@ OpenHoot processes audio on your Mac. The Mac app leaves [usage sharing](docs/gu
 ## Known limitations
 
 - Dictation needs a verified local speech model. If polish is unavailable, OpenHoot keeps the original words.
-- [Updates are manual](docs/guides/release-install.md#update-or-switch-channels). Published builds can differ from this source. Older `Voice.app` installations keep their own data and preferences. OpenHoot does not migrate them.
+- Published builds can differ from this source. Older `Voice.app` installations keep their own data and preferences. OpenHoot does not migrate them.
 - The [website demo](docs/design/homepage.md) uses scripted examples. Voice Assistant on a Mac requires a working agent login and may need a network connection.
 
 ## Development

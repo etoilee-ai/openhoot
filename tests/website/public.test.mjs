@@ -232,6 +232,11 @@ test("the legal pages distinguish offline dictation, optional agents and earlier
     /does not upload usage statistics|loads no advertising or analytics scripts/,
   );
   assert.match(privacy, /sets no account session or device cookies/);
+  assert.match(
+    privacy,
+    /check for and download new versions without sending your audio, text or system profile/,
+  );
+  assert.doesNotMatch(privacy, /does not check for updates/);
   assert.match(privacy, /Records from earlier versions/);
   assert.doesNotMatch(privacy, /\bmeetings?\b/i);
   assert.match(privacy, /Auto-delete for synced records does not apply to this archive/);

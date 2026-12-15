@@ -1,0 +1,114 @@
+import Foundation
+import OpenHootInterface
+import XCTest
+
+@testable import OpenHootDesktop
+
+@MainActor
+final class AppUpdateTests: XCTestCase {
+    func testOnlyConfiguredReleaseFeedsForThisArchitecture() {
+        #if arch(arm64)
+            let arch = "arm64"
+            let other = "x64"
+        #else
+            let arch = "x64"
+            let other = "arm64"
+        #endif
+        let feed = "https://updates.example.test/macos/\(arch)/appcast.xml"
+        let key = Data(repeating: 1, count: 32).base64EncodedString()
+        var info = ["OpenHootEnvironment": "production", "SUPublicEDKey": key, "SUFeedURL": feed]
+        XCTAssertEqual(AppUpdateService.configuredFeed(info), feed)
+        info["OpenHootEnvironment"] = "development"
+        XCTAssertNil(AppUpdateService.configuredFeed(info))
+        info["OpenHootEnvironment"] = "preview"
+        XCTAssertEqual(AppUpdateService.configuredFeed(info), feed)
+        for badFeed in [
+            feed.replacingOccurrences(of: arch, with: other),
+            feed.replacingOccurrences(of: "https:", with: "http:"),
+            feed.replacingOccurrences(of: "updates.", with: "user@updates."),
+            feed + "?token=unused", feed + "#fragment", "",
+        ] {
+            info["SUFeedURL"] = badFeed
+            XCTAssertNil(AppUpdateService.configuredFeed(info))
+        }
+        info["SUFeedURL"] = feed
+        info["SUPublicEDKey"] = "abc="
+        XCTAssertNil(AppUpdateService.configuredFeed(info))
+        XCTAssertNil(AppUpdateService.configuredFeed([:]))
+    }
+
+    func testSparkleRecognizesOptionalDelegateHooks() {
+        let driver = AppUpdateDriver(AppUpdates(currentVersion: "1"), feed: "https://updates.example.test")
+        for selector in [
+            "feedURLStringForUpdater:", "allowedSystemProfileKeysForUpdater:",
+            "updater:shouldDownloadReleaseNotesForUpdate:", "updater:willDownloadUpdate:withRequest:",
+            "updater:willInstallUpdateOnQuit:immediateInstallationBlock:",
+            "updater:willScheduleUpdateCheckAfterDelay:", "updater:didFinishUpdateCycleForUpdateCheck:error:",
+        ] {
+            XCTAssertTrue(driver.responds(to: NSSelectorFromString(selector)), selector)
+        }
+    }
+
+    func testDriverHandlesUnknownLengthAndFullDownloadAfterDelta() {
+        let updates = AppUpdates(currentVersion: "1")
+        let driver = AppUpdateDriver(updates, feed: "https://updates.example.test")
+        driver.showDownloadInitiated {}
+        driver.showDownloadDidReceiveData(ofLength: 5)
+        XCTAssertEqual(updates.phase, .downloading("", nil))
+        driver.showDownloadDidReceiveExpectedContentLength(100)
+        driver.showDownloadDidReceiveData(ofLength: 75)
+        XCTAssertEqual(updates.phase, .downloading("", 0.75))
+        driver.showDownloadInitiated {}
+        driver.showDownloadDidReceiveExpectedContentLength(200)
+        driver.showDownloadDidReceiveData(ofLength: 20)
+        XCTAssertEqual(updates.phase, .downloading("", 0.1))
+        driver.showDownloadDidReceiveData(ofLength: .max)
+        XCTAssertEqual(updates.phase, .downloading("", 1))
+        var installs = 0
+        driver.showReady { _ in installs += 1 }
+        updates.dismiss()
+        XCTAssertEqual(installs, 0)
+        updates.restart()
+        updates.restart()
+        XCTAssertEqual(installs, 1)
+    }
+
+    func testConsentWaitsForAManualCheck() {
+        let updates = AppUpdates(currentVersion: "1")
+        var checks = 0
+        updates.onCheck = { checks += 1 }
+        updates.offer("2")
+        XCTAssertEqual(checks, 0)
+        XCTAssertEqual(updates.phase, .offered("2"))
+        updates.check()
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(updates.phase, .checking)
+    }
+
+    func testOneCheckAtATimeAndDismissOnlyThisVersion() {
+        let updates = AppUpdates(currentVersion: "1")
+        var checks = 0
+        updates.onCheck = { checks += 1 }
+        updates.finishChecking()
+        XCTAssertEqual(updates.phase, .idle)
+        updates.check()
+        updates.check()
+        updates.download("2")
+        updates.check()
+        updates.ready("2") {}
+        updates.check()
+        XCTAssertEqual(checks, 1)
+        updates.dismiss()
+        XCTAssertFalse(updates.showCard)
+        XCTAssertEqual(updates.readyVersion, "2")
+        updates.ready("3") { XCTFail("Do not restart after a failed installation") }
+        XCTAssertTrue(updates.showCard)
+        updates.fail(AppText("安装失败", "Installation failed"))
+        updates.restart()
+        updates.check()
+        XCTAssertEqual(checks, 2)
+        updates.disable("Offline")
+        updates.check()
+        XCTAssertEqual(checks, 2)
+    }
+}

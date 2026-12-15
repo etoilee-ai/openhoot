@@ -41,7 +41,15 @@ The [release workflow](release-signing.md) signs distribution builds with Develo
 
 ## Update or switch channels
 
-This source builds an app without an update checker. Obtain the desired package separately, verify it, quit OpenHoot and replace the app in Applications. Reopen it and confirm your model and permissions. Keep your data directory intact. For local development builds, rebuild from the desired Git revision using the [build guide](../../BUILD.md).
+If the OpenHoot menu has no **Check for Updates…** command after setup, [install a release with automatic updates](#install) manually once. Keep your data directory intact. OpenHoot Dev and pull request builds always require a [rebuild](../../BUILD.md) or a new download.
+
+Releases with automatic updates check at launch and daily while OpenHoot is running. To check now, choose **OpenHoot → Check for Updates…** or **Settings → General → Check for Updates**. OpenHoot downloads and verifies signed updates in the background. The **Version** row shows download progress when the download size is known.
+
+When you see **A new version is ready**, choose **Restart to Update** or use the **Later** close button. To install a deferred update, go to **Settings → General** and choose **Restart Now** beside **Version**. When possible, Sparkle installs the update the next time you quit. Closing the window leaves the app running.
+
+An update stays on the installed channel and CPU architecture. To switch between stable and preview on Apple silicon, [download the other build](#choose-a-build) and replace the app in Applications. Intel Macs use the stable channel.
+
+Update checks contact the distribution host even when usage sharing is off. They send no system profile, recordings, transcripts, task content or logs. Dictation and polish still work offline with installed models.
 
 ## Test a pull request build
 

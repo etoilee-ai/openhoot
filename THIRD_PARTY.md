@@ -17,6 +17,7 @@ The [packaging script](packages/desktop/scripts/build.sh) copies the project lic
 | Component | Use and notices |
 | --- | --- |
 | SwiftNIO, Swift Atomics, Swift Collections and Swift System | Local app-to-helper communication and supporting libraries. [Package.resolved](Package.resolved) records the exact versions and revisions. |
+| [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/tree/2.10.1) | The Mac app uses Sparkle for signed updates. The release workflow uses its archive signer and binary patch tools. [License and included notices](https://github.com/sparkle-project/Sparkle/blob/2.10.1/LICENSE) |
 | apple-like-waves | SpectrumCore and SpectrumUI draw the audio waveform. The app includes the pinned [MIT License](https://github.com/kmgcc/apple-like-waves/blob/41ecd8592200d93e087ec70d65f32902d63b4520/LICENSE). |
 | [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) | Local speech recognition. The [build script](scripts/lib/prepare-transcribe.cmake) verifies the archive digest and includes the MIT License and upstream third-party notices. |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | Local text polishing. The [build script](scripts/lib/prepare-polish.cmake) verifies the archive digest and includes licenses for llama.cpp, JSON for Modern C++ and cpp-httplib. |

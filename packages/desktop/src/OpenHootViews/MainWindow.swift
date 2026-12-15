@@ -69,6 +69,7 @@ package final class MainWindowState {
         didSet { if selection != .tasks { foldTasks() } }
     }
     package var settingsPage = SettingsPage.main
+    var revealUpdates = false
     /// The first-run steps replace the window's content until they are finished.
     package var onboarding = false
     package var visible = false
@@ -226,6 +227,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     private let openHootInputTally: OpenHootInputTally
     private let openHootInputHistory: OpenHootInputHistory
     private let usageSharing: UsageSharing
+    private let updates: AppUpdates
     private let launchAtLogin: LaunchAtLoginModel
     private var window: NSWindow?
     package let details: CaptureDetailStore
@@ -239,7 +241,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         recordActions: RecordActions,
         speechModels: TranscriptionModels, intentModels: IntentModels,
         openHootInputTally: OpenHootInputTally, openHootInputHistory: OpenHootInputHistory,
-        usageSharing: UsageSharing, launchAtLogin: LaunchAtLoginModel,
+        usageSharing: UsageSharing, updates: AppUpdates, launchAtLogin: LaunchAtLoginModel,
         toggleCapture: @escaping () -> Void, openDebug: @escaping () -> Void,
         send: @escaping (AppMessage) -> Void, resolvePort: (() -> Int?)? = nil
     ) {
@@ -252,6 +254,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         self.openHootInputTally = openHootInputTally
         self.openHootInputHistory = openHootInputHistory
         self.usageSharing = usageSharing
+        self.updates = updates
         self.launchAtLogin = launchAtLogin
         details = CaptureDetailStore(port: port, resolvePort: resolvePort)
         self.toggleCapture = toggleCapture
@@ -290,6 +293,11 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     package func showHome() {
         state.selection = .home
         show()
+    }
+
+    package func showUpdates() {
+        state.revealUpdates = true
+        showSettings(.main)
     }
 
     package func showSettings(_ page: SettingsPage) {
@@ -426,7 +434,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
                 finishOnboarding: { [weak self] in self?.finishOnboarding() },
                 openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
                 launchAtLogin: launchAtLogin
-            ).environment(usageSharing))
+            ).environment(usageSharing).environment(updates))
         host.sizingOptions = []
         window.contentView = host
         if !window.setFrameUsingName("openhoot.mainWindow") {

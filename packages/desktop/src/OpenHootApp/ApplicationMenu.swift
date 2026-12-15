@@ -8,6 +8,16 @@ import OpenHootViews
 /// Builds the menu and delivers its AppKit actions.
 extension AppController {
 
+    private var updateCommand: String? {
+        guard appUpdates.updates.available, AppPreferences.onboardingCompleted() else { return nil }
+        return L10n.text("检查更新…", "Check for Updates…")
+    }
+
+    @objc private func checkForUpdates() {
+        mainWindow.showUpdates()
+        appUpdates.updates.check()
+    }
+
     // MARK: Menus
 
     /// The menu bar's app menus, which also carry the standard keyboard actions for the key window.
@@ -32,6 +42,12 @@ extension AppController {
                     "q"
                 )
             ])
+        if let updateCommand, let appMenu = menu.items.first?.submenu {
+            appMenu.insertItem(
+                withTitle: updateCommand, action: #selector(checkForUpdates), keyEquivalent: "", at: 0
+            ).target = self
+            appMenu.insertItem(.separator(), at: 1)
+        }
         add(
             L10n.text("文件", "File"),
             items: [(L10n.text("关闭窗口", "Close Window"), #selector(NSWindow.performClose(_:)), "w")])
@@ -69,6 +85,7 @@ extension AppController {
             add(L10n.text("打开调试页面", "Open diagnostics"), #selector(menuOpenDebugPage))
         }
         menu.addItem(.separator())
+        if let updateCommand { add(updateCommand, #selector(checkForUpdates)) }
         add(L10n.text("退出 OpenHoot", "Quit OpenHoot"), #selector(menuQuit))
         return menu
     }

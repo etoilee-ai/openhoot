@@ -14,6 +14,8 @@ Read the [README and limitations](README.md), [contributing guide](CONTRIBUTING.
 
 Keep dictation, polish and the helper offline. Use local models and loopback communication. Only the desktop downloads models. First launch automatically downloads missing recommended models. Users can cancel, resume or choose another model. [Optional usage sharing](docs/guides/posthog.md) through the production site is the sole statistics connection. Keep it off by default and unavailable in development. Never send content or logs. For spoken tasks, use local pipes to the selected installed agent, which manages its own login and provider connection. Keep Mac control scoped to that task. Opening history must never start saved work.
 
+Keep [app updates](docs/guides/release-signing.md#distribution-feed) in the desktop app. Only enable them for Developer ID releases with a configured feed and public key. Verify signed downloads and keep channels and architectures separate. Keep Sparkle system profiling off. Dev builds and PR artifacts must never check for updates.
+
 Treat `~/.openhoot`, previous installations and their records as personal data. Never reset, migrate or delete them without explicit instructions. Leave `~/.island-demo`, old apps, maps, caches, preferences, tasks and published releases intact. Never commit credentials, `.env`, real meetings, task workspaces, repository maps, logs or build output.
 
 ## Validation
