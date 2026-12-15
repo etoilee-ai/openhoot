@@ -158,7 +158,7 @@ jobs:
           app=output/OpenHoot.app
           test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = ai.adastralab.openhoot.dev
           for code in "$app" "$app/Contents/MacOS/OpenHootCore" "$app/Contents/MacOS/OpenHootPolish"; do
-            codesign --verify --strict -R "anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\"" "$code"
+            codesign --verify --strict -R "=anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\"" "$code"
           done
       - name: Sign, notarize and staple native App and DMG
         env:

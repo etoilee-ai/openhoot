@@ -75,6 +75,8 @@ grep -Fq "if: github.event_name != 'push' && !inputs.verify_only" "$workflow"
 grep -Fq '!cancelled() && !inputs.verify_only && needs.sign.result' "$workflow"
 grep -Fq 'if: ${{ !inputs.verify_only }}' "$workflow"
 grep -Fq 'if: ${{ !inputs.verify_only && steps.appcast.outputs.update_feed' "$workflow"
+# Without the leading equals sign, codesign reads the requirement as a file path.
+grep -Fq 'codesign --verify --strict -R "=anchor apple generic and certificate leaf[subject.OU]' "$workflow"
 # Retries use the workflow at the original commit, including the lock for GitHub publication.
 RELEASE_LOCK=$(sed -n '/^concurrency:$/,/^jobs:$/s/^  group: //p' .github/workflows/release.yml)
 [ "$RELEASE_LOCK" = "voice-release-\${{ inputs.channel || 'preview' }}" ] ||
