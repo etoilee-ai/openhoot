@@ -1,5 +1,6 @@
 import Foundation
 import OpenHootInterface
+import Sparkle
 import XCTest
 
 @testable import OpenHootDesktop
@@ -47,6 +48,38 @@ final class AppUpdateTests: XCTestCase {
         ] {
             XCTAssertTrue(driver.responds(to: NSSelectorFromString(selector)), selector)
         }
+    }
+
+    func testManualCheckKeepsTheSystemRequirementThroughBothSparkleCallbacks() {
+        let updates = AppUpdates(currentVersion: "1")
+        let driver = AppUpdateDriver(updates, feed: "https://updates.example.test")
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: driver)
+        updates.onCheck = {}
+        let requirement = "OpenHoot 2 requires macOS 26.0 or later."
+        let error = NSError(
+            domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue),
+            userInfo: [
+                SPUNoUpdateFoundReasonKey: SPUNoUpdateFoundReason.systemIsTooOld.rawValue,
+                NSLocalizedRecoverySuggestionErrorKey: requirement,
+            ])
+        updates.check()
+        var acknowledged = false
+        driver.showUpdateNotFoundWithError(error) { acknowledged = true }
+        XCTAssertTrue(acknowledged)
+        XCTAssertEqual(updates.phase, .failed(AppText(verbatim: requirement)))
+        driver.updater(updater, didFinishUpdateCycleFor: .updates, error: error)
+        XCTAssertEqual(updates.phase, .failed(AppText(verbatim: requirement)))
+
+        // A manual click can also join a background check with no user driver callback.
+        updates.check()
+        driver.updater(updater, didFinishUpdateCycleFor: .updatesInBackground, error: error)
+        XCTAssertEqual(updates.phase, .failed(AppText(verbatim: requirement)))
+        updates.check()
+        let current = NSError(
+            domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue),
+            userInfo: [SPUNoUpdateFoundReasonKey: SPUNoUpdateFoundReason.onLatestVersion.rawValue])
+        driver.showUpdateNotFoundWithError(current) {}
+        XCTAssertEqual(updates.phase, .latest)
     }
 
     func testDriverHandlesUnknownLengthAndFullDownloadAfterDelta() {

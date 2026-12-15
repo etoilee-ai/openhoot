@@ -115,7 +115,7 @@ final class AppUpdateDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         guard let error = error as NSError? else { return }
         if error.domain == SUSparkleErrorDomain && error.code == SUError.noUpdateError.rawValue {
-            updates.finishChecking()
+            finishWithoutUpdate(error)
         } else {
             updates.fail(AppText(error: error))
         }
@@ -151,8 +151,20 @@ final class AppUpdateDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {}
 
+    // Sparkle reports the same result to the user driver and the cycle delegate.
+    // Its recovery suggestion includes the release and the required macOS version.
+    private func finishWithoutUpdate(_ error: NSError) {
+        let reason = (error.userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber)?.int32Value
+        switch reason.flatMap(SPUNoUpdateFoundReason.init(rawValue:)) {
+        case .systemIsTooOld, .systemIsTooNew, .hardwareDoesNotSupportARM64:
+            updates.fail(AppText(verbatim: error.localizedRecoverySuggestion ?? error.localizedDescription))
+        default:
+            updates.finishChecking()
+        }
+    }
+
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
-        updates.finishChecking()
+        finishWithoutUpdate(error as NSError)
         acknowledgement()
     }
 

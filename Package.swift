@@ -199,6 +199,7 @@ let package = Package(
                 "OpenHootClient",
                 "OpenHootContracts", "OpenHootPageRendering", "OpenHootTelemetry", "OpenHootConnectors",
                 "OpenHootConnectorContracts", "OpenHootMCP", "OpenHootConnectorExecution", "CSQLite",
+                .product(name: "Sparkle", package: "Sparkle"),
             ], path: "tests/OpenHootAppTests"),
         .testTarget(
             name: "OpenHootPageTests",
