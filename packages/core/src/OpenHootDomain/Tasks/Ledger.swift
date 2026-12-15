@@ -62,7 +62,7 @@ package enum TaskEffect: Equatable {
     case cancel(String)
     /// An answer task, finished as it was created: nothing to execute.
     case answered(String)
-    /// A waiting or asking task woken for its next turn, which continues its agent conversation.
+    /// A waiting or asking task woken for its next turn.
     case continued(String)
 }
 
@@ -339,7 +339,7 @@ package final class TaskLedger {
             return []
         }
         // Speech may be judged just after the work it referred to finished. Reuse that saved
-        // report and session only if the detector saw this exact revision running.
+        // report only if the detector saw this exact revision running.
         if presentation, tasks[target].status == "done", let completedPresentation {
             tasks[target].continuation = .presenting(completedPresentation.report, at: now)
         }
@@ -385,9 +385,10 @@ package final class TaskLedger {
                 "\n\n" + [previous.ask?.question, update.quote].compactMap { $0 }.joined(separator: "\n")
         }
         if deferred || correcting {
-            // The agent conversation goes on with what was said; it decides what the words mean.
+            // Let the agent interpret the new words in the context of its last report.
             let source = context.map { " in capture \($0.meetingID)" } ?? ""
-            let previousReport = Self.lastReport(previous) ?? previous.continuation?.previous
+            let previousReport =
+                Self.lastReport(previous, includingChoices: followsQuestion) ?? previous.continuation?.previous
             tasks[target].continuation =
                 update.action == "resume"
                 ? TaskContinuation(
@@ -424,13 +425,13 @@ package final class TaskLedger {
 
     /// Carry the completed work into the executor turn that will present it.
     package func preparePresentation(
-        _ id: String, revision: Int, report: String, session: TaskSession?,
+        _ id: String, revision: Int, report: String, executor: String?,
         actionReceipts: [ConnectorActionReceipt]? = nil
     ) {
         guard let position = index(id), tasks[position].revision == revision,
             tasks[position].status == "running", tasks[position].allowsLocalConnectors
         else { return }
-        tasks[position].session = session
+        tasks[position].lastExecutor = executor
         tasks[position].detail = report
         tasks[position].progress = nil
         tasks[position].progressProblem = nil
@@ -510,7 +511,8 @@ package final class TaskLedger {
         var task = tasks[position]
         task.beginLocalRevision()
         task.continuation = TaskContinuation(
-            reason: reason, text: text, at: now, previous: Self.lastReport(task))
+            reason: reason, text: text, at: now,
+            previous: Self.lastReport(task, includingChoices: reason == .reply || reason == .speech))
         if let answer, let ask = task.ask, reason == .reply {
             task.recordFollowUp(answer, description: ask.dispatch(for: answer))
             task.instruction += "\n\n" + text
@@ -620,14 +622,19 @@ package final class TaskLedger {
 
     /// What a waiting or asking task last reported, for its next turn: the `WAIT:`/`ASK:` line
     /// and what the agent prepared.
-    private static func lastReport(_ task: TaskRecord) -> String? {
+    private static func lastReport(_ task: TaskRecord, includingChoices: Bool = false) -> String? {
         guard task.deferred else { return task.detail }
         // A question OpenHoot put while the task waits (its agent's checkpoint question, or whether to
         // keep waiting) is not the agent's report: the agent last reported its WAIT.
-        let line =
+        var line =
             task.status == TaskRecord.waiting || task.wait != nil
             ? "WAIT: " + (task.wait?.note ?? task.summary ?? "")
             : "ASK: " + (task.ask?.question ?? task.summary ?? "")
+        // A spoken answer can refer to an option by position, such as “the second one”.
+        if includingChoices, let ask = task.ask, ask.by == .agent, !ask.options.isEmpty {
+            if task.wait != nil { line += "\nCheckpoint: " + ask.question }
+            line += "\nOptions in order: " + ask.options.joined(separator: " | ")
+        }
         return task.detail.map { line + "\n\n" + $0 } ?? line
     }
 
@@ -664,7 +671,7 @@ package final class TaskLedger {
     @discardableResult
     package func finish(
         _ id: String, revision: Int, status: String, text: String, failure: TaskFailure? = nil,
-        problem: CoreProblem? = nil, session: TaskSession? = nil, actionReceipts: [ConnectorActionReceipt]? = nil,
+        problem: CoreProblem? = nil, executor: String? = nil, actionReceipts: [ConnectorActionReceipt]? = nil,
         at now: Double = nowMS()
     ) -> Bool {
         guard let position = index(id), tasks[position].revision == revision,
@@ -678,7 +685,7 @@ package final class TaskLedger {
             }
             changed(position)
         }
-        if let session { tasks[position].session = session }
+        if let executor { tasks[position].lastExecutor = executor }
         tasks[position].continuation = nil
         if tasks[position].cleanup == true {
             let result = Self.result(status: status, text: text)

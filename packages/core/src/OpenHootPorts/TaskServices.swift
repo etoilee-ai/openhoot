@@ -65,8 +65,6 @@ package struct ExecutionResult: Sendable {
     package var processExit: ProcessExit?
     /// The coded form of a failure OpenHoot itself wrote into `text`; nil for an agent's own words.
     package var problem: CoreProblem?
-    /// The executor conversation this run used, for the task's next turn to continue.
-    package var session: TaskSession?
 
     package init(
         status: Status, text: String, failure: TaskFailure? = nil, problem: CoreProblem? = nil
@@ -111,7 +109,7 @@ package struct TaskProgress: Sendable, Equatable {
 
 @MainActor
 package protocol TaskExecuting: AnyObject {
-    /// A deferred task can wake up later to continue the same conversation.
+    /// A deferred task can wake up later with its previous report.
     func run(
         _ task: TaskRecord, transcript: String, mayDefer: Bool,
         progress: @escaping (TaskProgress) -> Void

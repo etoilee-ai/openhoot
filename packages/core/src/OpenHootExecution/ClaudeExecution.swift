@@ -11,20 +11,6 @@ import struct OpenHootContracts.ExecutorTaskModel
 /// Translates a Claude Code stream into progress, tool calls and a single task result.
 extension AgentRunner {
 
-    /// `--name` arrived in Claude Code 2.1.76; an older CLI refuses the whole run over it, so a
-    /// known older version runs untitled. An unknown version is taken to have it.
-    package static func claudeTakesName(version line: String?) -> Bool {
-        guard let number = versionNumber(line) else { return true }
-        let parts = number.prefix { $0.isNumber || $0 == "." }.split(separator: ".").map {
-            Int($0) ?? 0
-        }
-        let minimum = [2, 1, 76]
-        for (part, least) in zip(parts + Array(repeating: 0, count: 3), minimum) where part != least {
-            return part > least
-        }
-        return true
-    }
-
     /// Claude Code's user message: the prompt alone, or the prompt and the pictures it mentions.
     package nonisolated static func claudeContent(_ prompt: String, pictures: [URL]) throws -> Any {
         guard !pictures.isEmpty else { return prompt }
@@ -40,12 +26,10 @@ extension AgentRunner {
         return [["type": "text", "text": prompt]] + images
     }
 
-    /// `session` keeps the conversation on disk under that ID (`resume` reopens it); without one,
-    /// as for a trial, nothing is saved. A new session is titled `name` in the person's Claude apps.
     func runClaude(
         _ process: AgentProcess, owner: String, trace: TraceKey? = nil, launch: ExecutorLaunch,
         cwd: URL, env: [String: String], model: ExecutorTaskModel, rules: String, prompt: String, pictures: [URL] = [],
-        seconds: Double?, session: (id: String, resume: Bool)? = nil, name: String? = nil,
+        seconds: Double?,
         connectorAccess: AgentConnectorAccess? = nil,
         headerRelay: MCPHeaderRelay? = nil, progress: @escaping (String) -> Void
     ) async throws -> ExecutionResult {
@@ -121,13 +105,6 @@ extension AgentRunner {
         }
         var launched = false
         do {
-            let persistence =
-                session.map {
-                    $0.resume
-                        ? ["--resume", $0.id]
-                        : ["--session-id", $0.id] + (name.map { ["--name", $0] } ?? [])
-                }
-                ?? ["--no-session-persistence"]
             var options = ["--settings", try jsonText(["fastMode": model.fast, "fastModePerSessionOptIn": false])]
             if let explicit = model.explicitModel { options += ["--model", explicit] }
             if let effort = model.explicitEffort { options += ["--effort", effort] }
@@ -135,11 +112,10 @@ extension AgentRunner {
             try process.start(
                 [
                     launch.executable, "-p", "--input-format", "stream-json", "--output-format",
-                    "stream-json",
+                    "stream-json", "--no-session-persistence",
                     "--verbose", "--dangerously-skip-permissions", "--max-budget-usd", "2",
-                ] + options + persistence
-                    + ["--append-system-prompt", rules], launch: launch, cwd: cwd, environment: env,
-                seconds: seconds)
+                ] + options + ["--append-system-prompt", rules],
+                launch: launch, cwd: cwd, environment: env, seconds: seconds)
             launched = true
             if let connectorAccess {
                 let servers = try await AgentConnectorConfiguration.connectClaude(
@@ -178,9 +154,7 @@ extension AgentRunner {
             throw ExecutorProblem.timedOut(.claude, seconds: seconds)
         }
         if succeeded, receivedFinalResult, let result {
-            var done = ExecutionResult(status: .done, text: result)
-            done.session = session.map { TaskSession(executor: ExecutorID.claude.rawValue, id: $0.id) }
-            return done
+            return ExecutionResult(status: .done, text: result)
         }
         // Nothing was printed, so the task never reached Claude Code.
         if !sawOutput {
