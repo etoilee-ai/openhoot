@@ -43,7 +43,7 @@ The [release workflow](release-signing.md) signs distribution builds with Develo
 
 If the OpenHoot menu has no **Check for Updates…** command after setup, [install a release with automatic updates](#install) manually once. Keep your data directory intact. OpenHoot Dev and pull request builds always require a [rebuild](../../BUILD.md) or a new download.
 
-Releases with automatic updates check at launch and daily while OpenHoot is running. To check now, choose **OpenHoot → Check for Updates…** or **Settings → General → Check for Updates**. OpenHoot downloads and verifies signed updates in the background. The **Version** row shows download progress when the download size is known.
+Releases with automatic updates check at launch and daily while OpenHoot is running. To check now, choose **OpenHoot → Check for Updates…** or **Settings → General → Check for Updates**. OpenHoot downloads and verifies signed updates in the background. The **Version** row shows when an automatic download is in progress. If you start the check manually and Sparkle reports the download size, the row also shows the percentage downloaded.
 
 When you see **A new version is ready**, choose **Restart to Update** or use the **Later** close button. To install a deferred update, go to **Settings → General** and choose **Restart Now** beside **Version**. When possible, Sparkle installs the update the next time you quit. Closing the window leaves the app running.
 
