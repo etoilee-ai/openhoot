@@ -16,7 +16,7 @@ package final class LocalToolProvider {
     @ObservationIgnored private var activation: Task<Void, Never>?
     package var connected: Bool { endpoint != nil }
     package var onChange: (() -> Void)?
-    @ObservationIgnored package var review: (@MainActor (LocalActionReview) async -> Bool)?
+    @ObservationIgnored package var review: (@MainActor (LocalActionReview) async -> LocalActionDecision?)?
     @ObservationIgnored package var dismiss: (@MainActor () -> Void)?
 
     package init(
@@ -54,7 +54,7 @@ package final class LocalToolProvider {
         guard let owner = account() else { return }
         reset()
         let current = generation.withLock { $0 }
-        activation = Task {
+        activation = Task { [self] in
             defer { if current == generation.withLock({ $0 }) { activation = nil } }
             let opened = try? await LocalMCPEndpoint.open { [weak self] data in
                 guard let self, connected, account() == owner,

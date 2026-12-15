@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import OpenHootInterface
 
@@ -19,6 +20,18 @@ package final class LaunchAtLoginModel {
         refresh()
     }
 
+    /// Apply the default once, even if setup restarts for permissions. An explicit onboarding
+    /// value means an existing installation or a launch that overrides setup for this process.
+    /// Remember only that we tried. The actual setting always comes from macOS.
+    package func applyFirstLaunchDefault(in defaults: UserDefaults = .standard) {
+        let key = "openhoot.launchAtLoginInitialized"
+        guard access != nil, defaults.object(forKey: AppPreferences.onboardingKey) == nil,
+            !defaults.bool(forKey: key)
+        else { return }
+        defaults.set(true, forKey: key)
+        if state == .off { set(true) }
+    }
+
     /// On while registered, also while macOS waits for the person to allow it.
     package var on: Bool { state == .on || state == .requiresApproval }
 
@@ -34,7 +47,9 @@ package final class LaunchAtLoginModel {
     }
 
     package func refresh() {
-        state = access?.read() ?? .unavailable
+        let current = access?.read() ?? .unavailable
+        if current != state { failed = false }
+        state = current
     }
 
     /// What the switch does, or why it is not on yet.
@@ -48,7 +63,7 @@ package final class LaunchAtLoginModel {
         case .unavailable:
             L10n.text("这个版本的 OpenHoot 不能登录时打开", "This build of OpenHoot can't open at login")
         case .on, .off:
-            L10n.text("登录这台 Mac 后自动打开 OpenHoot", "Opens OpenHoot when you log in to this Mac")
+            L10n.text("登录这台 Mac 后，OpenHoot 会在后台启动", "Starts OpenHoot in the background when you log in to this Mac")
         }
     }
 }

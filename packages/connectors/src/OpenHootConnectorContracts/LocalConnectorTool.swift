@@ -103,6 +103,13 @@ package struct LocalToolOutcomeUnknown: LocalizedError, Sendable {
     }
 }
 
+/// Only approval authorizes the prepared action. A different reply goes back to the task.
+package enum LocalActionDecision: Equatable, Sendable {
+    case approved
+    case declined(userReply: String?)
+    case reply(String)
+}
+
 package struct LocalActionReview: Sendable {
     package let title: String
     package let confirmTitle: String

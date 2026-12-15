@@ -65,7 +65,7 @@ extension AppController {
             // A permission prompt or a finishing dictation still belongs to the previous request.
             guard captureAudio == nil, !(dictating && dictation.phase == .finishing) else { return }
         }
-        guard !lacksSpeechModel(), !lacksAgent() else { return }
+        guard !needsMicrophoneSettings(), !lacksSpeechModel(), !lacksAgent() else { return }
         if model.connected {
             startCapture(origin: origin)
         } else {
@@ -73,6 +73,15 @@ extension AppController {
                 connectionProblem ?? AppText("还没连上核心，正在重试", "Connecting to the core. Retrying.")
             refreshProblem()
         }
+    }
+
+    /// Check before the start sound, capsule, or any audio reservation. Keep synthetic input offline.
+    func needsMicrophoneSettings() -> Bool {
+        guard microphone.isPhysicalMicrophone, SystemPermissions.microphoneStatus == .denied else { return false }
+        clearCaptureProblem()
+        refreshProblem()
+        mainWindow.openMicrophoneSettings()
+        return true
     }
 
     /// An unavailable model keeps the microphone off. The island opens transcription settings for recovery.
@@ -91,8 +100,12 @@ extension AppController {
     /// Both roles need a selected local CLI. Loading a saved choice never starts that CLI.
     func lacksAgent() -> Bool {
         guard model.connected else { return false }
-        if let snapshot = model.executors, AgentSetup.ready(snapshot, intent: intentModels.agent) {
-            return false
+        switch model.voiceAssistantReadiness(intent: intentModels.agent) {
+        case .ready: return false
+        case .checking:
+            model.inform(AppText("正在检查 AI 订阅，请稍后重试", "Checking the AI subscription. Try again in a moment."))
+            return true
+        case .needsSetup: break
         }
         let action = ActivityOverlayModel.IslandAction(label: AppText("AI 订阅", "AI subscription")) {
             [weak self] in
@@ -289,37 +302,24 @@ extension AppController {
         let session = continuing ?? microphone.capture()
         captureAudio = session
         spokenReply.input = microphone.isPhysicalMicrophone ? .capture : .unavailable
-        // The first tap ever is answered by the system's permission prompt; until the user answers it,
-        // the island says what it is waiting for instead of pretending to listen.
+        // Let macOS present the consent dialog on its own.
         let asksFirst = !session.running && session.needsPermissionPrompt
-        if asksFirst {
-            model.show(
-                hint: AppText(
-                    "第一次采集需要麦克风权限，请在系统弹窗里允许",
-                    "Allow microphone access in the system prompt to start your first capture."))
-        } else {
+        if !asksFirst {
             setCapturing(true)
             if continuing == nil { captureStateChanged(true) }
         }
-        Task {
+        Task { [self] in
             let allowed = if session.running { true } else { await session.authorize() }
             guard generation == captureGeneration else { return }
-            model.show(hint: nil)
             guard allowed else {
-                captureProblemAction = ActivityOverlayModel.IslandAction(
-                    label: AppText("打开系统设置", "Open System Settings")
-                ) {
-                    if let url = URL(
-                        string:
-                            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-                    ) {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                abandonCapture(
-                    tellCore: false,
-                    problem: AppText(
-                        "没有麦克风权限，采集不了", "Microphone permission is required to capture audio."))
+                // Respect a fresh refusal. A later press can take the person to Settings.
+                abandonCapture(tellCore: false, problem: nil)
+                if !asksFirst && microphone.isPhysicalMicrophone { mainWindow.openMicrophoneSettings() }
+                return
+            }
+            // The agent can become unavailable while macOS is asking for the microphone.
+            if !dictating && lacksAgent() {
+                abandonCapture(tellCore: false, problem: nil)
                 return
             }
             if asksFirst {
@@ -393,7 +393,6 @@ extension AppController {
         else {
             return
         }
-        spokenReply.captured(frame)
         if let systemDictationAudio {
             systemDictationAudio.microphone(frame)
         } else {
@@ -450,7 +449,6 @@ extension AppController {
         // A start the core never confirmed must not be credited to a capture joined later.
         if capturing { captureStateChanged(false) }
         setCapturing(false)
-        model.show(hint: nil)
         captureAudio?.stop()
         captureAudio = nil
         captureOrigin = nil
@@ -461,7 +459,7 @@ extension AppController {
         }
     }
 
-    private func abandonCapture(tellCore: Bool, problem: AppText, discard: Bool = false) {
+    private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
         if dictating {
             dictationAttempt?.finish(.captureFailed)
             dictation.hide()

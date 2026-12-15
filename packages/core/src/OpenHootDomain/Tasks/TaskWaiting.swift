@@ -63,7 +63,7 @@ package struct TaskAsk: Codable, Equatable, Sendable {
     package enum Asker: String, Codable, Sendable {
         /// The agent asked; any answer continues it.
         case agent
-        /// OpenHoot asked whether to keep waiting; the answer is handled without a turn.
+        /// OpenHoot handles the two waiting options locally. Other replies continue the agent.
         case openhoot
     }
     /// The options of OpenHoot's own question; clients show them in their language.
@@ -72,6 +72,8 @@ package struct TaskAsk: Codable, Equatable, Sendable {
 
     package var question: String
     package var options: [String]
+    /// Generated once per occurrence. Older stored questions have no ID.
+    package var id: UUID? = UUID()
     package var by: Asker
     package var at: Double
     package var replyDispatch: TaskDispatchDescription?

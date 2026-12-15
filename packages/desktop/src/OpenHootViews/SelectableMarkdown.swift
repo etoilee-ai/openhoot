@@ -71,7 +71,7 @@ enum MarkdownText {
     static let accent = NSColor(MainTheme.accent)
     private static let surface = NSColor(MainTheme.hover)
     private static let hairline = NSColor(MainTheme.line)
-    private static let done = NSColor(Palette.done)
+    private static let done = NSColor(MainTheme.done)
 
     private static let size: CGFloat = 14
     private static let lineSpacing: CGFloat = 6

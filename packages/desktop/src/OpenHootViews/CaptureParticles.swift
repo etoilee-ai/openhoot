@@ -83,6 +83,12 @@ package struct CaptureParticles: View {
         self.slot = slot
     }
 
+    static var stageGlow: some View {
+        EllipticalGradient(
+            colors: [MainTheme.brandDeep.opacity(0.3), MainTheme.brandDeep.opacity(0)])
+            .frame(width: 640, height: 320).blur(radius: 24).offset(y: -8)
+    }
+
     package var body: some View {
         // Paused while the window is hidden, and with Reduce Motion, where one still frame is drawn.
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { context in
@@ -206,16 +212,16 @@ package enum CaptureParticleRenderer {
                     below < 0.74
                     ? 1 - 0.84 * below / 0.74 : max(0, 0.16 - 0.16 * (below - 0.74) / 0.26)
             }
-            let field = (0.12 + 0.55 * seed.z) * (0.55 + 0.45 * wave) * floorFade * (1 - e)
+            let field = (0.28 + 0.76 * seed.z) * (0.68 + 0.32 * wave) * floorFade * (1 - e)
             let orb = seed.sphereMember ? (0.18 + depth * 0.78) * (0.65 + 0.45 * volume) * e : 0
             let twinkle = 1 - 0.35 * k * (0.5 + 0.5 * sin(time * 0.004 + seed.twinklePhase))
             let alpha = min(1, (field + orb) * keep * twinkle)
             if alpha <= 0.02 { continue }
             let size =
-                ((0.7 + seed.perspective * 0.9) * (1 - e) + (0.8 + depth * 1.8 + volume * 0.8) * e)
+                ((0.98 + seed.perspective * 1.04) * (1 - e) + (0.8 + depth * 1.8 + volume * 0.8) * e)
                 * (1 - 0.2 * k)
 
-            var color = Color.white
+            var color = MainTheme.brandBright
             if e < 0.5 {
                 color =
                     wave > 0.72

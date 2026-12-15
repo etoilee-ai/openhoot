@@ -167,7 +167,11 @@ final class AsyncTaskEngineTests: XCTestCase {
         XCTAssertNotNil(core.ledger.task(id))
         let asking = try XCTUnwrap(core.ledger.task(id))
         XCTAssertEqual(asking.ask?.options, [])
-        core.send(id: client, command: .taskReply(id: id, revision: asking.revision, answer: " 产品组 "))
+        let questionID = try XCTUnwrap(asking.ask?.id)
+        core.send(
+            id: client,
+            command: .taskReply(
+                id: id, revision: asking.revision, answer: " 产品组 ", questionID: questionID, replyKind: .text))
         try await until { core.ledger.task(id)?.ask?.options == ["发", "不发"] }
         XCTAssertEqual(turns[2].continuation?.reason, .reply)
         XCTAssertTrue(turns[2].continuation?.text.contains("\"产品组\"") == true)

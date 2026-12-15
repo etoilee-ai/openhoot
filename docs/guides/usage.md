@@ -4,35 +4,41 @@ OpenHoot turns speech into text on your Mac. Dictation and optional polish work 
 
 ## First launch
 
-[Install OpenHoot](release-install.md) and open it. OpenHoot checks installed models and the local cache, then automatically downloads missing recommendations from Hugging Face. The speech model installs first. The top bar shows its progress while you practice. Click the model button to check the dictation language or cancel a download. Expand **Advanced…** to choose models yourself.
+[Install OpenHoot](release-install.md) and open it. OpenHoot checks installed models and the local cache, then automatically downloads missing recommendations from Hugging Face. The speech model installs first. The top bar shows read-only progress throughout setup. After setup, manage downloads and choose your dictation language in **Settings → AI models → Dictation**.
 
-1. **Dictation** asks for Microphone and Accessibility. Tap right ⌥ Option, speak, then tap again. Choose **Use another shortcut** to change it.
-2. **Voice Assistant** lets you practice double-tapping right ⌥ Option. The first try can open the Screen & System Audio Recording pane in System Settings. You can skip this and grant it later from **Home → Finish setting up**. Practice never takes a screenshot.
-3. **Connect your AI subscription** checks for installed agents and shows which are signed in. Choose Claude or ChatGPT to connect, or choose **Set up later** for offline dictation without a subscription.
+The first two steps each have one main button. Each click or shortcut requests one permission. The button changes to **Continue** when all permissions for that step and the previous one are active. If all required permissions are already active, you can continue without another prompt. The permission rows show the current status.
 
-Practice uses microphone levels for feedback. It never inserts text, saves your words or runs a task. Use **Skip** to move on or **Back** to revisit a step. Quitting before you finish saves your place. **Home → Finish setting up** lists any missing models, permissions or agent connection after setup.
+1. On **Try Dictation**, choose **Allow microphone** or press right ⌥ Option, then accept the macOS prompt. The shortcut lights up blue on the keyboard when you press it. Then choose **Open Accessibility settings** and turn on OpenHoot. Return to OpenHoot and choose **Continue**.
+2. On **Voice Assistant**, choose **Open screen recording settings** and turn on OpenHoot under **Screen & System Audio Recording**. If OpenHoot shows **Reopen to apply**, choose it. OpenHoot returns to step 2 and checks access again. Choose **Continue** once all three permissions are active.
+3. On **Connect your AI subscription**, choose Claude or ChatGPT to connect, or choose **Set up later** to defer only the subscription. You can dictate offline without a subscription.
+
+Shortcut practice is optional. Choose **Change shortcut** to try another key or combination. If access is missing, use the shortcut to request it. After granting all permissions for a step, press the shortcut again to practice. Voice Assistant shows scripted examples. Practice shows your microphone level without taking screenshots, inserting text, saving your words or running a task.
+
+Use **Back** to revisit a step. Quitting before you finish saves your place. After setup, **Home → Finish setting up** shows missing models, a deferred subscription or any permissions you later revoke.
 
 To try real dictation, wait for the speech model to finish installing. Click inside a new TextEdit document, tap right ⌥ Option, say “Bring the notes at three,” then tap again. Check the inserted text.
 
-The interface follows the system language by default. The dictation language is a separate setting. After setup, use the menu bar icon to open the main window. Closing the window leaves OpenHoot running. Choose **Quit OpenHoot** to exit.
+The interface follows the system language by default. The dictation language is a separate setting. After setup, click the Dock icon or choose **Window → Open main window**. OpenHoot does not keep a status icon in the system menu bar. Closing the window leaves OpenHoot running. Choose **Quit OpenHoot** to exit.
+
+On first launch, OpenHoot registers to open when you log in to your Mac. If setup is unfinished, the setup window comes to the front at login. After setup, only the island appears and the main window stays closed. To turn this off, go to **Settings → General → Launch OpenHoot at login**. If macOS asks for approval, allow OpenHoot in **System Settings → General → Login Items**. Updates keep your existing choice.
 
 ## Permissions
 
 Use **Settings → Permissions** in OpenHoot or **System Settings → Privacy & Security** in macOS. Grant permissions to the copy you run. [OpenHoot Dev](../../BUILD.md#daily-development) has a separate identity.
 
-For Accessibility or Screen & System Audio Recording, choose **Open System Settings** and turn on **OpenHoot** in the list that opens. macOS may show that name for OpenHoot Dev too. If it is missing, drag the app from the guide into the list. OpenHoot rechecks access and offers **Reopen** when needed.
+For Accessibility or Screen & System Audio Recording, use the shortcut or button on the setup step or choose **Open System Settings** in OpenHoot’s permission settings. Turn on **OpenHoot** in the list that opens. macOS may show that name for OpenHoot Dev too. If it is missing, drag the app from the guide into the list or use **+** to add it. Confirm any macOS prompt and reopen OpenHoot if asked.
 
-If the recording switch stays on but OpenHoot still asks for access, choose **Request again…** and confirm **Reset & request**. This clears only the current app’s screen recording decision and lets you approve it again.
+If the recording switch is on but OpenHoot still asks for access, return to setup and Control-click **Open screen recording settings**. After setup, go to **Settings → Permissions** instead. Choose **Request again…** and confirm **Reset & request**. This clears only the current app’s screen recording decision and lets you approve it again.
 
 | Permission | Purpose |
 | --- | --- |
 | Microphone | Capture speech for Dictation and Voice Assistant. |
 | Accessibility | Insert text at the cursor and let Voice Assistant control other apps through Computer Use. |
-| Screen & System Audio Recording | Optional. Enable this to include audio from other apps or let Voice Assistant capture the active window. Reopen OpenHoot if macOS asks. |
+| Screen & System Audio Recording | Required for Voice Assistant setup and for including audio from other apps. Lets Voice Assistant capture the active window. Reopen OpenHoot if macOS asks. |
 
 ## Shortcuts
 
-Tap **right ⌥ Option** to start and tap again to finish. You can also hold it while speaking and release to finish. Press **Esc** to cancel.
+Tap **right ⌥ Option** to start and tap again to finish. If you previously denied microphone access, the shortcut opens the microphone settings directly. You can also hold it while speaking and release to finish. Press **Esc** to cancel.
 
 Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Change either shortcut in **Settings → Capture**. Click the shortcut and press your preferred key or combination. Left and right modifiers are distinct. Avoid shortcuts you use for typing. Press **Esc** to cancel shortcut recording.
 
@@ -45,6 +51,10 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 2. Use **Intent detection** to choose which agent interprets the request. Use **Agent tasks** to choose which agent carries it out. Each has its own model, effort and Fast settings. Connecting a subscription selects it for both roles.
 3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” Pause to submit. To speak through pauses, hold the second press and release to submit. Press **Esc** to discard the capture.
 4. Follow progress in OpenHoot. Answer a question or review a Computer Use confirmation on the island. You can cancel a running task, follow up on a recent task or open a supported session in the agent app. Opening History never starts saved work.
+
+**Replying to a task.** While the card says **Listening**, your first transcribed reply goes to that task. You can answer part of a question, ask for details or change the plan. For example, if the agent asks for an address and phone number, you can say “Use the office address. I’ll give you the number later.” You can also type an answer in **Tasks**. Starting dictation or a new spoken task pauses the card’s microphone. Collapse the card to stop listening if other people are speaking nearby.
+
+**Confirming a step.** Say “Go ahead” to approve the action as shown, use the confirmation button or choose **Cancel step** to decline. You can also say “Wait, change the date to Friday” or ask a question. OpenHoot returns those words to the agent and leaves the proposed action unapproved. A revised action that needs approval gets a new confirmation.
 
 OpenHoot first checks the Codex CLI bundled with ChatGPT or Codex, or the Claude Code CLI managed by Claude Desktop. It then checks other local copies. If none works, install the agent on your Mac and retry. Claude Code may require its own sign-in even when Claude Desktop is signed in.
 
@@ -64,17 +74,13 @@ OpenHoot restores your previous clipboard after a paste unless you copied someth
 
 If you see **Check whether the text was pasted**, look in the editor before trying again. OpenHoot sent **⌘V** but could not confirm delivery. It keeps anything you copied afterward and never repeats the shortcut automatically. OpenHoot asks VoiceOver to announce the warning once, without moving focus or reading your dictation aloud.
 
-### Session statistics
-
-Expand **Home → Dictation statistics** to check how many dictations reached an app or the clipboard and how long local recognition and polish took. The summary covers the last 100 dictations since launch and clears when you quit. Your word count and estimated time saved remain on this Mac. See [how OpenHoot counts deliveries and processing time](posthog.md#dictation).
-
-The **Voice Assistant statistics** section appears on Home after the first request outcome, task dispatch or Computer Use decision. [Read the counting rules](posthog.md#voice-assistant-statistics) for requests, tasks and confirmations.
+Home keeps your cumulative word count and estimated time saved on this Mac.
 
 ### Optional usage sharing
 
-Preview and stable releases offer **Help improve OpenHoot** during setup and in **Settings → General**. It starts off, including after an upgrade from an older version that offered sharing. You can use dictation offline and read both Home summaries without enabling it.
+Preview and stable releases preselect **Share usage to help improve OpenHoot** on the last step of first-time setup. Clear the checkbox to keep sharing off. Sharing stays off until you finish setup or choose **Set up later**. You can change your choice in **Settings → General → Help improve OpenHoot**. Updates preserve your setting. Dictation works offline with sharing off. OpenHoot Dev does not offer usage sharing.
 
-If you opt in, the app sends new usage outcomes, timings and reliability counts to OpenHoot for analysis in PostHog. A random identifier connects events across launches. Audio, transcripts, task content, screenshots and logs stay out of these events. Switch it off to cancel pending requests and remove the identifier. Switching back on creates a new one. [Event details](posthog.md) · [Privacy Policy](https://openhoot.ai/privacy)
+While sharing is on, the app sends new usage outcomes, timings and reliability counts to OpenHoot for analysis in PostHog. A random identifier connects events across launches. Audio, transcripts, task content, screenshots and logs stay out of these events. Switch it off to stop reporting and cancel pending requests. The random installation ID stays in app preferences on your Mac. If you switch sharing back on, OpenHoot uses the same ID for new events. It does not upload activity from the time sharing was off. [Event details](posthog.md) · [Privacy Policy](https://openhoot.ai/privacy)
 
 ### Live text
 
@@ -171,7 +177,7 @@ The default combined limit is 512 MiB. `OPENHOOT_TRACE_MAX_BYTES` accepts a posi
 | --- | --- |
 | The model download stopped | Check access to Hugging Face and free disk space. Look for **Resume & use** under [**Advanced… → Incomplete installations**](#download-in-openhoot). |
 | Speech model verification failed | Open **Model settings → Advanced…**. Choose **Repair** if available, **Use** to recheck a local copy, or select another installed model. |
-| The shortcut does nothing | Check the selected model and microphone, then try **Dictation** in the menu bar. Quit other copies using the same shortcut. |
+| The shortcut does nothing | Check the selected model and microphone, then right-click the island and choose **Dictation**. Quit other copies using the same shortcut. |
 | The text was copied | Click an editable field, press ⌘V and check Accessibility for the running copy of OpenHoot. |
 | Dictation sounds correct but a cleanup is missing | Check **Dictation language** and **Advanced… → Polish model** in [Dictation settings](#speech-models). Test with polish off to compare. |
 | The helper cannot start | Check that no other copy is using the same data directory or port. Keep the files in place. |

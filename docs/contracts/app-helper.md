@@ -23,7 +23,7 @@ Text frames carry JSON messages with a `type` field. Audio frames carry binary s
 | App → helper | `capture.stop` | Finish the recording. Set `discard` to cancel it. The ID can identify a finishing dictation. |
 | Helper → app | `dictation` | Draft or final text for this capture |
 
-For ordinary dictation, the helper can include optional integer milliseconds in the local `dictation` message. `recognitionMS` sums time spent processing audio and finishing the stream. It can accompany the complete raw text while polish is pending and the final text. On the final message, `polishMS` sums the durations of paragraph calls that returned an edit, including an empty edit. If all calls failed or were skipped, the field is absent. A partial failure can produce both `polishFailed` and a timing for the completed calls. Sensitive and discarded results omit both fields. A missing field means the stage was skipped or its duration is unavailable. Older messages still decode. The app uses these values in [Dictation statistics](../guides/posthog.md#dictation).
+For ordinary dictation, the helper can include optional integer milliseconds in the local `dictation` message. `recognitionMS` sums time spent processing audio and finishing the stream. It can accompany the complete raw text while polish is pending and the final text. On the final message, `polishMS` sums the durations of paragraph calls that returned an edit, including an empty edit. If all calls failed or were skipped, the field is absent. A partial failure can produce both `polishFailed` and a timing for the completed calls. Sensitive and discarded results omit both fields. A missing field means the stage was skipped or its duration is unavailable. Older messages still decode. The app can include these values in [optional usage sharing](../guides/posthog.md#dictation).
 
 A missing or invalid recognition model leaves capture off and reports a problem. Saved records are delivered separately from the active capture. The helper restores older tasks into history without scheduling them. Offline capture keeps the legacy fields `network` and `lagMs` at `good` and `0`. Older values remain decodable. Recognition errors still use the capture problem fields.
 
@@ -57,6 +57,22 @@ Only an app-hosted helper accepts requests from Voice Assistant. The parent can 
 | Helper → app | `task.session.opened` | Return the session to open in the agent’s app. Pass the fallback command as one argument vector. For a desktop-managed CLI it starts OpenHootCore with --resume-desktop-cli to enforce the publisher requirement at launch. |
 
 For `task.archived`, the helper presents unfinished turns as interrupted or cancelled. It leaves saved revisions intact. When a waiting task or an unanswered question has an external arrangement, `task.external_may_be_active` includes its reference for manual verification. Local cancellation does not undo work in another service. Opening history never starts work, schedules a timer or requests an answer. A user can still explicitly open a supported local session or delete a record. An active turn keeps its session until it ends.
+
+### Replies to a visible card
+
+The app opens a dedicated microphone session with `review.speech.start`, `capturing: false` and a card. Starting dictation or another task suspends card listening. The helper rejects requests to share a capture, including requests from older clients. The app sends `review.speech.audio` for previews and `review.speech.clip` for the complete utterance. The helper sends `review.speech.partial` while listening and `review.speech.result` for the transcript. Missing text indicates a transcription failure. Blank text leaves the card listening.
+
+The first nonempty final transcript produces one `review.speech.decision` with the same session ID and text. The app retires that session with `review.speech.stop` before delivering the reply. It ignores stale or duplicate decisions.
+
+The helper assigns a fresh UUID (`ask.id`) each time a task asks a question. A `task.reply` echoes that UUID as `questionID` alongside the task ID, revision and answer. The helper ignores replies for a previous question, even if the revision is unchanged. A `replyKind` of `text` carries literal words, including `keep-waiting` and `stop-waiting`. Only `option` selects a waiting control. Older clients omit both new fields and retain the original button behavior. Run now still omits the answer and both new fields.
+
+- For an agent question (`kind: "question"`, `freeAnswer: true`), the helper returns `answer` directly. The agent receives the question, ordered choices and reply.
+- For OpenHoot’s waiting question, `option` identifies a built-in control by zero-based index. The app maps it to `keep-waiting` or `stop-waiting`. Any other nonempty reply continues the task with the person’s words.
+- For a Computer Use confirmation, only `confirm` approves the pending step. The connector returns `user_reply` for `answer` and `action_declined` for `cancel`. Both are tool results without approval. Spoken responses include the original `userReply`. Withdrawing the card cancels the tool call.
+
+If classification fails or times out after transcription, the app uses `answer`. It also decodes the older `unclear` and `unavailable` decisions as `answer`.
+
+### Request tracking and agent setup
 
 The optional `wake.captureID` echoes the capture ID only to the client that started the request. The app can insert a spoken task reply only into the original control of the matching capture while it still has focus. A later screen-context lookup cannot change the destination. A `wake` includes its `id` and an optional `pendingWakeIDs` list of earlier requests whose detection or deferred dispatch can still arrive. An absent list means no pending requests. A `dispatch` cue for a spoken follow-up keeps its original `wakeID` even when the agent describes the action after `openhoot.task.ended`. A standalone retry has no `wakeID`. The app uses these local IDs to keep the original sharing choice through overlapping requests. Only a new wake can start a new association. The IDs never go to PostHog.
 

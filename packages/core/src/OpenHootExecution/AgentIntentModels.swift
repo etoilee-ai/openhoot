@@ -114,28 +114,22 @@ package final class AgentIntentModels {
         let kind: IntentAgentConnection.Kind =
             agent == .codex
             ? .codex : .claude(options, system: prompt.instructions + "\n\n" + prompt.schema)
-        var prepared: ReplyJudgeModels?
+        // One utterance settles the card, so no second process needs to be prewarmed.
+        var prepared: IntentAgentConnection?
         let preparation = Task { [weak self] in
             guard let self else { throw CancellationError() }
             let launch = try await self.launch(agent, settings: executors)
-            let target = Target(kind: kind, launch: launch)
-            let models = ReplyJudgeModels(reusable: agent == .codex) { [weak self] in
-                guard let self else { throw CancellationError() }
-                return try self.open(target)
-            }
-            try models.prepare()
-            prepared = models
+            prepared = try self.open(Target(kind: kind, launch: launch))
         }
         return SpokenReplyJudge(
-            preparation: preparation,
             judge: { card, heard in
                 try await preparation.value
                 try Task.checkCancellation()
-                guard let models = prepared else { throw CancellationError() }
-                let output = try await models.complete(
-                    options: options, prompt: prompt,
-                    message: ReplyJudgePolicy.message(card, heard: heard))
-                return try ReplyJudgePolicy.decision(output, for: card)
+                guard let client = prepared else { throw CancellationError() }
+                let output = try await client.complete(
+                    options: options, instructions: prompt.instructions, schema: (prompt.name, prompt.schema),
+                    messages: [ReplyJudgePolicy.message(card, heard: heard)])
+                return ReplyJudgePolicy.decision(output.text, for: card)
             },
             close: {
                 preparation.cancel()
@@ -271,56 +265,5 @@ package final class AgentIntentModels {
         let clients = Array(live.values)
         for client in clients { client.close() }
         for client in clients { await client.finished?.value }
-    }
-}
-
-/// The model processes of one card's reply judge. Codex sends every request over one connection
-/// with the judge's own prompt. Claude Code answers one clean conversation per process, so the next
-/// process starts while one answers and no reply sees an earlier one.
-@MainActor
-private final class ReplyJudgeModels {
-    private let reusable: Bool
-    private let open: () throws -> IntentAgentConnection
-    private var warm: IntentAgentConnection?
-    private var closed = false
-
-    init(reusable: Bool, open: @escaping () throws -> IntentAgentConnection) {
-        self.reusable = reusable
-        self.open = open
-    }
-
-    func prepare() throws {
-        guard !closed, warm == nil else { return }
-        warm = try open()
-    }
-
-    func complete(
-        options: IntentModelSettings.Options, prompt: IntentDetectionPolicy.Prompt, message: String
-    ) async throws -> String {
-        guard !closed else { throw CancellationError() }
-        let client: IntentAgentConnection
-        if let warm, warm.canReuse {
-            client = warm
-        } else {
-            warm?.retire()
-            client = try open()
-        }
-        if reusable {
-            warm = client
-        } else {
-            warm = nil
-            warm = try? open()
-        }
-        defer { if !reusable { client.close() } }
-        return try await client.complete(
-            options: options, instructions: prompt.instructions, schema: (prompt.name, prompt.schema),
-            messages: [message]
-        ).text
-    }
-
-    func close() {
-        closed = true
-        warm?.close()
-        warm = nil
     }
 }

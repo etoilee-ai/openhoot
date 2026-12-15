@@ -45,7 +45,7 @@ package final class CoreEngine {
     package var makeReviewTranscriber: (() throws -> ReviewSpeechSession.Transcribe?)?
     /// A model that hears an idle reply while it is spoken; nil when replies are heard only whole.
     package var makeReplyTranscription: (() throws -> ReviewSpeechSession.OpenTranscription?)?
-    /// The judge of spoken replies to a card, with the selected intent model.
+    /// Classifies explicit approvals and built-in waiting controls when a model is available.
     package var openReplyJudge: (() throws -> SpokenReplyJudge)?
     var speechReview: ReviewSpeechSession?
     package let ledger = TaskLedger()

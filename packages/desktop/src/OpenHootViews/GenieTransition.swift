@@ -257,7 +257,7 @@ package final class GenieTransition {
         let rect = CGRect(origin: .zero, size: size)
         let clip = NSBezierPath(roundedRect: rect, xRadius: 18, yRadius: 18)
         clip.addClip()
-        NSColor.black.setFill()
+        ResultPanelAppearance.backgroundColor.setFill()
         NSBezierPath(rect: rect).fill()
         let chromeHeight = min(chrome?.size.height ?? 0, size.height - 1)
         let page = CGRect(x: 0, y: 0, width: size.width, height: size.height - chromeHeight)

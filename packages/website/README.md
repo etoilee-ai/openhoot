@@ -23,7 +23,7 @@ Open the address printed by Next.js, usually `http://localhost:3000`. For a prod
 
 ## Statistics
 
-The production site counts page views and download requests. The [collector](server/analytics.ts) also accepts fixed-format events from Mac users who opt in. Set the sensitive, production-only variable `OPENHOOT_POSTHOG_PROJECT_740206_TOKEN` to the project token from [OpenHoot on PostHog US](https://us.posthog.com/project/740206/settings/project). Never use a personal API key or a public build variable. Missing configuration stops forwarding. Local and preview deployments skip collection. See [event definitions and checks](../../docs/guides/posthog.md).
+The production site counts page views and download requests. The [collector](server/analytics.ts) also accepts fixed-format events from Mac users with usage sharing enabled. Set the sensitive, production-only variable `OPENHOOT_POSTHOG_PROJECT_740206_TOKEN` to the project token from [OpenHoot on PostHog US](https://us.posthog.com/project/740206/settings/project). Never use a personal API key or a public build variable. Missing configuration stops forwarding. Local and preview deployments skip collection. See [event definitions and checks](../../docs/guides/posthog.md).
 
 ## Verify changes
 

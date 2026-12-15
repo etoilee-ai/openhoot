@@ -102,8 +102,8 @@ struct DictationBarView: View {
                     minHeight: DictationBarController.size.height,
                     maxHeight: DictationBarController.size.height
                 )
-                .background(Self.background, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.13)))
+                .background(Self.background, in: Capsule(style: .circular))
+                .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.13)))
                 .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
                 .fixedSize()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

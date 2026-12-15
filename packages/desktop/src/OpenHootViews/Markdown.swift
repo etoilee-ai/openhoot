@@ -291,7 +291,7 @@ package struct MarkdownView: View {
     private func markView(_ mark: MarkdownBlock.Mark) -> some View {
         switch mark {
         case .bullet: Circle().fill(muted).frame(width: 3.5, height: 3.5).offset(y: -3.5)
-        case .checked: StrokeIcon(glyph: .check, color: Palette.done)
+        case .checked: StrokeIcon(glyph: .check, color: native ? MainTheme.done : Palette.done)
         case .unchecked: Circle().stroke(muted, lineWidth: 1.2).frame(width: 8, height: 8)
         case .number(let digits):
             Text("\(digits).").foregroundStyle(muted).monospacedDigit().fixedSize()

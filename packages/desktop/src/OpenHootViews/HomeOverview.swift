@@ -110,7 +110,7 @@ struct HomeStats: View {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 ForEach(parts.indices, id: \.self) { index in
                     Text(parts[index].0).font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(.white).monospacedDigit()
+                        .foregroundStyle(MainTheme.text).monospacedDigit()
                     if !parts[index].1.isEmpty {
                         Text(parts[index].1).font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(MainTheme.muted)
@@ -226,9 +226,9 @@ struct HomeShortcutCard: View {
     private func keyCap(_ text: String, word: Bool) -> some View {
         Text(text).font(.system(size: 15, weight: word ? .medium : .semibold)).lineLimit(1)
             .fixedSize().padding(.horizontal, 14).frame(height: 38)
-            .background(MainTheme.active, in: RoundedRectangle(cornerRadius: 9))
+            .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(MainTheme.strongLine))
-            .shadow(color: .black.opacity(0.5), radius: 0, y: 1)
+            .shadow(color: .black.opacity(0.12), radius: 0, y: 1)
     }
 }
 

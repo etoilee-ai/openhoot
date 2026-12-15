@@ -9,9 +9,36 @@ import Testing
 @testable import OpenHootViews
 
 /// Home (owner 2026-12-02): the window opens on it, its numbers count dictation on this Mac
-/// only. The current session summary is separate from the saved totals.
+/// only.
 @Suite @MainActor
 struct HomeOverviewTests {
+    @Test func idleWaveStaysVisibleOnTheLightStage() throws {
+        let size = CGSize(width: 750, height: 330)
+        let view = MainTheme.stage.overlay { CaptureParticles.stageGlow }.overlay {
+            Canvas { graphics, bounds in
+                var frame = CaptureParticleFrame()
+                frame.stage = CGRect(origin: .zero, size: bounds)
+                CaptureParticleRenderer.draw(frame, in: &graphics)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        let host = NSHostingView(rootView: view)
+        host.frame.size = size
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try renderPreview("home-idle-wave", in: host)
+        // Sample the wave away from the title and the Start button, at any display scale.
+        let mid = bitmap.pixelsHigh / 2
+        let columns = Array(stride(from: 0, to: bitmap.pixelsWide, by: 4))
+        let visible = columns.filter { x in
+            (mid - 32..<mid + 32).contains { y in
+                guard let dot = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return dot.redComponent < 0.68 && dot.blueComponent - dot.redComponent > 0.12
+            }
+        }
+        #expect(visible.count > columns.count / 6)
+    }
+
     private func defaults() -> UserDefaults {
         let name = "openhoot.tests.home.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
@@ -39,61 +66,6 @@ struct HomeOverviewTests {
         #expect(reopened.words == 12 && reopened.seconds == 4)
         let stored = defaults.dictionaryRepresentation().values.compactMap { $0 as? String }
         #expect(!stored.contains { $0.contains("活跃") }, "The words themselves are not kept")
-    }
-
-    @Test func sessionOutcomesCountOnceAndDoNotPersist() {
-        let storage = defaults()
-        let tally = OpenHootInputTally(defaults: storage)
-        let attempt = tally.beginAttempt()
-        var transcript = DictationTranscript(text: "private", ended: true, id: "never-saved")
-        transcript.recognitionMS = 42
-        transcript.polishFailed = true
-        attempt.finish(.inserted, transcript: transcript)
-        attempt.finish(.timeout)
-        for outcome in [DictationStatistics.Outcome.copied, .unconfirmed, .empty, .copyFailed, .cancelled] {
-            tally.beginAttempt().finish(outcome)
-        }
-        let stats = tally.statistics
-        #expect(stats.count == 6)
-        #expect(stats.attempts == 5)
-        #expect(stats.delivered == 2)
-        #expect(stats.failures == 1)
-        #expect(stats.recognition?.median == 42)
-        #expect(stats.polish == nil && stats.polishFailures == 1)
-        #expect(tally.words == 0)
-        #expect(OpenHootInputTally(defaults: storage).statistics.count == 0)
-    }
-
-    @Test func sessionTimingsUseOnlyTheLatestHundredSamples() {
-        let tally = OpenHootInputTally(defaults: defaults())
-        tally.beginAttempt().finish(.cancelled)
-        for i in 1...100 {
-            var value = DictationTranscript(text: "", ended: true)
-            value.recognitionMS = i
-            value.polishMS = i == 1 ? 0 : nil
-            tally.beginAttempt().finish(.copied, transcript: value)
-        }
-        #expect(tally.statistics.count == 100)
-        #expect(tally.statistics.count(.cancelled) == 0)
-        #expect(tally.statistics.recognition?.median == 51)
-        #expect(tally.statistics.recognition?.p95 == 95)
-        #expect(tally.statistics.polish?.count == 1)
-        #expect(tally.statistics.polish?.median == 0)
-    }
-
-    @Test func emptyOrInvalidSamplesDoNotImplyZeroLatencyOrSuccess() {
-        let tally = OpenHootInputTally(defaults: defaults())
-        tally.beginAttempt().finish(.cancelled)
-        #expect(tally.statistics.attempts == 0)
-        var value = DictationTranscript(text: "", ended: true, failed: true)
-        value.recognitionMS = -1
-        tally.beginAttempt().finish(.recognitionFailed, transcript: value)
-        tally.beginAttempt().finish(.timeout)
-        tally.beginAttempt().finish(.captureFailed)
-        #expect(tally.statistics.attempts == 3)
-        #expect(tally.statistics.failures == 3)
-        #expect(tally.statistics.delivered == 0)
-        #expect(tally.statistics.recognition == nil)
     }
 
     @Test func savedTimeIsTypingAtFortyLessSpeakingNeverBelowZero() {

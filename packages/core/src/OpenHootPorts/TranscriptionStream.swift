@@ -18,8 +18,6 @@ package protocol TranscriptionStream: AnyObject {
     /// Time in recognition calls, excluding idle microphone time. Absent when unavailable.
     var recognitionTime: Duration? { get }
     var onTokens: ([SpeechToken]) -> Void { get set }
-    /// Only microphone speech eligible for live review, excluding system audio.
-    var onLiveTokens: (([SpeechToken]) -> Void)? { get set }
     var onFailure: (CaptureProblem) -> Void { get set }
     /// The local model is ready to process audio.
     var onReady: () -> Void { get set }

@@ -143,10 +143,10 @@ launch() {
   done
   printf '%s\n' "$PID" > "$RUN/pid"
   echo "pid=$PID" >> "$EVIDENCE/run.txt"
-  # After onboarding the main window stays closed. The status item exists on both launch paths.
-  if ! "$(ax_tool)" wait "$PID" AXMenuBarItem "OpenHoot" 30 > "$EVIDENCE/ready.txt"; then
+  # After onboarding the main window stays closed. Both launch paths install the application menu.
+  if ! "$(ax_tool)" wait "$PID" AXMenuBarItem "OpenHoot Dev" 30 > "$EVIDENCE/ready.txt"; then
     journal "launch not ready"
-    die "pid $PID never showed the OpenHoot status item; run: $0 doctor"
+    die "pid $PID never installed the OpenHoot Dev application menu; run: $0 doctor"
   fi
   "$(ax_tool)" front > "$EVIDENCE/front-after-launch.txt"
   journal "ready pid=$PID $(cat "$EVIDENCE/ready.txt")"

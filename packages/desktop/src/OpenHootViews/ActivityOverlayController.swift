@@ -191,13 +191,16 @@ package final class ActivityOverlayController {
     }
 
     package func hide() {
+        model.islandVisible = false
         actions.setIslandVisible(false)
         actions.dismiss()
         panel.orderOut(nil)
     }
 
     private func updateVisibility() {
-        actions.setIslandVisible(panel.isVisible && panel.occlusionState.contains(.visible))
+        let visible = panel.isVisible && panel.occlusionState.contains(.visible)
+        model.islandVisible = visible
+        actions.setIslandVisible(visible)
     }
 
     private func showMenu(for event: NSEvent) -> Bool {

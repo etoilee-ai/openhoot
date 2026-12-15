@@ -113,6 +113,7 @@ final class GenerativeResultWindowTests: XCTestCase {
         let panel = BorderlessResultPanel(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
         defer { panel.close() }
         XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(panel.appearance?.name, .aqua)
         XCTAssertEqual(panel.level, .normal)
         XCTAssertFalse(panel.isFloatingPanel)
         XCTAssertFalse(panel.styleMask.contains(.nonactivatingPanel))

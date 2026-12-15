@@ -42,9 +42,15 @@ func frame(_ element: AXUIElement) -> String? {
     else { return nil }
     var point = CGPoint.zero
     var extent = CGSize.zero
-    AXValueGetValue(position as! AXValue, .cgPoint, &point)
-    AXValueGetValue(size as! AXValue, .cgSize, &extent)
-    return "\(Int(point.x)),\(Int(point.y)),\(Int(extent.width))x\(Int(extent.height))"
+    // Hidden controls can report coordinates outside the range of Int during a modal alert.
+    guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+        AXValueGetValue(position as! AXValue, .cgPoint, &point),
+        AXValueGetValue(size as! AXValue, .cgSize, &extent),
+        let x = Int(exactly: point.x.rounded(.towardZero)), let y = Int(exactly: point.y.rounded(.towardZero)),
+        let width = Int(exactly: extent.width.rounded(.towardZero)),
+        let height = Int(exactly: extent.height.rounded(.towardZero))
+    else { return nil }
+    return "\(x),\(y),\(width)x\(height)"
 }
 
 /// Window buttons carry no title, so their subrole (AXCloseButton, AXMinimizeButton) also names them.
@@ -83,11 +89,18 @@ func application(_ argument: String) -> AXUIElement {
     return element
 }
 
-/// Windows and the status item; the app's main menu bar is AppKit boilerplate and is skipped.
+/// Only inspect the app and Window menus. The system Apple menu is outside this run.
+func appMenus(_ app: AXUIElement) -> [AXUIElement] {
+    guard let bar = attribute(app, kAXMenuBarAttribute) else { return [] }
+    return children(bar as! AXUIElement).filter { item in
+        guard let title = string(item, kAXTitleAttribute) else { return false }
+        return ["OpenHoot Dev", "Window", "窗口"].contains(title)
+    }
+}
+
 func roots(_ app: AXUIElement) -> [AXUIElement] {
-    var result = (attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
-    if let extras = attribute(app, "AXExtrasMenuBar") { result.append(extras as! AXUIElement) }
-    return result
+    let windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+    return windows + appMenus(app)
 }
 
 func walk(_ element: AXUIElement, depth: Int, limit: Int, visit: (AXUIElement, Int) -> Bool) -> Bool {
@@ -110,14 +123,6 @@ func find(_ app: AXUIElement, role: String, name: String) -> AXUIElement? {
         if hit { return found }
     }
     return nil
-}
-
-func statusMenu(_ app: AXUIElement) -> (item: AXUIElement, menu: AXUIElement?) {
-    guard let extras = attribute(app, "AXExtrasMenuBar"), let item = children(extras as! AXUIElement).first else {
-        fail("The process has no status item")
-    }
-    let menu = children(item).first { string($0, kAXRoleAttribute) == kAXMenuRole }
-    return (item, menu)
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -171,27 +176,14 @@ case "press" where arguments.count == 4:
     print("pressed " + line(element))
 case "menu" where arguments.count >= 2:
     let app = application(arguments[1])
-    let opened = statusMenu(app)
-    // Opening a status menu enters AppKit's menu tracking; the AXPress reply can time out while the
-    // menu stays open, so poll for its items instead of trusting the result code.
-    AXUIElementSetMessagingTimeout(opened.item, 1)
-    _ = AXUIElementPerformAction(opened.item, kAXPressAction as CFString)
-    var menu: AXUIElement?
-    let deadline = Date().addingTimeInterval(5)
-    while menu == nil, Date() < deadline {
-        menu = statusMenu(app).menu.flatMap { children($0).isEmpty ? nil : $0 }
-        if menu == nil { Thread.sleep(forTimeInterval: 0.1) }
+    let items = appMenus(app).flatMap(children).flatMap(children).filter {
+        string($0, kAXRoleAttribute) == kAXMenuItemRole
     }
-    guard let menu else { fail("The status menu did not open") }
-    let items = children(menu).filter { string($0, kAXRoleAttribute) == kAXMenuItemRole }
+    guard !items.isEmpty else { fail("The app menus are unavailable") }
     for item in items { print(line(item)) }
-    guard arguments.count > 2 else {
-        _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-        exit(0)
-    }
+    guard arguments.count > 2 else { exit(0) }
     guard let target = items.first(where: { names($0).contains(arguments[2]) }) else {
-        _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-        fail("No status menu item \"\(arguments[2])\"")
+        fail("No application or Window menu item \"\(arguments[2])\"")
     }
     AXUIElementSetMessagingTimeout(target, 2)
     let result = AXUIElementPerformAction(target, kAXPressAction as CFString)

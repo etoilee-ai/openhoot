@@ -87,7 +87,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
             rootView: TranscriptionModelSettings(models: models, onboarding: true).font(.system(size: 14))
                 .foregroundStyle(MainTheme.text).padding(20).frame(width: 640, height: 500, alignment: .top)
                 .background(MainTheme.side)
-                .environment(\.colorScheme, .dark).environment(\.accessibilityEnabled, true))
+                .environment(\.colorScheme, .light).environment(\.accessibilityEnabled, true))
         let window = NSWindow(
             contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered,
             defer: false)
@@ -1908,9 +1908,9 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         }
         let host = NSHostingView(
             rootView: page.padding(12).frame(width: 534, height: 680, alignment: .top)
-                .foregroundStyle(MainTheme.text).background(MainTheme.panel).environment(\.colorScheme, .dark)
+                .foregroundStyle(MainTheme.text).background(MainTheme.panel).environment(\.colorScheme, .light)
                 .environment(\.accessibilityEnabled, true))
-        host.appearance = NSAppearance(named: .darkAqua)
+        host.appearance = NSAppearance(named: .aqua)
         let size = host.fittingSize
         XCTAssertLessThanOrEqual(size.width, 536)
         XCTAssertGreaterThan(size.height, 300)

@@ -3,6 +3,7 @@ import OpenHootPorts
 import OpenHootTelemetry
 import XCTest
 
+import enum OpenHootContracts.CoreMessage
 import struct OpenHootContracts.CoreProblem
 import struct OpenHootContracts.ReviewSpeechCard
 import struct OpenHootContracts.TaskScreen
@@ -172,7 +173,71 @@ final class CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testReviewSpeechUsesLiveEndpointsJudgesEachReplyAndScopesIdleClipsToTheirOwner()
+    func testTaskQuestionsForwardTheFirstNonemptyReplyWithoutOpeningAnIntentModel() async throws {
+        let fixture = try Fixture()
+        let core = try CoreEngine(
+            config: fixture.config, detection: { _ in [] }, streamFactory: { TestStream() })
+        let client = UUID()
+        let replies = MessageBuffer()
+        core.connect(id: client, send: replies.append)
+        core.openReplyJudge = {
+            XCTFail("Agent questions must not depend on the intent CLI")
+            throw CoreFailure("No model")
+        }
+        for (options, answer) in [
+            ([], "帮我把上海的邮政编码填一下。"),
+            (["公司", "家里"], "第二个，地址改成刚才那个。"),
+            ([], "为什么需要这个？"),
+            ([], "先别填。"),
+        ] {
+            let id = UUID()
+            let card = ReviewSpeechCard(
+                kind: .question, text: "请提供电话、地址和邮编。", options: options, freeAnswer: true)
+            var clips = 0
+            core.makeReviewTranscriber = {
+                { _ in
+                    clips += 1
+                    return [SpeechToken(text: clips == 1 ? "  " : answer, isFinal: true, startMS: 0, endMS: 90)]
+                }
+            }
+            core.send(id: client, command: .reviewSpeechStart(id: id, capturing: false, card: card))
+            func events() throws -> [[String: Any]] {
+                try replies.objects().filter { $0["id"] as? String == id.uuidString }
+            }
+            for expectedCount in [1, 3] {
+                core.send(id: client, command: .reviewSpeechClip(id: id, pcm: Data(count: 3200)))
+                try await until { (try? events().count) == expectedCount }
+            }
+            core.send(id: client, command: .reviewSpeechClip(id: id, pcm: Data(count: 3200)))
+            await Task.yield()
+            let sent = try events()
+            XCTAssertEqual(clips, 2)
+            XCTAssertEqual(sent.compactMap { $0["decision"] as? String }, ["answer"])
+            XCTAssertEqual(sent.last?["text"] as? String, answer)
+            XCTAssertEqual(sent.last?["type"] as? String, "review.speech.decision")
+        }
+        await core.shutdown()
+    }
+
+    func testLegacyReviewDecisionsDeliverTheTranscriptAsAReply() throws {
+        let id = UUID()
+        for value in ["unclear", "unavailable", "answer"] {
+            let data = try jsonData([
+                "type": "review.speech.decision", "id": id.uuidString,
+                "text": "先改一下", "decision": value,
+            ])
+            let message = try JSONDecoder().decode(CoreMessage.self, from: data)
+            guard case .reviewSpeechDecision(let received, let text, .answer) = message else {
+                return XCTFail("Missing reply")
+            }
+            XCTAssertEqual(received, id)
+            XCTAssertEqual(text, "先改一下")
+            XCTAssertEqual(try jsonObject(JSONEncoder().encode(message))["decision"] as? String, "answer")
+        }
+    }
+
+    @MainActor
+    func testReviewSpeechIsolatedFromDictationAndScopedToItsOwner()
         async throws
     {
         let fixture = try Fixture()
@@ -222,7 +287,7 @@ final class CoreTests: XCTestCase {
                 judge: { seen, heard in
                     XCTAssertEqual(seen, ReviewSpeechCard(kind: .confirmation, text: "发送邮件"))
                     judged.append(heard)
-                    return heard.hasPrefix("确认") ? .confirm : .unclear
+                    return heard.hasPrefix("确认") ? .confirm : .cancel
                 }, close: { closed += 1 })
         }
         var files = 0
@@ -236,39 +301,40 @@ final class CoreTests: XCTestCase {
         core.send(id: client, command: .dictationStart(id: nil))
         try await until { stream.started }
         core.audio(id: client, data: Data(count: 32_000))
-        let publishLive = try XCTUnwrap(stream.onLiveTokens)
-        publishLive([SpeechToken(text: "不要", isFinal: true, startMS: 10, endMS: 200)])
-        try start(live, capturing: true)
-        core.audio(id: client, data: Data(count: 64_000))
-        let end = SpeechToken(text: "<end>", isFinal: true)
+        // A dedicated reply can never share dictation, even for a client that asks for it.
         let command = SpeechToken(text: "确认发送。", isFinal: true, startMS: 1200, endMS: 1600)
-        publishLive([command, end])  // the rest of the sentence that started before review
-        publishLive([SpeechToken(text: "确认发送", isFinal: true, startMS: 100, endMS: 500), end])
-        publishLive([SpeechToken(text: "确认发送", isFinal: false, startMS: 1700, endMS: 2100), end])
-        stream.onTokens([command, end])  // ordinary transcript updates alone cannot approve a review
+        let end = SpeechToken(text: "<end>", isFinal: true)
+        try start(live, capturing: true)
+        try start(UUID())
+        XCTAssertNil(core.speechReview)
+        stream.onTokens([command, end])
         XCTAssertEqual(try texts(live, in: replies), [])
-        publishLive([command])
-        XCTAssertEqual(try texts(live, in: replies), [])
-        publishLive([end])
-        XCTAssertEqual(try texts(live, in: replies), ["确认发送。"])
-        try await until { (try? decisions(live, in: replies)) == ["确认发送。: confirm"] }
+        XCTAssertEqual(try decisions(live, in: replies), [])
         XCTAssertEqual(try texts(live, in: others), [])
+        XCTAssertTrue(judged.isEmpty)
         XCTAssertEqual(files, 0)
-        core.send(id: client, command: .reviewSpeechStop(id: live))
-        XCTAssertEqual(closed, 1)
-        publishLive([command, end])
-        XCTAssertEqual(try texts(live, in: replies).count, 1)
         core.send(id: client, command: .captureStop)
         try await until { stream.closed }
 
         let pcm = Data(repeating: 1, count: 3200).base64EncodedString()
+        try start(live, capturing: true)
+        XCTAssertNil(core.speechReview)
+        let approval = UUID()
+        let idleTranscriber = core.makeReviewTranscriber
+        core.makeReviewTranscriber = { { _ in [command] } }
+        try start(approval)
+        try send(["type": "review.speech.clip", "id": approval.uuidString, "pcm": pcm], from: client)
+        try await until { (try? decisions(approval, in: replies)) == ["确认发送。: confirm"] }
+        core.send(id: client, command: .reviewSpeechStop(id: approval))
+        XCTAssertEqual(closed, 1)
+        core.makeReviewTranscriber = idleTranscriber
         try start(idle)
         try send(["type": "review.speech.clip", "id": idle.uuidString, "pcm": pcm], from: other)
         try send(["type": "review.speech.clip", "id": live.uuidString, "pcm": pcm], from: client)
         try send(["type": "review.speech.clip", "id": idle.uuidString, "pcm": pcm], from: client)
         try await until { (try? texts(idle, in: replies).count) == 1 }
         XCTAssertEqual(try texts(idle, in: replies), ["取消发送。"])
-        try await until { (try? decisions(idle, in: replies)) == ["取消发送。: unclear"] }
+        try await until { (try? decisions(idle, in: replies)) == ["取消发送。: cancel"] }
         XCTAssertEqual(judged, ["确认发送。", "取消发送。"])
         XCTAssertEqual(files, 1)
         for (error, retryable) in [
@@ -284,7 +350,7 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(event["retryable"] as? Bool ?? false, retryable)
             XCTAssertNil(event["text"])
         }
-        // A model that fails leaves the card to its buttons; without a model the card is not heard.
+        // Model errors never grant approval, even when the words sound affirmative.
         let failing = UUID()
         core.makeReviewTranscriber = { { _ in [command] } }
         core.openReplyJudge = {
@@ -293,30 +359,13 @@ final class CoreTests: XCTestCase {
         try start(failing)
         try send(
             ["type": "review.speech.clip", "id": failing.uuidString, "pcm": pcm], from: client)
-        try await until { (try? decisions(failing, in: replies)) == ["确认发送。: unavailable"] }
+        try await until { (try? decisions(failing, in: replies)) == ["确认发送。: answer"] }
         let unjudged = UUID()
         core.openReplyJudge = { throw CoreFailure("No model") }
         try start(unjudged)
-        let refusal = try XCTUnwrap(
-            replies.objects().first { $0["id"] as? String == unjudged.uuidString })
-        XCTAssertEqual(refusal["type"] as? String, "review.speech.result")
-        XCTAssertNil(refusal["text"])
-        // A failed background launch also ends listening without waiting for a first utterance.
-        let unavailable = UUID()
-        core.openReplyJudge = {
-            SpokenReplyJudge(
-                preparation: Task { throw CoreFailure("CLI unavailable") },
-                judge: { _, _ in
-                    XCTFail("No reply should be judged")
-                    return .unavailable
-                }, close: {})
-        }
-        try start(unavailable)
-        try await until { core.speechReview == nil }
-        let failedLaunch = try XCTUnwrap(
-            replies.objects().first { $0["id"] as? String == unavailable.uuidString })
-        XCTAssertEqual(failedLaunch["type"] as? String, "review.speech.result")
-        XCTAssertNil(failedLaunch["text"])
+        try send(["type": "review.speech.clip", "id": unjudged.uuidString, "pcm": pcm], from: client)
+        try await until { (try? decisions(unjudged, in: replies)) == ["确认发送。: answer"] }
+
         core.openReplyJudge = { SpokenReplyJudge(judge: { _, _ in .confirm }, close: {}) }
         var pending: CheckedContinuation<[SpeechToken], Never>?
         core.makeReviewTranscriber = { { _ in await withCheckedContinuation { pending = $0 } } }
@@ -333,7 +382,7 @@ final class CoreTests: XCTestCase {
 
     /// A local model hears an idle reply while it is spoken: the card gets its words as they come,
     /// and the words it heard are the reply, with no second transcription. Audio out of order falls
-    /// back to transcribing the whole clip. During a capture the provider's guess is shown too.
+    /// back to transcribing the whole clip. A new capture closes the card's audio session.
     @MainActor
     func testReviewSpeechSendsAReplysWordsAsTheyCome() async throws {
         let fixture = try Fixture()
@@ -447,17 +496,20 @@ final class CoreTests: XCTestCase {
         try await until { cancelled == 2 }
         XCTAssertEqual(opened, 3)
 
-        // During a capture the card shows the provider's current guess.
-        core.send(id: client, command: .dictationStart(id: nil))
+        // A new request owns its audio. The old review receives no words from it.
+        let interrupted = UUID()
+        try start(interrupted)
+        XCTAssertNotNil(core.speechReview)
+        core.send(id: client, command: .openHootTaskStart(id: nil))
         try await until { stream.started }
-        core.audio(id: client, data: Data(count: 32_000))
+        XCTAssertNil(core.speechReview)
         let live = UUID()
         try start(live, capturing: true)
-        let publishLive = try XCTUnwrap(stream.onLiveTokens)
-        publishLive([SpeechToken(text: "确认", isFinal: false, startMS: 1100)])
-        publishLive([SpeechToken(text: "早先", isFinal: false, startMS: 10)])
-        publishLive([SpeechToken(text: "确认。", isFinal: true, startMS: 1100, endMS: 1500)])
-        XCTAssertEqual(try partials(live), ["|确认", "确认。|"])
+        XCTAssertNil(core.speechReview)
+        stream.emit("新建任务")
+        XCTAssertEqual(try partials(live), [])
+        XCTAssertEqual(try texts(interrupted), [])
+        XCTAssertEqual(try texts(live), [])
         core.send(id: client, command: .captureStop)
         try await until { stream.closed }
         await core.shutdown()

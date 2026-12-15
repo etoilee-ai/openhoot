@@ -25,37 +25,20 @@ extension CoreEngine {
         switch command {
         case .reviewSpeechStart(let reviewID, let capturing, let card):
             guard let reply = clients[id] else { return }
-            let ownsCapture = active?.capturing == true && active?.owner == id
-            let transcribe = capturing ? nil : try? makeReviewTranscriber?()
-            guard makeReviewTranscriber != nil,
-                capturing ? ownsCapture : (active?.capturing != true && transcribe != nil),
-                speechReview == nil || speechReview?.owner == id
+            // Even an older client must never route dictation or a new task into a reply.
+            guard !capturing, active?.capturing != true,
+                speechReview == nil || speechReview?.owner == id,
+                let transcribe = try? makeReviewTranscriber?()
             else {
                 reply(.reviewSpeechResult(id: reviewID, text: nil))
                 return
             }
             stopSpeechReview()
-            // Only a model judges a reply; without one the card takes only its buttons.
-            guard let judge = try? openReplyJudge?() else {
-                reply(.reviewSpeechResult(id: reviewID, text: nil))
-                return
-            }
-            let review = ReviewSpeechSession(
-                owner: id, id: reviewID, card: card, judge: judge,
-                captureStartMS: capturing ? Double(diagnostics.audioBytes) / 32 : nil,
-                discardOpenUtterance: capturing && active?.hasOpenFinalSpeech == true,
-                transcribe: transcribe,
-                openTranscription: capturing ? nil : try? makeReplyTranscription?(), reply: reply)
-            speechReview = review
-            if let preparation = judge.preparation {
-                // Close only this card if its CLI cannot start. A newer card may already be listening.
-                Task { [weak self, weak review] in
-                    do { try await preparation.value } catch {
-                        guard let self, let review, self.speechReview === review else { return }
-                        self.stopSpeechReview(unavailable: true)
-                    }
-                }
-            }
+            // Only a built-in action needs classification. A missing judge still allows a reply.
+            let judge = card.needsDecision ? try? openReplyJudge?() : nil
+            speechReview = ReviewSpeechSession(
+                owner: id, id: reviewID, card: card, judge: judge, transcribe: transcribe,
+                openTranscription: try? makeReplyTranscription?(), reply: reply)
         case .reviewSpeechAudio(let reviewID, let pcm, let offset):
             guard let review = speechReview, review.id == reviewID, review.owner == id,
                 active?.capturing != true
@@ -160,9 +143,10 @@ extension CoreEngine {
             saveFeedback(taskID: taskID, revision: revision, choice: choice)
         case .captureAudioEvent(let event):
             if let run = active, run.owner == id, run.capturing { run.telemetry.audioEvent(event) }
-        case .taskReply(let taskID, let revision, let answer):
-            // OpenHoot's own question offers cancelling: that is the person's click, not speech.
-            let effects = ledger.reply(taskID, revision: revision, answer: answer)
+        case .taskReply(let taskID, let revision, let answer, let questionID, let kind):
+            // Only a built-in waiting control is handled locally. Other replies resume the agent.
+            let effects = ledger.reply(
+                taskID, revision: revision, answer: answer, questionID: questionID, replyKind: kind)
             handle(effects)
             archiveFinishedTasks()
         case .systemWoke: wakeups.checkpoint(.woke)

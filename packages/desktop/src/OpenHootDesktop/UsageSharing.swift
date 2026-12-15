@@ -3,28 +3,52 @@ import Observation
 import OpenHootContracts
 import OpenHootInterface
 
-/// An explicit grant in this version only. Older analytics preferences never enable sharing.
+/// Only a saved choice in this version enables sharing at launch.
 @MainActor @Observable
 package final class UsageSharing {
     private static let key = "openhoot.usageSharing.v1"
-    private struct Consent: Codable {
+    private static let draftOffKey = "openhoot.usageSharingDraftOff"
+
+    /// Existing enabled installations already store id, since, delivered and lastSessionID.
+    /// Clearing since stops reporting. Keep the same ID and remember the first delivery.
+    private struct Installation: Codable {
         let id: UUID
-        let since: Date
+        var since: Date?
         var delivered = false
-        // Matches the local exit marker only. Never included in a usage event.
         var lastSessionID: String?
+        // Older records always represented an active grant. Absence of this flag means returning.
+        var firstLaunchPending: Bool?
     }
 
     private let defaults: UserDefaults
     private let build: BuildInfo?
     private let makeTransport: () -> any UsageTransport
-    private var consent: Consent?
+    private var installation: Installation?
+    /// Local only. A late callback from a previous grant must not report after re-enabling.
+    @ObservationIgnored private var grantGeneration = 0
     private var sessionID: String?
     @ObservationIgnored private var transport: (any UsageTransport)?
     @ObservationIgnored package var onChange: ((UsageListener?) -> Void)?
 
     package var available: Bool { build != nil }
-    package var enabled: Bool { consent != nil }
+    package var enabled: Bool { installation?.since != nil }
+
+    /// The first-run checkbox is only a draft. An upgrade keeps the existing setting.
+    package var onboardingDefault: Bool {
+        enabled
+            || (available && !AppPreferences.onboardingCompleted(in: defaults)
+                && !defaults.bool(forKey: Self.draftOffKey))
+    }
+
+    /// Remember an unchecked box across a quit or permission restart. A draft never opts in.
+    package func rememberOnboardingChoice(_ checked: Bool) {
+        guard available, !AppPreferences.onboardingCompleted(in: defaults) else { return }
+        if checked {
+            defaults.removeObject(forKey: Self.draftOffKey)
+        } else {
+            defaults.set(true, forKey: Self.draftOffKey)
+        }
+    }
 
     package convenience init() {
         self.init(info: DesktopRuntime.info, defaults: .standard, makeTransport: { UsageConnection() })
@@ -44,29 +68,39 @@ package final class UsageSharing {
             return
         }
         self.build = build
-        if let data = defaults.data(forKey: Self.key) {
-            consent = try? JSONDecoder().decode(Consent.self, from: data)
+        if let data = defaults.data(forKey: Self.key),
+            let saved = try? JSONDecoder().decode(Installation.self, from: data)
+        {
+            installation = saved
+        } else {
+            installation = Installation(id: UUID(), firstLaunchPending: true)
+            save()
         }
     }
 
     package func start(sessionID: String, previousSessionID: String?) {
         guard self.sessionID == nil else { return }
         self.sessionID = sessionID
-        guard let consent else { return }
-        // The user can grant consent halfway through the session that left the marker.
-        let unclean = previousSessionID != nil && previousSessionID == consent.lastSessionID
+        guard enabled else { return }
+        let unclean = previousSessionID != nil && previousSessionID == installation?.lastSessionID
         begin(first: false)
         if unclean { record(.uncleanExit) }
     }
 
     package func setEnabled(_ value: Bool) {
-        guard available, value != enabled else { return }
+        guard available else { return }
+        defaults.removeObject(forKey: Self.draftOffKey)
+        guard value != enabled else { return }
+        grantGeneration += 1
         if value {
-            consent = Consent(id: UUID(), since: Date())
-            begin(first: true)
+            let first = installation?.firstLaunchPending == true
+            installation?.firstLaunchPending = false
+            installation?.since = Date()
+            begin(first: first)
         } else {
-            consent = nil
-            defaults.removeObject(forKey: Self.key)
+            installation?.since = nil
+            installation?.lastSessionID = nil
+            save()
             transport?.cancel()
             transport = nil
             onChange?(nil)
@@ -74,35 +108,34 @@ package final class UsageSharing {
     }
 
     private func save() {
-        if let consent, let data = try? JSONEncoder().encode(consent) {
+        if let installation, let data = try? JSONEncoder().encode(installation) {
             defaults.set(data, forKey: Self.key)
         }
     }
 
     private func begin(first: Bool) {
-        consent?.lastSessionID = sessionID
+        guard enabled else { return }
+        installation?.lastSessionID = sessionID
         save()
-        guard let consent else { return }
         transport = makeTransport()
-        // A completion from before opt-in or from a previous grant cannot use the new identifier.
-        onChange? { [weak self, id = consent.id] event in
-            guard let self, self.consent?.id == id else { return }
+        onChange? { [weak self, generation = grantGeneration] event in
+            guard let self, generation == self.grantGeneration else { return }
             self.record(event)
         }
         record(.launch(first: first, onboarding: !AppPreferences.onboardingCompleted(in: defaults)))
     }
 
     package func crash(periodStarted: Date) {
-        guard let consent, periodStarted >= consent.since else { return }
+        guard let since = installation?.since, periodStarted >= since else { return }
         record(.crash)
     }
 
     package func record(_ event: UsageEvent) {
-        guard let grant = consent, let transport, let build,
+        guard let installation, installation.since != nil, let transport, let build,
             let version = build.version, let number = build.buildNumber, let channel = build.releaseChannel
         else { return }
         var fields: [String: Any] = [
-            "id": grant.id.uuidString.lowercased(), "release_channel": channel.rawValue,
+            "id": installation.id.uuidString.lowercased(), "release_channel": channel.rawValue,
             "app_version": version, "build_number": number,
         ]
         switch event {
@@ -123,10 +156,10 @@ package final class UsageSharing {
             if let recognition, (0...3_600_000).contains(recognition) { fields["recognition_ms"] = recognition }
             if let polish, (0...3_600_000).contains(polish) { fields["polish_ms"] = polish }
             fields["polish_failed"] = fallback
-            let first = !grant.delivered && (outcome == .inserted || outcome == .copied)
+            let first = !installation.delivered && (outcome == .inserted || outcome == .copied)
             fields["first_delivery"] = first
             if first {
-                consent?.delivered = true
+                self.installation?.delivered = true
                 save()
             }
         case .request(let handled):

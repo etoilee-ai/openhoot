@@ -133,6 +133,7 @@ package struct ActivityOverlayView: View {
         .opacity(model.showsIsland ? 1 : 0)
         .allowsHitTesting(model.showsIsland)
         .accessibilityHidden(!model.showsIsland)
+        .environment(\.colorScheme, .dark)
         .environment(\.locale, language.locale)
         .environment(\.replyMeter, meter)
         .id(language)

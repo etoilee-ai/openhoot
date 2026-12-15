@@ -2,6 +2,7 @@ import Foundation
 import OpenHootConnectorContracts
 import OpenHootContracts
 import OpenHootInterface
+import OpenHootPresentation
 import XCTest
 
 @testable import OpenHootDesktop
@@ -38,102 +39,117 @@ final class SpokenReplyTests: XCTestCase {
         XCTAssertEqual(mic.stops, 2)
     }
 
-    /// The core says what it heard, then what the model made of it; only a decision for the card
-    /// on show reaches it (owner 2026-12-04).
     @MainActor
-    func testConfirmationSwitchesFromLiveSonioxToAnIdleClipAndRejectsLateReplies() async throws {
-        let mic = TestMicrophone()
-        let listener = SpokenReplyListener(microphone: AudioInputCoordinator(mic))
-        var messages: [AppMessage] = []
-        var decided: [String] = []
-        listener.send = { messages.append($0) }
-        listener.onDecision = { decision, text, card in
-            decided.append("\(card) \(text) \(decision)")
-        }
-        listener.connected = true
-        listener.input = .capture
-        let draft = ReplyCard.confirmation(UUID())
-        let before = AudioSampleBoundary.now
-        listener.begin(draft, context: confirmation)
-        let quiet = Data(count: Wire.frameBytes)
-        for _ in 0..<4 { listener.captured(SampledAudioFrame(bytes: quiet, sampledAt: before, level: 0)) }
-        XCTAssertTrue(messages.isEmpty)
-        for _ in 0..<4 {
-            listener.captured(SampledAudioFrame(bytes: quiet, sampledAt: AudioSampleBoundary.now, level: 0))
-        }
-        guard case .reviewSpeechStart(let live, true, let card) = messages.last else {
-            return XCTFail("Missing live review")
-        }
-        XCTAssertEqual(card, confirmation)
-        listener.result("好的发吧。", session: live)
-        XCTAssertEqual(listener.state, .judging("好的发吧。"))
-        XCTAssertTrue(decided.isEmpty)
-        listener.decided("好的发吧。", .confirm, session: live)
-        XCTAssertEqual(decided, ["\(draft) 好的发吧。 confirm"])
-        XCTAssertEqual(listener.state, .heard("好的发吧。"))
-        XCTAssertFalse(mic.started)
-
-        listener.input = .idle
-        for _ in 0..<100 where !mic.started { try await Task.sleep(for: .milliseconds(5)) }
+    private func emitReply(_ mic: TestMicrophone) async throws {
+        for _ in 0..<100 where !mic.started { try await Task.sleep(for: .milliseconds(2)) }
         XCTAssertTrue(mic.started)
-        listener.result("确认。", session: live)
-        listener.decided("确认。", .confirm, session: live)
-        XCTAssertEqual(decided.count, 1)
+        let quiet = Data(count: Wire.frameBytes)
         for frame in Array(repeating: quiet, count: 4) + [Data(repeating: 16, count: Wire.frameBytes)]
             + Array(repeating: quiet, count: 8)
         {
             mic.emit(frame)
-            try await Task.sleep(for: .milliseconds(2))
         }
-        guard case .reviewSpeechClip(let clip, let pcm) = messages.last else { return XCTFail("Missing idle clip") }
-        XCTAssertNotEqual(clip, live)
-        XCTAssertEqual(pcm.count, 10 * Wire.frameBytes)
-        listener.result("算了。", session: clip)
-        listener.decided("算了。", .cancel, session: clip)
-        XCTAssertEqual(decided, ["\(draft) 好的发吧。 confirm", "\(draft) 算了。 cancel"])
-        listener.begin(nil, context: nil)
-        listener.result("确认。", session: clip)
-        listener.decided("确认。", .confirm, session: clip)
-        XCTAssertEqual(decided.count, 2)
-        XCTAssertFalse(mic.started)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 
-    /// A question leaves a spoken task's speech to the detector: it listens only between captures,
-    /// and says it listens again once the capture ends. Nothing listens while OpenHoot reads aloud
-    /// (owner 2026-12-04). A card the model has nothing to read about is not listened to.
     @MainActor
-    func testAQuestionListensOnlyBetweenCaptures() async throws {
+    func testConfirmationPausesDuringCaptureAndRejectsStaleReplies() async throws {
+        let mic = TestMicrophone()
+        let input = AudioInputCoordinator(mic)
+        let listener = SpokenReplyListener(microphone: input)
+        defer { listener.begin(nil, context: nil) }
+        var clips: [UUID] = []
+        var starts: [UUID] = []
+        var stopped: [UUID] = []
+        var decided: [ReviewSpeechDecision] = []
+        listener.send = {
+            switch $0 {
+            case .reviewSpeechStart(let id, let capturing, let card):
+                XCTAssertFalse(capturing)
+                XCTAssertEqual(card, self.confirmation)
+                starts.append(id)
+            case .reviewSpeechClip(let id, let pcm):
+                XCTAssertEqual(pcm.count, 10 * Wire.frameBytes)
+                clips.append(id)
+            case .reviewSpeechStop(let id): stopped.append(id)
+            default: break
+            }
+        }
+        listener.onDecision = { decision, _, _ in decided.append(decision) }
+        listener.connected = true
+        listener.input = .idle
+        listener.begin(.confirmation(UUID()), context: confirmation)
+        try await emitReply(mic)
+        let previous = try XCTUnwrap(clips.first)
+
+        // Dictation and spoken tasks take exclusive ownership. An existing clip or a delayed
+        // recognition result must not authorize anything after this switch.
+        let capture = input.capture()
+        listener.input = .capture
+        XCTAssertEqual(listener.state, .paused)
+        XCTAssertEqual(stopped, [previous])
+        var captured = 0
+        try capture.listen(
+            meter: LevelMeter(), onFrame: { _ in captured += 1 },
+            onFailure: { _ in XCTFail("Unexpected capture failure") })
+        try await emitReply(mic)
+        XCTAssertEqual(captured, 13)
+        XCTAssertEqual(starts, [previous])
+        XCTAssertEqual(clips, [previous])
+        listener.result("确认", session: previous)
+        listener.decided("确认", .confirm, session: previous)
+        XCTAssertTrue(decided.isEmpty)
+        capture.stop()
+
+        listener.input = .idle
+        try await emitReply(mic)
+        let current = try XCTUnwrap(clips.last)
+        XCTAssertNotEqual(current, previous)
+        XCTAssertEqual(starts, [previous, current])
+        listener.result("好的发吧。", session: current)
+        listener.decided("好的发吧。", .confirm, session: previous)
+        XCTAssertEqual(listener.state, .judging("好的发吧。"))
+        XCTAssertTrue(decided.isEmpty)
+        listener.decided("好的发吧。", .confirm, session: current)
+        XCTAssertEqual(listener.state, .heard("好的发吧。"))
+        XCTAssertEqual(decided, [.confirm])
+        XCTAssertFalse(mic.started)
+        listener.begin(nil, context: nil)
+        listener.decided("好的发吧。", .confirm, session: current)
+        XCTAssertEqual(decided, [.confirm])
+    }
+
+    @MainActor
+    func testEveryNewCardWaitsForAnIndependentCaptureToEnd() async throws {
         let mic = TestMicrophone()
         let listener = SpokenReplyListener(microphone: AudioInputCoordinator(mic))
         var messages: [AppMessage] = []
         listener.send = { messages.append($0) }
         listener.connected = true
         listener.input = .capture
-        listener.begin(.question(taskID: "a", revision: 2), context: question)
-        let quiet = Data(count: Wire.frameBytes)
-        for _ in 0..<8 {
-            listener.captured(SampledAudioFrame(bytes: quiet, sampledAt: AudioSampleBoundary.now, level: 0))
-        }
-        XCTAssertTrue(messages.isEmpty)
+        listener.begin(.confirmation(UUID()), context: confirmation)
         XCTAssertEqual(listener.state, .paused)
+        listener.begin(.question(.init(taskID: "a", revision: 2)), context: question)
+        XCTAssertEqual(listener.state, .paused)
+        XCTAssertTrue(messages.isEmpty)
+        XCTAssertFalse(mic.started)
         listener.input = .idle
-        for _ in 0..<100 where !mic.started { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(mic.started)
-        XCTAssertEqual(listener.state, .preparing)
-        for _ in 0..<100 where !mic.started { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(mic.started)
-        listener.begin(.question(taskID: "b", revision: 1), context: nil)
+        XCTAssertEqual(ReplyListening(listener.state), .preparing)
+        try await emitReply(mic)
+        guard case .reviewSpeechStart(_, false, let card) = messages.first else {
+            return XCTFail("Missing idle question review")
+        }
+        XCTAssertEqual(card, question)
+        XCTAssertEqual(ReplyListening(listener.state), .transcribing)
+        listener.begin(.question(.init(taskID: "b", revision: 1)), context: nil)
         XCTAssertFalse(mic.started)
         XCTAssertEqual(listener.state, .unavailable)
-        listener.begin(nil, context: nil)
-        XCTAssertFalse(mic.started)
     }
 
-    /// Only a clear reply decides the card. An unclear one is shown and OpenHoot keeps listening; one
-    /// the model could not judge, or not in time, leaves the card to its buttons until the person
-    /// asks to speak again (owner 2026-12-04).
     @MainActor
-    func testAnUnclearReplyKeepsListeningAndAnUnjudgedOneLeavesTheButtons() async throws {
+    func testIdleReplyTimeoutPassesTheTranscriptOnceWithoutApproval() async throws {
         let mic = TestMicrophone()
         let listener = SpokenReplyListener(judgeTimeout: .milliseconds(100), microphone: AudioInputCoordinator(mic))
         var clips: [UUID] = []
@@ -146,7 +162,10 @@ final class SpokenReplyTests: XCTestCase {
             default: break
             }
         }
-        listener.onDecision = { _, text, _ in decided.append(text) }
+        listener.onDecision = { decision, text, _ in
+            XCTAssertEqual(decision, .answer)
+            decided.append(text)
+        }
         listener.connected = true
         listener.input = .idle
         func waitFor(_ condition: () -> Bool) async throws {
@@ -156,55 +175,56 @@ final class SpokenReplyTests: XCTestCase {
             }
             XCTAssertTrue(condition())
         }
-        let quiet = Data(count: Wire.frameBytes)
-        func speak() async throws -> UUID {
-            try await waitFor { mic.started }
-            let prior = clips.count
-            for frame in Array(repeating: quiet, count: 4) + [
-                Data(repeating: 16, count: Wire.frameBytes)
-            ] + Array(repeating: quiet, count: 8) {
-                mic.emit(frame)
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            try await waitFor { clips.count > prior }
-            return try XCTUnwrap(clips.last)
-        }
         listener.begin(.confirmation(UUID()), context: confirmation)
-        let first = try await speak()
-        listener.result("等一下", session: first)
-        listener.decided("等一下", .unclear, session: first)
-        XCTAssertEqual(listener.state, .unclear("等一下"))
-        XCTAssertTrue(mic.started)
-        for _ in 0..<4 {
-            mic.emit(quiet)
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        XCTAssertEqual(listener.state, .unclear("等一下"), "Shown until the next reply is heard")
-
-        let second = try await speak()
-        XCTAssertEqual(second, first, "Still the same listening session")
-        listener.result("那个", session: second)
-        try await waitFor { listener.state == .failed("那个") }
+        try await emitReply(mic)
+        let session = try XCTUnwrap(clips.last)
+        let reply = "先别发，帮我修改一下。"
+        listener.result(reply, session: session)
+        XCTAssertFalse(mic.started, "Routing a final transcript needs no more audio")
+        listener.decided("确认", .confirm, session: session)
+        XCTAssertTrue(decided.isEmpty, "A decision for different words must not authorize this action")
+        try await waitFor { listener.state == .heard(reply) }
         XCTAssertFalse(mic.started)
-        XCTAssertEqual(stopped, [first])
-        listener.decided("那个", .confirm, session: second)
-        XCTAssertTrue(decided.isEmpty, "A late decision is not acted on")
-
+        XCTAssertEqual(stopped, [session])
+        listener.decided(reply, .confirm, session: session)
         listener.listenAgain()
-        let third = try await speak()
-        listener.result("确认", session: third)
-        listener.decided("确认", .unavailable, session: third)
-        XCTAssertEqual(listener.state, .failed("确认"))
+        XCTAssertEqual(decided, [reply])
         XCTAssertFalse(mic.started)
-        XCTAssertTrue(decided.isEmpty)
         listener.begin(nil, context: nil)
     }
 
-    /// Each utterance's audio goes to the core while it is spoken, so the card shows its words as
-    /// they come; a reply the card did not act on leaves a whole listening window for the next
-    /// (owner 2026-12-04).
     @MainActor
-    func testAnIdleReplyStreamsItsAudioAndRestartsTheWindowAfterEachReply() async throws {
+    func testStartingAnotherCapturePreservesAFinishedCardReplyWithoutApproval() async throws {
+        let mic = TestMicrophone()
+        let listener = SpokenReplyListener(microphone: AudioInputCoordinator(mic))
+        listener.connected = true
+        listener.input = .idle
+        var session: UUID?
+        var replies: [String] = []
+        listener.send = { if case .reviewSpeechClip(let id, _) = $0 { session = id } }
+        listener.onDecision = { decision, text, _ in
+            XCTAssertEqual(decision, .answer)
+            replies.append(text)
+        }
+        for stopFromCore in [true, false] {
+            session = nil
+            listener.begin(.confirmation(UUID()), context: confirmation)
+            try await emitReply(mic)
+            let id = try XCTUnwrap(session)
+            listener.result("先等等", session: id)
+            listener.result("确认", session: id)
+            listener.decided("确认", .confirm, session: id)
+            XCTAssertEqual(listener.state, .judging("先等等"))
+            if stopFromCore { listener.result(nil, session: id) } else { listener.input = .capture }
+            listener.decided("先等等", .confirm, session: id)
+            XCTAssertEqual(listener.state, .heard("先等等"))
+        }
+        XCTAssertEqual(replies, ["先等等", "先等等"])
+    }
+
+    /// A clip with no recognized speech reopens the listening window without sending a reply.
+    @MainActor
+    func testAnIdleReplyStreamsItsAudioAndRestartsTheWindowAfterAnEmptyClip() async throws {
         let mic = TestMicrophone()
         let listenWindow = Duration.milliseconds(300)
         let listener = SpokenReplyListener(listenWindow: listenWindow, microphone: AudioInputCoordinator(mic))
@@ -231,7 +251,12 @@ final class SpokenReplyTests: XCTestCase {
                 DispatchQueue.main.async { continuation.resume() }
             }
         }
-        await emit(Array(repeating: quiet, count: 4) + [voice, voice])
+        await emit([voice, quiet, quiet, quiet])
+        XCTAssertEqual(ReplyListening(listener.state), .preparing)
+        XCTAssertTrue(audio.isEmpty)
+        await emit([quiet])
+        XCTAssertEqual(ReplyListening(listener.state), .listening)
+        await emit([voice, voice])
         XCTAssertEqual(audio.map(\.offset), [0, 2 * Wire.frameBytes])
         XCTAssertEqual(audio.map(\.bytes), [2 * Wire.frameBytes, Wire.frameBytes])
         guard case .listening = listener.state else { return XCTFail("Not listening") }
@@ -242,10 +267,9 @@ final class SpokenReplyTests: XCTestCase {
         await emit(Array(repeating: quiet, count: 7))
         let (session, bytes) = try XCTUnwrap(clips.first)
         XCTAssertEqual(bytes, audio.last.map { $0.offset + $0.bytes })
+        XCTAssertEqual(ReplyListening(listener.state), .transcribing)
         listener.partial("确认", tentative: "发", session: session)
         XCTAssertEqual(listener.state, .hearing("确认", tentative: "发"))
-        listener.result("确认发", session: session)
-        XCTAssertEqual(listener.state, .judging("确认发"))
         try await Task.sleep(until: opened + listenWindow / 2)
         let ended = expectation(description: "Listening ends after the renewed window")
         var endedAt: ContinuousClock.Instant?
@@ -258,15 +282,17 @@ final class SpokenReplyTests: XCTestCase {
             ended.fulfill()
         }
         let decidedAt = ContinuousClock.now
-        listener.decided("确认发", .unclear, session: session)
-        XCTAssertEqual(listener.state, .unclear("确认发"))
+        listener.result("  ", session: session)
+        XCTAssertEqual(ReplyListening(listener.state), .preparing)
         XCTAssertTrue(mic.started)
-        await emit(Array(repeating: quiet, count: 4))
+        await emit([quiet, quiet, quiet])
+        XCTAssertEqual(ReplyListening(listener.state), .preparing)
+        await emit([quiet])
+        XCTAssertEqual(ReplyListening(listener.state), .listening)
         await fulfillment(of: [ended], timeout: 5)
         let stoppedAt = try XCTUnwrap(endedAt)
-        XCTAssertGreaterThanOrEqual(stoppedAt, decidedAt + listenWindow, "An unclear reply gets a full new window")
-        XCTAssertEqual(
-            windowStates, [.unclear("确认发"), .ended], "The unclear reply stays on the card until listening ends")
+        XCTAssertGreaterThanOrEqual(stoppedAt, decidedAt + listenWindow)
+        XCTAssertEqual(windowStates, [.preparing, .listening, .ended])
         XCTAssertFalse(mic.started)
     }
 
@@ -280,9 +306,7 @@ final class SpokenReplyTests: XCTestCase {
         queue.onVisible = { visible.append($0) }
         queue.setIslandVisible(true)
         let connector = ConnectorID.official("computer-use")
-        var decisions: [Bool] = []
-        queue.onComputerUseDecision = { decisions.append($0) }
-        var results: [Bool] = []
+        var results: [LocalActionDecision?] = []
         let first = Task {
             results.append(
                 await queue.confirm(.init(title: "发送", detail: "给 A"), connector: connector))
@@ -298,9 +322,9 @@ final class SpokenReplyTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(10))
         queue.handle(.confirm, heard: "发吧", for: shown)
         await first.value
-        XCTAssertEqual(results, [true], "The action goes ahead at once")
+        XCTAssertEqual(results, [.approved], "The action goes ahead at once")
         XCTAssertEqual(queue.review?.id, shown)
-        XCTAssertEqual(queue.answered, .init(confirmed: true, heard: "发吧"))
+        XCTAssertEqual(queue.answered, .init(decision: .approved, heard: "发吧"))
         XCTAssertEqual(visible, [shown, nil], "An answered card no longer listens")
         for _ in 0..<100 where queue.review?.id == shown {
             try await Task.sleep(for: .milliseconds(5))
@@ -311,31 +335,73 @@ final class SpokenReplyTests: XCTestCase {
         queue.appeared(next)
         queue.dismiss()
         await second.value
-        XCTAssertEqual(results, [true, false])
+        XCTAssertEqual(results, [.approved, nil])
         XCTAssertNil(queue.answered, "A dismissed review does not stay")
-        XCTAssertEqual(decisions, [true], "Dismissing a queued action is not a user decision")
     }
 
     @MainActor
-    func testOnlyExplicitComputerUseDecisionsReachTheSessionSummary() async throws {
+    func testOnlyAnExplicitReplyAnswersTheReviewOnce() async throws {
         let queue = ConnectorActionQueue()
         queue.answeredDuration = .zero
-        var decisions: [Bool] = []
-        queue.onComputerUseDecision = { decisions.append($0) }
         queue.setIslandVisible(true)
         for connector in [ConnectorID.official("computer-use"), .official("other")] {
             let call = Task { await queue.confirm(.init(title: "Review", detail: "private"), connector: connector) }
             for _ in 0..<100 where queue.review == nil { try await Task.sleep(for: .milliseconds(2)) }
             let id = try XCTUnwrap(queue.review?.id)
             queue.appeared(id)
-            queue.handle(.unclear, heard: "?", for: id)
+            queue.handle(.answer, heard: " ", for: id)
+            XCTAssertNil(queue.answered)
             queue.handle(.cancel, heard: "cancel", for: id)
-            queue.handle(.cancel, heard: "cancel", for: id)
+            queue.handle(.confirm, heard: "too late", for: id)
+            XCTAssertEqual(queue.answered, .init(decision: .declined(userReply: "cancel"), heard: "cancel"))
             let result = await call.value
-            XCTAssertFalse(result)
+            XCTAssertEqual(result, .declined(userReply: "cancel"))
             for _ in 0..<100 where queue.review != nil { try await Task.sleep(for: .milliseconds(2)) }
         }
-        XCTAssertEqual(decisions, [false])
+    }
+
+    @MainActor
+    func testConfirmationReturnsFreeRepliesOnceWithoutDeclining() async throws {
+        let queue = ConnectorActionQueue()
+        let connector = ConnectorID.official("computer-use")
+        queue.setIslandVisible(true)
+        let call = Task { await queue.confirm(.init(title: "发送", detail: "给 A"), connector: connector) }
+        defer { queue.dismiss() }
+        for _ in 0..<100 where queue.review == nil { try await Task.sleep(for: .milliseconds(2)) }
+        let id = try XCTUnwrap(queue.review?.id)
+        queue.appeared(id)
+        queue.collapse()
+        queue.handle(.confirm, heard: "发吧", for: id)
+        queue.expand()
+        queue.handle(.confirm, heard: "发吧", for: UUID())
+        queue.handle(.answer, heard: "  ", for: id)
+        XCTAssertNil(queue.answered)
+        let reply = "先给我看一下草稿，再决定发给谁。"
+        queue.handle(.answer, heard: reply, for: id)
+        queue.handle(.confirm, heard: "发吧", for: id)
+        let answered = try XCTUnwrap(queue.answered)
+        XCTAssertEqual(answered, .init(decision: .reply(reply), heard: reply))
+        let decision = await call.value
+        XCTAssertEqual(decision, .reply(reply))
+        XCTAssertNil(queue.replyCard(for: id))
+    }
+
+    @MainActor
+    func testConfirmationButtonsPreserveTheDecisionWithoutInventingSpeech() async throws {
+        for approved in [true, false] {
+            let queue = ConnectorActionQueue()
+            let connector = ConnectorID.official("computer-use")
+            let call = Task { await queue.confirm(.init(title: "发送", detail: "给 A"), connector: connector) }
+            defer { queue.dismiss() }
+            for _ in 0..<100 where queue.review == nil { try await Task.sleep(for: .milliseconds(2)) }
+            let reply = try XCTUnwrap(queue.review?.content.reply)
+            reply.click(approved: approved)
+            reply.click(approved: !approved)
+            let decision = await call.value
+            XCTAssertEqual(decision, approved ? .approved : .declined(userReply: nil))
+            XCTAssertEqual(queue.answered?.confirmed, approved)
+            XCTAssertNil(queue.answered?.heard)
+        }
     }
 
     func testAudioFromBeforeTheCardAndOverlongUtterancesAreDiscarded() {

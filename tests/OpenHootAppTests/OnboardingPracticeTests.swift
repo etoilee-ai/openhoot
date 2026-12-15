@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import OpenHootContracts
@@ -9,6 +10,9 @@ import Testing
 
 @MainActor
 struct OnboardingPracticeTests {
+    private let dictation: Set<PracticeAsk> = [.microphone, .accessibility]
+    private let allPermissions = Set(PracticeAsk.allCases)
+
     private func connectedModel() -> ActivityOverlayModel {
         let model = ActivityOverlayModel(
             geometry: NotchGeometry(
@@ -28,8 +32,8 @@ struct OnboardingPracticeTests {
         #expect(model.captureControl == .stopAttached)
         state.capture = .on
         model.apply(.state(state))
-        flow.next()
-        flow.next()
+        flow.next(granted: dictation)
+        flow.next(granted: allPermissions)
         #expect(!flow.listening && !model.capturing)
         #expect(model.captureControl == .stopAttached)
         state.capture = .stopping
@@ -100,8 +104,8 @@ struct OnboardingPracticeTests {
         #expect(AppPreferences.onboardingStep(in: defaults) == 1)
         let flow = OnboardingFlow()
         flow.onStepChanged = { AppPreferences.saveOnboardingStep($0, in: defaults) }
-        flow.next()
-        flow.next()
+        flow.next(granted: dictation)
+        flow.next(granted: allPermissions)
         #expect(AppPreferences.onboardingStep(in: defaults) == OnboardingFlow.Step.setup.rawValue)
         flow.back()
         flow.togglePractice()
@@ -125,110 +129,240 @@ struct OnboardingPracticeTests {
         flow.back()
         #expect(flow.practice == .openHootInput)
         flow.resume(at: Int.max)
-        flow.next()
+        flow.next(granted: allPermissions)
         #expect(flow.isLastStep && flow.practice == nil)
         flow.togglePractice()
         flow.pressed(second: true)
-        #expect(!flow.listening && !flow.practiced && flow.presses == 0)
+        #expect(!flow.listening && !flow.practiced && flow.presses == 0 && !flow.shortcutDown)
     }
 
     @Test func eachPracticeOnlyOffersItsOwnPermissions() {
         let flow = OnboardingFlow()
-        #expect(flow.permissionRows.map(\.kind) == PermissionKind.required)
+        #expect(flow.permissionRows.map(\.kind) == PermissionKind.requiredForDictation)
         #expect(!flow.ask(.screenRecording))
         #expect(flow.nextAsk(granted: []) == .microphone)
-        flow.ask(.microphone)
-        #expect(flow.nextAsk(granted: []) == .accessibility)
-        flow.ask(.accessibility)
-        #expect(flow.nextAsk(granted: []) == nil)
+        #expect(flow.ask(.microphone))
+        #expect(!flow.ask(.accessibility))
+        flow.cancelPermissionRequest()
+        #expect(flow.nextAsk(granted: [.microphone]) == .accessibility)
+        #expect(flow.ask(.accessibility))
         #expect(!flow.isSetUp(granted: [.microphone]))
-        flow.next()
-        #expect(flow.asking == nil && flow.askedOnStep.isEmpty)
+        flow.next(granted: dictation)
+        #expect(flow.asking == nil)
         #expect(flow.permissionRows == [.screenRecording])
-        #expect(flow.nextAsk(granted: []) == .screenRecording)
+        #expect(flow.nextAsk(granted: dictation) == .screenRecording)
         flow.ask(.screenRecording)
-        #expect(flow.permissionRows == [.screenRecording])
-        #expect(flow.asking == .screenRecording && flow.askedOnStep == [.screenRecording])
+        #expect(flow.asking == .screenRecording)
         #expect(!flow.isSetUp(granted: [.microphone, .accessibility]))
-        #expect(flow.isSetUp(granted: [.screenRecording]))
+        #expect(!flow.isSetUp(granted: [.screenRecording]))
+        #expect(flow.isSetUp(granted: allPermissions))
         flow.back()
         #expect(flow.permissionRows == [.microphone, .accessibility])
-        flow.next()
-        #expect(flow.askedOnStep.isEmpty && flow.permissionRows == [.screenRecording])
-        #expect(flow.nextAsk(granted: []) == nil)
-        #expect(!flow.isSetUp(granted: []))
-        flow.next()
+        flow.next(granted: dictation)
+        #expect(flow.asking == nil && flow.permissionRows == [.screenRecording])
+        #expect(flow.nextAsk(granted: dictation) == .screenRecording)
+        #expect(!flow.isSetUp(granted: dictation))
+        flow.next(granted: allPermissions)
         #expect(flow.isLastStep && flow.permissionRows.isEmpty && flow.nextAsk(granted: []) == nil)
     }
 
-    @Test func grantsAdvanceOnlyThroughPermissionsOnTheSameStep() {
+    @Test func grantingMicrophoneWaitsForAFreshTapBeforeAccessibility() async throws {
+        let mic = Mutex(PermissionStatus.notAsked)
+        var prompts = 0
+        var opened: [URL] = []
+        let permissions = SystemPermissions(
+            openURL: {
+                opened.append($0)
+                return true
+            }, screenRecordingInNewLaunch: { false },
+            requestMicrophone: {
+                prompts += 1
+                mic.withLock { $0 = .granted }
+                return true
+            },
+            readStatuses: { [.microphone: mic.withLock { $0 }, .accessibility: .notAsked] })
+        await permissions.refresh(checkForReopen: false).value
         let flow = OnboardingFlow()
-        flow.ask(.microphone)
-        #expect(flow.resolveAsk(granted: []) == nil)
-        #expect(flow.asking == .microphone)
-        #expect(flow.resolveAsk(granted: [.microphone]) == .accessibility)
-        flow.ask(.accessibility)
-        #expect(flow.askedOnStep == [.microphone, .accessibility])
-        #expect(flow.resolveAsk(granted: [.microphone, .accessibility]) == nil)
-        #expect(flow.asking == nil)
-        flow.next()
-        #expect(flow.askedOnStep.isEmpty)
-        #expect(flow.nextAsk(granted: []) == .screenRecording)
-
-        let skipped = OnboardingFlow()
-        skipped.ask(.microphone)
-        skipped.next()
-        #expect(skipped.resolveAsk(granted: [.microphone]) == nil)
-        #expect(skipped.nextAsk(granted: [.microphone]) == .screenRecording)
-        skipped.ask(.screenRecording)
-        #expect(!skipped.ask(.accessibility))
-        #expect(skipped.asking == .screenRecording)
-        #expect(skipped.resolveAsk(granted: [.microphone, .screenRecording]) == nil)
-        #expect(skipped.asking == nil && skipped.askedOnStep == [.screenRecording])
-        #expect(skipped.nextAsk(granted: [.microphone, .screenRecording]) == nil)
+        var shortcut = PracticeShortcut()
+        for press in [ShortcutPress.down(second: false), .held, .up(long: true, alone: true)] {
+            let toggle = shortcut.toggle(press, trigger: .shared, flow: flow) {
+                PracticePermissions.canPractice(flow, permissions)
+            }
+            #expect(toggle == nil && flow.asking == .microphone && !flow.listening)
+            #expect(flow.shortcutDown == (press != .up(long: true, alone: true)))
+        }
+        try await eventually("microphone consent") { permissions.status(.microphone) == .granted }
+        #expect(prompts == 1 && opened.isEmpty)
+        await permissions.refresh(checkForReopen: false).value
+        flow.reconcile(granted: PracticePermissions.granted(permissions))
+        #expect(flow.asking == nil && flow.step == 1 && opened.isEmpty)
+        #expect(flow.nextAsk(granted: PracticePermissions.granted(permissions)) == .accessibility)
+        let toggle = shortcut.toggle(.down(second: false), trigger: .shared, flow: flow) {
+            PracticePermissions.canPractice(flow, permissions)
+        }
+        #expect(toggle == nil && flow.asking == .accessibility)
+        try await eventually("Accessibility settings") { permissions.status(.accessibility) == .waiting }
+        #expect(flow.asking == nil && flow.step == 1 && !flow.practiced)
+        #expect(opened == [PermissionKind.accessibility.settingsURL])
     }
 
-    @Test func resumingVoiceAssistantNeverRequestsSkippedOrRevokedDictationGrants() {
+    @Test func decliningMicrophoneWaitsForAnotherPressBeforeOpeningSettings() async throws {
+        let mic = Mutex(PermissionStatus.notAsked)
+        var prompts = 0
+        var opened: [URL] = []
+        let permissions = SystemPermissions(
+            openURL: {
+                opened.append($0)
+                return true
+            }, screenRecordingInNewLaunch: { false },
+            requestMicrophone: {
+                prompts += 1
+                mic.withLock { $0 = .denied }
+                return false
+            },
+            readStatuses: { [.microphone: mic.withLock { $0 }, .accessibility: .notAsked] })
+        await permissions.refresh(checkForReopen: false).value
         let flow = OnboardingFlow()
-        flow.resume(at: 2)
-        #expect(flow.permissionRows == [.screenRecording])
-        #expect(flow.nextAsk(granted: [.screenRecording]) == nil)
-        #expect(flow.nextAsk(granted: [.accessibility]) == .screenRecording)
-        #expect(!flow.ask(.microphone))
-        #expect(flow.asking == nil && flow.asked.isEmpty)
+        #expect(!PracticePermissions.canPractice(flow, permissions))
+        try await eventually("microphone denial") { permissions.status(.microphone) == .denied }
+        #expect(opened.isEmpty)
+        #expect(!PracticePermissions.canPractice(flow, permissions))
+        try await eventually("microphone settings") { permissions.status(.microphone) == .waiting }
+        #expect(prompts == 1 && opened == [PermissionKind.microphone.settingsURL])
+        #expect(!PracticePermissions.canPractice(flow, permissions))
+        try await eventually("a new visit after returning without a grant") { opened.count == 2 }
+        #expect(prompts == 1 && opened.last == PermissionKind.microphone.settingsURL)
+        #expect(!flow.listening && flow.step == 1)
+    }
+
+    @Test func leavingPracticeCancelsAQueuedShortcutPrompt() async {
+        let permissions = SystemPermissions(
+            openURL: { _ in
+                Issue.record("Left practice")
+                return false
+            },
+            screenRecordingInNewLaunch: { false },
+            requestMicrophone: {
+                Issue.record("Left practice")
+                return false
+            },
+            readStatuses: { [.microphone: .notAsked] })
+        await permissions.refresh(checkForReopen: false).value
+        let flow = OnboardingFlow()
+        #expect(!PracticePermissions.canPractice(flow, permissions))
+        flow.cancelPermissionRequest()
+        await Task.yield()
+        #expect(flow.asking == nil && permissions.status(.microphone) == .notAsked)
+    }
+
+    @Test func taskShortcutOpensRecordingSettingsOnlyOnSecondTap() async throws {
+        var opened: [URL] = []
+        let permissions = SystemPermissions(
+            openURL: {
+                opened.append($0)
+                return true
+            }, screenRecordingInNewLaunch: { false },
+            readStatuses: { [.microphone: .granted, .accessibility: .granted, .screenRecording: .notAsked] })
+        await permissions.refresh(checkForReopen: false).value
+        let flow = OnboardingFlow()
+        flow.next(granted: dictation)
+        var shortcut = PracticeShortcut()
+        for second in [false, true] {
+            for press in [ShortcutPress.down(second: second), .up(long: false, alone: true)] {
+                let toggle = shortcut.toggle(press, trigger: .shared, flow: flow) {
+                    PracticePermissions.canPractice(flow, permissions)
+                }
+                #expect(toggle == nil && !flow.listening)
+            }
+            if !second { #expect(flow.asking == nil && opened.isEmpty) }
+        }
+        try await eventually("screen recording settings") { permissions.status(.screenRecording) == .waiting }
+        #expect(opened == [PermissionKind.screenRecording.settingsURL] && flow.step == 2)
+    }
+
+    @Test(arguments: [Set<PracticeAsk>(), [.microphone], [.accessibility], [.microphone, .screenRecording]])
+    func practicingDictationCannotReplaceEitherGrant(_ partial: Set<PracticeAsk>) {
+        let flow = OnboardingFlow()
+        flow.togglePractice()
+        flow.togglePractice()
+        #expect(flow.practiced && !flow.isSetUp(granted: partial))
+        flow.next(granted: partial)
+        #expect(flow.practice == .openHootInput)
+        flow.reconcile(granted: allPermissions)
+        #expect(flow.practice == .openHootInput && flow.isSetUp(granted: dictation))
+        flow.next(granted: dictation)
+        #expect(flow.practice == .openHootTask)
+    }
+
+    @Test func resumedSetupReturnsToTheEarliestMissingPermissionWithoutAdvancingOnGrant() {
+        let flow = OnboardingFlow()
+        flow.resume(at: OnboardingFlow.Step.setup.rawValue)
+        #expect(!flow.isSetUp(granted: dictation))
+        flow.reconcile(granted: dictation)
+        #expect(flow.practice == .openHootTask)
+        flow.reconcile(granted: allPermissions)
+        #expect(flow.practice == .openHootTask)
+        flow.next(granted: allPermissions)
+        #expect(flow.isLastStep && flow.isSetUp(granted: allPermissions))
+        flow.reconcile(granted: [.accessibility])
+        #expect(flow.practice == .openHootInput)
+        #expect(flow.nextAsk(granted: [.accessibility]) == .microphone)
+    }
+
+    @Test func revokingAnEarlierGrantEndsPracticeAndBlocksTheNextStep() {
+        let flow = OnboardingFlow()
+        flow.resume(at: OnboardingFlow.Step.openHootTask.rawValue)
+        flow.togglePractice()
+        flow.reconcile(granted: [.microphone, .screenRecording])
+        #expect(flow.practice == .openHootInput && !flow.listening)
+        flow.next(granted: dictation)
         flow.ask(.screenRecording)
-        #expect(flow.resolveAsk(granted: [.screenRecording]) == nil)
-        #expect(flow.nextAsk(granted: []) == nil)
-        flow.back()
-        #expect(flow.nextAsk(granted: []) == .microphone)
-        #expect(flow.nextAsk(granted: [.microphone]) == .accessibility)
+        // A click may arrive before the view reconciles the changed grants.
+        flow.next(granted: [.accessibility, .screenRecording])
+        #expect(flow.practice == .openHootInput && flow.asking == nil)
+        #expect(flow.nextAsk(granted: [.accessibility, .screenRecording]) == .microphone)
+        #expect(flow.nextAsk(granted: allPermissions) == nil)
     }
 
-    @Test(arguments: [Set<PracticeAsk>(), [.microphone], [.accessibility], [.microphone, .accessibility]])
-    func taskDoubleTapAsksOnceThenPracticesWithoutScreenRecording(_ granted: Set<PracticeAsk>) {
+    @Test func taskDoubleTapWaitsForScreenRecordingBeforePractice() async {
+        let permissions = SystemPermissions(
+            openURL: { _ in
+                Issue.record("A shortcut must not reopen Settings when only relaunch is pending")
+                return false
+            },
+            screenRecordingInNewLaunch: { false },
+            readStatuses: { [.microphone: .granted, .accessibility: .granted, .screenRecording: .notAsked] })
+        await permissions.refresh().value
+        permissions.applyScreenRecordingProbe(true)
         let flow = OnboardingFlow()
-        flow.next()
+        flow.next(granted: PracticePermissions.granted(permissions))
         var shortcut = PracticeShortcut()
         func tap(second: Bool) {
             for press in [ShortcutPress.down(second: second), .up(long: false, alone: true)] {
-                guard shortcut.toggle(press, trigger: .shared, flow: flow) != nil else { continue }
-                if !flow.listening, let permission = flow.nextAsk(granted: granted) {
-                    flow.ask(permission)
-                } else {
-                    flow.togglePractice()
+                let toggle = shortcut.toggle(press, trigger: .shared, flow: flow) {
+                    PracticePermissions.canPractice(flow, permissions)
                 }
+                #expect(flow.shortcutDown == (press == .down(second: second)))
+                if toggle != nil { flow.togglePractice() }
             }
         }
         tap(second: false)
         #expect(flow.asking == nil && !flow.listening)
         tap(second: true)
-        #expect(flow.asking == .screenRecording && !flow.listening)
-        #expect(!flow.isSetUp(granted: granted))
+        #expect(flow.asking == nil && !flow.listening)
+        tap(second: false)
+        tap(second: true)
+        #expect(flow.asking == nil && !flow.listening && !flow.practiced)
+        flow.next(granted: PracticePermissions.granted(permissions))
+        #expect(flow.practice == .openHootTask)
+        permissions.applyScreenRecordingResult(.granted, shouldOpenSettings: false)
         tap(second: false)
         tap(second: true)
         #expect(flow.listening && flow.asking == nil)
         tap(second: false)
-        #expect(!flow.listening && flow.practiced && flow.isSetUp(granted: granted))
+        #expect(!flow.listening && flow.practiced)
+        flow.next(granted: PracticePermissions.granted(permissions))
+        #expect(flow.isLastStep)
     }
 
     @Test func onlyCompletingATryCountsAndCancellationStopsListeningOnce() {
@@ -237,7 +371,7 @@ struct OnboardingPracticeTests {
         flow.onListeningChanged = { changes.append($0) }
         flow.togglePractice()
         flow.heardVoice = true
-        flow.next()
+        flow.next(granted: dictation)
         #expect(!flow.listening && !flow.heardVoice)
         flow.togglePractice()
         flow.stopPractice()
@@ -246,14 +380,42 @@ struct OnboardingPracticeTests {
         flow.togglePractice()
         flow.heardVoice = true
         flow.togglePractice()
-        #expect(flow.heardVoice && flow.practiced && flow.isSetUp(granted: []))
+        #expect(flow.heardVoice && flow.practiced && !flow.isSetUp(granted: dictation))
         flow.togglePractice()
         #expect(!flow.heardVoice)
         flow.back()
         #expect(!flow.practiced && !flow.listening)
-        flow.next()
+        flow.next(granted: dictation)
         #expect(flow.practiced)
         #expect(changes == [true, false, true, false, true, false, true, false])
+    }
+
+    @Test func shortcutLightsWhileHeldEvenWhenThePermissionPromptStopsPractice() {
+        let flow = OnboardingFlow()
+        var shortcut = PracticeShortcut()
+        let toggle = shortcut.toggle(.down(second: false), trigger: .shared, flow: flow) {
+            flow.stopPractice()
+            return false
+        }
+        #expect(toggle == nil && !flow.listening && flow.shortcutDown && flow.presses == 1)
+        _ = shortcut.toggle(.held, trigger: .shared, flow: flow)
+        #expect(flow.shortcutDown && flow.presses == 1)
+        _ = shortcut.toggle(.up(long: true, alone: true), trigger: .shared, flow: flow)
+        #expect(!flow.shortcutDown && !flow.listening)
+    }
+
+    @Test func cancelledPracticeAndNavigationClearAnUnreleasedShortcut() {
+        let flow = OnboardingFlow()
+        var shortcut = PracticeShortcut()
+        _ = shortcut.toggle(.down(second: false), trigger: .shared, flow: flow)
+        #expect(flow.shortcutDown)
+        shortcut.resetGesture()
+        flow.stopPractice()
+        #expect(!flow.shortcutDown)
+        _ = shortcut.toggle(.down(second: false), trigger: .shared, flow: flow)
+        #expect(flow.shortcutDown)
+        flow.next(granted: dictation)
+        #expect(!flow.shortcutDown && flow.presses == 2)
     }
 
     @Test func sharedBindingPracticesOnlyTheGestureOnScreen() {
@@ -267,10 +429,10 @@ struct OnboardingPracticeTests {
             press(.up(long: false, alone: true))
         }
         tap()
-        #expect(flow.listening && flow.presses == 1 && !flow.secondTap)
+        #expect(flow.listening && !flow.shortcutDown && flow.presses == 1 && !flow.secondTap)
         tap()
         #expect(!flow.listening && flow.practiced)
-        flow.next()
+        flow.next(granted: dictation)
         shortcut = PracticeShortcut()
         tap()
         #expect(!flow.listening && !flow.practiced)
@@ -278,7 +440,7 @@ struct OnboardingPracticeTests {
         #expect(flow.listening && flow.secondTap)
         tap()
         #expect(!flow.listening && flow.practiced)
-        flow.next()
+        flow.next(granted: allPermissions)
         let presses = flow.presses
         tap()
         tap(second: true)
@@ -310,13 +472,14 @@ struct OnboardingPracticeTests {
             if shortcut.toggle(press, trigger: .openHootInput, flow: flow) != nil { flow.togglePractice() }
         }
         press(.down(second: false))
+        #expect(flow.shortcutDown)
         press(.joined)
-        #expect(!flow.listening && !flow.practiced)
+        #expect(!flow.shortcutDown && !flow.listening && !flow.practiced)
         press(.down(second: false))
         press(.held)
-        #expect(flow.listening)
+        #expect(flow.shortcutDown && flow.listening)
         press(.up(long: true, alone: true))
-        #expect(!flow.listening && flow.practiced)
+        #expect(!flow.shortcutDown && !flow.listening && flow.practiced)
     }
 
     @Test func practiceCannotAcceptHelperWordsOrPrepareTextForInsertion() {

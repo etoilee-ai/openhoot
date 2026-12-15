@@ -128,6 +128,62 @@ final class ComputerUseTests: XCTestCase {
             ])
     }
 
+    @MainActor func testConfirmationReturnsTheReplyWithoutAuthorizingTheAction() async throws {
+        struct Device: LocalToolDevice {
+            let expectApproval: Bool
+            func checkAccess() {}
+
+            func perform(_ tool: String, _ arguments: LocalToolArguments, check: LocalAccessCheck) throws -> Data {
+                throw LocalToolError("Unexpected direct action")
+            }
+
+            func prepare(_ tool: String, _ arguments: LocalToolArguments) -> LocalToolMutation {
+                LocalToolMutation(review: .init(title: "Send", detail: "Send a draft")) { check in
+                    try check()
+                    XCTAssertTrue(expectApproval, "Only approval may commit the prepared action")
+                    return Data("fixture approval".utf8)
+                }
+            }
+        }
+        let request = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": ["name": "confirm", "arguments": ["summary": "Send a draft", "element": "e1"]],
+        ])
+        let confirm = try tool("confirm")
+        func result(_ decision: LocalActionDecision?) async throws -> (isError: Bool, text: String) {
+            let response = await LocalMCPServer.respond(
+                to: request, connector: .official("computer-use"), serverName: "openhoot_computer_use",
+                instructions: "", tools: [confirm], device: Device(expectApproval: decision == .approved),
+                check: {}, verifyAccess: {}, review: { _ in decision })
+            XCTAssertEqual(response.receipt != nil, decision == .approved)
+            let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: response.data) as? [String: Any])
+            let result = try XCTUnwrap(body["result"] as? [String: Any])
+            let content = try XCTUnwrap(result["content"] as? [[String: String]])
+            return try (XCTUnwrap(result["isError"] as? Bool), XCTUnwrap(content.first?["text"]))
+        }
+
+        for reply in ["先填邮编", "给谁发？", "不要发送。\n请修改\"图标\"。"] {
+            let response = try await result(.reply(reply))
+            XCTAssertFalse(response.isError)
+            let value = try JSONDecoder().decode([String: String].self, from: Data(response.text.utf8))
+            XCTAssertEqual(value, ["status": "user_reply", "userReply": reply])
+        }
+        for reply in [nil, "不用了"] {
+            let response = try await result(.declined(userReply: reply))
+            XCTAssertFalse(response.isError)
+            var expected = ["status": "action_declined"]
+            expected["userReply"] = reply
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(response.text.utf8)), expected)
+        }
+        let withdrawn = try await result(nil)
+        XCTAssertTrue(withdrawn.isError)
+        XCTAssertEqual(withdrawn.text, "Cancelled in OpenHoot. No changes were made.")
+
+        let approved = try await result(.approved)
+        XCTAssertFalse(approved.isError)
+        XCTAssertEqual(approved.text, "fixture approval")
+    }
+
     func testKeysParseWithModifiersAndAliases() throws {
         let chord = try KeyChord("Cmd+Shift+A")
         XCTAssertEqual(chord.key, "a")

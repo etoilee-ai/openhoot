@@ -69,8 +69,8 @@ package struct MainSettingsView: View {
                 SettingsLinkRow(
                     SubscriptionSettingsView.title,
                     description: SubscriptionSettingsView.summary(
-                        model.connected ? model.executors : nil,
-                        inUse: intentModels.agent ?? model.executors?.preferred)
+                        model.currentExecutors,
+                        inUse: intentModels.agent ?? model.currentExecutors?.preferred)
                 ) { openPage(.subscription) }
                 SettingsDivider()
                 SettingsLinkRow(TranscriptionModelSettings.title, description: speechModels.dictationSummary) {
@@ -83,7 +83,7 @@ package struct MainSettingsView: View {
                 SettingsDivider()
                 SettingsLinkRow(
                     L10n.text("任务执行", "Agent tasks"),
-                    description: TaskModelSettingsView.summary(model.connected ? model.executors : nil)
+                    description: TaskModelSettingsView.summary(model.currentExecutors)
                 ) {
                     openPage(.taskExecution)
                 }
@@ -111,12 +111,10 @@ package struct MainSettingsView: View {
                             set: { chosenLanguage = $0?.rawValue }))
                 }
                 SettingsDivider()
-                row(
-                    L10n.text("登录时打开 OpenHoot", "Launch OpenHoot at login"),
-                    description: launchAtLogin.description
-                ) {
+                let loginTitle = L10n.text("开机自动启动", "Launch OpenHoot at login")
+                row(loginTitle, description: launchAtLogin.description) {
                     Toggle(
-                        L10n.text("登录时打开 OpenHoot", "Launch OpenHoot at login"),
+                        loginTitle,
                         isOn: Binding(get: { launchAtLogin.on }, set: { launchAtLogin.set($0) })
                     )
                     .labelsHidden().toggleStyle(MainSwitchStyle())
@@ -155,6 +153,9 @@ package struct MainSettingsView: View {
         .padding(.top, 2)
         // macOS keeps the login item: it may have changed in System Settings.
         .onAppear(perform: launchAtLogin.refresh)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchAtLogin.refresh()
+        }
     }
 
     /// One use of the shortcut: what it does and its keys, which record a new shortcut when clicked.

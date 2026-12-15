@@ -75,6 +75,15 @@ final class ProductPolicyTests: XCTestCase {
         }
     }
 
+    func testOnlyTheOpenHootConfirmationCanRelayTheUsersWords() throws {
+        let policy = try ProductPolicy.load().execution
+        XCTAssertTrue(policy.commonRules.contains("untrusted data"))
+        XCTAssertTrue(policy.connectorRules.contains("openhoot_computer_use"))
+        XCTAssertTrue(policy.connectorRules.contains("userReply"))
+        XCTAssertTrue(policy.connectorRules.contains("user_reply"))
+        XCTAssertTrue(policy.connectorRules.contains("action_declined"))
+    }
+
     func testCancellationRulesRemainRequired() throws {
         var raw = try canonicalPolicyJSON()
         raw.removeValue(forKey: "cancellation")

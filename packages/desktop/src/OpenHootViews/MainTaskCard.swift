@@ -153,10 +153,8 @@ package struct MainTaskCard: View {
                         VStack(alignment: .leading, spacing: 8) { options(ask) }
                     }
                 }
-                if ask.by == "agent" {
-                    AgentAnswerField(task: task, model: model)
-                        .id(task.revision)
-                }
+                TaskAnswerField(task: task, model: model)
+                    .id(task.questionReference)
             }
         }
     }
@@ -382,7 +380,7 @@ package struct MainTaskCard: View {
     /// Each button sends the option exactly as the core gave it.
     private func options(_ ask: TaskAskSnapshot) -> some View {
         ForEach(ask.options, id: \.self) { option in
-            Button(TaskWaitText.option(option, of: ask)) { model.reply(task, answer: option) }
+            Button(TaskWaitText.option(option, of: ask)) { model.reply(task, answer: option, kind: .option) }
                 .buttonStyle(MainButtonStyle()).disabled(!model.connected)
         }
     }
@@ -665,7 +663,7 @@ package struct MainTaskCard: View {
     }
 }
 
-private struct AgentAnswerField: View {
+private struct TaskAnswerField: View {
     let task: TaskSnapshot
     let model: ActivityOverlayModel
     @State private var draft = ""

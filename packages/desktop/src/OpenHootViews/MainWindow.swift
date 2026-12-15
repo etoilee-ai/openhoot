@@ -179,10 +179,19 @@ struct PracticeShortcut {
     mutating func resetGesture() { gesture = ShortcutGesture() }
 
     mutating func toggle(
-        _ press: ShortcutPress, trigger: ShortcutGesture.Trigger, flow: OnboardingFlow
+        _ press: ShortcutPress, trigger: ShortcutGesture.Trigger, flow: OnboardingFlow,
+        canStart: () -> Bool = { true }
     ) -> OnboardingFlow.Practice? {
         guard let practice = flow.practice else { return nil }
-        if case .down(let second) = press { flow.pressed(second: second) }
+        // A permission prompt can stop practice synchronously. The physical press still counts
+        // until release, cancellation or loss of focus, even when listening never starts.
+        defer {
+            switch press {
+            case .down(let second): flow.pressed(second: second)
+            case .up, .joined: flow.releaseShortcut()
+            case .held, .singleTapConfirmed: break
+            }
+        }
         let task = practice == .openHootTask
         let listening: ShortcutGesture.Listening? = flow.listening ? (task ? .openHootTask : .openHootInput) : nil
         guard let use = gesture.use(press, listening: listening, trigger: trigger) else { return nil }
@@ -194,7 +203,8 @@ struct PracticeShortcut {
             }
             return nil
         }
-        return use == (task ? .startOpenHootTask : .startOpenHootInput) ? practice : nil
+        guard use == (task ? .startOpenHootTask : .startOpenHootInput), canStart() else { return nil }
+        return practice
     }
 }
 
@@ -292,6 +302,11 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         show()
     }
 
+    /// A previous denial cannot trigger another macOS microphone prompt.
+    package func openMicrophoneSettings() {
+        if !permissions.openSettings(.microphone) { showSettings(.main) }
+    }
+
     package func showSettings(_ page: SettingsPage) {
         state.selection = .settings
         state.settingsPage = page
@@ -334,15 +349,16 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
             let practice = onboardingFlow.practice
         else { return nil }
         let purpose: ShortcutPurpose = practice == .openHootTask ? .openHootTask : .openHootInput
-        guard hotkey.shortcuts.trigger(for: hotkey.shortcuts[purpose].physical) == trigger,
-            let toggle = practiceShortcut.toggle(press, trigger: trigger, flow: onboardingFlow)
-        else { return nil }
-        if !onboardingFlow.listening, PracticePermissions.ask(onboardingFlow, permissions) { return nil }
-        return toggle
+        guard hotkey.shortcuts.trigger(for: hotkey.shortcuts[purpose].physical) == trigger else { return nil }
+        return practiceShortcut.toggle(press, trigger: trigger, flow: onboardingFlow) {
+            PracticePermissions.canPractice(onboardingFlow, permissions)
+        }
     }
 
     private func finishOnboarding() {
-        guard state.onboarding, onboardingFlow.isLastStep else { return }
+        guard state.onboarding, onboardingFlow.isLastStep, permissions.known,
+            onboardingFlow.isSetUp(granted: PracticePermissions.granted(permissions))
+        else { return }
         onboardingFlow.stopPractice()
         onboardingFlow.onStepChanged = nil
         AppPreferences.completeOnboarding()
@@ -407,8 +423,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(red: 24 / 255, green: 24 / 255, blue: 27 / 255, alpha: 1)
+        window.backgroundColor = NSColor(MainTheme.side)
         window.delegate = self
         window.identifier = NSUserInterfaceItemIdentifier("openhoot-main-window")
         window.isReleasedWhenClosed = false

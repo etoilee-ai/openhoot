@@ -45,7 +45,7 @@ public struct HTMLDocument: Codable, Equatable, Sendable {
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>\(escape(title))</title>
         <style>
-        :root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;background:transparent;color:#e8eaed}
+        :where(html){color-scheme:light;color:#17191e}*{box-sizing:border-box}html,body{margin:0;background:transparent}
         html,body,body>main{height:auto!important;min-height:0!important;max-height:none!important}
         html,body{overscroll-behavior:none!important}
         body>main{overflow:visible!important;width:100%!important;max-width:none!important;margin:0!important}
