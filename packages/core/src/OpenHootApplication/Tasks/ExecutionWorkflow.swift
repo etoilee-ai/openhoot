@@ -194,13 +194,13 @@ final class ExecutionWorkflow {
                     try repository.saveResult(text, task: current)
                     if awaitingPresentation {
                         var source = TaskLedger.finishedRecord(latest, status: status, text: text)
-                        source.session = result.session ?? source.session
+                        source.lastExecutor = result.executor?.rawValue
                         source.actionReceipts = result.actionReceipts
                         source.resultMode = .text
                         try repository.save(source)
                         presentationSources[id] = nil
                         ledger.preparePresentation(
-                            id, revision: current.revision, report: text, session: result.session,
+                            id, revision: current.revision, report: text, executor: source.lastExecutor,
                             actionReceipts: result.actionReceipts)
                         diagnostics.finished(task, state: "done")
                         if let executor = result.executor { executed(source, executor.rawValue) }
@@ -220,7 +220,7 @@ final class ExecutionWorkflow {
                 failure ?? TaskFailure(.running, status == "done" ? .executorNoResult : .executorUnknown)
             if ledger.finish(
                 id, revision: current.revision, status: status, text: text, failure: cause,
-                problem: problem, session: result.session, actionReceipts: result.actionReceipts)
+                problem: problem, executor: result.executor?.rawValue, actionReceipts: result.actionReceipts)
             {
                 diagnostics.finished(task, state: ledger.task(id)?.status ?? status)
                 if let finished = ledger.task(id) {

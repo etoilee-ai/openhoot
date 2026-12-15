@@ -10,7 +10,7 @@ import XCTest
 @testable import OpenHootSupport
 
 /// The core loop of an asynchronous task through the engine: a turn reports `WAIT`, the App hears
-/// `cue: waiting` with capture off, choosing Run now wakes the task in the same conversation,
+/// `cue: waiting` with capture off, choosing Run now wakes the same task,
 /// and `task.reply` answers an `ASK`.
 final class AsyncTaskEngineTests: XCTestCase {
     private var home: URL!

@@ -9,9 +9,8 @@ import XCTest
 @testable import OpenHootExecution
 @testable import OpenHootSupport
 
-/// A woken task continues its agent conversation: Claude Code keeps its session and reopens it with
-/// `--resume`, Codex reopens its thread with `thread/resume`, and a conversation that cannot be
-/// reopened starts afresh with what the agent reported before (docs/design/core/async-tasks.md).
+/// Each turn uses a temporary conversation. OpenHoot carries the task context across turns.
+/// Saved conversations from older builds can still be opened explicitly.
 /// The agents are shell scripts; nothing reaches a model.
 final class AsyncTaskExecutorTests: XCTestCase {
     private var home: URL!
@@ -69,7 +68,7 @@ final class AsyncTaskExecutorTests: XCTestCase {
         return task
     }
 
-    /// Claude Code: records its arguments and input, answers `answer`, and fails to reopen `gone`.
+    /// Claude Code records its arguments and input and returns the supplied answer.
     private func claude(answer: String) throws -> (arguments: URL, inputs: URL) {
         // One agent runs every task (owner 2026-12-01): Claude Code runs them once it is chosen.
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -86,13 +85,21 @@ final class AsyncTaskExecutorTests: XCTestCase {
             #!/bin/sh
             if [ "$1" = auth ]; then printf '%s\\n' '{"loggedIn":true}'; exit 0; fi
             printf '%s\\n---\\n' "$*" >> \(quote(arguments.path))
-            case "$*" in *"--resume gone"*) echo "No conversation found with session ID: gone" >&2; exit 1;; esac
             IFS= read -r line
             printf '%s\\n' "$line" >> \(quote(inputs.path))
             printf '%s\\n' \(quote(result))
             sleep 60
             """)
         return (arguments, inputs)
+    }
+
+    private func temporaryClaudeArguments(_ file: URL) throws -> String {
+        let arguments = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(arguments.contains("--no-session-persistence"))
+        XCTAssertFalse(arguments.contains("--session-id"))
+        XCTAssertFalse(arguments.contains("--name"))
+        XCTAssertFalse(arguments.contains("--resume"))
+        return arguments
     }
 
     /// The prompts Claude Code received, one per run, decoded from its stream-json input.
@@ -124,17 +131,18 @@ final class AsyncTaskExecutorTests: XCTestCase {
         let result = await runner.run(resumed, transcript: "") { progress.append($0) }
         XCTAssertEqual(result.status, .failed)
         XCTAssertEqual(result.problem?.code, "executor.login_check_timed_out")
-        XCTAssertFalse(progress.contains { $0.problem?.code == "executor.session_restarted" })
+        XCTAssertTrue(progress.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: started.path))
         await runner.shutdown()
     }
 
     @MainActor
-    func testAReplyQueuedOnAnOlderBuildStillRequestsOneActionInTheResumedTurn() async throws {
+    func testReplyQueuedOnAnOlderBuildRequestsOneActionWithoutReopeningClaude() async throws {
         let files = try claude(answer: "SUMMARY: Forecast ready.")
         let runner = try runner()
         let store = ExecutorStore(home: home)
         var settings = try store.load()
+        settings.preferred = .codex
         settings.taskModels = ["claude": "sonnet[1m]"]
         settings.taskTuning = ["claude": .init(effort: "high", fast: true)]
         try store.save(settings)
@@ -146,18 +154,21 @@ final class AsyncTaskExecutorTests: XCTestCase {
             transcript: "", mayDefer: true
         ) { _ in }
         let turns = try prompts(files.inputs)
-        XCTAssertEqual(result.session, session)
-        let arguments = try String(contentsOf: files.arguments, encoding: .utf8)
+        XCTAssertEqual(result.status, .done, result.text)
+        XCTAssertEqual(result.executor, .claude)
+        let arguments = try temporaryClaudeArguments(files.arguments)
+        XCTAssertFalse(arguments.contains(session.id))
         XCTAssertTrue(arguments.contains("--model sonnet[1m]"))
         XCTAssertTrue(arguments.contains("--effort high"))
         XCTAssertTrue(arguments.contains(#"--settings {"fastMode":true,"fastModePerSessionOptIn":false}"#))
         XCTAssertEqual(turns.count, 1)
         XCTAssertTrue(turns.first?.contains(#"RESUMED: {"action":"#) == true)
+        XCTAssertTrue(turns.first?.contains("They answered Athens.") == true)
         await runner.shutdown()
     }
 
     @MainActor
-    func testClaudeCatalogDefaultLetsTheCLIChooseTheTaskModel() async throws {
+    func testFirstClaudeTurnUsesNoSessionAndLetsTheCLIChooseTheDefaultModel() async throws {
         let files = try claude(answer: "SUMMARY: Done")
         let runner = try runner()
         let store = ExecutorStore(home: home)
@@ -167,7 +178,7 @@ final class AsyncTaskExecutorTests: XCTestCase {
         try store.save(settings)
         let result = await runner.run(task("cli-default"), transcript: "") { _ in }
         XCTAssertEqual(result.status, .done, result.text)
-        let arguments = try String(contentsOf: files.arguments, encoding: .utf8)
+        let arguments = try temporaryClaudeArguments(files.arguments)
         XCTAssertFalse(arguments.contains("--model"))
         XCTAssertFalse(arguments.contains("--effort"))
         XCTAssertTrue(arguments.contains(#"--settings {"fastMode":false,"fastModePerSessionOptIn":false}"#))
@@ -195,37 +206,62 @@ final class AsyncTaskExecutorTests: XCTestCase {
     }
 
     @MainActor
-    func testAConversationThatCannotBeReopenedStartsAfresh() async throws {
+    func testTimerWakeUsesTheSameAgentAndPreviousReportWithoutASavedSession() async throws {
         let files = try claude(answer: "SUMMARY: 已写入 纪要.md")
         let runner = try runner()
-        var progress: [TaskProgress] = []
-        let woken = task(
+        let store = ExecutorStore(home: home)
+        var settings = try store.load()
+        settings.preferred = .codex
+        try store.save(settings)
+        var woken = task(
             "tclaude3",
             continuation: TaskContinuation(
                 reason: .timer, text: "The time you set has come.", at: 0,
-                previous: "WAIT: 明早九点发出"),
-            session: TaskSession(executor: "claude", id: "gone"))
-        let result = await runner.run(
-            woken, transcript: "context", mayDefer: true
-        ) { progress.append($0) }
+                previous: "WAIT: 明早九点发出"))
+        woken.lastExecutor = "claude"
+        woken.external = "Scheduled message 42"
+        woken.screen = TaskScreen(app: "Earlier window", bundleID: nil, window: nil, focused: nil, selection: nil)
+        let result = await runner.run(woken, transcript: "Current notes", mayDefer: true) { _ in }
         await runner.shutdown()
-        XCTAssertEqual(result.status, .done)
+        XCTAssertEqual(result.status, .done, result.text)
+        XCTAssertEqual(result.executor, .claude)
         XCTAssertEqual(result.text, "SUMMARY: 已写入 纪要.md")
-        XCTAssertNotEqual(result.session?.id, "gone")
-        let restarted = try XCTUnwrap(progress.first { $0.problem != nil }, "\(progress)")
-        XCTAssertEqual(restarted.text, "无法接上之前的会话，重新开始")
-        XCTAssertEqual(restarted.problem?.code, "executor.session_restarted")
-        let arguments = try String(contentsOf: files.arguments, encoding: .utf8)
-        XCTAssertTrue(arguments.contains("--resume gone"))
-        XCTAssertTrue(arguments.contains("--session-id"))
-        let input = try XCTUnwrap(prompts(files.inputs).last)
-        XCTAssertTrue(input.contains("this turn starts afresh"), input)
+        _ = try temporaryClaudeArguments(files.arguments)
+        let turns = try prompts(files.inputs)
+        XCTAssertEqual(turns.count, 1)
+        let input = try XCTUnwrap(turns.first)
+        XCTAssertTrue(input.contains(woken.instruction), input)
         XCTAssertTrue(input.contains("WAIT: 明早九点发出"), input)
         XCTAssertTrue(input.contains("The time you set has come."), input)
+        XCTAssertTrue(input.contains("Current notes"), input)
+        XCTAssertTrue(input.contains("Scheduled message 42"), input)
+        XCTAssertFalse(input.contains("Earlier window"), input)
     }
 
     @MainActor
-    func testSpokenCorrectionRecoversTheQuestionAndPreparedReportAfterSessionLoss() async throws {
+    func testReplyCarriesTheOrderedChoicesAndOneCopyOfTheAnswer() throws {
+        let ledger = TaskLedger()
+        _ = try ledger.apply(
+            TaskUpdate(
+                action: "create", id: nil, key: "notes", origin: "user", kind: "note",
+                title: "Read notes", dispatchText: "Reading notes", instruction: "Read my notes",
+                quote: "Read my notes", repo: nil))
+        let first = try XCTUnwrap(ledger.tasks.first)
+        XCTAssertTrue(
+            ledger.finish(
+                first.id, revision: first.revision, status: "done",
+                text: "ASK: Which notes?\n" + #"{"options":["Library","Studio"]}"#, executor: "codex"))
+        let answer = "The second one"
+        XCTAssertEqual(ledger.reply(first.id, revision: first.revision, answer: answer), [.continued(first.id)])
+        let reply = try XCTUnwrap(ledger.task(first.id))
+        XCTAssertNil(reply.session)
+        let prompt = AgentRunner.request(reply, transcript: "", mayDefer: true, mayAsk: true)
+        XCTAssertTrue(prompt.contains("Library | Studio"), prompt)
+        XCTAssertEqual(prompt.components(separatedBy: answer).count, 2, prompt)
+    }
+
+    @MainActor
+    func testSpokenCorrectionCarriesTheQuestionAndPreparedReportWithoutASession() async throws {
         let files = try claude(answer: "SUMMARY: Done")
         let ledger = TaskLedger()
         _ = try ledger.apply(
@@ -238,7 +274,7 @@ final class AsyncTaskExecutorTests: XCTestCase {
             ledger.finish(
                 first.id, revision: first.revision, status: "done",
                 text: "ASK: Which city?\n\nThe forecast dates are ready.",
-                session: TaskSession(executor: "claude", id: "gone")))
+                executor: "claude"))
         XCTAssertEqual(ledger.reply(first.id, revision: first.revision, answer: "Seoul"), [.continued(first.id)])
         _ = try ledger.apply(
             TaskUpdate(
@@ -247,11 +283,13 @@ final class AsyncTaskExecutorTests: XCTestCase {
                 instruction: "Check the weather in Busan",
                 quote: "Actually, Busan", repo: nil))
         let runner = try runner()
-        let result = await runner.run(try XCTUnwrap(ledger.task(first.id)), transcript: "", mayDefer: true) { _ in }
+        let corrected = try XCTUnwrap(ledger.task(first.id))
+        XCTAssertEqual(corrected.lastExecutor, "claude")
+        XCTAssertNil(corrected.session)
+        let result = await runner.run(corrected, transcript: "", mayDefer: true) { _ in }
         await runner.shutdown()
         XCTAssertEqual(result.status, .done)
         let prompt = try XCTUnwrap(try prompts(files.inputs).last)
-        XCTAssertTrue(prompt.contains("this turn starts afresh"))
         XCTAssertTrue(prompt.contains("ASK: Which city?\n\nThe forecast dates are ready."))
         XCTAssertTrue(prompt.contains("The person changed the request"))
         XCTAssertTrue(prompt.contains("Actually, Busan"))
@@ -259,7 +297,7 @@ final class AsyncTaskExecutorTests: XCTestCase {
     }
 
     @MainActor
-    func testCodexReopensTheTaskThread() async throws {
+    func testCodexUsesANewEphemeralThreadForATaskWithALegacySession() async throws {
         let requests = home.appendingPathComponent("codex-requests.jsonl")
         let cwd = home.appendingPathComponent("tasks/tcodex1/work")
         let opened = try line([
@@ -303,7 +341,7 @@ final class AsyncTaskExecutorTests: XCTestCase {
             "tcodex1",
             continuation: TaskContinuation(
                 reason: .timer, text: "The time you set has come.", at: 0, previous: "WAIT: 等 PR"),
-            session: TaskSession(executor: "codex", id: "thread-1"))
+            session: TaskSession(executor: "codex", id: "legacy-thread"))
         let store = ExecutorStore(home: home)
         var settings = try store.load()
         settings.taskModels = ["codex": "task-codex"]
@@ -317,15 +355,16 @@ final class AsyncTaskExecutorTests: XCTestCase {
         ) { _ in }
         await runner.shutdown()
         XCTAssertEqual(result.status, .done)
-        XCTAssertEqual(result.session, TaskSession(executor: "codex", id: "thread-1"))
+        XCTAssertEqual(result.executor, .codex)
         let calls = try String(contentsOf: requests, encoding: .utf8).split(separator: "\n").map {
             try jsonObject(Data($0.utf8))
         }
         XCTAssertEqual(
             calls.compactMap { $0["method"] as? String },
-            ["initialize", "thread/resume", "turn/start"])
+            ["initialize", "thread/start", "turn/start"])
         let thread = try XCTUnwrap(calls[1]["params"] as? [String: Any])
-        XCTAssertEqual(thread["threadId"] as? String, "thread-1")
+        XCTAssertEqual(thread["ephemeral"] as? Bool, true)
+        XCTAssertNil(thread["threadId"])
         XCTAssertEqual(thread["model"] as? String, "task-codex")
         XCTAssertEqual(thread["serviceTier"] as? String, "fast")
         XCTAssertNil((thread["config"] as? [String: Any])?["model_reasoning_effort"])
@@ -333,21 +372,20 @@ final class AsyncTaskExecutorTests: XCTestCase {
         XCTAssertTrue(
             (thread["developerInstructions"] as? String)?.contains("# Later work: WAIT") == true)
         let turn = try XCTUnwrap(calls[2]["params"] as? [String: Any])
+        XCTAssertEqual(turn["threadId"] as? String, "thread-1")
         XCTAssertEqual(turn["model"] as? String, "task-codex")
         XCTAssertEqual(turn["serviceTier"] as? String, "fast")
         XCTAssertNil(turn["effort"])
         let text = try XCTUnwrap((turn["input"] as? [[String: Any]])?.first?["text"] as? String)
         XCTAssertTrue(text.hasPrefix("OpenHoot continues this task: tcodex1 / revision 3"), text)
+        XCTAssertTrue(text.contains("WAIT: 等 PR"), text)
+        XCTAssertTrue(text.contains("The time you set has come."), text)
+        XCTAssertTrue(text.contains(woken.instruction), text)
         XCTAssertTrue(text.contains("WAIT: or ASK:"), text)
     }
 
-    func testNewAgentConversationsUseTheProductName() {
-        XCTAssertEqual(AgentRunner.codexSectionName, "OpenHoot")
-        XCTAssertEqual(AgentRunner.sessionName(task("t1")), "OpenHoot · 整理纪要")
-    }
-
     @MainActor
-    func testCodexModelRefusalDuringResumeDoesNotRestartTheTask() async throws {
+    func testCodexModelRefusalKeepsTheFirstTurnEphemeralAcrossRetries() async throws {
         let requests = home.appendingPathComponent("codex-requests.jsonl")
         try script(
             "codex",
@@ -368,10 +406,7 @@ final class AsyncTaskExecutorTests: XCTestCase {
             done
             """#)
         let runner = try runner()
-        let woken = task(
-            "tmodel", continuation: TaskContinuation(reason: .reply, text: "Yes.", at: 0),
-            session: TaskSession(executor: "codex", id: "thread-1"))
-        let result = await runner.run(woken, transcript: "") { _ in }
+        let result = await runner.run(task("tmodel"), transcript: "") { _ in }
         await runner.shutdown()
         XCTAssertEqual(result.status, .failed)
         XCTAssertTrue(result.text.contains("compatible"), result.text)
@@ -380,22 +415,14 @@ final class AsyncTaskExecutorTests: XCTestCase {
         }
         XCTAssertEqual(
             calls.compactMap { $0["method"] as? String },
-            ["initialize", "initialized", "thread/resume", "model/list", "thread/resume"])
+            ["initialize", "initialized", "thread/start", "model/list", "thread/start"])
+        for call in calls where call["method"] as? String == "thread/start" {
+            let thread = try XCTUnwrap(call["params"] as? [String: Any])
+            XCTAssertEqual(thread["ephemeral"] as? Bool, true)
+            XCTAssertNil(thread["threadId"])
+        }
         let last = try XCTUnwrap(calls.last?["params"] as? [String: Any])
         XCTAssertEqual(last["model"] as? String, "compatible")
-        XCTAssertEqual(last["threadId"] as? String, "thread-1")
-    }
-
-    /// Only a Claude Code that knows `--name` (2.1.76 and later) is given one.
-    @MainActor
-    func testOnlyAClaudeCodeThatKnowsNameIsGivenOne() {
-        XCTAssertTrue(AgentRunner.claudeTakesName(version: "2.1.325 (Claude Code)"))
-        XCTAssertTrue(AgentRunner.claudeTakesName(version: "2.1.76 (Claude Code)"))
-        XCTAssertTrue(AgentRunner.claudeTakesName(version: "3.0.0-beta.1"))
-        XCTAssertTrue(AgentRunner.claudeTakesName(version: nil))
-        XCTAssertFalse(AgentRunner.claudeTakesName(version: "2.1.75 (Claude Code)"))
-        XCTAssertFalse(AgentRunner.claudeTakesName(version: "2.0.14 (Claude Code)"))
-        XCTAssertFalse(AgentRunner.claudeTakesName(version: "1.9.99"))
     }
 
     /// Claude Code hands a saved session to Claude Desktop itself; when that fails, the App gets

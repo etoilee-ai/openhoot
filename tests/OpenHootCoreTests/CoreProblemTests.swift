@@ -253,6 +253,7 @@ final class CoreProblemTests: XCTestCase {
             "executor.offline_unreachable",
             "executor.preparing",
             "executor.running_installer",
+            "executor.session_restarted",
             "executor.start_failed",
             "executor.start_timed_out",
             "executor.switching",

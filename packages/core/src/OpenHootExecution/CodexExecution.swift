@@ -61,16 +61,11 @@ struct CodexTurnState {
 /// Runs a Codex app-server turn and translates its messages into the shared execution result.
 extension AgentRunner {
 
-    /// The section the person's Codex app lists OpenHoot's task threads under.
-    package nonisolated static let codexSectionName = "OpenHoot"
-
-    /// `ephemeral` keeps the thread out of the person's Codex history (used by trials); `resume`
-    /// reopens a task's earlier thread instead of starting one. A new thread is titled `name` and
-    /// filed under the "OpenHoot" section of the person's Codex app.
+    /// Each task turn gets a temporary thread. Only model retries within this process share its ID.
     func runCodex(
         _ process: AgentProcess, owner: String, trace: TraceKey? = nil, launch: ExecutorLaunch,
         cwd: URL, env: [String: String], model: ExecutorTaskModel, rules: String, prompt: String, pictures: [URL] = [],
-        seconds: Double?, ephemeral: Bool = false, resume: String? = nil, name: String? = nil,
+        seconds: Double?,
         connectorAccess: AgentConnectorAccess? = nil,
         headerRelay: MCPHeaderRelay? = nil,
         progress: @escaping (String) -> Void
@@ -82,9 +77,6 @@ extension AgentRunner {
         var errors: [String] = []
         var state = CodexTurnState()
         let (turns, completion) = AsyncStream<Void>.makeStream()
-        /// Titles and files a new thread once its turn has started: Codex refuses to name a
-        /// thread before the turn has written its session record.
-        var labelWhenStarted: (@MainActor () -> Void)?
         let executionID = UUID().uuidString
         let calls = connectorCallTrace(trace, access: connectorAccess, executor: .codex, executionID: executionID)
         defer { calls?.finish() }
@@ -149,10 +141,6 @@ extension AgentRunner {
                         state.rejectedModel = CodexModelFallback.rejectedModel(in: message)
                     }
                 }
-                if method == "turn/started", let label = labelWhenStarted {
-                    labelWhenStarted = nil
-                    label()
-                }
                 if method == "item/completed", item["type"] as? String == "agentMessage",
                     let text = item["text"] as? String
                 {
@@ -211,16 +199,13 @@ extension AgentRunner {
                         processExit: process.ownExit))
             }
         }
-        /// Without `stopsUnanswered`, a request Codex never answers waits for the process to end
-        /// instead of ending it.
         func request(
-            _ method: String, _ params: [String: Any], stopsUnanswered: Bool = true, traceRequest: Bool = true
+            _ method: String, _ params: [String: Any], traceRequest: Bool = true
         ) async throws -> [String: Any] {
             nextID += 1
             let id = nextID
             if method == "turn/start" { state.start(request: id) }
             let deadline = Task {
-                guard stopsUnanswered else { return }
                 try? await Task.sleep(for: .seconds(30))
                 if !Task.isCancelled, pending[id] != nil { process.stop() }
             }
@@ -276,12 +261,10 @@ extension AgentRunner {
             try await process.send(["method": "initialized", "params": [String: String]()])
             var configuration: [String: Any] = ["skills.include_instructions": false]
             var thread: [String: Any] = [
-                "cwd": cwd.path, "approvalPolicy": "never", "approvalsReviewer": "user",
+                "ephemeral": true, "cwd": cwd.path, "approvalPolicy": "never", "approvalsReviewer": "user",
                 "sandbox": "danger-full-access",
                 "developerInstructions": rules,
             ]
-            if ephemeral { thread["ephemeral"] = true }
-            if let resume { thread["threadId"] = resume }
             var serverNames: [String] = []
             if let connectorAccess {
                 guard connectorAccess.valid else { throw CoreFailure("Connector access for this task was withdrawn") }
@@ -297,8 +280,7 @@ extension AgentRunner {
                 thread["serviceTier"] = selection.serviceTier
                 do {
                     opened = try await request(
-                        resume == nil ? "thread/start" : "thread/resume", thread,
-                        traceRequest: trace?.userConnectors == nil)
+                        "thread/start", thread, traceRequest: trace?.userConnectors == nil)
                     break
                 } catch let refusal as CodexModelFallback.Rejection {
                     guard try await changeModel(after: refusal.model) else { throw refusal }
@@ -318,18 +300,6 @@ extension AgentRunner {
             state.threadID = id
             calls?.configured(serverNames)
             turnRequested = true
-            // Titling and filing the new thread goes out once its turn has started, so it never
-            // holds the task up; it may be lost if the turn ends first, and it cannot fail the task.
-            if let name, !ephemeral, resume == nil {
-                let ask: @MainActor (String, [String: Any]) async throws -> [String: Any] = {
-                    try await request($0, $1, stopsUnanswered: false)
-                }
-                labelWhenStarted = {
-                    Task { @MainActor in
-                        await self.threadSections.label(id, name: name, process: process, ask)
-                    }
-                }
-            }
             var turn: [String: Any] = [
                 "threadId": id,
                 "input": [["type": "text", "text": prompt, "text_elements": []]]
@@ -377,7 +347,6 @@ extension AgentRunner {
                 : fault?.failure
                     ?? (launched ? Self.earlyExit(process) : TaskFailure(.spawn, .executorSpawnFailed))
             let exit = fault?.processExit ?? process.ownExit
-            // A model refusal does not mean a resumed session was lost. Do not restart the task.
             if error is CodexModelFallback.Rejection {
                 throw ExecutorFault(
                     failure: TaskFailure(.protocol, .executorRefused), message: error.localizedDescription,
@@ -394,9 +363,6 @@ extension AgentRunner {
             if result.status == .failed {
                 result.failure = Self.unfinished(.codex, errors.last)
                 result.processExit = process.ownExit
-            }
-            if let id = state.threadID, !ephemeral {
-                result.session = TaskSession(executor: ExecutorID.codex.rawValue, id: id)
             }
             return result
         }
@@ -419,79 +385,5 @@ extension AgentRunner {
                 "executor.codex_not_done", ["detail": String(error.prefix(300))], text: ""))
         failed.processExit = process.ownExit
         return failed
-    }
-}
-
-/// Shares the lookup of the OpenHoot section across concurrent Codex tasks.
-@MainActor
-final class CodexThreadSections {
-    /// The "OpenHoot" section of the person's Codex threads, once found or made, and the lookup
-    /// that finds or makes it.
-    private var codexSection: String?
-    private var codexSectionLookup: Task<String?, Never>?
-
-    /// Titles a new Codex thread and files it under the person's "OpenHoot" section, creating the
-    /// section the first time. Codex versions without these requests refuse them; nothing follows.
-    fileprivate func label(
-        _ thread: String, name: String, process: AgentProcess,
-        _ request: @escaping @MainActor (String, [String: Any]) async throws -> [String: Any]
-    ) async {
-        // The session record may still be empty when the turn starts; Codex then refuses the name.
-        for attempt in 1...5 {
-            if (try? await request("thread/name/set", ["threadId": thread, "name": name])) != nil {
-                break
-            }
-            guard attempt < 5, process.running else { break }
-            try? await Task.sleep(for: .milliseconds(200 * attempt))
-        }
-        if let section = codexSection {
-            if (try? await request(
-                "thread/section/move", ["threadId": thread, "sectionId": section])) != nil
-            {
-                return
-            }
-            // The person may have removed the section; find or make it again, unless the
-            // process just ended.
-            guard process.running else { return }
-            if codexSection == section { codexSection = nil }
-        }
-        guard let section = await taskSection(request) else { return }
-        _ = try? await request(
-            "thread/section/move", ["threadId": thread, "sectionId": section])
-    }
-
-    /// The "OpenHoot" section, found or made once even when several tasks start together.
-    private func taskSection(
-        _ request: @escaping @MainActor (String, [String: Any]) async throws -> [String: Any]
-    ) async -> String? {
-        if let codexSection { return codexSection }
-        if let lookup = codexSectionLookup { return await lookup.value }
-        let lookup = Task { @MainActor () -> String? in
-            var cursor: String?
-            for _ in 0..<10 {
-                var params: [String: Any] = [:]
-                if let cursor { params["cursor"] = cursor }
-                guard let listed = try? await request("threadSection/list", params) else {
-                    return nil
-                }
-                if let found = (listed["data"] as? [[String: Any]])?.first(where: {
-                    $0["name"] as? String == AgentRunner.codexSectionName
-                })?["id"] as? String {
-                    return found
-                }
-                cursor = listed["nextCursor"] as? String
-                if cursor == nil { break }
-            }
-            // Only a complete listing without one makes a new section, so none is made twice.
-            guard cursor == nil else { return nil }
-            let created = try? await request(
-                "threadSection/create", ["name": AgentRunner.codexSectionName])
-            return (created?["section"] as? [String: Any])?["id"] as? String
-        }
-        codexSectionLookup = lookup
-        let section = await lookup.value
-        codexSectionLookup = nil
-        codexSection = section
-        return section
     }
 }

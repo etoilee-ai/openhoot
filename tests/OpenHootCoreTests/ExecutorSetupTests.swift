@@ -1065,7 +1065,10 @@ final class ExecutorSetupTests: XCTestCase {
         let client = UUID()
         let statuses = Mutex<[TaskSnapshot.Status]>([])
         core.subscribe(id: client) {
-            if case .task(let task) = $0 { statuses.withLock { $0.append(task.status) } }
+            if case .task(let task) = $0 {
+                XCTAssertNil(task.session)
+                statuses.withLock { $0.append(task.status) }
+            }
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: calls + ".intent"))
         core.send(id: client, command: .openHootTaskStart())
@@ -1087,6 +1090,7 @@ final class ExecutorSetupTests: XCTestCase {
         XCTAssertNotNil(input["outputSchema"])
         XCTAssertTrue((input["input"] as? [[String: String]])?.first?["text"]?.contains(words) == true)
         let execution = try params(".exec")
+        XCTAssertEqual(execution["ephemeral"] as? Bool, true)
         XCTAssertEqual(execution["model"] as? String, "task-model")
         let servers = try XCTUnwrap(execution["config"] as? [String: Any])
         let server = try XCTUnwrap(servers["mcp_servers.openhoot_computer_use"] as? [String: Any])
@@ -1232,11 +1236,11 @@ final class ExecutorSetupTests: XCTestCase {
     func testRejectedCodexDefaultRetriesOnTheSameThreadWithCompatibleSettings() async throws {
         let (result, requests) = try await runRejectedCodexModel()
         XCTAssertEqual(result.status, .done, result.text)
-        XCTAssertEqual(result.session?.id, "fixture-thread")
         XCTAssertEqual(requests.compactMap { $0["method"] as? String }, ["turn/start", "model/list", "turn/start"])
         let first = try XCTUnwrap(requests.first?["params"] as? [String: Any])
         let retry = try XCTUnwrap(requests.last?["params"] as? [String: Any])
         XCTAssertNil(first["model"])
+        XCTAssertEqual(first["threadId"] as? String, "fixture-thread")
         XCTAssertEqual(retry["model"] as? String, "recommended")
         XCTAssertEqual(retry["serviceTier"] as? String, "default")
         XCTAssertEqual(retry["effort"] as? String, "medium")

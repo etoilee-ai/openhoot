@@ -29,7 +29,7 @@ Choose **Chinese** or **English** in **Settings → AI models → Dictation**. O
 
 ## Use Voice Assistant
 
-Connect an installed Codex or Claude Code agent in **Settings → AI models → AI subscription**. Double-tap **right ⌥ Option**, say what to do and pause. Check the result in **Tasks**. You can answer questions, cancel work or continue in the agent’s own session.
+Connect an installed Codex or Claude Code agent in **Settings → AI models → AI subscription**. Double-tap **right ⌥ Option**, say what to do and pause. Check the result in **Tasks**. You can answer questions, follow up or cancel work in OpenHoot. New tasks and follow-ups stay out of the agent’s conversation history.
 
 **Only request work you trust the agent to perform.** It can run commands, edit files, send task text and screen context to its provider and use subscription quota. Review [agent access and Computer Use confirmations](docs/guides/usage.md#voice-assistant) before starting.
 

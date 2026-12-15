@@ -63,8 +63,9 @@ package struct TaskRecord: Codable, Equatable, Sendable {
     package var progressProblem: CoreProblem?
     /// The person's rating of this revision's result; nil before one and for older records.
     package var feedback: TaskFeedback?
-    /// The executor conversation of the task's latest turn; nil before one finished and for older
-    /// records. A woken task continues it.
+    /// Follow-ups stay with the agent that handled the last turn, even if the preference changes.
+    package var lastExecutor: String?
+    /// Preserve the link on earlier records so the person can still open them manually.
     package var session: TaskSession?
     /// Set while `waiting`, and while `asking` a question OpenHoot put on the agent's behalf.
     package var wait: TaskWait?
@@ -104,6 +105,7 @@ extension TaskRecord {
         revision += 1
         guard remote != nil else { return }
         remote = nil
+        lastExecutor = nil
         session = nil
         actionReceipts = nil
         remoteConnectorCalls = nil

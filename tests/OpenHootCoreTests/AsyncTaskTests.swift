@@ -11,7 +11,7 @@ import XCTest
 @testable import OpenHootSupport
 
 /// Waiting and asking tasks: the agent's `WAIT:`/`ASK:` reports, the ledger's transitions, the
-/// wake-ups and the continued executor conversation.
+/// wake-ups and the context OpenHoot passes across turns.
 final class AsyncTaskTests: XCTestCase {
     private static let start = 1_800_000_000_000.0
 
@@ -400,11 +400,10 @@ final class AsyncTaskTests: XCTestCase {
                 instruction: "查询近期天气", quote: "查一下最近的天气", repo: nil), at: Self.start)
         let id = try XCTUnwrap(ledger.tasks.first?.id)
         let revision = try XCTUnwrap(ledger.task(id)).revision
-        let session = TaskSession(executor: "codex", id: "weather-conversation")
         XCTAssertTrue(
             ledger.finish(
                 id, revision: revision, status: "done", text: explained,
-                session: session, at: Self.start))
+                executor: "codex", at: Self.start))
         XCTAssertEqual(ledger.task(id)?.status, TaskRecord.asking)
         XCTAssertEqual(ledger.task(id)?.ask?.options, [])
         XCTAssertEqual(ledger.task(id)?.detail, detail)
@@ -423,11 +422,12 @@ final class AsyncTaskTests: XCTestCase {
         XCTAssertEqual(resumed.quote, "呃，韩国首尔。")
         XCTAssertEqual(resumed.revision, revision + 1)
         XCTAssertEqual(resumed.continuation?.reason, .speech)
-        XCTAssertEqual(resumed.session, session)
+        XCTAssertEqual(resumed.lastExecutor, "codex")
+        XCTAssertNil(resumed.session)
 
         // A second question narrows the range. A subsequent correction changes only the city.
         XCTAssertTrue(
-            ledger.finish(id, revision: resumed.revision, status: "done", text: "ASK: 哪段时间？", session: session))
+            ledger.finish(id, revision: resumed.revision, status: "done", text: "ASK: 哪段时间？", executor: "codex"))
         XCTAssertEqual(ledger.reply(id, revision: resumed.revision, answer: "周末"), [.continued(id)])
         let weekend = try XCTUnwrap(ledger.task(id))
         XCTAssertTrue(weekend.instruction.contains("韩国首尔") && weekend.instruction.contains("周末"))
@@ -437,7 +437,8 @@ final class AsyncTaskTests: XCTestCase {
                 kind: "research", title: "查询釜山周末天气", dispatchText: "正在查询韩国釜山周末的天气。",
                 instruction: "查询韩国釜山周末的天气", quote: "改成釜山", repo: nil))
         let corrected = try XCTUnwrap(ledger.task(id))
-        XCTAssertEqual(corrected.session, session)
+        XCTAssertEqual(corrected.lastExecutor, "codex")
+        XCTAssertNil(corrected.session)
         XCTAssertEqual(corrected.title, "查询釜山周末天气")
         XCTAssertEqual(corrected.dispatchText, "正在查询韩国釜山周末的天气。")
         XCTAssertEqual(corrected.continuation?.followUpText, "改成釜山")
@@ -517,7 +518,7 @@ final class AsyncTaskTests: XCTestCase {
     }
 
     @MainActor
-    func testPresentationAmendmentsKeepTheLatestLocalRequestAndCompletedSession() throws {
+    func testPresentationAmendmentsKeepTheLatestLocalRequestAndExecutor() throws {
         let (ledger, id) = try runningTask()
         func update(_ format: String) -> TaskUpdate {
             TaskUpdate(
@@ -530,10 +531,10 @@ final class AsyncTaskTests: XCTestCase {
         }
         XCTAssertTrue(try ledger.apply(update("a table")).isEmpty)
         let revision = try XCTUnwrap(ledger.task(id)).revision
-        let session = TaskSession(executor: "codex", id: "original-conversation")
-        ledger.preparePresentation(id, revision: revision, report: "Findings", session: session)
+        ledger.preparePresentation(id, revision: revision, report: "Findings", executor: "codex")
         XCTAssertEqual(try ledger.apply(update("a chart")), [.revisePresentation(id)])
-        XCTAssertEqual(ledger.task(id)?.session, session)
+        XCTAssertEqual(ledger.task(id)?.lastExecutor, "codex")
+        XCTAssertNil(ledger.task(id)?.session)
         XCTAssertEqual(ledger.task(id)?.continuation?.previous, "Findings")
         let recovered = TaskLedger()
         recovered.restore([try XCTUnwrap(ledger.task(id))])
@@ -550,9 +551,8 @@ final class AsyncTaskTests: XCTestCase {
     func testPresentationRequestInFlightAtCompletionResumesOnlyTheObservedRevision() throws {
         let (ledger, id) = try runningTask()
         let task = try XCTUnwrap(ledger.task(id))
-        let session = TaskSession(executor: "claude", id: "original")
         let report = "SUMMARY: " + String(repeating: "Inspection ", count: 40) + "\nREADME.md changed."
-        XCTAssertTrue(ledger.finish(task.id, revision: task.revision, status: "done", text: report, session: session))
+        XCTAssertTrue(ledger.finish(task.id, revision: task.revision, status: "done", text: report, executor: "claude"))
         let format = TaskUpdate(
             action: "amend", id: task.id, key: task.key, origin: "user", kind: task.kind,
             title: task.title, dispatchText: "Formatting", instruction: "Present the findings in a table",
@@ -562,7 +562,8 @@ final class AsyncTaskTests: XCTestCase {
         XCTAssertEqual(
             try ledger.apply(format, completedPresentation: (task.revision, report)), [.revisePresentation(task.id)])
         let revised = try XCTUnwrap(ledger.task(task.id))
-        XCTAssertEqual(revised.session, session)
+        XCTAssertEqual(revised.lastExecutor, "claude")
+        XCTAssertNil(revised.session)
         XCTAssertEqual(revised.continuation?.previous, report)
         XCTAssertEqual(revised.detail, report)
         XCTAssertEqual(revised.revision, task.revision + 1)
@@ -579,16 +580,16 @@ final class AsyncTaskTests: XCTestCase {
     func testWaitReportParksTheTaskAndKeepsItOnTheIsland() throws {
         let (ledger, id) = try runningTask()
         let revision = try XCTUnwrap(ledger.task(id)).revision
-        let session = TaskSession(executor: "codex", id: "thread-1")
         XCTAssertTrue(
             ledger.finish(
-                id, revision: revision, status: "done", text: waitReport, session: session,
+                id, revision: revision, status: "done", text: waitReport, executor: "codex",
                 at: Self.start + 10))
         let task = try XCTUnwrap(ledger.task(id))
         XCTAssertEqual(task.status, TaskRecord.waiting)
         XCTAssertEqual(task.summary, "等你确认")
         XCTAssertEqual(task.wait?.listen, true)
-        XCTAssertEqual(task.session, session)
+        XCTAssertEqual(task.lastExecutor, "codex")
+        XCTAssertNil(task.session)
         XCTAssertEqual(task.waitingSince, Self.start + 10)
         XCTAssertNil(task.finishedAt)
         XCTAssertNil(task.resultMode)
@@ -652,11 +653,12 @@ final class AsyncTaskTests: XCTestCase {
         let revision = try XCTUnwrap(ledger.task(id)).revision
         ledger.finish(
             id, revision: revision, status: "done", text: waitReport,
-            session: TaskSession(executor: "claude", id: "s-1"), at: Self.start)
+            executor: "claude", at: Self.start)
         var saved = try repository.loadTasks()
         XCTAssertEqual(saved.first?.status, TaskRecord.waiting)
         XCTAssertEqual(saved.first?.wait?.listen, true)
-        XCTAssertEqual(saved.first?.session, TaskSession(executor: "claude", id: "s-1"))
+        XCTAssertEqual(saved.first?.lastExecutor, "claude")
+        XCTAssertNil(saved.first?.session)
         XCTAssertTrue(
             ledger.askToKeepWaiting(
                 id, question: CoreProblem("task.keep_waiting", ["note": "等你确认"], text: "还要等吗？")))
@@ -814,7 +816,7 @@ final class AsyncTaskTests: XCTestCase {
     }
 
     @MainActor
-    func testDetectorResumesAndAmendsAWaitingTaskInItsConversation() throws {
+    func testDetectorResumesAndAmendsAWaitingTaskWithItsPreviousReport() throws {
         let (ledger, id) = try runningTask()
         let revision = try XCTUnwrap(ledger.task(id)).revision
         ledger.finish(id, revision: revision, status: "done", text: waitReport, at: Self.start)
@@ -841,7 +843,7 @@ final class AsyncTaskTests: XCTestCase {
                 quote: "只写决定", repo: nil), at: Self.start + 2)
         XCTAssertNil(ledger.task(id)?.continuation)
 
-        // An amend of a waiting task continues its conversation with the new request.
+        // An amendment continues the waiting task with the new request.
         let next = try XCTUnwrap(ledger.task(id)).revision
         ledger.finish(id, revision: next, status: "done", text: waitReport, at: Self.start + 3)
         _ = try ledger.apply(
@@ -1163,6 +1165,7 @@ final class AsyncTaskTests: XCTestCase {
     func testDeferRulesShipWithTheExecutionPolicy() throws {
         let policy = try ProductPolicy.load()
         XCTAssertTrue(policy.execution.deferRules.contains("WAIT"))
+        XCTAssertTrue(policy.execution.deferRules.contains("fresh conversation"))
         XCTAssertFalse(policy.execution.deferRules.contains("meeting.ended"))
         XCTAssertTrue(
             policy.execution.deferRules.contains("came late or its condition was inferred"),

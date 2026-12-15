@@ -3,7 +3,7 @@ import OpenHootSupport
 
 import struct OpenHootContracts.CoreProblem
 
-/// The executor conversation a task's later turns continue.
+/// A conversation saved by an earlier version for manual handoff.
 package struct TaskSession: Codable, Equatable, Sendable {
     /// The executor that holds the conversation: `codex` or `claude`.
     package var executor: String
@@ -107,8 +107,7 @@ package struct TaskContinuation: Codable, Equatable, Sendable {
     /// The supplementary context for the agent, in English.
     package var text: String
     package var at: Double
-    /// The agent's report that ended the previous turn, for a run that cannot continue the
-    /// conversation and starts afresh.
+    /// The agent's report that ended the previous turn, included in the next request.
     package var previous: String?
     /// The person's latest input, from a task reply or the speech that continued this revision.
     package var followUpText: String?

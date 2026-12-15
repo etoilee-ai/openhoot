@@ -44,7 +44,9 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 1. Install a [speech model](#speech-models). In **Settings → AI models → AI subscription**, choose **Connect** and complete the agent’s sign-in if prompted.
 2. Use **Intent detection** to choose which agent interprets the request. Use **Agent tasks** to choose which agent carries it out. Each has its own model, effort and Fast settings. Connecting a subscription selects it for both roles.
 3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” Pause to submit. To speak through pauses, hold the second press and release to submit. Press **Esc** to discard the capture.
-4. Follow progress in OpenHoot. Answer a question or review a Computer Use confirmation on the island. You can cancel a running task, follow up on a recent task or open a supported session in the agent app. Opening History never starts saved work.
+4. Follow progress in OpenHoot. Answer a question or review a Computer Use confirmation on the island. You can cancel a running task or follow up on a recent task.
+
+OpenHoot keeps a [local task record and workspace](#local-data). New tasks, replies and follow-ups stay out of the conversation history in Codex and Claude Code. When you follow up, OpenHoot gives the agent your current request, your answer and the previous result when available. You can still open a supported agent session saved by an earlier version. Opening History never starts saved work.
 
 OpenHoot first checks the Codex CLI bundled with ChatGPT or Codex, or the Claude Code CLI managed by Claude Desktop. It then checks other local copies. If none works, install the agent on your Mac and retry. Claude Code may require its own sign-in even when Claude Desktop is signed in.
 

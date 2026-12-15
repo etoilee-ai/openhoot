@@ -99,8 +99,11 @@ final class ConnectorExecutionTests: XCTestCase {
         let sources = try AgentConnectorConfiguration.instructions(for: .init(servers: binding(projects).mcpServers))
         XCTAssertTrue(policy.questionRules.contains("ASK:"))
         XCTAssertTrue(sources.contains("posthog_17") && sources.contains("posthog_29"))
-        let reply = TaskContinuation(reason: .reply, text: "Next projects", at: 0, previous: "ASK: Which project?")
-        let continued = AgentRunner.continuation(task(), reply, transcript: "", mayDefer: false, mayAsk: true)
+        var next = task()
+        next.continuation = TaskContinuation(
+            reason: .reply, text: "Next projects", at: 0, previous: "ASK: Which project?")
+        let continued = AgentRunner.request(next, transcript: "", mayDefer: false, mayAsk: true)
+        XCTAssertTrue(continued.contains("ASK: Which project?"))
         XCTAssertTrue(continued.contains("Use ASK:"))
         let text =
             "ASK: Which project?\n```openhoot\n{\"options\":[\"#17 Alpha\",\"#29 Alpha\",\"#37 Alpha\",\"Next projects\"]}\n```"
