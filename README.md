@@ -6,9 +6,15 @@
 
 ## Install
 
-OpenHoot requires **macOS 15 or later**. Download the [Apple silicon preview](https://openhoot.ai/download) or [choose a stable build for Apple silicon or Intel](docs/guides/release-install.md). Drag `OpenHoot.app` into Applications and open it.
+OpenHoot requires **macOS 15 or later**. On Apple silicon or Intel, [Homebrew](https://brew.sh/) installs the latest stable release.
 
-The app includes its speech engine. On first launch, OpenHoot checks installed models and the local Hugging Face cache. It automatically downloads missing recommended speech and polish models from Hugging Face. Setup shows read-only download progress. After setup, manage downloads in **Settings → AI models → Dictation**.
+```sh
+brew tap etoilee-ai/openhoot https://github.com/etoilee-ai/openhoot.git && brew install --cask etoilee-ai/openhoot/openhoot
+```
+
+To install manually, download a [stable DMG](docs/guides/release-install.md#choose-a-build) or the [Apple silicon preview](https://openhoot.ai/download) and drag `OpenHoot.app` into Applications.
+
+Launch OpenHoot from Applications. The app includes its speech engine. On first launch, OpenHoot checks installed models and the local Hugging Face cache. It automatically downloads missing recommended speech and polish models from Hugging Face. Setup shows read-only download progress. After setup, manage downloads in **Settings → AI models → Dictation**.
 
 ![OpenHoot’s keyboard preview, speech model and macOS permissions on Try Dictation](docs/images/first-launch.png)
 
