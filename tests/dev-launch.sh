@@ -15,6 +15,13 @@ products="$fixture/products"
 mkdir -p "$products"
 touch "$products/OpenHoot" "$products/OpenHootCore" "$products/OpenHootPolish"
 chmod +x "$products/OpenHoot"
+source tests/release-sparkle-fixture.sh
+sparkle_fixture "$fixture"
+mv "$fixture/Contents/Frameworks/Sparkle.framework" "$products/"
+for part in Headers PrivateHeaders Modules XPCServices; do
+  mkdir "$products/Sparkle.framework/Versions/B/$part"
+  ln -s "Versions/Current/$part" "$products/Sparkle.framework/$part"
+done
 for module in OpenHootConfiguration OpenHootPageRendering OpenHootKit; do
   mkdir "$products/OpenHoot_$module.bundle"
 done
@@ -42,8 +49,8 @@ SH
 cat > "$fixture/bin/codesign" <<'SH'
 #!/bin/bash
 if [ "$1" = --force ]; then
-  case "${!#}" in output/OpenHoot.app) kind=app ;; *) kind=nested ;; esac
-  printf '%s=%s\n' "$kind" "$3" >> "$OPENHOOT_DEV_TEST_IDENTITY"
+  test -e "${!#}" || exit 1
+  printf '%s=%s\n' "$(basename "${!#}")" "$3" >> "$OPENHOOT_DEV_TEST_IDENTITY"
 fi
 SH
 cat > "$fixture/bin/open" <<'SH'
@@ -68,8 +75,8 @@ launch() {
   test "$(tail -n 1 "$fixture/args")" = 'output/OpenHoot.app'
 }
 assert_identities() {
-  test "$(wc -l < "$fixture/identity" | tr -d ' ')" = 3
-  test "$(LC_ALL=C sort -u "$fixture/identity")" = "$(printf 'app=%s\nnested=%s' "$2" "$1")"
+  printf '%s\n' "Autoupdate=$1" "Updater.app=$1" "Sparkle.framework=$1" \
+    "OpenHootPolish=$1" "OpenHootCore=$1" "OpenHoot.app=$2" | cmp - "$fixture/identity"
 }
 assert_offline() {
   ! grep -Eq '^OPENHOOT_(TELEMETRY|DIAGNOSTICS_UPLOAD)=' "$fixture/args"
@@ -111,6 +118,14 @@ plist="$fixture/output/OpenHoot.app/Contents/Info.plist"
 test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = 'OpenHoot Dev'
 test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = OpenHoot
 cmp LICENSE "$resources/licenses/OpenHoot-LICENSE.txt"
+framework="$fixture/output/OpenHoot.app/Contents/Frameworks/Sparkle.framework"
+for binary in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
+  test -x "$framework/$binary"
+done
+for part in Headers PrivateHeaders Modules XPCServices; do
+  test ! -L "$framework/$part"
+  test ! -e "$framework/Versions/B/$part"
+done
 test -f "$resources/OpenHootKit.bundle/silero-vad-v6.2-F32.gguf"
 for engine in transcribe polish; do test -s "$resources/licenses/$engine-LICENSE"; done
 assert_offline

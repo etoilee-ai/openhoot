@@ -18,6 +18,7 @@ that CI skips. Follow the [final verification steps](ci.md#final-verification) b
 | Voice Assistant | `bash scripts/lib/swift.sh test --filter 'OpenHootTaskCaptureTests\|AgentIntentModelTests\|ExecutorSetupTests\|ConnectorExecutionTests\|AsyncTaskExecutorTests'` uses synthetic transcripts and temporary agent executables. It covers dispatch, model choices, Computer Use access, cancellation and follow-ups. |
 | Stored work | `bash scripts/lib/swift.sh test --filter 'CoreProblemTests\|StorageRecoveryTests\|ProposedTaskTests\|TaskSessionHandoffTests'` checks historical records, inactive approvals and explicit session actions. |
 | Communication | [Build the helper and run the transport check](../contracts/app-helper.md#verification). Confirm that missing models leave capture off and that quitting releases the port. |
+| App updates | `bash scripts/lib/swift.sh test --filter 'AppUpdateTests\|AppUpdateViewTests'` checks the updater and its controls offline. Use two authorized releases on the same channel to verify the prompt, deferral and restart on a Mac. |
 | Archive | `OPENHOOT_SIGN_IDENTITY=- pnpm build:desktop` followed by `pnpm check:package` checks a relocated app, its resources, local helper and absence of updater settings. |
 
 ## Manual checks

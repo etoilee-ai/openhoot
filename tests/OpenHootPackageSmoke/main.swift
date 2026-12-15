@@ -27,21 +27,44 @@ func signature(_ binary: URL, desktopApp: Bool) throws {
     }
 }
 
-func checkOfflineBundle(_ app: URL, appBinary: URL, scratch: URL) throws {
-    let framework = app.appendingPathComponent("Contents/Frameworks/Sparkle.framework")
-    try require(!FileManager.default.fileExists(atPath: framework.path), "Unexpected updater in bundle")
-    let loads = String(decoding: try run("/usr/bin/otool", ["-L", appBinary.path]), as: UTF8.self)
-    try require(!loads.contains("Sparkle.framework"), "App links an updater")
-    let info =
+func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
+    let commands = String(decoding: try run("/usr/bin/otool", ["-l", appBinary.path]), as: UTF8.self)
+        .components(separatedBy: "Load command ")
+    try require(
+        commands.contains {
+            $0.contains("LC_LOAD_WEAK_DYLIB") && $0.contains("@rpath/Sparkle.framework/Versions/B/Sparkle")
+        },
+        "App must weak-link Sparkle so ad hoc builds can launch")
+    try require(
+        commands.contains { $0.contains("LC_RPATH") && $0.contains("@executable_path/../Frameworks") },
+        "App cannot locate the bundled updater")
+    let info = try object(Data(contentsOf: app.appendingPathComponent("Contents/Resources/build-info.json")))
+    let plist =
         try PropertyListSerialization.propertyList(
             from: Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")), format: nil) as! [String: Any]
-    for key in [
-        "SUFeedURL", "SUPublicEDKey", "SUScheduledCheckInterval", "SUEnableAutomaticChecks", "SUAutomaticallyUpdate",
-    ] {
-        try require(info[key] == nil, "App contains update settings")
+    let environment = ProcessInfo.processInfo.environment
+    guard environment["OPENHOOT_VERIFY_ONLY"] != "true",
+        let base = environment["OPENHOOT_UPDATE_BASE_URL"], !base.isEmpty
+    else {
+        try require(!plist.keys.contains { $0.hasPrefix("SU") }, "Unexpected update settings in an offline build")
+        return
     }
-    _ = try run(
-        appBinary.path, ["--render-cues", scratch.appendingPathComponent("cues").path], timeout: 20)
+    let channel = info["releaseChannel"] as? String
+    try require(channel == "stable" || channel == "preview", "Updater configured outside a release")
+    let expected = channel == "stable" ? "production" : "preview"
+    let platform = arch == "arm64" ? "arm64" : "x64"
+    try require(
+        plist["OpenHootEnvironment"] as? String == expected && base.hasPrefix("https://")
+            && plist["SUFeedURL"] as? String == "\(base)/macos/\(platform)/appcast.xml",
+        "Update feed does not match the release channel and architecture")
+    guard let key = plist["SUPublicEDKey"] as? String,
+        key == environment["OPENHOOT_SPARKLE_PUBLIC_KEY"], Data(base64Encoded: key)?.count == 32
+    else { throw TestFailure("Incorrect update signing key") }
+    try require(
+        plist["SUEnableAutomaticChecks"] as? Bool == true && plist["SUAutomaticallyUpdate"] as? Bool == true
+            && plist["SUScheduledCheckInterval"] as? Int == 86_400
+            && plist["SUEnableSystemProfiling"] as? Bool == false && plist["SUSendProfileInfo"] as? Bool == false,
+        "Unexpected update schedule or system profile settings")
 }
 
 @MainActor func smoke() throws {
@@ -70,7 +93,21 @@ func checkOfflineBundle(_ app: URL, appBinary: URL, scratch: URL) throws {
         "Unexpected resource bundle names in the app")
     let core = app.appendingPathComponent("Contents/MacOS/OpenHootCore")
     let appBinary = app.appendingPathComponent("Contents/MacOS/OpenHoot")
-    for binary in [appBinary, core] {
+    let polish = app.appendingPathComponent("Contents/MacOS/OpenHootPolish")
+    let framework = app.appendingPathComponent("Contents/Frameworks/Sparkle.framework")
+    let version = framework.appendingPathComponent("Versions/B")
+    for directory in [framework, version] {
+        let names = try files.contentsOfDirectory(atPath: directory.path)
+        try require(
+            Set(names).isDisjoint(with: ["Headers", "PrivateHeaders", "Modules", "XPCServices"]),
+            "Sparkle contains developer files or sandbox services")
+    }
+    let updater = version.appendingPathComponent("Updater.app")
+    let autoupdate = version.appendingPathComponent("Autoupdate")
+    for binary in [
+        appBinary, core, polish, version.appendingPathComponent("Sparkle"), autoupdate,
+        updater.appendingPathComponent("Contents/MacOS/Updater"),
+    ] {
         let actual = try run("/usr/bin/lipo", ["-archs", binary.path])
         try require(
             String(decoding: actual, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,12 +115,16 @@ func checkOfflineBundle(_ app: URL, appBinary: URL, scratch: URL) throws {
     }
     _ = try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
     try signature(app, desktopApp: true)
-    try signature(core, desktopApp: false)
-    try checkOfflineBundle(app, appBinary: appBinary, scratch: scratch)
+    for code in [core, framework, updater, autoupdate] {
+        try signature(code, desktopApp: false)
+    }
+    try checkUpdater(app, appBinary: appBinary, arch: arch)
+    // Exercise dyld after relocation without opening a window or starting Sparkle.
+    _ = try run(
+        appBinary.path, ["--render-cues", scratch.appendingPathComponent("cues").path], timeout: 20)
     guard let entries = files.enumerator(at: app, includingPropertiesForKeys: nil) else {
         throw TestFailure("App missing")
     }
-    let polish = app.appendingPathComponent("Contents/MacOS/OpenHootPolish")
     let polishVersion = try run(polish.path, ["--version"])
     try require(
         String(decoding: polishVersion, as: UTF8.self).contains("build 12948"),

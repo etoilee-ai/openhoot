@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/release.sh
+source tests/release-sparkle-fixture.sh
+unset OPENHOOT_VERIFY_ONLY
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/openhoot-update-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 TEST=$WORK
@@ -29,9 +31,25 @@ command_capture() {
       plutil -insert CFBundleVersion -string "$version" "$plist"
       plutil -insert LSMinimumSystemVersion -string 15.0 "$plist"
       plutil -insert OpenHootEnvironment -string "${FIXTURE_ENVIRONMENT:-preview}" "$plist"
-      if [ "${!#}" = "$WORK/previous" ] && [ -n "${LEGACY_FEED:-}" ]; then
-        plutil -insert SUFeedURL -string "$LEGACY_FEED" "$plist"
-        plutil -insert SUPublicEDKey -string "$FIXTURE_KEY" "$plist"
+      if [ "${!#}" = "$WORK/previous" ]; then
+        if [ "${PREVIOUS_OFFLINE:-false}" = false ]; then
+          plutil -insert SUFeedURL -string "${LEGACY_FEED:-$BASE/macos/arm64/appcast.xml}" "$plist"
+          plutil -insert SUPublicEDKey -string "${PREVIOUS_KEY:-$FIXTURE_KEY}" "$plist"
+        fi
+      else
+        sparkle_fixture "${!#}/OpenHoot.app"
+        if [ "${FIXTURE_XPC:-false}" = true ]; then
+          mkdir -p "${!#}/OpenHoot.app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
+        fi
+        if [ "${FIXTURE_OFFLINE:-false}" = false ]; then
+          plutil -insert SUFeedURL -string "${FIXTURE_FEED:-$BASE/macos/arm64/appcast.xml}" "$plist"
+          plutil -insert SUPublicEDKey -string "${FIXTURE_PUBLIC_KEY:-$FIXTURE_KEY}" "$plist"
+          plutil -insert SUEnableAutomaticChecks -bool "${FIXTURE_CHECKS:-true}" "$plist"
+          plutil -insert SUAutomaticallyUpdate -bool "${FIXTURE_DOWNLOAD:-true}" "$plist"
+          plutil -insert SUScheduledCheckInterval -integer "${FIXTURE_INTERVAL:-86400}" "$plist"
+          plutil -insert SUEnableSystemProfiling -bool "${FIXTURE_PROFILE:-false}" "$plist"
+          plutil -insert SUSendProfileInfo -bool false "$plist"
+        fi
       fi ;;
     "$SIGN_UPDATE")
       [ -s "$3" ] && [ "$(stat -f %Lp "$3")" = 600 ] || return 9
@@ -78,6 +96,24 @@ fresh; FIXTURE_ENVIRONMENT=production assert_fails appcast "$TEST/openhoot-macos
 grep -q 'different release channel' "$TEST/failure" || fail 'Wrong distribution channel accepted'
 fresh; OPENHOOT_SPARKLE_PUBLIC_KEY='' assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
 grep -q 'release public key' "$TEST/failure" || fail 'Missing key accepted'
+fresh; FIXTURE_FEED="$BASE/macos/x64/appcast.xml" assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
+grep -q 'does not match the update feed and key' "$TEST/failure"
+fresh; FIXTURE_PUBLIC_KEY=wrong assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
+grep -q 'does not match the update feed and key' "$TEST/failure"
+fresh; FIXTURE_XPC=true assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
+grep -q 'Unexpected Sparkle XPC services' "$TEST/failure"
+reject_invalid_policy() {
+  fresh
+  assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
+  grep -q 'Unexpected update policy' "$TEST/failure" || fail 'Invalid update policy accepted'
+}
+FIXTURE_CHECKS=false reject_invalid_policy
+FIXTURE_DOWNLOAD=false reject_invalid_policy
+FIXTURE_INTERVAL=0 reject_invalid_policy
+FIXTURE_PROFILE=true reject_invalid_policy
+fresh; FIXTURE_OFFLINE=true assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
+fresh; OPENHOOT_VERIFY_ONLY=true assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
+fresh; OPENHOOT_VERIFY_ONLY=true FIXTURE_OFFLINE=true OPENHOOT_SPARKLE_FULL_ONLY=true appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update" >/dev/null
 fresh; FIXTURE_MISMATCH=true assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
 grep -q 'does not match the release public key' "$TEST/failure" || fail 'Mismatched key accepted'
 fresh; OPENHOOT_SPARKLE_PRIVATE_KEY='' assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
@@ -135,6 +171,11 @@ BAD_SIGNATURE=update.delta assert_fails stage_update
 grep -q 'does not match the release public key' "$TEST/failure"
 LEGACY_FEED=https://other.example.test/macos/arm64/appcast.xml assert_fails stage_update
 grep -q 'Previous App does not match this feed' "$TEST/failure"
+PREVIOUS_KEY=wrong assert_fails stage_update
+grep -q 'Previous App does not match this feed' "$TEST/failure"
+PREVIOUS_OFFLINE=true stage_update
+! grep -q 'sparkle:delta' "$FEED" || fail 'Offered a patch to an app without an updater'
+grep -qF "$BASE/macos/arm64/$OBJECT" "$FEED" || fail 'Missing full ZIP after an offline release'
 LEGACY_FEED="$BASE/macos/arm64/appcast.xml" stage_update
 echo 'PASS delta verifies its source, round trip, size and signature while retaining the full ZIP'
 
@@ -264,6 +305,9 @@ hosts() {
 [ -z "$(PROD=$PROD_BASE hosts preview 2>/dev/null)" ] || fail 'Preview fell back to the prod host'
 GITHUB_EVENT_NAME=push PROD=$PROD_BASE assert_fails hosts preview
 grep -q 'Merge previews require OPENHOOT_UPDATE_DEV_BASE_URL' "$TEST/failure"
+DEV=$DEV_BASE OPENHOOT_SPARKLE_PUBLIC_KEY="$FIXTURE_KEY" hosts preview | grep -qx "OPENHOOT_SPARKLE_PUBLIC_KEY=$FIXTURE_KEY"
+DEV=$DEV_BASE OPENHOOT_SPARKLE_PUBLIC_KEY=invalid assert_fails hosts preview
+grep -q 'invalid release public key' "$TEST/failure"
 DEV=http://updates-dev.example.test assert_fails hosts preview
 DEV=$DEV_BASE DEV_BUCKET=Bad_Bucket assert_fails hosts preview
 grep -q 'needs its R2 bucket name' "$TEST/failure" || fail 'Missing bucket accepted'

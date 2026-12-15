@@ -99,6 +99,8 @@ jobs:
     name: Sign and notarize (${{ matrix.arch }})
     needs: [metadata, validate]
     environment: openhoot-release
+    env:
+      OPENHOOT_VERIFY_ONLY: ${{ inputs.verify_only || 'false' }}
     # Environment variables are only visible inside the job, so publishing the feed follows this output.
     outputs:
       update_feed: ${{ steps.appcast.outputs.update_feed }}
@@ -162,6 +164,7 @@ jobs:
           done
       - name: Sign, notarize and staple native App and DMG
         env:
+          OPENHOOT_RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
           bash scripts/release.sh sign "output/signing-input/openhoot-macos-$PACKAGE_ARCH.zip" output/signed-assets output/signing-receipts

@@ -4,7 +4,7 @@
 
 [Release](../../.github/workflows/release.yml) distributes the Mac app built by the
 [desktop build script](../../packages/desktop/scripts/build.sh). The public website deploys separately.
-The app checks for updates only when users choose **OpenHoot → Check for Updates…**. Installation is [manual](release-install.md#update-or-switch-channels).
+Configured releases [check for updates](release-install.md#update-or-switch-channels) on their own channel. Earlier builds without an updater need one manual upgrade.
 
 ## Triggers and channels
 

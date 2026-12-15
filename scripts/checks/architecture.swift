@@ -65,7 +65,7 @@ let allowed: [String: Set<String>] = [
         "OpenHootModelLibrary",
         "OpenHootInterface", "OpenHootContracts", "OpenHootConfiguration", "OpenHootTelemetry", "OpenHootAudioTap",
         "OpenHootConnectors",
-        "OpenHootConnectorContracts",
+        "OpenHootConnectorContracts", "Sparkle",
     ],
     "OpenHootPresentation": ["OpenHootInterface", "OpenHootContracts"],
     "OpenHootPageRendering": ["OpenHootContracts"],
@@ -139,7 +139,7 @@ for target in targets {
                 failures.append(
                     "MetricKit belongs in OpenHootDesktop: \(name)/\(file.lastPathComponent)")
             }
-            if allowed[imported] != nil || imported.hasPrefix("NIO") {
+            if allowed[imported] != nil || imported.hasPrefix("NIO") || imported == "Sparkle" {
                 if !dependencies.contains(imported) {
                     failures.append(
                         "Undeclared import: \(name) -> \(imported) (\(file.lastPathComponent))")

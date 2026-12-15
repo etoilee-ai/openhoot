@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/release.sh
+unset OPENHOOT_VERIFY_ONLY OPENHOOT_SPARKLE_FULL_ONLY
 TEST=$(mktemp -d "$ROOT/output/delta-test.XXXXXX")
 trap 'rm -rf "$TEST"' EXIT
 case "$(uname -m)" in arm64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) exit 2 ;; esac
@@ -37,6 +38,7 @@ for version in 1 2; do
   ditto output/OpenHoot.app "$APP"
   plutil -replace CFBundleVersion -string "$version" "$APP/Contents/Info.plist"
   plutil -replace OpenHootEnvironment -string preview "$APP/Contents/Info.plist"
+  configure_updates "$APP/Contents/Info.plist" "$ARCH"
   if [ "$version" = 2 ]; then
     strip_release_binaries "$APP"
     for helper in OpenHootCore OpenHootPolish; do

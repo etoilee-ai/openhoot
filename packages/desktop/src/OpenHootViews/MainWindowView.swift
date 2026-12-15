@@ -30,6 +30,7 @@ package struct MainWindowView: View {
     package var openHootInputHistory = OpenHootInputHistory()
     /// "Launch OpenHoot at login"; the App passes the one that reaches macOS.
     package var launchAtLogin = LaunchAtLoginModel()
+    @Environment(AppUpdates.self) private var updates: AppUpdates?
     @State private var connecting: SubscriptionConnect?
     @State private var choosingModels = false
     @State private var recordHovered = false
@@ -120,7 +121,14 @@ package struct MainWindowView: View {
                     // A new focus starts at the top of its page.
                     HistoryScrollView(state: state) { tasks }.id(taskFocus)
                 case .settings:
-                    settings
+                    ScrollViewReader { proxy in
+                        settings.onChange(of: state.revealUpdates, initial: true) {
+                            if state.revealUpdates {
+                                proxy.scrollTo("app-updates", anchor: .center)
+                                state.revealUpdates = false
+                            }
+                        }
+                    }
                 }
             }
             .overlayPreferenceValue(CaptureParticleAnchors.self) { anchors in
@@ -218,6 +226,7 @@ package struct MainWindowView: View {
                 .padding(.bottom, 20)
             }
             .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+            if let updates { AppUpdateCard(updates: updates) }
             navigation(.settings)
         }
         .padding(.horizontal, 12).padding(.bottom, 14).frame(width: 216)
@@ -239,6 +248,10 @@ package struct MainWindowView: View {
                 Text(section.title).font(
                     .system(size: 14, weight: state.selection == section ? .semibold : .regular))
                 Spacer()
+                if section == .settings, updates?.readyVersion != nil {
+                    Circle().fill(MainTheme.accent).frame(width: 7, height: 7)
+                        .accessibilityLabel(L10n.text("新版本已准备好", "A new version is ready"))
+                }
                 let running = model.tasks.filter { $0.status == .running }.count
                 if section == .tasks && !listed && running > 0 {
                     Text("\(running)").font(.system(size: 11.5, weight: .semibold))

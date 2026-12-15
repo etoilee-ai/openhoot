@@ -118,7 +118,8 @@ const sections: LegalSection[] = [
           The public website offers information and downloads without sign-in. It sets no account
           session or device cookies. If you select a language, the site stores that preference in
           your browser. Our hosting and download providers receive requests when you visit the site
-          or download a package. The current Mac app does not check for updates.
+          or download a package. Preview and stable Mac releases configured for automatic updates
+          check for and download new versions without sending your audio, text or system profile.
         </p>
         <p>
           The website counts visits by page and download requests, including automatic downloads,

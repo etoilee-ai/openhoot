@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/release.sh
+source tests/release-sparkle-fixture.sh
+unset OPENHOOT_VERIFY_ONLY OPENHOOT_UPDATE_BASE_URL OPENHOOT_SPARKLE_PUBLIC_KEY OPENHOOT_RELEASE_CHANNEL
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/openhoot-release-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 STATE="$WORK/state"; KEYCHAIN="$STATE/release.keychain-db"
@@ -110,7 +112,9 @@ command_capture() {
     security:delete-keychain) rm -f "$last" ;;
     ditto:-x)
       mkdir -p "$last/OpenHoot.app/Contents/MacOS" "$last/OpenHoot.app/Contents/Resources"
+      if [ ! -d "$last/OpenHoot.app/Contents/Frameworks" ]; then sparkle_fixture "$last/OpenHoot.app"; fi
       plutil -create xml1 "$last/OpenHoot.app/Contents/Info.plist"
+      plutil -insert OpenHootEnvironment -string preview "$last/OpenHoot.app/Contents/Info.plist"
       plutil -insert CFBundleIdentifier -string "${BUNDLE_ID_FIXTURE:-ai.adastralab.openhoot}" "$last/OpenHoot.app/Contents/Info.plist"
       printf '\317\372\355\376' > "$last/OpenHoot.app/Contents/MacOS/OpenHoot"
       for arg in Contents/MacOS/OpenHootCore Contents/MacOS/OpenHootPolish ${EXTRA_EXECUTABLE:-}; do
@@ -150,7 +154,11 @@ printf input > "$WORK/input/openhoot-macos-arm64.zip"
 printf '%s  openhoot-macos-arm64.zip\n' "$(hash "$WORK/input/openhoot-macos-arm64.zip")" > "$WORK/input/openhoot-macos-arm64.zip.sha256"
 GITHUB_SHA=1111111111111111111111111111111111111111
 write_build_record "$WORK/input/openhoot-macos-arm64.zip" "$GITHUB_SHA" false
-sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets" "$WORK/receipts"
+FEED_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+FEED_HOST=https://updates.example.test/openhoot
+OPENHOOT_UPDATE_BASE_URL="$FEED_HOST/" OPENHOOT_SPARKLE_PUBLIC_KEY="$FEED_KEY" OPENHOOT_RELEASE_CHANNEL=preview \
+  sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets" "$WORK/receipts"
+OPENHOOT_RELEASE_CHANNEL=preview check_update_plist "$WORK/dmg/OpenHoot.app/Contents/Info.plist" "$FEED_HOST/macos/arm64/appcast.xml" "$FEED_KEY"
 [ -z "${MOUNT:-}" ] || fail 'Image left mounted'
 bin="$WORK/unpacked/OpenHoot.app/Contents/MacOS"
 grep -E '^(strip |codesign --force)' "$WORK/flow" | sed -n 1p |
@@ -158,8 +166,13 @@ grep -E '^(strip |codesign --force)' "$WORK/flow" | sed -n 1p |
 grep -q '^hdiutil create .* -volname OpenHoot .* -format ULMO ' "$WORK/flow" || fail 'Expected an OpenHoot LZMA installer'
 test -f "$WORK/dmg/OpenHoot.app/Contents/MacOS/OpenHoot" || fail 'Missing OpenHoot.app in installer'
 grep -n '^codesign --force' "$WORK/flow" | sed -E 's/.* ([^ ]+)$/\1/; s|.*/unpacked/||' > "$WORK/sign-order"
-printf '%s\n' OpenHoot.app/Contents/MacOS/OpenHootPolish OpenHoot.app/Contents/MacOS/OpenHootCore OpenHoot.app \
-  | cmp -s - <(sed -n 1,3p "$WORK/sign-order") || fail 'Nested code signing order'
+framework=OpenHoot.app/Contents/Frameworks/Sparkle.framework
+printf '%s\n' "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app" "$framework" \
+  OpenHoot.app/Contents/MacOS/OpenHootPolish OpenHoot.app/Contents/MacOS/OpenHootCore OpenHoot.app \
+  | cmp -s - <(sed -n 1,6p "$WORK/sign-order") || fail 'Nested code signing order'
+rm "$WORK/unpacked/$framework/Versions/B/Autoupdate"
+assert_fails sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets-missing" "$WORK/receipts"
+grep -q 'Missing Sparkle component' "$WORK/failure" || fail 'Missing Sparkle updater accepted'
 rm -rf "$WORK/unpacked"
 STRIP_FAILURE=true assert_fails sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets-strip" "$WORK/receipts"
 grep -q 'Could not strip' "$WORK/failure" || fail 'Strip failure must stop signing'
@@ -184,13 +197,28 @@ echo 'PASS complete offline signing flow and overwrite protection'
 FEED_PLIST="$WORK/feed-Info.plist"
 plutil -create xml1 "$FEED_PLIST"
 check_offline_plist "$FEED_PLIST"
-for key in SUFeedURL SUPublicEDKey SUScheduledCheckInterval SUEnableAutomaticChecks SUAutomaticallyUpdate; do
+for key in SUFeedURL SUPublicEDKey SUScheduledCheckInterval SUEnableAutomaticChecks SUAutomaticallyUpdate SUEnableSystemProfiling SUSendProfileInfo; do
   plutil -insert "$key" -string fixture "$FEED_PLIST"
   assert_fails check_offline_plist "$FEED_PLIST"
   grep -q 'Unexpected update settings' "$WORK/failure" || fail 'Prebuilt update settings accepted'
   plutil -remove "$key" "$FEED_PLIST"
 done
-echo 'PASS signed packages cannot include an updater configuration'
+configure_updates "$FEED_PLIST" arm64
+check_offline_plist "$FEED_PLIST"
+export OPENHOOT_SPARKLE_PUBLIC_KEY="$FEED_KEY" OPENHOOT_UPDATE_BASE_URL="$FEED_HOST" OPENHOOT_RELEASE_CHANNEL=stable
+OPENHOOT_VERIFY_ONLY=true configure_updates "$FEED_PLIST" x64
+check_offline_plist "$FEED_PLIST"
+plutil -insert OpenHootEnvironment -string production "$FEED_PLIST"
+OPENHOOT_RELEASE_CHANNEL=preview assert_fails configure_updates "$FEED_PLIST" x64
+OPENHOOT_UPDATE_BASE_URL=http://updates.example.test assert_fails configure_updates "$FEED_PLIST" x64
+OPENHOOT_SPARKLE_PUBLIC_KEY='' assert_fails configure_updates "$FEED_PLIST" x64
+OPENHOOT_SPARKLE_PUBLIC_KEY=invalid assert_fails configure_updates "$FEED_PLIST" x64
+check_offline_plist "$FEED_PLIST"
+configure_updates "$FEED_PLIST" x64
+check_update_plist "$FEED_PLIST" "$FEED_HOST/macos/x64/appcast.xml" "$FEED_KEY"
+assert_fails configure_updates "$FEED_PLIST" x64
+unset OPENHOOT_SPARKLE_PUBLIC_KEY OPENHOOT_UPDATE_BASE_URL OPENHOOT_RELEASE_CHANNEL
+echo 'PASS only configured releases enable updates for their channel and architecture'
 # No-argument entry chooses repository output paths and always cleans its credentials.
 mkdir -p "$WORK/default/output"
 case "$(uname -m)" in arm64) DEFAULT_ARCH=arm64 ;; x86_64) DEFAULT_ARCH=x64 ;; esac

@@ -23,7 +23,7 @@ Use these steps only for a DMG or ZIP containing `OpenHoot.app`.
 2. Open the DMG or extract the ZIP, then drag `OpenHoot.app` into Applications. If an older copy has a different name, macOS keeps both copies. Open the new one.
 3. Launch the app. [First launch](usage.md#first-launch) automatically downloads missing recommended models from Hugging Face. After setup, use **Settings → AI models** to cancel a download or [choose another model](usage.md#speech-models).
 
-Packaged builds of `OpenHoot.app` keep [settings, models and records](usage.md#local-data) under `~/.openhoot`. On first launch, grant permissions to OpenHoot and select your local models. OpenHoot leaves other installations and their data untouched.
+Packaged builds of `OpenHoot.app` keep [settings, models and records](usage.md#local-data) under `~/.openhoot`. Follow the setup prompts to grant the required permissions. OpenHoot leaves other installations and their data untouched.
 
 ## Check a stable download
 
@@ -41,9 +41,15 @@ The [release workflow](release-signing.md) signs distribution builds with Develo
 
 ## Update or switch channels
 
-Choose **OpenHoot → Check for Updates…** to check your installed build’s channel and architecture. This only contacts the release feed when requested, including during first-launch setup. If a newer build requires a newer macOS version, OpenHoot shows the requirement. For a compatible update, **Download Update** opens the versioned ZIP in your browser. Installation is manual. Network or feed errors are shown separately from an up-to-date result. To switch channels, obtain the desired package separately. Verify the package, quit OpenHoot and replace the app in Applications. Reopen it and confirm your model and permissions. Keep your data directory intact.
+If an earlier release has no update checker or sends you to a browser to download the app, [install a release with automatic updates](#install) manually once. Keep your data directory intact. For OpenHoot Dev, [rebuild from source](../../BUILD.md). For a [pull request build](#test-a-pull-request-build), download the artifact for the desired commit.
 
-[Test builds](#test-a-pull-request-build) have no release channel. Download the artifact for the desired commit from Checks. For local development builds, rebuild from the desired Git revision using the [build guide](../../BUILD.md).
+Releases with automatic updates check at launch and daily while OpenHoot is running. To check now, choose **OpenHoot → Check for Updates…** or **Settings → General → Check for Updates**. OpenHoot downloads and verifies signed updates in the background. The **Version** row shows when an automatic download is in progress. If you start the check manually and Sparkle reports the download size, the row also shows the percentage downloaded.
+
+When the sidebar shows **A new version is ready**, choose **Restart to Update** or use the **Later** close button. To install a deferred update, go to **Settings → General** and choose **Restart Now** beside **Version**. When possible, Sparkle installs the update the next time you quit. Closing the window leaves the app running.
+
+An update stays on the installed channel and CPU architecture. To switch between stable and preview on Apple silicon, [download the other build](#choose-a-build), quit OpenHoot and replace the app in Applications. Intel Macs use the stable channel.
+
+Update checks contact the distribution host even when usage sharing is off. They send no system profile, recordings, transcripts, task content or logs. Dictation and polish still work offline with installed models.
 
 ## Test a pull request build
 

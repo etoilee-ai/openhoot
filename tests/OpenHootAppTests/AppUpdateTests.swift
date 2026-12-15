@@ -1,69 +1,147 @@
 import Foundation
-import OpenHootDesktop
-import Testing
+import OpenHootInterface
+import Sparkle
+import XCTest
 
-struct AppUpdateTests {
-    private let feed = AppUpdate.feed(channel: .stable, arch: .arm64)
+@testable import OpenHootDesktop
 
-    private func xml(
-        build: String = "439", version: String = "2026.12.71", minimum: String = "15.0", archive: String? = nil
-    ) -> Data {
-        let archive = archive ?? "https://updates.openhoot.ai/macos/arm64/openhoot-439.zip"
-        return Data(
-            """
-            <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
-            <sparkle:version>\(build)</sparkle:version>
-            <sparkle:shortVersionString>\(version)</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>\(minimum)</sparkle:minimumSystemVersion>
-            <enclosure url="\(archive)"/>
-            <sparkle:deltas><enclosure url="https://other.example/patch.delta"/></sparkle:deltas>
-            </item></channel></rss>
-            """.utf8)
+@MainActor
+final class AppUpdateTests: XCTestCase {
+    func testOnlyConfiguredReleaseFeedsForThisArchitecture() {
+        #if arch(arm64)
+            let arch = "arm64"
+            let other = "x64"
+        #else
+            let arch = "x64"
+            let other = "arm64"
+        #endif
+        let feed = "https://updates.example.test/macos/\(arch)/appcast.xml"
+        let key = Data(repeating: 1, count: 32).base64EncodedString()
+        var info = ["OpenHootEnvironment": "production", "SUPublicEDKey": key, "SUFeedURL": feed]
+        XCTAssertEqual(AppUpdateService.configuredFeed(info), feed)
+        info["OpenHootEnvironment"] = "development"
+        XCTAssertNil(AppUpdateService.configuredFeed(info))
+        info["OpenHootEnvironment"] = "preview"
+        XCTAssertEqual(AppUpdateService.configuredFeed(info), feed)
+        for badFeed in [
+            feed.replacingOccurrences(of: arch, with: other),
+            feed.replacingOccurrences(of: "https:", with: "http:"),
+            feed.replacingOccurrences(of: "updates.", with: "user@updates."),
+            feed + "?token=unused", feed + "#fragment", "",
+        ] {
+            info["SUFeedURL"] = badFeed
+            XCTAssertNil(AppUpdateService.configuredFeed(info))
+        }
+        info["SUFeedURL"] = feed
+        info["SUPublicEDKey"] = "abc="
+        XCTAssertNil(AppUpdateService.configuredFeed(info))
+        XCTAssertNil(AppUpdateService.configuredFeed([:]))
     }
 
-    @Test func channelsAndArchitecturesStaySeparate() {
-        #expect(feed.absoluteString == "https://updates.openhoot.ai/macos/arm64/appcast.xml")
-        #expect(
-            AppUpdate.feed(channel: .preview, arch: .x64).absoluteString
-                == "https://updates-dev.openhoot.ai/macos/x64/appcast.xml")
+    func testSparkleRecognizesOptionalDelegateHooks() {
+        let driver = AppUpdateDriver(AppUpdates(currentVersion: "1"), feed: "https://updates.example.test")
+        for selector in [
+            "feedURLStringForUpdater:", "allowedSystemProfileKeysForUpdater:",
+            "updater:shouldDownloadReleaseNotesForUpdate:", "updater:willDownloadUpdate:withRequest:",
+            "updater:willInstallUpdateOnQuit:immediateInstallationBlock:",
+            "updater:willScheduleUpdateCheckAfterDelay:", "updater:didFinishUpdateCycleForUpdateCheck:error:",
+        ] {
+            XCTAssertTrue(driver.responds(to: NSSelectorFromString(selector)), selector)
+        }
     }
 
-    @Test func readsFullArchiveAndBuildNumber() throws {
-        let update = try AppUpdate.parse(xml(), feed: feed)
-        #expect(update.build == 439)
-        #expect(update.version == "2026.12.71")
-        #expect(update.download.lastPathComponent == "openhoot-439.zip")
+    func testManualCheckKeepsTheSystemRequirementThroughBothSparkleCallbacks() {
+        let updates = AppUpdates(currentVersion: "1")
+        let driver = AppUpdateDriver(updates, feed: "https://updates.example.test")
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: driver)
+        updates.onCheck = {}
+        let requirement = "OpenHoot 2 requires macOS 26.0 or later."
+        let error = NSError(
+            domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue),
+            userInfo: [
+                SPUNoUpdateFoundReasonKey: SPUNoUpdateFoundReason.systemIsTooOld.rawValue,
+                NSLocalizedRecoverySuggestionErrorKey: requirement,
+            ])
+        updates.check()
+        var acknowledged = false
+        driver.showUpdateNotFoundWithError(error) { acknowledged = true }
+        XCTAssertTrue(acknowledged)
+        XCTAssertEqual(updates.phase, .failed(AppText(verbatim: requirement)))
+        driver.updater(updater, didFinishUpdateCycleFor: .updates, error: error)
+        XCTAssertEqual(updates.phase, .failed(AppText(verbatim: requirement)))
+
+        // A manual click can also join a background check with no user driver callback.
+        updates.check()
+        driver.updater(updater, didFinishUpdateCycleFor: .updatesInBackground, error: error)
+        XCTAssertEqual(updates.phase, .failed(AppText(verbatim: requirement)))
+        updates.check()
+        let current = NSError(
+            domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue),
+            userInfo: [SPUNoUpdateFoundReasonKey: SPUNoUpdateFoundReason.onLatestVersion.rawValue])
+        driver.showUpdateNotFoundWithError(current) {}
+        XCTAssertEqual(updates.phase, .latest)
     }
 
-    @Test func checksMinimumSystemVersionBeforeOfferingDownload() throws {
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        let current = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
-        let newer = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion + 1)"
-        #expect(try AppUpdate.parse(xml(minimum: current), feed: feed).requiredMacOS == nil)
-        #expect(try AppUpdate.parse(xml(minimum: newer), feed: feed).requiredMacOS == newer)
-        #expect(try AppUpdate.parse(xml(minimum: "15"), feed: feed).requiredMacOS == nil)
+    func testDriverHandlesUnknownLengthAndFullDownloadAfterDelta() {
+        let updates = AppUpdates(currentVersion: "1")
+        let driver = AppUpdateDriver(updates, feed: "https://updates.example.test")
+        driver.showDownloadInitiated {}
+        driver.showDownloadDidReceiveData(ofLength: 5)
+        XCTAssertEqual(updates.phase, .downloading("", nil))
+        driver.showDownloadDidReceiveExpectedContentLength(100)
+        driver.showDownloadDidReceiveData(ofLength: 75)
+        XCTAssertEqual(updates.phase, .downloading("", 0.75))
+        driver.showDownloadInitiated {}
+        driver.showDownloadDidReceiveExpectedContentLength(200)
+        driver.showDownloadDidReceiveData(ofLength: 20)
+        XCTAssertEqual(updates.phase, .downloading("", 0.1))
+        driver.showDownloadDidReceiveData(ofLength: .max)
+        XCTAssertEqual(updates.phase, .downloading("", 1))
+        var installs = 0
+        driver.showReady { _ in installs += 1 }
+        updates.dismiss()
+        XCTAssertEqual(installs, 0)
+        updates.restart()
+        updates.restart()
+        XCTAssertEqual(installs, 1)
     }
 
-    @Test(arguments: ["", "bad", "0", "15..1", "15.-1", "15.0.1.2"])
-    func rejectsInvalidMinimumSystemVersion(_ minimum: String) {
-        #expect(throws: (any Error).self) { try AppUpdate.parse(xml(minimum: minimum), feed: feed) }
+    func testConsentWaitsForAManualCheck() {
+        let updates = AppUpdates(currentVersion: "1")
+        var checks = 0
+        updates.onCheck = { checks += 1 }
+        updates.offer("2")
+        XCTAssertEqual(checks, 0)
+        XCTAssertEqual(updates.phase, .offered("2"))
+        updates.check()
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(updates.phase, .checking)
     }
 
-    @Test(arguments: [
-        "http://updates.openhoot.ai/macos/arm64/update.zip",
-        "https://other.example/macos/arm64/update.zip",
-        "https://updates.openhoot.ai/macos/x64/update.zip",
-        "https://updates.openhoot.ai/macos/arm64/update.delta",
-        "https://updates.openhoot.ai/macos/arm64/update.zip?redirect=1",
-        "https://user@updates.openhoot.ai/macos/arm64/update.zip",
-    ])
-    func rejectsUnexpectedDownloads(_ archive: String) {
-        #expect(throws: (any Error).self) { try AppUpdate.parse(xml(archive: archive), feed: feed) }
-    }
-
-    @Test func malformedReleaseIsNotUpToDate() {
-        #expect(throws: (any Error).self) { try AppUpdate.parse(Data("not XML".utf8), feed: feed) }
-        #expect(throws: (any Error).self) { try AppUpdate.parse(xml(build: "bad"), feed: feed) }
-        #expect(throws: (any Error).self) { try AppUpdate.parse(xml(version: ""), feed: feed) }
+    func testOneCheckAtATimeAndDismissOnlyThisVersion() {
+        let updates = AppUpdates(currentVersion: "1")
+        var checks = 0
+        updates.onCheck = { checks += 1 }
+        updates.finishChecking()
+        XCTAssertEqual(updates.phase, .idle)
+        updates.check()
+        updates.check()
+        updates.download("2")
+        updates.check()
+        updates.ready("2") {}
+        updates.check()
+        XCTAssertEqual(checks, 1)
+        updates.dismiss()
+        XCTAssertFalse(updates.showCard)
+        XCTAssertEqual(updates.readyVersion, "2")
+        updates.ready("3") { XCTFail("Do not restart after a failed installation") }
+        XCTAssertTrue(updates.showCard)
+        updates.fail(AppText("安装失败", "Installation failed"))
+        updates.restart()
+        updates.check()
+        XCTAssertEqual(checks, 2)
+        updates.disable("Offline")
+        updates.check()
+        XCTAssertEqual(checks, 2)
     }
 }
