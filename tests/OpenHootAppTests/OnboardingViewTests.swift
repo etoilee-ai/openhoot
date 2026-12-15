@@ -13,6 +13,7 @@ import XCTest
 @MainActor
 final class OnboardingViewTests: XCTestCase {
     private static let wide = CGSize(width: 1080, height: 740)
+    private static let minimum = CGSize(width: 800, height: 560)
 
     /// Keep both the current process and the new-launch probe independent of the host Mac.
     private final class PermissionReadings: Sendable {
@@ -85,7 +86,20 @@ final class OnboardingViewTests: XCTestCase {
     }
 
     func testMinimumWindowStepsAndDeferredSetup() async throws {
-        try await visitSteps(size: CGSize(width: 800, height: 560))
+        try await visitSteps(size: Self.minimum)
+    }
+
+    // Wait for the real key highlight separately from the three-step permission and setup flow.
+    func testWideShortcutFeedback() async throws {
+        try await visitSteps(size: Self.wide, practiceKey: .standard)
+    }
+
+    func testChineseShortcutFeedback() async throws {
+        try await visitSteps(size: Self.wide, language: .chinese, practiceKey: .standard)
+    }
+
+    func testMinimumWindowShortcutFeedback() async throws {
+        try await visitSteps(size: Self.minimum, practiceKey: .standard)
     }
 
     private static let ready = ExecutorsSnapshot(preferred: .codex, executors: [.init(id: .codex, state: .ready)])
@@ -356,12 +370,12 @@ final class OnboardingViewTests: XCTestCase {
     }
 
     func testCustomDictationKeys() async throws {
-        try await visitSteps(size: Self.wide, language: .chinese, key: .modifierTap(keyCode: FunctionKey.code))
+        try await visitSteps(size: Self.wide, language: .chinese, practiceKey: .modifierTap(keyCode: FunctionKey.code))
         try await visitSteps(
-            size: Self.wide, language: .chinese, key: .combination(keyCode: 49, modifiers: [.control, .option]))
+            size: Self.wide, language: .chinese, practiceKey: .combination(keyCode: 49, modifiers: [.control, .option]))
     }
 
-    private func visitSteps(size: CGSize, language: AppLanguage = .english, key: CaptureShortcut = .standard)
+    private func visitSteps(size: CGSize, language: AppLanguage = .english, practiceKey: CaptureShortcut? = nil)
         async throws
     {
         let previews = ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil
@@ -378,7 +392,6 @@ final class OnboardingViewTests: XCTestCase {
             library: SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache")))
         let readings = PermissionReadings()
         let permissions = readings.makePermissions()
-        await permissions.refresh(checkForReopen: false).value
         let flow = OnboardingFlow()
         let model = ActivityOverlayModel(
             geometry: NotchGeometry(
@@ -386,7 +399,7 @@ final class OnboardingViewTests: XCTestCase {
                 centerX: 720, topY: 900, screenWidth: 1440))
         let sharing = try UsageSharingTests.previewSharing(defaults: defaults)
         var bindings = CaptureShortcuts.standard
-        bindings.openHootInput = key
+        bindings.openHootInput = practiceKey ?? .standard
         bindings.save(in: defaults)
         var checks = 0
         let unchecked = ExecutorsSnapshot(preferred: .codex, executors: [.init(id: .codex, state: .unchecked)])
@@ -419,15 +432,16 @@ final class OnboardingViewTests: XCTestCase {
         defer { window.contentView = nil }
         for step in 1...3 {
             if step < 3 {
+                // Let the view's initial permission read expose the button before the simulated click.
                 try await waitForLayout(in: host) {
                     flow.step == step && accessibilityNode("onboarding.authorize", in: host) != nil
                 }
                 assertCannotAdvance(in: host)
-                if previews, size == Self.wide, key == .standard {
+                if previews, size == Self.wide, practiceKey == nil {
                     let name = step == 1 ? "setup-first-launch" : "setup-screen-recording"
                     try renderPreview(name + suffix, in: host)
                 }
-                if step == 1 {
+                if let key = practiceKey {
                     func keyLabel() -> String? {
                         accessibilityNode("onboarding.keyboard", in: host)?.accessibilityLabel?()
                     }
@@ -445,6 +459,12 @@ final class OnboardingViewTests: XCTestCase {
                     flow.releaseShortcut()
                     try await waitForLayout(in: host) { keyLabel() == released }
                     assertCannotAdvance(in: host)
+                    XCTAssertEqual(checks, 0)
+                    XCTAssertEqual(completed, 0)
+                    XCTAssertFalse(sharing.enabled)
+                    return
+                }
+                if step == 1 {
                     let microphone = try XCTUnwrap(accessibilityNode("onboarding.authorize", in: host))
                     XCTAssertEqual(microphone.accessibilityPerformPress?(), true)
                     try await waitForLayout(in: host) {
