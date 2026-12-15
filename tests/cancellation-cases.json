@@ -1,0 +1,260 @@
+[
+  {
+    "name": "repeated request",
+    "quote": "请查看最近的提交。",
+    "speech": ["请查看最近的提交。"],
+    "previous": ["请查看最近的提交。"],
+    "allowed": false
+  },
+  {
+    "name": "ordinary speech",
+    "quote": "再看一下构建日志。",
+    "speech": ["再看一下构建日志。"],
+    "allowed": false
+  },
+  {
+    "name": "fabricated withdrawal",
+    "quote": "取消这个任务",
+    "speech": ["请检查测试结果。"],
+    "allowed": false
+  },
+  {
+    "name": "historical withdrawal is absent",
+    "quote": "取消刚才的任务",
+    "speech": ["这个错误找到了。"],
+    "allowed": false
+  },
+  {
+    "name": "unfinished withdrawal",
+    "quote": "取消这个任务",
+    "unconfirmed": ["取消这个任务"],
+    "allowed": false
+  },
+  {
+    "name": "negation omitted by model",
+    "quote": "取消这个任务",
+    "speech": ["不要取消这个任务。"],
+    "allowed": false
+  },
+  {
+    "name": "question omitted by model",
+    "quote": "取消了任务",
+    "speech": ["为什么取消了任务？"],
+    "allowed": false
+  },
+  {
+    "name": "discussing cancellation UI",
+    "quote": "取消任务",
+    "speech": ["取消任务的按钮需要调整。"],
+    "allowed": false
+  },
+  {
+    "name": "quoted withdrawal",
+    "quote": "取消任务",
+    "speech": ["他说取消任务。"],
+    "allowed": false
+  },
+  {
+    "name": "English negation",
+    "quote": "cancel that task",
+    "speech": ["Please do not cancel that task."],
+    "allowed": false
+  },
+  {
+    "name": "English question",
+    "quote": "cancel that task",
+    "speech": ["Why did you cancel that task?"],
+    "allowed": false
+  },
+  {
+    "name": "Chinese explicit withdrawal",
+    "quote": "请取消刚才的任务",
+    "speech": ["请取消刚才的任务。"],
+    "allowed": true
+  },
+  {
+    "name": "Chinese stop",
+    "quote": "别再查了",
+    "speech": ["别再查了。"],
+    "allowed": true
+  },
+  {
+    "name": "Chinese object first",
+    "quote": "这个任务取消吧",
+    "speech": ["这个任务取消吧。"],
+    "allowed": true
+  },
+  {
+    "name": "English explicit withdrawal",
+    "quote": "Please cancel that task",
+    "speech": ["Please cancel that task."],
+    "allowed": true
+  },
+  {
+    "name": "paused withdrawal",
+    "quote": "Catch, stop that task",
+    "unconfirmed": ["Catch, stop that task"],
+    "paused": true,
+    "allowed": true
+  },
+  {
+    "name": "closed provisional withdrawal",
+    "quote": "取消这个任务",
+    "unconfirmed": ["取消这个任务。"],
+    "allowed": true
+  },
+  {
+    "name": "shortened repeated withdrawal-worded request",
+    "quote": "stop the staging server",
+    "speech": ["Catch, stop the staging server."],
+    "previous": ["Catch, stop the staging server."],
+    "allowed": false
+  },
+  {
+    "name": "expanded cut of repeated request",
+    "quote": "Catch, stop the staging server",
+    "speech": ["Catch, stop the staging server."],
+    "previous": ["stop the staging server"],
+    "allowed": false
+  },
+  {
+    "name": "two character quote of repeated request",
+    "quote": "取消",
+    "speech": ["Catch，取消下周会议。"],
+    "previous": ["Catch，取消下周会议。"],
+    "allowed": false
+  },
+  {
+    "name": "new standalone short withdrawal after cancellation task",
+    "quote": "取消",
+    "speech": ["取消。"],
+    "previous": ["Catch，取消下周会议。"],
+    "allowed": true
+  },
+  {
+    "name": "compound withdrawal whole quote",
+    "quote": "不用查了，取消吧",
+    "speech": ["不用查了，取消吧。"],
+    "allowed": true
+  },
+  {
+    "name": "compound withdrawal final clause",
+    "quote": "取消吧",
+    "speech": ["不用查了，取消吧。"],
+    "allowed": true
+  },
+  {
+    "name": "compound stop whole quote",
+    "quote": "别改了，停掉吧",
+    "speech": ["别改了，停掉吧。"],
+    "allowed": true
+  },
+  {
+    "name": "compound stop final clause",
+    "quote": "停掉吧",
+    "speech": ["别改了，停掉吧。"],
+    "allowed": true
+  },
+  {
+    "name": "compound withdrawal after line boundary",
+    "quote": "取消吧",
+    "speech": ["不用查了\n取消吧。"],
+    "allowed": true
+  },
+  {
+    "name": "negation within cancellation clause",
+    "quote": "取消这个任务",
+    "speech": ["不用再取消这个任务。"],
+    "allowed": false
+  },
+  {
+    "name": "negated stop with adverb",
+    "quote": "停掉任务",
+    "speech": ["别急着停掉任务。"],
+    "allowed": false
+  },
+  {
+    "name": "negation remains before later clause",
+    "quote": "取消任务",
+    "speech": ["不要取消任务，继续查。"],
+    "allowed": false
+  },
+  {
+    "name": "mixed script stop",
+    "quote": "Catch，stop吧",
+    "speech": ["Catch，stop吧。"],
+    "allowed": true
+  },
+  {
+    "name": "mixed script cancel",
+    "quote": "Catch，cancel任务",
+    "speech": ["Catch，cancel任务。"],
+    "allowed": true
+  },
+  {
+    "name": "mixed script negated stop",
+    "quote": "stop吧",
+    "speech": ["Catch，don't stop吧。"],
+    "allowed": false
+  },
+  {
+    "name": "mixed script negated cancel",
+    "quote": "cancel任务",
+    "speech": ["Catch，do not cancel任务。"],
+    "allowed": false
+  },
+  {
+    "name": "English verb prefix is not withdrawal",
+    "quote": "Catch, stopper",
+    "speech": ["Catch, stopper."],
+    "allowed": false
+  },
+  {
+    "name": "English identifier is not withdrawal",
+    "quote": "Catch, stop_task",
+    "speech": ["Catch, stop_task."],
+    "allowed": false
+  },
+  {
+    "name": "new withdrawal appended to original request",
+    "quote": "算了，不用查了",
+    "speech": ["帮我查一下北京天气，算了，不用查了。"],
+    "previous": ["帮我查一下北京天气"],
+    "allowed": true
+  },
+  {
+    "name": "new withdrawal quoted with original request",
+    "quote": "帮我查一下北京天气，算了，不用查了",
+    "speech": ["帮我查一下北京天气，算了，不用查了。"],
+    "previous": ["帮我查一下北京天气"],
+    "allowed": true
+  },
+  {
+    "name": "new short withdrawal appended to original request",
+    "quote": "取消",
+    "speech": ["Catch查天气，取消吧。"],
+    "previous": ["Catch查天气"],
+    "allowed": true
+  },
+  {
+    "name": "new short withdrawal after withdrawal worded request",
+    "quote": "取消",
+    "speech": ["Catch，取消下周会议，算了，取消。"],
+    "previous": ["Catch，取消下周会议"],
+    "allowed": true
+  },
+  {
+    "name": "repeated short withdrawal clause",
+    "quote": "取消",
+    "speech": ["Catch，取消。"],
+    "previous": ["Catch，取消。"],
+    "allowed": false
+  },
+  {
+    "name": "unfinished appended withdrawal",
+    "quote": "算了，不用查了",
+    "unconfirmed": ["帮我查一下北京天气，算了，不用查了"],
+    "previous": ["帮我查一下北京天气"],
+    "allowed": false
+  }
+]

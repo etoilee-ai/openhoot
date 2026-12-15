@@ -1,0 +1,291 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
+import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { after, before, test } from "node:test";
+import { createRequire } from "node:module";
+
+const requireWebsite = createRequire(
+  new URL("../../packages/website/package.json", import.meta.url),
+);
+
+const website = fileURLToPath(new URL("../../packages/website/", import.meta.url));
+let server;
+let origin;
+let output = "";
+let archiveUrl;
+const feed = createHttpServer((request, response) => {
+  if (request.url !== "/macos/arm64/appcast.xml" || !archiveUrl) {
+    response.writeHead(404).end();
+    return;
+  }
+  response.end(`<enclosure url="${archiveUrl}"/>`);
+});
+
+before(async () => {
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  const reservation = createServer();
+  reservation.listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const port = reservation.address().port;
+  await new Promise((resolve) => reservation.close(resolve));
+  origin = `http://127.0.0.1:${port}`;
+  server = spawn(
+    process.execPath,
+    [
+      requireWebsite.resolve("next/dist/bin/next"),
+      "start",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      String(port),
+    ],
+    {
+      cwd: website,
+      env: {
+        ...process.env,
+        NODE_ENV: "production",
+        NEXT_TELEMETRY_DISABLED: "1",
+        OPENHOOT_DOWNLOAD_BASE_URL: `http://127.0.0.1:${feed.address().port}`,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  for (const stream of [server.stdout, server.stderr])
+    stream.on("data", (chunk) => {
+      output = (output + chunk.toString()).slice(-6000);
+    });
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (server.exitCode !== null) throw new Error(`Website exited before readiness: ${output}`);
+    try {
+      const response = await fetch(`${origin}/`, {
+        signal: AbortSignal.timeout(1000),
+      });
+      await response.text();
+      if (response.ok) return;
+    } catch {
+      /* Retry while the owned local server starts. */
+    }
+    await delay(100);
+  }
+  throw new Error(`Website did not become ready: ${output}`);
+});
+
+after(async () => {
+  feed.close();
+  if (!server || server.exitCode !== null) return;
+  const exited = once(server, "exit");
+  server.kill("SIGTERM");
+  const killTimer = setTimeout(() => server.kill("SIGKILL"), 5000);
+  killTimer.unref();
+  await exited;
+  clearTimeout(killTimer);
+});
+
+test("installation instructions use the offered ZIP filename and the installed app name", async () => {
+  for (const [file, label] of [
+    ["openhoot-macos-arm64-123-abcdef012345.zip", "openhoot-macos-arm64-123-abcdef012345.zip"],
+    ["Custom%20Build+1.zip", "Custom Build+1.zip"],
+    ["100%ready.zip", "100%ready.zip"],
+  ]) {
+    archiveUrl = `http://127.0.0.1:${feed.address().port}/macos/arm64/${file}`;
+    const response = await fetch(origin + "/download");
+    assert.equal(response.status, 200);
+    const html = (await response.text()).split("</main>")[0];
+    assert.ok(html.includes(`href="${archiveUrl}"`));
+    assert.ok(html.includes(`Open ${label} in Downloads. Drag OpenHoot.app to Applications.`));
+    assert.match(html, /Download the recommended model or choose another under “Show more”/);
+    assert.doesNotMatch(html, /import a local file/i);
+  }
+  const direct = await fetch(origin + "/download/mac", { redirect: "manual" });
+  assert.equal(direct.status, 302);
+  assert.equal(direct.headers.get("location"), archiveUrl);
+  archiveUrl = `http://127.0.0.1:${feed.address().port}/macos/arm64/other-macos-arm64-123-abcdef012345.zip`;
+  const previous = (await (await fetch(origin + "/download")).text()).split("</main>")[0];
+  assert.ok(previous.includes(`href="${archiveUrl}"`));
+  assert.match(previous, /Drag the extracted app to Applications/);
+  assert.doesNotMatch(previous, /OpenHoot\.app/);
+  archiveUrl = undefined;
+  assert.equal((await fetch(origin + "/download/mac", { redirect: "manual" })).status, 503);
+  const unavailable = await (await fetch(origin + "/download")).text();
+  assert.match(unavailable, /data-state="failed"/);
+  assert.doesNotMatch(unavailable, /100%ready\.zip/);
+});
+
+test("the built collector skips local traffic without setting cookies or returning data", async () => {
+  const response = await fetch(origin + "/api/analytics", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("set-cookie"), null);
+  assert.equal(await response.text(), "");
+  assert.equal((await fetch(origin + "/api/analytics")).status, 405);
+});
+
+test("the public site has no console, accounts, legacy telemetry or management routes", async () => {
+  for (const path of [
+    "/admin",
+    "/admin/login",
+    "/admin/members",
+    "/admin/tasks",
+    "/login",
+    "/api/v1/session",
+    "/api/v1/telemetry",
+    "/api/v1/account-auth/session",
+    "/api/v1/members",
+    "/_openhoot/page-preview-runtime.json",
+  ]) {
+    const response = await fetch(`${origin}${path}`, { redirect: "manual" });
+    await response.text();
+    assert.equal(response.status, 404, path);
+  }
+  const result = await fetch(`${origin}/api/v1/telemetry`, { method: "POST", body: "{}" });
+  await result.text();
+  assert.equal(result.status, 404);
+});
+
+test("the homepage distinguishes offline dictation from the scripted Voice Assistant demo", async () => {
+  const response = await fetch(origin);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /<link rel="canonical" href="https:\/\/openhoot\.ai\/?"/);
+  assert.match(html, /property="og:url" content="https:\/\/openhoot\.ai\/?"/);
+  assert.match(html, /property="og:image" content="https:\/\/openhoot\.ai\/opengraph-image/);
+  assert.match(
+    html,
+    /name="description" content="OpenHoot turns speech into text offline on your Mac[^"]*Voice Assistant/,
+  );
+  assert.match(
+    html,
+    /property="og:description" content="OpenHoot [^"]*Voice Assistant with Codex or Claude Code/,
+  );
+  assert.match(
+    html,
+    /<kbd>right ⌥<\/kbd>.*?to dictate offline.*?Double-tap to start Voice Assistant/,
+  );
+  assert.match(html, /class="vh-demo-note">Scripted demo\./);
+  assert.match(
+    html,
+    /role="img" aria-label="[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*email[^"]*"/i,
+  );
+  assert.match(html, /<title>OpenHoot — Say it\. See it typed\.<\/title>/);
+  assert.match(html, /property="og:site_name" content="OpenHoot"/);
+  assert.match(html, /Voice Assistant requires Codex or Claude Code on your Mac/);
+  assert.doesNotMatch(
+    html,
+    /(?:voice|spoken|OpenHoot) tasks?\b|dictation only|design review moved/i,
+  );
+});
+
+test("the legal pages distinguish offline dictation, optional agents and earlier services", async () => {
+  const text = async (path) => {
+    const html = await (await fetch(origin + path)).text();
+    return html
+      .split("</main>")[0]
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ");
+  };
+
+  const privacy = await text("/privacy");
+  assert.match(privacy, /covers the website at openhoot\.ai/);
+  assert.match(privacy, /Effective 15 December 2026/);
+  assert.match(
+    privacy,
+    /checks installed models and can reuse compatible files in the Hugging Face cache on your Mac without an internet connection/,
+  );
+  assert.doesNotMatch(privacy, /import local models?|model download and import/i);
+  assert.match(
+    privacy,
+    /automatically downloads missing recommended models from Hugging Face, starting with the speech model and then the text polish model/,
+  );
+  assert.match(
+    privacy,
+    /automatically resume these downloads the next time you open it, even if you selected Set up later/,
+  );
+  assert.match(privacy, /cancel a download or choose other models during setup or in Settings/);
+  assert.match(privacy, /Cancelled downloads do not resume automatically/);
+  assert.doesNotMatch(
+    privacy,
+    /contacts Hugging Face only when you choose|model files you choose to download/,
+  );
+  assert.match(privacy, /Hugging Face receives your IP address, the requested file name/);
+  assert.match(privacy, /download request contains no audio or transcripts/);
+  assert.match(privacy, /model installation outcomes/);
+  assert.match(
+    privacy,
+    /Hugging Face Speech and polish model downloads Requested file name, model revision and IP address/,
+  );
+  assert.match(privacy, /Sharing is off by default/);
+  assert.match(privacy, /Help improve OpenHoot/);
+  assert.match(privacy, /cancels pending requests and removes the local identifier/);
+  assert.match(privacy, /Global Privacy Control or Do Not Track/);
+  assert.match(privacy, /do not forward your IP address/);
+  assert.match(privacy, /PostHog in the United States/);
+  assert.doesNotMatch(
+    privacy,
+    /does not upload usage statistics|loads no advertising or analytics scripts/,
+  );
+  assert.match(privacy, /sets no account session or device cookies/);
+  assert.match(privacy, /Records from earlier versions/);
+  assert.doesNotMatch(privacy, /\bmeetings?\b/i);
+  assert.match(privacy, /Auto-delete for synced records does not apply to this archive/);
+  assert.match(
+    privacy,
+    /delete a local task record .*files the agent created in its workspace stay on your Mac/,
+  );
+  assert.match(privacy, /Website and Mac statistics and earlier logs in PostHog/);
+  assert.match(privacy, /Withdrawing consent/);
+  assert.match(privacy, /OpenHoot tasks and coding agents/);
+  assert.match(privacy, /image of the active window/);
+  assert.match(
+    privacy,
+    /may send task text, screen context, file contents and tool results to its provider/,
+  );
+  assert.doesNotMatch(privacy, /does not launch coding agents|when you sign in on the website/i);
+
+  const terms = await text("/terms");
+  assert.match(terms, /use the website at openhoot\.ai/);
+  assert.match(terms, /Effective 14 December 2026/);
+  assert.match(terms, /transcribes speech offline/);
+  assert.match(terms, /reuse compatible models already on your Mac/);
+  assert.doesNotMatch(terms, /import local models?/i);
+  assert.match(terms, /Mac usage statistics are optional and off by default/);
+  assert.match(terms, /Website sign-in is no longer available/);
+  assert.match(terms, /OpenHoot tasks on your Mac/);
+  assert.match(terms, /OpenHoot tasks can use your subscription quota/);
+  assert.match(terms, /Agents can read and change files, run commands/);
+  assert.doesNotMatch(terms, /cannot run those tasks|website provides .*account services/i);
+});
+
+test("missing pages link back to OpenHoot", async () => {
+  const response = await fetch(origin + "/missing");
+  assert.equal(response.status, 404);
+  const html = await response.text();
+  assert.match(html, /Back to OpenHoot/);
+});
+
+test("Privacy and Terms are public static pages linked from the homepage", async () => {
+  for (const [path, title] of [
+    ["/privacy", "Privacy Policy"],
+    ["/terms", "Terms of Service"],
+  ]) {
+    const response = await fetch(`${origin}${path}`);
+    const html = await response.text();
+    assert.equal(response.status, 200, path);
+    assert.ok(html.includes(`<link rel="canonical" href="https://openhoot.ai${path}"`));
+    assert.match(html, new RegExp(`<title>${title} — OpenHoot</title>`));
+    assert.match(html, /ETOILEE PTE\. LTD\./);
+    assert.match(html, /mailto:contact@openhoot\.ai/);
+    assert.doesNotMatch(html, /noindex/);
+    assert.doesNotMatch(html, /\[[A-Z][A-Z ]+\]/, "unfilled placeholder");
+  }
+  const home = await (await fetch(`${origin}/`)).text();
+  assert.match(home, /<a href="\/privacy">Privacy<\/a>/);
+  assert.match(home, /<a href="\/terms">Terms<\/a>/);
+});

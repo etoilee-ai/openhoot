@@ -1,0 +1,35 @@
+.env*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+# Workspace dependencies and generated website output.
+node_modules/
+.build/
+build/
+screenshots/
+.DS_Store
+*.log
+.runtime/
+.catch/
+.island-demo/
+.openhoot/
+.openhoot-dev/
+
+# All current repository build products and intermediate files.
+/output/
+
+# Xcode's per-user state. The shared scheme in .swiftpm/xcode/xcshareddata is tracked.
+xcuserdata/
+.swiftpm/configuration/
+.swiftpm/xcode/package.xcworkspace/
+
+.next/
+.vercel/
+*.tsbuildinfo
+
+# App Store Connect API keys and other Apple signing keys
+*.p8
+*.p12
+*.pem
+*.key

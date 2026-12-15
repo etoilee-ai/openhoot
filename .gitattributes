@@ -1,0 +1,2 @@
+# Keep the original font license texts byte-for-byte, including upstream line endings and spaces.
+packages/website/public/fonts/*OFL.txt -text whitespace=-blank-at-eol

@@ -1,0 +1,24 @@
+{
+  "id": "synthetic-generation",
+  "model": "offline-model",
+  "object": "chat.completion",
+  "created": 1,
+  "choices": [{"index": 0, "finish_reason": "error", "message": {"role": "assistant", "content": null}}],
+  "detection_diagnostics": {
+    "reason": "max_output_tokens",
+    "status": "incomplete",
+    "incomplete_reason": "max_output_tokens",
+    "error": null,
+    "output": [
+      {"index": 0, "type": "message", "role": "assistant", "status": "completed", "phase": "commentary", "content": [{"type": "output_text", "text": "Inspect the request. Inspect the request."}]},
+      {"index": 1, "type": "message", "role": "assistant", "status": "incomplete", "phase": "final_answer", "content": [{"type": "output_text", "text": "{\"updates\":[{\"action\":\"create\",\"title\":\"<script>neverRun()</script>"}]}
+    ]
+  },
+  "usage": {
+    "input_tokens": 10000,
+    "output_tokens": 2048,
+    "cost": 0.0045,
+    "prompt_tokens": 10000,
+    "completion_tokens": 2048
+  }
+}

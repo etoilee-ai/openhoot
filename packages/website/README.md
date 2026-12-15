@@ -1,0 +1,59 @@
+# @openhoot/website
+
+The [OpenHoot homepage](../../docs/design/homepage.md) uses scripted examples to show offline dictation and [Voice Assistant](../../docs/guides/usage.md#voice-assistant) with Codex or Claude Code on Mac. The download page and `/download/mac` read the public Apple silicon preview feed. You can [build and run OpenHoot](../../BUILD.md) without running this Next.js site.
+
+## Local development
+
+Install Node.js 24 and the [workspace version of pnpm](../../package.json). The homepage runs without a Swift toolchain or a Mac. From the repository root, run the following commands.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev:website
+```
+
+Open the address printed by Next.js, usually `http://localhost:3000`. For a production build, use `pnpm build:website`. To serve that build locally, use `pnpm --filter @openhoot/website start`.
+
+## Source map
+
+| Location | Responsibility |
+| --- | --- |
+| [app/page.tsx](app/page.tsx), [components/home/hero](components/home/hero/) and [components/site](components/site/) | Home page, interactive demo, navigation, language control and footer |
+| [app/download](app/download/) and [lib/mac-download.ts](lib/mac-download.ts) | Download page and direct download route |
+| [app/layout.tsx](app/layout.tsx), [lib/brand-mark.ts](lib/brand-mark.ts) and [lib/site-fonts.ts](lib/site-fonts.ts) | Metadata, document language, brand mark and self-hosted fonts |
+
+## Statistics
+
+The production site counts page views and download requests. The [collector](server/analytics.ts) also accepts fixed-format events from Mac users who opt in. Set the sensitive, production-only variable `OPENHOOT_POSTHOG_PROJECT_740206_TOKEN` to the project token from [OpenHoot on PostHog US](https://us.posthog.com/project/740206/settings/project). Never use a personal API key or a public build variable. Missing configuration stops forwarding. Local and preview deployments skip collection. See [event definitions and checks](../../docs/guides/posthog.md).
+
+## Verify changes
+
+```sh
+pnpm --filter @openhoot/website check
+pnpm build:website
+node --test tests/website/*.test.mjs
+```
+
+The first command generates route types and checks TypeScript. The tests start the built site, check public pages and confirm that unsupported routes are absent. Check the affected pages at desktop and narrow widths and review browser errors separately.
+
+## Vercel
+
+Serve [OpenHoot](https://openhoot.ai) at the root domain. Redirect `www.openhoot.ai` to
+`openhoot.ai` with HTTP 308, preserving the path and query string.
+
+Cloudflare R2 serves previews at `updates-dev.openhoot.ai` and stable downloads at
+`updates.openhoot.ai`. The website accepts an Apple silicon ZIP only from the same directory
+as its preview feed. If you set `OPENHOOT_DOWNLOAD_BASE_URL`, use that base for both the feed
+and its archives.
+
+Set **Root Directory** to `packages/website`. The [project configuration](vercel.json) specifies the remaining settings.
+
+| Setting | Value |
+| --- | --- |
+| Framework | `nextjs` |
+| Install Command | `pnpm install --frozen-lockfile` |
+| Build Command | `pnpm build` |
+| Output Directory | `.next` |
+
+Vercel runs the build command in the website directory. The repository root’s `pnpm build` also packages the Mac app. Keep the shared lockfile at the root. Never commit personal environment files, generated output or deployment state.
+
+[Workspace layout](../../docs/architecture/system.md#workspace-layout) · [Known limitations](../../README.md#known-limitations)

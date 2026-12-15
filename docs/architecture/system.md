@@ -1,0 +1,47 @@
+# OpenHoot architecture
+
+OpenHoot consists of a macOS application, its bundled `OpenHootCore` helper and a local `OpenHootPolish` executable. All three run on the same Mac. The [public site](../../packages/website/README.md) and [distribution jobs](../guides/release.md) run independently.
+
+## Workspace layout
+
+The [pnpm workspace](../../pnpm-workspace.yaml) coordinates all four packages. One root [Swift package](../../Package.swift) defines native targets and [Package.resolved](../../Package.resolved) pins their dependencies.
+
+| Directory | Responsibility |
+| --- | --- |
+| [packages/desktop](../../packages/desktop/README.md) | Mac windows, system integration, helper client, [bundle assets](../../packages/desktop/app/) and packaging |
+| [packages/core](../../packages/core/README.md) | Local speech and polish, capture, storage, agent execution, protocol and helper entry point |
+| [packages/connectors](../../packages/connectors/README.md) | Mac control and temporary access for a single task |
+| [packages/website](../../packages/website/README.md) | Next.js pages, statistics collector and Mac downloads |
+| [scripts](../../scripts/) | Build, validation and distribution tools |
+| [tests](../../tests/) | Unit suites, offline fixtures and package checks |
+
+Run [scripts/lib/swift.sh](../../scripts/lib/swift.sh) from the repository root. Keep native products under `output/` and website builds under `packages/website/.next/`. [Build instructions](../../BUILD.md)
+
+## One dictation
+
+1. [AppController](../../packages/desktop/src/OpenHootApp/AppController.swift) connects the selected microphone, shortcut, settings and presentation state. [OpenHootInput](../../packages/desktop/src/OpenHootApp/OpenHootInput.swift) starts dictation and decides how to deliver the result.
+2. [CoreProcess](../../packages/desktop/src/OpenHootDesktop/CoreProcess.swift) starts the bundled helper. [CoreClient](../../packages/desktop/src/OpenHootClient/CoreClient.swift) opens a WebSocket, a two-way connection restricted to this Mac. [Local protocol](../contracts/app-helper.md)
+3. [CoreAssembly](../../packages/core/src/OpenHootComposition/CoreAssembly.swift) connects the capture workflow to local speech, file storage and diagnostic logs. [ModelInstaller](../../packages/core/src/OpenHootModelLibrary/ModelInstaller.swift) verifies model files before they become available.
+4. The helper returns recognized text. If configured, a compatible polish model runs locally. The app inserts text at the cursor or makes it available to paste. [Data and retention](../guides/usage.md#local-data)
+
+<a name="one-spoken-task"></a>
+<a name="one-voice-task"></a>
+
+## One Voice Assistant request
+
+Double-tapping the shared shortcut discards the provisional dictation and switches the microphone to task capture. After local recognition, [OpenHootExecution](../../packages/core/src/OpenHootExecution/) asks the configured agent to interpret the request and runs the task with the selected executor. Each agent is a local command-line process using its own account. Its provider connection is outside the offline dictation path.
+
+When the user resumes a session through a desktop app’s bundled CLI in Terminal, `OpenHootCoreService` calls [DesktopCLIResume](../../packages/core/src/OpenHootExecution/DesktopCLIResume.swift) directly. This entry point asks macOS to enforce the publisher’s signature on the CLI at launch and exits with the CLI’s status. It does not start the local server.
+
+The desktop owns the Computer Use endpoint and macOS permissions. The private parent pipe supplies the endpoint to the helper. [OpenHootConnectorExecution](../../packages/connectors/src/OpenHootConnectorExecution/) gives each eligible task a temporary loopback relay and closes it when access ends.
+
+## Boundaries
+
+- Keep window state and rendering in desktop. macOS services handle device access, preferences and text insertion.
+- Keep domain decisions in `OpenHootDomain`, interfaces in `OpenHootPorts` and workflow coordination in `OpenHootApplication`. Concrete adapters are chosen in `OpenHootComposition`. `OpenHootPersistence` stores records in local files, including SQLite.
+- Treat saved work as history. Loading a workspace or restoring preferences must never start an agent task. Keep Computer Use out of dictation and intent detection.
+- Only the desktop [model downloader](../../packages/desktop/src/OpenHootDesktop/ModelDownload.swift) requests missing files from the OpenHoot model bucket on Hugging Face. It handles automatic setup, interrupted setup downloads and manual model choices. The original repository names identify local cache entries. Model verification, capture and inference work offline.
+- The app can send [limited usage events](../guides/posthog.md) after opt-in. Only [UsageSharing](../../packages/desktop/src/OpenHootDesktop/UsageSharing.swift) owns the connection. Never send logs, request text or task identifiers. The helper has no statistics connection.
+- Keep diagnostics local. The only app-to-helper destinations are loopback addresses. The helper owns its data directory while running and exits when its parent pipe closes.
+
+[Architecture checks](../../scripts/checks/architecture.swift) verify target dependencies and selected source restrictions. [Naming](naming.md) · [Validation](../guides/validation.md)

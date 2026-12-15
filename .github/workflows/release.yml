@@ -1,0 +1,309 @@
+name: Release
+# A merge that changes the App publishes a preview; a manual dispatch on main publishes either channel;
+# the daily promotion (promote-stable.yml) dispatches stable on the soaked preview's openhoot-build-* tag.
+run-name: ${{ inputs.verify_only && 'Verify signing' || 'Release' }} ${{ inputs.channel || 'preview' }} · ${{ github.event_name == 'push' && 'merge' || github.ref_name }}
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel (version is allocated automatically)
+        type: choice
+        required: true
+        default: preview
+        options: [preview, stable]
+      verify_only:
+        description: Verify Apple signing and notarization on main without publishing or reserving a version
+        type: boolean
+        default: false
+      full_only:
+        description: Skip Sparkle patches for this run after rotating the update signing key
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    # Keep identical to RELEASE_APP_PATHS in scripts/release/metadata.sh.
+    paths:
+      - 'packages/core/**'
+      - 'packages/connectors/**'
+      - 'packages/desktop/**'
+      - '!packages/core/README.md'
+      - '!packages/connectors/README.md'
+      - '!packages/desktop/README.md'
+      - 'LICENSE'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'scripts/build.sh'
+      - 'scripts/release.sh'
+      - 'scripts/lib/**'
+      - 'scripts/release/**'
+      - '.github/workflows/release.yml'
+permissions:
+  contents: read
+# One release per channel at a time. A running release always finishes; of the merges that land
+# meanwhile only the newest waits, so busy days still ship and a skipped run reserves no version.
+# Keep the original group because a publish-only retry still runs the workflow from its commit.
+concurrency:
+  group: voice-release-${{ inputs.channel || 'preview' }}
+  cancel-in-progress: false
+jobs:
+  metadata:
+    # Creating the default branch imports source without replacing existing downloads.
+    if: github.event_name != 'push' || !github.event.created
+    name: Plan release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.reserve.outputs.version }}
+      build_number: ${{ steps.reserve.outputs.build_number }}
+      tag: ${{ steps.reserve.outputs.tag }}
+      channel: ${{ steps.reserve.outputs.channel }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      architectures: ${{ steps.plan.outputs.architectures }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: reserve
+        name: Select verification metadata or reserve a durable version
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CHANNEL: ${{ inputs.channel || 'preview' }}
+          VERIFY_ONLY: ${{ inputs.verify_only || 'false' }}
+        run: |
+          if [ "$VERIFY_ONLY" = true ]; then
+            test "$GITHUB_REF" = refs/heads/main
+            source scripts/release/metadata.sh
+            require_release_source
+            printf 'channel=%s\nversion=2000.1.1\nbuild_number=1\n' "$RELEASE_CHANNEL" >> "$GITHUB_OUTPUT"
+          else
+            bash scripts/release/allocate.sh "$RELEASE_CHANNEL" >> "$GITHUB_OUTPUT"
+          fi
+      - id: plan
+        env:
+          OPENHOOT_RELEASE_CHANNEL: ${{ steps.reserve.outputs.channel }}
+          OPENHOOT_RELEASE_VERSION: ${{ steps.reserve.outputs.version }}
+          OPENHOOT_RELEASE_BUILD: ${{ steps.reserve.outputs.build_number }}
+        run: bash scripts/release.sh plan >> "$GITHUB_OUTPUT"
+  validate:
+    name: Validate release source and packages
+    needs: metadata
+    uses: ./.github/workflows/checks.yml
+    with:
+      channel: ${{ needs.metadata.outputs.channel }}
+      version: ${{ needs.metadata.outputs.version }}
+      build_number: ${{ needs.metadata.outputs.build_number }}
+  sign:
+    name: Sign and notarize (${{ matrix.arch }})
+    needs: [metadata, validate]
+    environment: openhoot-release
+    # Environment variables are only visible inside the job, so publishing the feed follows this output.
+    outputs:
+      update_feed: ${{ steps.appcast.outputs.update_feed }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.metadata.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require trusted source before loading credentials
+        shell: bash
+        run: |
+          source scripts/release/metadata.sh
+          require_release_source
+      - uses: actions/download-artifact@v4
+        with:
+          name: openhoot-macos-${{ matrix.arch }}
+          path: output/signing-input
+      - name: Select this channel's update host
+        env:
+          RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
+          OPENHOOT_UPDATE_DEV_BASE_URL: ${{ vars.OPENHOOT_UPDATE_DEV_BASE_URL }}
+          OPENHOOT_UPDATE_PROD_BASE_URL: ${{ vars.OPENHOOT_UPDATE_PROD_BASE_URL }}
+          OPENHOOT_R2_DEV_BUCKET: ${{ vars.OPENHOOT_R2_DEV_BUCKET }}
+          OPENHOOT_R2_PROD_BUCKET: ${{ vars.OPENHOOT_R2_PROD_BUCKET }}
+          OPENHOOT_SPARKLE_PUBLIC_KEY: ${{ vars.OPENHOOT_SPARKLE_PUBLIC_KEY }}
+        run: bash scripts/release.sh update-host "$RELEASE_CHANNEL" >> "$GITHUB_ENV"
+      - name: Build Dev before loading credentials
+        if: inputs.verify_only && matrix.arch == 'arm64'
+        run: OPENHOOT_ENV=dev OPENHOOT_SIGN_IDENTITY=- bash scripts/build.sh
+      - name: Use TCP for Apple ticket requests
+        # GitHub's workaround for HTTP/3 drops: actions/runner-images#14924. Seen on Intel first, then arm64.
+        # This firewall rule exists only on the disposable signing runner.
+        run: |
+          printf '%s\n' 'block return out quick proto udp from any to any port 443' | sudo pfctl -f -
+          sudo pfctl -E
+      - name: Prepare temporary signing credentials
+        id: credentials
+        run: bash scripts/release.sh setup
+        env:
+          OPENHOOT_APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.OPENHOOT_APPLE_CERTIFICATE_P12_BASE64 }}
+          OPENHOOT_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.OPENHOOT_APPLE_CERTIFICATE_PASSWORD }}
+          OPENHOOT_APPLE_API_KEY_P8_BASE64: ${{ secrets.OPENHOOT_APPLE_API_KEY_P8_BASE64 }}
+          OPENHOOT_APPLE_API_KEY_ID: ${{ secrets.OPENHOOT_APPLE_API_KEY_ID }}
+          OPENHOOT_APPLE_API_ISSUER: ${{ secrets.OPENHOOT_APPLE_API_ISSUER }}
+      - name: Check the Dev app and helpers with Developer ID
+        if: inputs.verify_only && matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          source scripts/lib/release.sh
+          identity=$(json_get "$RUNNER_TEMP/openhoot-apple-signing/state.json" identity)
+          [[ "$identity" =~ ^[a-fA-F0-9]{40}$ ]]
+          OPENHOOT_ENV=dev OPENHOOT_SIGN_IDENTITY="$identity" bash scripts/build.sh
+          app=output/OpenHoot.app
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = ai.adastralab.openhoot.dev
+          for code in "$app" "$app/Contents/MacOS/OpenHootCore" "$app/Contents/MacOS/OpenHootPolish"; do
+            codesign --verify --strict -R "anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\"" "$code"
+          done
+      - name: Sign, notarize and staple native App and DMG
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          bash scripts/release.sh sign "output/signing-input/openhoot-macos-$PACKAGE_ARCH.zip" output/signed-assets output/signing-receipts
+      - name: Verify signed native package offline
+        run: bash scripts/check.sh package
+        env:
+          OPENHOOT_PACKAGE_ARCHIVE: ${{ github.workspace }}/output/signed-assets/openhoot-macos-${{ matrix.arch }}.zip
+      - name: Prepare the pinned distribution tools
+        if: env.OPENHOOT_UPDATE_BASE_URL != ''
+        run: bash scripts/release/prepare-tools.sh
+      - name: Sign the full ZIP and verify any patch from the previous build
+        id: appcast
+        if: env.OPENHOOT_UPDATE_BASE_URL != ''
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+          OPENHOOT_RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
+          OPENHOOT_SPARKLE_FULL_ONLY: ${{ inputs.verify_only || inputs.full_only || 'false' }}
+          OPENHOOT_STABLE_FULL_ONLY_FROM: ${{ vars.OPENHOOT_STABLE_FULL_ONLY_FROM }}
+          OPENHOOT_SPARKLE_PRIVATE_KEY: ${{ secrets.OPENHOOT_SPARKLE_PRIVATE_KEY }}
+        run: |
+          bash scripts/release.sh appcast "output/signed-assets/openhoot-macos-$PACKAGE_ARCH.zip" "output/update/$PACKAGE_ARCH"
+          echo update_feed=true >> "$GITHUB_OUTPUT"
+      - name: Remove temporary signing credentials
+        if: always() && steps.credentials.outcome != 'skipped'
+        run: bash scripts/release.sh cleanup
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openhoot-signing-receipts-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: output/signing-receipts/
+          if-no-files-found: ignore
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.verify_only }}
+        with:
+          name: openhoot-signed-${{ matrix.arch }}
+          path: output/signed-assets/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.verify_only && steps.appcast.outputs.update_feed == 'true' }}
+        with:
+          name: openhoot-update-${{ matrix.arch }}
+          path: output/update/${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    name: Publish GitHub Release
+    needs: [metadata, validate, sign]
+    # Merge previews reach testers through the update feed only; manual and promoted releases
+    # also publish installable GitHub Releases.
+    if: github.event_name != 'push' && !inputs.verify_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: openhoot-signed-arm64
+          path: output/release-assets
+      - uses: actions/download-artifact@v4
+        if: contains(needs.metadata.outputs.architectures, 'x64')
+        with:
+          name: openhoot-signed-x64
+          path: output/release-assets
+      - name: Publish immutable checked assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_BUILD: ${{ needs.metadata.outputs.build_number }}
+        run: bash scripts/release/publish.sh "$RELEASE_BUILD" output/release-assets
+  update-feed:
+    name: Publish update feed (${{ matrix.arch }})
+    needs: [metadata, sign, publish]
+    # Runs once the owner configures the update host; see docs/guides/release-signing.md.
+    # A skipped GitHub Release is expected only for merge previews.
+    if: >-
+      !cancelled() && !inputs.verify_only && needs.sign.result == 'success' && needs.sign.outputs.update_feed == 'true' &&
+      (needs.publish.result == 'success' || (github.event_name == 'push' && needs.publish.result == 'skipped'))
+    environment: openhoot-release
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.metadata.outputs.matrix) }}
+    # Retries run their original workflow. Keep the same lock for every writer to each
+    # channel's appcast on this architecture, including jobs started before the rename.
+    concurrency:
+      group: voice-update-feed-${{ needs.metadata.outputs.channel }}-${{ matrix.arch }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: openhoot-update-${{ matrix.arch }}
+          path: output/update/${{ matrix.arch }}
+      - name: Select this channel's update host
+        env:
+          RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
+          OPENHOOT_UPDATE_DEV_BASE_URL: ${{ vars.OPENHOOT_UPDATE_DEV_BASE_URL }}
+          OPENHOOT_UPDATE_PROD_BASE_URL: ${{ vars.OPENHOOT_UPDATE_PROD_BASE_URL }}
+          OPENHOOT_R2_DEV_BUCKET: ${{ vars.OPENHOOT_R2_DEV_BUCKET }}
+          OPENHOOT_R2_PROD_BUCKET: ${{ vars.OPENHOOT_R2_PROD_BUCKET }}
+        run: bash scripts/release.sh update-host "$RELEASE_CHANNEL" >> "$GITHUB_ENV"
+      - name: Verify the uploaded ZIP, optional patch and DMG before publishing the feed
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+          OPENHOOT_R2_ENDPOINT: ${{ vars.OPENHOOT_R2_ENDPOINT }}
+          OPENHOOT_R2_ACCESS_KEY_ID: ${{ secrets.OPENHOOT_R2_ACCESS_KEY_ID }}
+          OPENHOOT_R2_SECRET_ACCESS_KEY: ${{ secrets.OPENHOOT_R2_SECRET_ACCESS_KEY }}
+        run: bash scripts/release.sh publish-update "output/update/$PACKAGE_ARCH"
+  notify:
+    name: Announce in Lark
+    needs: [metadata, update-feed]
+    # Posts a stable release's downloads once every feed is live; previews (every merge) are not announced.
+    # Skipped without OPENHOOT_LARK_WEBHOOK_URL.
+    if: ${{ !cancelled() && needs.update-feed.result == 'success' && needs.metadata.outputs.channel == 'stable' }}
+    environment: openhoot-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select this channel's update host
+        env:
+          RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
+          OPENHOOT_UPDATE_DEV_BASE_URL: ${{ vars.OPENHOOT_UPDATE_DEV_BASE_URL }}
+          OPENHOOT_UPDATE_PROD_BASE_URL: ${{ vars.OPENHOOT_UPDATE_PROD_BASE_URL }}
+          OPENHOOT_R2_DEV_BUCKET: ${{ vars.OPENHOOT_R2_DEV_BUCKET }}
+          OPENHOOT_R2_PROD_BUCKET: ${{ vars.OPENHOOT_R2_PROD_BUCKET }}
+        run: bash scripts/release.sh update-host "$RELEASE_CHANNEL" >> "$GITHUB_ENV"
+      - name: Post the download links
+        env:
+          RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+          RELEASE_BUILD: ${{ needs.metadata.outputs.build_number }}
+          RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+          RELEASE_ARCHITECTURES: ${{ needs.metadata.outputs.architectures }}
+          OPENHOOT_LARK_WEBHOOK_URL: ${{ secrets.OPENHOOT_LARK_WEBHOOK_URL }}
+          OPENHOOT_LARK_WEBHOOK_SECRET: ${{ secrets.OPENHOOT_LARK_WEBHOOK_SECRET }}
+        run: bash scripts/release/notify.sh

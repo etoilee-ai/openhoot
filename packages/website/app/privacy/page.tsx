@@ -1,0 +1,523 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { PrivacyIntro } from "../../components/site/privacy-intro";
+import {
+  LegalMail,
+  LegalPage,
+  legalEntity,
+  type LegalSection,
+} from "../../components/legal/legal-page";
+import { siteUrl } from "../../lib/site-url";
+
+export const metadata: Metadata = {
+  title: "Privacy Policy — OpenHoot",
+  description:
+    "How OpenHoot collects, uses, discloses and retains personal data on the website and in the Mac app.",
+  alternates: { canonical: "/privacy" },
+};
+
+const sections: LegalSection[] = [
+  {
+    id: "who-we-are",
+    title: "Who we are",
+    short: "Who we are",
+    body: (
+      <>
+        <p>
+          OpenHoot is provided by {legalEntity}, a company incorporated in Singapore with its
+          registered address at 60 Paya Lebar Road, #04-16, Paya Lebar Square, Singapore 409051
+          (&ldquo;we&rdquo;, &ldquo;us&rdquo;). This policy covers the website at {siteUrl.host},
+          the OpenHoot app for Mac and the services described below (together,
+          &ldquo;OpenHoot&rdquo;).
+        </p>
+        <p>
+          We organise this policy around Singapore&rsquo;s Personal Data Protection Act 2012 (PDPA):
+          what we collect, the purposes for which we collect, use and disclose it, how you can
+          access and correct it, how you can withdraw consent, and how it is transferred outside
+          Singapore. Our Data Protection Officer can be reached at <LegalMail />.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "collect",
+    title: "Personal data we collect",
+    short: "Data we collect",
+    body: (
+      <>
+        <h3>Offline dictation on your Mac</h3>
+        <p>
+          Dictation works offline without an account. OpenHoot transcribes audio and, if you choose,
+          polishes the text on your Mac. It stores settings, models and dictation history locally.
+        </p>
+        <p>
+          When setup first opens, OpenHoot checks installed models and can reuse compatible files in
+          the Hugging Face cache on your Mac without an internet connection. It automatically
+          downloads missing recommended models from Hugging Face, starting with the speech model and
+          then the text polish model.
+        </p>
+        <p>
+          If you quit the app or lose your connection, OpenHoot can automatically resume these
+          downloads the next time you open it, even if you selected <strong>Set up later</strong>.
+          You can cancel a download or choose other models during setup or in Settings. Cancelled
+          downloads do not resume automatically.
+        </p>
+        <p>
+          For both automatic and manual downloads, Hugging Face receives your IP address, the
+          requested file name and the model revision. The download request contains no audio or
+          transcripts.
+        </p>
+        <p>
+          The app inserts text at the cursor or copies it to the clipboard. The receiving app and
+          any clipboard tools you use may handle that text under their own privacy policies.
+        </p>
+        <h3>Optional spoken tasks</h3>
+        <p>
+          When you start a spoken task, OpenHoot transcribes your speech locally and passes the
+          request to the coding agent you selected on your Mac. The agent may send task data to its
+          provider. See <a href="#agents">OpenHoot tasks and coding agents</a> below.
+        </p>
+        <h3>Local diagnostics</h3>
+        <p>
+          The app keeps runtime logs and diagnostic records on your Mac. The local request log can
+          contain private text. Logs and detailed crash reports stay on your Mac. Check any files
+          you choose to send to support for sensitive information.
+        </p>
+        <h3>Optional Mac statistics</h3>
+        <p>
+          Sharing is off by default. In preview and stable versions with{" "}
+          <strong>Help improve OpenHoot</strong>, you can turn it on during setup or in Settings →
+          General. Dictation works offline either way. When you turn it on, the app creates a random
+          identifier for this installation and sends new events to {siteUrl.host}. We use that
+          identifier to measure repeat use across days and weeks. It is separate from website visits
+          and accounts.
+        </p>
+        <p>
+          Events include the app version, build number and release channel. We count launches, setup
+          outcomes, model installation outcomes, the first successful dictation after you opt in,
+          dictation outcomes, recognition and polish times, polish fallbacks, voice request and task
+          outcomes, broad failure categories, crashes and unexpected exits. We never include audio,
+          transcripts, clipboard contents, task text or results, screenshots, file paths, log
+          entries or crash reports in these events.
+        </p>
+        <p>
+          Turning sharing off cancels pending requests and removes the local identifier. Turning it
+          back on creates a new one. We do not upload past activity or keep an offline queue.
+          Changes apply to future sharing and do not erase events already received.
+        </p>
+        <h3>Website and downloads</h3>
+        <p>
+          The public website offers information and downloads without sign-in. It sets no account
+          session or device cookies. If you select a language, the site stores that preference in
+          your browser. Our hosting and download providers receive requests when you visit the site
+          or download a package. The current Mac app does not check for updates.
+        </p>
+        <p>
+          The website counts visits by page and download requests, including automatic downloads,
+          retries, direct links and unavailable downloads. These counts do not tell us whether you
+          installed the app. The site uses a random identifier in memory for the current document
+          and a separate one for each direct download. It uses no analytics cookies, advertising
+          trackers or session recordings. We skip website statistics when your browser sends Global
+          Privacy Control or Do Not Track.
+        </p>
+        <p>
+          Our server forwards the limited website and optional Mac events to PostHog in the United
+          States. Events have a time of receipt. Our host receives connection details such as your
+          IP address and browser or app headers. We use a temporary hash of the address to limit
+          requests. We do not forward your IP address, browser headers, full URLs, query strings or
+          referring pages to PostHog.
+        </p>
+        <h3>Records from earlier versions</h3>
+        <p>
+          Earlier versions of the website and app offered functions that could generate the
+          following records. Installing the current Mac app does not delete those records.
+        </p>
+        <ul>
+          <li>
+            <strong>Account details:</strong> email address, optional display name, verification
+            status, account status and role, and creation and update times.
+          </li>
+          <li>
+            <strong>Sign-in method:</strong> earlier sign-ins used one-time email codes or Google or
+            Apple sign-in. For Google and Apple, records included the provider name, account
+            identifier and scope granted (Google: <code>openid</code> and <code>email</code>, Apple:{" "}
+            <code>email</code>). We did not store Google or Apple tokens or passwords.
+          </li>
+          <li>
+            <strong>Website sessions:</strong> IP address, browser user agent, approximate country,
+            region and city derived by the host, and a keyed hash of a random device cookie.
+            Sessions lasted 24 hours and the device cookie lasted one year.
+          </li>
+          <li>
+            <strong>Security and audit records:</strong> sign-in, account and permission events
+            recorded who acted, on what, from where and when. They excluded sign-in codes, request
+            bodies and secrets.
+          </li>
+          <li>
+            <strong>Usage and reliability:</strong> older Mac releases offered optional sharing. In
+            releases with a preselected setup checkbox, users could clear it during setup or turn
+            off sharing later, which discarded pending events. Shared statistics covered
+            installations, launches, updates, dictation and task counts, setup, settings,
+            permissions, result views, agent readiness, microphone type, duration and reconnections.
+            They also covered crashes and unexpected app or helper exits, including numeric error
+            codes.
+          </li>
+        </ul>
+        <p>
+          Those events used random installation and event identifiers, timestamps, platform, app
+          version, build environment and release channel. They excluded spoken words, task content,
+          execution progress and results. Detailed crash reports and runtime logs stayed on the Mac.
+          The retention section below also covers historical diagnostics and records from earlier
+          online services.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "use",
+    title: "How we use personal data",
+    short: "How we use data",
+    body: (
+      <>
+        <ul>
+          <li>To transcribe and optionally polish speech locally on your Mac.</li>
+          <li>To interpret and carry out spoken tasks you request using your selected agents.</li>
+          <li>To run the public website, deliver downloads and respond to support requests.</li>
+          <li>
+            To understand website traffic and improve downloads, setup, performance and reliability.
+          </li>
+          <li>
+            Earlier services used account and session data for sign-in, verification emails, account
+            security and abuse investigations. They also processed the statistics described above.
+          </li>
+          <li>
+            To maintain historical account, billing and diagnostic records as described below and
+            meet our legal obligations.
+          </li>
+        </ul>
+      </>
+    ),
+  },
+  {
+    id: "disclose",
+    title: "Service providers we disclose data to",
+    short: "Service providers",
+    body: (
+      <>
+        <p>
+          Vercel hosts the public website, Cloudflare delivers the Mac app and Hugging Face serves
+          model files for automatic and manual downloads. The table also describes providers used by
+          earlier versions. Each receives only what it needs for its role.
+        </p>
+        <div className="legal-table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Provider</th>
+                <th scope="col">Role</th>
+                <th scope="col">Data it handles</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Cloudflare</td>
+                <td>Mac downloads and distribution feeds (R2 storage)</td>
+                <td>Requests for the update feed or download</td>
+              </tr>
+              <tr>
+                <td>Hugging Face</td>
+                <td>Speech and polish model downloads</td>
+                <td>Requested file name, model revision and IP address</td>
+              </tr>
+              <tr>
+                <td>Neon</td>
+                <td>Historical records in PostgreSQL</td>
+                <td>
+                  Website account, session and audit records, historical usage and billing records,
+                  diagnostics and transcription evaluation data
+                </td>
+              </tr>
+              <tr>
+                <td>Vercel</td>
+                <td>Website hosting, event forwarding and earlier account services</td>
+                <td>
+                  Website and optional Mac statistics requests, including IP addresses. Earlier
+                  sign-in sessions also used approximate location.
+                </td>
+              </tr>
+              <tr>
+                <td>Resend</td>
+                <td>Earlier sign-in emails</td>
+                <td>Email address and sign-in code email</td>
+              </tr>
+              <tr>
+                <td>Google and Apple</td>
+                <td>Earlier optional sign-in</td>
+                <td>Sign-in requests you initiated</td>
+              </tr>
+              <tr>
+                <td>PostHog</td>
+                <td>Website and optional Mac statistics</td>
+                <td>
+                  Page visits, download requests, optional Mac usage and reliability events, random
+                  identifiers and event times. Also statistics from earlier versions.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          These providers process data under their own terms and privacy policies. We may also
+          disclose personal data where required by law, or to protect the rights, safety and
+          security of our users and of OpenHoot.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "agents",
+    title: "OpenHoot tasks and coding agents",
+    short: "OpenHoot tasks",
+    body: (
+      <>
+        <p>
+          OpenHoot uses Codex or Claude Code installed on your Mac to interpret and carry out voice
+          tasks. With screen recording permission, OpenHoot can include an image of the active
+          window. The agent uses your account and may send task text, screen context, file contents
+          and tool results to its provider under that provider&rsquo;s terms and privacy policy.
+        </p>
+        <p>
+          Task history, working files, logs and results can remain on your Mac. Opening history does
+          not restart a task.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "retention",
+    title: "How long we keep data",
+    short: "Data retention",
+    body: (
+      <>
+        <div className="legal-table">
+          <p>
+            OpenHoot lists the last 30 days of dictation history on your Mac. It removes older
+            entries when it runs. The Mac statistics identifier lasts until you turn sharing off.
+            The website identifier is discarded when the document is unloaded. The PostHog row below
+            covers both current and earlier events. The remaining service records come from earlier
+            versions.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Data</th>
+                <th scope="col">Retention</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Audio</td>
+                <td>
+                  Mac audio is transcribed locally. For earlier cloud recordings, missed-audio files
+                  were deleted after confirmation or within about one hour.
+                </td>
+              </tr>
+              <tr>
+                <td>Synced records</td>
+                <td>
+                  Until you delete them, they are removed by Auto-delete, or your account is
+                  deleted. Deletion markers without content are kept until your account is deleted
+                  so that every device removes its copy.
+                </td>
+              </tr>
+              <tr>
+                <td>Tasks being handed between your devices</td>
+                <td>
+                  Task delivery data is removed when the receiving Mac claims the task or the task
+                  ends; task status records are removed seven days after the task last changed.
+                </td>
+              </tr>
+              <tr>
+                <td>Website sessions</td>
+                <td>24 hours.</td>
+              </tr>
+              <tr>
+                <td>App sign-ins</td>
+                <td>At most 30 days; ended earlier when you sign out or remove the device.</td>
+              </tr>
+              <tr>
+                <td>Sign-in codes</td>
+                <td>Valid for at most 5 minutes.</td>
+              </tr>
+              <tr>
+                <td>Push tokens</td>
+                <td>
+                  Until the iPhone signs out or is removed, Apple reports the token invalid, or your
+                  account is deleted.
+                </td>
+              </tr>
+              <tr>
+                <td>Transcription evaluation archive</td>
+                <td>
+                  Kept without a fixed expiry while your account exists. Deleting your account
+                  deletes these replay records. Auto-delete for synced records does not apply to
+                  this archive.
+                </td>
+              </tr>
+              <tr>
+                <td>Usage and billing records, including diagnostics</td>
+                <td>Kept without a fixed expiry, including after account deletion (see below).</td>
+              </tr>
+              <tr>
+                <td>Security and audit records</td>
+                <td>Kept without a fixed expiry, including after account deletion.</td>
+              </tr>
+              <tr>
+                <td>Website and Mac statistics and earlier logs in PostHog</td>
+                <td>According to the retention settings of our PostHog project.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </>
+    ),
+  },
+  {
+    id: "delete",
+    title: "Deleting your data",
+    short: "Deleting your data",
+    body: (
+      <>
+        <p>
+          When you delete a local task record in OpenHoot, files the agent created in its workspace
+          stay on your Mac.
+        </p>
+        <p>
+          To delete an earlier website account or request deletion of records collected by a
+          previous version of OpenHoot, email <LegalMail />. This includes previously synced
+          records, registered devices, push tokens and any analytics profile associated with your
+          account. You can also contact us about historical diagnostic text. We verify requests
+          before acting on account data.
+        </p>
+        <p>
+          Some audit, usage and billing records may remain for security, accounting or legal
+          purposes as described in the retention section. Anonymous statistics are not linked to
+          your website account. Remove local records on each device where you kept them.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "rights",
+    title: "Your choices and rights",
+    short: "Your rights",
+    body: (
+      <>
+        <ul>
+          <li>
+            <strong>Access and correction:</strong> you may ask us for the personal data we hold
+            about you and how it has been used or disclosed in the past year, and ask us to correct
+            it.
+          </li>
+          <li>
+            <strong>Withdrawing consent:</strong> turn off Help improve OpenHoot in Settings →
+            General on your Mac. Older releases may put this switch under Privacy. For website
+            statistics, enable Global Privacy Control or Do Not Track in your browser. You can also
+            contact us to withdraw consent to processing.
+          </li>
+          <li>
+            Send requests to <LegalMail />. We may need to verify your identity, and we respond
+            within the time required by applicable law.
+          </li>
+        </ul>
+      </>
+    ),
+  },
+  {
+    id: "children",
+    title: "Children",
+    short: "Children",
+    body: (
+      <p>
+        OpenHoot is not directed to children, and we do not knowingly collect personal data from
+        anyone under 18. If you believe a child has given us personal data, contact <LegalMail />{" "}
+        and we will delete it.
+      </p>
+    ),
+  },
+  {
+    id: "transfers",
+    title: "Transfers outside Singapore",
+    short: "Transfers abroad",
+    body: (
+      <p>
+        Our service providers operate infrastructure in countries outside Singapore, so your
+        personal data may be transferred to, stored in and processed in those countries. For
+        example, we use PostHog&rsquo;s United States region for website and optional Mac
+        statistics. Earlier versions also used it for feature availability checks. When we transfer
+        personal data outside Singapore, we take the steps required by the PDPA to ensure that it
+        receives a standard of protection comparable to that under the PDPA.
+      </p>
+    ),
+  },
+  {
+    id: "security",
+    title: "Security",
+    short: "Security",
+    body: (
+      <>
+        <p>
+          The website uses encrypted connections. Access controls and role checks protect historical
+          account and administrative records. Authorized staff can access historical diagnostics for
+          the purposes described above.
+        </p>
+        <p>
+          Local OpenHoot records and workspaces are protected by your Mac account and operating
+          system. Keep your Mac and any third-party agent accounts secure.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "changes",
+    title: "Changes to this policy",
+    short: "Policy changes",
+    body: (
+      <p>
+        We may update this policy as OpenHoot changes. We will post the new version on this page
+        with a new effective date and take reasonable steps to tell you about material changes
+        before they take effect.
+      </p>
+    ),
+  },
+  {
+    id: "contact",
+    title: "Contact",
+    short: "Contact",
+    body: (
+      <p>
+        {legalEntity}, 60 Paya Lebar Road, #04-16, Paya Lebar Square, Singapore 409051. Data
+        Protection Officer: <LegalMail />. See also our <Link href="/terms">Terms of Service</Link>.
+      </p>
+    ),
+  },
+];
+
+export default function PrivacyPage() {
+  return (
+    <LegalPage
+      current="/privacy"
+      intro={<PrivacyIntro />}
+      title="Privacy Policy"
+      effective="15 December 2026"
+      sections={sections}
+      summary={[
+        "The Mac app transcribes and optionally polishes speech offline. Sharing usage and reliability statistics is off by default.",
+        "During setup, OpenHoot automatically downloads missing recommended models from Hugging Face. You can cancel these downloads.",
+        "For spoken tasks, Codex or Claude Code may send task text, screen context and tool results to its provider.",
+        "We count page visits and download requests without analytics cookies. PostHog processes website and optional Mac statistics in the United States.",
+        "Earlier releases may have created account, usage or task records. Their retention and your rights are described below.",
+      ]}
+    />
+  );
+}

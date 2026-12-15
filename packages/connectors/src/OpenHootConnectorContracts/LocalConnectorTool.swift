@@ -1,0 +1,182 @@
+import CoreFoundation
+import Foundation
+import Observation
+
+/// The same declarations drive discovery, argument validation, and native confirmation.
+package struct LocalConnectorTool: Codable, Equatable, Sendable {
+    package let name: String
+    package let display: ConnectorActionCopy
+    package let description: String
+    package let inputSchema: ConnectorToolInput
+    private let requiresConfirmation: Bool
+    private let destructive: Bool
+    private let readOnly: Bool
+    /// A direct provider mutation can issue a receipt even when it needs no confirmation card.
+    package let recordsDirectWrite: Bool?
+
+    package var policy: ConnectorActionPolicy { .init(requiresConfirmation: requiresConfirmation) }
+
+    package var schema: [String: Any] {
+        [
+            "name": name, "description": description, "inputSchema": inputSchema.schema,
+            "annotations": ["readOnlyHint": readOnly, "destructiveHint": destructive],
+            "_meta": policy.metadata,
+        ]
+    }
+
+    private func acceptsKeys(_ raw: [String: Any]) -> Bool {
+        raw.keys.allSatisfy { inputSchema.properties[$0] != nil } && inputSchema.required.allSatisfy { raw[$0] != nil }
+    }
+
+    package func arguments(_ raw: [String: Any]) throws -> LocalToolArguments {
+        guard acceptsKeys(raw) else {
+            throw LocalToolError("Invalid arguments for \(name). Check the required and supported fields.")
+        }
+        var result = LocalToolArguments()
+        for (key, field) in inputSchema.properties {
+            guard let value = raw[key] ?? field.default?.value else { continue }
+            switch field.type {
+            case .string:
+                guard let string = value as? String,
+                    string.unicodeScalars.count <= (field.maxLength ?? .max),
+                    string.unicodeScalars.count >= (field.minLength ?? 0),
+                    (field.minLength ?? 0) == 0 || !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { throw LocalToolError("Invalid text for \(key).") }
+                if let choices = field.enum, !choices.contains(string) {
+                    throw LocalToolError("Choose one of \(choices.joined(separator: ", ")) for \(key).")
+                }
+                result.strings[key] = string
+            case .integer:
+                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                    let integer = value as? Int
+                else { throw LocalToolError("Invalid integer for \(key).") }
+                guard field.contains(Double(integer)) else {
+                    throw LocalToolError("Invalid integer for \(key). " + field.description)
+                }
+                result.integers[key] = integer
+            case .number:
+                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                    field.contains(number.doubleValue)
+                else { throw LocalToolError("Invalid number for \(key).") }
+                result.numbers[key] = number.doubleValue
+            case .boolean:
+                guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                    throw LocalToolError("Invalid boolean for \(key).")
+                }
+                result.flags[key] = number.boolValue
+            }
+        }
+        return result
+    }
+}
+
+package struct LocalToolArguments: Sendable {
+    package fileprivate(set) var strings: [String: String] = [:]
+    package fileprivate(set) var integers: [String: Int] = [:]
+    package fileprivate(set) var numbers: [String: Double] = [:]
+    package fileprivate(set) var flags: [String: Bool] = [:]
+
+    package var jsonObject: [String: Any] {
+        var object: [String: Any] = strings
+        for (key, value) in integers { object[key] = value }
+        for (key, value) in numbers { object[key] = value }
+        for (key, value) in flags { object[key] = value }
+        return object
+    }
+
+    package func text(_ key: String) throws -> String {
+        guard let value = strings[key] else { throw LocalToolError("Missing \(key).") }
+        return value
+    }
+}
+
+package struct LocalToolError: LocalizedError, Sendable {
+    package let errorDescription: String?
+    package init(_ description: String) { errorDescription = description }
+}
+
+/// The native app may have performed the write before its reply was lost.
+package struct LocalToolOutcomeUnknown: LocalizedError, Sendable {
+    package let errorDescription: String?
+    package init(_ detail: String) {
+        errorDescription = "Could not verify the change. Check the destination before retrying. " + detail
+    }
+}
+
+package struct LocalActionReview: Sendable {
+    package let title: String
+    package let confirmTitle: String
+    package let detail: String
+    package let sections: [ConnectorReviewSection]?
+
+    package init(title: String, detail: String) {
+        self.title = title
+        confirmTitle = title
+        self.detail = detail
+        sections = nil
+    }
+
+    package init(title: String, sections: [ConnectorReviewSection], confirmTitle: String? = nil) {
+        self.title = title
+        self.confirmTitle = confirmTitle ?? title
+        self.sections = sections
+        detail = ConnectorReviewSection.summary(sections)
+    }
+}
+
+package typealias LocalAccessCheck = @Sendable () throws -> Void
+
+/// Preparation resolves the exact native object and returns its review. Only the commit closure may mutate it.
+package struct LocalToolMutation: Sendable {
+    package let review: LocalActionReview
+    package let commit: @Sendable (@escaping LocalAccessCheck) async throws -> Data
+
+    package init(
+        review: LocalActionReview, commit: @escaping @Sendable (@escaping LocalAccessCheck) async throws -> Data
+    ) {
+        self.review = review
+        self.commit = commit
+    }
+}
+
+package protocol LocalToolDevice: Sendable {
+    /// Before every call: refuses when this Mac has not granted what the tools need.
+    func checkAccess() async throws
+    /// Runs an action that needs no review. Check access on the destination actor before a side effect.
+    func perform(_ tool: String, _ arguments: LocalToolArguments, check: LocalAccessCheck) async throws -> Data
+    /// `perform` with the pictures a tool returns next to its text; a device without pictures keeps
+    /// the default.
+    func output(_ tool: String, _ arguments: LocalToolArguments, check: LocalAccessCheck)
+        async throws -> LocalToolOutput
+    func prepare(_ tool: String, _ arguments: LocalToolArguments) async throws -> LocalToolMutation
+}
+
+extension LocalToolDevice {
+    package func output(_ tool: String, _ arguments: LocalToolArguments, check: LocalAccessCheck)
+        async throws -> LocalToolOutput
+    {
+        LocalToolOutput(data: try await perform(tool, arguments, check: check))
+    }
+}
+
+/// What a tool that needs no review returns: its text, and pictures the agent sees with it (MCP
+/// image content), such as a window as it looks.
+package struct LocalToolOutput: Sendable {
+    package let data: Data
+    package let pictures: [LocalToolPicture]
+
+    package init(data: Data, pictures: [LocalToolPicture] = []) {
+        self.data = data
+        self.pictures = pictures
+    }
+}
+
+package struct LocalToolPicture: Equatable, Sendable {
+    package let data: Data
+    package let mimeType: String
+
+    package init(data: Data, mimeType: String) {
+        self.data = data
+        self.mimeType = mimeType
+    }
+}

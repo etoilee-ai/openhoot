@@ -1,0 +1,3401 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenHoot · Diagnostics</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080e17;
+        --side: #101a27;
+        --ink: #e1eaf6;
+        --muted: #91a3bb;
+        --line: #243449;
+        --blue: #65dde5;
+        --selected: #162d3b;
+        --red: #ff839c;
+        --red-bg: #321e2b;
+        --amber: #edc57b;
+        --amber-bg: #30291d;
+        --green: #82dbb5;
+        --detect: #65dde5;
+        --route_result: #c0a2ff;
+        --summary: #f3a3cf;
+        --page: #8ab6ff;
+        --tasks: #edc57b;
+        --speech: #82dbb5;
+        --runtime: #91a3bb;
+        font:
+          12px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+        scrollbar-width: thin;
+        scrollbar-color: #3c526b transparent;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--ink);
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button,
+      input,
+      select {
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        background: var(--bg);
+        padding: 5px 8px;
+        min-width: 0;
+      }
+      button {
+        font-size: 11px;
+      }
+      button:hover {
+        background: var(--selected);
+        border-color: #48627c;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.5;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      summary:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: 2px;
+      }
+      select {
+        appearance: none;
+        -webkit-appearance: none;
+        padding-right: 32px;
+        background-image:
+          linear-gradient(45deg, transparent 50%, #91a3bb 50%),
+          linear-gradient(135deg, #91a3bb 50%, transparent 50%);
+        background-position:
+          calc(100% - 16px) 50%,
+          calc(100% - 11px) 50%;
+        background-size: 5px 5px;
+        background-repeat: no-repeat;
+      }
+      a {
+        color: var(--blue);
+        text-underline-offset: 3px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.3px;
+      }
+      h2 {
+        font-size: 13px;
+        font-weight: 600;
+      }
+      h3 {
+        font-size: 12px;
+      }
+      .mono,
+      code,
+      pre,
+      .time-cell,
+      .run-cost,
+      .kind-tag {
+        font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        font-variant-numeric: tabular-nums;
+      }
+      .mono {
+        font-size: 10px;
+        overflow-wrap: anywhere;
+      }
+      .small {
+        font-size: 11px;
+      }
+      .muted,
+      .caption {
+        color: var(--muted);
+      }
+      .error {
+        color: var(--red);
+      }
+      .warning {
+        color: var(--amber);
+      }
+      .ok {
+        color: var(--green);
+      }
+      .empty {
+        padding: 24px 16px;
+        color: var(--muted);
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 1px 5px;
+        border-radius: 3px;
+        background: var(--side);
+        font-size: 10px;
+        white-space: nowrap;
+      }
+      .badge.error {
+        background: var(--red-bg);
+      }
+      .badge.warning {
+        background: var(--amber-bg);
+      }
+      .badge.live {
+        color: var(--blue);
+        background: var(--selected);
+      }
+      .dot {
+        display: inline-block;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      header {
+        height: 40px;
+        flex: 0 0 40px;
+        padding: 0 14px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        border-bottom: 1px solid var(--line);
+        background: var(--side);
+      }
+      .brand {
+        font-size: 15px;
+        font-weight: 650;
+      }
+      .brand-mark {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        height: 18px;
+        margin-right: 8px;
+        vertical-align: middle;
+      }
+      .brand-mark i {
+        width: 3px;
+        height: 10px;
+        background: var(--blue);
+        border-radius: 2px;
+      }
+      .brand-mark i:nth-child(2) {
+        height: 18px;
+      }
+      .brand-mark i:nth-child(3) {
+        height: 14px;
+      }
+      .header-end {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .shell {
+        display: grid;
+        grid-template-columns: 184px minmax(0, 1fr);
+        flex: 1;
+        min-height: 0;
+      }
+      .sessions {
+        padding: 12px 8px;
+        overflow: auto;
+        border-right: 1px solid var(--line);
+        background: #0c1420;
+        overscroll-behavior: contain;
+      }
+      .side-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 6px 8px;
+      }
+      .sessions input {
+        width: 100%;
+        margin-bottom: 7px;
+      }
+      .run {
+        display: block;
+        width: 100%;
+        text-align: left;
+        margin: 3px 0;
+        padding: 8px;
+        background: transparent;
+        border-color: transparent;
+        border-left: 2px solid transparent;
+      }
+      .run[aria-pressed="true"] {
+        background: var(--selected);
+        border-left-color: var(--blue);
+      }
+      .run-line {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px;
+      }
+      .run strong {
+        font-size: 11px;
+        font-weight: 550;
+      }
+      .run .mono {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+      }
+      .run-cost {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        margin-top: 7px;
+        font-size: 12px;
+        color: var(--ink);
+      }
+      .run-cost small {
+        font:
+          9px/1.4 -apple-system,
+          sans-serif;
+        color: var(--muted);
+      }
+      .side-note {
+        border-top: 1px solid var(--line);
+        padding: 10px 6px;
+        margin-top: 12px;
+        font-size: 10px;
+      }
+      .work {
+        --inspection-columns: minmax(420px, 1.1fr) minmax(360px, 1fr);
+        min-width: 0;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .work-head {
+        padding: 10px 14px 7px;
+      }
+      .title-line {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .actions {
+        display: flex;
+        gap: 5px;
+        margin-left: auto;
+      }
+      .run-meta {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-top: 3px;
+        font-size: 10px;
+      }
+      .summary {
+        display: flex;
+        gap: 20px;
+        flex-wrap: wrap;
+        padding-top: 6px;
+      }
+      .summary > div {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+      }
+      .summary b {
+        font-size: 14px;
+        font-weight: 550;
+        font-variant-numeric: tabular-nums;
+      }
+      .summary span {
+        color: var(--muted);
+        font-size: 10px;
+      }
+      .notices {
+        margin: 0 14px;
+        max-height: 68px;
+        overflow: auto;
+        flex-shrink: 0;
+      }
+      .notice {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 4px 8px;
+        margin-bottom: 4px;
+        background: var(--amber-bg);
+        color: var(--amber);
+        border-left: 2px solid currentColor;
+        font-size: 11px;
+      }
+      .notice.problem {
+        background: var(--red-bg);
+        color: var(--red);
+      }
+      .notice button {
+        margin-left: auto;
+        padding: 2px 5px;
+        color: inherit;
+        border-color: currentColor;
+      }
+      .filters {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 7px 14px;
+        border-bottom: 1px solid var(--line);
+      }
+      .filters input[type="search"] {
+        flex: 1;
+        min-width: 180px;
+        font-size: 11px;
+      }
+      .filters select {
+        max-width: 170px;
+        font-size: 11px;
+      }
+      .filters label {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+      }
+      .filters input[type="checkbox"] {
+        margin: 0;
+        accent-color: var(--blue);
+      }
+      .tabs {
+        display: flex;
+        gap: 1px;
+      }
+      .tabs button {
+        border-color: transparent;
+        background: transparent;
+        color: var(--muted);
+        padding: 4px 6px;
+      }
+      .tabs button[aria-pressed="true"] {
+        color: var(--blue);
+        background: var(--selected);
+      }
+      .live-context {
+        display: grid;
+        grid-template-columns: var(--inspection-columns);
+        border-top: 1px solid #36586a;
+        border-bottom: 2px solid #36586a;
+        background: #10232d;
+        height: 128px;
+        overflow: hidden;
+        flex-shrink: 0;
+      }
+      .context-overview {
+        min-width: 0;
+        min-height: 0;
+        padding: 9px 14px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        background: #10232d;
+      }
+      .context-metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+        gap: 5px 12px;
+      }
+      .context-metrics > span {
+        display: flex;
+        flex-direction: column;
+      }
+      .context-metrics small {
+        font-size: 10px;
+        color: var(--muted);
+      }
+      .context-metrics b {
+        overflow-wrap: anywhere;
+        font-size: 11px;
+        font-weight: 500;
+      }
+      .transcript-panel {
+        min-width: 0;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        border-left: 1px solid #36586a;
+        background: #122832;
+        padding: 8px 14px;
+        gap: 6px;
+      }
+      .transcript-heading {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+      }
+      .transcript-heading button {
+        margin-left: auto;
+      }
+      .transcript-lines {
+        flex: 1;
+        min-width: 0;
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+        overflow-wrap: anywhere;
+      }
+      .transcript-line {
+        display: flex;
+        gap: 8px;
+        font-size: 12px;
+      }
+      .transcript-line small {
+        color: var(--green);
+        min-width: 20px;
+        flex-shrink: 0;
+      }
+      .provisional {
+        color: var(--muted);
+        font-style: italic;
+      }
+      .runtime-strip {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        font-size: 10px;
+        margin-top: auto;
+      }
+      .runtime-strip select {
+        font-size: 10px;
+        padding-top: 3px;
+        padding-bottom: 3px;
+      }
+      .workspace {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: var(--inspection-columns);
+        overflow: hidden;
+        background: var(--bg);
+      }
+      .main-pane {
+        min-width: 0;
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .trace-heading {
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 8px 10px;
+        background: var(--bg);
+        border-bottom: 1px solid var(--line);
+      }
+      .trace-heading > span {
+        font-size: 10px;
+      }
+      .trace-heading b {
+        font-size: 12px;
+      }
+      .table-wrap {
+        min-width: 0;
+      }
+      .trace-table {
+        width: 100%;
+        min-width: 420px;
+        border-collapse: collapse;
+        table-layout: fixed;
+      }
+      .trace-table th {
+        padding: 5px 8px;
+        font-size: 10px;
+        color: var(--muted);
+        text-align: left;
+        font-weight: 500;
+        border-bottom: 1px solid var(--line);
+      }
+      .trace-table th:nth-child(1) {
+        width: 70px;
+      }
+      .trace-table th:nth-child(3) {
+        width: 142px;
+      }
+      .trace-table th:nth-child(4) {
+        width: 48px;
+      }
+      .trace-table td {
+        padding: 7px 8px;
+        vertical-align: top;
+        border-bottom: 1px solid #1c2a3d;
+        overflow-wrap: anywhere;
+        font-size: 11px;
+      }
+      [data-tone="detect"] {
+        --tone: var(--detect);
+      }
+      [data-tone="route_result"] {
+        --tone: var(--route_result);
+      }
+      [data-tone="summary"] {
+        --tone: var(--summary);
+      }
+      [data-tone="page"] {
+        --tone: var(--page);
+      }
+      [data-tone="tasks"], [data-tone="connectors"] {
+        --tone: var(--tasks);
+      }
+      [data-tone="openhoot"] {
+        --tone: var(--speech);
+      }
+      [data-tone="runtime"],
+      [data-tone="models"] {
+        --tone: var(--runtime);
+      }
+      .trace-row > td:first-child {
+        border-left: 2px solid var(--tone);
+      }
+      .trace-row:nth-child(even) {
+        background: #0c1420;
+      }
+      .trace-row:hover {
+        background: #142235;
+      }
+      .trace-row.selected-row {
+        background: #182b3e;
+      }
+      .trace-row.selected-row .row-select {
+        color: var(--tone);
+      }
+      .time-cell {
+        font-size: 10px !important;
+        white-space: nowrap;
+      }
+      .trace-table small {
+        display: block;
+        font-size: 10px;
+        color: var(--muted);
+      }
+      .trace-table small.error {
+        color: var(--red);
+      }
+      .trace-table .row-select {
+        padding: 0;
+        border: 0;
+        text-align: left;
+        font-weight: 550;
+        font-size: 12px;
+        background: transparent;
+      }
+      .kind-tag {
+        display: inline-flex;
+        color: var(--tone);
+        font-size: 9px;
+        gap: 4px;
+        align-items: center;
+      }
+      .kind-tag::before {
+        content: "";
+        width: 4px;
+        height: 4px;
+        background: currentColor;
+      }
+      .row-ids {
+        color: var(--muted);
+        margin-top: 2px;
+        font-size: 9px;
+      }
+      .chain-button {
+        color: var(--blue);
+        font-size: 10px;
+        border: 0;
+        background: transparent;
+        padding: 1px 0;
+      }
+      .raw-toggle {
+        padding: 2px 4px;
+        color: var(--muted);
+        font:
+          11px/1.5 "SFMono-Regular",
+          monospace;
+      }
+      .raw-toggle[aria-expanded="true"] {
+        color: var(--blue);
+        border-color: var(--blue);
+      }
+      .expanded-row > td {
+        background: #0e1928;
+        padding: 10px !important;
+      }
+      .operation-meta {
+        font-size: 10px;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      .linked-operations {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-wrap: wrap;
+        margin: 8px 0;
+        font-size: 10px;
+      }
+      .linked-operations button {
+        color: var(--blue);
+        padding: 2px 5px;
+        font-size: 10px;
+      }
+      .raw-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 6px 0;
+      }
+      .raw-toolbar select {
+        flex: 1;
+        max-width: 100%;
+        font-size: 10px;
+      }
+      .raw-json {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        margin: 6px 0 0;
+        font-size: 10px;
+        line-height: 1.55;
+        max-height: 240px;
+        overflow: auto;
+        padding: 10px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+      }
+      .json-key {
+        color: #8ab6ff;
+      }
+      .json-string {
+        color: #9edcc0;
+      }
+      .json-number {
+        color: #edc57b;
+      }
+      .json-value {
+        color: #c0a2ff;
+      }
+      .reader {
+        min-width: 0;
+        min-height: 0;
+        overflow: auto;
+        border-left: 1px solid var(--line);
+        overscroll-behavior: contain;
+        background: #0c1420;
+      }
+      .reader-head {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: #101c2c;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        border-top: 2px solid var(--tone, var(--line));
+      }
+      .reader-head h2 {
+        font-size: 14px;
+        margin: 4px 0;
+      }
+      .reader-head .badge {
+        margin-left: 6px;
+      }
+      .reader-body {
+        padding: 12px 14px;
+      }
+      .io-block + .io-block {
+        border-top: 1px solid var(--line);
+        margin-top: 16px;
+        padding-top: 12px;
+      }
+      .io-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 8px;
+        gap: 8px;
+      }
+      .io-heading b {
+        font-size: 12px;
+        color: var(--blue);
+      }
+      .io-heading button {
+        font-size: 10px;
+        padding: 2px 5px;
+      }
+      .formatted-content {
+        font-size: 13px;
+        line-height: 1.7;
+        overflow-wrap: anywhere;
+      }
+      .formatted-content p {
+        margin-bottom: 8px;
+        white-space: pre-wrap;
+      }
+      .formatted-content h3 {
+        font-size: 14px;
+        margin: 10px 0 6px;
+      }
+      .formatted-content ul {
+        padding-left: 20px;
+        margin: 6px 0;
+      }
+      .formatted-content pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        background: #080e17;
+        border: 1px solid var(--line);
+        border-radius: 3px;
+        padding: 10px;
+        font-size: 11px;
+        line-height: 1.6;
+        overflow: auto;
+      }
+      .message {
+        border-left: 2px solid var(--line);
+        padding-left: 10px;
+        margin-bottom: 12px;
+      }
+      .message-role {
+        display: block;
+        color: var(--muted);
+        font-size: 10px;
+        margin-bottom: 4px;
+      }
+      .caption {
+        font-size: 10px;
+        margin: 6px 0;
+      }
+      .snapshot-panel {
+        padding: 10px;
+        border-bottom: 1px solid var(--line);
+        background: var(--side);
+      }
+      .snapshot-panel > button {
+        float: right;
+      }
+      .footer {
+        display: flex;
+        gap: 10px;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        padding: 5px 12px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 9px;
+        background: var(--bg);
+      }
+      .loadbar {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 10px;
+        color: var(--muted);
+        font-size: 10px;
+      }
+      @media (max-width: 1150px) {
+        .shell {
+          grid-template-columns: 160px minmax(0, 1fr);
+        }
+        .work {
+          --inspection-columns: minmax(0, 1fr) minmax(300px, 0.9fr);
+        }
+        .live-context {
+          height: 168px;
+        }
+        .table-wrap {
+          overflow-x: auto;
+        }
+      }
+      @media (max-width: 800px) {
+        .shell {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: 78px minmax(0, 1fr);
+        }
+        .sessions {
+          padding: 3px 8px;
+          border-right: 0;
+          border-bottom: 1px solid var(--line);
+          overflow: auto;
+        }
+        .side-title,
+        .sessions > input,
+        .side-note {
+          display: none;
+        }
+        #run-list {
+          display: flex;
+          gap: 4px;
+        }
+        .run {
+          min-width: 160px;
+          width: 160px;
+          flex-shrink: 0;
+          padding: 4px 8px;
+          margin: 0;
+        }
+        .run .mono {
+          display: none;
+        }
+        .run-cost {
+          margin-top: 2px;
+        }
+        .work-head {
+          padding: 6px 10px;
+        }
+        .run-meta {
+          display: none;
+        }
+        .summary {
+          gap: 6px 12px;
+        }
+        .summary b {
+          font-size: 12px;
+        }
+        .summary span {
+          font-size: 9px;
+        }
+        .filters {
+          padding: 5px 10px;
+        }
+        .tabs {
+          overflow-x: auto;
+          max-width: 100%;
+        }
+        .live-context {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: 45% 55%;
+          height: 160px;
+          max-height: 25vh;
+        }
+        .context-overview,
+        .transcript-panel {
+          padding: 5px 10px;
+        }
+        .transcript-panel {
+          border-left: 0;
+          border-top: 1px solid var(--line);
+        }
+        .context-metrics {
+          gap: 3px 10px;
+        }
+        .runtime-strip > .muted {
+          display: none;
+        }
+        .workspace {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: minmax(100px, 1fr) minmax(120px, 1fr);
+        }
+        .reader {
+          border-left: 0;
+          border-top: 1px solid var(--line);
+        }
+        .reader-head {
+          padding: 6px 10px;
+        }
+        .reader-body {
+          padding: 8px 10px;
+        }
+        .header-end .small {
+          display: none;
+        }
+        .notices {
+          max-height: 45px;
+          margin: 0 10px;
+        }
+        .footer #coverage {
+          display: none;
+        }
+      }
+
+      .trace-row {
+        cursor: pointer;
+      }
+      .trace-row:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: -2px;
+      }
+      .row-result {
+        color: var(--ink);
+        font-weight: 400;
+        font-size: 11px;
+        line-height: 1.5;
+        margin: 3px 0;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .trace-table th:nth-child(3) {
+        width: 166px;
+      }
+      .trace-table .timing-value {
+        color: var(--ink);
+        margin-top: 3px;
+      }
+      .timing-value b {
+        font-weight: 550;
+      }
+      .call-facts {
+        margin: 10px 0 16px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--line);
+      }
+      .call-facts summary {
+        cursor: pointer;
+        color: var(--blue);
+        font-size: 11px;
+        margin-bottom: 8px;
+      }
+      .call-facts h3 {
+        margin: 10px 0 5px;
+        font-size: 11px;
+      }
+      .fact-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
+        margin: 0;
+      }
+      .fact-grid > div {
+        min-width: 0;
+      }
+      .fact-grid dt {
+        font-size: 10px;
+        color: var(--muted);
+      }
+      .fact-grid dd {
+        margin: 1px 0;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      .fact-grid small {
+        display: block;
+        font-size: 10px;
+        color: var(--muted);
+        line-height: 1.45;
+      }
+      .structured-object {
+        margin: 0;
+        font-size: 12px;
+      }
+      .structured-object > div {
+        display: grid;
+        grid-template-columns: minmax(70px, 0.28fr) minmax(0, 1fr);
+        gap: 10px;
+        padding: 5px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .structured-object dt {
+        color: var(--muted);
+        font-size: 11px;
+        overflow-wrap: anywhere;
+      }
+      .structured-object dd {
+        margin: 0;
+        min-width: 0;
+      }
+      .structured-value {
+        white-space: pre-wrap;
+      }
+      .structured-item {
+        display: flex;
+        gap: 8px;
+        margin: 5px 0;
+      }
+      .structured-item > div {
+        flex: 1;
+        min-width: 0;
+      }
+      .item-index {
+        color: var(--muted);
+        font:
+          10px/1.7 ui-monospace,
+          monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="brand"
+        ><span class="brand-mark" aria-hidden="true"
+          ><i></i><i></i><i></i><i></i></span
+        >OpenHoot</span
+      ><span class="muted">/</span
+      ><span>Diagnostics <span class="muted mono">/ console</span></span>
+      <div class="header-end">
+        <span class="small muted">Local inspection</span
+        ><a href="/api/trace" class="small">Live JSON</a>
+      </div>
+    </header>
+    <div class="shell">
+      <aside class="sessions" aria-label="Recorded sessions">
+        <div class="side-title">
+          <h2>Sessions</h2>
+          <span class="small muted" id="run-count">—</span>
+        </div>
+        <input
+          id="run-search"
+          type="search"
+          placeholder="Find a run…"
+          aria-label="Find a recorded run"
+        />
+        <div id="run-list"><p class="empty">Loading sessions…</p></div>
+        <button id="more-runs" type="button" hidden>Load older sessions</button>
+        <div class="side-note small muted">
+          Each session is a core process run. Use Capture to follow a recording
+          within it. Historical data stays on this Mac.
+        </div>
+      </aside>
+      <main class="work">
+        <div class="work-head">
+          <div class="title-line">
+            <h1 id="run-title">Connecting to OpenHoot</h1>
+            <span id="run-status" class="badge">Waiting</span>
+            <div class="actions">
+              <button id="pause" type="button">Pause updates</button
+              ><button id="latest" type="button">Current run</button>
+            </div>
+          </div>
+          <div class="run-meta small muted" id="run-meta"></div>
+          <div class="summary" id="summary"></div>
+        </div>
+        <div class="notices" id="notices" aria-live="polite"></div>
+        <div class="filters">
+          <input
+            id="search"
+            type="search"
+            placeholder="Search request, task, model, input or output…"
+            aria-label="Search loaded evidence"
+          />
+          <select id="capture" aria-label="Capture filter">
+            <option value="">All captures</option>
+          </select>
+          <div class="tabs" aria-label="Filter activity">
+            <button data-view="timeline" aria-pressed="true">All</button>
+            <button data-view="models" aria-pressed="false">Models</button>
+            <button data-view="openhoot" aria-pressed="false">Speech</button>
+            <button data-view="tasks" aria-pressed="false">Tasks</button>
+            <button data-view="connectors" aria-pressed="false">Connectors</button>
+            <button data-view="network" aria-pressed="false">Network</button>
+            <button data-view="runtime" aria-pressed="false">Runtime</button>
+          </div>
+          <label><input id="issues-only" type="checkbox" />Problems</label>
+          <button id="clear" type="button" hidden>Clear</button>
+        </div>
+        <div id="live-context" class="live-context"></div>
+        <div class="workspace">
+          <section
+            class="main-pane"
+            id="content"
+            aria-label="Unified activity trace"
+          >
+            <div class="empty">Waiting for the local helper…</div>
+          </section>
+          <aside
+            class="reader"
+            id="reader"
+            aria-label="Formatted input and output"
+          >
+            <div class="empty">Select a call to read its input and output.</div>
+          </aside>
+        </div>
+        <div class="footer">
+          <span id="coverage">No data loaded</span
+          ><span id="selection-status"></span
+          ><span id="connection" role="status">Connecting…</span>
+        </div>
+      </main>
+    </div>
+    <script>
+      "use strict";
+      const $ = (id) => document.getElementById(id);
+      const rendered = new WeakMap();
+      function replaceStable(node, html) {
+        if (rendered.get(node) === html) return;
+        const focused = document.activeElement;
+        const identity = node.contains(focused)
+          ? [...focused.attributes].filter(
+              (a) => a.name.startsWith("data-") || a.name === "id",
+            )
+          : [];
+        const scrolls = new Map(
+          [...node.querySelectorAll("[data-scroll]")].map((el) => [
+            el.dataset.scroll,
+            [el.scrollTop, el.scrollLeft],
+          ]),
+        );
+        node.innerHTML = html;
+        for (const el of node.querySelectorAll("[data-scroll]")) {
+          const position = scrolls.get(el.dataset.scroll);
+          if (position) {
+            el.scrollTop = position[0];
+            el.scrollLeft = position[1];
+          }
+        }
+        rendered.set(node, html);
+        if (identity.length) {
+          const replacement = [
+            ...node.querySelectorAll("button,select,input,.trace-row"),
+          ].find((b) =>
+            identity.every((a) => b.getAttribute(a.name) === a.value),
+          );
+          replacement?.focus({ preventScroll: true });
+        }
+      }
+      const esc = (value) =>
+        String(value ?? "").replace(
+          /[&<>"']/g,
+          (c) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            })[c],
+        );
+      const finite = (v) => typeof v === "number" && Number.isFinite(v);
+      const ms = (v) =>
+        finite(v)
+          ? v >= 1000
+            ? (v / 1000).toFixed(2) + " s"
+            : Math.round(v) + " ms"
+          : "Unknown";
+      const usd = (v) =>
+        finite(v) ? "$" + v.toFixed(v < 0.01 ? 5 : 3) : "Unknown";
+      const num = (v) => (finite(v) ? v.toLocaleString("en-US") : "Unknown");
+      const short = (v) => (v ? String(v).slice(0, 8) : "Unlinked");
+      const time = (v) =>
+        finite(v)
+          ? new Date(v).toLocaleTimeString([], { hour12: false })
+          : "Unknown";
+      const date = (v) =>
+        finite(v)
+          ? new Date(v).toLocaleString([], {
+              month: "short",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            })
+          : "Unknown start";
+      const bytes = (v) =>
+        finite(v) ? (v / 1024 / 1024).toFixed(1) + " MiB" : "Unknown";
+      const asJSON = (v) => JSON.stringify(v ?? null, null, 2);
+      const api = "/api/diagnostics/runs";
+      const views = [
+        "timeline",
+        "network",
+        "openhoot",
+        "models",
+        "tasks",
+        "connectors",
+        "events",
+        "runtime",
+      ];
+      let snapshot = null,
+        runs = [],
+        currentRun = null,
+        selectedRun = null,
+        generation = 0,
+        paused = false;
+      let lastUpdated = null,
+        pollError = "",
+        sessionError = "",
+        indexError = "",
+        listTruncated = false,
+        runOffset = 0,
+        lastList = 0,
+        renderPending = false,
+        liveCursor = null,
+        liveController = null,
+        refreshTimer = null,
+        refreshBusy = false,
+        refreshFailures = 0,
+        indexBusy = false;
+      const sessions = new Map(),
+        payloadCache = new Map();
+      function session() {
+        if (!sessions.has(selectedRun))
+          sessions.set(selectedRun, {
+            events: [],
+            before: 0,
+            after: 0,
+            earlier: false,
+            later: false,
+            loaded: false,
+            warning: "",
+            view: "timeline",
+            search: "",
+            capture: "",
+            issues: false,
+            selected: null,
+            expanded: new Set(),
+            chain: null,
+            payloadEvents: new Map(),
+          });
+        return sessions.get(selectedRun);
+      }
+      async function getJSON(path, controller = new AbortController()) {
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const r = await fetch(path, {
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          const value = await r.json();
+          if (!r.ok) throw Error(value.error || "HTTP " + r.status);
+          return value;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      function held() {
+        const selection = window.getSelection();
+        return selection && !selection.isCollapsed;
+      }
+      function persistURL() {
+        if (!selectedRun) return;
+        const s = session(),
+          hash = new URLSearchParams({ run: selectedRun, view: s.view });
+        if (s.capture) hash.set("capture", s.capture);
+        try {
+          history.replaceState(null, "", "#" + hash.toString());
+        } catch {
+          /* An embedded browser may not expose history. */
+        }
+      }
+      function allEvents() {
+        const s = session(),
+          events = [...s.events];
+        if (selectedRun !== currentRun || !snapshot) return events;
+        const live = (id, event, payload, at) => ({
+          eventID: id,
+          event,
+          at,
+          payload,
+          live: true,
+        });
+        for (const [prefix, attempts] of [
+          ["intent", snapshot.detectorEvents],
+        ]) {
+          for (const p of attempts || [])
+            events.push(
+              live(
+                prefix + ":" + p.requestId + ":" + p.attempt,
+                prefix + "-event",
+                p,
+                p.at ?? p.startedAt,
+              ),
+            );
+        }
+        for (const p of snapshot.executions || [])
+          events.push(
+            live(
+              "execution:" + p.taskId + ":" + p.revision,
+              "execution-timing",
+              { ...p, taskID: p.taskId },
+              p.finishedAt ?? p.startedAt ?? p.queuedAt,
+            ),
+          );
+        for (const p of snapshot.tasks || [])
+          events.push(
+            live(
+              "task:" + p.id + ":" + p.revision,
+              "task-state",
+              { taskID: p.id, revision: p.revision, state: p.status, task: p },
+              p.finishedAt ?? p.startedAt,
+            ),
+          );
+        return events.sort(
+          (a, b) =>
+            (a.at ?? 0) - (b.at ?? 0) || (a.sequence ?? 0) - (b.sequence ?? 0),
+        );
+      }
+      function category(name) {
+        if (name === "connector-tool-call") return "connectors";
+        if (name.startsWith("capture-")) return "openhoot";
+        if (
+          /^(cloud-model|intent-|result-router|meeting-summary|result-page)/.test(
+            name,
+          )
+        )
+          return "models";
+        if (/^(task-|executor-|execution-|codex-|claude-)/.test(name))
+          return "tasks";
+        return "runtime";
+      }
+      function eventStatus(e) {
+        const p = e.payload || {};
+        if (p.callID && p.state === "unconfirmed") return "unconfirmed";
+        if (p.cancelled || p.state === "cancelled") return "cancelled";
+        if (
+          p.state === "failed" ||
+          p.resultStatus === "failed" ||
+          p.type === "response.failed" ||
+          p.type === "error" ||
+          p.error ||
+          p.httpStatus >= 400
+        )
+          return "failed";
+        if (
+          ["done", "answered", "accounted", "answer_not_used"].includes(
+            p.state,
+          ) ||
+          e.event === "core-shutdown" ||
+          e.event === "capture-stopped" ||
+          (p.finished && p.normalStop)
+        )
+          return "done";
+        if (
+          p.state === "blocked" ||
+          (e.event === "capture-recovery" && p.stream?.recovery) ||
+          e.event === "capture-reconnect"
+        )
+          return "warn";
+        if (["running", "started", "queued", "streaming"].includes(p.state))
+          return p.state;
+        return "observed";
+      }
+      function buildRows() {
+        const events = allEvents(),
+          groups = new Map(),
+          taskCaptures = new Map();
+        for (const e of events) {
+          const p = e.payload || {};
+          if (p.taskID && Array.isArray(p.captureIDs) && p.captureIDs.length)
+            taskCaptures.set(
+              p.taskID + ":" + (p.revision ?? "?"),
+              p.captureIDs,
+            );
+        }
+        for (const e of events) {
+          const p = e.payload || {},
+            kind = category(e.event),
+            req = p.requestID || p.requestId,
+            task = p.taskID || p.taskId;
+          const key =
+            kind === "connectors" && p.callID
+              ? "connector:" + p.callID
+              : e.event === "executor-tool-call" && p.callID
+              ? "tool:" + p.callID
+              : kind === "models" && req
+              ? "request:" + req.toLowerCase()
+              : kind === "tasks" && task
+                ? "task:" + task + ":" + (p.revision ?? "?")
+                : "event:" + (e.eventID || e.offset);
+          let row = groups.get(key);
+          if (!row) {
+            row = {
+              id: key,
+              kind,
+              events: [],
+              start: e.at,
+              updated: e.at,
+              end: null,
+              status: "observed",
+              meta: Object.create(null),
+              captures: new Set(),
+              requests: new Set(),
+              inputText: "",
+              outputText: "",
+              request: req,
+              task,
+              revision: p.revision,
+            };
+            groups.set(key, row);
+          }
+          row.events.push(e);
+          row.updated = Math.max(row.updated ?? 0, e.at ?? 0);
+          row.task ||= task;
+          row.request ||= req;
+          if (req) row.requests.add(req.toLowerCase());
+          row.revision ??= p.revision;
+          row.start = Math.min(row.start ?? Infinity, e.at ?? Infinity);
+          if (p.callID && p.state === "started") row.startKnown = true;
+          if (
+            /^(cloud-model-request|meeting-summary-request|result-page-request|executor-input)$/.test(
+              e.event,
+            )
+          )
+            row.startKnown = true;
+          if ((kind === "models" || kind === "tasks") && finite(p.startedAt)) {
+            row.startKnown = true;
+            row.start = Math.min(row.start, p.startedAt);
+          }
+          if (kind === "tasks" && finite(p.queuedAt)) {
+            row.startKnown = true;
+            row.start = Math.min(row.start, p.queuedAt);
+          }
+          for (const [key, value] of Object.entries(p)) {
+            if (value !== null || !finite(row.meta[key])) row.meta[key] = value;
+          }
+          const content = e.live ? extractContent(e) : {};
+          if (p.inputPreview || content.input) {
+            row.inputText = p.inputPreview || content.input;
+            row.inputEvent = e;
+            row.inputTruncated = !!p.inputTruncated;
+          }
+          if (p.outputPreview || content.output) {
+            const value = p.outputPreview || content.output;
+            if (p.outputMode === "delta")
+              row.outputText = (row.outputText + value).slice(0, 4800);
+            else row.outputText = value;
+            row.outputMode = p.outputMode || "final";
+            row.outputEvent = e;
+            row.outputTruncated =
+              p.outputMode === "delta" || !!p.outputTruncated;
+          }
+          if (p.captureID) row.captures.add(p.captureID);
+          for (const id of Array.isArray(p.captureIDs) ? p.captureIDs : [])
+            row.captures.add(id);
+          for (const id of taskCaptures.get(task + ":" + (p.revision ?? "?")) ||
+            [])
+            row.captures.add(id);
+          const status = eventStatus(e);
+          if (status !== "observed") row.status = status;
+          if (["done", "failed", "cancelled"].includes(status)) row.end = e.at;
+          if (p.endpoint) row.endpoint = p.endpoint;
+          if (p.purpose) row.purpose = p.purpose;
+          if (e.event.startsWith("meeting-summary")) row.purpose = "summary";
+          if (e.event.startsWith("result-page")) row.purpose = "page";
+          if (e.event.startsWith("result-router")) row.purpose = "route_result";
+          if (e.event.startsWith("intent-") && !row.purpose)
+            row.purpose = "detect";
+        }
+        for (const row of groups.values()) {
+          const p = row.meta;
+          row.duration = finite(p.responseMs)
+            ? p.responseMs
+            : finite(p.totalMs)
+              ? p.totalMs
+              : finite(p.elapsedMs)
+                ? p.elapsedMs
+                : row.end !== null && row.startKnown
+                  ? Math.max(0, row.end - row.start)
+                  : null;
+          row.label =
+            p.callID
+              ? p.tool || "Tool call"
+              : row.kind === "models"
+              ? {
+                  detect: "Intent detection",
+                  route_result: "Result routing",
+                  summary: "Meeting summary",
+                  page: "Page generation",
+                }[row.purpose] || "Model request"
+              : row.kind === "tasks"
+                ? p.task?.title || p.title || "Task " + short(row.task)
+                : row.events[0].event.replaceAll("-", " ");
+          row.caption =
+            p.callID
+              ? [p.connectorID || p.server, p.executor].filter(Boolean).join(" · ")
+              : row.kind === "models"
+              ? p.model || "Model not reported"
+              : row.kind === "tasks"
+                ? "Revision " + (row.revision ?? "unknown")
+                : time(row.start);
+        }
+        return [...groups.values()].sort(
+          (a, b) =>
+            (finite(b.start) ? b.start : 0) - (finite(a.start) ? a.start : 0) ||
+            a.id.localeCompare(b.id),
+        );
+      }
+      function timeLabel(row) {
+        if (row.startKnown) return "Started";
+        if (row.kind !== "models" && row.kind !== "tasks" && finite(row.start))
+          return "Event time";
+        return "First observed";
+      }
+      function filtered(rows) {
+        const s = session(),
+          q = s.search.toLowerCase(),
+          chain = s.chain ? chainRows(rows, s.chain) : null;
+        return rows.filter(
+          (r) =>
+            (!chain || chain.has(r.id)) &&
+            (s.view === "timeline" ||
+              s.view === "events" ||
+              r.kind === s.view ||
+              (s.view === "network" && r.kind === "models")) &&
+            (!s.capture ||
+              (s.capture === "unlinked"
+                ? r.captures.size === 0
+                : r.captures.has(s.capture))) &&
+            (!s.issues || ["failed", "warn"].includes(r.status)) &&
+            (!q ||
+              [
+                r.label,
+                r.caption,
+                r.request,
+                r.task,
+                r.endpoint,
+                r.inputText,
+                r.outputText,
+                ...r.events.map((e) => e.event),
+                asJSON(r.meta),
+              ]
+                .join(" ")
+                .toLowerCase()
+                .includes(q)),
+        );
+      }
+      function badge(status, modelCall = false) {
+        return (
+          '<span class="badge ' +
+          (["failed"].includes(status)
+            ? "error"
+            : ["warn", "blocked"].includes(status)
+              ? "warning"
+              : status === "done"
+                ? "ok"
+                : "") +
+          '">' +
+          esc(
+            {
+              done: modelCall ? "Call complete" : "Completed",
+              failed: "Failed",
+              warn: "Attention",
+              observed: "Observed",
+              unconfirmed: "No completion reported",
+              started: "Started",
+              cancelled: "Cancelled",
+            }[status] || status,
+          ) +
+          "</span>"
+        );
+      }
+      const costs = new Map();
+      let costBusy = 0,
+        costTimer = null;
+      function costLabel(id) {
+        const c = costs.get(id);
+        const label = c?.error
+          ? "Read failed"
+          : !c
+            ? "Scanning…"
+            : c.hasMore
+              ? "Scanning…"
+              : !c.complete
+                ? "Partial evidence"
+                : c.pricedCalls < c.calls
+                  ? c.calls - c.pricedCalls + " unpriced"
+                  : "Known model cost";
+        return (
+          '<span class="run-cost" title="' +
+          esc(
+            c?.error ||
+              "Recorded model usage; excludes speech, external CLI billing and unreported costs",
+          ) +
+          '"><span>' +
+          esc(usd(c?.knownCostUsd)) +
+          "</span><small>" +
+          esc(label) +
+          "</small></span>"
+        );
+      }
+      function scheduleCosts() {
+        if (costTimer) return;
+        costTimer = setTimeout(() => {
+          costTimer = null;
+          pumpCosts();
+        }, 80);
+      }
+      function pumpCosts() {
+        if (paused || document.hidden || held() || costBusy >= 2) return;
+        const viewport = document
+          .querySelector(".sessions")
+          .getBoundingClientRect();
+        for (const button of document.querySelectorAll("[data-run]")) {
+          const rect = button.getBoundingClientRect();
+          if (
+            rect.bottom < viewport.top ||
+            rect.top > viewport.bottom ||
+            rect.right < viewport.left ||
+            rect.left > viewport.right
+          )
+            continue;
+          const id = button.dataset.run,
+            run = runs.find((r) => r.id === id),
+            c = costs.get(id);
+          const stamp = (run?.bytes ?? 0) + ":" + (run?.updatedAt ?? 0);
+          if (
+            c?.loading ||
+            (c?.error && Date.now() - c.checkedAt < 10000) ||
+            (c &&
+              !c.hasMore &&
+              !c.error &&
+              c.stamp === stamp &&
+              (id !== currentRun || Date.now() - c.checkedAt < 1000))
+          )
+            continue;
+          costs.set(id, { ...c, loading: true });
+          costBusy++;
+          getJSON(api + "/" + encodeURIComponent(id) + "/cost")
+            .then((value) => {
+              costs.set(id, { ...value, stamp, checkedAt: Date.now() });
+            })
+            .catch((error) => {
+              costs.set(id, {
+                ...c,
+                error: error.message,
+                checkedAt: Date.now(),
+              });
+            })
+            .finally(() => {
+              costBusy--;
+              if (!held()) renderRuns();
+              scheduleCosts();
+            });
+          if (costBusy >= 2) break;
+        }
+      }
+      function renderRuns() {
+        const q = $("run-search").value.toLowerCase();
+        let items = [...runs];
+        if (currentRun && !items.some((r) => r.id === currentRun))
+          items.unshift({
+            id: currentRun,
+            startedAt: snapshot?.requestTracing?.startedAt,
+          });
+        items.sort((a, b) =>
+          a.id === currentRun
+            ? -1
+            : b.id === currentRun
+              ? 1
+              : (b.startedAt ?? b.updatedAt ?? 0) -
+                (a.startedAt ?? a.updatedAt ?? 0),
+        );
+        $("run-count").textContent = items.length + (listTruncated ? "+" : "");
+        $("more-runs").hidden = !listTruncated;
+        replaceStable(
+          $("run-list"),
+          items
+            .filter((r) =>
+              [r.id, date(r.startedAt), r.sourceCommit]
+                .join(" ")
+                .toLowerCase()
+                .includes(q),
+            )
+            .map(
+              (r) =>
+                '<button class="run" type="button" data-run="' +
+                esc(r.id) +
+                '" aria-pressed="' +
+                (r.id === selectedRun) +
+                '"><span class="run-line"><strong>' +
+                esc(date(r.startedAt)) +
+                "</strong>" +
+                (r.id === currentRun
+                  ? '<span class="badge live">Current</span>'
+                  : "") +
+                '</span><span class="small muted">' +
+                esc(
+                  r.id === currentRun
+                    ? "Core is running"
+                    : bytes(r.bytes) + " of request evidence",
+                ) +
+                '</span><span class="mono muted">' +
+                esc(short(r.id)) +
+                "</span>" +
+                costLabel(r.id) +
+                "</button>",
+            )
+            .join("") || '<p class="empty">No matching runs.</p>',
+        );
+        scheduleCosts();
+      }
+      function render() {
+        if (held()) {
+          renderPending = true;
+          $("selection-status").textContent =
+            "Selection held · updates buffered";
+          return;
+        }
+        renderPending = false;
+        $("selection-status").textContent = "";
+        renderRuns();
+        if (!selectedRun) return;
+        const s = session(),
+          rows = buildRows(),
+          shown = filtered(rows),
+          current = selectedRun === currentRun;
+        const run = runs.find((r) => r.id === selectedRun),
+          started =
+            run?.startedAt ??
+            (current ? snapshot?.requestTracing?.startedAt : null);
+        $("run-title").textContent = current
+          ? "Current session"
+          : "Recorded session";
+        $("run-status").className = "badge " + (current ? "live" : "");
+        $("run-status").textContent = paused
+          ? "Updates paused"
+          : current
+            ? "Live"
+            : "Read only";
+        const source = current ? snapshot?.runtimeInfo : run?.runtimeInfo;
+        $("run-meta").innerHTML =
+          "<span>" +
+          esc(date(started)) +
+          '</span><span class="mono">' +
+          esc(selectedRun) +
+          "</span>" +
+          (source
+            ? "<span>" +
+              esc(
+                [
+                  source.environment,
+                  source.arch,
+                  source.build?.version,
+                  short(source.build?.commitSha),
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              ) +
+              "</span>"
+            : "<span>Build source unavailable</span>");
+        const calls = shown.filter((r) => r.kind === "models"),
+          known = calls.filter((r) => finite(r.meta.costUsd)),
+          failures = shown.filter((r) => r.status === "failed");
+        $("summary").innerHTML = [
+          ["Loaded operations", num(shown.length)],
+          ["Model calls", num(calls.length)],
+          ["Failed operations", num(failures.length)],
+          [
+            "Known call cost",
+            known.length
+              ? usd(known.reduce((a, r) => a + r.meta.costUsd, 0))
+              : "Unknown",
+          ],
+        ]
+          .map(
+            ([l, v]) =>
+              "<div><b>" + esc(v) + "</b><span>" + esc(l) + "</span></div>",
+          )
+          .join("");
+        const notices = [];
+        if (pollError)
+          notices.push(
+            '<div class="notice problem">' +
+              esc(pollError) +
+              " Last known data is preserved.</div>",
+          );
+        if (sessionError)
+          notices.push(
+            '<div class="notice problem">' + esc(sessionError) + "</div>",
+          );
+        if (indexError)
+          notices.push(
+            '<div class="notice problem">' + esc(indexError) + "</div>",
+          );
+        if (current && snapshot?.state?.error)
+          notices.push(
+            '<div class="notice problem">' +
+              esc(snapshot.state.error) +
+              "</div>",
+          );
+        if (current && snapshot?.requestTracing?.error)
+          notices.push(
+            '<div class="notice">' +
+              esc(snapshot.requestTracing.error) +
+              "</div>",
+          );
+        if (current && snapshot?.requestTracing?.enabled === false)
+          notices.push(
+            '<div class="notice">Request recording is disabled. Only the live snapshot is available.</div>',
+          );
+        if (s.warning)
+          notices.push('<div class="notice">' + esc(s.warning) + "</div>");
+        if (failures.length && !s.issues)
+          notices.push(
+            '<div class="notice problem"><span>' +
+              failures.length +
+              " failed operation" +
+              (failures.length === 1 ? "" : "s") +
+              ' in loaded evidence</span><button type="button" data-action="first-issue">Inspect first failure</button></div>',
+          );
+        replaceStable($("notices"), notices.join(""));
+        const captureIDs = new Set(rows.flatMap((r) => [...r.captures]));
+        if (current)
+          for (const c of snapshot?.captures || []) captureIDs.add(c.id);
+        if (s.capture && s.capture !== "unlinked") captureIDs.add(s.capture);
+        replaceStable(
+          $("capture"),
+          '<option value="">All captures</option>' +
+            [...captureIDs]
+              .map(
+                (id) =>
+                  '<option value="' +
+                  esc(id) +
+                  '">Capture ' +
+                  esc(short(id)) +
+                  "</option>",
+              )
+              .join("") +
+            '<option value="unlinked">Unlinked evidence</option>',
+        );
+        $("capture").value = s.capture;
+        $("clear").hidden =
+          !s.search &&
+          !s.capture &&
+          !s.issues &&
+          !s.chain &&
+          s.view === "timeline";
+        document
+          .querySelectorAll("[data-view]")
+          .forEach((b) =>
+            b.setAttribute("aria-pressed", String(b.dataset.view === s.view)),
+          );
+        renderContext(rows);
+        renderContent(shown, rows);
+        renderReader(shown, rows);
+        $("coverage").textContent =
+          (s.earlier ? "Partial history · " : "") +
+          s.events.length +
+          " journal events loaded · " +
+          calls.filter((r) => !finite(r.meta.costUsd)).length +
+          " model costs unknown";
+        $("connection").textContent = paused
+          ? "Display paused; capture continues"
+          : lastUpdated
+            ? "Live · last received " + time(lastUpdated)
+            : "Waiting for helper";
+        $("pause").textContent = paused ? "Resume updates" : "Pause updates";
+      }
+      function loadBar() {
+        const s = session();
+        return (
+          '<div class="loadbar">' +
+          (sessionError
+            ? '<button type="button" data-action="latest">Retry history</button>'
+            : "") +
+          (s.earlier
+            ? '<button type="button" data-action="older">Load earlier events</button>'
+            : "") +
+          (s.later
+            ? '<button type="button" data-action="newer">Load newer events</button>'
+            : "") +
+          "<span>Counts and filters cover loaded evidence only.</span></div>"
+        );
+      }
+      function linkIndex(rows) {
+        const buckets = new Map();
+        for (const row of rows)
+          for (const key of linkKeys(row)) {
+            if (!buckets.has(key)) buckets.set(key, []);
+            buckets.get(key).push(row);
+          }
+        return buckets;
+      }
+      function linkKeys(row) {
+        return [...row.requests]
+          .map((id) => "request:" + id)
+          .concat(row.task ? ["task:" + row.task + ":" + row.revision] : []);
+      }
+      function linkedRows(row, index) {
+        return [
+          ...new Set(linkKeys(row).flatMap((key) => index.get(key) || [])),
+        ].filter((r) => r.id !== row.id);
+      }
+      function chainRows(rows, root) {
+        const index = linkIndex(rows),
+          byID = new Map(rows.map((r) => [r.id, r])),
+          found = new Set([root]),
+          queue = [root];
+        while (queue.length) {
+          const row = byID.get(queue.shift());
+          if (row)
+            for (const next of linkedRows(row, index))
+              if (!found.has(next.id)) {
+                found.add(next.id);
+                queue.push(next.id);
+              }
+        }
+        return found;
+      }
+      function extractContent(e) {
+        const p = e?.payload || {};
+        if (e?.event === "connector-tool-call" || e?.event === "executor-tool-call")
+          return { input: p.toolInput || "", output: p.toolOutput || "" };
+        function text(value) {
+          if (typeof value === "string") return value;
+          if (Array.isArray(value))
+            return value.map(text).filter(Boolean).join("\n");
+          if (!value || typeof value !== "object") return "";
+          for (const part of [
+            value.function?.arguments,
+            value.text,
+            value.content,
+            value.tool_calls,
+            value.output,
+          ]) {
+            const result = text(part);
+            if (result) return result;
+          }
+          return "";
+        }
+        let body = p.body || {};
+        if (!Object.keys(body).length && p.rawBody) {
+          try {
+            body = JSON.parse(p.rawBody.replace(/^data:\s*/, ""));
+          } catch {}
+        }
+        const input =
+          e?.event.endsWith("-request") || e?.event === "executor-input"
+            ? text(p.prompt ?? body.messages ?? body.input)
+            : "";
+        const choice = body.choices?.[0];
+        const message = choice?.message;
+        let output = message
+          ? [text(message.content), text(message.tool_calls)]
+              .filter(Boolean)
+              .join("\n")
+          : text(choice?.delta);
+        if (body.type === "response.output_text.delta")
+          output = text(body.delta);
+        if (body.type === "response.output_text.done") output = text(body.text);
+        if (body.type === "response.completed")
+          output = text(body.response?.output);
+        if (["meeting-summary-end", "intent-response"].includes(e?.event))
+          output = text(p.text);
+        if (e?.event === "task-state")
+          output = [text(p.task?.summary), text(p.task?.detail)]
+            .filter(Boolean)
+            .join("\n");
+        if (/^capture-(transcript|stopped)$/.test(e?.event || ""))
+          output = text(p.sentences);
+        if (body.detection_diagnostics?.reason)
+          output = asJSON(body.detection_diagnostics);
+        if (!output && body.error && typeof body.error === "object")
+          output = asJSON(body.error);
+        return { input, output };
+      }
+      function speechMetrics(stream, historical) {
+        const items = [];
+        if (stream?.model)
+          items.push([
+            "Model",
+            stream.model,
+            "Transcription model for this capture.",
+          ]);
+        if (finite(stream?.bufferedBytes))
+          items.push([
+            "Buffered audio",
+            num(stream.bufferedBytes) + " B",
+            "Audio waiting for the local recognizer.",
+          ]);
+        if (historical) {
+          // Older saved streams can include cloud progress and recovery counters.
+          for (const [label, key, format] of [
+            ["Captured audio", "capturedMs", ms],
+            ["Sent audio", "sentMs", ms],
+            ["Transcribed audio", "processedMs", ms],
+            ["Lost audio", "lostMs", ms],
+            ["Backfill audio", "backfillMs", ms],
+            ["Backfills", "backfillCount", num],
+            ["Reconnect attempts", "retryAttempt", num],
+          ])
+            if (finite(stream?.[key]))
+              items.push([label, format(stream[key]), "Historical sample."]);
+          const backlog = elapsed(stream?.sentMs, stream?.processedMs);
+          if (finite(backlog))
+            items.push([
+              "Speech backlog",
+              ms(backlog),
+              "Sent minus processed audio.",
+            ]);
+        }
+        return items;
+      }
+      function renderContext(rows) {
+        const current = selectedRun === currentRun,
+          s = session();
+        const sample = rows.find(
+          (r) =>
+            r.kind === "openhoot" &&
+            r.meta.stream &&
+            (!s.capture || r.captures.has(s.capture)),
+        );
+        const live =
+          current && (!s.capture || s.capture === snapshot?.captureID);
+        const stream = live
+          ? snapshot?.captureDiagnostics?.stream
+          : sample?.meta.stream;
+        const items = [
+          [
+            "Capture",
+            live
+              ? snapshot?.state?.capture
+              : short([...(sample?.captures || [])][0]),
+            "Recording state or historical capture ID.",
+          ],
+        ];
+        items.push(...speechMetrics(stream, !live));
+        if (live) {
+          const capture = snapshot?.captureDiagnostics;
+          items.push(
+            [
+              "Captured audio",
+              ms(capture?.audioSeconds * 1000),
+              "Duration received from the app.",
+            ],
+            [
+              "Transcript updates",
+              num(capture?.tokenFrames),
+              "Batches of provisional or confirmed speech.",
+            ],
+            [
+              "Last update",
+              time(capture?.lastTokenAt),
+              "Most recent transcript update.",
+            ],
+          );
+        }
+        if (current && finite(snapshot?.runtime?.peakRssMb))
+          items.push([
+            "Peak memory",
+            num(snapshot.runtime.peakRssMb) + " MB",
+            "Peak resident memory for the running helper.",
+          ]);
+        let html =
+          '<section class="context-overview" data-scroll="capture-metrics" aria-label="Capture metrics"><div class="context-metrics">' +
+          items
+            .map(
+              ([k, v, note]) =>
+                '<span title="' +
+                esc(note) +
+                '"><small>' +
+                esc(k) +
+                "</small><b>" +
+                esc(v ?? "Unknown") +
+                "</b></span>",
+            )
+            .join("") +
+          "</div>";
+        if (current)
+          html +=
+            '<div class="runtime-strip"><span class="muted">Inspect the running helper’s diagnostics.</span><select id="source-module" aria-label="Inspect source snapshot"><option value="">Raw snapshot…</option>' +
+            Object.keys(snapshot || {})
+              .map(
+                (key) =>
+                  '<option value="' + esc(key) + '">' + esc(key) + "</option>",
+              )
+              .join("") +
+            "</select></div>";
+        html +=
+          '</section><section class="transcript-panel" aria-label="Capture transcript"><div class="transcript-heading"><b>Transcript</b>';
+        const recorded = rows.find(
+          (r) =>
+            r.kind === "openhoot" &&
+            r.events.some((e) => e.event === "capture-transcript") &&
+            (!s.capture || r.captures.has(s.capture)),
+        );
+        if (live)
+          html +=
+            '<small class="muted">Latest 40 · newest first</small><button data-module="sentences">All transcript</button>';
+        else if (recorded)
+          html +=
+            '<small class="muted">Recorded excerpt</small><button data-jump="' +
+            esc(recorded.id) +
+            '">Inspect transcript</button>';
+        html += '</div><div class="transcript-lines" data-scroll="transcript">';
+        if (live) {
+          const lines = [
+            ...(snapshot?.sentences || []).map((l) => ({ ...l, final: true })),
+            ...(snapshot?.tail || []),
+          ];
+          html +=
+            lines
+              .slice(-40)
+              .reverse()
+              .map(
+                (l) =>
+                  '<span class="transcript-line ' +
+                  (l.final ? "" : "provisional") +
+                  '"><small>' +
+                  esc(l.speaker || "?") +
+                  "</small><p>" +
+                  esc(l.text) +
+                  "</p></span>",
+              )
+              .join("") || '<span class="muted">No transcript yet</span>';
+        } else
+          html += recorded?.outputText
+            ? "<p>" + esc(recorded.outputText) + "</p>"
+            : '<span class="muted">No transcript in loaded evidence.</span>';
+        html += "</div></section>";
+        replaceStable($("live-context"), html);
+      }
+      const actionNames = {
+        create: "Create",
+        amend: "Amend",
+        cancel: "Cancel",
+        resume: "Resume",
+      };
+      function decision(row) {
+        let result = row.meta.decision;
+        try {
+          if (!result && row.purpose === "detect") {
+            const value = JSON.parse(row.outputText);
+            if (value && Object.hasOwn(value, "updates"))
+              result = { kind: "task_updates", updates: value.updates };
+          }
+        } catch {
+          /* Invalid JSON stays available as original output. */
+        }
+        if (
+          result?.kind === "task_updates" &&
+          (!Array.isArray(result.updates) ||
+            !result.updates.every(
+              (u) =>
+                u &&
+                typeof u === "object" &&
+                !Array.isArray(u) &&
+                typeof u.action === "string" &&
+                Object.hasOwn(actionNames, u.action),
+            ))
+        )
+          return { kind: "invalid_task_updates" };
+        return result || null;
+      }
+      function briefResult(row) {
+        if (row.kind === "connectors") return "MCP tools/call";
+        const d = decision(row);
+        if (d?.kind === "invalid_task_updates")
+          return "Invalid task updates · inspect output";
+        if (d?.kind === "task_updates") {
+          if (!d.updates.length) return "No task changes";
+          return d.updates
+            .map(
+              (u) =>
+                (actionNames[u.action] || u.action || "Update") +
+                " · " +
+                (u.title || u.id || "Task"),
+            )
+            .join("; ");
+        }
+        if (d?.kind === "result_route")
+          return d.mode === "page"
+            ? "Route → generate result page"
+            : "Route → display text";
+        if (row.status === "failed")
+          return (
+            row.meta.reason || row.meta.error || "Failed; inspect evidence"
+          );
+        if (row.purpose === "page" && row.outputText)
+          return "HTML result received";
+        if (row.outputText)
+          return row.outputText
+            .replace(/^[#>*\s]+/, "")
+            .replace(/\s+/g, " ")
+            .slice(0, 180);
+        if (row.kind === "openhoot" && row.meta.stream) {
+          const stream = row.meta.stream;
+          if (finite(stream.bufferedBytes))
+            return num(stream.bufferedBytes) + " B buffered";
+          if (finite(stream.processedMs))
+            return "Transcribed " + ms(stream.processedMs) + " of audio";
+        }
+        return (
+          row.meta.phase ||
+          (row.kind === "models"
+            ? "No output recorded"
+            : "No result text recorded")
+        );
+      }
+      function elapsed(end, start) {
+        return finite(end) && finite(start) && end >= start
+          ? end - start
+          : null;
+      }
+      function timings(row) {
+        const p = row.meta,
+          values = [];
+        const add = (name, value, note) => {
+          if (finite(value)) values.push([name, ms(value), note]);
+        };
+        if (row.kind === "models") {
+          add(
+            "Model request",
+            p.responseMs,
+            "Request sent → complete JSON response received. Includes the selected agent and its model provider.",
+          );
+          add(
+            "Stream total",
+            p.totalMs,
+            "Stream processor started → completed response event. Includes all streamed output.",
+          );
+          add(
+            "First text",
+            p.firstTextDeltaMs,
+            "Stream started → first text delta. This is not HTTP time to first byte.",
+          );
+          add(
+            "First stream event",
+            p.firstEventMs,
+            "Stream started → first SSE event, which may contain metadata rather than text.",
+          );
+          add(
+            "Longest text gap",
+            p.maxDeltaGapMs,
+            "Longest measured gap between consecutive text deltas.",
+          );
+          add(
+            "Detection attempt",
+            p.elapsedMs,
+            "Attempt started → terminal detector state, including local request preparation and response validation.",
+          );
+        }
+        if (row.kind === "tasks") {
+          add(
+            "Queue wait",
+            elapsed(p.startedAt, p.queuedAt),
+            "Task queued → executor started.",
+          );
+          add(
+            "Execution",
+            elapsed(p.finishedAt, p.startedAt),
+            "Executor started → task finished; excludes result routing and page generation.",
+          );
+          add(
+            "Speech → dispatch",
+            p.transcriptToDispatchMs,
+            "Latest captured transcript timestamp → task queued.",
+          );
+          add(
+            "Wait for detection",
+            p.waitForDetectionMs,
+            "Latest transcript timestamp → detector request scheduled.",
+          );
+          add(
+            "Detector → dispatch",
+            p.detectorMs,
+            "Detector request scheduled → task queued; includes validation and dispatch work.",
+          );
+        }
+        if (!values.length && finite(row.duration))
+          add(
+            "Observed interval",
+            row.duration,
+            "Recorded operation start → terminal event; finer request timing was not recorded.",
+          );
+        return values;
+      }
+      function primaryTiming(row) {
+        const values = timings(row);
+        if (row.kind === "tasks")
+          return values.find((v) => v[0] === "Execution") || values[0];
+        return values[0];
+      }
+      function fieldsHTML(values) {
+        return (
+          '<dl class="fact-grid">' +
+          values
+            .map(
+              ([label, value, note]) =>
+                "<div><dt>" +
+                esc(label) +
+                "</dt><dd>" +
+                esc(value ?? "Not recorded") +
+                "</dd>" +
+                (note ? "<small>" + esc(note) + "</small>" : "") +
+                "</div>",
+            )
+            .join("") +
+          "</dl>"
+        );
+      }
+      function callFacts(row) {
+        const p = row.meta,
+          timing = timings(row),
+          request = [],
+          usage = [];
+        if (row.kind === "connectors") {
+          request.push(["Connector ID", p.connectorID], ["MCP server", p.server], ["Tool", p.tool], ["Executor", p.executor],
+            ["Connection ID", p.connectionID], ["Execution ID", p.executionID]);
+        }
+        if (row.kind === "tasks")
+          for (const { event, payload } of row.events)
+            if (event === "executor-connectors" && Array.isArray(payload.connectorServers)) {
+              request.push(["MCP servers provided to " + payload.executor, payload.connectorServers.join(", ") || "None"]);
+              if (payload.connectorIDs?.length) request.push(["Connector IDs", payload.connectorIDs.join(", ")]);
+            }
+        if (row.kind === "models") {
+          request.push(
+            [
+              "HTTP status",
+              finite(p.httpStatus) ? String(p.httpStatus) : "Not recorded",
+            ],
+            ["Model", p.model || "Not recorded"],
+          );
+          if (row.endpoint) {
+            try {
+              const u = new URL(row.endpoint);
+              request.push(["Host", u.host], ["Path", u.pathname]);
+            } catch {}
+          }
+          for (const [label, key] of [
+            ["Method", "method"],
+            ["Route", "route"],
+            ["Attempt", "attempt"],
+            ["Round", "round"],
+            ["Stop reason", "finishReason"],
+            ["Provider status", "providerStatus"],
+            ["Incomplete reason", "incompleteReason"],
+            ["Provider error code", "providerErrorCode"],
+            ["Failure phase", "failurePhase"],
+            ["Reason", "reason"],
+          ])
+            if (p[key] != null) request.push([label, p[key]]);
+          usage.push(
+            [
+              "Input tokens",
+              num(p.inputTokens),
+              "Total input reported by the provider, including cached input.",
+            ],
+            [
+              "Cached input",
+              num(p.cachedInputTokens),
+              "Subset of input tokens served from cache; do not add to input again.",
+            ],
+            [
+              "Output tokens",
+              num(p.outputTokens),
+              "Output usage reported by the provider.",
+            ],
+            [
+              "Known model cost",
+              usd(p.costUsd),
+              "Cost in USD reported for this call.",
+            ],
+          );
+          if (
+            finite(p.inputTokens) &&
+            p.inputTokens > 0 &&
+            finite(p.cachedInputTokens) &&
+            p.cachedInputTokens <= p.inputTokens
+          )
+            usage.push([
+              "Input cache share",
+              ((100 * p.cachedInputTokens) / p.inputTokens).toFixed(1) + "%",
+              "Cached input ÷ total input for this call.",
+            ]);
+          if (finite(p.deltaCount))
+            usage.push([
+              "Text chunks",
+              num(p.deltaCount),
+              "Text deltas received from the model stream.",
+            ]);
+          if (finite(p.deliveryCount))
+            usage.push([
+              "UI deliveries",
+              num(p.deliveryCount),
+              "Text batches delivered to the page callback, not a UI render acknowledgement.",
+            ]);
+        }
+        if (row.kind === "openhoot" && p.stream)
+          request.push(...speechMetrics(p.stream, true));
+        let html = decision(row)
+          ? '<p class="caption">Model decision; execution and result display have their own status.</p>'
+          : "";
+        if (request.length || usage.length || timing.length)
+          html +=
+            '<details class="call-facts" open><summary>Timing, request & usage</summary>' +
+            (timing.length
+              ? "<h3>Measured timing</h3>" + fieldsHTML(timing)
+              : row.kind === "models"
+                ? '<p class="caption">Detailed request timing was not recorded. Network RTT, DNS and TLS phases are unavailable.</p>'
+                : "") +
+            (request.length
+              ? "<h3>Request / event</h3>" + fieldsHTML(request)
+              : "") +
+            (usage.length ? "<h3>Usage</h3>" + fieldsHTML(usage) : "") +
+            "</details>";
+        return html;
+      }
+      function structured(value, depth = 0) {
+        if (value === null) return '<span class="muted">null</span>';
+        if (typeof value !== "object")
+          return (
+            '<span class="structured-value">' + esc(String(value)) + "</span>"
+          );
+        if (depth >= 4) return "<pre>" + jsonMarkup(value) + "</pre>";
+        if (Array.isArray(value)) {
+          if (!value.length) return '<span class="muted">Empty list</span>';
+          return (
+            '<div class="structured-list">' +
+            value
+              .slice(0, 80)
+              .map(
+                (item, i) =>
+                  '<div class="structured-item"><span class="item-index">' +
+                  (i + 1) +
+                  "</span><div>" +
+                  structured(item, depth + 1) +
+                  "</div></div>",
+              )
+              .join("") +
+            (value.length > 80
+              ? '<p class="caption">First 80 entries shown; inspect raw JSON for the complete array.</p>'
+              : "") +
+            "</div>"
+          );
+        }
+        return (
+          '<dl class="structured-object">' +
+          Object.entries(value)
+            .slice(0, 60)
+            .map(
+              ([key, item]) =>
+                "<div><dt>" +
+                esc(
+                  key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " "),
+                ) +
+                "</dt><dd>" +
+                structured(item, depth + 1) +
+                "</dd></div>",
+            )
+            .join("") +
+          "</dl>" +
+          (Object.keys(value).length > 60
+            ? '<p class="caption">First 60 fields shown; inspect raw JSON for the complete object.</p>'
+            : "")
+        );
+      }
+      function tone(row) {
+        return row.kind === "models" &&
+          ["detect", "route_result", "summary", "page"].includes(row.purpose)
+          ? row.purpose
+          : row.kind;
+      }
+      function jsonMarkup(value) {
+        const raw = typeof value === "string" ? value : asJSON(value);
+        const tokens =
+          /"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
+        let html = "",
+          offset = 0;
+        for (const match of raw.matchAll(tokens)) {
+          html += esc(raw.slice(offset, match.index));
+          const token = match[0],
+            end = match.index + token.length;
+          const kind = token.startsWith('"')
+            ? /^\s*:/.test(raw.slice(end))
+              ? "key"
+              : "string"
+            : /^(true|false|null)$/.test(token)
+              ? "value"
+              : "number";
+          html += '<span class="json-' + kind + '">' + esc(token) + "</span>";
+          offset = end;
+        }
+        return html + esc(raw.slice(offset));
+      }
+      function formatted(value) {
+        const text = String(value || "").slice(0, 65536);
+        try {
+          const value = JSON.parse(text);
+          if (value !== null && typeof value === "object")
+            return structured(value);
+        } catch {}
+        // Small, text-only Markdown renderer. Raw HTML, links and images never execute.
+        return text
+          .split(/(```[\s\S]*?```)/g)
+          .map((part) => {
+            if (part.startsWith("```"))
+              return (
+                "<pre>" +
+                esc(part.replace(/^```[^\n]*\n?/, "").replace(/```$/, "")) +
+                "</pre>"
+              );
+            return part
+              .split(/\n\s*\n/)
+              .filter(Boolean)
+              .map((paragraph) => {
+                if (/^#{1,6} /.test(paragraph)) {
+                  const lines = paragraph.split("\n");
+                  return (
+                    "<h3>" +
+                    esc(lines.shift().replace(/^#+ /, "")) +
+                    "</h3>" +
+                    (lines.length ? "<p>" + esc(lines.join("\n")) + "</p>" : "")
+                  );
+                }
+                if (
+                  paragraph.split("\n").every((line) => /^\s*[-*] /.test(line))
+                )
+                  return (
+                    "<ul>" +
+                    paragraph
+                      .split("\n")
+                      .map(
+                        (line) =>
+                          "<li>" + esc(line.replace(/^\s*[-*] /, "")) + "</li>",
+                      )
+                      .join("") +
+                    "</ul>"
+                  );
+                return (
+                  "<p>" +
+                  esc(paragraph)
+                    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+                    .replace(/`([^`\n]+)`/g, "<code>$1</code>") +
+                  "</p>"
+                );
+              })
+              .join("");
+          })
+          .join("");
+      }
+      function cachedEvent(e) {
+        return e?.live ? e : payloadCache.get(selectedRun + ":" + e?.offset);
+      }
+      function ioBlock(row, kind) {
+        const e = row[kind + "Event"],
+          cached = cachedEvent(e);
+        const full =
+          cached && !cached.loading && !cached.loadError
+            ? extractContent(cached)[kind]
+            : "";
+        const content =
+          kind === "output" && row.outputMode === "delta"
+            ? row.outputText
+            : full || row[kind + "Text"];
+        const fullConnectorBody = row.kind === "connectors" && full.length > 65536;
+        const truncated =
+          (!fullConnectorBody && content.length > 65536) || (!full && row[kind + "Truncated"]);
+        let html =
+          '<section class="io-block"><div class="io-heading"><b>' +
+          (kind === "input" ? "Input" : "Output") +
+          "</b>";
+        if (e && !e.live && !(kind === "output" && row.outputMode === "delta"))
+          html +=
+            '<button data-load="' +
+            esc(row.id) +
+            '" data-side="' +
+            kind +
+            '">' +
+            (cached?.loading
+              ? "Loading…"
+              : full
+                ? "Full content loaded"
+                : "Load full " + kind) +
+            "</button>";
+        html += '</div><div class="formatted-content">';
+        const messages =
+          kind === "input" && full ? cached.payload?.body?.messages : null;
+        if (Array.isArray(messages)) {
+          html += messages
+            .map(
+              (message) =>
+                '<div class="message"><span class="message-role">' +
+                esc(
+                  typeof message === "string"
+                    ? "Context frame"
+                    : message.role || "message",
+                ) +
+                "</span>" +
+                formatted(
+                  typeof message === "string"
+                    ? message
+                    : typeof message.content === "string"
+                      ? message.content
+                      : asJSON(message.content),
+                ) +
+                "</div>",
+            )
+            .join("");
+        } else if (fullConnectorBody) {
+          html += "<pre>" + esc(full) + "</pre>";
+        } else if (!content && row.kind === "connectors" && ["done", "failed", "unconfirmed"].includes(row.status)) {
+          html += '<p class="muted">The local call record does not include the ' + kind + ".</p>";
+        } else if (!content && kind === "output" && row.kind === "models" && row.status === "failed") {
+          html += '<p class="muted">Error response unavailable in the loaded evidence.</p>';
+        } else
+          html += content
+            ? formatted(content)
+            : '<p class="muted">No ' + kind + " in loaded evidence.</p>";
+        html += "</div>";
+        if (kind === "output" && row.outputMode === "rejected")
+          html += '<p class="caption">Rejected provider output. Diagnostic evidence only; not applied as task updates.</p>';
+        const clipped = row.meta[kind === "input" ? "toolInputClipped" : "toolOutputClipped"];
+        if (clipped && row.task && row.meta.callID) {
+          const path = "/api/tasks/" + encodeURIComponent(row.task) + "/calls/" + encodeURIComponent(row.meta.callID);
+          html += '<p class="caption">Journal excerpt · <a target="_blank" rel="noopener" href="' + esc(path) +
+            '">Open complete local call</a></p>';
+        }
+        if (cached?.loadError)
+          html += '<p class="error">' + esc(cached.loadError) + "</p>";
+        if (truncated)
+          html +=
+            '<p class="caption">' +
+            (row.outputMode === "delta" && kind === "output"
+              ? "Recorded stream excerpt; no final output in loaded evidence."
+              : "Excerpt shown. Load full content or inspect its raw event.") +
+            "</p>";
+        return html + "</section>";
+      }
+      function taskCallHistory(row, all) {
+        if (row.kind !== "tasks" || row.meta.callID) return "";
+        const calls = all.filter((call) => call.meta.callID && call.task === row.task && call.revision === row.revision)
+          .sort((a, b) => a.start - b.start || a.id.localeCompare(b.id));
+        if (!calls.length) return "";
+        return '<section class="io-block"><h3>Tool calls</h3><ol class="call-history">' +
+          calls.map((call) => {
+            const source = call.meta.connectorID || call.meta.server || call.meta.executor;
+            const title = [source, call.label].filter(Boolean).join(" · ");
+            return '<li><button data-jump="' + esc(call.id) + '">' + esc(title) + '</button> ' + badge(call.status) + '</li>';
+          }).join("") + '</ol></section>';
+      }
+      function renderReader(rows, all) {
+        const s = session();
+        if (!rows.some((r) => r.id === s.selected))
+          s.selected =
+            rows.find((r) => r.kind === "models")?.id || rows[0]?.id || null;
+        const row = rows.find((r) => r.id === s.selected);
+        if (!row) {
+          replaceStable(
+            $("reader"),
+            '<div class="empty">No matching calls. Clear filters or load earlier events.</div>',
+          );
+          return;
+        }
+        const connected = linkedRows(row, linkIndex(all));
+        const html =
+          '<div class="reader-head" data-tone="' +
+          tone(row) +
+          '"><span class="kind-tag">' +
+          esc(row.purpose || row.kind) +
+          "</span>" +
+          badge(row.status, row.kind === "models") +
+          "<h2>" +
+          esc(row.label) +
+          '</h2><div class="operation-meta">' +
+          esc(row.caption) +
+          " · " +
+          esc(
+            primaryTiming(row)?.slice(0, 2).join(" ") || "Timing not recorded",
+          ) +
+          (row.kind === "models" ? " · " + esc(usd(row.meta.costUsd)) : "") +
+          '</div></div><div class="reader-body"><div class="operation-meta mono">' +
+          esc(row.request || row.task || row.id) +
+          "<br>Capture " +
+          esc([...row.captures].join(", ") || "Unlinked") +
+          " · " +
+          timeLabel(row).toLowerCase() +
+          " " +
+          esc(time(row.start)) +
+          " · updated " +
+          esc(time(row.updated)) +
+          (row.endpoint ? "<br>" + esc(row.endpoint) : "") +
+          "</div>" +
+          (connected.length
+            ? '<div class="linked-operations">' +
+              connected
+                .map(
+                  (r) =>
+                    '<button data-jump="' +
+                    esc(r.id) +
+                    '">' +
+                    esc(r.label) +
+                    "</button>",
+                )
+                .join("") +
+              "</div>"
+            : "") +
+          taskCallHistory(row, all) + ioBlock(row, "input") + ioBlock(row, "output") +
+          callFacts(row) +
+          "</div>";
+        const box = $("reader"),
+          top = box.scrollTop;
+        replaceStable(box, html);
+        box.scrollTop = top;
+      }
+      function rawBlock(row) {
+        const s = session(),
+          e =
+            row.events.find(
+              (item) => item.eventID === s.payloadEvents.get(row.id),
+            ) || row.events.at(-1);
+        if (!e) return "";
+        const full = cachedEvent(e);
+        let html =
+          '<div class="operation-meta mono">request ' +
+          esc(row.request || "Unlinked") +
+          " · task " +
+          esc(row.task || "Unlinked") +
+          " · revision " +
+          esc(row.revision ?? "?") +
+          "</div>" +
+          '<div class="raw-toolbar"><select data-exchange="' +
+          esc(row.id) +
+          '" aria-label="Raw exchange">' +
+          [...row.events]
+            .reverse()
+            .map(
+              (item) =>
+                '<option value="' +
+                esc(item.eventID) +
+                '" ' +
+                (item.eventID === e.eventID ? "selected" : "") +
+                ">" +
+                esc(time(item.at) + " " + item.event) +
+                "</option>",
+            )
+            .join("") +
+          '</select><button data-copy="' +
+          esc(row.id) +
+          '" data-event="' +
+          esc(e.eventID) +
+          '">Copy JSON</button></div>';
+        if (full?.loadError)
+          html +=
+            '<p class="error">' +
+            esc(full.loadError) +
+            '</p><button data-retry="' +
+            esc(row.id) +
+            '" data-event="' +
+            esc(e.eventID) +
+            '">Try reading again</button>';
+        else if (full && !full.loading) {
+          const raw = asJSON(full);
+          html +=
+            '<pre class="raw-json" data-scroll="' +
+            esc(row.id) +
+            '">' +
+            jsonMarkup(raw.slice(0, 65536)) +
+            "</pre>" +
+            (raw.length > 65536
+              ? '<p class="caption">Display limited to 65,536 characters. Copy includes the entire loaded event.</p>'
+              : "");
+        } else if (full?.loading)
+          html += '<p class="caption">Loading raw JSON…</p>';
+        else
+          html +=
+            '<button data-retry="' +
+            esc(row.id) +
+            '" data-event="' +
+            esc(e.eventID) +
+            '">Load raw JSON</button>';
+        return html;
+      }
+      function renderContent(rows, all) {
+        const s = session(),
+          pane = $("content"),
+          top = pane.scrollTop;
+        if (!rows.some((r) => r.id === s.selected))
+          s.selected =
+            rows.find((r) => r.kind === "models")?.id || rows[0]?.id || null;
+        const anchor = [...pane.querySelectorAll(".trace-row")].find(
+          (el) =>
+            el.getBoundingClientRect().bottom >
+            pane.getBoundingClientRect().top + 40,
+        );
+        const anchorID = anchor?.dataset.operation,
+          anchorTop = anchor?.getBoundingClientRect().top;
+        const links = linkIndex(all),
+          visible = rows.slice(0, 200);
+        let html =
+          '<div class="trace-heading"><b>Activity</b><span class="muted">' +
+          rows.length +
+          " operations · newest started first</span>" +
+          (s.chain
+            ? '<button data-action="clear-chain">Following chain ×</button>'
+            : "") +
+          "</div>";
+        if (s.module)
+          html +=
+            '<section class="snapshot-panel"><button data-action="close-snapshot">Close ×</button><h3>' +
+            esc(s.module) +
+            ' · current snapshot</h3><pre class="raw-json">' +
+            jsonMarkup(
+              selectedRun === currentRun ? snapshot?.[s.module] : null,
+            ) +
+            "</pre></section>";
+        html +=
+          '<div class="table-wrap" data-scroll="table"><table class="trace-table"><thead><tr><th title="Operation start or discrete event time">Time</th><th>Operation / links</th><th>Status / usage</th><th>Raw</th></tr></thead><tbody>';
+        for (const r of visible) {
+          const connected = linkedRows(r, links),
+            expanded = s.expanded.has(r.id),
+            error =
+              r.meta.error || (r.status === "failed" ? r.meta.reason : null);
+          html +=
+            '<tr class="trace-row ' +
+            (r.id === s.selected ? "selected-row" : "") +
+            '" data-operation="' +
+            esc(r.id) +
+            '" data-tone="' +
+            tone(r) +
+            '" tabindex="0" aria-selected="' +
+            (r.id === s.selected) +
+            '"><td class="time-cell" title="' +
+            (timeLabel(r) === "First observed"
+              ? "First recorded event; operation start time unavailable"
+              : timeLabel(r) === "Event time"
+                ? "Recorded event timestamp"
+                : "Operation start") +
+            '">' +
+            esc(time(r.start)) +
+            '</td><td><button class="row-select" data-row="' +
+            esc(r.id) +
+            '" aria-pressed="' +
+            (r.id === s.selected) +
+            '">' +
+            esc(r.label) +
+            '<div class="row-result">' +
+            esc(briefResult(r)) +
+            "</div>" +
+            '</button><small><span class="kind-tag">' +
+            esc(r.purpose || r.kind) +
+            "</span> " +
+            esc(r.caption) +
+            '</small><div class="row-ids mono" title="Capture ' +
+            esc([...r.captures].join(", ") || "Unlinked") +
+            '">' +
+            (r.request ? esc(short(r.request)) : "") +
+            (r.task
+              ? " · " + esc(short(r.task)) + " r" + esc(r.revision ?? "?")
+              : "") +
+            "</div>" +
+            (connected.length
+              ? '<button class="chain-button" data-chain="' +
+                esc(r.id) +
+                '">Follow chain · ' +
+                connected.length +
+                "</button>"
+              : "") +
+            "</td><td>" +
+            badge(r.status, r.kind === "models") +
+            (primaryTiming(r)
+              ? '<small class="timing-value" title="' +
+                esc(primaryTiming(r)[2]) +
+                '">' +
+                esc(primaryTiming(r)[0]) +
+                " <b>" +
+                esc(primaryTiming(r)[1]) +
+                "</b></small>"
+              : "<small>No interval recorded</small>") +
+            (r.kind === "models"
+              ? '<small title="Provider-reported token usage">Tokens ' +
+                (finite(r.meta.inputTokens) ? num(r.meta.inputTokens) : "—") +
+                " in / " +
+                (finite(r.meta.outputTokens) ? num(r.meta.outputTokens) : "—") +
+                ' out</small><small title="Cached tokens are part of input; cost is recorded model USD">Cache ' +
+                (finite(r.meta.cachedInputTokens)
+                  ? num(r.meta.cachedInputTokens)
+                  : "—") +
+                " · " +
+                usd(r.meta.costUsd) +
+                "</small>"
+              : "") +
+            (finite(r.meta.firstTextDeltaMs)
+              ? '<small title="Stream start to first text delta, not HTTP time to first byte">First text ' +
+                esc(ms(r.meta.firstTextDeltaMs)) +
+                "</small>"
+              : "") +
+            (finite(r.meta.httpStatus)
+              ? "<small>HTTP " + r.meta.httpStatus + "</small>"
+              : "") +
+            (error ? '<small class="error">' + esc(error) + "</small>" : "") +
+            '</td><td><button class="raw-toggle" data-raw="' +
+            esc(r.id) +
+            '" aria-label="Inspect raw JSON for ' +
+            esc(r.label) +
+            '" aria-expanded="' +
+            expanded +
+            '">{ }</button></td></tr>';
+          if (expanded)
+            html +=
+              '<tr class="expanded-row" data-raw-row="' +
+              esc(r.id) +
+              '"><td colspan="4">' +
+              rawBlock(r) +
+              "</td></tr>";
+        }
+        html += "</tbody></table></div>";
+        if (!visible.length)
+          html +=
+            '<div class="empty">No matching evidence. Clear filters or load more history.</div>';
+        if (rows.length > visible.length)
+          html +=
+            '<p class="caption">Latest 200 matching operations shown. Filter a capture or follow a chain to narrow this view.</p>';
+        html += loadBar();
+        replaceStable(pane, html);
+        pane.scrollTop = top;
+        if (top > 0 && anchorID) {
+          const next = [...pane.querySelectorAll(".trace-row")].find(
+            (el) => el.dataset.operation === anchorID,
+          );
+          if (next)
+            pane.scrollTop += next.getBoundingClientRect().top - anchorTop;
+        }
+      }
+      async function loadPayload(e) {
+        const run = selectedRun,
+          key = run + ":" + e.offset,
+          token = generation;
+        if (!finite(e.offset) || payloadCache.has(key)) return;
+        payloadCache.set(key, { loading: true });
+        try {
+          const data = await getJSON(
+            api + "/" + encodeURIComponent(run) + "/events/" + e.offset,
+          );
+          payloadCache.set(key, data);
+        } catch (error) {
+          payloadCache.set(key, { loadError: error.message });
+        }
+        if (payloadCache.size > 8)
+          payloadCache.delete(payloadCache.keys().next().value);
+        if (token === generation && !held()) render();
+      }
+      async function loadPage(direction = "latest") {
+        if (!selectedRun) return;
+        const run = selectedRun,
+          token = generation,
+          s = session();
+        if (s.loading) return;
+        s.loading = true;
+        let success = false;
+        const suffix =
+          direction === "older"
+            ? "?before=" + s.before
+            : direction === "newer"
+              ? "?after=" + s.after
+              : "";
+        try {
+          const page = await getJSON(
+            api + "/" + encodeURIComponent(run) + "/events" + suffix,
+          );
+          if (token !== generation) return;
+          const merge = new Map(s.events.map((e) => [e.eventID, e]));
+          for (const e of page.events || []) merge.set(e.eventID, e);
+          s.events = [...merge.values()].sort((a, b) => a.offset - b.offset);
+          if (direction === "latest" || direction === "older") {
+            s.before = page.previousCursor;
+            s.earlier = page.hasEarlier;
+          }
+          if (direction === "latest" || direction === "newer") {
+            s.after = page.nextCursor;
+            s.later = page.hasLater && !page.partialTail;
+          }
+          s.loaded = true;
+          success = true;
+          sessionError = "";
+          if (page.malformedLines || page.bounded)
+            s.warning =
+              "History contains a bounded read or malformed lines. Missing evidence is not a successful operation; original files are preserved.";
+          if (s.events.length > 4000) {
+            s.warning =
+              "4,000 events loaded. Narrow your investigation or switch sessions; additional automatic loading is paused.";
+            s.autoLimit = true;
+          }
+        } catch (error) {
+          if (token === generation) {
+            sessionError = error.message;
+            s.loaded = true;
+          }
+        } finally {
+          s.loading = false;
+          if (token === generation) render();
+        }
+        return success;
+      }
+      async function pickRun(id) {
+        generation++;
+        selectedRun = id;
+        sessionError = "";
+        const s = session();
+        $("search").value = s.search;
+        $("issues-only").checked = s.issues;
+        persistURL();
+        render();
+        if (!s.loaded) await loadPage();
+        refreshEvents();
+      }
+      function pickRow(id) {
+        session().selected = id;
+        $("reader").scrollTop = 0;
+        render();
+      }
+      async function refreshIndex() {
+        if (
+          indexBusy ||
+          paused ||
+          document.hidden ||
+          Date.now() - lastList < 10000
+        )
+          return;
+        indexBusy = true;
+        lastList = Date.now();
+        try {
+          const value = await getJSON(api);
+          const merged = new Map(runs.map((r) => [r.id, r]));
+          for (const r of value.runs || []) merged.set(r.id, r);
+          runs = [...merged.values()];
+          runOffset = Math.max(runOffset, value.nextOffset || runs.length);
+          listTruncated = finite(value.total)
+            ? runs.length < value.total
+            : !!value.truncated;
+          indexError = "";
+        } catch (error) {
+          indexError = "Session index: " + error.message;
+          lastList = Date.now() - 9000;
+        } finally {
+          indexBusy = false;
+          render();
+        }
+      }
+      async function refreshEvents() {
+        if (!selectedRun || paused || document.hidden) return;
+        const s = session(),
+          token = generation;
+        if (
+          s.loading ||
+          (s.loaded && (selectedRun !== currentRun || s.autoLimit))
+        )
+          return;
+        const success = await loadPage(s.loaded ? "newer" : "latest");
+        // Drain bounded pages promptly instead of adding a polling interval to every page.
+        if (success && token === generation && s.later && !s.autoLimit)
+          setTimeout(refreshEvents, 0);
+      }
+      function wakeRefresh() {
+        clearTimeout(refreshTimer);
+        liveCursor = null;
+        refreshFailures = 0;
+        liveController?.abort("refresh-reset");
+        if (!refreshBusy) refresh();
+      }
+      async function refresh() {
+        if (refreshBusy || paused || document.hidden) return;
+        refreshBusy = true;
+        const started = performance.now();
+        const controller = new AbortController();
+        liveController = controller;
+        refreshIndex();
+        try {
+          const value = await getJSON(
+            "/api/diagnostics/live" +
+              (liveCursor ? "?after=" + encodeURIComponent(liveCursor) : ""),
+            controller,
+          );
+          if (
+            !value.state ||
+            !Array.isArray(value.tasks) ||
+            !Array.isArray(value.sentences)
+          )
+            throw Error("Invalid live snapshot");
+          if (!paused && !document.hidden && !controller.signal.aborted) {
+            snapshot = value;
+            liveCursor = value.updateCursor || null;
+            currentRun = value.runtime?.runId || value.requestTracing?.runID;
+            lastUpdated = Date.now();
+            pollError = "";
+            refreshFailures = 0;
+            if (!selectedRun && currentRun) {
+              const params = new URLSearchParams(location.hash.slice(1)),
+                requested = params.get("run");
+              selectedRun =
+                requested && /^[a-f\d-]{36}$/i.test(requested)
+                  ? requested
+                  : currentRun;
+              const s = session();
+              s.view = views.includes(params.get("view"))
+                ? params.get("view")
+                : "timeline";
+              s.capture = params.get("capture") || "";
+            }
+            // Snapshot, journal and session costs update independently of the history index.
+            render();
+            refreshEvents();
+          }
+        } catch (error) {
+          if (
+            controller.signal.reason !== "refresh-reset" &&
+            !paused &&
+            !document.hidden
+          ) {
+            pollError = "Live update failed: " + error.message;
+            refreshFailures++;
+            render();
+          }
+        } finally {
+          liveController = null;
+          refreshBusy = false;
+          if (!paused && !document.hidden) {
+            const delay = refreshFailures
+              ? Math.min(10000, 500 * 2 ** Math.min(refreshFailures - 1, 5))
+              : Math.max(0, 250 - (performance.now() - started));
+            refreshTimer = setTimeout(refresh, delay);
+          }
+        }
+      }
+      $("run-list").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-run]");
+        if (b) pickRun(b.dataset.run);
+      });
+      $("run-search").addEventListener("input", renderRuns);
+      document
+        .querySelector(".sessions")
+        .addEventListener("scroll", scheduleCosts, { passive: true });
+      $("more-runs").addEventListener("click", async () => {
+        $("more-runs").disabled = true;
+        try {
+          const value = await getJSON(api + "?offset=" + runOffset),
+            merged = new Map(runs.map((r) => [r.id, r]));
+          for (const r of value.runs || []) merged.set(r.id, r);
+          runs = [...merged.values()];
+          runOffset = value.nextOffset;
+          listTruncated = !!value.truncated;
+          indexError = "";
+          renderRuns();
+        } catch (error) {
+          indexError = "Session index: " + error.message;
+          render();
+        } finally {
+          $("more-runs").disabled = false;
+        }
+      });
+      document.querySelector(".work .tabs").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-view]");
+        if (!b) return;
+        session().view = b.dataset.view;
+        persistURL();
+        render();
+      });
+      $("search").addEventListener("input", () => {
+        session().search = $("search").value;
+        render();
+      });
+      $("capture").addEventListener("change", () => {
+        session().capture = $("capture").value;
+        persistURL();
+        render();
+      });
+      $("issues-only").addEventListener("change", () => {
+        session().issues = $("issues-only").checked;
+        render();
+      });
+      $("clear").addEventListener("click", () => {
+        Object.assign(session(), {
+          search: "",
+          capture: "",
+          issues: false,
+          chain: null,
+          view: "timeline",
+        });
+        $("search").value = "";
+        $("issues-only").checked = false;
+        persistURL();
+        render();
+      });
+      $("pause").addEventListener("click", () => {
+        paused = !paused;
+        generation++;
+        wakeRefresh();
+        render();
+      });
+      document.addEventListener("visibilitychange", wakeRefresh);
+      window.addEventListener("online", wakeRefresh);
+      $("latest").addEventListener("click", () => {
+        if (currentRun) pickRun(currentRun);
+      });
+      document.addEventListener("selectionchange", () => {
+        if (!held() && renderPending) render();
+      });
+      document.querySelector(".work").addEventListener("click", async (e) => {
+        const b = e.target.closest("button");
+        if (!b) {
+          const row = e.target.closest(".trace-row");
+          if (row && !held() && !e.target.closest("a,input,select"))
+            pickRow(row.dataset.operation);
+          return;
+        }
+        const s = session();
+        if (b.dataset.chain) {
+          s.chain = b.dataset.chain;
+          s.view = "timeline";
+          s.issues = false;
+          $("issues-only").checked = false;
+          render();
+          return;
+        }
+        if (b.dataset.jump) {
+          s.view = "timeline";
+          s.selected = b.dataset.jump;
+          render();
+          [...document.querySelectorAll(".row-select")]
+            .find((el) => el.dataset.row === s.selected)
+            ?.scrollIntoView({ block: "center", behavior: "smooth" });
+          return;
+        }
+        if (b.dataset.load) {
+          const row = buildRows().find((r) => r.id === b.dataset.load),
+            e = row?.[b.dataset.side + "Event"];
+          if (e) {
+            const key = selectedRun + ":" + e.offset;
+            if (payloadCache.get(key)?.loadError) payloadCache.delete(key);
+            await loadPayload(e);
+            render();
+          }
+          return;
+        }
+        if (b.dataset.row) {
+          pickRow(b.dataset.row);
+          return;
+        }
+        if (b.dataset.raw) {
+          const id = b.dataset.raw;
+          if (s.expanded.has(id)) s.expanded.delete(id);
+          else {
+            s.expanded.add(id);
+            const row = buildRows().find((r) => r.id === id);
+            const ev =
+              row?.events.find((e) => e.eventID === s.payloadEvents.get(id)) ||
+              row?.events.at(-1);
+            if (ev) loadPayload(ev);
+          }
+          render();
+          return;
+        }
+        if (b.dataset.retry || b.dataset.copy) {
+          const row = buildRows().find(
+            (r) => r.id === (b.dataset.retry || b.dataset.copy),
+          );
+          const ev = row?.events.find(
+            (item) => item.eventID === b.dataset.event,
+          );
+          if (!ev) return;
+          if (b.dataset.retry) {
+            payloadCache.delete(selectedRun + ":" + ev.offset);
+            await loadPayload(ev);
+            render();
+            return;
+          }
+          const data = cachedEvent(ev);
+          if (!data || data.loading || data.loadError) return;
+          try {
+            await navigator.clipboard.writeText(asJSON(data));
+            b.textContent = "Copied";
+          } catch {
+            b.textContent = "Select JSON to copy";
+          }
+          return;
+        }
+        if (b.dataset.module) {
+          s.module = b.dataset.module;
+          render();
+          return;
+        }
+        const action = b.dataset.action;
+        if (action === "close-snapshot") {
+          s.module = null;
+          render();
+          return;
+        }
+        if (action === "clear-chain") {
+          s.chain = null;
+          render();
+          return;
+        }
+        if (action === "older" || action === "newer" || action === "latest") {
+          await loadPage(action);
+          return;
+        }
+        if (action === "first-issue") {
+          const r = filtered(buildRows()).find((r) => r.status === "failed");
+          if (r) {
+            s.view = "timeline";
+            persistURL();
+            s.expanded.add(r.id);
+            s.selected = r.id;
+            const ev =
+              r.events.find((e) => e.eventID === s.payloadEvents.get(r.id)) ||
+              r.events.at(-1);
+            if (ev) loadPayload(ev);
+            render();
+            [...document.querySelectorAll(".row-select")]
+              .find((b) => b.dataset.row === r.id)
+              ?.scrollIntoView({ block: "center" });
+          }
+          return;
+        }
+      });
+      $("live-context").addEventListener("change", (e) => {
+        if (e.target.id === "source-module" && e.target.value) {
+          session().module = e.target.value;
+          render();
+        }
+      });
+      $("content").addEventListener("keydown", (e) => {
+        if (e.target.matches(".trace-row") && ["Enter", " "].includes(e.key)) {
+          e.preventDefault();
+          pickRow(e.target.dataset.operation);
+        }
+      });
+      $("content").addEventListener("change", (e) => {
+        if (e.target.matches("[data-exchange]")) {
+          session().payloadEvents.set(
+            e.target.dataset.exchange,
+            e.target.value,
+          );
+          const row = buildRows().find(
+            (r) => r.id === e.target.dataset.exchange,
+          );
+          const ev = row?.events.find(
+            (item) => item.eventID === e.target.value,
+          );
+          if (ev) loadPayload(ev);
+          render();
+        }
+      });
+      refresh();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+import Foundation
+
+/// A provider token or a source-attributed paragraph from local dictation.
+package struct SpeechToken: Equatable, Sendable {
+    package let text: String
+    /// A local dictation turn. Draft turns are delivered together and may be replaced.
+    package let isDictationParagraph: Bool
+    package let isFinal: Bool
+    package let speaker: String?
+    package let startMS: Double?
+    package let endMS: Double?
+    /// Full acoustic utterance on an endpoint, when the provider knows its bounds even for unrecognized audio.
+    package let utteranceRangeMS: Range<Double>?
+    package init(
+        text: String, isFinal: Bool, speaker: String? = nil, startMS: Double? = nil,
+        endMS: Double? = nil, utteranceRangeMS: Range<Double>? = nil, isDictationParagraph: Bool = false
+    ) {
+        self.text = text
+        self.isDictationParagraph = isDictationParagraph
+        self.isFinal = isFinal
+        self.speaker = speaker
+        self.startMS = startMS
+        self.endMS = endMS
+        self.utteranceRangeMS = utteranceRangeMS
+    }
+    package var isEndpoint: Bool { isFinal && (text == "<end>" || text == "<fin>") }
+}

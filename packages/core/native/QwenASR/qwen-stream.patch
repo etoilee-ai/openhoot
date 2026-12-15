@@ -1,0 +1,607 @@
+diff --git a/src/arch/qwen3_asr/decoder.cpp b/src/arch/qwen3_asr/decoder.cpp
+index 70de99b..b329bfd 100644
+--- a/src/arch/qwen3_asr/decoder.cpp
++++ b/src/arch/qwen3_asr/decoder.cpp
+@@ -71,5 +71,6 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
+                                  bool                             slice_last,
+                                  int                              kv_batch_slot,
+-                                 int                              kv_n_batch) {
++                                 int                              kv_n_batch,
++                                 int                              n_past) {
+     PrefillBuild pb{};
+     pb.T_prompt   = T_prompt;
+@@ -93,5 +94,5 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
+         return pb;
+     }
+-    if (T_prompt > kv_cache.n_ctx) {
++    if (T_prompt + n_past > kv_cache.n_ctx) {
+         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr decoder: T_prompt=%d exceeds kv_cache.n_ctx=%d", T_prompt,
+                 kv_cache.n_ctx);
+@@ -124,5 +125,10 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
+     // F16 mask matches flash_attn_ext's requirement and avoids
+     // 28 redundant per-layer ggml_cast dispatches (host upload as F16).
+-    pb.mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, T_prompt, T_prompt);
++    if (n_past > 0) {
++        slice_last    = false;
++        pb.kv_indices = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, T_prompt);
++        ggml_set_input(pb.kv_indices);
++    }
++    pb.mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, n_past + T_prompt, T_prompt);
+     named(pb.mask_in, "dec.attn_mask");
+     ggml_set_input(pb.mask_in);
+@@ -178,6 +184,12 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
+         opts.kv_n_batch            = kv_n_batch;
+
+-        x = causal_lm::block_prefill(ctx, gf, x, to_block_view(weights.dec_blocks[il]), block_params, kv_cache, il,
+-                                     T_prompt, pb.mask_in, pb.positions_in, opts);
++        const auto block = to_block_view(weights.dec_blocks[il]);
++        if (n_past > 0) {
++            x = causal_lm::block_step_n(ctx, gf, x, block, block_params, kv_cache, il, T_prompt, n_past + T_prompt,
++                                        pb.mask_in, pb.positions_in, pb.kv_indices, use_flash);
++        } else {
++            x = causal_lm::block_prefill(ctx, gf, x, block, block_params, kv_cache, il, T_prompt, pb.mask_in,
++                                         pb.positions_in, opts);
++        }
+
+         if (il == 0) {
+diff --git a/src/arch/qwen3_asr/decoder.h b/src/arch/qwen3_asr/decoder.h
+index f43ac58..bd9a3cf 100644
+--- a/src/arch/qwen3_asr/decoder.h
++++ b/src/arch/qwen3_asr/decoder.h
+@@ -53,4 +53,5 @@ struct DecoderDumps {
+
+ struct PrefillBuild {
++    ggml_tensor * kv_indices   = nullptr;  // absolute cache writes for a resumed prefill
+     ggml_tensor * input_ids_in = nullptr;  // [T_prompt] i32 (for dec.token_emb dump)
+     ggml_tensor * enc_out_in   = nullptr;  // [enc_output_dim, T_enc] f32
+@@ -85,5 +86,6 @@ PrefillBuild build_prefill_graph(ggml_context *                   ctx,
+                                  bool                             slice_last,
+                                  int                              kv_batch_slot = 0,
+-                                 int                              kv_n_batch    = 1);
++                                 int                              kv_n_batch    = 1,
++                                 int                              n_past        = 0);
+
+ // ---------- Step graph (one token) ----------
+diff --git a/src/arch/qwen3_asr/model.cpp b/src/arch/qwen3_asr/model.cpp
+index db14e80..17fb30f 100644
+--- a/src/arch/qwen3_asr/model.cpp
++++ b/src/arch/qwen3_asr/model.cpp
+@@ -22,4 +22,5 @@
+ #include "transcribe-prompting.h"
+ #include "transcribe-repetition-guard.h"
++#include "transcribe/qwen_stream.h"
+ #include "weights.h"
+
+@@ -243,6 +244,7 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
+         return st;
+     }
+-    m->backend         = ggml_backend_name(m->plan.primary);
+-    m->primary_backend = m->plan.primary;
++    m->backend                 = ggml_backend_name(m->plan.primary);
++    m->primary_backend         = m->plan.primary;
++    m->caps.supports_streaming = m->plan.primary_kind == BackendKind::Metal;
+
+     if (const transcribe_status st = transcribe::load_common::load_weights(
+@@ -618,8 +620,173 @@ transcribe_status run_subsample(QwenAsrSession *     cc,
+ }
+
+-transcribe_status run(transcribe_session *          session,
+-                      const float *                 pcm,
+-                      int                           n_samples,
+-                      const transcribe_run_params * params) {
++void try_dump(const char * name, ggml_tensor * t, const char * stage) {
++    if (t != nullptr) {
++        transcribe::debug::dump_tensor(name, t, stage);
++    }
++}
++
++transcribe_status encode_window(QwenAsrSession *           cc,
++                                QwenAsrModel *             cm,
++                                const std::vector<float> & mel,
++                                int                        mel_n_mels,
++                                int                        mel_n_frames,
++                                const EncoderTiming &      timing,
++                                std::vector<float> &       out,
++                                int64_t &                  t_enc_build_us,
++                                int64_t &                  t_enc_d2h_us) {
++    const int64_t t_enc_build_start = ggml_time_us();
++    if (cc->compute_ctx != nullptr) {
++        ggml_free(cc->compute_ctx);
++        cc->compute_ctx = nullptr;
++    }
++
++    {
++        ggml_init_params ip{};
++        ip.mem_size     = 16 * 1024 * 1024;
++        ip.mem_buffer   = nullptr;
++        ip.no_alloc     = true;
++        cc->compute_ctx = ggml_init(ip);
++        if (cc->compute_ctx == nullptr) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: ggml_init for compute_ctx failed");
++            return TRANSCRIBE_ERR_OOM;
++        }
++    }
++
++    if (cc->sched == nullptr) {
++        cc->sched = ggml_backend_sched_new(cm->plan.scheduler_list.data(), nullptr,
++                                           static_cast<int>(cm->plan.scheduler_list.size()), 16384, false, true);
++        if (cc->sched == nullptr) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: ggml_backend_sched_new failed");
++            return TRANSCRIBE_ERR_BACKEND;
++        }
++    }
++
++    // Conv subsampler, in passes of up to kConvPassChunks chunks.
++    std::vector<float> subsample_host;
++    int64_t            t_subsample_us = 0;
++    {
++        std::vector<float> mel_batched;
++        pack_mel_chunks(mel.data(), mel_n_mels, mel_n_frames, timing, mel_batched);
++        const int64_t t_sub0 = ggml_time_us();
++        if (const transcribe_status st = run_subsample(cc, cm, mel_batched.data(), timing.n_chunks, subsample_host);
++            st != TRANSCRIBE_OK) {
++            return st;
++        }
++        t_subsample_us = ggml_time_us() - t_sub0;
++    }
++
++    // Build encoder graph.
++    EncoderBuild eb = build_encoder_graph(cc->compute_ctx, cm->weights, cm->hparams, timing, cc->encoder_use_flash);
++    if (eb.graph == nullptr || eb.out == nullptr) {
++        return TRANSCRIBE_ERR_GGUF;
++    }
++
++    // Allocate + compute encoder graph.
++    ggml_backend_sched_reset(cc->sched);
++    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, eb.graph, "qwen3_asr")) {
++        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
++                            "qwen3_asr run: encoder graph allocation failed — out of memory.");
++        return TRANSCRIBE_ERR_OOM;
++    }
++
++    ggml_backend_tensor_set(eb.subsample_in, subsample_host.data(), 0, subsample_host.size() * sizeof(float));
++
++    // Positional embedding.
++    {
++        std::vector<float> pe = build_sinusoid_pe(cm->hparams.enc_d_model, timing.per_chunk_aftercnn);
++        ggml_backend_tensor_set(eb.pos_emb_in, pe.data(), 0, pe.size() * sizeof(float));
++    }
++
++    transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
++
++    const int64_t t_enc_start = ggml_time_us();
++    t_enc_build_us += t_enc_start - t_enc_build_start - t_subsample_us;
++    if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
++        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder graph compute failed (%d)", static_cast<int>(gs));
++        return TRANSCRIBE_ERR_BACKEND;
++    }
++    cc->t_encode_us += ggml_time_us() - t_enc_start + t_subsample_us;
++
++    // Dump encoder intermediates.
++    try_dump("enc.subsample.out", eb.dumps.subsample_out, "enc.subsample");
++    try_dump("enc.pos_add.out", eb.dumps.pos_add_out, "enc.pos_add");
++    try_dump("enc.block.0.out", eb.dumps.block_0_out, "enc.block.0");
++    {
++        char bname[64];
++        std::snprintf(bname, sizeof(bname), "enc.block.%d.out", cm->hparams.enc_n_layers - 1);
++        try_dump(bname, eb.dumps.block_last_out, "enc.block.last");
++    }
++    try_dump("enc.ln_post.out", eb.dumps.ln_post_out, "enc.ln_post");
++    try_dump("enc.proj.out", eb.dumps.proj_out, "enc.proj");
++
++    // Read encoder output to host for the LM prefill. The graph already
++    // dropped the aftercnn pad rows (see encoder.cpp), so eb.out is exactly
++    // [d_enc, T_enc] — the reference's `padded_embed[padded_mask_after_cnn]`
++    // shape.
++    const int d_enc = static_cast<int>(eb.out->ne[0]);
++    const int T_enc = static_cast<int>(eb.out->ne[1]);
++    out.resize(static_cast<size_t>(d_enc) * static_cast<size_t>(T_enc));
++    const int64_t t_d2h_start = ggml_time_us();
++    ggml_backend_tensor_get(eb.out, out.data(), 0, out.size() * sizeof(float));
++    t_enc_d2h_us += ggml_time_us() - t_d2h_start;
++
++    return TRANSCRIBE_OK;
++}
++
++// The offline encoder attends across an utterance. Drafts use model-sized local attention
++// windows; the final pass always restores full attention. Require identical normalized
++// features before reusing a block: a later loud sound can change Whisper's global mel floor.
++transcribe_status encode_preview(QwenAsrSession *      cc,
++                                 QwenAsrModel *        cm,
++                                 int                   bands,
++                                 int                   frames,
++                                 const EncoderTiming & timing,
++                                 int &                 reused,
++                                 int64_t &             build_us,
++                                 int64_t &             read_us) {
++    const int width = cm->hparams.enc_n_window_infer;
++    if (width <= 0 || width % timing.mel_per_chunk != 0 || frames <= width) {
++        cc->stream.windows.clear();
++        return encode_window(cc, cm, cc->mel_buf, bands, frames, timing, cc->enc_host, build_us, read_us);
++    }
++    auto & windows = cc->stream.windows;
++    cc->enc_host.clear();
++    cc->enc_host.reserve(static_cast<size_t>(timing.T_enc) * cm->hparams.enc_output_dim);
++    for (int start = 0; start < frames; start += width) {
++        const int          n     = std::min(width, frames - start);
++        const size_t       index = static_cast<size_t>(start / width);
++        std::vector<float> mel(static_cast<size_t>(bands) * n);
++        for (int b = 0; b < bands; ++b) {
++            std::copy_n(cc->mel_buf.data() + static_cast<size_t>(b) * frames + start, n,
++                        mel.data() + static_cast<size_t>(b) * n);
++        }
++        if (index < windows.size() && windows[index].mel == mel) {
++            const auto & encoded = windows[index].encoded;
++            cc->enc_host.insert(cc->enc_host.end(), encoded.begin(), encoded.end());
++            reused += static_cast<int>(encoded.size() / cm->hparams.enc_output_dim);
++            continue;
++        }
++        if (index < windows.size()) {
++            windows.resize(index);
++        }
++        std::vector<float> encoded;
++        const auto         local = compute_encoder_timing(n, cm->hparams);
++        const auto         st    = encode_window(cc, cm, mel, bands, n, local, encoded, build_us, read_us);
++        if (st != TRANSCRIBE_OK) {
++            return st;
++        }
++        cc->enc_host.insert(cc->enc_host.end(), encoded.begin(), encoded.end());
++        if (cc->stream.reuse_windows && start + n < frames) {
++            windows.push_back({ std::move(mel), std::move(encoded) });
++        }
++    }
++    return TRANSCRIBE_OK;
++}
++
++transcribe_status decode_audio(transcribe_session *          session,
++                               const float *                 pcm,
++                               int                           n_samples,
++                               const transcribe_run_params * params,
++                               bool                          preview) {
+     if (session == nullptr || pcm == nullptr || n_samples <= 0) {
+         return TRANSCRIBE_ERR_INVALID_ARG;
+@@ -711,113 +878,27 @@ transcribe_status run(transcribe_session *          session,
+     // that the public transcribe_timings (mel/encode/decode) doesn't
+     // expose, for the TRANSCRIBE_PERF_DEBUG breakdown.
+-    const int64_t t_enc_build_start    = ggml_time_us();
+-    int64_t       t_enc_build_us       = 0;
+-    int64_t       t_enc_d2h_us         = 0;
+-    int64_t       t_prefill_build_us   = 0;
+-    int64_t       t_prefill_compute_us = 0;
+-    int64_t       t_prefill_logits_us  = 0;
+-    int64_t       t_step_loop_us       = 0;
+-    int           n_steps              = 0;
+-
+-    if (cc->compute_ctx != nullptr) {
+-        ggml_free(cc->compute_ctx);
+-        cc->compute_ctx = nullptr;
+-    }
+-
+-    {
+-        ggml_init_params ip{};
+-        ip.mem_size     = 16 * 1024 * 1024;
+-        ip.mem_buffer   = nullptr;
+-        ip.no_alloc     = true;
+-        cc->compute_ctx = ggml_init(ip);
+-        if (cc->compute_ctx == nullptr) {
+-            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: ggml_init for compute_ctx failed");
+-            return TRANSCRIBE_ERR_OOM;
+-        }
+-    }
+-
+-    if (cc->sched == nullptr) {
+-        cc->sched = ggml_backend_sched_new(cm->plan.scheduler_list.data(), nullptr,
+-                                           static_cast<int>(cm->plan.scheduler_list.size()), 16384, false, true);
+-        if (cc->sched == nullptr) {
+-            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: ggml_backend_sched_new failed");
+-            return TRANSCRIBE_ERR_BACKEND;
+-        }
+-    }
+-
+-    // Conv subsampler, in passes of up to kConvPassChunks chunks.
+-    std::vector<float> subsample_host;
+-    int64_t            t_subsample_us = 0;
+-    {
+-        std::vector<float> mel_batched;
+-        pack_mel_chunks(cc->mel_buf.data(), mel_n_mels, mel_n_frames, timing, mel_batched);
+-        const int64_t t_sub0 = ggml_time_us();
+-        if (const transcribe_status st = run_subsample(cc, cm, mel_batched.data(), timing.n_chunks, subsample_host);
+-            st != TRANSCRIBE_OK) {
+-            return st;
+-        }
+-        t_subsample_us = ggml_time_us() - t_sub0;
+-    }
+-
+-    // Build encoder graph.
+-    EncoderBuild eb = build_encoder_graph(cc->compute_ctx, cm->weights, cm->hparams, timing, cc->encoder_use_flash);
+-    if (eb.graph == nullptr || eb.out == nullptr) {
++    int64_t t_enc_build_us       = 0;
++    int64_t t_enc_d2h_us         = 0;
++    int64_t t_prefill_build_us   = 0;
++    int64_t t_prefill_compute_us = 0;
++    int64_t t_prefill_logits_us  = 0;
++    int64_t t_step_loop_us       = 0;
++    int     n_steps              = 0;
++
++    int reused_audio = 0;
++    cc->t_encode_us  = 0;
++    const auto encoded =
++        preview ? encode_preview(cc, cm, mel_n_mels, mel_n_frames, timing, reused_audio, t_enc_build_us, t_enc_d2h_us) :
++                  encode_window(cc, cm, cc->mel_buf, mel_n_mels, mel_n_frames, timing, cc->enc_host, t_enc_build_us,
++                                t_enc_d2h_us);
++    if (encoded != TRANSCRIBE_OK) {
++        return encoded;
++    }
++    const int T_enc = timing.T_enc;
++    const int d_enc = cm->hparams.enc_output_dim;
++    if (cc->enc_host.size() != static_cast<size_t>(T_enc) * d_enc) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+
+-    // Allocate + compute encoder graph.
+-    ggml_backend_sched_reset(cc->sched);
+-    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, eb.graph, "qwen3_asr")) {
+-        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+-                            "qwen3_asr run: encoder graph allocation failed — out of memory.");
+-        return TRANSCRIBE_ERR_OOM;
+-    }
+-
+-    ggml_backend_tensor_set(eb.subsample_in, subsample_host.data(), 0, subsample_host.size() * sizeof(float));
+-
+-    // Positional embedding.
+-    {
+-        std::vector<float> pe = build_sinusoid_pe(cm->hparams.enc_d_model, timing.per_chunk_aftercnn);
+-        ggml_backend_tensor_set(eb.pos_emb_in, pe.data(), 0, pe.size() * sizeof(float));
+-    }
+-
+-    transcribe::configure_sched_n_threads(cc->sched, cc->n_threads);
+-
+-    const int64_t t_enc_start = ggml_time_us();
+-    t_enc_build_us            = t_enc_start - t_enc_build_start - t_subsample_us;
+-    if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
+-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder graph compute failed (%d)", static_cast<int>(gs));
+-        return TRANSCRIBE_ERR_BACKEND;
+-    }
+-    cc->t_encode_us = ggml_time_us() - t_enc_start + t_subsample_us;
+-
+-    // Dump encoder intermediates.
+-    auto try_dump = [](const char * name, ggml_tensor * t, const char * stage) {
+-        if (t != nullptr) {
+-            transcribe::debug::dump_tensor(name, t, stage);
+-        }
+-    };
+-    try_dump("enc.subsample.out", eb.dumps.subsample_out, "enc.subsample");
+-    try_dump("enc.pos_add.out", eb.dumps.pos_add_out, "enc.pos_add");
+-    try_dump("enc.block.0.out", eb.dumps.block_0_out, "enc.block.0");
+-    {
+-        char bname[64];
+-        std::snprintf(bname, sizeof(bname), "enc.block.%d.out", cm->hparams.enc_n_layers - 1);
+-        try_dump(bname, eb.dumps.block_last_out, "enc.block.last");
+-    }
+-    try_dump("enc.ln_post.out", eb.dumps.ln_post_out, "enc.ln_post");
+-    try_dump("enc.proj.out", eb.dumps.proj_out, "enc.proj");
+-
+-    // Read encoder output to host for the LM prefill. The graph already
+-    // dropped the aftercnn pad rows (see encoder.cpp), so eb.out is exactly
+-    // [d_enc, T_enc] — the reference's `padded_embed[padded_mask_after_cnn]`
+-    // shape.
+-    const int d_enc = static_cast<int>(eb.out->ne[0]);
+-    const int T_enc = static_cast<int>(eb.out->ne[1]);
+-    cc->enc_host.resize(static_cast<size_t>(d_enc) * static_cast<size_t>(T_enc));
+-    const int64_t t_d2h_start = ggml_time_us();
+-    ggml_backend_tensor_get(eb.out, cc->enc_host.data(), 0, cc->enc_host.size() * sizeof(float));
+-    t_enc_d2h_us = ggml_time_us() - t_d2h_start;
+-
+     // Decode phase begins. t_dec_start covers prompt + KV init + prefill
+     // build/compute + step loop (prefill is part of "decode" to users).
+@@ -836,4 +917,40 @@ transcribe_status run(transcribe_session *          session,
+     }
+     build_prompt_tokens(cm->hparams, cm->chat_tokens, T_enc, system_ids, lang_prefix_ptr, prompt_ids, audio_positions);
++    // Keep a short revisable suffix. The assistant prefix is text after the new
++    // audio, so prefill it again even when preceding acoustic KV rows are reusable.
++    std::vector<int32_t> seed;
++    if (preview && cc->stream.agreed_tokens && cc->stream.previous_ids.size() > 5) {
++        const auto & previous = cc->stream.previous_ids;
++        const size_t count    = std::min(cc->stream.agreed_tokens, previous.size() - 5);
++        seed.assign(previous.begin(), previous.begin() + count);
++        if (prompt_ids.size() + seed.size() + k_gen_reserve > static_cast<size_t>(ceiling)) {
++            seed.clear();
++        }
++        // Discard a token prefix ending inside a byte-level UTF-8 code point.
++        while (!seed.empty()) {
++            const auto bytes = cm->tok.decode(seed.data(), static_cast<int>(seed.size()));
++            if (bytes.empty()) {
++                seed.clear();
++                break;
++            }
++            size_t lead = bytes.size() - 1;
++            while (lead > 0 && (static_cast<uint8_t>(bytes[lead]) & 0xc0) == 0x80) {
++                --lead;
++            }
++            const auto   c      = static_cast<uint8_t>(bytes[lead]);
++            const size_t length = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
++            if (bytes.size() - lead == length) {
++                if (!lang_prefix_ptr) {
++                    const auto marker = bytes.find("<asr_text>");
++                    if (marker == std::string::npos || marker + std::strlen("<asr_text>") == bytes.size()) {
++                        seed.clear();
++                    }
++                }
++                break;
++            }
++            seed.pop_back();
++        }
++        prompt_ids.insert(prompt_ids.end(), seed.begin(), seed.end());
++    }
+     const int T_prompt   = static_cast<int>(prompt_ids.size());
+     const int prefix_len = audio_positions.empty() ? 0 : static_cast<int>(audio_positions.front());
+@@ -867,4 +984,10 @@ transcribe_status run(transcribe_session *          session,
+         want_n_ctx = ceiling;
+     }
++    if (!preview || !cc->stream.kv_valid || cc->stream.system_ids != system_ids || cc->kv_cache.n_ctx < want_n_ctx ||
++        reused_audio >= T_enc) {
++        reused_audio = 0;
++    }
++    const int n_past  = reused_audio ? prefix_len + reused_audio : 0;
++    const int n_query = T_prompt - n_past;
+     if (cc->kv_cache.ctx != nullptr && cc->kv_cache.n_ctx < want_n_ctx) {
+         cc->kv_cache.free();
+@@ -887,5 +1010,5 @@ transcribe_status run(transcribe_session *          session,
+     } else {
+         // Clear stale positions for a fresh prefill.
+-        if (cc->kv_cache.buffer != nullptr) {
++        if (cc->kv_cache.buffer != nullptr && n_past == 0) {
+             ggml_backend_buffer_clear(cc->kv_cache.buffer, 0);
+         }
+@@ -899,7 +1022,7 @@ transcribe_status run(transcribe_session *          session,
+     const bool   dumps_on   = transcribe::debug::enabled();
+     const bool   slice_last = !dumps_on;
+-    PrefillBuild pb = build_prefill_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, T_prompt, T_enc,
+-                                          prefix_len, suffix_len,
+-                                          /*use_flash=*/cc->decoder_use_flash, slice_last);
++    PrefillBuild pb =
++        build_prefill_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, n_query, T_enc - reused_audio,
++                            n_past ? 0 : prefix_len, suffix_len, cc->decoder_use_flash, slice_last, 0, 1, n_past);
+     if (pb.graph == nullptr || pb.out == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+@@ -918,28 +1041,20 @@ transcribe_status run(transcribe_session *          session,
+
+     // Upload prefill inputs.
+-    ggml_backend_tensor_set(pb.input_ids_in, prompt_ids.data(), 0, prompt_ids.size() * sizeof(int32_t));
+-    ggml_backend_tensor_set(pb.enc_out_in, cc->enc_host.data(), 0, cc->enc_host.size() * sizeof(float));
+-
+-    {
+-        std::vector<int32_t> positions(T_prompt);
+-        for (int i = 0; i < T_prompt; ++i) {
+-            positions[i] = i;
+-        }
+-        ggml_backend_tensor_set(pb.positions_in, positions.data(), 0, positions.size() * sizeof(int32_t));
+-    }
+-
+-    {
+-        // Causal mask in F16 (matches pb.mask_in): row r col c is 0 if c <= r,
+-        // else -inf, row-major. F16 upload avoids a per-layer ggml_cast.
+-        const ggml_fp16_t        mask_zero    = ggml_fp32_to_fp16(0.0f);
+-        const ggml_fp16_t        mask_neg_inf = ggml_fp32_to_fp16(-INFINITY);
+-        std::vector<ggml_fp16_t> mask(static_cast<size_t>(T_prompt) * T_prompt, mask_neg_inf);
+-        for (int r = 0; r < T_prompt; ++r) {
+-            for (int c = 0; c <= r; ++c) {
+-                mask[static_cast<size_t>(r) * T_prompt + c] = mask_zero;
+-            }
+-        }
+-        ggml_backend_tensor_set(pb.mask_in, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+-    }
++    ggml_backend_tensor_set(pb.input_ids_in, prompt_ids.data() + n_past, 0, n_query * sizeof(int32_t));
++    const size_t audio_offset = static_cast<size_t>(reused_audio) * d_enc;
++    ggml_backend_tensor_set(pb.enc_out_in, cc->enc_host.data() + audio_offset, 0,
++                            (cc->enc_host.size() - audio_offset) * sizeof(float));
++    std::vector<int32_t> positions(n_query);
++    for (int i = 0; i < n_query; ++i) {
++        positions[i] = n_past + i;
++    }
++    ggml_backend_tensor_set(pb.positions_in, positions.data(), 0, positions.size() * sizeof(int32_t));
++    if (pb.kv_indices) {
++        std::vector<int64_t> indices(positions.begin(), positions.end());
++        ggml_backend_tensor_set(pb.kv_indices, indices.data(), 0, indices.size() * sizeof(int64_t));
++    }
++    std::vector<ggml_fp16_t> mask(static_cast<size_t>(T_prompt) * n_query);
++    causal_lm::fill_prefill_chunk_mask(mask.data(), T_prompt, n_query, n_past);
++    ggml_backend_tensor_set(pb.mask_in, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+
+     const int64_t t_prefill_compute_start = ggml_time_us();
+@@ -1119,4 +1234,23 @@ transcribe_status run(transcribe_session *          session,
+     }
+
++    if (preview) {
++        generated_ids.insert(generated_ids.begin(), seed.begin(), seed.end());
++        const auto & previous = cc->stream.previous_ids;
++        const auto   agreement =
++            std::mismatch(previous.begin(), previous.end(), generated_ids.begin(), generated_ids.end());
++        cc->stream.agreed_tokens = static_cast<size_t>(agreement.first - previous.begin());
++        cc->stream.previous_ids  = cc->was_truncated ? std::vector<int32_t>{} : generated_ids;
++        cc->stream.system_ids    = std::move(system_ids);
++        cc->stream.kv_valid      = true;
++        if (transcribe::env::flag("TRANSCRIBE_PERF_DEBUG")) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG, "qwen3_asr preview: frames=%d reused_audio_rows=%d seed_tokens=%zu",
++                    mel_n_frames, reused_audio, seed.size());
++        }
++        cc->stream.exact_samples =
++            seed.empty() && mel_n_frames <= cm->hparams.enc_n_window_infer && !cc->was_truncated ?
++                static_cast<size_t>(n_samples) :
++                0;
++    }
++
+     // Decode generated ids to text (Tokenizer::decode handles the "gpt2"
+     // byte-level inversion natively).
+@@ -1207,4 +1341,11 @@ transcribe_status run(transcribe_session *          session,
+ }
+
++transcribe_status run(transcribe_session *          session,
++                      const float *                 pcm,
++                      int                           n_samples,
++                      const transcribe_run_params * params) {
++    return decode_audio(session, pcm, n_samples, params, false);
++}
++
+ // ===========================================================================
+ // Offline batched decode (transcribe_run_batch)
+@@ -1864,4 +2005,6 @@ transcribe_status run_batch(transcribe_session *          session,
+ }
+
++#include "stream.inc"
++
+ }  // namespace
+
+@@ -1872,10 +2015,10 @@ extern const Arch arch = {
+     /* .run              = */ run,
+     /* .run_batch        = */ run_batch,
+-    /* .stream_validate  = */ nullptr,
+-    /* .stream_begin     = */ nullptr,
+-    /* .stream_feed      = */ nullptr,
+-    /* .stream_finalize  = */ nullptr,
+-    /* .stream_reset     = */ nullptr,
+-    /* .accepts_ext_kind = */ nullptr,
++    /* .stream_validate  = */ stream_validate,
++    /* .stream_begin     = */ stream_begin,
++    /* .stream_feed      = */ stream_feed,
++    /* .stream_finalize  = */ stream_finalize,
++    /* .stream_reset     = */ stream_reset,
++    /* .accepts_ext_kind = */ accepts_ext_kind,
+ };
+
+diff --git a/src/arch/qwen3_asr/qwen3_asr.h b/src/arch/qwen3_asr/qwen3_asr.h
+index 73b5634..6a45d72 100644
+--- a/src/arch/qwen3_asr/qwen3_asr.h
++++ b/src/arch/qwen3_asr/qwen3_asr.h
+@@ -96,4 +96,24 @@ struct QwenAsrModel final : public transcribe_model {
+ };
+
++struct QwenAudioWindow {
++    std::vector<float> mel;
++    std::vector<float> encoded;
++};
++
++struct QwenStream {
++    transcribe_run_params        params{};
++    std::vector<float>           pcm;
++    std::vector<QwenAudioWindow> windows;
++    std::vector<int32_t>         system_ids;
++    std::vector<int32_t>         previous_ids;
++    int64_t                      due_samples      = 0;
++    int64_t                      interval_samples = 0;
++    int64_t                      max_samples      = 0;
++    size_t                       exact_samples    = 0;
++    size_t                       agreed_tokens    = 0;
++    bool                         kv_valid         = false;
++    bool                         reuse_windows    = true;
++};
++
+ struct QwenAsrSession final : public transcribe_session {
+     transcribe::causal_lm::KvCache kv_cache;
+@@ -108,4 +128,6 @@ struct QwenAsrSession final : public transcribe_session {
+     std::vector<float> enc_host;  // audio encoder output, pre-injection
+
++    QwenStream stream;
++
+     bool encoder_use_flash = true;
+     bool decoder_use_flash = true;

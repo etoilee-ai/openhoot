@@ -1,0 +1,5 @@
+packages:
+  - packages/*
+allowBuilds:
+  # Sass uses the prebuilt platform watcher; no native install script is needed.
+  '@parcel/watcher@2.6.0': false

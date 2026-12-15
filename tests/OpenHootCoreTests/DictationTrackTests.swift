@@ -1,0 +1,204 @@
+import OpenHootContracts
+import XCTest
+
+@testable import OpenHootKit
+
+final class DictationTrackTests: XCTestCase {
+    private func turn(_ start: Double, _ end: Double, _ text: String, from source: DictationSource = .microphone)
+        -> DictationTurn
+    {
+        DictationTurn(source: source, startSeconds: start, endSeconds: end, text: text)
+    }
+
+    func testCaptureStartNegotiatesStereoOnlyWhenRequested() throws {
+        let decoder = JSONDecoder()
+        let legacy = Data(#"{"type":"capture.start","kind":"dictation","id":"d"}"#.utf8)
+        guard case .dictationStart("d", false, false) = try decoder.decode(AppMessage.self, from: legacy)
+        else { return XCTFail("A legacy capture must receive mono samples") }
+        let dual = try JSONEncoder().encode(AppMessage.dictationStart(id: "d", sensitive: true, systemAudio: true))
+        guard case .dictationStart("d", true, true) = try decoder.decode(AppMessage.self, from: dual)
+        else { return XCTFail("The second channel and the sensitive flag must survive the wire") }
+        let mono = try JSONEncoder().encode(AppMessage.dictationStart(id: "d"))
+        XCTAssertNil((try JSONSerialization.jsonObject(with: mono) as? [String: Any])?["systemAudio"])
+    }
+
+    func testParagraphsSplitOnlyAfterThreeSecondsOrASourceChange() {
+        var assembler = DictationTurnAssembler()
+        let turns = assembler.append(
+            [
+                turn(0, 25, "第一句。"), turn(26, 27.1, "第二句。"), turn(30.1, 31, "继续。"),
+                turn(34 + 1.0 / 16_000, 35, "另起一段。"),
+                turn(34.5, 36, "这个我来。", from: .system), turn(36, 37, "好。"),
+            ], settledThrough: .infinity)
+        XCTAssertEqual(turns.map(\.text), ["第一句。第二句。继续。", "另起一段。", "这个我来。", "好。"])
+        XCTAssertEqual(turns.map(\.source), [.microphone, .microphone, .system, .microphone])
+    }
+
+    func testPendingTurnCanBePreviewedWithoutCommittingAnEarlyParagraphBreak() {
+        var assembler = DictationTurnAssembler()
+        XCTAssertTrue(assembler.append([turn(0, 2, "One.")], settledThrough: 5).isEmpty)
+        var preview = assembler
+        XCTAssertEqual(preview.append([turn(4, 5, "Two.")], settledThrough: .infinity).first?.text, "One. Two.")
+        XCTAssertEqual(assembler.append([turn(4, 5, "Three.")], settledThrough: 9).first?.text, "One. Three.")
+    }
+
+    func testUntimedRecognitionKeepsAReplyAndALongPauseInsideOneWindowInSpeakingOrder() {
+        let rate = AudioClip.sampleRate
+        let chunk = DictationChunk(
+            start: rate, freshStart: rate, end: 13 * rate, trailingOverlap: 0,
+            samples: Array(repeating: 0, count: 12 * rate))
+        let speech = [0..<rate, (2 * rate)..<(3 * rate), (6 * rate)..<(7 * rate), (11 * rate)..<(12 * rate)]
+        let micOnly = chunk.spokenPieces(speech, otherTrack: [])
+        XCTAssertEqual(micOnly.map { $0.chunk.start + $0.speech.lowerBound }, [rate, 12 * rate])
+        let reply = (2 * rate)..<(3 * rate)  // Absolute capture time between the first two microphone phrases.
+        let dual = chunk.spokenPieces(speech, otherTrack: [reply])
+        XCTAssertEqual(dual.map { $0.chunk.start + $0.speech.lowerBound }, [rate, 3 * rate, 12 * rate])
+        XCTAssertEqual(dual.flatMap { $0.chunk.samples }.count, chunk.samples.count)
+    }
+
+    func testWordTimingPaddingDoesNotHideAThreeSecondParagraphBreak() {
+        let rate = AudioClip.sampleRate
+        var track = DictationTranscriptTrack(source: .microphone)
+        let words = DictationRecognition(text: "Yes.", words: [.init(start: 0, end: 5 * rate, text: "Yes.")])
+        let first = DictationChunk(start: 0, freshStart: 0, end: 5 * rate, trailingOverlap: 0, samples: [])
+        let next = DictationChunk(
+            start: 5 * rate, freshStart: 5 * rate, end: 10 * rate, trailingOverlap: 0, samples: [])
+        let pieces =
+            track.accept(first, recognition: words, speech: 0..<(3 * rate))
+            + track.accept(next, recognition: words, speech: (rate + 1)..<(4 * rate))
+        var assembler = DictationTurnAssembler()
+        XCTAssertEqual(assembler.append(pieces, settledThrough: .infinity).map(\.text), ["Yes.", "Yes."])
+    }
+
+    func testHardCutSplicesSharedWordsButRetainsARepetitionAfterSilence() {
+        let rate = 16_000
+        var track = DictationTranscriptTrack(source: .microphone)
+        func chunk(_ start: Int, _ fresh: Int, _ end: Int, overlap: Int) -> DictationChunk {
+            DictationChunk(
+                start: start * rate, freshStart: fresh * rate, end: end * rate, trailingOverlap: overlap * rate,
+                samples: [])
+        }
+        let first = track.accept(
+            chunk(0, 0, 14, overlap: 2), recognition: .init(text: "先看这个设计风格"), speech: 0..<(14 * rate))
+        XCTAssertTrue(first.isEmpty)
+        let continued = track.accept(
+            chunk(12, 14, 20, overlap: 0), recognition: .init(text: "设计风格再决定。"), speech: 0..<(8 * rate))
+        let repeated = track.accept(
+            chunk(25, 25, 27, overlap: 0), recognition: .init(text: "再决定。"), speech: 0..<(2 * rate))
+        var assembler = DictationTurnAssembler()
+        XCTAssertEqual(
+            assembler.append(continued + repeated, settledThrough: .infinity).map(\.text), ["先看这个设计风格再决定。", "再决定。"])
+    }
+
+    private func audio(milliseconds: Int, pauses: [Range<Int>] = [], dc: Float = 0) -> [Float] {
+        let samplesPerMS = AudioClip.sampleRate / 1_000
+        var audio = Array(repeating: dc + 0.2, count: milliseconds * samplesPerMS)
+        for i in stride(from: 1, to: audio.count, by: 2) { audio[i] = dc - 0.2 }
+        for pause in [0..<20] + pauses {
+            let range = (pause.lowerBound * samplesPerMS)..<(pause.upperBound * samplesPerMS)
+            audio.replaceSubrange(range, with: repeatElement(dc, count: range.count))
+        }
+        return audio
+    }
+
+    func testDictationCutsAtTheFirstEligiblePauseAcrossArbitraryPacketSizes() {
+        let samples = audio(milliseconds: 12_000, pauses: [4_000..<4_800, 7_800..<8_600], dc: 0.25)
+        for packetSize in [517, samples.count] {
+            var chunker = DictationChunker(source: .system, cadence: nil)
+            var chunks: [DictationChunk] = []
+            for start in stride(from: 0, to: samples.count, by: packetSize) {
+                chunks += chunker.append(
+                    Array(samples[start..<min(start + packetSize, samples.count)]), finishing: false)
+            }
+            chunks += chunker.append([], finishing: true)
+            // The 4 s pause is held. The pause at 7.8 s reaches 480 ms at 8.28 s, with a midpoint at 8.04 s.
+            XCTAssertEqual(chunks.map(\.end), [8_040 * 16, samples.count])
+            XCTAssertEqual(chunks.map(\.trailingOverlap), [0, 0])
+        }
+    }
+
+    func testDictationPauseTakesSixHundredMillisecondsBeforeEightSeconds() {
+        var chunker = DictationChunker(source: .system, cadence: nil)
+        let samples = audio(milliseconds: 7_400, pauses: [6_000..<6_580, 6_800..<7_400])
+        XCTAssertEqual(chunker.append(samples, finishing: false).map(\.end), [7_100 * 16])
+        XCTAssertEqual(chunker.append([], finishing: true).map(\.end), [samples.count])
+    }
+
+    func testFourteenSecondWindowPrefersABreathOtherwiseCarriesTwoSecondsIntoTheNextDecode() throws {
+        let rate = AudioClip.sampleRate
+        var continuous = DictationChunker(source: .system, cadence: nil)
+        let hard = try XCTUnwrap(continuous.append(audio(milliseconds: 14_700), finishing: false).first)
+        XCTAssertEqual(hard.end, 14 * rate)
+        XCTAssertEqual(hard.trailingOverlap, 2 * rate)
+        let tail = try XCTUnwrap(continuous.append([], finishing: true).first)
+        XCTAssertEqual(tail.start, 12 * rate)
+        XCTAssertEqual(tail.freshStart, hard.end)
+        XCTAssertEqual(tail.end, 14_700 * 16)
+
+        var breathing = DictationChunker(source: .microphone, cadence: nil)
+        let breaths = audio(milliseconds: 14_000, pauses: [4_000..<4_800, 8_000..<8_200, 11_000..<11_320])
+        let cut = try XCTUnwrap(breathing.append(breaths, finishing: false).first)
+        XCTAssertEqual(cut.end, 11_160 * 16)
+        XCTAssertEqual(cut.trailingOverlap, 0)
+
+        var early = DictationChunker(source: .system, cadence: nil)
+        XCTAssertEqual(
+            early.append(audio(milliseconds: 14_000, pauses: [4_000..<4_800]), finishing: false).first?.end,
+            4_300 * 16)
+    }
+
+    func testStoppingJustAfterAHardCutDeliversTheShortTailWithItsOverlap() throws {
+        let rate = AudioClip.sampleRate
+        let speech = audio(milliseconds: 14_000)
+        var atCut = DictationChunker(source: .system, cadence: nil)
+        let first = try XCTUnwrap(atCut.append(speech, finishing: false).first)
+        XCTAssertEqual(first.trailingOverlap, 2 * rate)
+        var endedAtCut = atCut
+        XCTAssertTrue(endedAtCut.append([], finishing: true).isEmpty)
+
+        for count in [rate / 5, 1] {
+            var recording = atCut
+            let ending = Array(repeating: Float(0.1), count: count)
+            XCTAssertTrue(recording.append(ending, finishing: false).isEmpty)
+            let tail = try XCTUnwrap(recording.append([], finishing: true).first)
+            XCTAssertEqual(tail.start, first.end - first.trailingOverlap)
+            XCTAssertEqual(tail.freshStart, first.end)
+            XCTAssertEqual(tail.end, first.end + count)
+            XCTAssertEqual(tail.trailingOverlap, 0)
+            XCTAssertTrue(tail.samples.elementsEqual(speech.suffix(first.trailingOverlap) + ending))
+            XCTAssertTrue(recording.append([], finishing: true).isEmpty)
+        }
+    }
+
+    func testOverlappingTimedWordsJoinAtTheirSharedWordDespiteSlightTimestampDrift() {
+        let first = DictationChunk(start: 0, freshStart: 0, end: 224_000, trailingOverlap: 32_000, samples: [])
+        let next = DictationChunk(start: 192_000, freshStart: 224_000, end: 256_000, trailingOverlap: 0, samples: [])
+        var track = DictationTranscriptTrack(source: .system)
+        var pieces = track.accept(
+            first,
+            recognition: .init(
+                text: "Hello again",
+                words: [
+                    .init(start: 185_000, end: 192_000, text: "Hello"),
+                    .init(start: 204_000, end: 213_000, text: "again"),
+                ]), speech: 185_000..<213_000)
+        pieces += track.accept(
+            next,
+            recognition: .init(
+                text: "again everyone.",
+                words: [
+                    .init(start: 13_000, end: 23_000, text: "again"),
+                    .init(start: 33_000, end: 50_000, text: "everyone."),
+                ]), speech: 13_000..<50_000)
+        var assembler = DictationTurnAssembler()
+        XCTAssertEqual(assembler.append(pieces, settledThrough: .infinity).map(\.text), ["Hello again everyone."])
+    }
+
+    func testPlaybackCopyDoesNotBecomeASecondSpeakerAndALaterReplySurvives() {
+        var echo = DictationEcho()
+        let remote = turn(1, 3, "Let's check the first paragraph.", from: .system)
+        XCTAssertTrue(echo.isPlayback(turn(1.1, 3.1, remote.text), system: [remote]))
+        XCTAssertFalse(echo.isPlayback(turn(3.1, 5, remote.text), system: [remote]))
+        XCTAssertFalse(echo.isPlayback(turn(1.1, 3, "I have a different question."), system: [remote]))
+    }
+}

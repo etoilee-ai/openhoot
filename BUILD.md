@@ -1,0 +1,117 @@
+# Build OpenHoot from source
+
+See [installation instructions](docs/guides/release-install.md) for packaged builds. To change the app or the website, start with a Git checkout. The build uses Git to identify the source revision.
+
+## Prerequisites
+
+| Target | Tools |
+| --- | --- |
+| Both | Git, Node.js 24 and pnpm 12.11.2, as pinned in [package.json](package.json) |
+| Mac app, core or connectors | macOS 15 or later, the macOS SDK and Swift 6 from Xcode or its Command Line Tools, CMake 3.21 or later and `pkg-config` |
+| Website | No Mac or Swift toolchain required. The website is optional for Mac development. |
+
+If you already use Homebrew on macOS, `brew install cmake pkgconf` provides CMake and `pkg-config`. The [contributing guide](CONTRIBUTING.md#lint-and-formatting) lists tools for code checks.
+
+## Get the source
+
+```sh
+git clone https://github.com/etoilee-ai/openhoot.git
+cd openhoot
+pnpm install --frozen-lockfile
+```
+
+Use your fork’s URL if you plan to contribute from a fork. Run the remaining commands from the repository root. One [pnpm lockfile](pnpm-lock.yaml) covers all four packages. The Mac app and its helper share one [Swift package](Package.swift).
+
+## Mac app
+
+### First build
+
+```sh
+OPENHOOT_SIGN_IDENTITY=- pnpm build:desktop
+open output/OpenHoot.app
+```
+
+The first build downloads Swift dependencies and checks the pinned source archives for [transcribe.cpp](scripts/lib/prepare-transcribe.cmake) and [llama.cpp](scripts/lib/prepare-polish.cmake). Before going offline, make sure a [compatible model](README.md#speech-models) is installed on your Mac. The website is independent of this build.
+
+The build produces **OpenHoot Dev** in `output/OpenHoot.app` and `output/openhoot-macos-<arch>.zip` for the current architecture. The `-` selects an ad hoc signature for local use. It does not create a signing certificate or submit the app for notarization. macOS may ask for permissions again after a rebuild.
+
+To check the archive without opening the app, run `pnpm check:package` after the build. The check moves a copy to a temporary path, verifies its resources and signature, and starts and stops the bundled helper.
+
+### Daily development
+
+```sh
+pnpm dev
+```
+
+This command quits the app built from this checkout, waits for its helper, then rebuilds and opens OpenHoot Dev. It runs once per invocation. Save any work in that copy before restarting it.
+
+Local builds normally use **OpenHoot Dev Local Signing** in the default keychain. macOS may ask to use its private key. Keeping the same signing identity helps OpenHoot Dev retain its macOS permissions across builds.
+
+To reuse an existing development certificate across checkouts, find its 40-character SHA-1 fingerprint with `security find-identity -p codesigning`. Save only that fingerprint in `~/Library/Application Support/OpenHoot Dev/signing/identity.sha1` on your Mac. The build stops if the selected identity is missing from the default keychain. Remove the file to restore automatic selection. Changing certificates may require granting macOS permissions again.
+
+For one build, `OPENHOOT_DEV_APP_SIGN_IDENTITY` overrides the selection for the development app. `OPENHOOT_SIGN_IDENTITY` takes precedence for the app and its helpers. Set it to `-` for an ad hoc build.
+
+| Default | Installed OpenHoot | OpenHoot Dev |
+| --- | --- | --- |
+| macOS app identifier | `ai.adastralab.openhoot` | `ai.adastralab.openhoot.dev` |
+| Data | `~/.openhoot` | `~/.openhoot-dev/<hash>`, based on the app path |
+| Models and dictation preferences | `~/.openhoot/models/` | `~/.openhoot-dev/models/`, shared across development builds |
+| Local helper port | `47601` | Assigned by macOS |
+
+Both builds use the same default shortcut. Quit one before testing the other. To disable local request logging during development, run the following command.
+
+```sh
+OPENHOOT_TRACE_REQUESTS=0 pnpm dev
+```
+
+See [desktop settings](.env.example) and [local records](docs/guides/usage.md#local-data). Keep existing data directories intact.
+
+### Test onboarding from the beginning
+
+**This resets permissions and settings for every OpenHoot Dev copy on this Mac under your account.** Save your work and quit Dev copies from other checkouts. For routine development, use `pnpm dev` to keep your setup.
+
+```sh
+pnpm dev:onboarding
+```
+
+The command stops this checkout’s Dev app, builds it and verifies the development identity before resetting anything. It opens the rebuilt app on the first setup step so you can grant permissions again.
+
+As on [first launch](docs/guides/usage.md#first-launch), OpenHoot checks installed and cached models and normally downloads missing recommendations automatically.
+
+The reset preserves partial downloads. If any remain, setup waits for your choice. Click the model button at the top of setup and open **Advanced… → Incomplete installations**. For models still available to download, choose **Resume & use**. OpenHoot can reuse compatible files for the current model revision. A download from an older app build or model revision may start over. [More about model downloads](docs/guides/usage.md#download-in-openhoot)
+
+- macOS forgets privacy decisions and app preferences for `ai.adastralab.openhoot.dev`, including shortcuts, onboarding progress and usage totals. The Dev app also removes its **Launch OpenHoot at login** registration if present.
+- Under `~/.openhoot-dev/` and its per-build data directories, OpenHoot clears model selections, dictation settings, the download resume marker and saved agent choices. It moves each active `.env` into a private `.before-onboarding.*` directory next to it and prints the backup path.
+- Downloaded models, history, tasks, external agent logins and signing keys stay in place. The installed app and older apps keep their own settings and permissions.
+
+The command stops if it finds another running Dev copy, a linked settings path or a custom home or port override. For an inspection that leaves permission decisions intact and disables the microphone, see [manual checks](docs/guides/validation.md#manual-checks).
+
+### Work on one native module
+
+Use the repository wrapper for Swift Package Manager commands. It prepares the native libraries and keeps build products under `output/swift/`.
+
+```sh
+bash scripts/check.sh architecture
+bash scripts/lib/swift.sh test --filter OnboardingTests
+```
+
+Replace `OnboardingTests` with the suite you changed. The [core](packages/core/README.md) and [connectors](packages/connectors/README.md) guides cover individual build targets.
+
+## Website
+
+```sh
+pnpm dev:website
+```
+
+Open the local URL printed by Next.js. For a production build, run `pnpm build:website`. It writes to `packages/website/.next/`. The root `pnpm build` builds both products and requires macOS.
+
+## Troubleshooting
+
+| Symptom | Next step |
+| --- | --- |
+| Swift cannot find the SDK | Check `xcode-select -p` and `swift --version`. If the command line tools are missing, run `xcode-select --install`. |
+| CMake or `openhoot-transcribe` is missing | Check `cmake --version` and `pkg-config --version`, then retry through `bash scripts/lib/swift.sh`. The wrapper sets up the native library search path. |
+| The build reports that the source changed | Let edits and Git operations finish, then rebuild. The packager checks that the source stayed consistent during the build. |
+| OpenHoot Dev opens only in the menu bar | Choose **Open main window** from the menu bar icon. The app remembers when you complete onboarding. |
+
+[Contributing](CONTRIBUTING.md) · [Validation](docs/guides/validation.md) · [Release process](docs/guides/release.md)

@@ -1,0 +1,7 @@
+**/node_modules/
+**/.next/
+output/
+packages/desktop/src/OpenHootPageRendering/Resources/
+packages/website/next-env.d.ts
+packages/website/public/
+pnpm-lock.yaml

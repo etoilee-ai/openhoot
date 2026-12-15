@@ -1,0 +1,170 @@
+import Foundation
+import NaturalLanguage
+import OpenHootKit
+import OpenHootModelLibrary
+import OpenHootPorts
+import OpenHootSupport
+
+extension LocalSpeech {
+    /// Prepare the same installed models the next dictation will select.
+    package func prepareDictation() {
+        let models = DictationModels(selection: try? selected(), library: library)
+        transcriptionWarmup.update(models.transcription) { [provider, fallback = models.fallback] target in
+            try await provider.prepare(target, fallback: fallback)
+        }
+        polishWarmup.update(models.polishPreference(in: library), load: polisher.prepare)
+    }
+
+    /// Snapshot all dictation choices together. Other capture modes keep their own stream and timing.
+    package func dictation(
+        sensitive: Bool, systemAudio: Bool = false
+    ) throws -> DictationCapture {
+        let selection = try selected()
+        let models = DictationModels(selection: selection, library: library)
+        let settings = models.settings
+        guard let transcription = models.transcription else {
+            // An unreadable reset can hide an installed recognizer. Installing
+            // another model cannot resolve the interrupted preference change.
+            var detail = selection.resetError
+            if case .failure(let error) = models.preferences { detail = error.localizedDescription }
+            if let detail { throw CoreFailure(Self.problem(DictationSettingsError(detail: detail))) }
+            throw CoreFailure(Self.problem(ModelSelectionError(language: settings.language.code)))
+        }
+        let stream = LocalSpeechStream(
+            model: transcription.model, useMetal: transcription.useGPU, provider: provider,
+            dictationSpeed: settings.liveTextSpeed, systemAudio: systemAudio, fallback: models.fallback)
+        if sensitive || settings.polish == .off { return (stream, nil) }
+        let operation = Result { () throws -> PolishDictation? in
+            _ = try models.preferences.get()
+            switch settings.polish {
+            case .off: return nil
+            case .codex, .claude: return nil
+            case .local, .recommended:
+                return localPolisher(models)
+            }
+        }
+        if case .success(nil) = operation { return (stream, nil) }
+        let budget: Duration = .seconds(30)
+        return (
+            stream,
+            { text in
+                guard let polish = try operation.get() else { return nil }
+                let call = Task { try await polish(text) }
+                let timer = Task {
+                    try await Task.sleep(for: budget)
+                    call.cancel()
+                }
+                defer { timer.cancel() }
+                return try await withTaskCancellationHandler {
+                    try await call.value
+                } onCancel: {
+                    call.cancel()
+                }
+            }
+        )
+    }
+
+    private func localPolisher(_ models: DictationModels) -> PolishDictation? {
+        if models.settings.polish == .recommended && models.availablePolish.isEmpty { return nil }
+        let selected = models.polishModel()
+        var prepared: (@Sendable (String) async throws -> String)?
+        if let selected {
+            Task { [polisher] in
+                prepared = try? await polisher.prepareCapture(
+                    .init(selected, useGPU: models.polishGPU), prompt: models.settings.prompts[selected.id])
+            }
+        }
+        return { [polisher] text in
+            if let prepared { return try await prepared(text) }
+            let model =
+                selected ?? models.polishModel(detected: NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue)
+            guard let model else { return nil }
+            return try await polisher.run(
+                model: model, useGPU: models.polishGPU, text: text, prompt: models.settings.prompts[model.id])
+        }
+    }
+}
+
+private struct DictationModels {
+    let preferences: Result<DictationSettings, Error>
+    let settings: DictationSettings
+    let transcription: LocalModelConfiguration?
+    let fallback: LocalTranscriptionProvider.Fallback?
+    let availablePolish: [LocalSpeechModel]
+    let polishGPU: Bool
+
+    init(selection: SpeechModelLibrary.Selection?, library: SpeechModelLibrary) {
+        preferences = Result { try library.dictationSettings() }
+        settings = (try? preferences.get()) ?? DictationSettings()
+        let language = settings.language
+        let model = selection?.dictationRecognizer(for: language) { library.location(for: $0) != nil }
+        fallback = { rejected in
+            selection?.dictationRecognizer(
+                for: language, installed: { library.location(for: $0) != nil }, rejecting: rejected)
+        }
+        let useGPU = (selection ?? .init()).gpuAccelerationEnabled
+        transcription = model.map { LocalModelConfiguration($0, useGPU: useGPU) }
+        availablePolish =
+            settings.polish == .recommended
+            ? LocalSpeechModel.polishCatalog.filter { library.location(for: $0) != nil } : []
+        polishGPU = useGPU
+    }
+
+    var polishLanguage: String? {
+        let hint = transcription?.model.language
+        return settings.language.code ?? (hint == "auto" ? nil : hint)
+    }
+
+    func polishPreference(in library: SpeechModelLibrary) -> LocalPolishProvider.Preference {
+        if let model = polishModel(), library.location(for: model) != nil {
+            return .selected(.init(model, useGPU: polishGPU))
+        }
+        if (try? preferences.get().polish) == .recommended, polishLanguage == nil, !availablePolish.isEmpty {
+            return .onDemand
+        }
+        return .disabled
+    }
+
+    func polishModel(detected: String? = nil) -> LocalSpeechModel? {
+        switch try? preferences.get().polish {
+        case .local(let id): return LocalSpeechModel.polishCatalog.first { $0.id == id }
+        case .recommended:
+            guard let language = polishLanguage ?? detected else { return nil }
+            return DictationSettings.rankedPolish(for: language).first(where: availablePolish.contains)
+        default: return nil
+        }
+    }
+}
+
+/// Coalesce repeated notifications during verification and cancel a superseded load.
+@MainActor
+final class ModelWarmup<Target: Equatable & Sendable> {
+    private(set) var target: Target
+    private var task: Task<Void, Never>?
+
+    init(_ initialTarget: Target) { target = initialTarget }
+
+    func update(_ next: Target, load: @escaping @Sendable (Target) async throws -> Void) {
+        if task != nil, target == next { return }
+        task?.cancel()
+        target = next
+        task = Task {
+            try? await load(next)
+            if !Task.isCancelled { task = nil }
+        }
+    }
+
+    func cancel() { task?.cancel() }
+}
+
+private struct DictationSettingsError: LocalizedError {
+    let detail: String
+    var errorDescription: String? { "Could not read dictation settings. \(detail)" }
+}
+
+struct ModelSelectionError: LocalizedError {
+    let language: String?
+    var errorDescription: String? {
+        language.map { "Install a dictation model for \($0) in Settings." } ?? "Install a dictation model in Settings."
+    }
+}

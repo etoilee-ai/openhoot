@@ -1,0 +1,474 @@
+import AppKit
+import Carbon.HIToolbox
+import OpenHootContracts
+import OpenHootDesktop
+import OpenHootInterface
+import OpenHootPresentation
+import OpenHootTelemetry
+import OpenHootViews
+
+/// Coordinates the local microphone and dictation session with the helper.
+extension AppController {
+
+    /// The capsule shows dictation and spoken requests. Only spoken tasks also appear on the island.
+    private func setCapturing(_ on: Bool) {
+        capturing = on
+        // A capture that ended before its wake leaves nothing for a later wake to skip.
+        if !on { startSounded = false }
+        model.setCapturing(on && !dictating)
+        guard !dictating else { return }
+        if on {
+            // A double press can replace a provisional dictation with a task on the same microphone.
+            dictationAttempt = nil
+            openHootTaskWake = nil
+            typingOpenHootTaskInput = nil
+            dictation.begin(.task)
+        } else if dictation.kind == .task {
+            // Only a capsule still listening leaves: one turning waits for its result, and a
+            // result already showing (copied, nothing to do) keeps its time, as when an input
+            // typed at an endpoint is copied just before the core stops listening.
+            if dictation.phase == .listening, model.receivingRequest {
+                dictation.handling()
+            } else if dictation.phase == .listening {
+                dictation.hide()
+            }
+        }
+    }
+
+    func holdOpenHootTask() {
+        guard !dictating, captureAudio != nil else { return }
+        if holdOnTaskStart != nil {
+            holdOnTaskStart = true
+        } else if capturing {
+            client.send(.openHootTaskHold)
+        }
+    }
+
+    func toggleCapture(trigger: ActivityOverlayModel.CaptureTrigger, origin: CaptureOrigin? = nil) {
+        guard !mainWindow.showsOnboarding else { return }
+        if capturing && dictating { return finishDictation() }
+        clearCaptureProblem()
+        refreshProblem()
+        switch model.captureControl(for: trigger) {
+        case .stopping: return
+        case .stopAttached:
+            // Only the connection that started this recording can feed it audio.
+            model.requestedCaptureStop()
+            client.send(.captureStop)
+            return
+        case .stopLocal:
+            // The island says it got the request before anything else can take it.
+            model.requestEnded()
+            stopCapture(tellCore: true)
+            return
+        case .start:
+            // A permission prompt or a finishing dictation still belongs to the previous request.
+            guard captureAudio == nil, !(dictating && dictation.phase == .finishing) else { return }
+        }
+        guard !lacksSpeechModel(), !lacksAgent() else { return }
+        if model.connected {
+            startCapture(origin: origin)
+        } else {
+            connectionProblem =
+                connectionProblem ?? AppText("还没连上核心，正在重试", "Connecting to the core. Retrying.")
+            refreshProblem()
+        }
+    }
+
+    /// An unavailable model keeps the microphone off. The island opens transcription settings for recovery.
+    func lacksSpeechModel(forDictation: Bool = false) -> Bool {
+        guard let notice = speechModels.captureNotice(forDictation: forDictation) else { return false }
+        captureProblem = notice.message
+        captureProblemAction = ActivityOverlayModel.IslandAction(label: notice.action) {
+            [weak self] in
+            self?.endLaunch(ready: false)
+            self?.mainWindow.showSettings(.transcription)
+        }
+        refreshProblem()
+        return true
+    }
+
+    /// Both roles need a selected local CLI. Loading a saved choice never starts that CLI.
+    func lacksAgent() -> Bool {
+        guard model.connected else { return false }
+        if let snapshot = model.executors, AgentSetup.ready(snapshot, intent: intentModels.agent) {
+            return false
+        }
+        let action = ActivityOverlayModel.IslandAction(label: AppText("AI 订阅", "AI subscription")) {
+            [weak self] in
+            self?.endLaunch(ready: false)
+            self?.mainWindow.showSettings(.subscription)
+        }
+        model.inform(
+            AppText("使用语音助手前，请先连接本机 Agent", "Connect a local agent to use Voice Assistant"), action: action)
+        return true
+    }
+
+    /// Do not acquire a second microphone for a recording owned by another connection.
+    func updateIdleReplyInput() {
+        guard captureAudio == nil, !mainWindow.showsOnboarding else { return }
+        spokenReply.input = microphone.isPhysicalMicrophone && !model.core.isCapturing ? .idle : .unavailable
+    }
+
+    /// The helper can end a local capture. A recording already in progress on attach is observable
+    /// from Home, but receiving a snapshot or a later update never opens a microphone for it.
+    func follow(_ state: CoreState) {
+        updateIdleReplyInput()
+        if awaitingHandoffWake, state.source == .microphone {
+            guard state.isCapturing, state.wakeID != nil else { return }
+            awaitingHandoffWake = false
+        }
+        if state.isCapturing {
+            if capturing { coreAcknowledgedCapture = true }
+        } else if state.capture == .off {
+            // A start is never resent here: the core accepts it while the previous capture is
+            // still finishing, so an `off` before its answer is that capture ending, not a refusal.
+            if capturing, coreAcknowledgedCapture {
+                shortcutListeningEnded()
+                stopCapture(tellCore: false)
+            }
+        }
+        if capturing, !dictating, dictation.kind == .task {
+            if let wake = state.wakeID { openHootTaskWake = wake }
+            // The person finished the request at an endpoint: the capsule turns while it is
+            // handled, and listens again if they go on while the core still listens.
+            if state.capture == .on, state.requestHeard == true {
+                dictation.handling()
+            } else if state.capture == .on, state.wakeID != nil {
+                dictation.listenAgain()
+            }
+        }
+        if state.capture == .stopping, capturing, coreAcknowledgedCapture {
+            // The core ended the capture it confirmed (a spoken task at its request's pause): the
+            // microphone closes now, not after the final detection, and a press to end it right
+            // after starts nothing.
+            shortcutListeningEnded()
+            stopCapture(tellCore: false)
+        }
+    }
+
+    private func shortcutListeningEnded() {
+        let binding = hotkey.shortcuts[dictating ? .openHootInput : .openHootTask]
+        shortcutGesture.listeningEnded(
+            at: ProcessInfo.processInfo.systemUptime,
+            trigger: hotkey.shortcuts.trigger(for: binding.physical))
+    }
+
+    private func sendTaskScreen(generation: Int, origin: CaptureOrigin) {
+        guard connectors.computerUse?.connected == true else { return }
+        Task { @MainActor [weak self] in
+            await TaskScreenReader.send(from: origin) {
+                self?.captureGeneration == generation && self?.connectors.computerUse?.connected == true
+            } send: { screen, image in
+                guard let self else { return }
+                self.client.send(.openHootTaskScreen(screen, image: image))
+                if image == nil {
+                    self.screenReadGeneration = generation
+                    self.updateWatchingScreen()
+                }
+            }
+        }
+    }
+
+    /// A spoken task can write only to the field captured at the first press.
+    func typeOpenHootTaskInput(_ text: String, wakeID: String) {
+        let target = taskInputTargets.take(wakeID)
+        guard target != .cancelled else { return }
+        // The capsule turning for this request ends as dictation's does.
+        let turning = turnsFor(wakeID)
+        if turning { typingOpenHootTaskInput = wakeID }
+        Task { [weak self] in
+            guard let outcome = await TextInsertion.deliverTask(text, to: target), let self else { return }
+            // Private copies, including unverified destinations, stay out of History.
+            if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID) }
+            if self.typingOpenHootTaskInput == wakeID { self.typingOpenHootTaskInput = nil }
+            let hasCapsule = turning && self.turnsFor(wakeID)
+            switch outcome {
+            case .inserted, .unconfirmedPaste:
+                if hasCapsule { self.dictation.hide() }
+            case .copied, .copiedPrivately:
+                if hasCapsule {
+                    self.dictation.show(.copied)
+                } else {
+                    self.model.inform(AppText("已复制到剪贴板", "Copied to clipboard"))
+                }
+            case .copyFailed:
+                if hasCapsule {
+                    self.dictation.show(.deliveryFailed)
+                } else {
+                    self.model.inform(AppText("未能写入或复制到剪贴板", "Couldn’t insert or copy to the clipboard"))
+                }
+            }
+        }
+    }
+
+    /// Whether the capsule turns for this spoken task's request.
+    private func turnsFor(_ wakeID: String) -> Bool {
+        dictation.kind == .task && dictation.phase == .finishing && openHootTaskWake == wakeID
+    }
+
+    /// What came of the request the spoken task's capsule turns for: its agent
+    /// task, or the quick result shown for it, appears on the island and the capsule leaves;
+    /// something handled without a new task (an answer to a question, a cancel) leaves it too;
+    /// nothing to do says so in the capsule. Typed text ends it when typed. A capture that ends
+    /// with none of these failed, and the island reports the problem.
+    func followOpenHootTaskRequest(_ message: CoreMessage) {
+        guard let wake = openHootTaskWake, turnsFor(wake), typingOpenHootTaskInput != wake else { return }
+        switch message {
+        case .cue(_, _, let wakeID?) where wakeID == wake:
+            dictation.hide()
+        case .openHootTaskEnded(let wakeID, let dispatched) where wakeID == wake:
+            if dispatched { dictation.hide() } else { dictation.show(.unheard) }
+        case .state(let state) where state.capture == .off:
+            dictation.show(.failed)
+        default: break
+        }
+    }
+
+    /// Esc while a spoken task listens or its request is handled: nothing is
+    /// dispatched or typed, and the capsule just leaves, as for dictation.
+    func cancelOpenHootTask() {
+        guard dictation.kind == .task, !dictation.practice, typingOpenHootTaskInput == nil,
+            dictation.phase == .listening || dictation.phase == .finishing
+        else { return }
+        taskInputTargets.cancel(captureID: dictation.id, wakeID: openHootTaskWake)
+        dictation.hide()
+        removeEscapeMonitor()
+        model.openHootTaskCancelled()
+        if capturing, !dictating {
+            stopCapture(tellCore: true, discard: true)
+            // The core may have ended the capture at the request's pause before the stop reaches
+            // it; the wake names the request in either state.
+            if let wake = openHootTaskWake { client.send(.cancelFinishingOpenHootTask(wakeID: wake)) }
+        } else if let wake = openHootTaskWake {
+            client.send(.cancelFinishingOpenHootTask(wakeID: wake))
+        }
+    }
+
+    /// The island's eyes come and go with the capsule of the spoken task that read the screen, and Esc
+    /// with the capsule.
+    func followCapsule() {
+        withObservationTracking {
+            _ = dictation.visible
+            _ = dictation.kind
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.updateWatchingScreen()
+                // Esc means something only while the capsule is up.
+                if !self.dictation.visible { self.removeEscapeMonitor() }
+                self.followCapsule()
+            }
+        }
+    }
+
+    private func updateWatchingScreen() {
+        model.watchScreen(
+            screenReadGeneration == captureGeneration && dictation.visible
+                && dictation.kind == .task)
+    }
+
+    func startCapture(
+        dictation: Bool = false, continuing: CaptureAudioSession? = nil, origin: CaptureOrigin? = nil
+    ) {
+        guard !mainWindow.showsOnboarding else { return }
+        if continuing == nil {
+            if origin == nil { shortcutGesture.cancelPending() }
+            captureOrigin = origin ?? .current()
+        }
+        guard let origin = captureOrigin else { return }
+        stopSystemDictationAudio(deliverTail: false)
+        let systemAudio =
+            dictation && UserDefaults.standard.bool(forKey: AppPreferences.dictationSystemAudioKey)
+        dictating = dictation
+        captureGeneration += 1
+        let generation = captureGeneration
+        holdOnTaskStart = dictation ? nil : false
+        coreAcknowledgedCapture = false
+        awaitingHandoffWake = continuing != nil
+        let session = continuing ?? microphone.capture()
+        captureAudio = session
+        spokenReply.input = microphone.isPhysicalMicrophone ? .capture : .unavailable
+        // The first tap ever is answered by the system's permission prompt; until the user answers it,
+        // the island says what it is waiting for instead of pretending to listen.
+        let asksFirst = !session.running && session.needsPermissionPrompt
+        if asksFirst {
+            model.show(
+                hint: AppText(
+                    "第一次采集需要麦克风权限，请在系统弹窗里允许",
+                    "Allow microphone access in the system prompt to start your first capture."))
+        } else {
+            setCapturing(true)
+            if continuing == nil { captureStateChanged(true) }
+        }
+        Task {
+            let allowed = if session.running { true } else { await session.authorize() }
+            guard generation == captureGeneration else { return }
+            model.show(hint: nil)
+            guard allowed else {
+                captureProblemAction = ActivityOverlayModel.IslandAction(
+                    label: AppText("打开系统设置", "Open System Settings")
+                ) {
+                    if let url = URL(
+                        string:
+                            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+                    ) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                abandonCapture(
+                    tellCore: false,
+                    problem: AppText(
+                        "没有麦克风权限，采集不了", "Microphone permission is required to capture audio."))
+                return
+            }
+            if asksFirst {
+                setCapturing(true)
+                captureStateChanged(true)
+            }
+            // A second press during authorization can turn this capture into a spoken task.
+            if dictating {
+                // A later focus change must never relax the original field's privacy.
+                let sensitive = await origin.privacy.requiresPrivateDictation
+                guard generation == captureGeneration, dictating else { return }
+                sensitiveDictation = sensitive ? self.dictation.id : nil
+                dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
+                client.send(.dictationStart(id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio))
+                if systemAudio {
+                    let audio = SystemDictationAudio(
+                        output: { [weak self] packet in
+                            guard let self, generation == captureGeneration, capturing else { return }
+                            client.sendAudio(packet)
+                        },
+                        failure: { [weak self] problem in
+                            guard let self, generation == captureGeneration else { return }
+                            abandonCapture(tellCore: true, problem: problem.message, discard: true)
+                        })
+                    systemDictationAudio = audio
+                    audio.start()
+                }
+            } else {
+                taskInputTargets.begin(captureID: self.dictation.id, origin: origin)
+                client.send(.openHootTaskStart(id: self.dictation.id))
+                if holdOnTaskStart == true { client.send(.openHootTaskHold) }
+                holdOnTaskStart = nil
+                // Esc cancels it, as it cancels dictation.
+                installEscapeMonitor()
+                sendTaskScreen(generation: generation, origin: origin)
+            }
+            do throws(AudioSourceError) {
+                try session.listen(
+                    meter: meter,
+                    onFrame: { [weak self] frame in
+                        self?.forward(frame, generation: generation)
+                    },
+                    onFailure: { [weak self] problem in
+                        self?.captureAudioFailed(problem, generation: generation)
+                    })
+            } catch {
+                captureAudioFailed(error, generation: generation)
+                return
+            }
+            try? await Task.sleep(for: .seconds(Self.startAcknowledgeTimeout))
+            if generation == captureGeneration, !coreAcknowledgedCapture {
+                abandonCapture(
+                    tellCore: true,
+                    problem: model.core.problemText
+                        ?? AppText("核心没有开始采集", "The core did not start capturing."))
+            }
+        }
+    }
+
+    private func captureAudioFailed(_ problem: AudioSourceError, generation: Int) {
+        guard generation == captureGeneration else { return }
+        captureProblemAction = SettingsPage.microphoneRecoveryAction(for: problem.reason) { [weak self] page in
+            self?.endLaunch(ready: false)
+            self?.mainWindow.showSettings(page)
+        }
+        abandonCapture(tellCore: true, problem: problem.message)
+    }
+
+    private func forward(_ frame: SampledAudioFrame, generation: Int) {
+        guard generation == captureGeneration, capturing, model.core.source == .microphone
+        else {
+            return
+        }
+        spokenReply.captured(frame)
+        if let systemDictationAudio {
+            systemDictationAudio.microphone(frame)
+        } else {
+            client.sendAudio(frame.bytes)
+        }
+    }
+
+    func stopSystemDictationAudio(deliverTail: Bool) {
+        let audio = systemDictationAudio
+        systemDictationAudio = nil
+        audio?.stop(deliverTail: deliverTail)
+    }
+
+    /// Session state for the crash sentinel and App resource samples while a capture runs.
+    private func captureStateChanged(_ capturing: Bool) {
+        sentinel.update(state: capturing ? "capturing" : "idle")
+        resourceSampling?.cancel()
+        resourceSampling = nil
+        guard capturing else { return }
+        let log = runtimeLog!
+        resourceSampling = Task {
+            var sampler = ResourceSampler()
+            _ = sampler.sample()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { return }
+                let sample = sampler.sample()
+                var values: [String: LogValue] = ["rss_mb": .double(sample.rssMB)]
+                if let cpu = sample.cpuPercent { values["cpu_pct"] = .double(cpu) }
+                log.record(.resourceSampled, values)
+            }
+        }
+    }
+
+    /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
+    func stopCapture(tellCore: Bool, discard: Bool = false) {
+        if tellCore, !discard, let systemDictationAudio, !systemDictationAudio.isRecording {
+            abandonCapture(
+                tellCore: true,
+                problem: AppText(
+                    "系统音频尚未开始录制，请确认录音权限后重新开始语音输入",
+                    "System audio hadn't started. Check recording permission and start dictation again."),
+                discard: true)
+            return
+        }
+        if dictating, capturing {
+            if dictation.phase == .listening { dictation.finishing() }
+            if dictation.phase == .finishing { awaitDictationEnd() }
+        }
+        stopSystemDictationAudio(deliverTail: tellCore && !discard)
+        captureGeneration += 1
+        awaitingHandoffWake = false
+        holdOnTaskStart = nil
+        // A start the core never confirmed must not be credited to a capture joined later.
+        if capturing { captureStateChanged(false) }
+        setCapturing(false)
+        model.show(hint: nil)
+        captureAudio?.stop()
+        captureAudio = nil
+        captureOrigin = nil
+        updateIdleReplyInput()
+        if tellCore {
+            model.requestedCaptureStop()
+            client.send(discard ? .dictationDiscard : .captureStop)
+        }
+    }
+
+    private func abandonCapture(tellCore: Bool, problem: AppText, discard: Bool = false) {
+        if dictating {
+            dictationAttempt?.finish(.captureFailed)
+            dictation.hide()
+            removeEscapeMonitor()
+        }
+        stopCapture(tellCore: tellCore, discard: discard)
+        captureProblem = problem
+        refreshProblem()
+    }
+}

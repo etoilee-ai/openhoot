@@ -1,0 +1,13 @@
+{
+  "name": "@openhoot/core",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@openhoot/connectors": "workspace:*"
+  },
+  "scripts": {
+    "dev": "bash ../../scripts/lib/swift.sh run OpenHootCore",
+    "build": "bash ../../scripts/lib/swift.sh build -c release --product OpenHootCore",
+    "check": "bash ../../scripts/check.sh"
+  }
+}

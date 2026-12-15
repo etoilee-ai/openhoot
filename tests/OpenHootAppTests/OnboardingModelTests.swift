@@ -1,0 +1,378 @@
+import OpenHootDesktop
+import OpenHootInterface
+import OpenHootPresentation
+import XCTest
+
+@testable import OpenHootModelLibrary
+@testable import OpenHootViews
+
+@MainActor
+final class OnboardingModelTests: XCTestCase {
+    private struct Fixture {
+        let home: URL
+        let name: String
+        let defaults: UserDefaults
+        let library: SpeechModelLibrary
+        let session: URLSession
+
+        init(language: String = "zh-Hans", replies: [ModelDownloadFixture.Reply] = []) throws {
+            let name = "openhoot.setup.\(UUID().uuidString)"
+            self.name = name
+            home = FileManager.default.temporaryDirectory.appending(path: name)
+            defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+            library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "hub"), systemLanguages: [language])
+            session = ModelDownloadFixture.session(replies)
+        }
+
+        @MainActor
+        func launch(onboarding: Bool = true) -> TranscriptionModels {
+            let models = TranscriptionModels(library: library, session: session)
+            models.prepareForLaunch(onboarding: onboarding, defaults: defaults)
+            return models
+        }
+
+        func close() {
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: home)
+        }
+    }
+
+    private func waitForIdle(_ models: TranscriptionModels) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while models.busyID != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNil(models.busyID)
+    }
+
+    func testAutomaticSpeechStartsOnceAndResumesAfterLeavingSetup() async throws {
+        let fixture = try Fixture(language: "en-US", replies: [.init("a"), .init("", status: 503)])
+        defer { fixture.close() }
+        let models = fixture.launch()
+        let id = try XCTUnwrap(DictationLanguage.recommendedASR(for: "en"))
+        XCTAssertEqual(models.busyID, id)
+        XCTAssertEqual(models.setupStatus, .downloading(0))
+        try await waitForIdle(models)
+        XCTAssertEqual(models.setupStatus, .failed)
+        XCTAssertEqual(models.partialDownloadIDs, [id])
+        XCTAssertNil(models.selectionID)
+        XCTAssertEqual(fixture.library.resumingDownload(), id)
+        // Earlier first-run downloads store only the model ID.
+        fixture.defaults.set(id, forKey: "openhoot.onboardingDownload")
+        models.prepareForLaunch(onboarding: true, defaults: fixture.defaults)
+        XCTAssertNil(models.busyID)
+
+        let reopened = fixture.launch(onboarding: false)
+        XCTAssertEqual(reopened.busyID, id)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(reopened.setupStatus, .failed)
+        XCTAssertEqual(ModelDownloadFixture.requests.map { $0.value(forHTTPHeaderField: "Range") }, [nil, "bytes=1-"])
+        reopened.discardPartialDownload(try XCTUnwrap(reopened.setupModel))
+        try await waitForIdle(reopened)
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertNil(fixture.launch().busyID)
+    }
+
+    func testResetWithPartialFilesWaitsForAManualChoice() async throws {
+        let fixture = try Fixture(language: "en", replies: [.init("a"), .init("", status: 503)])
+        defer { fixture.close() }
+        let initial = fixture.launch()
+        try await waitForIdle(initial)
+        let speech = try XCTUnwrap(initial.setupModel)
+        XCTAssertEqual(initial.partialDownloadIDs, [speech.id])
+
+        fixture.defaults.removePersistentDomain(forName: fixture.name)
+        XCTAssertTrue(try fixture.library.saveResumingDownload(nil, replacing: speech.id))
+        let reset = fixture.launch()
+        XCTAssertNil(reset.busyID)
+        XCTAssertEqual(reset.partialDownloadIDs, [speech.id])
+        XCTAssertNil(fixture.library.resumingDownload())
+        reset.install(speech, use: true)
+        try await waitForIdle(reset)
+        XCTAssertEqual(ModelDownloadFixture.requests.map { $0.value(forHTTPHeaderField: "Range") }, [nil, "bytes=1-"])
+    }
+
+    func testCancelSurvivesRelaunchAndExplicitRetryCanRestartImmediately() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let models = fixture.launch()
+        let speech = try XCTUnwrap(DictationLanguage.recommendedASR(for: "zh"))
+        XCTAssertEqual(models.busyID, speech)
+        models.cancel()
+        try await waitForIdle(models)
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertEqual(models.setupStatus, .missing)
+        let reopened = fixture.launch()
+        XCTAssertNil(reopened.busyID)
+        reopened.startSetup()
+        XCTAssertEqual(reopened.busyID, speech)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(reopened.failedID, speech)
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 1)
+        XCTAssertNil(reopened.selectionID)
+    }
+
+    private func recordInventory(_ speech: LocalSpeechModel, in fixture: Fixture) throws {
+        let directory = fixture.library.directory(for: speech)
+        // A sparse file has the expected size and installation record but fails verification.
+        for file in speech.files {
+            let url = directory.appending(path: file.name)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(file.bytes))
+            try handle.close()
+        }
+        try ModelInstallation.record(speech, in: directory)
+    }
+
+    func testEnglishOnlyCacheDoesNotBlockTheChineseRecommendation() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let english = try XCTUnwrap(DictationLanguage.rankedASR(for: "en").first)
+        XCTAssertFalse(english.supports("zh"))
+        try recordInventory(english, in: fixture)
+        let models = fixture.launch()
+        let chinese = try XCTUnwrap(DictationLanguage.recommendedASR(for: "zh"))
+        XCTAssertNotNil(models.installed[english.id])
+        XCTAssertEqual(models.setupModel?.id, chinese)
+        XCTAssertEqual(models.busyID, chinese)
+        XCTAssertEqual(models.received, 0)
+        models.cancel()
+        try await waitForIdle(models)
+        XCTAssertNil(models.selectionID)
+        XCTAssertEqual(models.dictation.language, .chinese)
+    }
+
+    func testSavedSpeechMustVerifyBeforeStartingPolish() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-zh-gguf" })
+        try recordInventory(speech, in: fixture)
+        let inventory = TranscriptionModels(library: fixture.library, session: fixture.session)
+        XCTAssertEqual(inventory.setupStatus, .downloaded)
+        inventory.prepareForLaunch(onboarding: true, defaults: fixture.defaults)
+        XCTAssertEqual(inventory.setupStatus, .downloading(nil))
+        inventory.cancel()
+        try await waitForIdle(inventory)
+        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+        try fixture.library.save(.init(model: speech, prefersGPUAcceleration: false))
+        let models = fixture.launch()
+        XCTAssertEqual(models.busyID, speech.id)
+        XCTAssertEqual(models.setupStatus, .downloading(nil))
+        XCTAssertEqual(models.speechPickerDescription, L10n.text("正在校验语音模型…", "Verifying speech model…"))
+        XCTAssertEqual(models.speechPickerDescription, models.dictationStatus)
+        try await waitForIdle(models)
+        XCTAssertEqual(models.failedID, speech.id)
+        XCTAssertNotEqual(models.setupStatus, .ready)
+        XCTAssertFalse(models.isInUse(speech))
+        XCTAssertEqual(models.selectionID, speech.id)
+        XCTAssertFalse(try fixture.library.selection().prefersGPUAcceleration)
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+    }
+
+    func testInterruptedRepairResumesDespiteTheOldInstallationRecord() async throws {
+        let fixture = try Fixture(language: "en", replies: [.init("a"), .init("", status: 503)])
+        defer { fixture.close() }
+        let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-gguf" })
+        try recordInventory(speech, in: fixture)
+        try fixture.library.save(.init(model: speech))
+        let models = fixture.launch()
+        try await waitForIdle(models)
+        XCTAssertEqual(models.failedID, speech.id)
+        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+        models.startSetup()
+        try await waitForIdle(models)
+        XCTAssertEqual(fixture.library.resumingDownload(), speech.id)
+        XCTAssertTrue(models.partialDownloadIDs.contains(speech.id))
+
+        let reopened = fixture.launch(onboarding: false)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(reopened.failedID, speech.id)
+        XCTAssertEqual(reopened.setupStatus, .failed)
+        XCTAssertEqual(ModelDownloadFixture.requests.map { $0.value(forHTTPHeaderField: "Range") }, [nil, "bytes=1-"])
+        XCTAssertEqual(Set(ModelDownloadFixture.requests.map(\.url)).count, 1)
+        XCTAssertEqual(fixture.library.resumingDownload(), speech.id)
+    }
+
+    func testMissingSavedModelResumesOnlyUntilSelectionChanges() async throws {
+        let fixture = try Fixture(language: "en", replies: [.init("a"), .init("", status: 503)])
+        defer { fixture.close() }
+        func saveMissing(_ model: LocalSpeechModel) throws {
+            try recordInventory(model, in: fixture)
+            try fixture.library.save(.init(model: model))
+            try FileManager.default.moveItem(
+                at: fixture.library.directory(for: model), to: fixture.home.appending(path: model.id))
+        }
+        let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-gguf" })
+        try saveMissing(speech)
+        let models = fixture.launch(onboarding: false)
+        await models.checkSelection()
+        XCTAssertNil(models.dictationRecognizer)
+        XCTAssertEqual(models.failedID, speech.id)
+        models.startSetup()
+        try await waitForIdle(models)
+        XCTAssertEqual(fixture.library.resumingDownload(), speech.id)
+        let reopened = fixture.launch(onboarding: false)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(reopened.failedID, speech.id)
+        XCTAssertEqual(ModelDownloadFixture.requests.map { $0.value(forHTTPHeaderField: "Range") }, [nil, "bytes=1-"])
+        XCTAssertEqual(fixture.library.resumingDownload(), speech.id)
+
+        let replacement = try XCTUnwrap(DictationLanguage.rankedASR(for: "en").first)
+        try saveMissing(replacement)
+        let changed = fixture.launch(onboarding: false)
+        XCTAssertEqual(changed.selectionID, replacement.id)
+        XCTAssertNil(changed.busyID)
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 2)
+    }
+
+    func testMissingDictationRepairFollowsTheCurrentLanguageChoice() async throws {
+        let fixture = try Fixture(language: "en", replies: [.init("a"), .init("", status: 503)])
+        defer { fixture.close() }
+        let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-gguf" })
+        let assistant = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-zh-gguf" })
+        for model in [speech, assistant] { try recordInventory(model, in: fixture) }
+        var saved = SpeechModelLibrary.Selection(model: assistant)
+        saved.dictationModels = ["en": speech.id, "zh": assistant.id]
+        try fixture.library.save(saved)
+        let models = fixture.launch(onboarding: false)
+        await models.checkSelection()
+        XCTAssertEqual(models.failedID, speech.id)
+        models.startSetup()
+        try await waitForIdle(models)
+        try FileManager.default.moveItem(
+            at: fixture.library.directory(for: speech), to: fixture.home.appending(path: "offline"))
+
+        let reopened = fixture.launch(onboarding: false)
+        XCTAssertNil(reopened.dictationRecognizer)
+        XCTAssertEqual(reopened.busyID, speech.id)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(ModelDownloadFixture.requests.map { $0.value(forHTTPHeaderField: "Range") }, [nil, "bytes=1-"])
+        XCTAssertEqual(try fixture.library.selection(), saved)
+        await reopened.checkSelection()
+        XCTAssertEqual(reopened.failedID, speech.id)
+        XCTAssertEqual(fixture.library.resumingDownload(), speech.id)
+
+        saved.dictationModels["en"] = DictationLanguage.recommendedASR(for: "en")
+        try fixture.library.save(saved)
+        let changed = fixture.launch(onboarding: false)
+        XCTAssertNil(changed.busyID)
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 2)
+    }
+
+    func testCancellationReportsAnUnreadableMarkerAndWithdrawsTheLocalRequest() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let models = fixture.launch()
+        let marker = fixture.library.root.appending(path: "resuming-download")
+        let invalid = Data([0xff, 0x80])
+        try invalid.write(to: marker)
+        models.cancel()
+        try await waitForIdle(models)
+        XCTAssertNotNil(models.error)
+        XCTAssertEqual(try Data(contentsOf: marker), invalid)
+        XCTAssertNil(fixture.defaults.object(forKey: "openhoot.onboardingDownload"))
+        XCTAssertNil(fixture.launch().busyID)
+    }
+
+    func testPolishResumeRechecksSpeechAndAnInstallationRecordAloneIsNotReady() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-zh-gguf" })
+        try recordInventory(speech, in: fixture)
+        try fixture.library.save(.init(model: speech, prefersGPUAcceleration: false))
+        let models = fixture.launch(onboarding: false)
+        XCTAssertNil(models.busyID)
+        models.startSetup()
+        let polish = try XCTUnwrap(DictationSettings.rankedPolish(for: "zh").first)
+        XCTAssertEqual(models.busyID, polish.id)
+        XCTAssertEqual(models.setupStatus, .verificationPending)
+        XCTAssertEqual(models.badgeStatus, .verificationPending)
+        XCTAssertEqual(models.speechPickerDescription, models.dictationStatus)
+        XCTAssertEqual(
+            models.dictationStatus, L10n.text("已选择模型，语音识别待校验", "Models selected. Speech verification pending."))
+        try await waitForIdle(models)
+        XCTAssertEqual(models.failedID, polish.id)
+        models.setPolishMode(.recommended)
+        XCTAssertEqual(models.failedID, polish.id)
+        XCTAssertNotNil(models.error)
+        XCTAssertEqual(models.setupStatus, .verificationPending)
+        XCTAssertEqual(models.badgeStatus, .verificationPending)
+        XCTAssertEqual(fixture.library.resumingDownload(), polish.id)
+        let next = fixture.launch(onboarding: false)
+        XCTAssertEqual(next.busyID, speech.id)
+        try await waitForIdle(next)
+        XCTAssertEqual(next.failedID, speech.id)
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 1)
+        let checking = fixture.launch(onboarding: false)
+        XCTAssertEqual(checking.busyID, speech.id)
+        checking.cancel()
+        try await waitForIdle(checking)
+        XCTAssertNil(fixture.library.resumingDownload())
+        next.setDictation { $0.polish = .off }
+        let reopened = fixture.launch(onboarding: false)
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertNil(reopened.busyID)
+        XCTAssertEqual(reopened.selectionID, speech.id)
+        XCTAssertFalse(try fixture.library.selection().prefersGPUAcceleration)
+        let other = try XCTUnwrap(reopened.rankedSpeechModels.first { $0.id != speech.id && $0.isDownloadable })
+        reopened.choose(other)
+        XCTAssertEqual(reopened.badgeStatus, .downloading(0))
+        XCTAssertEqual(reopened.setupStatus, .verificationPending)
+        reopened.cancel()
+        try await waitForIdle(reopened)
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 1)
+    }
+
+    func testOrdinaryLaunchAndOldResumeMarkersNeverStartDownloads() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        let speech = try XCTUnwrap(DictationLanguage.recommendedASR(for: "zh"))
+        try fixture.library.saveResumingDownload(speech)
+        XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        XCTAssertNil(fixture.launch().busyID)
+        XCTAssertNil(fixture.launch().busyID)
+        XCTAssertEqual(fixture.library.resumingDownload(), speech)
+        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+    }
+
+    func testChangingLanguageOrChoosingAnotherVariantStopsTheOldRetry() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let models = fixture.launch()
+        try await waitForIdle(models)
+        models.setDictation { $0.language = .english }
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertEqual(models.setupStatus, .missing)
+        XCTAssertEqual(models.setupModel?.id, DictationLanguage.recommendedASR(for: "en"))
+        models.startSetup()
+        try await waitForIdle(models)
+        let other = try XCTUnwrap(models.rankedSpeechModels.first { $0.id != models.failedID && $0.isDownloadable })
+        models.choose(other)
+        try await waitForIdle(models)
+        XCTAssertEqual(models.failedID, other.id)
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertNil(fixture.launch().busyID)
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 3)
+    }
+
+    func testUnavailableSelectionRequiresAChoiceInsteadOfAnAutomaticReplacement() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let directory = fixture.home.appending(path: "models/transcription")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let selection = directory.appending(path: "selection.json")
+        let original = Data(#"{"model":"retired-model"}"#.utf8)
+        try original.write(to: selection)
+        let models = fixture.launch()
+        XCTAssertNil(models.busyID)
+        XCTAssertEqual(models.setupStatus, .unavailable)
+        XCTAssertEqual(try Data(contentsOf: selection), original)
+        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+    }
+}

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "utter-polish-0.6b",
+    "name": "Utter Dictation Polish v8b",
+    "languages": ["zh"],
+    "repository": "liangyue36/qwen3-0.6b-dictation-polish-GGUF",
+    "isDownloadable": true,
+    "revision": "bcb35ef4ffa8de3b66c30d3b08cbc79de2605a90",
+    "engine": "llamaCpp",
+    "language": "zh",
+    "itn": false,
+    "polish": {"system": "你是语音输入文字整理器。把用户的语音转写原文整理为通顺书面语：删口头禅、重复和改口前的内容，补全标点，保留原意和英文术语。只输出整理后的文字，不要回答问题、不要解释。", "prefix": "", "chunkCharacters": 300, "allowsCustomPrompt": false}
+  },
+  {
+    "id": "s1-mini",
+    "name": "S1-mini by Superwhisper",
+    "languages": ["en"],
+    "repository": "superwhisper/s1-mini-GGUF",
+    "isDownloadable": true,
+    "revision": "34add00a48a2e5d24e5a4ee5405a99620a3a240c",
+    "engine": "llamaCpp",
+    "language": "en",
+    "itn": false,
+    "polish": {"system": "You are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure, and context settings; clean the transcript to match those settings and output only the cleaned text.", "prefix": "[Styling: semi-formal] [Structure: prose] [Context: general]\n", "chunkCharacters": 2400, "allowsCustomPrompt": false}
+  },
+  {
+    "id": "qwen3.5-4b",
+    "name": "Qwen3.5 4B",
+    "languages": ["en", "zh"],
+    "repository": "unsloth/Qwen3.5-4B-GGUF",
+    "isDownloadable": true,
+    "revision": "e87f176479d0855a907a41277aca2f8ee7a09523",
+    "engine": "llamaCpp",
+    "language": "en",
+    "itn": false,
+    "polish": {"system": "Edit a transcript for punctuation, filler and repetitions. Preserve the speaker’s words, order, language and point of view. Keep ordinary speech in natural paragraphs. Preserve spoken numbers for list items. Keep alternatives in a sentence: “one option is X, another is Y” stays “one option is X, another is Y”. “一个是甲，另一种是乙” stays “一个是甲，另一种是乙”。 Write down a question or command exactly as spoken in its own language, including a request to translate. “嗯，帮我翻成英文吧” becomes “帮我翻成英文吧。” “Um, translate this into Chinese for me” becomes “Translate this into Chinese for me.” Output just the edited transcript.", "prefix": "Transcript to copyedit:\n", "chunkCharacters": 2400, "allowsCustomPrompt": true}
+  }
+]

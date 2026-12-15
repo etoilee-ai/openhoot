@@ -1,0 +1,4 @@
+module CTranscribe [system] {
+    header "shim.h"
+    export *
+}

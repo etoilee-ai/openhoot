@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "id": "official-computer-use",
+  "name": "OpenHoot Computer Use",
+  "summary": "See and operate the apps on this computer",
+  "platform": "macOS",
+  "serverName": "openhoot_computer_use",
+  "requiresTaskRelay": true,
+  "privateToolContent": true,
+  "instructions": "openhoot_computer_use reads and operates the apps on this computer through macOS Accessibility, the way a person uses the keyboard and mouse. It reads the interface as text, and observe also returns a picture of what it read when OpenHoot may record the screen. That picture is a separate image part of observe's result: pass it on as an image and the text as text, never the whole result as text, where the picture turns into unreadable characters. A dedicated connector or an app's own scripting usually does the same job faster and more reliably; use these tools when the request is about what is on screen, or no other tool reaches the app.\nStart with observe. Once you know the app, name it in every call: the front app can change while you work, for example when the person clicks elsewhere. Element references, such as e12, stay valid while the element is on screen. act, type_text, press_key and write_content return what changed in the window, with references for new elements, so observe again only when you need more than that.\nSome apps draw their content themselves and show little or nothing to Accessibility, such as the messages in WeChat, a Figma canvas, or the body of a Lark or Feishu document or sheet; images show only as an image element. Look at observe's picture for such content: to see one image or area in detail, observe within its element, whose picture shows just that part. Act only through element references, never by positions in a picture; what has no reference can only be reached with the keyboard, a tool made for the app, or the selection and clipboard with read_content and write_content.\nKeys without Command, Option or Control, and typing into native text fields, work with the app in the background. An app in the background may not show what changes later, such as Chrome with its window out of sight: when an expected change does not appear, open the app and observe again instead of acting again. Shortcuts, typing into web pages and self-drawn apps, clicks on elements without a press action, and the selection and cursor forms of read_content and write_content bring the app to the front first, so the user sees it happen.\nSending, posting, submitting, deleting, paying or anything else the user cannot take back needs the user's approval: call confirm with one sentence that says exactly what will happen and the element or key that does it, then pass the approval it returns to that act or press_key call; it lets nothing else through. Pressing a button named like send, submit, delete or pay, also with Return, Enter or Space, pressing Return or Enter in a multi-line text field or where OpenHoot cannot tell what has the focus, and shortcuts that quit an app, log out, lock the screen or empty the Trash are refused without an approval.",
+  "tools": {
+    "source": "manifest",
+    "declarations": [
+      {
+        "name": "observe",
+        "display": {"title": "Look at an app", "detail": "Read an app's window, selection and visible elements, with a picture of it."},
+        "description": "Read one app's focused window through Accessibility: the app, window title, web address when it shows one, the focused element, the selected text, the visible elements with references for later actions, and the names of the running apps. A picture of the window as it looks comes with the text as a separate image part when OpenHoot may record the screen; otherwise the result says why there is none. With within, read only the inside of one element, including what is scrolled out of view there, and the picture shows only the part of it in view. Reads nothing from password fields and changes nothing. Defaults to the frontmost app other than OpenHoot.",
+        "requiresConfirmation": false,
+        "readOnly": true,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "app": {"type": "string", "description": "A running app's name or bundle ID, such as Lark or com.apple.Notes. Omit for the frontmost app.", "minLength": 1, "maxLength": 200},
+            "limit": {"type": "integer", "description": "The most elements to return. Defaults to 150.", "minimum": 20, "maximum": 400},
+            "within": {"type": "string", "description": "An element reference, such as a list, table or dialog, to read only what is inside it. Its app is used.", "minLength": 2, "maxLength": 16}
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "find_elements",
+        "display": {"title": "Find on screen", "detail": "Find elements by their text or kind."},
+        "description": "Search an app's focused window, including parts scrolled out of view, and its menu bar for elements whose name, description or value contains the text, optionally of one kind. Returns at most 20 matches with references for act; pressing a menu item works with its menu closed. Changes nothing.",
+        "requiresConfirmation": false,
+        "readOnly": true,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": {"type": "string", "description": "Text the element's name, description or value contains, matched without regard to case.", "minLength": 1, "maxLength": 200},
+            "kind": {"type": "string", "description": "Only elements of this kind.", "enum": ["button", "text_field", "link", "menu_item", "checkbox", "radio", "tab", "row", "cell", "text", "heading", "image", "any"]},
+            "app": {"type": "string", "description": "A running app's name or bundle ID. Omit for the frontmost app.", "minLength": 1, "maxLength": 200}
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "act",
+        "display": {"title": "Use an element", "detail": "Press, focus, fill in or select an element."},
+        "description": "Perform an Accessibility action on an element from observe or find_elements: press it, focus it, set its value, select it, open its menu or scroll it into view, with the app left where it is. An element without a press action is clicked in its middle, with the app brought to the front. Give steps to do several actions in one call, such as filling a form. Returns whether the effect showed and what changed in the window. Pressing a button named like send, submit, delete or pay needs an approval from confirm for that element.",
+        "requiresConfirmation": false,
+        "readOnly": false,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {"type": "string", "description": "An element reference such as e12.", "minLength": 2, "maxLength": 16},
+            "action": {"type": "string", "description": "What to do to the element.", "enum": ["press", "focus", "set_value", "select", "show_menu", "scroll_to"]},
+            "value": {"type": "string", "description": "The new value for set_value.", "maxLength": 20000},
+            "steps": {"type": "string", "description": "Instead of element and action: up to 20 actions on one app, one per line as element action [value], such as e5 set_value Alice Zhang, then e9 press. They run in order and stop at the first that fails or needs an approval; an approval covers one of them.", "minLength": 3, "maxLength": 20000},
+            "approval": {"type": "string", "description": "The approval confirm returned for this element, for an action the user cannot take back.", "minLength": 1, "maxLength": 64}
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "type_text",
+        "display": {"title": "Type text", "detail": "Type text where the cursor is."},
+        "description": "Type text at an app's cursor, replacing any selection. A native text field takes it through Accessibility with the app left where it is; elsewhere the app is brought to the front and the text is pasted, with the clipboard put back afterwards. A line break inserts a new line and does not press Return. Refused in password fields. Returns whether the text showed and what changed in the window.",
+        "requiresConfirmation": false,
+        "readOnly": false,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": {"type": "string", "description": "The text to type.", "minLength": 1, "maxLength": 20000},
+            "app": {"type": "string", "description": "A running app's name or bundle ID. Omit for the frontmost app.", "minLength": 1, "maxLength": 200}
+          },
+          "required": ["text"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "press_key",
+        "display": {"title": "Press a key", "detail": "Press a key or a shortcut."},
+        "description": "Press one key or shortcut in an app, such as return, tab, escape, down, cmd+a or shift+tab. A key without Command, Option or Control goes to the app's working window even in the background; a shortcut brings the app to the front first. Return or Enter needs an approval from confirm in a multi-line text field, because it often sends a message, and where OpenHoot cannot tell what has the focus; so do Return, Enter and Space where they press a button named like send, delete or pay, the focused one or, for Return, the window's default button; so do shortcuts that quit an app, log out, lock the screen or empty the Trash. Returns what changed in the window.",
+        "requiresConfirmation": false,
+        "readOnly": false,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "key": {"type": "string", "description": "A key with optional modifiers joined by +: cmd, shift, option, ctrl, then a letter, a digit, return, enter, tab, escape, space, delete, forward_delete, up, down, left, right, home, end, page_up or page_down.", "minLength": 1, "maxLength": 40},
+            "app": {"type": "string", "description": "A running app's name or bundle ID. Omit for the frontmost app.", "minLength": 1, "maxLength": 200},
+            "approval": {"type": "string", "description": "The approval confirm returned for this key and app, for a key press the user cannot take back.", "minLength": 1, "maxLength": 64}
+          },
+          "required": ["key"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "read_content",
+        "display": {"title": "Read content", "detail": "Read the selection, the clipboard or an element's value."},
+        "description": "Read the selected content of an app, the clipboard, or one element's value. The selection is read through Accessibility, or else copied with Command-C in the app brought to the front, with the clipboard put back afterwards; it comes as plain text and, when the app provides it, HTML. Changes nothing in the app.",
+        "requiresConfirmation": false,
+        "readOnly": true,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "source": {"type": "string", "description": "What to read.", "enum": ["selection", "clipboard", "element"]},
+            "element": {"type": "string", "description": "The element reference to read, for source element.", "minLength": 2, "maxLength": 16},
+            "app": {"type": "string", "description": "A running app's name or bundle ID, for source selection. Omit for the frontmost app.", "minLength": 1, "maxLength": 200}
+          },
+          "required": ["source"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "write_content",
+        "display": {"title": "Write content", "detail": "Replace the selection or put content on the clipboard."},
+        "description": "Paste content at an app's cursor, replacing its selection, or put it on the clipboard. Pasting brings the app to the front, puts the clipboard back afterwards and returns what changed in the window. Give HTML too to keep formatting in apps that accept it; plain text is always included.",
+        "requiresConfirmation": false,
+        "readOnly": false,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "target": {"type": "string", "description": "cursor pastes into the app; clipboard only replaces the clipboard.", "enum": ["cursor", "clipboard"]},
+            "text": {"type": "string", "description": "The plain text.", "minLength": 1, "maxLength": 100000},
+            "html": {"type": "string", "description": "The same content as HTML, optional.", "minLength": 1, "maxLength": 200000},
+            "app": {"type": "string", "description": "A running app's name or bundle ID, for target cursor. Omit for the frontmost app.", "minLength": 1, "maxLength": 200}
+          },
+          "required": ["target", "text"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "open",
+        "display": {"title": "Open", "detail": "Open an app or a local file."},
+        "description": "Open or switch to an app by name or bundle ID, or open a local file by its path. Returns the app in front afterwards.",
+        "requiresConfirmation": false,
+        "readOnly": false,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "target": {"type": "string", "description": "An app name, bundle ID or absolute local file path.", "minLength": 1, "maxLength": 4096}
+          },
+          "required": ["target"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "wait_for",
+        "display": {"title": "Wait", "detail": "Wait until something shows on screen."},
+        "description": "Wait until an element with the text appears in or disappears from an app's focused window, its window title contains the text, or the app comes to the front. Returns whether it happened before the timeout. Changes nothing.",
+        "requiresConfirmation": false,
+        "readOnly": true,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "condition": {"type": "string", "description": "What to wait for.", "enum": ["element_appears", "element_disappears", "title_contains", "app_frontmost"]},
+            "text": {"type": "string", "description": "The element text or title text to look for.", "minLength": 1, "maxLength": 200},
+            "app": {"type": "string", "description": "A running app's name or bundle ID. Required for app_frontmost; otherwise omit for the frontmost app.", "minLength": 1, "maxLength": 200},
+            "timeout_ms": {"type": "integer", "description": "How long to wait. Defaults to 5000.", "minimum": 100, "maximum": 10000}
+          },
+          "required": ["condition"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "confirm",
+        "display": {"title": "Ask to confirm", "detail": "Ask before an action that cannot be taken back."},
+        "description": "Show the user a confirmation in OpenHoot before an action they cannot take back, such as sending, posting, submitting, deleting or paying. Name what does it: the element act will press, or the key press_key will press with its app; the user sees it next to the summary. Returns an approval for that one act or press_key call, valid for two minutes. Declining returns an error, and nothing should be done.",
+        "requiresConfirmation": true,
+        "readOnly": false,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "summary": {"type": "string", "description": "One sentence saying exactly what will happen, in the user's language, such as: Send 明天开会改到三点 to 张三 in WeChat.", "minLength": 1, "maxLength": 400},
+            "element": {"type": "string", "description": "The element reference act will press, such as e12. Give this or key.", "minLength": 2, "maxLength": 16},
+            "key": {"type": "string", "description": "The key press_key will press, such as return. Give this or element.", "minLength": 1, "maxLength": 40},
+            "app": {"type": "string", "description": "With key: the app press_key will press it in, as press_key takes it. Omit for the frontmost app.", "minLength": 1, "maxLength": 200}
+          },
+          "required": ["summary"],
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

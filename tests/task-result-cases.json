@@ -1,0 +1,137 @@
+[
+  {
+    "name": "multi-line answer keeps its Markdown",
+    "status": "done",
+    "text": "上周新增活跃用户 1,284 人，环比 +6%。\n\n## 明细\n\n- **周一**：182 人\n- 查询：`events where name = 'signup'`\n  缩进与 *Markdown* 标记保持原样。\n\nSource: https://example.com/report?a=1&b=2 🙂",
+    "taskStatus": "done",
+    "summary": "上周新增活跃用户 1,284 人，环比 +6%。",
+    "detail": "## 明细\n\n- **周一**：182 人\n- 查询：`events where name = 'signup'`\n  缩进与 *Markdown* 标记保持原样。\n\nSource: https://example.com/report?a=1&b=2 🙂",
+    "copy": "上周新增活跃用户 1,284 人，环比 +6%。\n\n## 明细\n\n- **周一**：182 人\n- 查询：`events where name = 'signup'`\n  缩进与 *Markdown* 标记保持原样。\n\nSource: https://example.com/report?a=1&b=2 🙂"
+  },
+  {
+    "name": "multi-line SUMMARY marker is dropped like in the summary",
+    "status": "done",
+    "text": "SUMMARY: 已修复登录超时\n\n改动：`auth/session.swift`",
+    "taskStatus": "done",
+    "summary": "已修复登录超时",
+    "detail": "改动：`auth/session.swift`",
+    "copy": "已修复登录超时\n\n改动：`auth/session.swift`"
+  },
+  {
+    "name": "one-line answer",
+    "status": "done",
+    "text": "One-line answer",
+    "taskStatus": "done",
+    "summary": "One-line answer",
+    "detail": "One-line answer",
+    "copy": "One-line answer"
+  },
+  {
+    "name": "unmarked body line that starts with the summary keeps the summary",
+    "status": "done",
+    "text": "Deploy\n\nDeploy finished",
+    "taskStatus": "done",
+    "summary": "Deploy",
+    "detail": "Deploy finished",
+    "copy": "Deploy\n\nDeploy finished"
+  },
+  {
+    "name": "long one-line answer is copied whole",
+    "status": "done",
+    "text": "结论：上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，",
+    "taskStatus": "done",
+    "summary": "结论：上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用",
+    "detail": "结论：上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，",
+    "copy": "结论：上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，上周活跃用户稳定增长，主要来自新版本的引导流程，"
+  },
+  {
+    "name": "first line over 200 characters keeps only what the core kept",
+    "status": "done",
+    "text": "说明：这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，\n\n- 第二行",
+    "taskStatus": "done",
+    "summary": "说明：这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换",
+    "detail": "- 第二行",
+    "copy": "说明：这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换，这次部署覆盖全部区域并完成灰度切换\n\n- 第二行"
+  },
+  {
+    "name": "one-line SUMMARY answer is not repeated",
+    "status": "done",
+    "text": "SUMMARY: 已完成部署",
+    "taskStatus": "done",
+    "summary": "已完成部署",
+    "detail": "SUMMARY: 已完成部署",
+    "copy": "SUMMARY: 已完成部署"
+  },
+  {
+    "name": "long one-line SUMMARY answer is copied whole",
+    "status": "done",
+    "text": "SUMMARY: 部署完成：所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，",
+    "taskStatus": "done",
+    "summary": "部署完成：所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已",
+    "detail": "SUMMARY: 部署完成：所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，",
+    "copy": "SUMMARY: 部署完成：所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，所有服务已切换到新版本并通过健康检查，"
+  },
+  {
+    "name": "marked body line that starts with the summary keeps the summary",
+    "status": "done",
+    "text": "SUMMARY: Deploy\n\nSUMMARY: Deploy finished",
+    "taskStatus": "done",
+    "summary": "Deploy",
+    "detail": "SUMMARY: Deploy finished",
+    "copy": "Deploy\n\nSUMMARY: Deploy finished"
+  },
+  {
+    "name": "one-line BLOCKED answer is not repeated",
+    "status": "done",
+    "text": "BLOCKED: Repository name required",
+    "taskStatus": "failed",
+    "summary": "Repository name required",
+    "detail": "BLOCKED: Repository name required",
+    "copy": "BLOCKED: Repository name required"
+  },
+  {
+    "name": "multi-line BLOCKED answer",
+    "status": "done",
+    "text": "BLOCKED: 需要仓库名\n\n请说明要检查哪个仓库。",
+    "taskStatus": "failed",
+    "summary": "需要仓库名",
+    "detail": "请说明要检查哪个仓库。",
+    "copy": "需要仓库名\n\n请说明要检查哪个仓库。"
+  },
+  {
+    "name": "marked BLOCKED body line keeps the reason",
+    "status": "done",
+    "text": "BLOCKED: 需要仓库名\n\nBLOCKED: 需要仓库名和分支",
+    "taskStatus": "failed",
+    "summary": "需要仓库名",
+    "detail": "BLOCKED: 需要仓库名和分支",
+    "copy": "需要仓库名\n\nBLOCKED: 需要仓库名和分支"
+  },
+  {
+    "name": "BLOCKED without a reason shows the default reason",
+    "status": "done",
+    "text": "BLOCKED:",
+    "taskStatus": "failed",
+    "summary": "缺少必要的信息",
+    "detail": "BLOCKED:",
+    "copy": "缺少必要的信息\n\nBLOCKED:"
+  },
+  {
+    "name": "long executor failure is copied whole",
+    "status": "failed",
+    "text": "codex exited with status 1: 无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。",
+    "taskStatus": "failed",
+    "summary": "codex exited with status 1: 无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无",
+    "detail": "codex exited with status 1: 无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。",
+    "copy": "codex exited with status 1: 无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。无法连接到仓库，请检查网络或凭据配置。"
+  },
+  {
+    "name": "multi-line executor failure is copied once",
+    "status": "failed",
+    "text": "error: codex exited 1\nstderr: authentication required",
+    "taskStatus": "failed",
+    "summary": "error: codex exited 1\nstderr: authentication required",
+    "detail": "error: codex exited 1\nstderr: authentication required",
+    "copy": "error: codex exited 1\nstderr: authentication required"
+  }
+]

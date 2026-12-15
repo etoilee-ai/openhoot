@@ -1,0 +1,490 @@
+[
+  {
+    "name": "build with explicit nulls",
+    "kind": "build",
+    "valid": true,
+    "value": {
+      "schemaVersion": 1,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": null,
+      "buildNumber": null,
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dirty": false,
+      "builtAt": "2026-11-14T01:02:03.000Z",
+      "buildEnvironment": "preview",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "source retains client and server builds",
+    "kind": "source",
+    "valid": true,
+    "value": {
+      "schemaVersion": 1,
+      "entrypoint": "web",
+      "client": {
+        "environment": "prod",
+        "platform": "website",
+        "os": null,
+        "arch": null,
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "92070861-b009-4aa5-b588-a8769c56ad4c",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      },
+      "server": {
+        "environment": "prod",
+        "platform": "website",
+        "os": "linux",
+        "arch": "x64",
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      }
+    }
+  },
+  {
+    "name": "CLI without an artificial build",
+    "kind": "source",
+    "valid": true,
+    "value": {
+      "schemaVersion": 1,
+      "entrypoint": "cli",
+      "client": null,
+      "server": {
+        "environment": "dev",
+        "platform": "website",
+        "os": "macos",
+        "arch": "arm64",
+        "build": null
+      }
+    }
+  },
+  {
+    "name": "invalid version",
+    "kind": "build",
+    "valid": false,
+    "value": {
+      "schemaVersion": 2,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": null,
+      "buildNumber": null,
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dirty": false,
+      "builtAt": "2026-11-14T01:02:03.000Z",
+      "buildEnvironment": "preview",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "short SHA",
+    "kind": "build",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": null,
+      "buildNumber": null,
+      "commitSha": "abcdef",
+      "dirty": false,
+      "builtAt": "2026-11-14T01:02:03.000Z",
+      "buildEnvironment": "preview",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "wrong environment",
+    "kind": "build",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": null,
+      "buildNumber": null,
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dirty": false,
+      "builtAt": "2026-11-14T01:02:03.000Z",
+      "buildEnvironment": "production",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "numeric build number",
+    "kind": "build",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": null,
+      "buildNumber": 218,
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dirty": false,
+      "builtAt": "2026-11-14T01:02:03.000Z",
+      "buildEnvironment": "preview",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "invalid UTC date",
+    "kind": "build",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": null,
+      "buildNumber": null,
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dirty": false,
+      "builtAt": "2026-02-30T01:02:03.000Z",
+      "buildEnvironment": "preview",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "timestamp without zone",
+    "kind": "build",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": null,
+      "buildNumber": null,
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dirty": false,
+      "builtAt": "2026-11-14T01:02:03.000",
+      "buildEnvironment": "preview",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "control character",
+    "kind": "build",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": "a\nb",
+      "buildNumber": null,
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dirty": false,
+      "builtAt": "2026-11-14T01:02:03.000Z",
+      "buildEnvironment": "preview",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "missing nullable key",
+    "kind": "build",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+      "version": null,
+      "buildNumber": null,
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "builtAt": "2026-11-14T01:02:03.000Z",
+      "buildEnvironment": "preview",
+      "releaseChannel": null
+    }
+  },
+  {
+    "name": "web without client",
+    "kind": "source",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "entrypoint": "web",
+      "client": null,
+      "server": {
+        "environment": "prod",
+        "platform": "website",
+        "os": "linux",
+        "arch": "x64",
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      }
+    }
+  },
+  {
+    "name": "CLI with browser",
+    "kind": "source",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "entrypoint": "cli",
+      "client": {
+        "environment": "prod",
+        "platform": "website",
+        "os": null,
+        "arch": null,
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "92070861-b009-4aa5-b588-a8769c56ad4c",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      },
+      "server": {
+        "environment": "prod",
+        "platform": "website",
+        "os": "linux",
+        "arch": "x64",
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      }
+    }
+  },
+  {
+    "name": "source version mismatch",
+    "kind": "source",
+    "valid": false,
+    "value": {
+      "schemaVersion": 2,
+      "entrypoint": "web",
+      "client": {
+        "environment": "prod",
+        "platform": "website",
+        "os": null,
+        "arch": null,
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "92070861-b009-4aa5-b588-a8769c56ad4c",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      },
+      "server": {
+        "environment": "prod",
+        "platform": "website",
+        "os": "linux",
+        "arch": "x64",
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      }
+    }
+  },
+  {
+    "name": "invalid platform",
+    "kind": "source",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "entrypoint": "web",
+      "client": {
+        "environment": "prod",
+        "platform": "website",
+        "os": null,
+        "arch": null,
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "92070861-b009-4aa5-b588-a8769c56ad4c",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      },
+      "server": {
+        "environment": "prod",
+        "platform": "vercel",
+        "os": "linux",
+        "arch": "x64",
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      }
+    }
+  },
+  {
+    "name": "unknown OS spelling",
+    "kind": "source",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "entrypoint": "web",
+      "client": {
+        "environment": "prod",
+        "platform": "website",
+        "os": "Mac OS",
+        "arch": null,
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "92070861-b009-4aa5-b588-a8769c56ad4c",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      },
+      "server": {
+        "environment": "prod",
+        "platform": "website",
+        "os": "linux",
+        "arch": "x64",
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      }
+    }
+  },
+  {
+    "name": "core is not a client product platform",
+    "kind": "source",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "entrypoint": "web",
+      "client": {
+        "environment": "prod",
+        "platform": "core",
+        "os": null,
+        "arch": null,
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "92070861-b009-4aa5-b588-a8769c56ad4c",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      },
+      "server": {
+        "environment": "prod",
+        "platform": "website",
+        "os": "linux",
+        "arch": "x64",
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      }
+    }
+  },
+  {
+    "name": "core is not a server product platform",
+    "kind": "source",
+    "valid": false,
+    "value": {
+      "schemaVersion": 1,
+      "entrypoint": "web",
+      "client": {
+        "environment": "prod",
+        "platform": "website",
+        "os": null,
+        "arch": null,
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "92070861-b009-4aa5-b588-a8769c56ad4c",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      },
+      "server": {
+        "environment": "prod",
+        "platform": "core",
+        "os": "linux",
+        "arch": "x64",
+        "build": {
+          "schemaVersion": 1,
+          "buildId": "de6d7c75-0a50-47a0-bc89-e281f4883906",
+          "version": null,
+          "buildNumber": null,
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "builtAt": "2026-11-14T01:02:03.000Z",
+          "buildEnvironment": "preview",
+          "releaseChannel": null
+        }
+      }
+    }
+  }
+]

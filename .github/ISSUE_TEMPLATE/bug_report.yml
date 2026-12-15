@@ -1,0 +1,30 @@
+name: Bug report
+description: Show how to reproduce a problem with OpenHoot on Mac or on the website.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report may be public. Use sample text and remove personal information.
+        Never attach real recordings, task folders, raw logs, account details or keys.
+        [Report security vulnerabilities privately](https://github.com/etoilee-ai/openhoot/blob/main/SECURITY.md).
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: For Mac, include the OpenHoot version and channel, macOS version and chip. For the website, include the page and browser version.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Start with the app or page you opened. For dictation, include the language, speech model and target app.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: What happened and how often? Remove private details from screenshots and error excerpts before attaching them.
+    validations:
+      required: true

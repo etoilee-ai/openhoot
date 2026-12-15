@@ -1,0 +1,74 @@
+{
+  "crashDiagnostics": [
+    {},
+    {
+      "callStackTree": {
+        "callStackPerThread": true,
+        "callStacks": [
+          {
+            "callStackRootFrames": [
+              {
+                "address": 6447903744,
+                "binaryName": "libsystem_kernel.dylib",
+                "binaryUUID": "7D6C5B4A-3F2E-4D1C-9B0A-8F7E6D5C4B3A",
+                "offsetIntoBinaryTextSegment": 4096,
+                "sampleCount": 1,
+                "subFrames": [
+                  {
+                    "address": 6448648192,
+                    "binaryName": "libsystem_pthread.dylib",
+                    "binaryUUID": "9E8D7C6B-5A4F-4E3D-8C2B-1A0F9E8D7C6B",
+                    "offsetIntoBinaryTextSegment": 8192,
+                    "sampleCount": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "diagnosticMetaData": {
+        "signal": 9
+      }
+    },
+    {
+      "callStackTree": {
+        "callStackPerThread": true,
+        "callStacks": [
+          {
+            "callStackRootFrames": [
+              {
+                "binaryName": "OpenHoot",
+                "sampleCount": 1,
+                "subFrames": [
+                  {
+                    "binaryUUID": "9E8D7C6B-5A4F-4E3D-8C2B-1A0F9E8D7C6B",
+                    "offsetIntoBinaryTextSegment": 77,
+                    "sampleCount": 1
+                  }
+                ]
+              },
+              "not a frame",
+              {
+                "binaryName": "libdyld.dylib",
+                "binaryUUID": "7D6C5B4A-3F2E-4D1C-9B0A-8F7E6D5C4B3A",
+                "offsetIntoBinaryTextSegment": 12,
+                "sampleCount": 1
+              }
+            ],
+            "threadAttributed": true
+          }
+        ]
+      },
+      "diagnosticMetaData": {
+        "appVersion": "2026.11.4",
+        "exceptionType": 10,
+        "signal": 6,
+        "terminationReason": null
+      }
+    },
+    "not a diagnostic"
+  ],
+  "timeStampBegin": "2026-11-14 12:00:00",
+  "timeStampEnd": "2026-11-14 12:00:00"
+}

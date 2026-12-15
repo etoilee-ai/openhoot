@@ -1,0 +1,227 @@
+import Foundation
+import OpenHootModelLibrary
+
+/// Both inputs share a capture clock and a recognizer. Each track chooses its own audio cuts.
+final class DictationTrackTranscriber: LocalTranscriptionSession {
+    private struct Track {
+        var chunks: DictationChunker
+        var activity: DictationSpeechActivity?
+        var transcript: DictationTranscriptTrack
+        var draft: [DictationTurn] = []
+    }
+
+    let channelCount: Int
+    private let model: LocalSpeechModel
+    private let recognizer: any LocalRecognizer
+    private let detector: SpeechDetector
+    private let showsLiveText: Bool
+    private var samplesReceived = 0
+    private var tracks: [Track]
+    private var pending: [DictationTurn] = []
+    private var assembler = DictationTurnAssembler()
+    private var recentSystem: [DictationTurn] = []
+    private var echo = DictationEcho()
+    private var deferredTurns: [DictationTurn] = []
+    private var incomplete = false
+
+    init(model: LocalSpeechModel, recognizer: any LocalRecognizer, speed: LiveTextSpeed, systemAudio: Bool) throws {
+        self.model = model
+        self.recognizer = recognizer
+        detector = try SpeechDetector()
+        let sources: [DictationSource] = systemAudio ? [.microphone, .system] : [.microphone]
+        channelCount = sources.count
+        showsLiveText = speed != .finalOnly
+        let preset = model.defaultStreamingPreset
+        let baseline = preset.flatMap { $0.firstPreviewMs == nil ? nil : $0 } ?? .windowedDefault
+        let cadence = baseline.scaled(by: speed, choices: [])
+        tracks = try sources.map { source in
+            Track(
+                chunks: DictationChunker(source: source, cadence: cadence),
+                activity: cadence != nil || systemAudio ? try DictationSpeechActivity() : nil,
+                transcript: DictationTranscriptTrack(source: source))
+        }
+    }
+
+    func append(_ samples: [Float]) throws -> [LiveSegmentEvent] {
+        let channels: [[Float]]
+        if channelCount == 2 {
+            guard samples.count.isMultiple(of: 2) else {
+                throw OpenHootKitError.inferenceFailed("Incomplete audio frame.")
+            }
+            var microphone: [Float] = []
+            var system: [Float] = []
+            microphone.reserveCapacity(samples.count / 2)
+            system.reserveCapacity(samples.count / 2)
+            for offset in stride(from: 0, to: samples.count, by: 2) {
+                microphone.append(samples[offset])
+                system.append(samples[offset + 1])
+            }
+            echo.append(microphone: microphone, system: system)
+            channels = [microphone, system]
+        } else {
+            channels = [samples]
+        }
+        samplesReceived += channels[0].count
+        return try process(channels, finishing: false)
+    }
+
+    func finish() throws -> [LiveSegmentEvent] {
+        guard samplesReceived > 0 else { return [] }
+        let events = try process(Array(repeating: [], count: channelCount), finishing: true)
+        if incomplete { throw IncompleteLocalTranscript(segments: events) }
+        return events
+    }
+
+    private func process(_ channels: [[Float]], finishing: Bool) throws -> [LiveSegmentEvent] {
+        let chunks = try tracks.indices.map { i in
+            let windows = tracks[i].chunks.append(channels[i], finishing: finishing)
+            if tracks[i].activity != nil {
+                let input = tracks[i].chunks.forRecognition(channels[i])
+                try tracks[i].activity?.append(input, through: samplesReceived, finishing: finishing)
+            }
+            return windows
+        }
+        var draftsChanged = false
+        for i in tracks.indices {
+            if try transcribe(i, chunks: chunks[i], finishing: finishing) { draftsChanged = true }
+        }
+        let keepFrom = tracks.map(\.chunks.bufferStart).min() ?? 0
+        for i in tracks.indices { tracks[i].activity?.discard(before: keepFrom) }
+        return publish(finishing: finishing, draftsChanged: draftsChanged)
+    }
+
+    private func transcribe(_ index: Int, chunks: [DictationChunk], finishing: Bool) throws -> Bool {
+        let otherTrack = channelCount == 2 ? tracks[1 - index].activity?.ranges ?? [] : []
+        for chunk in chunks {
+            try Task.checkCancellation()
+            let speech = DictationChunk.hasSignal(chunk.samples) ? try detector.speechRanges(in: chunk.samples) : []
+            let pieces = chunk.spokenPieces(speech, otherTrack: otherTrack)
+            pending += try recognize(pieces, track: &tracks[index].transcript, draft: false)
+        }
+        let lastSpeech = tracks[index].activity?.lastSpeech ?? 0
+        if finishing {
+            pending += tracks[index].transcript.flush()
+            tracks[index].draft = []
+        } else if let preview = tracks[index].chunks.preview(lastSpeech: lastSpeech) {
+            let start = ContinuousClock.now
+            let speech = tracks[index].activity?.within(preview) ?? []
+            var provisional = tracks[index].transcript
+            let draft = try recognize(
+                preview.spokenPieces(speech, otherTrack: otherTrack), track: &provisional, draft: true)
+            let decodeMs = start.duration(to: .now) / .milliseconds(1)
+            let active = tracks.filter { ($0.activity?.lastSpeech ?? 0) > $0.chunks.freshStart }.count
+            tracks[index].chunks.previewed(
+                through: preview.end, lastSpeech: lastSpeech, decodeMs: decodeMs * Double(active))
+            if draft.isEmpty && chunks.isEmpty { return false }
+            tracks[index].draft = draft
+            return true
+        } else if showsLiveText && !chunks.isEmpty {
+            var provisional = tracks[index].transcript
+            tracks[index].draft = provisional.flush()
+        }
+        return !chunks.isEmpty
+    }
+
+    private func recognize(
+        _ pieces: [(chunk: DictationChunk, speech: Range<Int>)], track: inout DictationTranscriptTrack, draft: Bool
+    ) throws -> [DictationTurn] {
+        guard !pieces.isEmpty else { return track.flush() }
+        var turns: [DictationTurn] = []
+        for (chunk, speech) in pieces {
+            guard chunk.start + speech.upperBound > chunk.freshStart else {
+                turns += track.flush()
+                continue
+            }
+            let result = try decode(chunk.samples, draft: draft)
+            turns += track.accept(chunk, recognition: result, speech: speech)
+        }
+        return turns
+    }
+
+    /// Retry a truncated final on smaller slices of the same audio. Models without word clocks
+    /// use the detected speech range and the text shared across the two overlapping decodes.
+    private func decode(_ samples: [Float], draft: Bool) throws -> DictationRecognition {
+        var offset = 0
+        var limit = recognizer.maxChunkSamples
+        var result = DictationRecognition(text: "")
+        var allTimed = true
+        while offset < samples.count {
+            try Task.checkCancellation()
+            let count = min(limit, samples.count - offset)
+            let part: DictationRecognition
+            do {
+                part = try recognizer.recognizeDictation(
+                    samples[offset..<(offset + count)], options: model, offset: offset)
+            } catch OpenHootKitError.outputTruncated(let prefix) {
+                if draft { return DictationRecognition(text: "") }
+                if count / 2 >= max(AudioClip.sampleRate, recognizer.minSamplesPerDecode) {
+                    limit = count / 2
+                    continue
+                }
+                incomplete = true
+                part = DictationRecognition(text: prefix)
+            }
+            if !part.text.isEmpty {
+                result.text += AudioStreamTranscriber.separator(after: result.text, before: part.text) + part.text
+                allTimed = allTimed && !part.words.isEmpty
+                result.words += part.words
+            }
+            offset += count
+        }
+        if !allTimed { result.words = [] }
+        return result
+    }
+
+    private static func chronological(_ lhs: DictationTurn, _ rhs: DictationTurn) -> Bool {
+        (lhs.startSeconds, lhs.source.rawValue) < (rhs.startSeconds, rhs.source.rawValue)
+    }
+
+    private func publish(finishing: Bool, draftsChanged: Bool) -> [LiveSegmentEvent] {
+        let rate = Double(AudioClip.sampleRate)
+        // A hard-cut transcript without word timings stays revisable until its next window.
+        let seconds =
+            finishing
+            ? Double(samplesReceived) / rate
+            : tracks.map {
+                min(Double($0.chunks.bufferStart) / rate, $0.transcript.pendingStartSeconds ?? .infinity)
+            }.min() ?? 0
+        pending.sort(by: Self.chronological)
+        let count = finishing ? pending.count : pending.prefix { $0.endSeconds <= seconds }.count
+        let ready = pending.prefix(count)
+        let system = recentSystem + pending.filter { $0.source == .system }
+        let pieces = ready.filter { $0.source != .microphone || !echo.isPlayback($0, system: system) }
+        recentSystem.append(contentsOf: ready.filter { $0.source == .system })
+        pending.removeFirst(count)
+        // A long piece can already start inside the join interval but still await the other track.
+        let settledThrough = min(seconds, pending.first?.startSeconds ?? seconds)
+        let published = assembler.append(pieces, settledThrough: finishing ? .infinity : settledThrough)
+        var drafts: [DictationTurn]?
+        if !finishing && showsLiveText && (draftsChanged || count > 0 || !published.isEmpty) {
+            let provisional = (pending + tracks.flatMap(\.draft)).sorted(by: Self.chronological)
+            let playback = recentSystem + provisional.filter { $0.source == .system }
+            let visible = provisional.filter { $0.source != .microphone || !echo.isPlayback($0, system: playback) }
+            var preview = assembler
+            drafts = preview.append(visible, settledThrough: .infinity)
+        }
+        recentSystem.removeAll { $0.endSeconds < settledThrough - 1.5 }
+        echo.discard(before: Int(settledThrough * Double(AudioClip.sampleRate)))
+        if !showsLiveText && !finishing {
+            deferredTurns += published
+            return []
+        }
+        let settled = deferredTurns + published
+        deferredTurns.removeAll()
+        func paragraph(_ turn: DictationTurn, isFinal: Bool) -> LiveSegmentEvent {
+            let start = Int((turn.startSeconds * rate).rounded())
+            let end = Int((turn.endSeconds * rate).rounded())
+            return .dictationParagraph(
+                samples: start..<end, source: channelCount == 2 ? turn.source : nil, text: turn.text, isFinal: isFinal)
+        }
+        var events = settled.map { paragraph($0, isFinal: true) }
+        if let drafts {
+            events += drafts.map { paragraph($0, isFinal: false) }
+            if events.isEmpty { events.append(.partial(startSample: Int((seconds * rate).rounded()), text: "")) }
+        }
+        return events
+    }
+}

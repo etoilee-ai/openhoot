@@ -1,0 +1,217 @@
+{
+  "crashDiagnostics": [
+    {
+      "callStackTree": {
+        "callStackPerThread": true,
+        "callStacks": [
+          {
+            "callStackRootFrames": [
+              {
+                "address": 6447902720,
+                "binaryName": "libsystem_kernel.dylib",
+                "binaryUUID": "7D6C5B4A-3F2E-4D1C-9B0A-8F7E6D5C4B3A",
+                "offsetIntoBinaryTextSegment": 3072,
+                "sampleCount": 1,
+                "subFrames": [
+                  {
+                    "address": 6450700288,
+                    "binaryName": "CoreFoundation",
+                    "binaryUUID": "5F6E7D8C-9B0A-4F1E-8D2C-3B4A5F6E7D8C",
+                    "offsetIntoBinaryTextSegment": 503808,
+                    "sampleCount": 1,
+                    "subFrames": [
+                      {
+                        "address": 6491664384,
+                        "binaryName": "AppKit",
+                        "binaryUUID": "2C3D4E5F-6A7B-4C8D-9E0F-1A2B3C4D5E6F",
+                        "offsetIntoBinaryTextSegment": 2342912,
+                        "sampleCount": 1,
+                        "subFrames": [
+                          {
+                            "address": 4294975488,
+                            "binaryName": "OpenHoot",
+                            "binaryUUID": "3F2A1B4C-5D6E-4F70-8A9B-0C1D2E3F4A5B",
+                            "offsetIntoBinaryTextSegment": 8192,
+                            "sampleCount": 1
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "threadAttributed": false
+          },
+          {
+            "callStackRootFrames": [
+              {
+                "address": 4296019968,
+                "binaryName": "OpenHoot",
+                "binaryUUID": "3F2A1B4C-5D6E-4F70-8A9B-0C1D2E3F4A5B",
+                "offsetIntoBinaryTextSegment": 1052672,
+                "sampleCount": 1,
+                "subFrames": [
+                  {
+                    "address": 4296016396,
+                    "binaryName": "OpenHoot",
+                    "binaryUUID": "3F2A1B4C-5D6E-4F70-8A9B-0C1D2E3F4A5B",
+                    "offsetIntoBinaryTextSegment": 1049100,
+                    "sampleCount": 1,
+                    "subFrames": [
+                      {
+                        "address": 6460354560,
+                        "binaryName": "libswiftCore.dylib",
+                        "binaryUUID": "6B7C8D9E-0F1A-4B2C-9D3E-4F5A6B7C8D9E",
+                        "offsetIntoBinaryTextSegment": 3933184,
+                        "sampleCount": 1,
+                        "subFrames": [
+                          {
+                            "address": 6444531712,
+                            "binaryName": "libdispatch.dylib",
+                            "binaryUUID": "1A2B3C4D-5E6F-4A7B-8C9D-0E1F2A3B4C5D",
+                            "offsetIntoBinaryTextSegment": 16384,
+                            "sampleCount": 1,
+                            "subFrames": [
+                              {
+                                "address": 6448668672,
+                                "binaryName": "libsystem_pthread.dylib",
+                                "binaryUUID": "9E8D7C6B-5A4F-4E3D-8C2B-1A0F9E8D7C6B",
+                                "offsetIntoBinaryTextSegment": 28672,
+                                "sampleCount": 1
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "threadAttributed": true
+          },
+          {
+            "callStackRootFrames": [
+              {
+                "address": 6447903744,
+                "binaryName": "libsystem_kernel.dylib",
+                "binaryUUID": "7D6C5B4A-3F2E-4D1C-9B0A-8F7E6D5C4B3A",
+                "offsetIntoBinaryTextSegment": 4096,
+                "sampleCount": 1,
+                "subFrames": [
+                  {
+                    "address": 6448648192,
+                    "binaryName": "libsystem_pthread.dylib",
+                    "binaryUUID": "9E8D7C6B-5A4F-4E3D-8C2B-1A0F9E8D7C6B",
+                    "offsetIntoBinaryTextSegment": 8192,
+                    "sampleCount": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "diagnosticMetaData": {
+        "appBuildVersion": "236",
+        "appVersion": "2026.11.5",
+        "bundleIdentifier": "ai.adastralab.openhoot",
+        "deviceType": "Mac15,6",
+        "exceptionCode": 0,
+        "exceptionType": 1,
+        "isTestFlightApp": false,
+        "lowPowerModeEnabled": false,
+        "osVersion": "macOS 26.1 (25B78)",
+        "pid": 4242,
+        "platformArchitecture": "arm64e",
+        "regionFormat": "US",
+        "signal": 11,
+        "terminationReason": "Namespace SIGNAL, Code 0xb",
+        "virtualMemoryRegionInfo": "0x10 is not in any region.  Bytes before following region: 4294967280\nREGION TYPE START - END [ VSIZE] PRT/MAX SHRMOD REGION DETAIL\n__TEXT 100000000-100400000 [ 4096K] r-x/r-x SM=COW /Users/alice/Applications/OpenHoot.app/Contents/MacOS/OpenHoot"
+      },
+      "objectiveCexceptionReason": {
+        "arguments": [
+          "alice@example.com",
+          "/Users/alice/Projects/secret-repo"
+        ],
+        "className": "NSException",
+        "composedMessage": "Meeting with alice@example.com about /Users/alice/Projects/secret-repo",
+        "exceptionName": "NSInvalidArgumentException",
+        "exceptionType": "NSInvalidArgumentException",
+        "formatString": "Meeting with %@ about %@"
+      },
+      "signpostData": [],
+      "version": "1.0.0"
+    }
+  ],
+  "hangDiagnostics": [
+    {
+      "callStackTree": {
+        "callStackPerThread": true,
+        "callStacks": [
+          {
+            "callStackRootFrames": [
+              {
+                "address": 6447902720,
+                "binaryName": "libsystem_kernel.dylib",
+                "binaryUUID": "7D6C5B4A-3F2E-4D1C-9B0A-8F7E6D5C4B3A",
+                "offsetIntoBinaryTextSegment": 3072,
+                "sampleCount": 1,
+                "subFrames": [
+                  {
+                    "address": 6450700288,
+                    "binaryName": "CoreFoundation",
+                    "binaryUUID": "5F6E7D8C-9B0A-4F1E-8D2C-3B4A5F6E7D8C",
+                    "offsetIntoBinaryTextSegment": 503808,
+                    "sampleCount": 1,
+                    "subFrames": [
+                      {
+                        "address": 6491664384,
+                        "binaryName": "AppKit",
+                        "binaryUUID": "2C3D4E5F-6A7B-4C8D-9E0F-1A2B3C4D5E6F",
+                        "offsetIntoBinaryTextSegment": 2342912,
+                        "sampleCount": 1,
+                        "subFrames": [
+                          {
+                            "address": 4294975488,
+                            "binaryName": "OpenHoot",
+                            "binaryUUID": "3F2A1B4C-5D6E-4F70-8A9B-0C1D2E3F4A5B",
+                            "offsetIntoBinaryTextSegment": 8192,
+                            "sampleCount": 1
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "threadAttributed": true
+          }
+        ]
+      },
+      "diagnosticMetaData": {
+        "appBuildVersion": "236",
+        "appVersion": "2026.11.5",
+        "bundleIdentifier": "ai.adastralab.openhoot",
+        "deviceType": "Mac15,6",
+        "exceptionCode": 0,
+        "exceptionType": 1,
+        "hangDuration": "2.5 sec",
+        "isTestFlightApp": false,
+        "lowPowerModeEnabled": false,
+        "osVersion": "macOS 26.1 (25B78)",
+        "pid": 4242,
+        "platformArchitecture": "arm64e",
+        "regionFormat": "US",
+        "signal": 11,
+        "terminationReason": "Namespace SIGNAL, Code 0xb",
+        "virtualMemoryRegionInfo": "0x10 is not in any region.  Bytes before following region: 4294967280\nREGION TYPE START - END [ VSIZE] PRT/MAX SHRMOD REGION DETAIL\n__TEXT 100000000-100400000 [ 4096K] r-x/r-x SM=COW /Users/alice/Applications/OpenHoot.app/Contents/MacOS/OpenHoot"
+      },
+      "version": "1.0.0"
+    }
+  ],
+  "timeStampBegin": "2026-11-14 09:12:00",
+  "timeStampEnd": "2026-11-14 09:12:00"
+}

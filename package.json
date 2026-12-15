@@ -1,0 +1,30 @@
+{
+  "name": "openhoot",
+  "private": true,
+  "packageManager": "pnpm@12.11.2",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @openhoot/desktop dev",
+    "dev:onboarding": "bash scripts/dev.sh --onboarding",
+    "dev:website": "pnpm --filter @openhoot/website dev",
+    "build": "pnpm --filter @openhoot/desktop build && pnpm --filter @openhoot/website build",
+    "build:desktop": "pnpm --filter @openhoot/desktop build",
+    "build:website": "pnpm --filter @openhoot/website build",
+    "check": "bash scripts/check.sh && pnpm --filter @openhoot/website check",
+    "check:package": "pnpm --filter @openhoot/desktop check:package",
+    "release:preview": "bash scripts/release/dispatch.sh preview",
+    "release:stable": "bash scripts/release/dispatch.sh stable",
+    "lint": "node scripts/checks/source-quality.mjs",
+    "format": "node scripts/checks/source-quality.mjs --write"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.14.0",
+    "globals": "16.5.0",
+    "prettier": "3.10.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0"
+  }
+}

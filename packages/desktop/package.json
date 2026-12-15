@@ -1,0 +1,15 @@
+{
+  "name": "@openhoot/desktop",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@openhoot/connectors": "workspace:*",
+    "@openhoot/core": "workspace:*"
+  },
+  "scripts": {
+    "dev": "bash ../../scripts/dev.sh",
+    "build": "bash scripts/build.sh",
+    "check": "bash ../../scripts/check.sh",
+    "check:package": "bash ../../scripts/check.sh package"
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "crashDiagnostics": [
+    {
+      "callStackTree": {
+        "callStackPerThread": true,
+        "callStacks": [
+          {
+            "callStackRootFrames": [
+              {
+                "address": 4294971392,
+                "binaryName": "/Users/alice/Applications/OpenHoot.app/Contents/MacOS/OpenHoot",
+                "binaryUUID": "3F2A1B4C-5D6E-4F70-8A9B-0C1D2E3F4A5B",
+                "offsetIntoBinaryTextSegment": 4096,
+                "sampleCount": 1,
+                "subFrames": [
+                  {
+                    "address": 4294975488,
+                    "binaryName": "alice@example.com",
+                    "binaryUUID": "3F2A1B4C-5D6E-4F70-8A9B-0C1D2E3F4A5B",
+                    "offsetIntoBinaryTextSegment": 8192,
+                    "sampleCount": 1,
+                    "subFrames": [
+                      {
+                        "address": 4294979584,
+                        "binaryName": "OpenHoot Helper (alice)",
+                        "binaryUUID": "/Users/alice/secret-repo",
+                        "offsetIntoBinaryTextSegment": "1234",
+                        "sampleCount": 1,
+                        "subFrames": [
+                          {
+                            "address": 6447902720,
+                            "binaryName": "libsystem_kernel.dylib",
+                            "binaryUUID": "7d6c5b4a-3f2e-4d1c-9b0a-8f7e6d5c4b3a",
+                            "offsetIntoBinaryTextSegment": -5,
+                            "sampleCount": 1,
+                            "subFrames": [
+                              {
+                                "address": 6444531712,
+                                "binaryName": "libdispatch.dylib",
+                                "binaryUUID": "1A2B3C4D-5E6F-4A7B-8C9D-0E1F2A3B4C5D",
+                                "offsetIntoBinaryTextSegment": 16384,
+                                "sampleCount": 1
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "threadAttributed": true
+          }
+        ]
+      },
+      "diagnosticMetaData": {
+        "appBuildVersion": "236",
+        "appVersion": "2026.11.5 (alice@example.com)",
+        "bundleIdentifier": "ai.adastralab.openhoot",
+        "deviceType": "Mac15,6",
+        "exceptionCode": 0,
+        "exceptionType": "EXC_BAD_ACCESS",
+        "isTestFlightApp": false,
+        "lowPowerModeEnabled": false,
+        "osVersion": "macOS 26.1 (25B78)",
+        "pid": 6262,
+        "platformArchitecture": "arm64e",
+        "regionFormat": "US",
+        "signal": 6.5,
+        "terminationReason": "Namespace DYLD, Code 1 Library missing | Library not loaded: /Users/alice/Library/Foo.dylib | Referenced from: alice@example.com",
+        "virtualMemoryRegionInfo": "0x10 is not in any region.  Bytes before following region: 4294967280\nREGION TYPE START - END [ VSIZE] PRT/MAX SHRMOD REGION DETAIL\n__TEXT 100000000-100400000 [ 4096K] r-x/r-x SM=COW /Users/alice/Applications/OpenHoot.app/Contents/MacOS/OpenHoot"
+      },
+      "version": "1.0.0"
+    }
+  ],
+  "timeStampBegin": "2026-11-14 11:00:00",
+  "timeStampEnd": "2026-11-14 11:00:00"
+}

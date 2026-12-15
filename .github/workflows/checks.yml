@@ -1,0 +1,325 @@
+name: Checks
+# pre-merge.sh matches the PR and base, or the verified commit in its canonical spelling.
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR #{0} into {1}', github.event.number, github.base_ref)
+      || github.event_name == 'workflow_dispatch' && inputs.channel == '' &&
+         (inputs.revision == github.sha && format('Verify {0}', github.sha) || 'Rejected verification request')
+      || '' }}
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA of the branch ready for final verification
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      channel:
+        type: string
+        default: ''
+      version:
+        type: string
+        default: ''
+      build_number:
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  # Reruns keep the original SHA and ref. Only requests for the same branch and commit compete.
+  # Isolate rejected requests by run ID so they cannot displace a pending verification.
+  group: >-
+    checks-${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event_name == 'workflow_dispatch' && inputs.channel == '' &&
+      (inputs.revision == github.sha && format('{0}-{1}', github.ref, github.sha) || github.run_id)
+      || github.ref }}
+  # Coalesce simultaneous requests from different checkouts. Calls from Release always finish.
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+        (github.event_name == 'workflow_dispatch' && inputs.channel == '' && inputs.revision == github.sha) }}
+jobs:
+  metadata:
+    name: Release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
+      website: ${{ steps.scope.outputs.website }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      build_number: ${{ steps.plan.outputs.build_number }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      architectures: ${{ steps.plan.outputs.architectures }}
+      test_runner: ${{ steps.plan.outputs.test_runner }}
+    steps:
+      - name: Reject a mismatched branch revision
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == '' && inputs.revision != github.sha
+        run: |
+          echo "::error::The selected ref does not match the requested commit."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: scope
+        name: Select checks for this change
+        run: bash scripts/ci/check-scope.sh | tee -a "$GITHUB_OUTPUT"
+        shell: bash
+      - id: plan
+        run: bash scripts/release.sh plan >> "$GITHUB_OUTPUT"
+        env:
+          OPENHOOT_RELEASE_CHANNEL: ${{ inputs.channel }}
+          OPENHOOT_RELEASE_VERSION: ${{ inputs.version }}
+          OPENHOOT_RELEASE_BUILD: ${{ inputs.build_number }}
+  core:
+    name: Source and release contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/check.sh contracts
+  website:
+    name: Website
+    needs: metadata
+    if: needs.metadata.outputs.website == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint web
+      - run: pnpm --filter @openhoot/website check
+      - run: pnpm build:website
+      - run: node --test tests/website/*.test.mjs
+  native:
+    name: macOS tests (arm64)
+    # The plan puts full suites on the arm64 package runner; Intel runs no full suites.
+    # Forks get final verification here, without a trusted branch or a manual dispatch.
+    needs: metadata
+    if: needs.metadata.outputs.native == 'true'
+    runs-on: ${{ needs.metadata.outputs.test_runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The pull request's merge commit and its base, for selecting the affected suites.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Identify Swift compiler, SDK and package caches
+        id: cache_keys
+        run: bash scripts/ci/cache-key.sh tests >> "$GITHUB_OUTPUT"
+      - name: Restore SwiftPM downloads
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
+          key: ${{ steps.cache_keys.outputs.downloads_key }}
+      - name: Restore tests incremental build
+        id: cache_runtime
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: output/swift
+          key: ${{ steps.cache_keys.outputs.runtime_key }}
+          restore-keys: |
+            ${{ steps.cache_keys.outputs.role_prefix }}
+            ${{ steps.cache_keys.outputs.runtime_prefix }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify all fast Swift suites for ${{ github.event.pull_request.head.sha }}
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          OPENHOOT_TEST_SCOPE: ci
+          OPENHOOT_TEST_BASE: ''
+        run: |
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          bash scripts/check.sh native
+      - name: Verify native core offline
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: bash scripts/check.sh native
+        env:
+          OPENHOOT_TEST_SCOPE: ci
+          OPENHOOT_TEST_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+      - name: Save verified main tests build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache_runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: output/swift
+          key: ${{ steps.cache_keys.outputs.runtime_key }}
+  package:
+    name: macOS package (${{ matrix.arch }})
+    needs: metadata
+    if: needs.metadata.outputs.native == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.metadata.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify module boundaries
+        if: ${{ !matrix.full_tests }}
+        run: bash scripts/check.sh architecture
+      - name: Identify Swift compiler, SDK and package caches
+        id: cache_keys
+        run: bash scripts/ci/cache-key.sh package >> "$GITHUB_OUTPUT"
+      - name: Restore SwiftPM downloads
+        id: cache_downloads
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
+          key: ${{ steps.cache_keys.outputs.downloads_key }}
+      - name: Restore package incremental build
+        id: cache_runtime
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: output/swift
+          key: ${{ steps.cache_keys.outputs.runtime_key }}
+          restore-keys: |
+            ${{ steps.cache_keys.outputs.role_prefix }}
+            ${{ steps.cache_keys.outputs.runtime_prefix }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - name: Build desktop package
+        run: pnpm build:desktop
+        env:
+          OPENHOOT_RELEASE_CHANNEL: ${{ inputs.channel }}
+          OPENHOOT_VERSION: ${{ needs.metadata.outputs.version }}
+          OPENHOOT_BUILD_NUMBER: ${{ needs.metadata.outputs.build_number }}
+      - name: Verify packaged Intel helper protocol
+        if: ${{ !matrix.full_tests }}
+        run: bash scripts/check.sh transport output/OpenHoot.app/Contents/MacOS/OpenHootCore
+      - name: Verify relocated native App without Node
+        run: bash scripts/check.sh package
+      - name: Prepare the pinned distribution tools
+        run: bash scripts/release/prepare-tools.sh
+      - name: Verify a Sparkle patch between local package copies
+        run: bash tests/release-delta.sh
+      - name: Collect matching symbols before distribution signing
+        if: inputs.channel != ''
+        run: |
+          bin=$(bash scripts/lib/swift.sh build -c release --arch "$(uname -m)" --show-bin-path)
+          mkdir -p output/release-symbols
+          for name in OpenHoot OpenHootCore; do
+            uuid=$(dwarfdump --uuid "output/OpenHoot.app/Contents/MacOS/$name" | awk '{print $2}')
+            if [[ -z "$uuid" || "$uuid" != "$(dwarfdump --uuid "$bin/$name.dSYM" | awk '{print $2}')" ]]; then
+              echo "Missing or mismatched debug symbols for $name" >&2
+              exit 1
+            fi
+            cp -R "$bin/$name.dSYM" output/release-symbols/
+          done
+          # The C++ build supplies a symbol table in the executable and no separate dSYM.
+          cp output/OpenHoot.app/Contents/MacOS/OpenHootPolish output/release-symbols/
+      - uses: actions/upload-artifact@v4
+        if: inputs.channel != ''
+        with:
+          name: openhoot-symbols-${{ matrix.arch }}-${{ inputs.build_number }}-${{ github.run_attempt }}
+          path: output/release-symbols/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openhoot-macos-${{ matrix.arch }}
+          path: |
+            output/openhoot-macos-${{ matrix.arch }}.zip
+            output/openhoot-macos-${{ matrix.arch }}.zip.sha256
+            output/openhoot-macos-${{ matrix.arch }}.zip.build.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save verified main package build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache_runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: output/swift
+          key: ${{ steps.cache_keys.outputs.runtime_key }}
+      - name: Save verified main SwiftPM downloads
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache_downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
+          key: ${{ steps.cache_keys.outputs.downloads_key }}
+  app:
+    # Keep the required name even on docs and website PRs. Only planned skips are valid.
+    name: macOS App (${{ matrix.arch }})
+    needs: [metadata, native, package, website, quality]
+    if: ${{ !cancelled() && needs.metadata.result == 'success' }}
+    strategy:
+      matrix: ${{ fromJSON(needs.metadata.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all selected checks
+        env:
+          RUN_NATIVE: ${{ needs.metadata.outputs.native }}
+          RUN_WEBSITE: ${{ needs.metadata.outputs.website }}
+          NATIVE: ${{ needs.native.result }}
+          PACKAGE: ${{ needs.package.result }}
+          WEBSITE: ${{ needs.website.result }}
+          QUALITY: ${{ needs.quality.result }}
+        run: |
+          require_result() {
+            printf '%s selected=%s result=%s\n' "$1" "$2" "$3"
+            case "$2:$3" in
+              true:success|false:skipped) ;;
+              *) exit 1 ;;
+            esac
+          }
+          require_result tests "$RUN_NATIVE" "$NATIVE"
+          require_result package "$RUN_NATIVE" "$PACKAGE"
+          require_result website "$RUN_WEBSITE" "$WEBSITE"
+          require_result lint "$RUN_NATIVE" "$QUALITY"
+  quality:
+    name: Source formatting and lint
+    needs: metadata
+    if: needs.metadata.outputs.native == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install clang-format==19.1.7 shellcheck-py==0.11.0.1
+      # The shell and clang checks only need Node built-ins and the tools above.
+      - run: node scripts/checks/source-quality.mjs shell clang
+      - name: Check Swift formatting with the official Swift 6.2.3 toolchain
+        shell: bash
+        run: |
+          git ls-files -z '*.swift' | docker run --rm -i \
+            --volume "$PWD:/source:ro" --workdir /source \
+            swift:6.2.3@sha256:6dd90eb2359663a2cde8f03e9951f488b23134b3b8fce20e9dcb6cada75dd803 \
+            xargs -0 swift format lint --strict --parallel

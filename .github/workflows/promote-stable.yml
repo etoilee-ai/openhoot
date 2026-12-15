@@ -1,0 +1,42 @@
+name: Promote stable
+# Every day at 18:00 Asia/Shanghai (cron is UTC; GitHub may start scheduled runs late), promote the
+# newest preview that has been out long enough to stable. Require an explicit repository setting
+# for scheduled runs so a missing setting cannot accidentally resume publication.
+on:
+  schedule:
+    - cron: '0 10 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: openhoot-promote-stable
+  cancel-in-progress: false
+jobs:
+  promote:
+    name: Promote the soaked preview
+    if: github.event_name == 'workflow_dispatch' || vars.OPENHOOT_AUTO_STABLE == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: select
+        name: Choose the preview to promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OPENHOOT_STABLE_SOAK_HOURS: ${{ vars.OPENHOOT_STABLE_SOAK_HOURS }}
+        run: bash scripts/release/promote.sh >> "$GITHUB_OUTPUT"
+      - name: Release stable from that preview's source
+        if: steps.select.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_TAG: ${{ steps.select.outputs.tag }}
+        run: |
+          gh workflow run release.yml --repo "$GH_REPO" --ref "$SOURCE_TAG" -f channel=stable
+          printf 'Dispatched stable from %s\n' "$SOURCE_TAG" >> "$GITHUB_STEP_SUMMARY"

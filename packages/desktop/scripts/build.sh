@@ -1,0 +1,92 @@
+#!/bin/bash
+# Builds the self-contained Swift App and archive using macOS system tools.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+source scripts/lib/package-provenance.sh
+case "${1:-native}" in native|--stop-running-app) ;; *) echo "Usage: $0 [native|--stop-running-app]" >&2; exit 2 ;; esac
+capture_build_source_state
+node scripts/lib/build-info.mjs native output/build-info/package.json
+BUILD_ENVIRONMENT=$(node -e 'const b = require("./output/build-info/package.json"); process.stdout.write({dev:"development",preview:"preview",prod:"production"}[b.buildEnvironment]);')
+IDENTITY=${OPENHOOT_SIGN_IDENTITY:--}
+APP_IDENTITY=$IDENTITY
+case "$BUILD_ENVIRONMENT" in
+  development)
+    BUNDLE_ID=ai.adastralab.openhoot.dev
+    APP_NAME='OpenHoot Dev'
+    # Local builds from every checkout share the outer App's identity for macOS privacy grants.
+    APP_IDENTITY=${OPENHOOT_SIGN_IDENTITY:-${OPENHOOT_DEV_APP_SIGN_IDENTITY:-}}
+    if [ -z "$APP_IDENTITY" ]; then
+      case "${CI:-}" in
+        true|1) APP_IDENTITY=- ;;
+        *) APP_IDENTITY=$(/bin/bash scripts/lib/dev-signing.sh) ;;
+      esac
+    fi
+    ;;
+  *) BUNDLE_ID=ai.adastralab.openhoot; APP_NAME=OpenHoot ;;
+esac
+case "$(uname -m)" in arm64) ARCH=arm64; SWIFT_ARCH=arm64 ;; x86_64) ARCH=x64; SWIFT_ARCH=x86_64 ;; *) exit 2 ;; esac
+APP=output/OpenHoot.app
+PLIST=$APP/Contents/Info.plist
+# The launcher may replace a running App only after resolving its signing identity.
+if [ "${1:-}" = --stop-running-app ]; then
+  source scripts/lib/desktop-processes.sh
+  openhoot_stop_development_app "$PWD/$APP"
+fi
+build=(bash scripts/lib/swift.sh build -c release --arch "$SWIFT_ARCH")
+"${build[@]}" --product OpenHoot
+"${build[@]}" --product OpenHootCore
+BIN=$("${build[@]}" --show-bin-path)
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses"
+cp output/build-info/package.json "$APP/Contents/Resources/build-info.json"
+cp "$BIN/OpenHoot" "$BIN/OpenHootCore" "$BIN/OpenHootPolish" "$APP/Contents/MacOS/"
+cp packages/desktop/app/Resources/Info.plist "$PLIST"
+# Only stable carries the plain badge. Preview and local builds use the red badge.
+case "$BUILD_ENVIRONMENT" in production) ICON=Stable ;; *) ICON=Preview ;; esac
+cp "packages/desktop/app/Resources/AppIcon-$ICON.icns" "$APP/Contents/Resources/AppIcon.icns"
+# Permission prompts follow the macOS language: English base Info.plist, Chinese in zh-Hans.lproj. Declaring
+# zh-Hans also turns AppKit's own text (text field menus, standard panels) Chinese on a Chinese Mac.
+for LOCALIZATION in en zh-Hans; do
+  cp -R "packages/desktop/app/Resources/$LOCALIZATION.lproj" "$APP/Contents/Resources/"
+done
+if [ -n "${OPENHOOT_VERSION:-}" ]; then
+  [[ "$OPENHOOT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid OPENHOOT_VERSION" >&2; exit 2; }
+  plutil -replace CFBundleShortVersionString -string "$OPENHOOT_VERSION" "$PLIST"
+fi
+if [ -n "${OPENHOOT_BUILD_NUMBER:-}" ]; then
+  [[ "$OPENHOOT_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid OPENHOOT_BUILD_NUMBER" >&2; exit 2; }
+  plutil -replace CFBundleVersion -string "$OPENHOOT_BUILD_NUMBER" "$PLIST"
+fi
+cp LICENSE "$APP/Contents/Resources/licenses/OpenHoot-LICENSE.txt"
+cp output/swift/polish/"$SWIFT_ARCH"/licenses/* output/swift/transcribe/"$SWIFT_ARCH"/licenses/* "$APP/Contents/Resources/licenses/"
+for MODULE in Kit Configuration PageRendering; do
+  RESOURCE="$BIN/OpenHoot_OpenHoot$MODULE.bundle"
+  [ -d "$RESOURCE" ] || { echo "Missing runtime resource bundle: $(basename "$RESOURCE")" >&2; exit 1; }
+  cp -R "$RESOURCE" "$APP/Contents/Resources/OpenHoot$MODULE.bundle"
+done
+for DEPENDENCY in output/swift/checkouts/*; do
+  for LICENSE in "$DEPENDENCY"/LICENSE*; do
+    [ ! -f "$LICENSE" ] || cp "$LICENSE" "$APP/Contents/Resources/licenses/$(basename "$DEPENDENCY")-$(basename "$LICENSE")"
+  done
+done
+plutil -replace OpenHootEnvironment -string "$BUILD_ENVIRONMENT" "$PLIST"
+plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$PLIST"
+plutil -replace CFBundleName -string "$APP_NAME" "$PLIST"
+plutil -replace CFBundleDisplayName -string "$APP_NAME" "$PLIST"
+# No network signing/notarization in this build. Explicit identities fail visibly if unavailable.
+require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
+plutil -replace OpenHootSourceCommit -string "$BUILD_COMMIT" "$PLIST"
+plutil -replace OpenHootSourceDirty -bool "$BUILD_DIRTY" "$PLIST"
+# Sign the local helper and polish process before the app.
+for CODE in "$APP/Contents/MacOS/OpenHootPolish" "$APP/Contents/MacOS/OpenHootCore"; do
+  codesign --force --sign "$IDENTITY" --options runtime --timestamp=none "$CODE"
+done
+codesign --force --sign "$APP_IDENTITY" --options runtime --timestamp=none --entitlements packages/desktop/app/entitlements/app.plist "$APP"
+codesign --verify --deep --strict "$APP"
+ZIP="output/openhoot-macos-$ARCH.zip"
+rm -f "$ZIP"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+(cd output && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
+require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
+write_build_record "$ZIP" "$BUILD_COMMIT" "$BUILD_DIRTY"
+echo "Packaged $PWD/$ZIP"

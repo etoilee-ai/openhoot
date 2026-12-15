@@ -1,0 +1,13 @@
+[
+  { "event": "app_launched", "first": true, "setup": "onboarding" },
+  { "event": "onboarding_completed", "result": "ready" },
+  { "event": "model_import_finished", "model_type": "speech", "result": "success" },
+  { "event": "model_import_finished", "model_type": "polish", "result": "failed" },
+  { "event": "openhoot_input_finished", "result": "copied", "recognition_ms": 123, "polish_ms": 3, "polish_failed": false, "first_delivery": true },
+  { "event": "openhoot_input_finished", "result": "recognitionFailed", "polish_failed": false, "first_delivery": false },
+  { "event": "openhoot_task_used", "result": "handled" },
+  { "event": "openhoot_task_finished", "result": "failed", "failure": "timeout" },
+  { "event": "openhoot_task_finished", "result": "done", "failure": "none" },
+  { "event": "app_crash_reported" },
+  { "event": "app_unclean_exit_detected" }
+]
