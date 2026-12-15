@@ -7,9 +7,11 @@ struct UsageSharingRow: View {
 
     static var explanation: String {
         L10n.text(
-            "自愿通过 OpenHoot 向 PostHog 发送随机标识、版本、使用情况、处理耗时和崩溃次数。不含录音、文字、截图或日志。随时可在设置中关闭。",
-            "Share a random ID, version, usage, timings and crash counts with PostHog through OpenHoot. "
-                + "No audio, text, screenshots or logs. You can turn this off anytime in Settings.")
+            "只在开启时通过 OpenHoot 向 PostHog 发送随机安装 ID、版本、使用状态、耗时和崩溃次数。不发送录音、说话内容、任务内容或结果、截图和日志。关闭即停报，再开启沿用同一 ID，不补报。",
+            "While enabled, OpenHoot sends a random installation ID, version, usage outcomes, timings and crash counts to PostHog. "
+                + "This excludes audio, transcripts, task content and results, screenshots and logs. "
+                + "Turning sharing off stops reporting. Turning it back on reuses the same ID without sending past activity."
+        )
     }
 
     static var privacyLink: some View {

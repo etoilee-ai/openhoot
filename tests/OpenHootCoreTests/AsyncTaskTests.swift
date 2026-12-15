@@ -430,6 +430,7 @@ final class AsyncTaskTests: XCTestCase {
             ledger.finish(id, revision: resumed.revision, status: "done", text: "ASK: 哪段时间？", session: session))
         XCTAssertEqual(ledger.reply(id, revision: resumed.revision, answer: "周末"), [.continued(id)])
         let weekend = try XCTUnwrap(ledger.task(id))
+        XCTAssertEqual(weekend.continuation?.text, #"You asked the person: "哪段时间？". They answered: "周末"."#)
         XCTAssertTrue(weekend.instruction.contains("韩国首尔") && weekend.instruction.contains("周末"))
         _ = try ledger.apply(
             TaskUpdate(
@@ -444,6 +445,23 @@ final class AsyncTaskTests: XCTestCase {
         let stale = try XCTUnwrap(
             TaskDispatchDescription.progress(#"RESUMED: {"title":"首尔天气","dispatchText":"正在查询首尔天气。"}"#))
         XCTAssertFalse(ledger.describeReply(id, revision: weekend.revision, description: stale))
+    }
+
+    @MainActor
+    func testFreeReplyKeepsTheOrderedChoicesWithoutAnAgentSession() throws {
+        let (ledger, id) = try runningTask()
+        let revision = try XCTUnwrap(ledger.task(id)).revision
+        let question = "ASK: 用哪个地址？\n" + #"{"options":["公司","家里"]}"#
+        XCTAssertTrue(ledger.finish(id, revision: revision, status: "done", text: question))
+        let answer = "第二个，但门牌号改成 302。"
+        XCTAssertEqual(ledger.reply(id, revision: revision, answer: answer), [.continued(id)])
+        let task = try XCTUnwrap(ledger.task(id))
+        XCTAssertNil(task.session)
+        let continuation = try XCTUnwrap(task.continuation)
+        XCTAssertEqual(continuation.followUpText, answer)
+        XCTAssertTrue(continuation.text.contains("用哪个地址？"))
+        XCTAssertTrue(continuation.text.contains(#"1. "公司", 2. "家里""#))
+        XCTAssertTrue(continuation.text.contains(answer))
     }
 
     @MainActor
@@ -698,7 +716,7 @@ final class AsyncTaskTests: XCTestCase {
     }
 
     @MainActor
-    func testAnswersContinueTheAgentAndOpenHootQuestionsAreHandledLocally() throws {
+    func testAnswersContinueTheAgentAndOpenHootWaitingOptionsAreHandledLocally() throws {
         let (ledger, id) = try runningTask()
         var revision = try XCTUnwrap(ledger.task(id)).revision
         ledger.finish(
@@ -729,7 +747,7 @@ final class AsyncTaskTests: XCTestCase {
                 at: Self.start + 5))
         XCTAssertEqual(ledger.task(id)?.summaryProblem?.code, "task.keep_waiting")
         XCTAssertEqual(ledger.task(id)?.ask?.by, .openhoot)
-        XCTAssertEqual(ledger.reply(id, revision: revision, answer: "任意文字"), [])
+        XCTAssertEqual(ledger.reply(id, revision: revision, answer: "  \n"), [])
         XCTAssertEqual(ledger.task(id)?.status, TaskRecord.asking)
         XCTAssertEqual(
             ledger.reply(id, revision: revision, answer: TaskAsk.keepWaiting, at: Self.start + 6),
@@ -742,6 +760,79 @@ final class AsyncTaskTests: XCTestCase {
         XCTAssertEqual(ledger.reply(id, revision: revision, answer: TaskAsk.stopWaiting), [])
         XCTAssertEqual(ledger.task(id)?.status, "cancelled")
         XCTAssertNil(ledger.task(id)?.wait)
+    }
+
+    @MainActor
+    func testLiteralWaitingControlNamesResumeTheAgentWithoutSelectingButtons() throws {
+        for text in [TaskAsk.keepWaiting, TaskAsk.stopWaiting] {
+            let (ledger, id) = try runningTask()
+            let revision = try XCTUnwrap(ledger.task(id)).revision
+            ledger.finish(id, revision: revision, status: "done", text: waitReport, at: Self.start)
+            let question = CoreProblem("task.keep_waiting", text: "Keep waiting?")
+            XCTAssertTrue(ledger.askToKeepWaiting(id, question: question))
+            let questionID = try XCTUnwrap(ledger.task(id)?.ask?.id)
+            XCTAssertEqual(
+                ledger.reply(id, revision: revision, answer: text, questionID: questionID, replyKind: .text),
+                [.continued(id)])
+            XCTAssertEqual(ledger.task(id)?.continuation?.followUpText, text)
+        }
+    }
+
+    @MainActor
+    func testAReplyCannotMoveToAnotherQuestionInTheSameRevision() throws {
+        let (ledger, id) = try runningTask()
+        let revision = try XCTUnwrap(ledger.task(id)).revision
+        ledger.finish(
+            id, revision: revision, status: "done",
+            text: #"WAIT: Waiting"# + "\n" + #"```openhoot"# + "\n"
+                + #"{"listen":true,"checkpointQuestion":{"text":"Ready?","options":["Yes","No"]}}"#
+                + "\n```", at: Self.start)
+        let question = CoreProblem("task.keep_waiting", text: "Keep waiting?")
+        XCTAssertTrue(ledger.askToKeepWaiting(id, question: question, at: Self.start))
+        let first = try XCTUnwrap(ledger.task(id)?.ask?.id)
+        XCTAssertEqual(
+            ledger.reply(
+                id, revision: revision, answer: TaskAsk.keepWaiting, questionID: first, replyKind: .option),
+            [])
+        XCTAssertEqual(ledger.task(id)?.status, TaskRecord.waiting)
+        XCTAssertTrue(ledger.askAtCheckpoint(id, at: Self.start))
+        let second = try XCTUnwrap(ledger.task(id)?.ask?.id)
+        XCTAssertNotEqual(first, second)
+        for kind in [TaskReplyKind.text, .option] {
+            XCTAssertEqual(ledger.reply(id, revision: revision, answer: "Yes", questionID: first, replyKind: kind), [])
+        }
+        XCTAssertEqual(ledger.task(id)?.ask?.id, second)
+        XCTAssertEqual(
+            ledger.reply(id, revision: revision, answer: "Yes", questionID: second, replyKind: .option),
+            [.continued(id)])
+    }
+
+    @MainActor
+    func testFreeReplyToKeepWaitingContinuesTheOriginalSession() throws {
+        let (ledger, id) = try runningTask()
+        let revision = try XCTUnwrap(ledger.task(id)).revision
+        let session = TaskSession(executor: "codex", id: "thread-1")
+        ledger.finish(id, revision: revision, status: "done", text: waitReport, session: session, at: Self.start)
+        let question = CoreProblem("task.keep_waiting", ["note": "等你确认"], text: "还要继续等吗？")
+        XCTAssertTrue(ledger.askToKeepWaiting(id, question: question))
+
+        let answer = "再等到明天早上，先把进度发给我。"
+        XCTAssertEqual(ledger.reply(id, revision: revision - 1, answer: answer), [])
+        XCTAssertEqual(ledger.task(id)?.status, TaskRecord.asking)
+        XCTAssertEqual(ledger.reply(id, revision: revision, answer: answer), [.continued(id)])
+        let task = try XCTUnwrap(ledger.task(id))
+        XCTAssertEqual(task.status, "running")
+        XCTAssertEqual(task.session, session)
+        XCTAssertEqual(task.revision, revision + 1)
+        XCTAssertNil(task.wait)
+        XCTAssertNil(task.ask)
+        let continuation = try XCTUnwrap(task.continuation)
+        XCTAssertEqual(continuation.reason, .reply)
+        XCTAssertEqual(continuation.previous, "WAIT: 等你确认")
+        XCTAssertEqual(continuation.followUpText, answer)
+        XCTAssertTrue(continuation.text.contains(question.legacyText))
+        XCTAssertTrue(continuation.text.contains(answer))
+        XCTAssertTrue(task.instruction.contains(continuation.text))
     }
 
     @MainActor
@@ -1135,7 +1226,8 @@ final class AsyncTaskTests: XCTestCase {
             id: "t1", seq: 1, origin: .user, kind: .action, title: "发消息", dispatchText: "正在发消息",
             status: .asking, startedAt: 1)
         snapshot.wait = TaskWaitSnapshot(note: "等你到广州", listens: true, checkpointQuestion: "到广州了吗？")
-        snapshot.ask = TaskAskSnapshot(question: "到广州了吗？", options: ["到了", "还没"], by: "agent")
+        let questionID = UUID()
+        snapshot.ask = TaskAskSnapshot(question: "到广州了吗？", options: ["到了", "还没"], by: "agent", id: questionID)
         let data = try JSONEncoder().encode(snapshot)
         XCTAssertEqual(try JSONDecoder().decode(TaskSnapshot.self, from: data), snapshot)
         let object = try jsonObject(data)
@@ -1144,6 +1236,8 @@ final class AsyncTaskTests: XCTestCase {
 
         for command in [
             AppMessage.taskReply(id: "t1", revision: 3, answer: "到了"),
+            .taskReply(id: "t1", revision: 3, answer: "到了", questionID: questionID, replyKind: .option),
+            .taskReply(id: "t1", revision: 3, answer: "等一下", questionID: questionID, replyKind: .text),
             .taskReply(id: "t1", revision: 3, answer: nil), .systemWoke,
         ] {
             let encoded = try JSONEncoder().encode(command)

@@ -131,7 +131,7 @@ package struct OpenHootPointerArrow: Shape {
     }
 }
 
-/// Apple's dark-mode system blue and purple: OpenHoot's colours while it listens and while it acts.
+/// OpenHoot's blue and purple while it listens and while it acts.
 package enum OpenHootTint {
     package static let start = Color(red: 0x0A / 255, green: 0x84 / 255, blue: 1)
     package static let end = Color(red: 0xBF / 255, green: 0x5A / 255, blue: 0xF2 / 255)
@@ -313,6 +313,9 @@ private struct PointerCanvas: View {
     }
 
     private static let gradient = Gradient(colors: [OpenHootTint.start, OpenHootTint.end])
+    /// The pointer can cross any background. Give its small white label a deeper shade of the same gradient.
+    private static let labelGradient = Gradient(
+        colors: [OpenHootTint.start, OpenHootTint.end].map { $0.mix(with: .black, by: 0.2) })
     private static let arrowHeight: CGFloat = 21
 
     /// The tail as an outline: as wide as a few points at the tip, narrowing to nothing.
@@ -403,7 +406,7 @@ private struct PointerCanvas: View {
         pointer.fill(
             Path(roundedRect: tag, cornerRadius: tag.height / 2),
             with: .linearGradient(
-                gradient, startPoint: CGPoint(x: tag.minX, y: tag.midY),
+                labelGradient, startPoint: CGPoint(x: tag.minX, y: tag.midY),
                 endPoint: CGPoint(x: tag.maxX, y: tag.midY)))
         pointer.draw(label, at: CGPoint(x: tag.midX, y: tag.midY), anchor: .center)
     }

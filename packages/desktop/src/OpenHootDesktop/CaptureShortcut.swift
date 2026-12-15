@@ -113,6 +113,8 @@ package enum ModifierKey {
         keys[keyCode]?.modifier
     }
 
+    package static func isRight(_ keyCode: UInt16) -> Bool { keys[keyCode]?.right == true }
+
     /// Device flags describe the side that was down at the time of this event, even if the
     /// opposite side has changed again by the time the event reaches the monitor.
     static func isDown(_ code: UInt16, flags: NSEvent.ModifierFlags, previouslyDown: Bool) -> Bool {

@@ -12,40 +12,39 @@ extension ActivityOverlayModel {
         onQuestionCard?(card)
     }
 
-    /// What the model that judges a spoken answer reads about the question on show: the question,
-    /// its options as the buttons show them, and whether it takes the person's own words. OpenHoot's
-    /// own keep-waiting question takes only its options.
+    /// Only OpenHoot's own wait controls need option recognition. Agent questions receive
+    /// every reply verbatim, even when the card also offers suggested answers.
     package func replyCard(_ question: Question) -> ReviewSpeechCard? {
         guard let task = asking(question), let ask = task.ask else { return nil }
         return ReviewSpeechCard(
-            kind: .question, text: ask.question,
+            kind: .question, text: task.questionText() ?? ask.question,
             options: ask.options.map { TaskWaitText.option($0, of: ask) },
             freeAnswer: ask.by != TaskWaitText.openhoot)
     }
 
-    /// A spoken reply the model judged clear: the option it chose, or the heard words as the
-    /// answer. It is sent at once (owner 2026-12-03), and the card shows it until the task moves on.
+    /// The first spoken reply belongs to the visible question and its current revision.
     package func answer(_ question: Question, _ decision: ReviewSpeechDecision, heard: String) {
         guard questionCard == question, connected, !answeredAloud.contains(question),
             let task = asking(question), let ask = task.ask
         else { return }
-        let answer: String
-        switch decision {
-        case .option(let index) where ask.options.indices.contains(index):
-            answer = ask.options[index]
-        case .answer where ask.by != TaskWaitText.openhoot: answer = heard
-        default: return
-        }
+        guard !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         answeredAloud.insert(question)
-        replyHeard = heard
-        reply(task, answer: answer)
-        replyHeard = nil
+        if ask.by == TaskWaitText.openhoot, case .option(let index) = decision, ask.options.indices.contains(index) {
+            reply(task, answer: ask.options[index], kind: .option, heard: heard)
+        } else {
+            reply(task, answer: heard, heard: heard)
+        }
     }
 
     func asking(_ question: Question) -> TaskSnapshot? {
-        tasks.first {
-            $0.id == question.taskID && $0.status == .asking && $0.revision == question.revision
-        }
+        tasks.first { $0.questionReference == question }
+    }
+
+    /// A manually reopened card has no questionOnShow. When a task returns to waiting, it
+    /// can ask again at the same revision, so its previous reply and collapse no longer apply.
+    func clearSettledQuestions() {
+        if !answeredAloud.isEmpty { answeredAloud = answeredAloud.filter { asking($0) != nil } }
+        if !foldedQuestions.isEmpty { foldedQuestions = foldedQuestions.filter { asking($0) != nil } }
     }
 
     package func listenAgain() { onListenAgain?() }
@@ -53,11 +52,9 @@ extension ActivityOverlayModel {
     /// Opens the sheet on a question that has just been asked and holds it open. A question another
     /// device must answer, or one the person collapsed, only has its toast.
     func holdQuestion(_ id: String) -> Bool {
-        guard let task = tasks.first(where: { $0.id == id }), task.status == .asking,
-            Self.canReply(task), let revision = task.revision,
-            islandTasks.contains(where: { $0.id == id })
+        guard let task = islandTasks.first(where: { $0.id == id }),
+            Self.canReply(task), let question = task.questionReference
         else { return false }
-        let question = Question(taskID: id, revision: revision)
         guard !foldedQuestions.contains(question) else { return false }
         questionCloseTimer?.cancel()
         questionCloseTimer = nil
@@ -73,10 +70,8 @@ extension ActivityOverlayModel {
     /// moment to show what happened, and the next question or toast follows.
     func settleQuestion() {
         guard let held = questionOnShow else { return }
-        let task = tasks.first { $0.id == held.taskID }
-        guard task?.status != .asking || task?.revision != held.revision else { return }
+        guard asking(held) == nil else { return }
         questionOnShow = nil
-        answeredAloud.remove(held)
         answeredQuestion = replied?.question == held ? replied : nil
         replied = nil
         questionCloseTimer?.cancel()
@@ -118,29 +113,32 @@ extension ActivityOverlayModel {
     }
 
     /// Builds the same reply the core will accept for the current question or wait.
-    package static func reply(to task: TaskSnapshot, answer: String?) -> AppMessage? {
+    package static func reply(
+        to task: TaskSnapshot, answer: String?, kind: TaskReplyKind = .text
+    ) -> AppMessage? {
         guard canReply(task), let revision = task.revision else { return nil }
         switch task.status {
         case .waiting where answer == nil:
             return .taskReply(id: task.id, revision: revision, answer: nil)
         case .asking:
             guard let ask = task.ask,
-                let answer = TaskAskSnapshot.acceptedAnswer(answer, by: ask.by, options: ask.options)
+                let answer = TaskAskSnapshot.acceptedAnswer(answer, by: ask.by)
             else { return nil }
-            return .taskReply(id: task.id, revision: revision, answer: answer)
+            return .taskReply(
+                id: task.id, revision: revision, answer: answer, questionID: ask.id, replyKind: kind)
         default: return nil
         }
     }
 
-    package func reply(_ task: TaskSnapshot, answer: String?) {
-        guard connected, let message = Self.reply(to: task, answer: answer) else { return }
-        if let card = questionCard, card.taskID == task.id, task.status == .asking,
-            let ask = task.ask
-        {
+    package func reply(
+        _ task: TaskSnapshot, answer: String?, kind: TaskReplyKind = .text, heard: String? = nil
+    ) {
+        guard connected, let message = Self.reply(to: task, answer: answer, kind: kind) else { return }
+        if let card = questionCard, card == task.questionReference, let ask = task.ask {
             replied = AnsweredQuestion(
                 question: card, title: task.title, text: task.questionText() ?? ask.question,
                 options: ask.options.map { TaskWaitText.option($0, of: ask) },
-                choice: answer.flatMap { ask.options.firstIndex(of: $0) }, heard: replyHeard)
+                choice: kind == .option ? answer.flatMap { ask.options.firstIndex(of: $0) } : nil, heard: heard)
         }
         onReply?(message)
     }

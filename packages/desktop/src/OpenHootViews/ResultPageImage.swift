@@ -78,7 +78,7 @@ package enum ResultPageImage {
 
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-        NSColor.black.setFill()
+        ResultPanelAppearance.backgroundColor.setFill()
         CGRect(origin: .zero, size: bitmap.size).fill()
         for screen in screens {
             // AppKit draws from the bottom; the page's top is the image's top.

@@ -3,11 +3,10 @@ import OpenHootContracts
 import OpenHootDomain
 import OpenHootPorts
 
-/// One card on the desktop island waiting for the person's spoken reply: a Computer Use
-/// confirmation or a task's question. Live tokens come from its owner's capture. Between captures
-/// only a microphone utterance is transcribed, without running task detection.
-/// The card displays words from the local speech model as they arrive. The selected intent
-/// model judges replies against the card in the order they were heard.
+/// A visible card receives only audio from its dedicated microphone session. Dictation and
+/// new voice requests have their own capture and never feed a pending reply.
+/// The first complete, nonempty utterance answers the card. A model can select a built-in
+/// action, but a missing or failed model never prevents delivery of the transcript.
 @MainActor
 package final class ReviewSpeechSession {
     /// The longest reply heard as one utterance. An open answer to a question takes longer than
@@ -20,23 +19,22 @@ package final class ReviewSpeechSession {
     private nonisolated static let maximumBytes = Int(maximumUtteranceMS / 1000) * 32_000
     let owner: UUID
     let id: UUID
-    let captureStartMS: Double?
     private let card: ReviewSpeechCard
-    private let judge: SpokenReplyJudge
-    private let transcribe: Transcribe?
+    private let judge: SpokenReplyJudge?
+    private let transcribe: Transcribe
     private let openTranscription: OpenTranscription?
     private let reply: @Sendable (CoreMessage) -> Void
     private var transcription: Task<Void, Never>?
     private var judging: Task<Void, Never>?
-    private var words = Words()
+    private var answered = false
     /// The idle utterance being spoken, heard as it comes.
     private var preview: Preview?
     /// The words of the reply being spoken last sent to the App.
     private var shown = (text: "", tentative: "")
 
     init(
-        owner: UUID, id: UUID, card: ReviewSpeechCard, judge: SpokenReplyJudge,
-        captureStartMS: Double?, discardOpenUtterance: Bool, transcribe: Transcribe?,
+        owner: UUID, id: UUID, card: ReviewSpeechCard, judge: SpokenReplyJudge?,
+        transcribe: @escaping Transcribe,
         openTranscription: OpenTranscription? = nil,
         reply: @escaping @Sendable (CoreMessage) -> Void
     ) {
@@ -46,43 +44,13 @@ package final class ReviewSpeechSession {
         self.id = id
         self.card = card
         self.judge = judge
-        self.captureStartMS = captureStartMS
         self.reply = reply
-        words.invalid = discardOpenUtterance
-    }
-
-    func live(_ tokens: [SpeechToken], capturedMS: Double) {
-        guard let captureStartMS else { return }
-        // A batch's tokens that are not final are the provider's whole current guess.
-        let tentative = tokens.filter {
-            !$0.isFinal && ($0.startMS ?? captureStartMS) >= captureStartMS
-        }
-        .map(\.text).joined()
-        for token in tokens where token.isFinal {
-            if token.isEndpoint {
-                let eligible =
-                    token.utteranceRangeMS.map {
-                        $0.lowerBound >= captureStartMS
-                            && $0.upperBound - $0.lowerBound <= Self.maximumUtteranceMS
-                    } ?? true
-                if eligible, let text = words.complete, let end = words.endMS,
-                    (0...Self.maximumUtteranceMS).contains(capturedMS - end)
-                {
-                    heard(text)
-                }
-                words = Words()
-                shown = ("", "")
-            } else {
-                words.append(token, after: captureStartMS)
-            }
-        }
-        if !words.invalid { show(words.text, tentative) }
     }
 
     /// Audio of the idle utterance being spoken, `offset` bytes into it. Its words go back to the
     /// App as they come; audio out of order ends that until the next utterance.
     func audio(_ pcm: Data, offset: Int) {
-        guard let openTranscription, captureStartMS == nil, transcription == nil else { return }
+        guard !answered, let openTranscription, transcription == nil else { return }
         if offset == 0 {
             preview?.cancel()
             shown = ("", "")
@@ -101,7 +69,7 @@ package final class ReviewSpeechSession {
     /// The whole idle utterance once it ended. When the model heard all of it as it was spoken,
     /// its words are the reply; otherwise the clip is transcribed now.
     func clip(_ pcm: Data) {
-        guard let transcribe, captureStartMS == nil, transcription == nil else { return }
+        guard !answered, transcription == nil else { return }
         let preview = self.preview?.received == pcm.count ? self.preview : nil
         if preview == nil { endPreview() }
         guard !pcm.isEmpty, pcm.count <= Self.maximumBytes, pcm.count.isMultiple(of: 2) else {
@@ -109,7 +77,7 @@ package final class ReviewSpeechSession {
             reply(.reviewSpeechResult(id: id, text: nil))
             return
         }
-        transcription = Task { [weak self] in
+        transcription = Task { [weak self, transcribe] in
             do {
                 try Task.checkCancellation()
                 let tokens: [SpeechToken]
@@ -120,7 +88,7 @@ package final class ReviewSpeechSession {
                 }
                 guard let self, !Task.isCancelled else { return }
                 var words = Words()
-                for token in tokens where !token.isEndpoint { words.append(token, after: 0) }
+                for token in tokens where !token.isEndpoint { words.append(token) }
                 heard(words.complete ?? "")
             } catch {
                 if let self, !Task.isCancelled {
@@ -138,7 +106,7 @@ package final class ReviewSpeechSession {
         transcription = nil
         judging?.cancel()
         judging = nil
-        judge.close()
+        judge?.close()
         if unavailable { reply(.reviewSpeechResult(id: id, text: nil)) }
     }
 
@@ -149,23 +117,25 @@ package final class ReviewSpeechSession {
 
     /// The words of the reply being spoken, when they changed.
     private func show(_ text: String, _ tentative: String) {
-        guard text != shown.text || tentative != shown.tentative else { return }
+        guard !answered, text != shown.text || tentative != shown.tentative else { return }
         shown = (text, tentative)
         guard !text.isEmpty || !tentative.isEmpty else { return }
         reply(.reviewSpeechPartial(id: id, text: text, tentative: tentative))
     }
 
-    /// Words with nothing in them answer nothing and are not judged. A model that cannot judge
-    /// leaves the card to its buttons.
     private func heard(_ text: String) {
+        guard !answered else { return }
         shown = ("", "")
+        answered = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         reply(.reviewSpeechResult(id: id, text: text))
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let previous = judging
-        judging = Task { [weak self, card, judge, id, reply] in
-            await previous?.value
+        guard answered else { return }
+        guard let judge else {
+            reply(.reviewSpeechDecision(id: id, text: text, decision: .answer))
+            return
+        }
+        judging = Task { [weak self, card, id, reply] in
             guard !Task.isCancelled else { return }
-            let decision = (try? await judge.judge(card, text)) ?? .unavailable
+            let decision = (try? await judge.judge(card, text)) ?? .answer
             guard !Task.isCancelled, self != nil else { return }
             reply(.reviewSpeechDecision(id: id, text: text, decision: decision))
         }
@@ -258,7 +228,7 @@ package final class ReviewSpeechSession {
     }
 
     /// Keep the entire utterance together. Dropping an invalid prefix could turn a refusal into
-    /// an approval. Only an utterance endpoint (or the end of an idle clip) completes the words.
+    /// an approval. Only the end of a dedicated reply clip completes the words.
     private struct Words {
         var text = ""
         var speaker: String?
@@ -267,10 +237,10 @@ package final class ReviewSpeechSession {
         var invalid = false
         var complete: String? { invalid || text.isEmpty ? nil : text }
 
-        mutating func append(_ token: SpeechToken, after minimum: Double) {
+        mutating func append(_ token: SpeechToken) {
             guard !invalid, !token.text.isEmpty else { return }
             guard token.isFinal, let start = token.startMS, let end = token.endMS,
-                start.isFinite, end.isFinite, start >= minimum, end >= start,
+                start.isFinite, end.isFinite, start >= 0, end >= start,
                 start >= (startMS ?? start), end >= (endMS ?? end),
                 end - (startMS ?? start) <= ReviewSpeechSession.maximumUtteranceMS,
                 speaker == nil || token.speaker == nil || speaker == token.speaker,

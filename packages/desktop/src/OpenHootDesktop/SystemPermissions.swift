@@ -4,7 +4,7 @@ import ApplicationServices
 import Observation
 import OpenHootInterface
 
-/// macOS access for local dictation and optional system audio.
+/// macOS access for dictation and Voice Assistant.
 package enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
     case microphone
     case accessibility
@@ -12,7 +12,7 @@ package enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
 
     package var id: Self { self }
 
-    package static let required: [PermissionKind] = [.microphone, .accessibility]
+    package static let requiredForDictation: [PermissionKind] = [.microphone, .accessibility]
 
     package var settingsURL: URL {
         let anchor =
@@ -51,6 +51,9 @@ package final class SystemPermissions {
     package private(set) var awaitingReopen: Set<PermissionKind> = []
     /// Every status was read once; before that they all say not asked.
     package private(set) var known = false
+    /// Opening Settings again or dropping the app starts a fresh, bounded polling interval.
+    package private(set) var settingsVisit = 0
+    package private(set) var reopenFailed = false
     package private(set) var screenRecordingRepairFailure: ScreenRecordingRepair.Failure?
     /// The person answered a macOS prompt: permission, `granted` / `denied`, and where
     /// it was asked (`onboarding`, `settings`). A visit to System Settings is not an answer.
@@ -59,15 +62,21 @@ package final class SystemPermissions {
     @ObservationIgnored package var onSettingsOpened: ((PermissionKind) -> Void)?
     /// Whether a new launch of OpenHoot has screen recording; nil when it cannot tell.
     @ObservationIgnored private let screenRecordingInNewLaunch: @Sendable () -> Bool?
+    @ObservationIgnored private let readStatuses: @Sendable () -> [PermissionKind: PermissionStatus]
     @ObservationIgnored private let openURL: (URL) -> Bool
+    @ObservationIgnored private let requestMicrophone: @MainActor () async -> Bool
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     package init(
         openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
         screenRecordingInNewLaunch: @escaping @Sendable () -> Bool? = {
             PermissionProbe.screenRecordingInNewLaunch()
-        }
+        },
+        requestMicrophone: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
+        readStatuses: @escaping @Sendable () -> [PermissionKind: PermissionStatus] = SystemPermissions.read
     ) {
+        self.readStatuses = readStatuses
+        self.requestMicrophone = requestMicrophone
         self.openURL = openURL
         self.screenRecordingInNewLaunch = screenRecordingInNewLaunch
         for kind in PermissionKind.allCases { statuses[kind] = .notAsked }
@@ -83,9 +92,9 @@ package final class SystemPermissions {
     @discardableResult
     package func refresh(checkForReopen: Bool = true) -> Task<Void, Never> {
         refreshTask?.cancel()
-        let task = Task { [weak self] in
+        let task = Task { [weak self, readStatuses] in
             guard !Task.isCancelled else { return }
-            let snapshot = await Task.detached(priority: .userInitiated) { Self.read() }.value
+            let snapshot = await Task.detached(priority: .userInitiated, operation: readStatuses).value
             guard let self, !Task.isCancelled else { return }
             for (kind, status) in snapshot {
                 self.statuses[kind] = PermissionStatus.refreshed(self.status(kind), read: status)
@@ -93,6 +102,7 @@ package final class SystemPermissions {
             self.known = true
             let current = self.status(.screenRecording)
             if current == .granted {
+                self.reopenFailed = false
                 self.awaitingReopen.remove(.screenRecording)
                 self.screenRecordingRepairFailure = nil
             } else if current != .asking
@@ -108,6 +118,19 @@ package final class SystemPermissions {
         return task
     }
 
+    /// Activation can supersede the read started by Continue or a completed sign-in.
+    /// Start only one read, then follow any replacements already requested by the app.
+    package func refreshForValidation() async -> Bool {
+        var read = refresh(checkForReopen: false)
+        await read.value
+        while !Task.isCancelled, let replacement = refreshTask, replacement != read {
+            read = replacement
+            await read.value
+        }
+        // A permission request can cancel the read without replacing it.
+        return !Task.isCancelled && !read.isCancelled
+    }
+
     func applyScreenRecordingProbe(_ granted: Bool?) {
         guard let granted, status(.screenRecording) != .granted, status(.screenRecording) != .asking else { return }
         if granted {
@@ -115,6 +138,7 @@ package final class SystemPermissions {
             awaitingReopen.insert(.screenRecording)
             screenRecordingRepairFailure = nil
         } else {
+            reopenFailed = false
             awaitingReopen.remove(.screenRecording)
             if screenRecordingRepairFailure == .unavailable { screenRecordingRepairFailure = nil }
         }
@@ -158,8 +182,8 @@ package final class SystemPermissions {
         refreshTask?.cancel()
         statuses[.screenRecording] = .asking
         let probe = screenRecordingInNewLaunch
-        let result = await Task.detached(priority: .userInitiated) {
-            if WindowPictures.allowed { return PermissionStatus.granted }
+        let result = await Task.detached(priority: .userInitiated) { [readStatuses] in
+            if readStatuses()[.screenRecording] == .granted { return PermissionStatus.granted }
             return probe() == true ? .waiting : .notAsked
         }.value
         // The person can leave practice while macOS is processing the request.
@@ -180,43 +204,42 @@ package final class SystemPermissions {
     /// `NSApplication.terminate`, so the core stops as on any quit.
     package func reopen() {
         // Only test hosts and `swift run` have no App bundle to open again; they keep running.
-        guard (try? AppRelaunch.schedule()) != nil else { return }
-        NSApp.terminate(nil)
+        do {
+            try AppRelaunch.schedule()
+            NSApp.terminate(nil)
+        } catch {
+            reopenFailed = true
+        }
     }
 
     /// The microphone has an inline consent prompt. The other switches live in System Settings.
     package func request(
-        _ kind: PermissionKind, surface: String = "settings", shouldOpenSettings: () -> Bool = { true }
+        _ kind: PermissionKind, surface: String = "settings", retryWaiting: Bool = false,
+        shouldOpenSettings: () -> Bool = { true }
     ) async {
-        guard status(kind) != .asking, status(kind) != .waiting, status(kind) != .granted else { return }
-        var openedSettings = false
-        switch kind {
-        case .microphone:
-            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                statuses[kind] = .asking
-                _ = await AVCaptureDevice.requestAccess(for: .audio)
-            } else {
-                openSettings(kind)
-                openedSettings = true
-            }
-        case .accessibility:
-            if AXIsProcessTrusted() {
-                statuses[kind] = .granted
-                return
-            }
-            guard shouldOpenSettings() else { return }
-            openSettings(kind)
-            openedSettings = true
-        case .screenRecording:
+        let previous = status(kind)
+        guard previous != .asking, previous != .granted, !awaitingReopen.contains(kind),
+            previous != .waiting || retryWaiting
+        else { return }
+        if kind == .screenRecording {
             await openScreenRecordingSettingsIfNeeded(shouldOpenSettings: shouldOpenSettings)
             return
         }
-        let snapshot = await Task.detached { Self.read() }
-            .value
-        let next = snapshot[kind] ?? .notAsked
-        // A switch turned on in System Settings arrives later; activation refreshes it.
-        statuses[kind] = openedSettings && next != .granted ? .waiting : next
-        if !openedSettings, let result = Self.answer(next) { onResolved?(kind, result, surface) }
+        // Refresh just before the request. A shortcut may arrive before the window has refreshed.
+        statuses[kind] = .asking
+        let current = await Task.detached(priority: .userInitiated, operation: readStatuses).value[kind] ?? previous
+        guard status(kind) == .asking else { return }
+        statuses[kind] = current
+        guard current != .granted, shouldOpenSettings() else { return }
+        if kind == .microphone, current == .notAsked {
+            statuses[kind] = .asking
+            let answer = await requestMicrophone()
+            let next: PermissionStatus = answer ? .granted : .denied
+            statuses[kind] = next
+            if let result = Self.answer(next) { onResolved?(kind, result, surface) }
+        } else {
+            openSettings(kind)
+        }
     }
 
     /// The prompt answer a status records, or nil when nothing was answered.
@@ -228,23 +251,35 @@ package final class SystemPermissions {
         }
     }
 
-    package func openSettings(_ kind: PermissionKind) {
+    @discardableResult
+    package func openSettings(_ kind: PermissionKind) -> Bool {
+        guard openURL(kind.settingsURL) else { return false }
         statuses[kind] = .waiting
-        if openURL(kind.settingsURL) { onSettingsOpened?(kind) }
+        settingsVisit += 1
+        onSettingsOpened?(kind)
+        return true
+    }
+
+    package func refreshAfterDrag() {
+        settingsVisit += 1
+        refresh(checkForReopen: false)
     }
 
     // MARK: Reading
 
-    private nonisolated static func read()
+    package nonisolated static var microphoneStatus: PermissionStatus {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: .granted
+        case .notDetermined: .notAsked
+        default: .denied
+        }
+    }
+
+    package nonisolated static func read()
         -> [PermissionKind: PermissionStatus]
     {
         var result: [PermissionKind: PermissionStatus] = [:]
-        result[.microphone] =
-            switch AVCaptureDevice.authorizationStatus(for: .audio) {
-            case .authorized: .granted
-            case .notDetermined: .notAsked
-            default: .denied
-            }
+        result[.microphone] = microphoneStatus
         result[.accessibility] = AXIsProcessTrusted() ? .granted : .notAsked
         // macOS applies a new grant when OpenHoot reopens; until then this still reads not granted.
         result[.screenRecording] = WindowPictures.allowed ? .granted : .notAsked

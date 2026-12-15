@@ -16,9 +16,9 @@ Filter by `analytics_schema = openhoot_v1`. Website events use `platform = websi
 | --- | --- |
 | `website_page_viewed` | Home, download, privacy or terms. The random website ID lives in the current document only. |
 | `website_download_requested`, `website_download_unavailable` | Automatic or manual archive requests, direct redirects or an unavailable feed. A direct link gets a new random ID. These counts cannot establish completed transfers or installs. |
-| `app_launched` | `first` marks the first session observed after opt-in. `setup` distinguishes onboarding from an existing setup. |
+| `app_launched` | `first` marks the first launch event for this installation. Re-enabling sharing keeps the same ID and does not reset this flag. `setup` distinguishes onboarding from an existing setup. |
 | `onboarding_completed`, `model_import_finished` | Ready or deferred setup and the result of a speech or polish model installation started while sharing. No file names, locations or model IDs. |
-| `openhoot_input_finished` | One outcome per eligible dictation. `first_delivery` marks the first confirmed insertion or copy since opting in. Compute delivery rate as inserted plus copied divided by non-cancelled attempts. Calculate median and P95 from available `recognition_ms` and `polish_ms` separately. Count `polish_failed` independently. |
+| `openhoot_input_finished` | One outcome per eligible dictation. `first_delivery` marks the first confirmed insertion or copy observed while sharing is enabled for this installation. Compute delivery rate as inserted plus copied divided by non-cancelled attempts. Calculate median and P95 from available `recognition_ms` and `polish_ms` separately. Count `polish_failed` independently. |
 | `openhoot_task_used`, `openhoot_task_finished` | Request outcomes and terminal outcomes of dispatched tasks. Divide done by done plus failed for completion. A retry can yield a separate outcome. Filter failures by the fixed `failure` category. No request, task or agent session ID is sent. |
 | `app_crash_reported`, `app_unclean_exit_detected` | Delayed crash counts and previous runs with an exit marker. Compare each separately with launches. They can overlap and the reporting build can differ from the crashed build. |
 
@@ -41,40 +41,25 @@ Reports covering only events received after deployment can use the current names
 ## Controls and verification
 
 - Website statistics respect Global Privacy Control and Do Not Track. The site sets no analytics cookies and loads no third-party tracking script.
-- [Help improve OpenHoot](usage.md#optional-usage-sharing) is off by default. The app uses a fresh random identifier after each opt-in. Turning it off cancels pending requests and clears that identifier. It does not remove previously received events. Development and ordinary CI builds cannot share. Dictation, polish, the helper, logs and the Home summaries work independently.
-- A voice request and its tasks can report only under the consent active when the request began. A standalone retry uses the consent active at dispatch. A pending task can still report its outcome after it leaves the 100 most recent tasks on Home. Turning sharing off discards pending reports.
-- The app matches the local exit marker to the session in which sharing was active, including a session in which the user first opted in. The session ID stays on the Mac.
+- [Help improve OpenHoot](usage.md#optional-usage-sharing) is preselected on the last step of first-time setup. The app applies the choice when the user finishes setup or chooses **Set up later**. At first launch, the app creates a random installation ID in local app preferences. Existing installations retain their saved ID. Turning sharing off cancels pending requests and keeps that ID on the Mac. Turning sharing back on reuses the ID, so new events can be linked to earlier ones. This does not remove previously received events or send activity from the disabled period. Development and ordinary CI builds cannot share. Dictation, polish, the helper and logs work independently.
+- A voice request and its tasks can report only under the consent active when the request began. A standalone retry uses the consent active at dispatch. Turning sharing off discards pending reports. A separate in-memory counter invalidates callbacks from earlier grants, even when the installation ID stays the same. The app sends only fixed outcome and failure categories. It excludes recordings, spoken words, task instructions, execution details, results, session IDs, screenshots, clipboard contents, file paths and logs.
+- The app matches the local exit marker to the session in which sharing was active, including the session in which sharing started. The session ID stays on the Mac.
 - No audio, text, screenshots, paths, logs or crash details are included. There is no offline upload queue or history import. An installed agent can use its own provider connection for requested tasks. See the [Privacy Policy](https://openhoot.ai/privacy).
 - The Mac and website tests share [sample events](../../tests/fixtures/usage-events.json) and intercept outgoing requests. After deployment, use the project's live activity view to verify a normal site visit and voluntary use of a release build. Check the channel and fields, then turn sharing off and verify that another dictation produces no event. Keep credentials and user content out of test reports.
 
-## On this Mac
+## How the app measures usage
 
 ### Dictation
 
-Open **Home → Dictation statistics**. The app keeps the most recent 100 completed dictations from this launch in memory. It records one outcome per attempt, optional processing times and whether polish needed a fallback. The summary keeps no text, audio, app name, capture ID or timestamp. Quitting clears it. Closing the window leaves OpenHoot running.
+An attempt starts when the app asks the helper to begin dictation. Setup, practice, sensitive or unverified starting fields and private clipboard results are excluded. The app counts a delivery for direct insertion, a pasteboard read after **⌘V** with the same verified destination, or a non-private copy. A clipboard manager can also cause a read, so the paste count is an estimate. Divide deliveries by all attempts except cancellations. Unconfirmed pastes, empty results, capture failures, recognition failures and timeouts stay in the denominator. Copying something new after a paste prevents clipboard restoration and does not exclude an otherwise eligible attempt.
 
-An attempt starts when the app asks the helper to begin dictation. Setup, practice, sensitive or unverified starting fields and private clipboard results are excluded. The app counts a delivery for direct insertion, a pasteboard read after **⌘V** with the same verified destination, or a non-private copy. A clipboard manager can also cause a read, so the paste count is an estimate. Divide deliveries by all attempts except cancellations. Unconfirmed pastes, empty results, capture failures, recognition failures and timeouts stay in the denominator. Copying something new after a paste prevents clipboard restoration and does not exclude an otherwise eligible attempt. With no eligible attempts the app leaves the rate blank.
-
-Recognition time adds up calls that process audio and finalize the local stream. It excludes waiting for the next microphone packet. Polish time sums the calls that returned an edit, including an empty edit, into one sample per dictation. A call that throws or skips a paragraph adds no time. If an edit arrives as the polish deadline expires, its time still counts and the original wording stays in place. Discarding the dictation drops all timings. A setup failure still counts as a fallback and preserves the original wording. If no call returned an edit, the dictation contributes no polish timing sample. Each row reports its own sample count, median and P95 in milliseconds. P95 is the smallest measured value that covers at least 95% of samples. Unavailable timings and skipped passes add no samples.
+Recognition time adds up calls that process audio and finalize the local stream. It excludes waiting for the next microphone packet. Polish time sums the calls that returned an edit, including an empty edit, into one sample per dictation. A call that throws or skips a paragraph adds no time. If an edit arrives as the polish deadline expires, its time still counts and the original wording stays in place. Discarding the dictation drops all timings. A setup failure still counts as a fallback and preserves the original wording. If no call returned an edit, the dictation contributes no polish timing sample. P95 is the smallest measured value that covers at least 95% of samples. Unavailable timings and skipped passes add no samples.
 
 The [local protocol](../contracts/app-helper.md#dictation) carries the timings. Existing word and time totals stay on this Mac across launches. Confirmed, non-private insertions and copies add to those totals. The separate [dictation history and storage settings](usage.md) are unchanged.
 
-<a name="openhoot-tasks"></a>
-<a name="voice-tasks"></a>
-<a name="voice-assistant"></a>
+### Voice Assistant
 
-### Voice Assistant statistics
-
-Open **Home → Voice Assistant statistics** after the first request outcome, task dispatch or Computer Use decision since launch. When a double-tap switches dictation to Voice Assistant, the app discards the provisional dictation attempt. The [local protocol](../contracts/app-helper.md) already supplies request outcomes, dispatch cues and task states. The app keeps three independent windows of up to 100 entries each.
-
-| Section | What the numbers mean |
-| --- | --- |
-| OpenHoot requests | Each `openhoot.task.ended` message identifies a request whose intent processing finished. Handled includes direct answers, typing requests and commands. No action means nothing was dispatched. An interrupted or failed capture without that message is absent. |
-| Task status | A dispatch cue selects a task. The latest state of that local task counts once, even after a retry, a follow-up or archiving. A single request can dispatch multiple tasks. Direct answers, text handoffs and remote records add no execution. Completion divides completed tasks by completed plus failed tasks. Running, waiting, pending replies and cancellations stay visible separately. |
-| Tasks with saved sessions | Counts tasks with a saved Codex or Claude Code session, by executor. There can be tasks without a session. This does not identify which agent interpreted the request. |
-| Computer Use decisions | Counts explicit approvals and declines once per answered confirmation. Closing a review programmatically adds no decision. Approval alone says nothing about whether the action succeeded. |
-
-The summary holds only request and task identifiers needed to match updates in memory, outcome flags and counts. It never copies the request text, results, session IDs, model prompts, window contents, tool arguments or credentials. Opening history and reconnecting do not create new dispatches. Removing a task removes it from task counts. All three windows clear on quit. The task count from saved history can differ from this launch's statistics.
+When a double-tap switches dictation to Voice Assistant, the app discards the provisional dictation attempt. A request ends when the helper reports whether it handled the request. A direct answer can count as handled without dispatching a task. A request can also dispatch multiple tasks. Opening history and reconnecting do not start new dispatches. The app uses local identifiers to match task outcomes to dispatches while sharing is enabled. It never sends these identifiers. Spoken replies, confirmation decisions and tool arguments stay out of usage events.
 
 ## Earlier versions
 

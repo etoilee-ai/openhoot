@@ -177,7 +177,7 @@
       {
         "name": "confirm",
         "display": {"title": "Ask to confirm", "detail": "Ask before an action that cannot be taken back."},
-        "description": "Show the user a confirmation in OpenHoot before an action they cannot take back, such as sending, posting, submitting, deleting or paying. Name what does it: the element act will press, or the key press_key will press with its app; the user sees it next to the summary. Returns an approval for that one act or press_key call, valid for two minutes. Declining returns an error, and nothing should be done.",
+        "description": "Show the user a confirmation in OpenHoot before an action they cannot take back, such as sending, posting, submitting, deleting or paying. Specify the element for act or the key and app for press_key. The user sees this target alongside the summary. Approval is valid for that one call for two minutes. A user_reply result carries the person’s words in userReply so you can continue this task. An action_declined result means they declined the proposed step and may include userReply. Neither result authorizes the action. Follow the reply, including stopping if asked. Request fresh approval for any revised irreversible action.",
         "requiresConfirmation": true,
         "readOnly": false,
         "destructive": false,

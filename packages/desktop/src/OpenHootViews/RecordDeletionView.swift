@@ -43,9 +43,9 @@ package struct RecordDeletionView: View {
     package var body: some View {
         let text = dialog.text()
         ZStack {
-            Color.black.opacity(0.45).ignoresSafeArea().contentShape(Rectangle())
+            Color.black.opacity(0.22).ignoresSafeArea().contentShape(Rectangle())
             VStack(alignment: .leading, spacing: 14) {
-                Text(text.title).font(.system(size: 16, weight: .bold))
+                Text(text.title).font(.system(size: 16, weight: .bold)).foregroundStyle(MainTheme.text)
                 Text(text.message).font(.system(size: 13.5)).foregroundStyle(MainTheme.muted)
                     .lineSpacing(5).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
@@ -62,7 +62,7 @@ package struct RecordDeletionView: View {
             .padding(24).frame(width: 440)
             .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(MainTheme.line))
-            .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+            .shadow(color: .black.opacity(0.16), radius: 24, y: 12)
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -84,6 +84,7 @@ package struct LateResultView: View {
     package let late: TaskRemoteSnapshot.Late
     package let cancelled: Bool
     package var font: Font = .caption
+    @Environment(\.colorScheme) private var colorScheme
     @State private var shown = false
 
     package init(late: TaskRemoteSnapshot.Late, cancelled: Bool, font: Font = .caption) {
@@ -95,14 +96,17 @@ package struct LateResultView: View {
     package var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Text(RemoteText.late(cancelled: cancelled)).foregroundStyle(MainTheme.muted)
+                Text(RemoteText.late(cancelled: cancelled))
+                    .foregroundStyle(colorScheme == .dark ? Palette.muted : MainTheme.muted)
                 if !shown, !late.summary.isEmpty {
                     Button(L10n.text("查看结果", "View result")) { shown = true }.buttonStyle(.plain)
-                        .foregroundStyle(MainTheme.accent)
+                        .foregroundStyle(
+                            colorScheme == .dark ? Color(red: 0.4, green: 0.72, blue: 1) : MainTheme.accent)
                 }
             }
             if shown { Text(late.summary).textSelection(.enabled) }
         }.font(font)
+            .foregroundStyle(colorScheme == .dark ? Palette.text : MainTheme.text)
     }
 }
 

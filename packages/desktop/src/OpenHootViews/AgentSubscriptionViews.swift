@@ -123,7 +123,7 @@ struct ModalScrim<Content: View>: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.5).contentShape(Rectangle()).onTapGesture {}
+            Color.black.opacity(0.18).contentShape(Rectangle()).onTapGesture {}
             content()
         }
         .transition(.opacity)
@@ -133,22 +133,21 @@ struct ModalScrim<Content: View>: View {
 /// Checks the selected local agent and follows its sign-in progress.
 struct AgentConnectDialog: View {
     let id: ExecutorsSnapshot.ID
-    let executor: ExecutorsSnapshot.Executor?
+    let model: ActivityOverlayModel
     let send: (AppMessage) -> Void
     let close: () -> Void
     let later: () -> Void
     /// The check passed after the burst.
-    let connected: () -> Void
+    let connected: (ReadySubscription) -> Void
     @State private var connect: AgentConnect
-    @State private var burst = false
 
     init(
-        id: ExecutorsSnapshot.ID, executor: ExecutorsSnapshot.Executor?,
+        id: ExecutorsSnapshot.ID, model: ActivityOverlayModel,
         send: @escaping (AppMessage) -> Void, close: @escaping () -> Void,
-        later: @escaping () -> Void, connected: @escaping () -> Void
+        later: @escaping () -> Void, connected: @escaping (ReadySubscription) -> Void
     ) {
         self.id = id
-        self.executor = executor
+        self.model = model
         self.send = send
         self.close = close
         self.later = later
@@ -158,22 +157,19 @@ struct AgentConnectDialog: View {
 
     var body: some View {
         ModalScrim {
-            if burst {
-                ConnectBurst()
+            if let ready = model.readySubscription(id) {
+                // A reconnect with an identical snapshot still needs a new success animation.
+                ConnectBurst().task(id: ready) {
+                    do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+                    guard !Task.isCancelled, model.readySubscription(id) == ready else { return }
+                    connected(ready)
+                }
             } else {
                 dialog
             }
         }
-        .onChange(of: executor, initial: true) { _, executor in
+        .onChange(of: model.currentExecutors?.executors.first { $0.id == id }, initial: true) { _, executor in
             if let message = connect.update(executor) { send(message) }
-        }
-        .onChange(of: connect.stage == .connected, initial: true) { _, done in
-            guard done, !burst else { return }
-            burst = true
-            Task {
-                try? await Task.sleep(for: .milliseconds(1200))
-                connected()
-            }
         }
     }
 
@@ -183,7 +179,7 @@ struct AgentConnectDialog: View {
         VStack(alignment: .leading, spacing: 0) {
             SubscriptionTile(id: id, size: 28).padding(.bottom, 12)
             Text(L10n.text("连接 \(account)", "Connect \(account)"))
-                .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                .font(.system(size: 17, weight: .semibold)).foregroundStyle(MainTheme.text)
             Text(
                 L10n.text(
                     "在 OpenHoot 中使用你的 \(account) 订阅。请登录 \(account) 以连接。",
@@ -199,14 +195,15 @@ struct AgentConnectDialog: View {
                     later()
                 }
                 .buttonStyle(MainButtonStyle())
+                .accessibilityIdentifier("subscription.later")
                 primary
             }
             .padding(.top, 22)
         }
         .padding(EdgeInsets(top: 22, leading: 24, bottom: 18, trailing: 24))
         .frame(width: 384, alignment: .leading)
-        .background(Color(red: 29 / 255, green: 29 / 255, blue: 32 / 255), in: shape)
-        .overlay(shape.strokeBorder(Color(red: 52 / 255, green: 52 / 255, blue: 58 / 255)))
+        .background(MainTheme.panel, in: shape)
+        .overlay(shape.strokeBorder(MainTheme.line))
         .overlay(alignment: .topTrailing) {
             Button {
                 stopSignIn()
@@ -219,7 +216,7 @@ struct AgentConnectDialog: View {
             .buttonStyle(.plain).padding(10).keyboardShortcut(.cancelAction)
             .accessibilityLabel(L10n.text("关闭", "Close"))
         }
-        .shadow(color: .black.opacity(0.55), radius: 30, y: 24)
+        .shadow(color: .black.opacity(0.14), radius: 30, y: 24)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
     }
@@ -296,8 +293,7 @@ struct AgentConnectDialog: View {
                 if let url = connect.openPage() { NSWorkspace.shared.open(url) }
             } label: {
                 HStack(spacing: 6) {
-                    // Dark on the light button.
-                    ProgressView().controlSize(.mini).environment(\.colorScheme, .light)
+                    ProgressView().controlSize(.mini).tint(.white)
                     Text(L10n.text("打开登录页", "Open sign-in page"))
                 }
             }
@@ -328,7 +324,7 @@ private struct DisabledButtonLook: ViewModifier {
     func body(content: Content) -> some View {
         content.font(.system(size: 12.5, weight: .semibold)).foregroundStyle(MainTheme.side)
             .padding(.horizontal, 12).frame(height: 30)
-            .background(MainTheme.text, in: RoundedRectangle(cornerRadius: 8)).opacity(0.45)
+            .background(MainTheme.primaryButton, in: RoundedRectangle(cornerRadius: 8)).opacity(0.45)
             .accessibilityAddTraits(.isButton).accessibilityRemoveTraits(.isStaticText)
     }
 }
@@ -375,7 +371,7 @@ struct SubscriptionSheet: View {
         ModalScrim {
             VStack(alignment: .leading, spacing: 0) {
                 Text(L10n.text("连接你的 AI 订阅", "Connect your AI subscription"))
-                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(MainTheme.text)
                 Text(OnboardingText.subscriptionNote).font(.system(size: 13))
                     .foregroundStyle(MainTheme.muted).lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
@@ -396,14 +392,14 @@ struct SubscriptionSheet: View {
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 18, trailing: 24))
             .frame(width: 460, alignment: .leading)
             .background(
-                Color(red: 29 / 255, green: 29 / 255, blue: 32 / 255),
+                MainTheme.panel,
                 in: RoundedRectangle(cornerRadius: 16)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16).strokeBorder(
-                    Color(red: 52 / 255, green: 52 / 255, blue: 58 / 255))
+                    MainTheme.line)
             )
-            .shadow(color: .black.opacity(0.55), radius: 30, y: 24)
+            .shadow(color: .black.opacity(0.14), radius: 30, y: 24)
             .accessibilityAddTraits(.isModal)
         }
     }

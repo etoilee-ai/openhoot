@@ -26,7 +26,7 @@ private struct UpdateControls: View {
         }
         .font(.system(size: 14)).foregroundStyle(MainTheme.text)
         .background(MainTheme.side).tint(MainTheme.accent)
-        .environment(\.colorScheme, .dark).environment(\.forceReduceMotion, true)
+        .environment(\.colorScheme, .light).environment(\.forceReduceMotion, true)
         .environment(\.accessibilityEnabled, true)
     }
 }
@@ -54,7 +54,7 @@ final class AppUpdateViewTests: XCTestCase {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 920, height: 210),
             styleMask: [.titled], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: .aqua)
         window.contentView = host
         defer { window.contentView = nil }
 

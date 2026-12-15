@@ -117,7 +117,7 @@ extension ActivityOverlayModel {
             openHootTaskActivity.requestEnded(wakeID, handled: dispatched)
             if receivingRequest { withdrawReceived() }
         case .openHootTaskInput:
-            // The final openHootTaskEnded message counts this request once, after detection.
+            // Only openHootTaskEnded reports the request outcome.
             if receivingRequest { withdrawReceived() }
         case .cue(let cue, let taskID, let wakeID):
             // The dispatch that follows a wake sounds too: the wake said "listening", this says "on it".
@@ -324,6 +324,8 @@ extension ActivityOverlayModel {
             executorSessionID = nil
             captureStopPending = false
             heardWakes = []
+            answeredAloud.removeAll()
+            replied = nil
         }
     }
 

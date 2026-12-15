@@ -21,71 +21,76 @@ struct OnboardingView: View {
     let choose: (ExecutorsSnapshot.ID) -> Void
     let finish: () -> Void
     @State private var showingSharingDetails = false
-    /// The connect dialog is open for this agent.
-    @State private var connecting: ExecutorsSnapshot.ID?
-    /// The key on screen lights up with each press of the shortcut; the dots count a double tap.
+    /// Reopening the same agent during the dismissal animation starts a new attempt.
+    private struct ConnectionAttempt: Equatable {
+        let id = UUID()
+        let agent: ExecutorsSnapshot.ID
+    }
+    @State private var connecting: ConnectionAttempt?
+    /// Make even a quick tap visible on the keyboard.
     @State private var keyLit = false
-    @State private var taps = 0
-    /// Keep the practice demos and the final action stable as the selected subscription changes.
-    private static let contentHeight: CGFloat = 490
-    /// The top of the 22-point step badges, and the inset of everything pinned to an edge.
-    static let stepRowTop: CGFloat = 42
-    static let edge: CGFloat = 24
-
+    @State private var validating: Task<Void, Never>?
     private var steps: [String] {
         [
             ShortcutPurpose.openHootInput.title, ShortcutPurpose.openHootTask.title,
-            L10n.text("连接你的 AI 订阅", "Connect your AI subscription"),
+            L10n.text("AI 订阅", "AI subscription"),
         ]
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            // One row, one centre line: back at the leading edge once there is somewhere to go
-            // back to, the steps in the middle, the download and the language at the trailing edge.
-            stepBar.frame(maxWidth: .infinity).frame(height: LanguageMenu.height)
-                .overlay(alignment: .leading) {
-                    if flow.step > 1 { backButton.padding(.leading, Self.edge) }
-                }
-                .overlay(alignment: .trailing) {
-                    HStack(spacing: 10) {
-                        OnboardingModelBadge(models: speechModels)
-                        LanguageMenu()
-                    }
-                    .padding(.trailing, Self.edge)
-                }
-                .padding(.top, Self.stepRowTop - 4).padding(.bottom, 4)
-            page.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            header
+            page
         }
-        // The whole page is the echo's; it gathers into the sphere while a practice is listening.
-        .particleBackdrop(listening: flow.practice != nil && flow.listening, meter: meter)
+        .background(MainTheme.panel)
         .disabled(connecting != nil)
         .accessibilityHidden(connecting != nil)
         .overlay {
-            if let connecting {
+            if let attempt = connecting {
                 AgentConnectDialog(
-                    id: connecting,
-                    executor: model.executors?.executors.first { $0.id == connecting }, send: send,
-                    close: { self.connecting = nil }, later: complete,
-                    connected: {
-                        choose(connecting)
-                        complete()
+                    id: attempt.agent, model: model, send: send,
+                    close: {
+                        guard connecting == attempt else { return }
+                        cancelValidation()
+                        connecting = nil
+                    },
+                    later: {
+                        guard connecting == attempt else { return }
+                        setUpLater()
+                    },
+                    connected: { ready in
+                        guard connecting == attempt else { return }
+                        complete(with: ready)
                     }
                 )
-                .id(connecting)
+                .id(attempt.id)
+                .id(model.executorSessionID)
             }
         }
         .animation(.easeOut(duration: 0.2), value: connecting)
         .onDisappear {
+            connecting = nil
+            cancelValidation()
             flow.stopPractice()
             hotkey.cancelRecording()
         }
-        .onChange(of: flow.step, initial: true) { old, new in
-            if old != new { hotkey.cancelRecording() }
-            if flow.isLastStep { agents.refresh() }
+        .modifier(
+            PermissionRefresh(
+                permissions: permissions,
+                kinds: flow.isLastStep ? PermissionsSection.all : flow.permissionRows.map(\.kind))
+        )
+        .onChange(of: grants, initial: true) { _, current in
+            guard let current else { return }
+            flow.reconcile(granted: current)
         }
-        .onChange(of: flow.asking.map { PracticePermissions.isOn($0, permissions) } == true) { _, granted in
-            if granted { PracticePermissions.advance(flow, permissions) }
+        .onChange(of: flow.step) {
+            cancelValidation()
+            if !flow.isLastStep { connecting = nil }
+            hotkey.cancelRecording()
+            keyLit = false
+        }
+        .onChange(of: subscriptionReady, initial: true) { _, ready in
+            if ready { agents.refresh() }
         }
         .onChange(of: agentSessionToCheck, initial: true) { _, session in
             guard let session, session != flow.checkedAgentSessionID else { return }
@@ -98,40 +103,65 @@ struct OnboardingView: View {
         .task(id: flow.presses) { await lightKey() }
     }
 
-    /// The press the flow last counted, shown for a moment: the key, and the dots of a double tap.
     private func lightKey() async {
         guard flow.presses > 0 else { return }
         keyLit = true
-        taps = flow.secondTap ? 2 : 1
         do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
         keyLit = false
-        do { try await Task.sleep(for: .milliseconds(270)) } catch { return }
-        taps = 0
     }
 
-    private var backButton: some View {
-        Button {
-            flow.back()
-        } label: {
-            Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(MainTheme.text)
-                .frame(width: LanguageMenu.height, height: LanguageMenu.height)
-                .background(MainTheme.side.opacity(0.7), in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.12)))
-                .contentShape(Circle())
+    /// The window controls occupy the leading 84 points of the title bar.
+    private var header: some View {
+        VStack(spacing: 0) {
+            GeometryReader { proxy in
+                HStack(spacing: 10) {
+                    if flow.step > 1 {
+                        Button {
+                            flow.back()
+                        } label: {
+                            Label(L10n.text("返回", "Back"), systemImage: "arrow.left")
+                                .foregroundStyle(MainTheme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("onboarding.back")
+                    }
+                    Spacer(minLength: 0)
+                    OnboardingModelProgress(status: speechModels.badgeStatus)
+                    LanguageMenu()
+                }
+                .padding(.leading, 98).padding(.trailing, 16)
+                .frame(height: proxy.size.height)
+                .overlay {
+                    stepBar(compact: proxy.size.width < 1000)
+                }
+            }
+            .frame(height: 56)
+            GeometryReader { proxy in
+                MainTheme.line.overlay(alignment: .leading) {
+                    MainTheme.text.frame(width: proxy.size.width * CGFloat(flow.step) / CGFloat(steps.count))
+                }
+            }
+            .frame(height: 3).accessibilityHidden(true)
         }
-        .buttonStyle(.plain).accessibilityLabel(L10n.text("上一步", "Back"))
-        .accessibilityIdentifier("onboarding.back")
     }
 
-    /// Where you are, as short lines: one per step, lit up to the current one.
-    private var stepBar: some View {
-        HStack(spacing: 6) {
-            ForEach(1...OnboardingFlow.stepCount, id: \.self) { number in
-                Capsule().fill(number <= flow.step ? MainTheme.text : MainTheme.strongLine)
-                    .frame(width: 36, height: 4)
+    private func stepBar(compact: Bool) -> some View {
+        HStack(spacing: 14) {
+            if compact {
+                Text("\(flow.step) / \(steps.count)").monospacedDigit()
+            } else {
+                ForEach(steps.indices, id: \.self) { index in
+                    if index > 0 {
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(MainTheme.muted.opacity(0.65))
+                    }
+                    Text(steps[index]).fontWeight(index + 1 == flow.step ? .semibold : .regular)
+                        .foregroundStyle(index + 1 == flow.step ? MainTheme.text : MainTheme.muted)
+                }
             }
         }
+        .font(.system(size: 13))
+        .allowsHitTesting(false)
         .accessibilityElement()
         .accessibilityLabel(
             L10n.text(
@@ -139,165 +169,178 @@ struct OnboardingView: View {
                 "Step \(flow.step) of \(OnboardingFlow.stepCount): \(steps[flow.step - 1])"))
     }
 
-    /// The left column: the note, a practice step's permissions and the action share its width
-    /// (owner 2026-12-07).
-    private static let wordsWidth: CGFloat = 320
-    /// The words' column and the gap after it: the demo beside it is opaque.
-    private static let titleWidth: CGFloat = wordsWidth + 48
-    /// The lists take what the window leaves, between these.
-    private static let listsWidth: ClosedRange<CGFloat> = 440...544
-
+    /// Both panes extend to the edges. Keep the keyboard and action visible at 800 × 560.
     private var page: some View {
         GeometryReader { proxy in
-            if proxy.size.width >= Self.columnsWidth, proxy.size.height >= 510 {
-                columns(size: proxy.size)
-            } else {
-                stacked
-            }
-        }
-    }
-
-    /// The narrowest window that still holds both columns.
-    private static let columnsWidth = 2 * 56 + wordsWidth + 48 + listsWidth.lowerBound
-
-    /// Scale the practice demos down in shorter windows and align the button with the demo.
-    private func columns(size: CGSize) -> some View {
-        let room = max(0, size.height - 31 - 28)
-        let block = min(Self.contentHeight, room)
-        let inset = ((room - block) / 2).rounded(.down)
-        let demoWidth = min(Self.listsWidth.upperBound, size.width - 2 * 56 - Self.wordsWidth - 48)
-        let wordsHeight =
-            flow.practice.map {
-                OnboardingDemo.height(
-                    $0 == .openHootTask ? .openHootTask : .openHootInput,
-                    in: CGSize(width: demoWidth, height: block))
-            } ?? block
-        return HStack(alignment: .top, spacing: 48) {
-            VStack(alignment: .leading, spacing: 0) {
-                words(wide: true)
-                Spacer(minLength: 28)
-                practicePermissions(wide: true)
-                sharingChoice
-                primaryButton
-                laterButton
-            }
-            .frame(width: Self.wordsWidth, alignment: .leading)
-            .frame(height: wordsHeight, alignment: .top)
-            Group {
-                if let practice = flow.practice {
-                    demo(practice, size: 360)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    subscriptionList
-                }
-            }
-            .frame(maxWidth: Self.listsWidth.upperBound, alignment: .leading)
-            .frame(height: block, alignment: .top)
-        }
-        .padding(.horizontal, 56).padding(.top, 31 + inset).padding(.bottom, 28)
-        .frame(maxWidth: .infinity, alignment: .top)
-    }
-
-    /// The action stays reachable even at the window's minimum size.
-    private var stacked: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    words(wide: false)
-                    if let practice = flow.practice {
-                        practicePermissions(wide: false)
-                        demo(practice, size: 260).frame(maxWidth: .infinity)
+            let size = proxy.size
+            let left = (size.width * 0.53).rounded()
+            let margin = min(66, max(32, (left - 400) / 2))
+            let inset = min(60, max(28, (size.height - 430) / 4))
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 0).frame(maxHeight: size.height * 0.10)
+                    if flow.practice != nil {
+                        practiceWords
                     } else {
-                        subscriptionList
+                        subscriptionWords
+                    }
+                    Spacer(minLength: 20)
+                    if permissions.known, !flow.permissionRows.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            PracticePermissionList(flow: flow, permissions: permissions)
+                            if flow.practice == .openHootTask, permissions.reopenFailed,
+                                permissions.awaitingReopen.contains(.screenRecording)
+                            {
+                                Text(
+                                    L10n.text(
+                                        "未能自动重新打开。请退出并重新打开 OpenHoot。",
+                                        "OpenHoot couldn’t restart. Quit and reopen it manually.")
+                                )
+                                .font(.system(size: 13)).foregroundStyle(MainTheme.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }.padding(.bottom, 28)
+                    }
+                    sharingChoice
+                    primaryButton
+                    laterButton
+                }
+                .frame(maxWidth: 470, maxHeight: 740, alignment: .leading)
+                .padding(.horizontal, margin).padding(.vertical, inset)
+                .frame(width: left, height: size.height)
+                let right = CGSize(width: size.width - left, height: size.height)
+                Group {
+                    if let practice = flow.practice {
+                        illustration(practice, in: right)
+                    } else {
+                        subscriptionList.frame(maxWidth: 540).padding(.horizontal, right.width < 430 ? 16 : 30)
                     }
                 }
-                .frame(maxWidth: Self.listsWidth.upperBound, alignment: .leading)
-                .padding(.horizontal, 32).padding(.vertical, 20)
-                .frame(maxWidth: .infinity)
+                .frame(width: right.width, height: right.height)
+                .background(OnboardingBackdrop())
+                .clipped()
+                .overlay(alignment: .leading) { MainTheme.line.frame(width: 1) }
             }
-            .id(flow.step)
-            VStack(spacing: 0) {
-                sharingChoice
-                primaryButton
-                laterButton
-            }
-            .padding(.top, 12).padding(.bottom, 18)
         }
     }
 
-    @ViewBuilder private func words(wide: Bool) -> some View {
-        switch OnboardingFlow.Step(rawValue: flow.step) {
-        case .openHootInput, .openHootTask:
-            practiceWords(wide: wide)
-        case .setup, nil:
-            subscriptionWords(wide: wide)
+    /// A switch that requires a restart does not grant access to this process.
+    private var grants: Set<PracticeAsk>? {
+        permissions.known ? PracticePermissions.granted(permissions) : nil
+    }
+
+    private var subscriptionReady: Bool {
+        flow.isLastStep && flow.isSetUp(granted: grants ?? [])
+    }
+
+    private var canConnect: Bool {
+        subscriptionReady && chosen != nil && model.currentExecutors != nil && validating == nil
+    }
+
+    /// Each practice offers just the next action. Continue never doubles as a permission request.
+    @ViewBuilder private var primaryButton: some View {
+        if grants == nil || permissions.statuses.values.contains(.asking) {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: 44)
+                .accessibilityLabel(L10n.text("正在等待授权", "Waiting for permission"))
+        } else if let grants, let missing = flow.nextAsk(granted: grants) {
+            if permissions.awaitingReopen.contains(missing.kind) {
+                action(L10n.text("重新打开以生效", "Reopen to apply"), id: "onboarding.reopen") {
+                    permissions.reopen()
+                }
+            } else {
+                let authorize = action(permissionTitle(missing), id: "onboarding.authorize") {
+                    PracticePermissions.allow(missing, flow, permissions)
+                }
+                if missing == .screenRecording, permissions.status(.screenRecording) == .waiting {
+                    if let failure = permissions.screenRecordingRepairFailure {
+                        Text(PermissionsSection.screenRecordingHelp(for: failure))
+                            .font(.system(size: 13)).foregroundStyle(MainTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
+                    }
+                    ScreenRecordingRepairPrompt(permissions: permissions) { title, confirm in
+                        authorize
+                            .contextMenu { Button(title, action: confirm) }
+                            .accessibilityAction(named: Text(title), confirm)
+                            .help(
+                                L10n.text(
+                                    "已开启但仍无法录屏？右键点按以重新申请。",
+                                    "Already on but still blocked? Control-click to request access again."))
+                    }
+                } else {
+                    authorize
+                }
+            }
+        } else if let grants, flow.isSetUp(granted: grants) {
+            if flow.isLastStep {
+                action(L10n.text("开始使用", "Get started"), id: "onboarding.next", perform: connectChosen)
+                    .disabled(!canConnect)
+            } else {
+                action(L10n.text("继续", "Continue"), id: "onboarding.next") {
+                    withCurrentPermissions { flow.next(granted: $0) }
+                }
+            }
         }
     }
 
-    /// Only the agent selection and helper connection gate the final step.
-    private var canConnect: Bool { chosen != nil && model.connected && model.executorSessionID != nil }
-
-    private var primaryButton: some View {
-        Button {
-            if flow.isLastStep { connectChosen() } else { flow.next() }
-        } label: {
-            Text(primaryTitle).frame(width: Self.wordsWidth)
+    private func action(_ title: String, id: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title).frame(maxWidth: .infinity)
         }
-        .buttonStyle(OnboardingButtonStyle(quiet: !stepSetUp))
-        .disabled(flow.isLastStep && !canConnect)
+        .buttonStyle(OnboardingButtonStyle())
         .keyboardShortcut(.defaultAction)
-        .accessibilityIdentifier("onboarding.next")
+        .accessibilityIdentifier(id)
     }
 
-    private var primaryTitle: String {
-        if flow.isLastStep { return L10n.text("开始使用", "Get started") }
-        return stepSetUp ? L10n.text("继续", "Continue") : L10n.text("跳过", "Skip")
-    }
-
-    /// A practice step that was tried or has every permission it needs on.
-    private var stepSetUp: Bool {
-        flow.isLastStep || flow.isSetUp(granted: permissions.known ? PracticePermissions.granted(permissions) : [])
+    private func permissionTitle(_ permission: PracticeAsk) -> String {
+        switch permission {
+        case .microphone:
+            permissions.status(.microphone) == .notAsked
+                ? L10n.text("允许使用麦克风", "Allow microphone")
+                : L10n.text("打开麦克风设置", "Open microphone settings")
+        case .accessibility: L10n.text("打开辅助功能设置", "Open Accessibility settings")
+        case .screenRecording: L10n.text("打开录屏设置", "Open screen recording settings")
+        }
     }
 
     /// 「稍后设置」 opens Home, which carries on with 「完成设置」.
     @ViewBuilder private var laterButton: some View {
-        if flow.isLastStep {
-            Button(L10n.text("稍后设置", "Set up later"), action: complete)
+        if subscriptionReady {
+            Button(L10n.text("稍后设置", "Set up later"), action: setUpLater)
                 .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-                .frame(width: Self.wordsWidth, height: 24).contentShape(Rectangle())
+                .frame(maxWidth: .infinity).frame(height: 24).contentShape(Rectangle())
                 .padding(.top, 10)
                 .accessibilityIdentifier("onboarding.later")
         }
     }
 
-    /// The sphere moves with the voice while practice listens; the shortcut is the only control.
-    private func practiceEcho(size: CGFloat) -> some View {
-        Color.clear.frame(width: size, height: size).particleEcho().accessibilityHidden(true)
-    }
-
-    /// A practice step's right column: the sphere while practice listens, the step's looping
-    /// demo otherwise (docs/design/desktop/onboarding.md).
-    private func demo(_ practice: OnboardingFlow.Practice, size: CGFloat) -> some View {
-        ZStack {
-            if flow.listening {
-                practiceEcho(size: size).transition(.opacity)
-            } else {
-                OnboardingDemo(
-                    kind: practice == .openHootTask ? .openHootTask : .openHootInput, key: demoKey,
-                    doubleTap: binding.isDoubleTap,
-                    confirmationDelay: practice == .openHootTask
-                        && hotkey.shortcuts.trigger(for: binding.physical) == .sharedTaskSingle
-                        ? ShortcutTiming.doubleTap : 0
+    @ViewBuilder private func illustration(_ practice: OnboardingFlow.Practice, in size: CGSize) -> some View {
+        if practice == .openHootInput {
+            ShortcutKeyboard(binding: binding, pressed: keyHighlighted)
+        } else if flow.listening {
+            let side = min(360, size.width - 32)
+            Color.clear.frame(width: side, height: side)
+                .particleEcho().particleBackdrop(listening: true, meter: meter)
+                .mask(
+                    Circle().fill(
+                        RadialGradient(
+                            colors: [.black, .black, .clear], center: .center, startRadius: 0, endRadius: side / 2))
                 )
-                .id(practice)
-                .frame(minHeight: size)
-                .transition(.opacity)
-            }
+                .accessibilityHidden(true)
+        } else {
+            let width = min(size.width - 44, 544)
+            let height = OnboardingDemo.height(.openHootTask, in: CGSize(width: width, height: size.height - 56))
+            OnboardingDemo(
+                kind: .openHootTask, key: demoKey, doubleTap: binding.isDoubleTap,
+                confirmationDelay: hotkey.shortcuts.trigger(for: binding.physical) == .sharedTaskSingle
+                    ? ShortcutTiming.doubleTap : 0
+            )
+            .frame(width: width, height: height)
         }
-        .animation(.easeOut(duration: 0.3), value: flow.listening)
     }
 
-    /// The shortcut as the demo's key chip shows it: the side and the symbol, without the key's
+    private var keyHighlighted: Bool { !hotkey.recording && (flow.shortcutDown || keyLit) }
+
+    /// The shortcut in the demo: the side and the symbol, without the key's
     /// name (「右 ⌥」).
     private var demoKey: String {
         shortcut.replacingOccurrences(
@@ -306,64 +349,29 @@ struct OnboardingView: View {
 
     private var purpose: ShortcutPurpose { flow.practice == .openHootTask ? .openHootTask : .openHootInput }
     private var binding: CaptureShortcut { hotkey.shortcuts[purpose] }
-    private var practiceAvailable: Bool { hotkey.problem(for: purpose) == nil }
 
-    /// A practice step's words. Its states (ready, listening, choosing a shortcut) are one task, so
-    /// the title stays on one line and the note keeps three, and nothing below them moves. In two
-    /// columns the title may run into the gap before the demo, smaller if it has to; the note
-    /// stays clear of it.
-    private func practiceWords(wide: Bool) -> some View {
+    private var practiceWords: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(practiceTitle)
-                .font(.system(size: 34, weight: .semibold)).foregroundStyle(.white)
-                .lineLimit(1).minimumScaleFactor(wide ? 0.8 : 0.6)
-                .frame(width: wide ? Self.titleWidth : nil, alignment: .leading)
-            // Two lines' room whatever the note says, line spacing included, which
-            // `reservesSpace` leaves out for a shorter note.
-            ZStack(alignment: .topLeading) {
-                Text(verbatim: "\n").hidden().accessibilityHidden(true)
-                Text(hint).lineLimit(3)
-                    .frame(width: wide ? Self.wordsWidth : nil, alignment: .leading)
+                .font(.system(size: 32, weight: .bold)).foregroundStyle(MainTheme.text)
+                .lineLimit(1).minimumScaleFactor(0.8)
+            practiceKey.padding(.top, 17)
+            if let hint {
+                Text(hint)
+                    .font(.system(size: 14)).foregroundStyle(MainTheme.muted)
+                    .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("onboarding.practiceHint")
             }
-            .font(.system(size: 14)).foregroundStyle(MainTheme.muted).lineSpacing(5)
-            .padding(.top, 10)
-            .accessibilityAddTraits(.updatesFrequently)
-            // The key shows in every state: a press while a permission is off asks for it.
-            HStack(spacing: 14) {
-                practiceKey
-                // A double tap shows as two dots filling in.
-                if binding.isDoubleTap,
-                    !hotkey.recording
-                {
-                    HStack(spacing: 6) {
-                        ForEach(0..<2, id: \.self) { index in
-                            Circle().fill(index < taps ? MainTheme.brandBright : .clear)
-                                .overlay(
-                                    Circle().strokeBorder(
-                                        index < taps
-                                            ? MainTheme.brandBright : MainTheme.strongLine,
-                                        lineWidth: 1.5)
-                                )
-                                .frame(width: 8, height: 8)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                }
-            }
-            .padding(.top, 16)
-            // The same recorder as Settings: a modifier tap, or any key with or without modifiers.
             HStack(spacing: 16) {
-                Button(
-                    hotkey.recording
-                        ? L10n.text("取消", "Cancel") : L10n.text("换一个快捷键", "Use another shortcut")
-                ) {
+                Button(hotkey.recording ? L10n.text("取消", "Cancel") : L10n.text("更改快捷键", "Change shortcut")) {
                     flow.stopPractice()
-                    hotkey.recording
-                        ? hotkey.cancelRecording() : hotkey.beginRecording(for: purpose)
+                    hotkey.recording ? hotkey.cancelRecording() : hotkey.beginRecording(for: purpose)
                 }
+                .accessibilityLabel(
+                    hotkey.recording ? L10n.text("取消", "Cancel") : L10n.text("更改快捷键", "Change shortcut"))
                 if !hotkey.recording,
-                    binding != CaptureShortcuts.standard[purpose]
-                        || hotkey.problem(for: purpose) != nil
+                    binding != CaptureShortcuts.standard[purpose] || hotkey.problem(for: purpose) != nil
                 {
                     Button(L10n.text("恢复默认", "Reset")) {
                         flow.stopPractice()
@@ -371,8 +379,8 @@ struct OnboardingView: View {
                     }
                 }
             }
-            .buttonStyle(.plain).font(.system(size: 12.5)).underline()
-            .foregroundStyle(MainTheme.muted).padding(.top, 14)
+            .buttonStyle(.plain).font(.system(size: 14))
+            .foregroundStyle(MainTheme.brandBright).padding(.top, 16)
             if CaptureShortcutText.warns(hotkey, for: purpose) {
                 Text(CaptureShortcutText.description(hotkey, for: purpose)).font(
                     .system(size: 12.5)
@@ -383,157 +391,60 @@ struct OnboardingView: View {
         }
     }
 
-    /// A practice step's permissions, just above its action (owner 2026-12-07): listed whether
-    /// they are on or not, checked once on.
-    @ViewBuilder private func practicePermissions(wide: Bool) -> some View {
-        if permissions.known, !flow.permissionRows.isEmpty {
-            PracticePermissionList(flow: flow, permissions: permissions)
-                .frame(width: wide ? Self.wordsWidth : nil).padding(.bottom, 20)
-        }
-    }
-
-    /// The shortcut as a key: lit as it is pressed, outlined white while voice input listens and
-    /// violet while a voice task does, as the capsule at the bottom of the screen is coloured.
-    private var practiceKey: some View {
-        let label = hotkey.recording ? L10n.text("请按快捷键…", "Press a shortcut…") : shortcut
-        let gesture: String? =
-            hotkey.recording
-            ? nil : (binding.isDoubleTap ? L10n.text("双击", "Double-tap") : L10n.text("按一下", "Tap"))
-        let edge: Color =
-            hotkey.recording || keyLit
-            ? MainTheme.accent
-            : flow.listening
-                ? (flow.practice == .openHootTask ? Self.taskEdge : .white.opacity(0.7))
-                : MainTheme.strongLine
-        return HStack(spacing: 10) {
-            if let gesture {
-                Text(gesture).font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(MainTheme.muted)
+    /// The inline key is a stable part of the sentence. Only the keyboard illustration reacts.
+    @ViewBuilder private var practiceKey: some View {
+        if hotkey.recording {
+            Text(L10n.text("请按新的快捷键…", "Press your new shortcut…"))
+                .font(.system(size: 17, weight: .medium)).frame(height: 30)
+        } else {
+            let tap = binding.isDoubleTap ? L10n.text("双击", "Double-tap") : L10n.text("按一下", "Tap")
+            HStack(spacing: 6) {
+                Text(flow.listening ? L10n.text("再按一下", "Tap") : tap)
+                Text(shortcut)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(MainTheme.text)
+                    .padding(.horizontal, 6).frame(minWidth: 30, minHeight: 30)
+                    .background(MainTheme.accentSoft, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(MainTheme.text, lineWidth: 1))
+                if flow.listening {
+                    Text(L10n.text("结束。", "again to stop."))
+                } else if purpose == .openHootInput {
+                    Text(L10n.text("开始说话，再按一下结束。", "to speak. Tap to stop."))
+                } else {
+                    Text(L10n.text("说出任务，再按一下结束。", "to ask. Tap to stop."))
+                }
             }
-            Text(label)
-                .font(
-                    .system(
-                        size: hotkey.recording ? 15 : 18, weight: .semibold, design: .monospaced)
-                )
-                .foregroundStyle(hotkey.recording ? MainTheme.accent : MainTheme.text)
+            .foregroundStyle(MainTheme.muted)
+            .font(.system(size: 16)).lineLimit(1).minimumScaleFactor(0.80)
+            .accessibilityElement(children: .combine)
         }
-        .lineLimit(1).minimumScaleFactor(0.6)
-        .padding(.horizontal, 18).frame(height: 56)
-        .background(
-            keyLit ? MainTheme.accentSoft : MainTheme.side.opacity(0.7),
-            in: RoundedRectangle(cornerRadius: 14)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(edge))
-        .animation(.easeOut(duration: 0.15), value: keyLit)
-        .accessibilityElement(children: .combine)
     }
-
-    private static let taskEdge = Color(red: 169 / 255, green: 139 / 255, blue: 1)
 
     private var shortcut: String { hotkey.title(for: purpose).text }
-    private var gesture: String { hotkey.openHootTaskGesture.text }
-    /// How a voice task ends: one more press, as voice input does (owner 2026-12-06,
-    /// `ShortcutGesture`).
-    private var again: (chinese: String, english: String) {
-        if case .modifierTap = binding.physical { ("再按一下", "tap") } else { ("再按一下", "press") }
-    }
-
     private var practiceTitle: String {
         if flow.listening { return L10n.text("正在听", "Listening") }
-        // Each step is named after what it practices (owner 2026-12-07).
-        return flow.practice == .openHootInput
-            ? ShortcutPurpose.openHootInput.title : ShortcutPurpose.openHootTask.title
+        return purpose == .openHootInput ? L10n.text("试试语音输入", "Try Dictation") : purpose.title
     }
 
-    /// This step asked for a permission it lists, and all of them are on now.
-    private var justAllowed: Bool {
-        guard permissions.known, !flow.askedOnStep.isEmpty else { return false }
-        return flow.permissionRows.allSatisfy { PracticePermissions.isOn($0, permissions) }
-    }
-
-    /// Give the next instruction for the current practice state.
-    private var hint: String {
+    /// Permission status and the next action belong to the rows below the shortcut.
+    private var hint: String? {
         if hotkey.recording {
             return CaptureShortcutText.description(hotkey, for: purpose)
         }
-        let openHootInput = flow.practice == .openHootInput
-        if let instruction = PracticePermissions.instruction(flow, permissions) {
-            return instruction
+        guard flow.listening else { return nil }
+        switch flow.microphone {
+        case .denied: return L10n.text("麦克风未授权。", "Microphone access denied.")
+        case .failed(let problem): return problem.text
+        case .off, .open: return nil
         }
-        if openHootInput, !flow.listening, permissions.known,
-            flow.permissionRows.contains(where: { !PracticePermissions.isOn($0, permissions) })
-        {
-            return L10n.text("先打开下面的权限，就能在任何输入框里说话。", "Turn these on to talk into any text field.")
-        }
-        if !practiceAvailable, let problem = hotkey.problem(for: purpose) { return problem.text }
-        // Either ends with one more press.
-        let end = openHootInput ? (chinese: "再按一下", english: "tap") : again
-        if flow.listening {
-            switch flow.microphone {
-            case .denied:
-                return L10n.text(
-                    "没有麦克风权限，听不到你。\(end.chinese) \(shortcut) 结束。",
-                    "OpenHoot can't hear you without the microphone. \(end.english.capitalized) "
-                        + "\(shortcut) again to finish.")
-            case .failed(let problem):
-                return problem.text
-            case .off, .open:
-                return openHootInput
-                    ? L10n.text(
-                        "练习不会保存或输入文字。再按一下 \(shortcut) 结束。",
-                        "Practice won’t save or insert text. Tap \(shortcut) again to finish.")
-                    : L10n.text(
-                        "练习不会执行任务。说完\(end.chinese) \(shortcut)。",
-                        "Practice won’t run a task. \(end.english.capitalized) \(shortcut) again to finish.")
-            }
-        }
-        if openHootInput {
-            if flow.practiced {
-                return flow.heardVoice
-                    ? L10n.text(
-                        "麦克风没问题，在任何输入框里都能这样说。",
-                        "Your microphone works. Talk like this in any text field.")
-                    : L10n.text(
-                        "就是这样，在任何输入框里都能这样说。", "That's it. Talk like this in any text field.")
-            }
-            if justAllowed {
-                let gesture = hotkey.gestureTitle(for: purpose)
-                return L10n.text("都好了，\(gesture.chinese) 试试。", "All set. \(gesture.english) to try it.")
-            }
-            if binding.isDoubleTap {
-                return L10n.text(
-                    "双击 \(shortcut) 开始说话，再按一下结束。",
-                    "Double-tap \(shortcut) to speak, then tap again to finish.")
-            }
-            return L10n.text(
-                "按一下 \(shortcut) 开始说话，再按一下结束。",
-                "Tap \(shortcut) to start talking and again to stop.")
-        }
-        if flow.practiced {
-            return flow.heardVoice
-                ? L10n.text(
-                    "麦克风没问题。想让 OpenHoot 做事，就\(gesture)。",
-                    "Your microphone works. \(gesture) whenever you want OpenHoot to do something.")
-                : L10n.text(
-                    "就是这样，想让 OpenHoot 做事就\(gesture)。",
-                    "That's it. \(gesture) whenever you want OpenHoot to do something.")
-        }
-        if justAllowed {
-            return L10n.text("都好了，\(gesture)试试。", "All set. \(gesture) to try it.")
-        }
-        return L10n.text("\(gesture)，说一件要做的事。", "\(gesture) and say what to do.")
     }
 
     /// A ready agent can connect without another dialog. Show its capabilities before the choice.
-    private func subscriptionWords(wide: Bool) -> some View {
+    private var subscriptionWords: some View {
         let offline = L10n.text("语音输入在你的 Mac 上离线完成，无需订阅。", "Dictation runs offline without a subscription.")
         return VStack(alignment: .leading, spacing: 0) {
-            // Leave room for both subscription choices above the actions in compact windows.
-            if wide {
-                Color.clear.frame(width: 80, height: 80).particleEcho(mark: true).padding(.bottom, 14)
-            }
             Text(L10n.text("连接你的 AI 订阅", "Connect your AI subscription"))
-                .font(.system(size: 34, weight: .semibold)).foregroundStyle(.white)
+                .font(.system(size: 32, weight: .bold)).foregroundStyle(MainTheme.text)
                 .fixedSize(horizontal: false, vertical: true)
             Text(offline + "\n" + OnboardingText.subscriptionNote)
                 .font(.system(size: 14)).foregroundStyle(MainTheme.muted).lineSpacing(3)
@@ -542,15 +453,22 @@ struct OnboardingView: View {
         }
     }
 
-    /// Opt-in takes effect only when the person finishes or defers setup.
+    /// Display and commit the same choice, even when the checkbox was never touched.
+    private func shareUsage(_ sharing: UsageSharing) -> Bool {
+        flow.sharingChoice ?? sharing.onboardingDefault
+    }
+
     @ViewBuilder private var sharingChoice: some View {
-        if flow.isLastStep, let usageSharing, usageSharing.available {
+        if subscriptionReady, let usageSharing, usageSharing.available {
             HStack(spacing: 6) {
                 Toggle(
                     L10n.text("共享使用情况，帮助改进 OpenHoot", "Share usage to help improve OpenHoot"),
                     isOn: Binding(
-                        get: { flow.sharingChoice ?? usageSharing.enabled },
-                        set: { flow.sharingChoice = $0 }
+                        get: { shareUsage(usageSharing) },
+                        set: {
+                            flow.sharingChoice = $0
+                            usageSharing.rememberOnboardingChoice($0)
+                        }
                     )
                 )
                 .toggleStyle(.checkbox).font(.system(size: 12))
@@ -571,7 +489,7 @@ struct OnboardingView: View {
                     .frame(width: 292).padding(16)
                 }
             }
-            .frame(width: Self.wordsWidth, alignment: .leading).padding(.bottom, 14)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 14)
         }
     }
 
@@ -584,7 +502,7 @@ struct OnboardingView: View {
     }
 
     private var rows: [AgentSubscription] {
-        AgentSubscription.all(model.executors, traces: agents.found)
+        AgentSubscription.all(model.currentExecutors, traces: agents.found)
     }
 
     /// The row picked here, else the one found furthest along on this Mac.
@@ -592,7 +510,7 @@ struct OnboardingView: View {
 
     /// Check once per connection, after its first snapshot. Rechecking would cancel a sign-in.
     private var agentSessionToCheck: UUID? {
-        guard flow.isLastStep, model.connected, connecting == nil, AgentSetup.needsCheck(model.executors)
+        guard subscriptionReady, connecting == nil, validating == nil, AgentSetup.needsCheck(model.currentExecutors)
         else { return nil }
         return model.executorSessionID
     }
@@ -600,35 +518,113 @@ struct OnboardingView: View {
     /// Use the installed tool's own sign-in flow. Never install or switch an agent on cancellation.
     private func connectChosen() {
         guard canConnect, let id = chosen else { return }
-        if model.executors?.executors.first(where: { $0.id == id })?.state == .ready {
-            choose(id)
-            complete()
+        if let ready = model.readySubscription(id) {
+            complete(with: ready)
         } else {
-            connecting = id
+            connecting = ConnectionAttempt(agent: id)
         }
     }
 
-    /// Onboarding ends: connected, or 「稍后设置」.
-    private func complete() {
+    /// macOS may still be refreshing a revoked grant when the user returns and presses Return.
+    private func withCurrentPermissions(_ proceed: @escaping (Set<PracticeAsk>) -> Void) {
+        guard validating == nil else { return }
+        let step = flow.step
+        validating = Task {
+            defer { if !Task.isCancelled { validating = nil } }
+            guard !Task.isCancelled, flow.step == step else { return }
+            let refreshed = await permissions.refreshForValidation()
+            guard !Task.isCancelled, flow.step == step else { return }
+            guard refreshed, let grants else {
+                connecting = nil
+                return
+            }
+            guard flow.isSetUp(granted: grants) else {
+                flow.reconcile(granted: grants)
+                return
+            }
+            proceed(grants)
+        }
+    }
+
+    private func cancelValidation() {
+        validating?.cancel()
+        validating = nil
+    }
+
+    private func setUpLater() {
+        // Retire the dialog before waiting for permissions. A late sign-in must not take over.
         connecting = nil
-        if let choice = flow.sharingChoice { usageSharing?.setEnabled(choice) }
-        finish()
+        complete(with: nil)
+    }
+
+    private func complete(with ready: ReadySubscription?) {
+        guard subscriptionReady else { return }
+        let attempt = connecting
+        cancelValidation()
+        withCurrentPermissions { _ in
+            guard connecting == attempt else { return }
+            if let ready {
+                guard (attempt?.agent ?? chosen) == ready.agent,
+                    model.readySubscription(ready.agent) == ready
+                else { return }
+                choose(ready.agent)
+            }
+            connecting = nil
+            if let usageSharing, usageSharing.available { usageSharing.setEnabled(shareUsage(usageSharing)) }
+            finish()
+        }
     }
 }
 
-/// Onboarding's one action per step: a full-width, 44-point button; outlined while it only skips.
+/// The primary action stays in the same place as each permission becomes available.
 private struct OnboardingButtonStyle: ButtonStyle {
-    var quiet = false
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 11)
         return configuration.label.font(.system(size: 14, weight: .semibold))
             .frame(height: 44)
-            .foregroundStyle(quiet ? MainTheme.text : MainTheme.side)
-            .background(quiet ? Color.clear : MainTheme.text, in: shape)
-            .overlay { if quiet { shape.strokeBorder(MainTheme.strongLine) } }
+            .foregroundStyle(enabled ? Color.white : MainTheme.muted)
+            .background(enabled ? MainTheme.primaryButton : MainTheme.active, in: shape)
             .contentShape(shape)
-            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.32)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// A quiet, cool backdrop shared by all three illustrations.
+private struct OnboardingBackdrop: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.84, green: 0.9, blue: 0.97), Color(red: 0.96, green: 0.97, blue: 0.99),
+                    Color(red: 0.85, green: 0.91, blue: 0.98),
+                ],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+            EllipticalGradient(colors: [Color.white, .clear], center: .topTrailing, endRadiusFraction: 0.68)
+            GeometryReader { proxy in
+                let w = proxy.size.width
+                let h = proxy.size.height
+                Path { path in
+                    path.move(to: CGPoint(x: -0.1 * w, y: 0.68 * h))
+                    path.addCurve(
+                        to: CGPoint(x: 1.1 * w, y: 0.23 * h),
+                        control1: CGPoint(x: 0.44 * w, y: 0.56 * h), control2: CGPoint(x: 0.61 * w, y: 0.66 * h))
+                    path.addLine(to: CGPoint(x: 1.1 * w, y: 1.1 * h))
+                    path.addLine(to: CGPoint(x: -0.1 * w, y: 1.1 * h))
+                    path.closeSubpath()
+                }
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.68, green: 0.81, blue: 0.94), Color.white.opacity(0.78),
+                            Color.white.opacity(0.1),
+                        ],
+                        startPoint: .leading, endPoint: .bottomTrailing)
+                )
+                .blur(radius: 24)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

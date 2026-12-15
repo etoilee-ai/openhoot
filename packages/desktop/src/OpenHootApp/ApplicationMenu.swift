@@ -13,11 +13,6 @@ extension AppController {
         return L10n.text("检查更新…", "Check for Updates…")
     }
 
-    @objc private func checkForUpdates() {
-        mainWindow.showUpdates()
-        appUpdates.updates.check()
-    }
-
     // MARK: Menus
 
     /// The menu bar's app menus, which also carry the standard keyboard actions for the key window.
@@ -33,21 +28,24 @@ extension AppController {
             parent.submenu = submenu
             menu.addItem(parent)
         }
-        add(
-            "OpenHoot",
-            items: [
-                (
-                    L10n.text("退出 OpenHoot", "Quit OpenHoot"),
-                    #selector(NSApplication.terminate(_:)),
-                    "q"
-                )
-            ])
-        if let updateCommand, let appMenu = menu.items.first?.submenu {
-            appMenu.insertItem(
-                withTitle: updateCommand, action: #selector(checkForUpdates), keyEquivalent: "", at: 0
-            ).target = self
-            appMenu.insertItem(.separator(), at: 1)
+        let appMenu = NSMenu(title: "OpenHoot")
+        func appItem(_ title: String, _ action: Selector, key: String = "", target: AnyObject? = nil) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = target
+            appMenu.addItem(item)
         }
+        appItem(L10n.text("关于 OpenHoot", "About OpenHoot"), #selector(menuAbout), target: self)
+        if let updateCommand { appItem(updateCommand, #selector(menuCheckForUpdates), target: self) }
+        appMenu.addItem(.separator())
+        appItem(L10n.text("设置…", "Settings…"), #selector(menuSettings), key: ",", target: self)
+        appMenu.addItem(.separator())
+        appItem(L10n.text("隐藏 OpenHoot", "Hide OpenHoot"), #selector(NSApplication.hide(_:)), key: "h")
+        appItem(L10n.text("显示全部", "Show All"), #selector(NSApplication.unhideAllApplications(_:)))
+        appMenu.addItem(.separator())
+        appItem(L10n.text("退出 OpenHoot", "Quit OpenHoot"), #selector(NSApplication.terminate(_:)), key: "q")
+        let appParent = NSMenuItem(title: "OpenHoot", action: nil, keyEquivalent: "")
+        appParent.submenu = appMenu
+        menu.addItem(appParent)
         add(
             L10n.text("文件", "File"),
             items: [(L10n.text("关闭窗口", "Close Window"), #selector(NSWindow.performClose(_:)), "w")])
@@ -56,10 +54,15 @@ extension AppController {
             L10n.text("窗口", "Window"),
             items: [(L10n.text("最小化", "Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m")]
         )
+        let openWindow = NSMenuItem(
+            title: L10n.text("打开主界面", "Open main window"), action: #selector(showMainWindow), keyEquivalent: "")
+        openWindow.target = self
+        menu.items.last?.submenu?.addItem(openWindow)
+        NSApp.windowsMenu = menu.items.last?.submenu
         NSApp.mainMenu = menu
     }
 
-    /// Both menus use the same window entry and capture actions.
+    /// The island context menu retains capture and diagnostics actions.
     func hiddenMenu() -> NSMenu {
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector) {
@@ -85,7 +88,7 @@ extension AppController {
             add(L10n.text("打开调试页面", "Open diagnostics"), #selector(menuOpenDebugPage))
         }
         menu.addItem(.separator())
-        if let updateCommand { add(updateCommand, #selector(checkForUpdates)) }
+        if let updateCommand { add(updateCommand, #selector(menuCheckForUpdates)) }
         add(L10n.text("退出 OpenHoot", "Quit OpenHoot"), #selector(menuQuit))
         return menu
     }

@@ -42,7 +42,7 @@ The desktop owns the Computer Use endpoint and macOS permissions. The private pa
 - Treat saved work as history. Loading a workspace or restoring preferences must never start an agent task. Keep Computer Use out of dictation and intent detection.
 - Only the desktop [model downloader](../../packages/desktop/src/OpenHootDesktop/ModelDownload.swift) requests missing files from the OpenHoot model bucket on Hugging Face. It handles automatic setup, interrupted setup downloads and manual model choices. The original repository names identify local cache entries. Model verification, capture and inference work offline.
 - Only the desktop app checks for [signed updates](../guides/release-signing.md#distribution-feed). Sparkle reads the feed for the installed channel and CPU architecture. The helper and polish executable have no updater dependency.
-- The app can send [limited usage events](../guides/posthog.md) after opt-in. Only [UsageSharing](../../packages/desktop/src/OpenHootDesktop/UsageSharing.swift) owns the connection. Never send logs, request text or task identifiers. The helper has no statistics connection.
+- The app can send [limited usage events](../guides/posthog.md) while sharing is enabled. Only [UsageSharing](../../packages/desktop/src/OpenHootDesktop/UsageSharing.swift) owns the connection. Never send logs, request text or task identifiers. The helper has no statistics connection.
 - Keep diagnostics local. The only app-to-helper destinations are loopback addresses. The helper owns its data directory while running and exits when its parent pipe closes.
 
 [Architecture checks](../../scripts/checks/architecture.swift) verify target dependencies and selected source restrictions. [Naming](naming.md) · [Validation](../guides/validation.md)

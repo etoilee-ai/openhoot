@@ -85,25 +85,33 @@ const sections: LegalSection[] = [
         </p>
         <h3>Optional Mac statistics</h3>
         <p>
-          Sharing is off by default. In preview and stable versions with{" "}
-          <strong>Help improve OpenHoot</strong>, you can turn it on during setup or in Settings →
-          General. Dictation works offline either way. When you turn it on, the app creates a random
-          identifier for this installation and sends new events to {siteUrl.host}. We use that
-          identifier to measure repeat use across days and weeks. It is separate from website visits
-          and accounts.
+          In preview and stable releases, the <strong>Share usage to help improve OpenHoot</strong>{" "}
+          checkbox is selected by default on the last step of first-time setup. You can clear it to
+          keep sharing off. If you leave it selected, sharing starts only when you finish setup or
+          choose <strong>Set up later</strong>. Updates preserve your existing choice. You can
+          change it anytime under <strong>Help improve OpenHoot</strong> in Settings → General.
+          Dictation works offline either way.
+        </p>
+        <p>
+          On first launch, OpenHoot creates a random installation identifier and stores it in the
+          app preferences on your Mac. The app sends this identifier with new events to{" "}
+          {siteUrl.host} only when sharing is on. We use it to measure repeat use across days and
+          weeks. It is separate from website visits and accounts.
         </p>
         <p>
           Events include the app version, build number and release channel. We count launches, setup
-          outcomes, model installation outcomes, the first successful dictation after you opt in,
-          dictation outcomes, recognition and polish times, polish fallbacks, voice request and task
-          outcomes, broad failure categories, crashes and unexpected exits. We never include audio,
-          transcripts, clipboard contents, task text or results, screenshots, file paths, log
-          entries or crash reports in these events.
+          outcomes, model installation outcomes, the first successful dictation after sharing
+          starts, dictation outcomes, recognition and polish times, polish fallbacks, voice request
+          and task outcomes, broad failure categories, crashes and unexpected exits. These events
+          never include audio, your spoken words, transcripts, task instructions, execution details,
+          results, clipboard contents, screenshots, file paths, logs or crash reports.
         </p>
         <p>
-          Turning sharing off cancels pending requests and removes the local identifier. Turning it
-          back on creates a new one. We do not upload past activity or keep an offline queue.
-          Changes apply to future sharing and do not erase events already received.
+          Turning sharing off cancels pending requests and stops new reports. OpenHoot keeps the
+          identifier on your Mac. If you turn sharing back on, the app uses the same identifier, so
+          we can link new events to earlier ones. OpenHoot keeps no offline queue and never uploads
+          activity that occurred while sharing was off. Turning sharing off does not erase events
+          already received.
         </p>
         <h3>Website and downloads</h3>
         <p>
@@ -303,10 +311,10 @@ const sections: LegalSection[] = [
         <div className="legal-table">
           <p>
             OpenHoot lists the last 30 days of dictation history on your Mac. It removes older
-            entries when it runs. The Mac statistics identifier lasts until you turn sharing off.
-            The website identifier is discarded when the document is unloaded. The PostHog row below
-            covers both current and earlier events. The remaining service records come from earlier
-            versions.
+            entries when it runs. The installation identifier stays in the app preferences on your
+            Mac for as long as you keep those preferences, even when sharing is off. The website
+            identifier is discarded when the document is unloaded. The PostHog row below covers both
+            current and earlier events. The remaining service records come from earlier versions.
           </p>
           <table>
             <thead>
@@ -513,7 +521,7 @@ export default function PrivacyPage() {
       effective="15 December 2026"
       sections={sections}
       summary={[
-        "The Mac app transcribes and optionally polishes speech offline. Sharing usage and reliability statistics is off by default.",
+        "The Mac app transcribes and optionally polishes speech offline. You can clear the preselected usage sharing checkbox during setup or turn sharing off later in Settings.",
         "During setup, OpenHoot automatically downloads missing recommended models from Hugging Face. You can cancel these downloads.",
         "For spoken tasks, Codex or Claude Code may send task text, screen context and tool results to its provider.",
         "We count page visits and download requests without analytics cookies. PostHog processes website and optional Mac statistics in the United States.",

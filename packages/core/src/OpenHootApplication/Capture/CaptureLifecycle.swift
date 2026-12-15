@@ -167,13 +167,6 @@ extension CoreEngine {
         run.telemetry.started(captureID: run.captureID)
         wakeups.checkpoint(.captureStarted)
         run.stream = stream
-        stream.onLiveTokens = { [weak self, weak run] tokens in
-            guard let self, let run, run === active, run.capturing, !closing else { return }
-            if let last = tokens.last(where: { $0.isFinal && !$0.text.isEmpty }) {
-                run.hasOpenFinalSpeech = !last.isEndpoint
-            }
-            speechReview?.live(tokens, capturedMS: Double(diagnostics.audioBytes) / 32)
-        }
         stream.onTokens = { [weak self, weak run] tokens in
             guard let self, let run, run.phase != .off, !self.closing else { return }
             if run === self.active { self.diagnostics.tokens() }
@@ -259,7 +252,6 @@ extension CoreEngine {
 
     func stopCapture(failed: Bool = false, reason: String) {
         guard let run = active, run.capturing else { return }
-        if speechReview?.captureStartMS != nil { stopSpeechReview(unavailable: true) }
         run.telemetry.stopReason = reason
         run.phase = .stopping
         run.detection.beginStopping()

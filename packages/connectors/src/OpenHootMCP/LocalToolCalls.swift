@@ -7,7 +7,7 @@ extension LocalMCPServer {
         to data: Data, connector id: ConnectorID, serverName: String, instructions: String,
         tools: [LocalConnectorTool], device: any LocalToolDevice, check: @escaping LocalAccessCheck,
         verifyAccess: @MainActor () async throws -> Void,
-        review: (@MainActor (LocalActionReview) async -> Bool)?
+        review: (@MainActor (LocalActionReview) async -> LocalActionDecision?)?
     ) async -> LocalMCPResponse {
         await LocalMCPServer.respond(
             to: data, name: serverName, instructions: instructions, tools: tools.map(\.schema)
@@ -25,7 +25,7 @@ extension LocalMCPServer {
         _ tool: LocalConnectorTool, raw: [String: Any], connector id: ConnectorID,
         device: any LocalToolDevice, check: @escaping LocalAccessCheck,
         verifyAccess: @MainActor () async throws -> Void,
-        review: (@MainActor (LocalActionReview) async -> Bool)?
+        review: (@MainActor (LocalActionReview) async -> LocalActionDecision?)?
     ) async -> LocalMCPResult {
         let name = tool.name
         func receipt(_ state: ConnectorActionReceipt.State) -> String {
@@ -41,24 +41,27 @@ extension LocalMCPServer {
             try check()
             try await verifyAccess()
             try check()
-            let decision = try await tool.policy.authorize { () -> LocalToolMutation in
+            let reviewed = try await tool.policy.authorize {
                 let mutation = try await device.prepare(name, args)
-                let approved = try await ConnectorActionPolicy.confirm(
-                    checkAccess: check
-                ) {
+                let decision = try await ConnectorActionPolicy.confirm(checkAccess: check) {
                     guard let review else {
                         throw LocalToolError("Confirmation is unavailable in OpenHoot.")
                     }
                     return await review(mutation.review)
                 }
-                guard approved else { throw LocalToolError("Cancelled in OpenHoot. No changes were made.") }
-                return mutation
+                return (mutation, decision)
             }
             try check()
-            switch decision {
-            case .some(let approved):
-                let result = try await approved.commit(check)
-                return completedWrite(result)
+            switch reviewed {
+            case (let mutation, .approved)?:
+                return completedWrite(try await mutation.commit(check))
+            case (_, .reply(let text))?:
+                let response = ["status": "user_reply", "userReply": text]
+                return .init(data: try JSONEncoder().encode(response))
+            case (_, .declined(let reply))?:
+                var response = ["status": "action_declined"]
+                response["userReply"] = reply
+                return .init(data: try JSONEncoder().encode(response))
             case nil:
                 let result = try await device.output(name, args, check: check)
                 if tool.recordsDirectWrite == true { return completedWrite(result.data) }
@@ -66,7 +69,7 @@ extension LocalMCPServer {
                 return .init(data: result.data, pictures: result.pictures)
             }
         } catch {
-            // Preparation and a declined review did not dispatch an action. A later corrected
+            // Preparation and withdrawal of a review do not dispatch an action. A later corrected
             // call must not inherit a failure receipt for a write that never happened.
             return .error(
                 error.localizedDescription, receipt: error is LocalToolOutcomeUnknown ? receipt(.unconfirmed) : nil)

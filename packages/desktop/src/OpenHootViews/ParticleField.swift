@@ -300,8 +300,8 @@ package enum ParticleFieldRenderer {
                         height: 2 * reach)),
                 with: .radialGradient(
                     Gradient(colors: [
-                        MainTheme.particleSpark.opacity(0.3 * glow.strength),
-                        MainTheme.brandDeep.opacity(0.12 * glow.strength),
+                        MainTheme.particleSpark.opacity(0.16 * glow.strength),
+                        MainTheme.brandDeep.opacity(0.06 * glow.strength),
                         MainTheme.brandDeep.opacity(0),
                     ]), center: glow.center, startRadius: 0, endRadius: reach))
         }
@@ -338,7 +338,7 @@ private struct ParticleBackdrop: ViewModifier {
                             EllipticalGradient(
                                 colors: [
                                     // The small mark needs only a hint of light behind it.
-                                    MainTheme.brandDeep.opacity(echo.width < 120 ? 0.1 : 0.26),
+                                    MainTheme.brandDeep.opacity(echo.width < 120 ? 0.06 : 0.13),
                                     MainTheme.brandDeep.opacity(0),
                                 ])
                                 .frame(width: echo.width * 2.6, height: echo.height * 2.1)

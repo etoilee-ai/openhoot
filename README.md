@@ -8,19 +8,22 @@
 
 OpenHoot requires **macOS 15 or later**. Download the [Apple silicon preview](https://openhoot.ai/download) or [choose a stable build for Apple silicon or Intel](docs/guides/release-install.md). Drag `OpenHoot.app` into Applications and open it.
 
-OpenHoot [checks for updates](docs/guides/release-install.md#update-or-switch-channels) on your installed channel at launch and daily. If the OpenHoot menu has no **Check for Updates…** command after setup, install a release with automatic updates manually once.
+OpenHoot [checks for updates](docs/guides/release-install.md#update-or-switch-channels) on your installed channel at launch and daily. If you have an earlier version without automatic updates, install the latest release manually once.
 
-The app includes its speech engine. On first launch, OpenHoot checks installed models and the local Hugging Face cache. It automatically downloads missing recommended speech and polish models from Hugging Face. You can cancel from the model button at the top of setup.
+The app includes its speech engine. On first launch, OpenHoot checks installed models and the local Hugging Face cache. It automatically downloads missing recommended speech and polish models from Hugging Face. Setup shows read-only download progress. After setup, manage downloads in **Settings → AI models → Dictation**.
 
-![OpenHoot’s Dictation setup with the shortcut, speech model and macOS permissions](docs/images/first-launch.png)
+![OpenHoot’s keyboard preview, speech model and macOS permissions on Try Dictation](docs/images/first-launch.png)
 
 ## Dictate your first sentence
 
-1. During [first launch](docs/guides/usage.md#first-launch), practice the Dictation and Voice Assistant shortcuts while the models install. Practice only shows your microphone level. Allow **Microphone** to hear your voice and **Accessibility** to insert text in another app. You can skip screen recording and grant it later from Home.
-2. Connect an AI subscription or choose **Set up later** to use offline dictation. Once the speech model is ready, you can dictate while the optional polish model finishes downloading.
-3. Click in a TextEdit document. Tap **right ⌥ Option**, say “Meet me at three,” then tap again. You can also hold the key while speaking and release to finish. Press **Esc** to cancel.
+1. During [first launch](docs/guides/usage.md#first-launch), allow **Microphone** and **Accessibility** on the Try Dictation step, then choose **Continue**. Practicing either shortcut is optional.
+2. On the Voice Assistant step, allow **Screen & System Audio Recording**. If you see **Reopen to apply**, choose it to return to this step. Choose **Continue** once all three permissions are active.
+3. Connect an AI subscription or choose **Set up later** to defer just the subscription. Once the speech model is ready, you can dictate offline while the optional polish model finishes downloading.
+4. Click in a TextEdit document. Tap **right ⌥ Option**, say “Meet me at three,” then tap again. You can also hold the key while speaking and release to finish. Press **Esc** to cancel.
 
 Change your shortcut and microphone in **Settings → Capture**. Use **Home → Finish setting up** to revisit setup.
+
+New installations enable **Settings → General → Launch OpenHoot at login** by default. At login, unfinished setup opens in the foreground. After setup, OpenHoot starts with just the island.
 
 ### Speech models
 
@@ -37,7 +40,7 @@ Connect an installed Codex or Claude Code agent in **Settings → AI models → 
 
 ## Privacy
 
-OpenHoot processes audio on your Mac. The Mac app leaves [usage sharing](docs/guides/posthog.md) off by default. The website counts visits and download requests without analytics cookies. History and diagnostics can contain private text. [Review local storage and logging](docs/guides/usage.md#local-data) before sharing an error report.
+OpenHoot processes audio on your Mac. Preview and stable releases preselect [optional usage sharing](docs/guides/usage.md#optional-usage-sharing) on the last step of first-time setup. Sharing stays off until you finish setup or choose **Set up later**. Clear the checkbox to keep it off. The website counts visits and download requests without analytics cookies. History and diagnostics can contain private text. [Review local storage and logging](docs/guides/usage.md#local-data) before sharing an error report.
 
 ## Known limitations
 

@@ -1,6 +1,6 @@
 # Local diagnostics
 
-In OpenHoot Dev, choose **Open diagnostics** from the menu bar. The app opens `/debug` on its local helper port. The bundled page is also available with the helper running on its own.
+In OpenHoot Dev, choose **Settings → General → Diagnostics page → Open**, or **Open diagnostics** from the island context menu. The app opens `/debug` on its local helper port. The bundled page is also available with the helper running on its own.
 
 ## Data sources
 

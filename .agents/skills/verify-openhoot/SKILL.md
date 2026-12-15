@@ -1,6 +1,6 @@
 ---
 name: verify-openhoot
-description: Verify OpenHoot Dev on macOS through Accessibility. Use for manual checks of onboarding, the status menu, local diagnostics and clean shutdown.
+description: Verify OpenHoot Dev on macOS through Accessibility. Use for manual checks of onboarding, the application and Window menus, local diagnostics and clean shutdown.
 ---
 
 # Verify OpenHoot Dev

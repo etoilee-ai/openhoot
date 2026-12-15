@@ -32,6 +32,10 @@ package final class ActivityOverlayModel {
     /// How long a launch says it is ready before the island closes into the notch.
     package static let launchReadyDuration = 2.5
 
+    /// The panel may be hidden or occluded while a question remains expanded.
+    package var islandVisible = false {
+        didSet { publishQuestionCard() }
+    }
     package var connectorReviewHeight: CGFloat? {
         didSet { publishQuestionCard() }
     }
@@ -57,10 +61,13 @@ package final class ActivityOverlayModel {
     package internal(set) var core = CoreState.initial
     package internal(set) var transcript: Transcript?
     package internal(set) var tasks: [TaskSnapshot] = [] {
-        didSet { publishQuestionCard() }
+        didSet {
+            clearSettledQuestions()
+            publishQuestionCard()
+        }
     }
     package internal(set) var archivedTasks: [TaskSnapshot] = []
-    var openHootTaskActivity = OpenHootTaskActivity()
+    @ObservationIgnored var openHootTaskActivity = OpenHootTaskActivity()
     package var resultPhases: [String: ResultPage.Status] = [:] {
         didSet { refreshGlance() }
     }
@@ -101,8 +108,8 @@ package final class ActivityOverlayModel {
     }
 
     package internal(set) var connected = false
-    /// The core's executor setup, once the helper reports it.
-    package internal(set) var executors: ExecutorsSnapshot?
+    /// Retained for state comparisons only. Clients must read currentExecutors.
+    var executors: ExecutorsSnapshot?
     /// Identifies the current connection only after it supplies its own executor snapshot.
     package internal(set) var executorSessionID: UUID?
     /// When each executor entered its current state, so an install's elapsed time does not restart
@@ -165,16 +172,8 @@ package final class ActivityOverlayModel {
     /// Sends `task.openSession`.
     @ObservationIgnored package var onOpenSession: ((AppMessage) -> Void)?
 
-    /// A task's question at the revision that asked it.
-    package struct Question: Hashable, Sendable {
-        package let taskID: String
-        package let revision: Int
+    package typealias Question = TaskQuestionReference
 
-        package init(taskID: String, revision: Int) {
-            self.taskID = taskID
-            self.revision = revision
-        }
-    }
     /// The question the island opened by itself when it was asked: it stays open
     /// until the task is answered, here or elsewhere, or the person collapses it.
     package internal(set) var questionOnShow: Question? {
@@ -183,12 +182,11 @@ package final class ActivityOverlayModel {
     /// The question in sight on the island: the one it opened by itself, or one the person opened.
     /// OpenHoot listens for a spoken answer to it; a question folded away is not listened to.
     package var questionCard: Question? {
-        guard showsDetail, !confirmingConnectorAction, let id = detailTaskID else { return nil }
-        if let questionOnShow, questionOnShow.taskID == id { return questionOnShow }
-        guard let task = islandTasks.first(where: { $0.id == id }), task.status == .asking,
-            task.ask != nil, Self.canReply(task), let revision = task.revision
+        guard islandVisible, showsDetail, !confirmingConnectorAction, let id = detailTaskID,
+            answeredQuestion?.question.taskID != id
         else { return nil }
-        return Question(taskID: id, revision: revision)
+        guard let task = islandTasks.first(where: { $0.id == id }), Self.canReply(task) else { return nil }
+        return task.questionReference
     }
     /// A question answered on the island: its card stays a moment, saying how, before the island
     /// closes.
@@ -202,10 +200,11 @@ package final class ActivityOverlayModel {
         /// The words OpenHoot heard, when the answer was spoken.
         package let heard: String?
     }
-    package internal(set) var answeredQuestion: AnsweredQuestion?
+    package internal(set) var answeredQuestion: AnsweredQuestion? {
+        didSet { publishQuestionCard() }
+    }
     /// The answer sent to the question in sight, until the core moves the task on.
     @ObservationIgnored var replied: AnsweredQuestion?
-    @ObservationIgnored var replyHeard: String?
     /// The App starts and stops listening for a spoken answer as the card comes and goes.
     @ObservationIgnored package var onQuestionCard: ((Question?) -> Void)?
     @ObservationIgnored var publishedQuestionCard: Question?
@@ -329,18 +328,12 @@ package struct Glance: Equatable {
     }
 }
 
-/// Whether OpenHoot hears a spoken reply to the card on show, as the card tells it (owner
-/// 2026-12-03/04): listening; the words of a reply as they come; what it heard while the model
-/// judges it, once it was a clear reply, or when it was not; heard but not judged; the listening
-/// window ran out and the card offers to listen again; or it listens again once OpenHoot stops reading
-/// aloud or the capture ends.
+/// Listening and delivery states for the visible question or confirmation.
 package enum ReplyListening: Equatable {
-    case off, listening
+    case off, preparing, listening, transcribing
     case hearing(String, tentative: String)
     case judging(heard: String)
     case heard(String)
-    case unclear(heard: String)
-    case failed(heard: String)
     case ended
     case paused
 }

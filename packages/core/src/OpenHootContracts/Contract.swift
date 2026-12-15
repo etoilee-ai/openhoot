@@ -333,8 +333,7 @@ package struct TaskWaitSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// A card on the desktop island waiting for the person's reply, as the model that judges a spoken
-/// reply reads it.
+/// A visible reply card. Only confirmations and built-in waiting controls need intent detection.
 package struct ReviewSpeechCard: Codable, Equatable, Sendable {
     package enum Kind: String, Codable, Sendable {
         /// OpenHoot Computer Use asks before an action that cannot be taken back.
@@ -348,8 +347,12 @@ package struct ReviewSpeechCard: Codable, Equatable, Sendable {
     package let text: String
     /// The question's options as its buttons show them, in order.
     package let options: [String]
-    /// The question also takes an answer in the person's own words.
+    /// True for agent questions. Their suggested options never constrain or replace a reply.
     package let freeAnswer: Bool
+
+    package var needsDecision: Bool {
+        kind == .confirmation || (!freeAnswer && !options.isEmpty)
+    }
 
     package init(kind: Kind, text: String, options: [String] = [], freeAnswer: Bool = false) {
         self.kind = kind
@@ -359,41 +362,59 @@ package struct ReviewSpeechCard: Codable, Equatable, Sendable {
     }
 }
 
-/// What the model made of a spoken reply to a `ReviewSpeechCard`. Only a clear reply decides the
-/// card; anything else is `unclear` and the card asks again.
+/// A reply can select a card action or carry the complete transcript back to the task.
 package enum ReviewSpeechDecision: Equatable, Sendable {
     case confirm, cancel
-    /// The question's option at this index.
+    /// One of OpenHoot's built-in waiting controls.
     case option(Int)
-    /// The words themselves answer the question.
+    /// Continue with the person's words without authorizing a pending action.
     case answer
-    case unclear
-    /// No model could judge it: only the buttons decide the card.
-    case unavailable
 }
 
-/// An agent's question can offer suggested answers. OpenHoot's own keep-waiting question takes one
-/// of its offered actions.
+/// A waiting task can ask multiple questions without advancing its execution revision.
+package struct TaskQuestionReference: Hashable, Sendable {
+    package let taskID: String
+    package let revision: Int
+    package let questionID: UUID?
+
+    package init(taskID: String, revision: Int, questionID: UUID? = nil) {
+        self.taskID = taskID
+        self.revision = revision
+        self.questionID = questionID
+    }
+}
+
+extension TaskSnapshot {
+    package var questionReference: TaskQuestionReference? {
+        guard status == .asking, let revision, let ask else { return nil }
+        return TaskQuestionReference(taskID: id, revision: revision, questionID: ask.id)
+    }
+}
+
+package enum TaskReplyKind: String, Codable, Sendable {
+    case text, option
+}
+
+/// Questions support free text alongside the offered actions.
 package struct TaskAskSnapshot: Codable, Equatable, Sendable {
     package var question: String
     package var options: [String]
     package var by: String
 
-    package init(question: String, options: [String], by: String) {
+    /// Absent on snapshots from older helpers.
+    package var id: UUID?
+
+    package init(question: String, options: [String], by: String, id: UUID? = nil) {
+        self.id = id
         self.question = question
         self.options = options
         self.by = by
     }
 
-    package static func acceptedAnswer(_ value: String?, by asker: String, options: [String]) -> String? {
-        guard let value else { return nil }
-        switch asker {
-        case "agent":
-            let answer = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return answer.isEmpty ? nil : answer
-        case "openhoot": return options.contains(value) ? value : nil
-        default: return nil
-        }
+    package static func acceptedAnswer(_ value: String?, by asker: String) -> String? {
+        guard asker == "agent" || asker == "openhoot", let value else { return nil }
+        let answer = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return answer.isEmpty ? nil : answer
     }
 }
 
@@ -493,8 +514,6 @@ package enum CoreMessage: Codable, Sendable {
                 try box.encode("option", forKey: .decision)
                 try box.encode(index, forKey: .option)
             case .answer: try box.encode("answer", forKey: .decision)
-            case .unclear: try box.encode("unclear", forKey: .decision)
-            case .unavailable: try box.encode("unavailable", forKey: .decision)
             }
         case .reviewSpeechPartial(let id, let text, let tentative):
             try box.encode("review.speech.partial", forKey: .type)
@@ -577,9 +596,8 @@ package enum CoreMessage: Codable, Sendable {
                 case "confirm": .confirm
                 case "cancel": .cancel
                 case "option": .option(try box.decode(Int.self, forKey: .option))
-                case "answer": .answer
-                case "unclear": .unclear
-                case "unavailable": .unavailable
+                // Older helpers returned separate labels for replies without a matching action.
+                case "answer", "unclear", "unavailable": .answer
                 case let other:
                     throw DecodingError.dataCorruptedError(
                         forKey: .decision, in: box, debugDescription: "Unknown decision \(other)")
@@ -697,8 +715,9 @@ package enum AppMessage: Codable, Sendable {
     /// The microphone changed device or rebuilt its engine during the current capture.
     case captureAudioEvent(CaptureAudioEvent)
     /// A written answer or a selected option. A waiting task takes a nil answer for "Run now".
-    /// Ignored unless `revision` is the task's current one.
-    case taskReply(id: String, revision: Int, answer: String?)
+    /// New clients identify the question and distinguish literal text from selected options.
+    case taskReply(
+        id: String, revision: Int, answer: String?, questionID: UUID? = nil, replyKind: TaskReplyKind? = nil)
     /// The Mac woke from sleep: a checkpoint for waiting tasks.
     case systemWoke
     /// Continue the task's saved agent conversation in that agent's own app; answered with
@@ -712,7 +731,7 @@ package enum AppMessage: Codable, Sendable {
         case type, id, revision, retry, requestID, executor, path, code, model, tuning,
             days, kind, language, rating,
             reason, event, answer, capturing, pcm, request, discard, sensitive, systemAudio, card, offset
-        case wakeID
+        case wakeID, questionID, replyKind
         case pending, approved, alwaysAllow
         case screen, image
     }
@@ -818,7 +837,9 @@ package enum AppMessage: Codable, Sendable {
             self = .taskReply(
                 id: try box.decode(String.self, forKey: .id),
                 revision: try box.decode(Int.self, forKey: .revision),
-                answer: try box.decodeIfPresent(String.self, forKey: .answer))
+                answer: try box.decodeIfPresent(String.self, forKey: .answer),
+                questionID: try box.decodeIfPresent(UUID.self, forKey: .questionID),
+                replyKind: try box.decodeIfPresent(TaskReplyKind.self, forKey: .replyKind))
         case "system.woke": self = .systemWoke
         case "task.openSession": self = .taskOpenSession(id: try box.decode(String.self, forKey: .id))
         case "models.intent.changed": self = .intentModelChanged
@@ -929,11 +950,13 @@ package enum AppMessage: Codable, Sendable {
         case .captureAudioEvent(let event):
             try box.encode("capture.audioEvent", forKey: .type)
             try box.encode(event, forKey: .event)
-        case .taskReply(let id, let revision, let answer):
+        case .taskReply(let id, let revision, let answer, let questionID, let kind):
             try box.encode("task.reply", forKey: .type)
             try box.encode(id, forKey: .id)
             try box.encode(revision, forKey: .revision)
             try box.encodeIfPresent(answer, forKey: .answer)
+            try box.encodeIfPresent(questionID, forKey: .questionID)
+            try box.encodeIfPresent(kind, forKey: .replyKind)
         case .systemWoke: try box.encode("system.woke", forKey: .type)
         case .taskOpenSession(let id):
             try box.encode("task.openSession", forKey: .type)

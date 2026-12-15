@@ -2,6 +2,27 @@ import Foundation
 import OpenHootContracts
 import OpenHootInterface
 
+/// A sign-in stays valid only while the same helper continuously reports the agent ready.
+package struct ReadySubscription: Equatable, Sendable {
+    package let agent: ExecutorsSnapshot.ID
+    fileprivate let session: UUID
+    fileprivate let since: Date
+}
+
+extension ActivityOverlayModel {
+    /// The last known snapshot survives a disconnect, but cannot authorize a new selection.
+    package var currentExecutors: ExecutorsSnapshot? {
+        connected && executorSessionID != nil ? executors : nil
+    }
+
+    package func readySubscription(_ id: ExecutorsSnapshot.ID) -> ReadySubscription? {
+        guard let session = executorSessionID, let since = executorStateSince[id],
+            currentExecutors?.executors.first(where: { $0.id == id })?.state == .ready
+        else { return nil }
+        return ReadySubscription(agent: id, session: session, since: since)
+    }
+}
+
 /// Home and Settings use local installation hints to rank subscriptions, never to label them.
 package struct AgentSubscription: Equatable, Identifiable, Sendable {
     /// How far the agent is already set up on this Mac, least to most.

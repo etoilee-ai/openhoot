@@ -11,10 +11,12 @@ import Testing
 @Suite @MainActor
 struct DeferredTaskTests {
     private func model() -> ActivityOverlayModel {
-        ActivityOverlayModel(
+        let model = ActivityOverlayModel(
             geometry: NotchGeometry(
                 hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6, centerX: 720,
                 topY: 900, screenWidth: 1440))
+        model.islandVisible = true
+        return model
     }
 
     private static func task(
@@ -133,10 +135,92 @@ struct DeferredTaskTests {
         #expect(model.questionCard == nil && cards.last == .some(nil))
     }
 
-    /// The model reads the question as its buttons show it and decides what a spoken reply means
-    /// (owner 2026-12-04): the option it chose, or the heard words as the answer. Nothing is
-    /// matched as words here.
-    @Test func aSpokenReplyIsWhatTheModelDecided() throws {
+    @Test func anOccludedQuestionStopsListeningUntilThePanelIsVisible() {
+        let model = model()
+        model.setConnected(true)
+        var cards: [ActivityOverlayModel.Question?] = []
+        var sent: [AppMessage] = []
+        model.onQuestionCard = { cards.append($0) }
+        model.onReply = { sent.append($0) }
+        let question = ActivityOverlayModel.Question(taskID: "a", revision: 2)
+        model.apply(.task(Self.task("a", .asking)))
+        model.apply(.cue(.asking, taskId: "a"))
+        model.islandVisible = false
+        #expect(model.showsDetail && model.questionCard == nil)
+        model.answer(question, .answer, heard: "后台说话")
+        #expect(sent.isEmpty)
+        model.islandVisible = true
+        #expect(cards == [question, nil, question])
+        model.answer(question, .answer, heard: "只发给我")
+        #expect(sent.count == 1)
+    }
+
+    @Test func aLaterQuestionAtTheSameRevisionAcceptsAnotherReply() {
+        let model = model()
+        model.setConnected(true)
+        var sent: [String?] = []
+        model.onReply = { sent.append(Self.json($0)) }
+        let question = ActivityOverlayModel.Question(taskID: "v", revision: 2)
+        model.apply(.task(Self.keepWaiting("v")))
+        model.apply(.cue(.asking, taskId: "v"))
+        model.closeDetail()
+        model.pointer(inside: true)
+        model.click()
+        model.answer(question, .option(0), heard: "继续等待")
+        model.apply(.task(Self.task("v", .waiting)))
+        model.apply(.task(Self.keepWaiting("v")))
+        model.apply(.cue(.asking, taskId: "v"))
+        #expect(model.questionOnShow == question)
+        model.answer(question, .answer, heard: "先把进度发给我")
+        #expect(sent.count == 2 && sent[1]?.contains("先把进度发给我") == true)
+    }
+
+    @Test func aReplacementQuestionRejectsTheOldCardsReplyAndKeepsLiteralText() throws {
+        let model = model()
+        model.setConnected(true)
+        var sent: [AppMessage] = []
+        model.onReply = { sent.append($0) }
+        var task = Self.keepWaiting("v")
+        task.ask?.id = UUID()
+        model.apply(.task(task))
+        model.apply(.cue(.asking, taskId: "v"))
+        let first = try #require(model.questionCard)
+        task.ask?.id = UUID()
+        model.apply(.task(task))
+        model.apply(.cue(.asking, taskId: "v"))
+        let second = try #require(model.questionCard)
+        #expect(first != second)
+        model.answer(first, .option(1), heard: "不等了")
+        #expect(sent.isEmpty)
+        model.answer(second, .answer, heard: TaskWaitText.stopWaiting)
+        #expect(sent.count == 1)
+        guard case .taskReply(_, _, let answer, let questionID, let kind) = sent.first else {
+            Issue.record("Missing reply")
+            return
+        }
+        #expect(questionID == second.questionID && questionID != nil)
+        #expect(kind == .text && answer == TaskWaitText.stopWaiting)
+    }
+
+    @Test func reconnectingAllowsANewReplyWhenTheSameQuestionIsStillOpen() {
+        let model = model()
+        model.setConnected(true)
+        var sent: [AppMessage] = []
+        model.onReply = { sent.append($0) }
+        let question = ActivityOverlayModel.Question(taskID: "a", revision: 2)
+        let task = Self.task("a", .asking)
+        model.apply(.task(task))
+        model.apply(.cue(.asking, taskId: "a"))
+        model.answer(question, .answer, heard: "只发给我")
+        model.setConnected(false)
+        model.setConnected(true)
+        model.apply(.snapshot(state: .initial, transcript: nil, tasks: [task]))
+        model.answer(question, .answer, heard: "换成我自己处理")
+        #expect(sent.count == 2)
+    }
+
+    @Test(arguments: ["只先填邮编", "怎么查邮编？", "给第二个，另外请保留原件。", "嗯。"])
+    func agentQuestionsReceiveTheFullTranscript(_ reply: String) {
         let model = model()
         model.setConnected(true)
         var sent: [String?] = []
@@ -149,14 +233,13 @@ struct DeferredTaskTests {
                 == ReviewSpeechCard(
                     kind: .question, text: "要发给全组还是只发给你？", options: ["发给全组", "只发给我"],
                     freeAnswer: true))
-        for decision in [ReviewSpeechDecision.option(2), .confirm, .cancel, .unclear, .unavailable] {
-            model.answer(question, decision, heard: "发给全组")
-        }
+        model.answer(question, .answer, heard: "  ")
         #expect(sent.isEmpty)
-        model.answer(question, .answer, heard: "先发给我看看")
-        #expect(sent.count == 1 && sent[0]?.contains(#""answer":"先发给我看看""#) == true)
+        model.answer(question, .answer, heard: reply)
+        #expect(sent.count == 1 && sent[0]?.contains(reply) == true)
+    }
 
-        // OpenHoot's own question takes only its options, as their buttons show them.
+    @Test func openHootWaitQuestionAcceptsAnOptionOrThePersonsOwnInstructions() throws {
         let openhoot = Self.keepWaiting("v")
         let waiting = self.model()
         waiting.setConnected(true)
@@ -169,12 +252,20 @@ struct DeferredTaskTests {
         #expect(
             waiting.replyCard(keep)
                 == ReviewSpeechCard(
-                    kind: .question, text: "",
+                    kind: .question, text: openhoot.questionText() ?? "",
                     options: ask.options.map { TaskWaitText.option($0, of: ask) }))
-        waiting.answer(keep, .answer, heard: "再等等吧")
-        #expect(stopped.isEmpty)
         waiting.answer(keep, .option(1), heard: "不等了")
         #expect(stopped.count == 1 && stopped[0]?.contains(TaskWaitText.stopWaiting) == true)
+        #expect(stopped.count == 1 && stopped[0]?.contains(#""replyKind":"option""#) == true)
+
+        let revised = model()
+        revised.setConnected(true)
+        var replies: [String?] = []
+        revised.onReply = { replies.append(Self.json($0)) }
+        revised.apply(.task(openhoot))
+        revised.apply(.cue(.asking, taskId: "v"))
+        revised.answer(keep, .answer, heard: "改成明天再看")
+        #expect(replies.count == 1 && replies[0]?.contains("改成明天再看") == true)
     }
 
     @Test func aSpokenReplyAnswersOnlyTheQuestionInSight() {
@@ -272,19 +363,21 @@ struct DeferredTaskTests {
         let asking = Self.task("a", .asking)
         #expect(
             Self.json(ActivityOverlayModel.reply(to: asking, answer: "只发给我"))
-                == #"{"answer":"只发给我","id":"a","revision":2,"type":"task.reply"}"#)
+                == #"{"answer":"只发给我","id":"a","replyKind":"text","revision":2,"type":"task.reply"}"#)
         // Suggestions still allow the person to give a different answer.
         #expect(
             Self.json(ActivityOverlayModel.reply(to: asking, answer: " 随便 "))
-                == #"{"answer":"随便","id":"a","revision":2,"type":"task.reply"}"#)
+                == #"{"answer":"随便","id":"a","replyKind":"text","revision":2,"type":"task.reply"}"#)
         #expect(ActivityOverlayModel.reply(to: asking, answer: " \n") == nil)
         #expect(ActivityOverlayModel.reply(to: asking, answer: nil) == nil)
 
-        // OpenHoot's own question answers with its token, whatever the button says.
-        #expect(ActivityOverlayModel.reply(to: Self.keepWaiting("v"), answer: "随便") == nil)
+        // A wait question also accepts a typed change of plan alongside its two controls.
+        #expect(
+            Self.json(ActivityOverlayModel.reply(to: Self.keepWaiting("v"), answer: "现在再查一次"))
+                == #"{"answer":"现在再查一次","id":"v","replyKind":"text","revision":2,"type":"task.reply"}"#)
         #expect(
             Self.json(ActivityOverlayModel.reply(to: Self.keepWaiting("v"), answer: "keep-waiting"))
-                == #"{"answer":"keep-waiting","id":"v","revision":2,"type":"task.reply"}"#)
+                == #"{"answer":"keep-waiting","id":"v","replyKind":"text","revision":2,"type":"task.reply"}"#)
 
         // "Run now" for a waiting task carries no answer.
         let waiting = Self.task("w", .waiting)
@@ -320,7 +413,7 @@ struct DeferredTaskTests {
         #expect(
             sent == [
                 #"{"id":"w","revision":2,"type":"task.reply"}"#,
-                #"{"answer":"苏州","id":"a","revision":2,"type":"task.reply"}"#,
+                #"{"answer":"苏州","id":"a","replyKind":"text","revision":2,"type":"task.reply"}"#,
             ])
     }
 

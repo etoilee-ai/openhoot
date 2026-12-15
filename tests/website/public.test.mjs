@@ -188,6 +188,7 @@ test("the legal pages distinguish offline dictation, optional agents and earlier
     const html = await (await fetch(origin + path)).text();
     return html
       .split("</main>")[0]
+      .replaceAll("<!-- -->", "")
       .replace(/<[^>]+>/g, " ")
       .replace(/\s+/g, " ");
   };
@@ -221,9 +222,26 @@ test("the legal pages distinguish offline dictation, optional agents and earlier
     privacy,
     /Hugging Face Speech and polish model downloads Requested file name, model revision and IP address/,
   );
-  assert.match(privacy, /Sharing is off by default/);
+  assert.match(privacy, /Share usage to help improve OpenHoot checkbox is selected by default/);
+  assert.match(privacy, /clear it to keep sharing off/);
+  assert.match(privacy, /sharing starts only when you finish setup or choose Set up later/);
+  assert.match(privacy, /Updates preserve your existing choice/);
+  assert.doesNotMatch(privacy, /off by default/);
   assert.match(privacy, /Help improve OpenHoot/);
-  assert.match(privacy, /cancels pending requests and removes the local identifier/);
+  assert.match(privacy, /On first launch, OpenHoot creates a random installation identifier/);
+  assert.match(
+    privacy,
+    /sends this identifier with new events to openhoot\.ai only when sharing is on/,
+  );
+  assert.match(
+    privacy,
+    /never include audio, your spoken words, transcripts, task instructions, execution details, results/,
+  );
+  assert.match(privacy, /cancels pending requests and stops new reports/);
+  assert.match(privacy, /turn sharing back on, the app uses the same identifier/);
+  assert.match(privacy, /never uploads activity that occurred while sharing was off/);
+  assert.match(privacy, /for as long as you keep those preferences, even when sharing is off/);
+  assert.doesNotMatch(privacy, /removes the local identifier|lasts until you turn sharing off/);
   assert.match(privacy, /Global Privacy Control or Do Not Track/);
   assert.match(privacy, /do not forward your IP address/);
   assert.match(privacy, /PostHog in the United States/);
@@ -256,11 +274,16 @@ test("the legal pages distinguish offline dictation, optional agents and earlier
 
   const terms = await text("/terms");
   assert.match(terms, /use the website at openhoot\.ai/);
-  assert.match(terms, /Effective 14 December 2026/);
+  assert.match(terms, /Effective 15 December 2026/);
   assert.match(terms, /transcribes speech offline/);
   assert.match(terms, /reuse compatible models already on your Mac/);
   assert.doesNotMatch(terms, /import local models?/i);
-  assert.match(terms, /Mac usage statistics are optional and off by default/);
+  assert.match(terms, /Sharing Mac usage statistics is optional/);
+  assert.match(terms, /checkbox is selected by default during first-time setup/);
+  assert.match(terms, /clear it to keep sharing off/);
+  assert.match(terms, /sharing starts only when you finish setup or choose Set up later/);
+  assert.match(terms, /Updates preserve your existing choice/);
+  assert.doesNotMatch(terms, /off by default/);
   assert.match(terms, /Website sign-in is no longer available/);
   assert.match(terms, /OpenHoot tasks on your Mac/);
   assert.match(terms, /OpenHoot tasks can use your subscription quota/);

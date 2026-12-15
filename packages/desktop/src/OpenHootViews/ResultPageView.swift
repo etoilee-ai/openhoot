@@ -62,7 +62,7 @@ package struct ResultTabsView: View {
                 .clipped()
             }
         }
-        .background(Color.black)
+        .background(MainTheme.panel)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .ignoresSafeArea()
     }
@@ -138,7 +138,7 @@ package struct ResultTabBar: View {
                                 ? "hand.thumbsdown.fill" : "hand.thumbsdown"
                         )
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(MainTheme.muted)
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                     }
@@ -161,7 +161,7 @@ package struct ResultTabBar: View {
                     try? await Task.sleep(for: .seconds(2))
                     if !Task.isCancelled { imageCopy = .idle }
                 }
-                Rectangle().fill(.white.opacity(0.12)).frame(width: 1, height: 16)
+                Rectangle().fill(MainTheme.strongLine).frame(width: 1, height: 16)
                     .padding(.horizontal, 4)
                 ResultBarButton(
                     help: L10n.text("关闭全部结果（Esc）", "Close all results (Esc)"),
@@ -177,12 +177,12 @@ package struct ResultTabBar: View {
         .padding(.trailing, 6)
         .frame(height: ResultTabMetrics.barHeight)
         .background {
-            Color(red: 17 / 255, green: 19 / 255, blue: 22 / 255)
+            MainTheme.side
             // The bar's empty space moves the window; tabs and buttons sit above it.
             if !snapshot { WindowDragRegion() }
         }
         .overlay(alignment: .bottom) {
-            Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
+            Rectangle().fill(MainTheme.line).frame(height: 1)
         }
     }
 
@@ -258,7 +258,7 @@ private struct ResultTab: View {
                                     height: ResultTabMetrics.indicatorSize)
                         } else if unseen {
                             Circle()
-                                .fill(Color(red: 133 / 255, green: 183 / 255, blue: 235 / 255))
+                                .fill(MainTheme.accent)
                                 .frame(
                                     width: ResultTabMetrics.indicatorSize,
                                     height: ResultTabMetrics.indicatorSize
@@ -292,7 +292,7 @@ private struct ResultTab: View {
                     .frame(width: ResultTabMetrics.closeSize, height: ResultTabMetrics.closeSize)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(.white.opacity(closeHovering ? 0.12 : 0))
+                            .fill(closeHovering ? MainTheme.active : .clear)
                     )
                     .contentShape(Rectangle())
                     .onHover { closeHovering = $0 }
@@ -304,15 +304,15 @@ private struct ResultTab: View {
             .accessibilityLabel(L10n.text("关闭标签", "Close tab"))
             .padding(.trailing, ResultTabMetrics.trailingPadding)
         }
-        .foregroundStyle(.white.opacity(selected ? 0.95 : hovering ? 0.85 : 0.68))
+        .foregroundStyle(selected || hovering ? MainTheme.text : MainTheme.muted)
         .frame(height: 28)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(.white.opacity(selected ? 0.12 : hovering ? 0.08 : 0.04))
+                .fill(selected ? MainTheme.panel : hovering ? MainTheme.hover : .clear)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(.white.opacity(selected ? 0.1 : 0.06), lineWidth: 1)
+                .strokeBorder(selected ? MainTheme.strongLine : MainTheme.line, lineWidth: 1)
                 .allowsHitTesting(false)
         )
         .onHover { hovering = $0 }
@@ -327,7 +327,7 @@ private struct LoadingDot: View {
 
     var body: some View {
         Circle()
-            .fill(Color(red: 93 / 255, green: 202 / 255, blue: 165 / 255))
+            .fill(MainTheme.running)
             .frame(width: ResultTabMetrics.indicatorSize, height: ResultTabMetrics.indicatorSize)
             .opacity(dimmed ? 0.25 : 1)
             .accessibilityLabel(L10n.text("正在加载", "Loading"))
@@ -361,14 +361,13 @@ private struct ResultBarButton<Label: View>: View {
     var body: some View {
         Button(action: action) {
             label()
-                .foregroundStyle(
-                    .white.opacity(!enabled ? 0.3 : hovering ? 0.95 : 0.62)
-                )
+                .foregroundStyle(enabled && hovering ? MainTheme.text : MainTheme.muted)
+                .opacity(enabled ? 1 : 0.5)
                 .frame(minWidth: 28, minHeight: 28)
                 .padding(.horizontal, 2)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(.white.opacity(enabled && hovering ? 0.08 : 0))
+                        .fill(enabled && hovering ? MainTheme.hover : .clear)
                 )
                 .contentShape(Rectangle())
         }

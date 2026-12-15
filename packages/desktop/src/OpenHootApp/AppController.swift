@@ -75,7 +75,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var panel: ActivityOverlayController!
     private(set) var mainWindow: MainWindowController!
     private(set) var resultWindows: ResultPageWindowController!
-    private var statusItem: StatusItemController?
     private(set) var client: CoreClient!
     /// Nil when the app only attaches to a core someone else runs (`OPENHOOT_CORE_PORT`).
     private(set) var coreProcess: CoreProcess?
@@ -226,9 +225,8 @@ final class AppController: NSObject, NSApplicationDelegate {
             switch card {
             case .confirmation(let id):
                 self?.connectorActions.handle(decision, heard: heard, for: id)
-            case .question(let taskID, let revision):
-                self?.model.answer(
-                    .init(taskID: taskID, revision: revision), decision, heard: heard)
+            case .question(let question):
+                self?.model.answer(question, decision, heard: heard)
             }
         }
         connectorActions.onVisible = { [weak self] id in
@@ -236,9 +234,6 @@ final class AppController: NSObject, NSApplicationDelegate {
             self?.updateReplyCard()
         }
         connectorActions.onAsk = { [sounds] in sounds.play(Sounds.Sound.asking) }
-        connectorActions.onComputerUseDecision = { [weak self] confirmed in
-            self?.model.recordComputerUseDecision(confirmed: confirmed)
-        }
         connectorActions.onListenAgain = { [weak self] in self?.spokenReply.listenAgain() }
         model.onQuestionCard = { [weak self] _ in self?.updateReplyCard() }
         model.onListenAgain = { [weak self] in self?.spokenReply.listenAgain() }
@@ -294,30 +289,33 @@ final class AppController: NSObject, NSApplicationDelegate {
         client.onConnectionChange = { [weak self] connected in self?.connectionChanged(connected) }
         client.onUnreachable = { [weak self] in self?.coreUnreachable() }
 
+        let launchAtLogin = LaunchAtLoginModel(
+            (
+                read: {
+                    switch LoginItem.status {
+                    case .on: .on
+                    case .off: .off
+                    case .requiresApproval: .requiresApproval
+                    case .unavailable: .unavailable
+                    }
+                },
+                write: { try LoginItem.set($0) }
+            ))
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            launchAtLogin.applyFirstLaunchDefault()
+        }
+
         mainWindow = MainWindowController(
             model: model, meter: meter, hotkey: hotkey, port: corePort,
             recordActions: recordActions, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
-            usageSharing: usageSharing, updates: appUpdates.updates,
-            launchAtLogin: LaunchAtLoginModel(
-                (
-                    read: {
-                        switch LoginItem.status {
-                        case .on: .on
-                        case .off: .off
-                        case .requiresApproval: .requiresApproval
-                        case .unavailable: .unavailable
-                        }
-                    },
-                    write: { try LoginItem.set($0) }
-                )),
+            usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
             toggleCapture: { [weak self] in self?.toggleCapture(trigger: .home) },
             openDebug: { [weak self] in self?.menuOpenDebugPage() },
             send: { [weak self] in self?.client.send($0) },
             resolvePort: { [weak self] in self?.resolvedCorePort })
         mainWindow.onboardingFlow.onListeningChanged = { [weak self] in self?.practiceListening($0) }
         appUpdates.start()
-        statusItem = StatusItemController { [weak self] in self?.hiddenMenu() ?? NSMenu() }
         installApplicationMenu()
         languageObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main

@@ -9,32 +9,32 @@ extension Font {
     static let connectorBody = Font.system(size: 12)
 }
 
-/// Exact dark-theme tokens from the approved Catch Lite prototype.
+/// Light surfaces and controls for the main window. The island uses its own dark palette.
 package enum MainTheme {
-    package static let side = color(0x18181b)
-    package static let panel = color(0x202023)
-    package static let soft = color(0x27272b)
-    package static let hover = color(0x26262a)
-    package static let active = color(0x2e2e33)
-    package static let line = color(0x2e2e33)
-    package static let strongLine = color(0x44444b)
-    package static let text = color(0xececf0)
-    package static let muted = color(0x9a9aa3)
-    package static let accent = color(0x91b5ff)
-    package static let accentSoft = color(0x272f40)
-    package static let running = color(0xf0c55a)
-    package static let runningSoft = color(0x3a3120)
-    package static let danger = color(0xf29aa5)
-    /// The capture stage and its particles, from the approved capture-to-conversation design.
-    package static let stage = color(0x0b0b10)
-    package static let particle = color(0xe2e2f0)
-    package static let particleSpark = color(0x60aaff)
-    package static let brandBright = color(0x8fb4ff)
-    package static let brandDeep = color(0x6c9cff)
-    package static let stop = color(0xff7a7a)
-    /// Speakers in order of first appearance; later speakers share `muted`.
+    package static let side = color(0xf6f7f9)
+    package static let panel = Color.white
+    package static let soft = color(0xf2f4f7)
+    package static let hover = color(0xebeff5)
+    package static let active = color(0xe3e8f0)
+    package static let line = color(0xe1e5eb)
+    package static let strongLine = color(0xbfc7d3)
+    package static let text = color(0x17191e)
+    package static let primaryButton = color(0x3b3d42)
+    package static let done = Color(red: 0.02, green: 0.44, blue: 0.26)
+    package static let muted = color(0x555e6c)
+    package static let accent = color(0x1c56c8)
+    package static let accentSoft = color(0xeaf1ff)
+    package static let running = color(0x885000)
+    package static let runningSoft = color(0xfff2d8)
+    package static let danger = color(0xb52437)
+    package static let stage = color(0xf4f8ff)
+    package static let particle = color(0x345185)
+    package static let particleSpark = color(0x4a97ec)
+    package static let brandBright = color(0x2359c4)
+    package static let brandDeep = color(0x4778df)
+    package static let stop = color(0xc92837)
     package static let speakers = [
-        color(0x8fb4ff), color(0xa4f0d4), color(0xf0a3d0), color(0xf7c59f), color(0x8fd3ff),
+        color(0x2359c4), color(0x097054), color(0xa32b67), color(0x935014), color(0x116491),
     ]
 
     private static func color(_ value: UInt32) -> Color {
@@ -54,7 +54,7 @@ package struct MainButtonStyle: ButtonStyle {
             .padding(.horizontal, 12).frame(height: 30)
             .foregroundStyle(destructive ? Color.white : primary ? MainTheme.side : MainTheme.text)
             .background(
-                destructive ? MainTheme.danger : primary ? MainTheme.text : MainTheme.panel,
+                destructive ? MainTheme.danger : primary ? MainTheme.primaryButton : MainTheme.panel,
                 in: RoundedRectangle(cornerRadius: 8)
             )
             .overlay(
@@ -72,7 +72,7 @@ package struct CapturePillStyle: ButtonStyle {
             .padding(.horizontal, 18).frame(height: 44)
             .background {
                 Capsule(style: .circular).fill(MainTheme.side.opacity(0.7))
-                Capsule(style: .circular).strokeBorder(.white.opacity(0.16))
+                Capsule(style: .circular).strokeBorder(MainTheme.strongLine)
             }
             .contentShape(Capsule(style: .circular))
             .opacity(configuration.isPressed ? 0.7 : 1)
@@ -134,8 +134,8 @@ struct MainSegmentButton: View {
                 .frame(maxWidth: .infinity).frame(height: 28)
                 .background {
                     if selected {
-                        RoundedRectangle(cornerRadius: 7).fill(MainTheme.strongLine)
-                            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                        RoundedRectangle(cornerRadius: 7).fill(MainTheme.panel)
+                            .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
                             .matchedGeometryEffect(id: "thumb", in: thumb)
                     }
                 }

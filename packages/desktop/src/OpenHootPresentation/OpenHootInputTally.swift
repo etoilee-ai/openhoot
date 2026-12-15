@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import OpenHootContracts
 import OpenHootInterface
 
 /// Home's usage numbers for dictation (owner 2026-12-02):
@@ -13,7 +12,6 @@ package final class OpenHootInputTally {
     /// Typing speed the saved time is estimated against: words, or Chinese characters, a minute.
     package static let typingPerMinute = 40.0
 
-    package private(set) var statistics = DictationStatistics()
     package private(set) var words: Int
     package private(set) var seconds: Double
     @ObservationIgnored package var onUsage: UsageListener?
@@ -28,25 +26,22 @@ package final class OpenHootInputTally {
     /// Only the first outcome counts, even when a late callback follows a timeout.
     @MainActor
     package final class Attempt {
-        private weak var tally: OpenHootInputTally?
-        private let onUsage: UsageListener?
-        fileprivate init(_ tally: OpenHootInputTally) {
-            self.tally = tally
-            onUsage = tally.onUsage
+        private var onUsage: UsageListener?
+        fileprivate init(onUsage: @escaping UsageListener) {
+            self.onUsage = onUsage
         }
 
-        package func finish(_ outcome: DictationStatistics.Outcome, transcript: DictationTranscript? = nil) {
-            guard let tally else { return }
-            self.tally = nil
-            tally.statistics.append(outcome, transcript: transcript)
-            onUsage?(
-                .dictation(
-                    outcome, recognitionMS: transcript?.recognitionMS, polishMS: transcript?.polishMS,
-                    polishFailed: transcript?.polishFailed == true))
+        package func finish(
+            _ outcome: UsageEvent.DictationOutcome, recognitionMS: Int? = nil, polishMS: Int? = nil,
+            polishFailed: Bool = false
+        ) {
+            guard let onUsage else { return }
+            self.onUsage = nil
+            onUsage(.dictation(outcome, recognitionMS: recognitionMS, polishMS: polishMS, polishFailed: polishFailed))
         }
     }
 
-    package func beginAttempt() -> Attempt { Attempt(self) }
+    package func beginAttempt() -> Attempt? { onUsage.map(Attempt.init) }
 
     /// Text that was typed where the person types or put on the clipboard, and how long they spoke.
     package func record(_ text: String, spoken: TimeInterval) {

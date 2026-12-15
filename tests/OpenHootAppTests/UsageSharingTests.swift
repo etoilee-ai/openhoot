@@ -56,6 +56,35 @@ struct UsageSharingTests {
             build: try JSONDecoder().decode(BuildInfo.self, from: data))
     }
 
+    @Test(arguments: [ReleaseChannel.preview, .stable])
+    func firstSetupPreselectsSharingWithoutEnablingIt(_ channel: ReleaseChannel) throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sink = EventSink()
+        let info = try runtime(channel)
+        let sharing = UsageSharing(info: info, defaults: defaults) { sink }
+        sharing.start(sessionID: "setup", previousSessionID: nil)
+        #expect(sharing.onboardingDefault && !sharing.enabled)
+        #expect(sink.events.isEmpty)
+        sharing.rememberOnboardingChoice(false)
+        let resumed = UsageSharing(info: info, defaults: defaults) { sink }
+        resumed.start(sessionID: "resumed", previousSessionID: "setup")
+        #expect(!resumed.onboardingDefault && !resumed.enabled)
+        resumed.rememberOnboardingChoice(true)
+        #expect(resumed.onboardingDefault && !resumed.enabled && sink.events.isEmpty)
+        resumed.setEnabled(false)
+
+        AppPreferences.completeOnboarding(in: defaults)
+        let existing = UsageSharing(info: info, defaults: defaults) { sink }
+        #expect(!existing.onboardingDefault && !existing.enabled)
+        existing.setEnabled(true)
+        let restored = UsageSharing(info: info, defaults: defaults) { sink }
+        #expect(restored.onboardingDefault && restored.enabled)
+        restored.setEnabled(false)
+        #expect(!restored.onboardingDefault)
+    }
+
     @Test func releasesRequireFreshConsentAndNeverReplayAcrossGrants() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -66,22 +95,20 @@ struct UsageSharingTests {
         let sharing = UsageSharing(info: try runtime(), defaults: defaults) { sink }
         sharing.onChange = { tally.onUsage = $0 }
         sharing.start(sessionID: "session", previousSessionID: nil)
-        let before = tally.beginAttempt()
+        #expect(tally.beginAttempt() == nil)
         sharing.record(.request(handled: true))
         #expect(!sharing.enabled && sharing.available && sink.events.isEmpty)
         sharing.setEnabled(true)
         let id = try #require(sink.events.first?["id"] as? String)
         #expect(UUID(uuidString: id) != nil)
         #expect(sink.events.first?["first"] as? Bool == true)
-        before.finish(.inserted)
-        let attempt = tally.beginAttempt()
-        let transcript = DictationTranscript(text: "private", ended: true, id: "secret")
-        attempt.finish(.inserted, transcript: transcript)
+        let attempt = try #require(tally.beginAttempt())
+        attempt.finish(.inserted, recognitionMS: 45, polishMS: 22)
         attempt.finish(.cancelled)
         #expect(sink.events.count == 2)
         #expect(sink.events.last?["first_delivery"] as? Bool == true)
-        #expect(!String(describing: sink.events).contains("private"))
-        #expect(!String(describing: sink.events).contains("secret"))
+        #expect(sink.events.last?["recognition_ms"] as? Int == 45)
+        #expect(sink.events.last?["polish_ms"] as? Int == 22)
         let restored = UsageSharing(info: try runtime(.stable), defaults: defaults) { sink }
         restored.onChange = { tally.onUsage = $0 }
         restored.start(sessionID: "new-session", previousSessionID: "unrelated-session")
@@ -89,19 +116,97 @@ struct UsageSharingTests {
         #expect(sink.events.count == 3)
         #expect(sink.events.last?["first"] as? Bool == false)
         #expect(sink.events.last?["release_channel"] as? String == "stable")
-        tally.beginAttempt().finish(.copied)
+        tally.beginAttempt()?.finish(.copied)
         #expect(sink.events.last?["id"] as? String == id)
         #expect(sink.events.last?["first_delivery"] as? Bool == false)
-        let pending = tally.beginAttempt()
+        let pending = try #require(tally.beginAttempt())
         restored.setEnabled(false)
         #expect(sink.cancellations == 1)
         restored.record(.request(handled: false))
+        #expect(tally.beginAttempt() == nil)
         #expect(!UsageSharing(info: try runtime(), defaults: defaults, makeTransport: { sink }).enabled)
         restored.setEnabled(true)
         pending.finish(.copied)
         #expect(sink.events.count == 5)
-        #expect(sink.events.last?["id"] as? String != id)
-        #expect(tally.statistics.count == 4)
+        #expect(sink.events.last?["id"] as? String == id)
+        #expect(sink.events.last?["first"] as? Bool == false)
+        tally.beginAttempt()?.finish(.copied)
+        #expect(sink.events.count == 6)
+        #expect(sink.events.last?["first_delivery"] as? Bool == false)
+    }
+
+    @Test func anInstallationKeepsItsIDAcrossRestartsWithoutReplayingActivity() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sink = EventSink()
+        let info = try runtime(.stable)
+        let first = UsageSharing(info: info, defaults: defaults) { sink }
+        first.start(sessionID: "initial", previousSessionID: nil)
+        let bytes = try #require(defaults.data(forKey: "openhoot.usageSharing.v1"))
+        let local = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let id = try #require((local["id"] as? String)?.lowercased())
+        #expect(UUID(uuidString: id) != nil && !first.enabled && sink.events.isEmpty)
+        first.setEnabled(true)
+        first.setEnabled(false)
+        var connections = 0
+        let next = UsageSharing(info: info, defaults: defaults) {
+            connections += 1
+            return sink
+        }
+        next.start(sessionID: "while-off", previousSessionID: "initial")
+        next.record(.onboarding(modelReady: true))
+        next.record(.modelImport(polish: false, result: .success))
+        next.record(.request(handled: true))
+        next.record(.task(.done, failure: nil))
+        next.record(.dictation(.copied, recognitionMS: 10, polishMS: 2, polishFailed: false))
+        next.crash(periodStarted: Date())
+        #expect(!next.enabled && connections == 0 && sink.events.count == 1)
+        next.setEnabled(true)
+        next.record(.dictation(.inserted, recognitionMS: nil, polishMS: nil, polishFailed: false))
+        #expect(connections == 1 && sink.events.count == 3)
+        #expect(sink.events.allSatisfy { $0["id"] as? String == id })
+        #expect(sink.events[1]["first"] as? Bool == false)
+        #expect(sink.events[2]["first_delivery"] as? Bool == true)
+    }
+
+    @Test func upgradingKeepsTheExistingIDAndRejectsLateTaskAndModelEvents() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let id = UUID().uuidString
+        let legacy: [String: Any] = ["id": id, "since": 1, "delivered": true]
+        defaults.set(try JSONSerialization.data(withJSONObject: legacy), forKey: "openhoot.usageSharing.v1")
+        let sink = EventSink()
+        let sharing = UsageSharing(info: try runtime(), defaults: defaults) { sink }
+        let model = ActivityOverlayModel(
+            geometry: NotchGeometry(
+                hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
+                centerX: 720, topY: 900, screenWidth: 1440))
+        sharing.onChange = { model.onTaskUsage = $0 }
+        sharing.start(sessionID: "upgrade", previousSessionID: nil)
+        let previous = try #require(model.onTaskUsage)
+        model.apply(.wake(id: "private-wake"))
+        model.apply(.cue(.dispatch, taskId: "private-id", wakeID: "private-wake"))
+        sharing.setEnabled(false)
+        model.apply(.wake(id: "while-off"))
+        sharing.setEnabled(true)
+        previous(.modelImport(polish: true, result: .failed))
+        for wake in ["private-wake", "while-off"] {
+            model.apply(.openHootTaskEnded(wakeID: wake, dispatched: true))
+        }
+        var task = TaskSnapshot(
+            id: "private-id", seq: 1, origin: .user, kind: .code, title: "private-title",
+            dispatchText: "private-speech", status: .done, startedAt: 3)
+        task.session = .init(executor: "codex", id: "private-session")
+        model.apply(.task(task))
+        #expect(sink.events.count == 2)
+        model.apply(.wake(id: "private-new"))
+        model.apply(.openHootTaskEnded(wakeID: "private-new", dispatched: true))
+        #expect(sink.events.count == 3)
+        #expect(sink.events.last?["result"] as? String == "handled")
+        #expect(sink.events.allSatisfy { $0["id"] as? String == id.lowercased() })
+        #expect(!String(describing: sink.events).contains("private"))
     }
 
     @Test func anUncleanExitOnlyCountsForTheSessionSharingAtExit() throws {
@@ -139,7 +244,8 @@ struct UsageSharingTests {
         let afterRevocation = launch("after-revocation")
         afterRevocation.setEnabled(true)
         #expect(sink.events.count == 5)
-        #expect(sink.events.last?["first"] as? Bool == true)
+        #expect(sink.events.last?["first"] as? Bool == false)
+        #expect(sink.events.first?["id"] as? String == sink.events.last?["id"] as? String)
     }
 
     @Test func developmentCIAndMismatchedBuildsCannotShare() throws {
@@ -160,7 +266,7 @@ struct UsageSharingTests {
             sharing.start(sessionID: "session", previousSessionID: nil)
             sharing.setEnabled(true)
             sharing.record(.crash)
-            #expect(!sharing.available && !sharing.enabled)
+            #expect(!sharing.available && !sharing.enabled && !sharing.onboardingDefault)
         }
         #expect(sink.events.count == 1)
     }

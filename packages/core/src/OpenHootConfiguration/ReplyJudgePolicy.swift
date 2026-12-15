@@ -2,10 +2,7 @@ import Foundation
 import OpenHootContracts
 import OpenHootSupport
 
-/// How the selected intent model judges a spoken reply to a card waiting for the person
-/// (docs/design/core/behavior.md, 任务状态与等你回复; owner 2026-12-04): the prompt from
-/// `policy.json` `replyJudge`, the message it reads and the decision it returns. Words are never
-/// matched here, so a reply in any language and with recognition errors is judged by its meaning.
+/// Only an explicit action can replace a transcript. All other replies go to the task.
 package struct ReplyJudgePolicy: Sendable {
     /// The most characters of the card's text the model reads: a long confirmation, such as a
     /// message to send, is described well enough by its beginning.
@@ -33,36 +30,29 @@ package struct ReplyJudgePolicy: Sendable {
             "card": [
                 "kind": card.kind.rawValue,
                 "text": String(card.text.prefix(maximumCardCharacters)),
-                "options": card.options, "freeAnswer": card.freeAnswer,
+                "options": card.options,
             ] as [String: Any],
             "heard": heard,
         ])
     }
 
-    /// The model's decision, kept to what the card can take: a decision that does not fit the card,
-    /// or an option it does not have, is `unclear`. Output that is not a decision is an error.
-    package static func decision(_ output: String, for card: ReviewSpeechCard) throws
-        -> ReviewSpeechDecision
-    {
-        struct Output: Decodable {
-            let decision: String
-            let option: Int?
-        }
-        guard let value = try? JSONDecoder().decode(Output.self, from: Data(output.utf8)) else {
-            throw CoreFailure("Invalid reply judgment")
-        }
-        switch (card.kind, value.decision) {
-        case (.confirmation, "confirm"): return .confirm
-        case (.confirmation, "cancel"): return .cancel
+    /// A failed or mismatched classification must never grant approval or lose a reply.
+    package static func decision(_ output: String, for card: ReviewSpeechCard) -> ReviewSpeechDecision {
+        guard card.needsDecision, let value = try? jsonObject(Data(output.utf8)),
+            value.count == 2, let decision = value["decision"] as? String
+        else { return .answer }
+        switch (card.kind, decision) {
+        case (.confirmation, "confirm") where value["option"] is NSNull: return .confirm
+        case (.confirmation, "cancel") where value["option"] is NSNull: return .cancel
         case (.question, "option"):
-            guard let index = value.option, card.options.indices.contains(index) else {
-                return .unclear
+            guard let number = value["option"] as? NSNumber,
+                CFGetTypeID(number) != CFBooleanGetTypeID(),
+                let index = number as? Int, card.options.indices.contains(index)
+            else {
+                return .answer
             }
             return .option(index)
-        case (.question, "answer") where card.freeAnswer: return .answer
-        case (_, "confirm"), (_, "cancel"), (_, "option"), (_, "answer"), (_, "unclear"):
-            return .unclear
-        default: throw CoreFailure("Invalid reply judgment")
+        default: return .answer
         }
     }
 }

@@ -95,7 +95,7 @@ extension AppController {
         // The previous text is still coming (the core may be polishing it): a new bar now would
         // drop it.
         guard dictation.phase != .finishing else { return }
-        guard !lacksSpeechModel(forDictation: true) else { return }
+        guard !needsMicrophoneSettings(), !lacksSpeechModel(forDictation: true) else { return }
         guard model.connected else {
             connectionProblem =
                 connectionProblem ?? AppText("还没连上核心，正在重试", "Connecting to the core. Retrying.")
@@ -167,8 +167,13 @@ extension AppController {
         dictationDeadline = nil
         removeEscapeMonitor()
         dictation.heard(value)
+        let attempt = dictationAttempt
+        func finish(_ outcome: UsageEvent.DictationOutcome) {
+            attempt?.finish(
+                outcome, recognitionMS: value.recognitionMS, polishMS: value.polishMS, polishFailed: value.polishFailed)
+        }
         if value.failed {
-            dictationAttempt?.finish(.recognitionFailed, transcript: value)
+            finish(.recognitionFailed)
             return dictation.show(.failed)
         }
         if value.polishFailed {
@@ -177,23 +182,22 @@ extension AppController {
         }
         // Nothing heard: the capsule just leaves.
         guard let text = dictation.takeTextForInsertion(value) else {
-            dictationAttempt?.finish(.empty, transcript: value)
+            finish(.empty)
             return dictation.hide()
         }
         // Keep the capsule visible while the receiving app reads the pasteboard.
         let id = value.id
         let spoken = dictation.speakingTime()
-        let attempt = dictationAttempt
         dictationAttempt = nil
         let sensitive = sensitiveDictation == id
         Task { [weak self] in
             let outcome = await TextInsertion.insert(text, sensitive: sensitive)
             if !sensitive, !outcome.concealed {
                 switch outcome {
-                case .inserted: attempt?.finish(.inserted, transcript: value)
-                case .unconfirmedPaste: attempt?.finish(.unconfirmed, transcript: value)
-                case .copied: attempt?.finish(.copied, transcript: value)
-                case .copyFailed: attempt?.finish(.copyFailed, transcript: value)
+                case .inserted: finish(.inserted)
+                case .unconfirmedPaste: finish(.unconfirmed)
+                case .copied: finish(.copied)
+                case .copyFailed: finish(.copyFailed)
                 case .copiedPrivately: break
                 }
             }

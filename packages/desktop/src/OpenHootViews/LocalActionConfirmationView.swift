@@ -6,8 +6,10 @@ import OpenHootPresentation
 import SwiftUI
 
 extension ConnectorActionQueue {
-    package func confirm(_ action: LocalActionReview, connector: ConnectorID) async -> Bool {
+    package func confirm(_ action: LocalActionReview, connector: ConnectorID) async -> LocalActionDecision? {
         await confirm(connector: connector) { [weak self] finish in
+            let card = ReviewSpeechCard(kind: .confirmation, text: action.title + "\n" + action.detail)
+            let reply = Reply(card: card, decide: finish)
             let view = LocalActionConfirmationView(
                 action: action,
                 voice: { [weak self] in self?.replyState ?? .unavailable },
@@ -15,22 +17,9 @@ extension ConnectorActionQueue {
                 keyboardEnabled: { [weak self] in self?.keyboardEnabled == true },
                 listenAgain: { [weak self] in self?.onListenAgain?() },
                 collapse: { [weak self] in self?.collapse() },
-                decide: { [weak self] decision in
-                    self?.answer(confirmed: decision == true) { finish(decision) }
-                })
-            // The model decides from the action what a spoken reply means (owner 2026-12-04).
-            let card = ReviewSpeechCard(
-                kind: .confirmation, text: action.title + "\n" + action.detail)
-            return Content(
-                view: AnyView(view),
-                reply: Reply(card: card) { decision in
-                    switch decision {
-                    case .confirm: finish(true)
-                    case .cancel: finish(nil)
-                    case .option, .answer, .unclear, .unavailable: break
-                    }
-                })
-        } ?? false
+                decide: reply.click)
+            return Content(view: AnyView(view), reply: reply)
+        }
     }
 }
 
@@ -45,10 +34,11 @@ struct LocalActionConfirmationView: View {
     let keyboardEnabled: () -> Bool
     let listenAgain: () -> Void
     let collapse: () -> Void
-    let decide: (Bool?) -> Void
+    let decide: (Bool) -> Void
 
     var body: some View {
         let answered = answered()
+        let cancel = L10n.text("取消这一步", "Cancel step")
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
                 ScrollView {
@@ -68,22 +58,24 @@ struct LocalActionConfirmationView: View {
             }
             HStack {
                 Spacer(minLength: 0)
-                TaskConfirmationActions(
-                    confirm: action.confirmTitle, cancel: L10n.text("取消", "Cancel"),
-                    keyboardEnabled: keyboardEnabled(), answered: answered?.confirmed,
-                    onConfirm: { decide(true) }, onCancel: { decide(nil) })
+                if let answered, answered.confirmed == nil {
+                    Text(L10n.text("已回复任务，未执行这一步", "Replied to task without taking this step"))
+                        .font(.system(size: 12)).foregroundStyle(Palette.muted).frame(height: 26)
+                } else {
+                    TaskConfirmationActions(
+                        confirm: action.confirmTitle, cancel: cancel,
+                        keyboardEnabled: keyboardEnabled(), answered: answered?.confirmed,
+                        onConfirm: { decide(true) }, onCancel: { decide(false) })
+                }
             }
             .padding(.top, 11)
             ReplyStrip(
                 state: ReplyListening(voice()),
-                hint: L10n.text(
-                    "说「\(action.confirmTitle)」或「取消」", "Say \"\(action.confirmTitle)\" or \"Cancel\""
-                ),
-                fallback: L10n.text("没能判断，请点按钮", "Couldn't tell; use the buttons"),
-                answered: answered.map {
+                hint: L10n.text("可以确认、取消这一步，或直接补充说明", "Confirm, cancel this step, or say how to proceed"),
+                answered: answered.map { answer in
                     ReplyAnswer(
-                        heard: $0.heard,
-                        choice: $0.confirmed ? action.confirmTitle : L10n.text("取消", "Cancel"))
+                        heard: answer.heard,
+                        choice: answer.confirmed.map { $0 ? action.confirmTitle : cancel })
                 },
                 again: listenAgain
             )

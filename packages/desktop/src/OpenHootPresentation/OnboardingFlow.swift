@@ -10,7 +10,7 @@ package enum PracticeMicrophone: Equatable, Sendable {
     case failed(AppText)
 }
 
-/// Permissions offered during shortcut practice.
+/// Permissions required by the two shortcut practice steps.
 package enum PracticeAsk: CaseIterable, Hashable, Sendable {
     case microphone
     case accessibility
@@ -25,6 +25,14 @@ package final class OnboardingFlow {
         case openHootInput = 1
         case openHootTask
         case setup
+
+        fileprivate var permissions: [PracticeAsk] {
+            switch self {
+            case .openHootInput: [.microphone, .accessibility]
+            case .openHootTask: [.screenRecording]
+            case .setup: []
+            }
+        }
     }
 
     package enum Practice: Sendable { case openHootInput, openHootTask }
@@ -35,7 +43,6 @@ package final class OnboardingFlow {
             guard oldValue != step else { return }
             stopPractice()
             cancelPermissionRequest()
-            askedOnStep = []
             heardVoice = false
             onStepChanged?(step)
         }
@@ -55,17 +62,9 @@ package final class OnboardingFlow {
     }
 
     package private(set) var asking: PracticeAsk?
-    package private(set) var asked: Set<PracticeAsk> = []
-    package private(set) var askedOnStep: Set<PracticeAsk> = []
 
-    /// Display and request only this step's permissions. Home collects skipped grants.
-    package var permissionRows: [PracticeAsk] {
-        switch practice {
-        case .openHootInput: [.microphone, .accessibility]
-        case .openHootTask: [.screenRecording]
-        case nil: []
-        }
-    }
+    /// The order shown on this page also determines which permission is requested first.
+    package var permissionRows: [PracticeAsk] { Step(rawValue: step)?.permissions ?? [] }
 
     private var practicedSteps: Set<Int> = []
     package var practiced: Bool { practicedSteps.contains(step) }
@@ -76,6 +75,7 @@ package final class OnboardingFlow {
     package var heardVoice = false
     package private(set) var presses = 0
     package private(set) var secondTap = false
+    package private(set) var shortcutDown = false
 
     @ObservationIgnored package var onListeningChanged: (@MainActor (Bool) -> Void)?
     @ObservationIgnored package var onStepChanged: (@MainActor (Int) -> Void)?
@@ -86,45 +86,52 @@ package final class OnboardingFlow {
         step = min(max(1, savedStep), Self.stepCount)
     }
 
-    package func next() { step = min(step + 1, Self.stepCount) }
-    package func back() { step = max(step - 1, 1) }
-
-    package func isSetUp(granted: Set<PracticeAsk>) -> Bool {
-        practiced || granted.isSuperset(of: permissionRows)
+    private func firstMissingStep(granted: Set<PracticeAsk>) -> Step? {
+        Step.allCases.first { !granted.isSuperset(of: $0.permissions) }
     }
+
+    /// A completed practice never substitutes for a grant on this or an earlier page.
+    package func isSetUp(granted: Set<PracticeAsk>) -> Bool {
+        guard let missing = firstMissingStep(granted: granted) else { return true }
+        return step < missing.rawValue
+    }
+
+    /// Resuming or revoking a permission can send the person back. A grant alone never moves them on.
+    package func reconcile(granted: Set<PracticeAsk>) {
+        guard let missing = firstMissingStep(granted: granted), missing.rawValue < step else { return }
+        step = missing.rawValue
+    }
+
+    package func next(granted: Set<PracticeAsk>) {
+        let limit = firstMissingStep(granted: granted)?.rawValue ?? Self.stepCount
+        step = min(step + 1, limit)
+    }
+
+    package func back() { step = max(step - 1, 1) }
 
     @discardableResult
     package func ask(_ permission: PracticeAsk) -> Bool {
-        guard permissionRows.contains(permission) else { return false }
+        guard asking == nil, permissionRows.contains(permission) else { return false }
         asking = permission
-        asked.insert(permission)
-        askedOnStep.insert(permission)
         return true
     }
 
     /// Ignore late responses after leaving the step or closing the window.
     package func cancelPermissionRequest() { asking = nil }
 
-    /// The next request belongs to this practice only. Moving on cancels the sequence.
-    package func resolveAsk(granted: Set<PracticeAsk>) -> PracticeAsk? {
-        guard let asking, granted.contains(asking) else { return nil }
-        self.asking = nil
-        return nextAsk(granted: granted)
-    }
-
-    /// A shortcut asks once per permission per launch. Subsequent tries can demonstrate the
-    /// gesture even after a refusal, with no microphone input.
+    /// A grant only changes the available action. Each request needs its own click or shortcut.
     package func nextAsk(granted: Set<PracticeAsk>) -> PracticeAsk? {
-        permissionRows.first {
-            !granted.contains($0) && !asked.contains($0)
-        }
+        permissionRows.first { !granted.contains($0) }
     }
 
     package func pressed(second: Bool) {
         guard practice != nil else { return }
+        shortcutDown = true
         secondTap = second
         presses += 1
     }
+
+    package func releaseShortcut() { shortcutDown = false }
 
     package func togglePractice() {
         guard practice != nil else { return }
@@ -135,5 +142,8 @@ package final class OnboardingFlow {
     }
 
     /// Closing the window or leaving a step cancels an unfinished try.
-    package func stopPractice() { listening = false }
+    package func stopPractice() {
+        releaseShortcut()
+        listening = false
+    }
 }
