@@ -116,7 +116,7 @@ enum WireMapping {
         }
         if let ask = task.ask {
             snapshot.ask = TaskAskSnapshot(
-                question: ask.question, options: ask.options, by: ask.by.rawValue)
+                question: ask.question, options: ask.options, by: ask.by.rawValue, id: ask.id)
         }
         // A historical remote revision's conversation belongs to the device that ran it.
         if task.remote == nil, let session = task.session {

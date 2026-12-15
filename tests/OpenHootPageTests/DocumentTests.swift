@@ -43,6 +43,14 @@ final class DocumentTests: XCTestCase {
         XCTAssertTrue(html.contains("connect-src 'none'"))
         XCTAssertTrue(html.contains("frame-src 'none'"))
     }
+    func testLightHostDefaultsPrecedeThePagesOwnTheme() throws {
+        let css = "html{color-scheme:dark;background:#121212;color:#eee}"
+        let doc = HTMLDocument(title: "Report", html: "<main>Summary</main>", css: css)
+        let html = doc.renderedHTML
+        let host = try XCTUnwrap(html.range(of: "color-scheme:light"))
+        let page = try XCTUnwrap(html.range(of: "<style>\(css)</style>"))
+        XCTAssertLessThan(host.upperBound, page.lowerBound)
+    }
     func testOnlyHTTPSourceLinks() {
         for value in [
             "javascript:alert(1)", "file:///etc/passwd", "https://user:password@example.com",

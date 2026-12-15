@@ -6,6 +6,7 @@ import SwiftUI
 import Synchronization
 import XCTest
 
+@testable import OpenHootPresentation
 @testable import OpenHootViews
 
 @MainActor
@@ -287,6 +288,16 @@ final class IntentModelSettingsTests: XCTestCase {
         XCTAssertEqual(IntentModels(home: home).source, .codex)
     }
 
+    private func connectedOverlay(_ snapshot: ExecutorsSnapshot) -> ActivityOverlayModel {
+        let overlay = ActivityOverlayModel(
+            geometry: NotchGeometry(
+                hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
+                centerX: 720, topY: 900, screenWidth: 1440))
+        overlay.setConnected(true)
+        overlay.apply(.executors(snapshot))
+        return overlay
+    }
+
     func testTaskSettingsShowTheExecutingAgentsModelAndCanRestoreItsDefault() async throws {
         var snapshot = ExecutorsSnapshot(
             preferred: .codex,
@@ -302,9 +313,11 @@ final class IntentModelSettingsTests: XCTestCase {
         snapshot.preferred = .claude
         XCTAssertEqual(TaskModelSettingsView.summary(snapshot), "Claude Code · opus")
         var commands: [AppMessage] = []
+        let overlay = connectedOverlay(snapshot)
         let page = TaskModelSettingsView(
-            snapshot: snapshot,
+            overlay: overlay,
             fetchCatalog: { agent, _ in
+                if agent == .codex { return [.init(id: "default", name: "Default")] }
                 XCTAssertEqual(agent, .claude)
                 return [.init(id: "opus", name: "Opus")]
             }, send: { commands.append($0) })
@@ -314,8 +327,8 @@ final class IntentModelSettingsTests: XCTestCase {
                 page
             }.padding(12).frame(width: 534).fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(MainTheme.text).background(MainTheme.side)
-                .environment(\.colorScheme, .dark).environment(\.accessibilityEnabled, true))
-        host.appearance = NSAppearance(named: .darkAqua)
+                .environment(\.colorScheme, .light).environment(\.accessibilityEnabled, true))
+        host.appearance = NSAppearance(named: .aqua)
         let window = NSWindow(
             contentRect: .init(origin: .zero, size: host.fittingSize),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -340,6 +353,21 @@ final class IntentModelSettingsTests: XCTestCase {
         guard case .executorSetModel(.claude, nil, nil)? = commands.last else {
             return XCTFail("Restoring defaults should clear Claude's task options.")
         }
+
+        // The old agent must not remain editable between reconnect and the first fresh snapshot.
+        let commandCount = commands.count
+        overlay.setConnected(false)
+        overlay.setConnected(true)
+        try await waitForLayout(in: host) { accessibilityNode("agentModel.source", in: host) == nil }
+        XCTAssertNil(overlay.currentExecutors)
+        XCTAssertEqual(TaskModelSettingsView.summary(overlay.currentExecutors), TaskModelSettingsView.summary(nil))
+        snapshot.preferred = .codex
+        overlay.apply(.executors(snapshot))
+        try await waitForLayout(in: host) {
+            let source: String? = accessibilityNode("agentModel.source", in: host)?.accessibilityValue?()
+            return source == AgentSetup.name(.codex)
+        }
+        XCTAssertEqual(commands.count, commandCount)
     }
 
     func testFollowingTaskDefaultShowsRequestedTuningAndAllowsTurningFastOff() async throws {
@@ -357,7 +385,7 @@ final class IntentModelSettingsTests: XCTestCase {
             preferred: .codex, executors: [.init(id: .codex, state: .ready, taskModel: model)])
         var commands: [AppMessage] = []
         let page = TaskModelSettingsView(
-            snapshot: snapshot,
+            overlay: connectedOverlay(snapshot),
             fetchCatalog: { _, _ in
                 [
                     .init(
@@ -426,7 +454,7 @@ final class IntentModelSettingsTests: XCTestCase {
             preferred: .codex, executors: [.init(id: .codex, state: .ready, taskModel: model)])
         var commands: [AppMessage] = []
         let page = TaskModelSettingsView(
-            snapshot: snapshot,
+            overlay: connectedOverlay(snapshot),
             fetchCatalog: { _, _ in
                 [.init(id: "terra", name: "Terra", efforts: ["medium"], defaultEffort: "medium", supportsFast: false)]
             }, send: { commands.append($0) })

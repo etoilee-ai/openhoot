@@ -5,7 +5,6 @@ import OpenHootPorts
 /// In-memory transcription for core tests. Tests drive the same callbacks as a speech provider.
 @MainActor
 final class TestStream: TranscriptionStream {
-    var onLiveTokens: (([SpeechToken]) -> Void)?
     var onTokens: ([SpeechToken]) -> Void = { _ in }
     var onFailure: (CaptureProblem) -> Void = { _ in }
     var onReady: () -> Void = {}

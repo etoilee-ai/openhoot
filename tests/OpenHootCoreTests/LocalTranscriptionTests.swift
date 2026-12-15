@@ -1933,31 +1933,30 @@ final class LocalTranscriptionTests: XCTestCase {
     }
 
     @MainActor
-    func testReviewRejectsAContinuationEvenWhenTheModelHeardOnlyTheLastWords() {
-        let accepted = expectation(description: "A separate short utterance can answer")
+    func testReviewNeverApprovesFromTheTailOfAnInvalidClip() async {
+        let result = expectation(description: "An incomplete clip supplies no approval")
         let review = ReviewSpeechSession(
             owner: UUID(), id: UUID(),
             card: ReviewSpeechCard(kind: .confirmation, text: "发送"),
-            judge: SpokenReplyJudge(judge: { _, _ in .unclear }, close: {}), captureStartMS: 1000,
-            discardOpenUtterance: false, transcribe: nil
-        ) { message in
-            guard case .reviewSpeechResult(_, let text, _) = message else { return }
-            XCTAssertEqual(text, "取消。")
-            accepted.fulfill()
-        }
-        func deliver(_ event: LiveSegmentEvent, at milliseconds: Double) {
-            review.live([LocalSpeechStream.token(event)], capturedMS: milliseconds)
-        }
-        // The review armed after speech began, and the first window produced no words.
-        deliver(.final(samples: 32_000..<80_000, text: "确认发送。"), at: 5000)
-        deliver(.utteranceEnded(samples: 0..<80_000), at: 5000)
-        // This utterance began after arming but crossed the 25-second model limit.
-        deliver(.final(samples: 96_000..<496_000, text: "先不要"), at: 31_000)
-        deliver(.final(samples: 496_000..<512_000, text: "确认发送。"), at: 32_000)
-        deliver(.utteranceEnded(samples: 96_000..<512_000), at: 32_000)
-        deliver(.final(samples: 528_000..<544_000, text: "取消。"), at: 34_000)
-        deliver(.utteranceEnded(samples: 528_000..<544_000), at: 34_000)
-        wait(for: [accepted], timeout: 1)
+            judge: SpokenReplyJudge(
+                judge: { _, _ in
+                    XCTFail("The tail must never be judged on its own")
+                    return .confirm
+                }, close: {}),
+            transcribe: { _ in
+                [
+                    LocalSpeechStream.token(.final(samples: 32_000..<40_000, text: "先不要")),
+                    LocalSpeechStream.token(.final(samples: 0..<8_000, text: "确认发送。")),
+                ]
+            },
+            reply: { message in
+                guard case .reviewSpeechResult(_, let text, _) = message else { return }
+                XCTAssertEqual(text, "")
+                result.fulfill()
+            })
+        review.clip(Data(count: 3200))
+        await fulfillment(of: [result], timeout: 1)
+        review.stop()
     }
 }
 

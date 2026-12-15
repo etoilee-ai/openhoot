@@ -30,7 +30,7 @@ struct PermissionRefresh: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 refresh()
             }
-            .task(id: waitingForSwitch) {
+            .task(id: waitingForSwitch ? permissions.settingsVisit : nil) {
                 guard waitingForSwitch else { return }
                 // The switch and OpenHoot can be visible side by side. Stop when the grant arrives,
                 // the controls disappear or the visit runs long. Returning to the App always rechecks.
@@ -52,7 +52,6 @@ struct PermissionRefresh: ViewModifier {
 
 /// The macOS permissions OpenHoot uses, each explained before macOS asks.
 package struct PermissionsSection: View {
-    @State private var confirmingRepair = false
     package let permissions: SystemPermissions
     /// The screen hosting the permission controls.
     package let surface: String
@@ -61,7 +60,7 @@ package struct PermissionsSection: View {
     /// The rows shown, in this order.
     package let kinds: [PermissionKind]
 
-    package static let all: [PermissionKind] = PermissionKind.required + [.screenRecording]
+    package static let all = PermissionKind.allCases
 
     package init(
         permissions: SystemPermissions, surface: String, resting: Bool = false,
@@ -155,7 +154,7 @@ package struct PermissionsSection: View {
             status == .waiting && permissions.awaitingReopen.contains(.screenRecording)
         return PermissionRow(
             symbol: "rectangle.dashed.badge.record",
-            title: PermissionKind.screenRecording.title, optional: true,
+            title: PermissionKind.screenRecording.title,
             description: L10n.text(
                 "允许语音助手截取当前窗口。语音输入时也可录制系统音频。",
                 "Lets Voice Assistant capture the active window. You can also include system audio in dictation."
@@ -179,24 +178,11 @@ package struct PermissionsSection: View {
             case .waiting:
                 VStack(alignment: .trailing, spacing: 8) {
                     SettingsWait { permissions.openSettings(.screenRecording) }
-                    Button(L10n.text("重新申请权限…", "Request again…")) { confirmingRepair = true }
-                        .buttonStyle(.link)
-                        .accessibilityIdentifier("permissions.screenRecording.repair")
-                }
-                .alert(
-                    L10n.text("重新申请录屏权限？", "Request screen recording again?"),
-                    isPresented: $confirmingRepair
-                ) {
-                    Button(L10n.text("重置并申请", "Reset & request"), role: .destructive) {
-                        Task { await permissions.repairScreenRecording() }
+                    ScreenRecordingRepairPrompt(permissions: permissions) { title, confirm in
+                        Button(title, action: confirm)
+                            .buttonStyle(.link)
+                            .accessibilityIdentifier("permissions.screenRecording.repair")
                     }
-                    Button(L10n.text("取消", "Cancel"), role: .cancel) {}
-                } message: {
-                    Text(
-                        L10n.text(
-                            "仅重置 \(app) 的录屏授权，再请 macOS 重新询问。麦克风、辅助功能和其他应用的授权不变。",
-                            "This resets only \(app)’s screen recording permission and asks macOS to prompt again. Microphone, Accessibility and other apps are unaffected."
-                        ))
                 }
             default:
                 Button(L10n.text("打开系统设置", "Open System Settings")) {
@@ -206,7 +192,10 @@ package struct PermissionsSection: View {
         }
     }
 
-    static func screenRecordingHelp(for failure: ScreenRecordingRepair.Failure?, app: String) -> String {
+    static func screenRecordingHelp(
+        for failure: ScreenRecordingRepair.Failure?,
+        app: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "OpenHoot"
+    ) -> String {
         switch failure {
         case .unavailable:
             return L10n.text(
@@ -226,10 +215,38 @@ package struct PermissionsSection: View {
     }
 }
 
+/// Keep confirmation on the host view so closing the setup context menu cannot dismiss it.
+struct ScreenRecordingRepairPrompt<Control: View>: View {
+    let permissions: SystemPermissions
+    @ViewBuilder let control: (String, @escaping () -> Void) -> Control
+    @State private var confirmingRepair = false
+    private var app: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "OpenHoot"
+    }
+
+    var body: some View {
+        control(L10n.text("重新申请权限…", "Request again…")) { confirmingRepair = true }
+            .alert(
+                L10n.text("重新申请录屏权限？", "Request screen recording again?"),
+                isPresented: $confirmingRepair
+            ) {
+                Button(L10n.text("重置并申请", "Reset & request"), role: .destructive) {
+                    Task { await permissions.repairScreenRecording() }
+                }
+                Button(L10n.text("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(
+                    L10n.text(
+                        "仅重置 \(app) 的录屏授权，再请 macOS 重新询问。麦克风、辅助功能和其他应用的授权不变。",
+                        "This resets only \(app)’s screen recording permission and asks macOS to prompt again. Microphone, Accessibility and other apps are unaffected."
+                    ))
+            }
+    }
+}
+
 private struct PermissionRow<Control: View>: View {
     let symbol: String
     let title: String
-    var optional = false
     let description: String
     let fix: String?
     @ViewBuilder let control: () -> Control
@@ -240,14 +257,7 @@ private struct PermissionRow<Control: View>: View {
                 .frame(width: 36, height: 36)
                 .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(title).font(.system(size: 14, weight: .semibold))
-                    if optional {
-                        Text(L10n.text("可选", "Optional")).font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(MainTheme.muted).padding(.horizontal, 7).frame(height: 20)
-                            .background(MainTheme.active, in: RoundedRectangle(cornerRadius: 6))
-                    }
-                }
+                Text(title).font(.system(size: 14, weight: .semibold))
                 Text(description).font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
                     .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 if let fix {

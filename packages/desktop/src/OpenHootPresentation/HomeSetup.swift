@@ -42,7 +42,7 @@ package struct HomeSetup: Equatable {
     package let permissions: Item
     package let subscription: Item
     private let taskModelReady: Bool
-    private let requiredPermissionsGranted: Bool
+    private let dictationPermissionsGranted: Bool
 
     package init(
         model: Model, taskModelReady: Bool, missing: [String],
@@ -52,7 +52,7 @@ package struct HomeSetup: Equatable {
         self.model = Self.speech(model, taskModelReady: taskModelReady)
         self.taskModelReady = taskModelReady
         dictationReady = model == .ready
-        requiredPermissionsGranted = missing.isEmpty
+        dictationPermissionsGranted = missing.isEmpty
         permissions = Self.permissions(missing: missing, screenRecordingMissing: screenRecordingMissing, reopen: reopen)
         subscription = Self.agent(snapshot, intent: intent)
     }
@@ -62,19 +62,19 @@ package struct HomeSetup: Equatable {
     package var complete: Bool { remaining == 0 }
     private var checkingSubscription: Bool { subscription.mark == .busy(nil) && subscription.action == nil }
     package var onlyChecking: Bool { model.done && permissions.done && checkingSubscription }
-    package var inputUnset: Bool { !dictationReady || !requiredPermissionsGranted }
+    package var inputUnset: Bool { !dictationReady || !dictationPermissionsGranted }
     package var taskUnset: Bool {
-        !taskModelReady || !requiredPermissionsGranted || (!subscription.done && !checkingSubscription)
+        !taskModelReady || !permissions.done || (!subscription.done && !checkingSubscription)
     }
     private let dictationReady: Bool
 
-    /// Show optional screen access after the grants needed for both shortcuts.
+    /// Ask for the permissions shared by both shortcuts before screen recording.
     private static func permissions(missing: [String], screenRecordingMissing: Bool, reopen: Bool) -> Item {
         let title = L10n.text("权限", "Permissions")
         if !missing.isEmpty {
             var outstanding = missing
             if screenRecordingMissing && !reopen {
-                outstanding.append(L10n.text("屏幕与系统录音（可选）", "Screen & System Audio Recording (optional)"))
+                outstanding.append(L10n.text("屏幕与系统录音", "Screen & System Audio Recording"))
             }
             return Item(
                 title: title,
@@ -92,9 +92,7 @@ package struct HomeSetup: Equatable {
         if screenRecordingMissing {
             return Item(
                 title: title,
-                status: L10n.text(
-                    "允许语音助手截取当前窗口（可选）",
-                    "Allow Voice Assistant to capture the current window (optional)"),
+                status: L10n.text("允许语音助手截取当前窗口", "Allow Voice Assistant to capture the current window"),
                 mark: .todo, action: .allowPermissions, actionTitle: L10n.text("打开系统设置", "Open Settings"))
         }
         return Item(title: title, status: L10n.text("已授权", "Granted"), mark: .done, action: nil, actionTitle: nil)

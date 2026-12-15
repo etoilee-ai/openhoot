@@ -19,9 +19,9 @@ The [OpenHoot website](https://openhoot.ai/download) offers the Apple silicon pr
 
 Use these steps only for a DMG or ZIP containing `OpenHoot.app`.
 
-1. Quit the running copy from the menu bar. Closing the window keeps OpenHoot running.
+1. Choose **OpenHoot → Quit OpenHoot** to quit the running copy. Closing the window keeps OpenHoot running.
 2. Open the DMG or extract the ZIP, then drag `OpenHoot.app` into Applications. If an older copy has a different name, macOS keeps both copies. Open the new one.
-3. Launch the app. [First launch](usage.md#first-launch) automatically downloads missing recommended models from Hugging Face. Use the model button to cancel or [choose another model](usage.md#speech-models).
+3. Launch the app. [First launch](usage.md#first-launch) automatically downloads missing recommended models from Hugging Face. After setup, use **Settings → AI models** to cancel a download or [choose another model](usage.md#speech-models).
 
 Packaged builds of `OpenHoot.app` keep [settings, models and records](usage.md#local-data) under `~/.openhoot`. On first launch, grant permissions to OpenHoot and select your local models. OpenHoot leaves other installations and their data untouched.
 
@@ -41,7 +41,9 @@ The [release workflow](release-signing.md) signs distribution builds with Develo
 
 ## Update or switch channels
 
-This source builds an app without an update checker. Obtain the desired package separately, verify it, quit OpenHoot and replace the app in Applications. Reopen it and confirm your model and permissions. Keep your data directory intact. For local development builds, rebuild from the desired Git revision using the [build guide](../../BUILD.md).
+Choose **OpenHoot → Check for Updates…** to check your installed build’s channel and architecture. This only contacts the release feed when requested, including during first-launch setup. If a newer build requires a newer macOS version, OpenHoot shows the requirement. For a compatible update, **Download Update** opens the versioned ZIP in your browser. Installation is manual. Network or feed errors are shown separately from an up-to-date result. To switch channels, obtain the desired package separately. Verify the package, quit OpenHoot and replace the app in Applications. Reopen it and confirm your model and permissions. Keep your data directory intact.
+
+[Test builds](#test-a-pull-request-build) have no release channel. Download the artifact for the desired commit from Checks. For local development builds, rebuild from the desired Git revision using the [build guide](../../BUILD.md).
 
 ## Test a pull request build
 

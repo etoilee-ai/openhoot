@@ -37,13 +37,24 @@ function setup(t, status = 200) {
 
 test("Mac and web share one US destination and forward only the accepted properties", async (t) => {
   const sent = setup(t);
+  const headers = {
+    "user-agent": "sensitive",
+    referer: origin + "/?q=sensitive",
+    "x-vercel-forwarded-for": "192.0.2.42",
+    "x-forwarded-for": "192.0.2.43",
+    "x-real-ip": "192.0.2.44",
+    cookie: "private=sensitive",
+    authorization: "Bearer sensitive",
+  };
   for (const release_channel of ["preview", "stable"]) {
     for (const measurement of events) {
-      assert.equal(await collect(request({ ...desktop, release_channel, ...measurement })), 204);
+      const body = { ...desktop, release_channel, ...measurement };
+      assert.equal(await collect(request(body, headers)), 204);
       const { event, ...properties } = measurement;
       const { url, options, data } = sent.at(-1);
       assert.equal(url, "https://us.i.posthog.com/i/v0/e/");
       assert.equal(options.redirect, "error");
+      assert.deepEqual(options.headers, { "Content-Type": "application/json" });
       assert.deepEqual(data, {
         api_key: token,
         event,
@@ -62,20 +73,13 @@ test("Mac and web share one US destination and forward only the accepted propert
       });
     }
   }
-  const headers = {
-    origin,
-    "user-agent": "sensitive",
-    referer: origin + "/?q=sensitive",
-    "x-vercel-forwarded-for": "192.0.2.42",
-    cookie: "private=sensitive",
-  };
   for (const body of [
     page,
     { id, event: "website_download_requested", source: "manual" },
     { id, event: "website_download_requested", source: "automatic" },
     { id, event: "website_download_unavailable", source: "page" },
   ]) {
-    assert.equal(await collect(request(body, headers)), 204);
+    assert.equal(await collect(request(body, { origin, ...headers })), 204);
     const { options, data } = sent.at(-1);
     assert.deepEqual(options.headers, { "Content-Type": "application/json" });
     assert.equal(data.properties.distinct_id, "web:" + id);
@@ -115,6 +119,32 @@ test("the collector forwards each earlier Mac outcome once under its current Ope
     assert.equal(await collect(request({ ...earlier, result: "invalid" })), 400);
     assert.equal(sent.length, before + 2);
   }
+});
+
+test("Mac events reject private context and free text before forwarding", async (t) => {
+  const sent = setup(t);
+  const cases = [
+    ["app_launched", { session_id: "local-session" }],
+    ["app_launched", { setup: "private workspace" }],
+    ["model_import_finished", { path: "/Users/example/Models/speech.bin" }],
+    ["model_import_finished", { model_type: "private-model" }],
+    ["openhoot_input_finished", { clipboard: "private clipboard" }],
+    ["openhoot_input_finished", { audio: "private recording" }],
+    ["openhoot_task_used", { request_id: "local-request" }],
+    ["openhoot_task_used", { prompt: "private request" }],
+    ["openhoot_task_used", { result: "private response" }],
+    ["openhoot_task_finished", { task_id: "local-task" }],
+    ["openhoot_task_finished", { agent_session_id: "agent-session" }],
+    ["openhoot_task_finished", { screenshot: "private image" }],
+    ["app_crash_reported", { log: "private diagnostic" }],
+  ];
+  for (const [event, field] of cases) {
+    const measurement = events.find((sample) => sample.event === event);
+    assert.ok(measurement);
+    const body = { ...desktop, ...measurement, ...field };
+    assert.equal(await collect(request(body)), 400, event + " " + Object.keys(field)[0]);
+  }
+  assert.equal(sent.length, 0);
 });
 
 test("extra fields, arbitrary text, mixed platforms and large bodies never leave the collector", async (t) => {

@@ -86,11 +86,10 @@ package struct OnboardingDemo: View {
         case .openHootTask:
             L10n.text(
                 "语音助手演示：\(doubleTap ? "双击" : "按一下")快捷键说一件要做的事，再按一下，OpenHoot 看着你的屏幕替你做完。"
-                    + "轮流演示边说边翻译、选中翻译和复杂任务（在表格里排序并标色）。",
+                    + "轮流演示边说边翻译、选中翻译和操作电脑（在表格里排序并标色）。",
                 "Voice Assistant demo: \(doubleTap ? "double-tap" : "tap") the shortcut, say what to do and tap again, and OpenHoot "
                     + "does it while looking at your screen. Shows translating as you speak, "
-                    + "translating a selection and a complex task, sorting and marking a "
-                    + "spreadsheet, in turn.")
+                    + "translating a selection and using Computer Use to sort and highlight spreadsheet rows.")
         }
     }
 
@@ -124,7 +123,7 @@ package struct OnboardingDemo: View {
             .accessibilityHidden(true)
             if switcher, let current = now.story.segment {
                 MainSegmentedControl(
-                    options: Segment.allCases.map { (value: $0, title: $0.title) },
+                    options: Segment.allCases.map { (value: $0, title: $0.title(compact: size.width < 402)) },
                     selection: current
                 ) { choose($0) }
                 .frame(height: Self.switcherHeight)
@@ -141,12 +140,11 @@ package struct OnboardingDemo: View {
 }
 
 extension OnboardingDemo.Segment {
-    fileprivate var title: String {
+    fileprivate func title(compact: Bool) -> String {
         switch self {
-        case .say: L10n.text("边说边翻译", "Speak & translate")
-        case .pick: L10n.text("选中翻译", "Translate selection")
-        // The spreadsheet stands for any task done in several steps (owner 2026-12-07).
-        case .sheet: L10n.text("复杂任务", "Complex tasks")
+        case .say: L10n.text("边说边翻译", compact ? "Speech" : "Speak & translate")
+        case .pick: L10n.text("选中翻译", compact ? "Selection" : "Translate selection")
+        case .sheet: L10n.text("操作电脑", "Computer Use")
         }
     }
 }
@@ -496,29 +494,20 @@ private struct DemoScreen: View {
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(MainTheme.strongLine.opacity(0.7)))
+        .shadow(color: .black.opacity(0.1), radius: 16, y: 10)
         .environment(\.colorScheme, .light)
     }
 }
 
-/// The screen's dark blue wallpaper: CSS `linear-gradient(165deg, …)` over this box.
+/// The demo keeps its screen, switcher and timing on a light desktop.
 private struct DemoBackdrop: View {
     let size: CGSize
 
     var body: some View {
-        let angle = 165 * Double.pi / 180
-        let dx = sin(angle)
-        let dy = -cos(angle)
-        let length = abs(size.width * dx) + abs(size.height * dy)
-        let reach = UnitPoint(x: dx * length / (2 * size.width), y: dy * length / (2 * size.height))
         LinearGradient(
-            stops: [
-                .init(color: demoColor(0x1b2033), location: 0),
-                .init(color: demoColor(0x121524), location: 0.55),
-                .init(color: demoColor(0x0e1019), location: 1),
-            ],
-            startPoint: UnitPoint(x: 0.5 - reach.x, y: 0.5 - reach.y),
-            endPoint: UnitPoint(x: 0.5 + reach.x, y: 0.5 + reach.y)
+            colors: [MainTheme.accentSoft, MainTheme.side],
+            startPoint: .topLeading, endPoint: .bottomTrailing
         )
         .frame(width: size.width, height: size.height)
     }
@@ -551,17 +540,17 @@ private struct DemoKeyChip: View {
         HStack(spacing: 8) {
             Text(key)
                 .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(demoColor(0xe8e8ee))
+                .foregroundStyle(MainTheme.text)
                 .padding(.horizontal, 10).frame(height: 28)
                 .background {
-                    shape.fill(.white.opacity(0.08))
+                    shape.fill(MainTheme.panel)
                     shape.fill(MainTheme.accentSoft).opacity(lit)
                 }
                 .overlay {
-                    shape.strokeBorder(.white.opacity(0.18))
+                    shape.strokeBorder(MainTheme.strongLine)
                     shape.strokeBorder(MainTheme.accent).opacity(lit)
                 }
-            Text(gloss).font(.system(size: 12)).foregroundStyle(demoColor(0xc8c8d0))
+            Text(gloss).font(.system(size: 12)).foregroundStyle(MainTheme.muted)
                 .frame(minWidth: 60, alignment: .leading)
         }
         .lineLimit(1)
@@ -843,7 +832,7 @@ private struct DemoField: View {
             .frame(width: Self.frame.width, height: Self.frame.height, alignment: .topLeading)
             .background {
                 RoundedRectangle(cornerRadius: 14).fill(.white)
-                    .shadow(color: .black.opacity(0.45), radius: 18, y: 14)
+                    .shadow(color: .black.opacity(0.13), radius: 14, y: 8)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 15.5)
@@ -1047,7 +1036,7 @@ private struct DemoSheet: View {
         .frame(width: window.width, height: window.height, alignment: .top)
         .background(.white)
         .clipShape(shape)
-        .background { shape.fill(.white).shadow(color: .black.opacity(0.45), radius: 18, y: 14) }
+        .background { shape.fill(.white).shadow(color: .black.opacity(0.13), radius: 14, y: 8) }
         .overlay { shape.inset(by: -0.25).stroke(.black.opacity(0.4), lineWidth: 0.5) }
         .foregroundStyle(demoColor(0x1d1d1f))
         .offset(x: window.minX, y: window.minY)

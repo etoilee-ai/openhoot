@@ -28,7 +28,7 @@ Setup, login, intent detection, model discovery and execution prefer the CLI sup
 
 When Codex explicitly rejects a model before any output or tool activity, OpenHoot reads the same CLI’s `model/list`. It prefers the advertised default and then follows the visible catalog order, skipping the rejected model and duplicates. Each request can try at most two alternatives. The retry preserves accepted input and does not change saved preferences. Authentication errors, rate limits and network failures do not trigger a model change.
 
-The app can cancel a task or send a reply. Cancellation stops the agent process group and revokes task tools. Computer Use confirmations accept buttons and supported spoken replies. The standalone helper exposes neither task execution nor agent setup. [Protocol](../../contracts/app-helper.md#voice-assistant-and-agents)
+The app can cancel a task or send a reply. Cancellation stops the agent process group and revokes task tools. The first nonempty transcript on a question card goes to the original task, including partial answers, questions and changes. Only built-in waiting controls and Computer Use confirmations use the intent model to select an action. If it cannot select one, the original words go to the task without authorizing a step. The standalone helper exposes neither task execution nor agent setup. [Protocol](../../contracts/app-helper.md#voice-assistant-and-agents)
 
 ## Stored records
 

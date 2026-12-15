@@ -230,18 +230,10 @@ package struct SheetView: View {
         }
     }
 
-    /// What to say to answer: OpenHoot's own question takes one of its options, an agent's an option
-    /// or any words (owner 2026-12-04).
     static func spokenAnswerHint(_ ask: TaskAskSnapshot) -> String {
-        guard ask.by == TaskWaitText.openhoot else {
-            return ask.options.isEmpty
-                ? L10n.text("直接说出你的回答，或在任务页输入", "Say your answer, or type it in Tasks")
-                : L10n.text("说一个选项，或直接说你的回答", "Say an option, or your own answer")
-        }
-        let zh = ask.options.map { "「\(TaskWaitText.option($0, of: ask, language: .chinese))」" }
-        let en = ask.options.map { "\"\(TaskWaitText.option($0, of: ask, language: .english))\"" }
-        return L10n.text(
-            "说" + zh.joined(separator: "或"), "Say " + en.joined(separator: " or "))
+        ask.options.isEmpty
+            ? L10n.text("直接说出你的回答，或在任务页输入", "Say your answer, or type it in Tasks")
+            : L10n.text("说一个选项，或直接说你的回答", "Say an option, or your own answer")
     }
 
     /// A question this Mac answers, as a card waiting for the person's reply (owner 2026-12-04):
@@ -261,23 +253,14 @@ package struct SheetView: View {
             answers(
                 ask.options.map { TaskWaitText.option($0, of: ask) },
                 cancel: cancels ? { model.cancel(task: task.id) } : nil
-            ) { model.reply(task, answer: ask.options[$0]) }
+            ) { model.reply(task, answer: ask.options[$0], kind: .option) }
             .modifier(SettlingActions(ready: model.detailActionsReady))
-            if listening != .off || ask.by != TaskWaitText.openhoot {
-                ReplyStrip(
-                    state: listening, hint: Self.spokenAnswerHint(ask),
-                    fallback: ask.options.isEmpty
-                        ? L10n.text("没能判断，可以在任务页输入", "Couldn't tell; type it in Tasks")
-                        : L10n.text("没能判断，请点按钮", "Couldn't tell; use the buttons"),
-                    idle: model.capturing
-                        ? L10n.text("可以直接说出回答，或在任务页输入", "Say your answer, or type it in Tasks")
-                        : L10n.text(
-                            "开始录音后说出回答，或在任务页输入",
-                            "Start recording to answer aloud, or type it in Tasks"),
-                    again: model.listenAgain
-                )
-                .padding(.top, 12)
-            }
+            ReplyStrip(
+                state: listening, hint: Self.spokenAnswerHint(ask),
+                idle: L10n.text("语音回复暂不可用，可在任务页输入回答", "Voice reply unavailable. Type your answer in Tasks."),
+                again: model.listenAgain
+            )
+            .padding(.top, 12)
         }
     }
 
@@ -290,7 +273,7 @@ package struct SheetView: View {
             answers(answered.options, chosen: answered.choice) { _ in }
                 .disabled(true)
             ReplyStrip(
-                state: .off, hint: "", fallback: "",
+                state: .off, hint: "",
                 answered: ReplyAnswer(
                     heard: answered.heard, choice: answered.choice.map { answered.options[$0] }),
                 again: {}

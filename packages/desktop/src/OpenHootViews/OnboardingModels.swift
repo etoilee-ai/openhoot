@@ -4,52 +4,38 @@ import OpenHootModelLibrary
 import OpenHootPresentation
 import SwiftUI
 
-/// Show only speech progress. Polish continues in the background and can be managed in the popover.
-struct OnboardingModelBadge: View {
-    let models: TranscriptionModels
-    @State private var choosing = false
+/// Setup reports progress only. Model selection remains available on Home and in Settings.
+struct OnboardingModelProgress: View {
+    let status: HomeSetup.Model
 
     var body: some View {
-        Button {
-            choosing.toggle()
-        } label: {
-            HStack(spacing: 7) {
-                switch models.badgeStatus {
-                case .verificationPending:
-                    Label(L10n.text("语音模型待校验", "Speech verification pending"), systemImage: "clock")
-                case .downloading(let percent):
-                    SetupNode(mark: .busy(percent.map { Double($0) / 100 })).scaleEffect(0.7)
-                    if let percent {
-                        Text(L10n.text("语音模型 \(percent)%", "Speech model \(percent)%"))
-                    } else {
-                        Text(L10n.text("语音模型正在校验", "Verifying speech model"))
-                    }
-                case .failed:
-                    Label(
-                        L10n.text("语音模型安装失败", "Speech model installation failed"), systemImage: "exclamationmark.circle"
-                    )
-                case .settingsUnavailable:
-                    Label(L10n.text("检查语音输入设置", "Check dictation settings"), systemImage: "exclamationmark.circle")
-                case .unavailable:
-                    Label(L10n.text("检查语音模型", "Check speech model"), systemImage: "exclamationmark.circle")
-                case .ready:
-                    Label(L10n.text("语音模型已就绪", "Speech model ready"), systemImage: "checkmark.circle")
-                case .downloaded:
-                    Label(L10n.text("使用语音模型", "Use speech model"), systemImage: "cpu")
-                case .missing:
-                    Label(L10n.text("下载语音模型", "Download speech model"), systemImage: "arrow.down.circle")
+        HStack(spacing: 6) {
+            switch status {
+            case .downloading(let percent):
+                SetupNode(mark: .busy(percent.map { Double($0) / 100 })).scaleEffect(0.7)
+                if let percent {
+                    Text(L10n.text("语音模型 \(percent)%", "Speech model \(percent)%"))
+                } else {
+                    Text(L10n.text("正在校验语音模型", "Verifying speech model"))
                 }
+            case .verificationPending:
+                Text(L10n.text("语音模型待校验", "Speech verification pending"))
+            case .settingsUnavailable:
+                Text(L10n.text("无法读取语音输入设置", "Can't read dictation settings")).foregroundStyle(MainTheme.danger)
+            case .failed:
+                Text(L10n.text("语音模型安装失败", "Speech model installation failed")).foregroundStyle(MainTheme.danger)
+            case .ready:
+                Text(L10n.text("语音模型已就绪", "Speech model ready"))
+            case .missing, .unavailable, .downloaded:
+                EmptyView()
             }
-            .font(.system(size: 12.5, weight: .medium)).monospacedDigit()
-            .padding(.horizontal, 12).frame(height: LanguageMenu.height)
-            .background(MainTheme.accentSoft, in: Capsule())
-            .overlay(Capsule().strokeBorder(MainTheme.accent.opacity(0.4)))
         }
-        .buttonStyle(.plain)
+        .font(.system(size: 12.5)).monospacedDigit()
+        .foregroundStyle(MainTheme.muted)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
         .accessibilityIdentifier("onboarding.models")
-        .popover(isPresented: $choosing, arrowEdge: .bottom) {
-            OnboardingModelPicker(models: models)
-        }
     }
 }
 
@@ -68,8 +54,8 @@ struct OnboardingModelPicker: View {
                 if models.dictationSettingsToRecover == nil {
                     Text(
                         L10n.text(
-                            "OpenHoot 会从 Hugging Face 下载推荐的语音模型和可选的润色模型。下载时可以继续练习，也可以取消下载，改选其他模型。",
-                            "OpenHoot downloads the recommended speech and optional polish models from Hugging Face. Keep practicing or cancel to choose different models."
+                            "OpenHoot 会从 Hugging Face 下载推荐的语音模型和可选的润色模型。你可以取消下载，改选其他模型。",
+                            "OpenHoot downloads the recommended speech and optional polish models from Hugging Face. You can cancel the download to choose different models."
                         )
                     ).foregroundStyle(MainTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }

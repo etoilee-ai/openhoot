@@ -13,11 +13,14 @@ import SwiftUI
         let reply: Reply?
     }
 
-    /// A review that also takes a spoken reply: what the model reads about it, and what a clear
-    /// reply decides.
+    /// Spoken replies and button clicks share one completion for this review.
     struct Reply {
         let card: ReviewSpeechCard
-        let decide: (ReviewSpeechDecision) -> Void
+        let decide: (Answer) -> Void
+
+        func click(approved: Bool) {
+            decide(Answer(decision: approved ? .approved : .declined(userReply: nil), heard: nil))
+        }
     }
 
     struct Review: Identifiable {
@@ -28,9 +31,16 @@ import SwiftUI
     /// How the review on show was answered: it stays a moment, saying so, before the next review
     /// or the island's tasks (owner 2026-12-04).
     struct Answer: Equatable {
-        let confirmed: Bool
-        /// The words OpenHoot heard, when the answer was spoken.
+        let decision: LocalActionDecision
         let heard: String?
+
+        var confirmed: Bool? {
+            switch decision {
+            case .approved: true
+            case .declined: false
+            case .reply: nil
+            }
+        }
     }
 
     private struct Entry {
@@ -44,7 +54,6 @@ import SwiftUI
     private(set) var review: Review?
     /// The review on show was answered and stays until `answeredDuration` passes.
     private(set) var answered: Answer?
-    @ObservationIgnored private var answering: Answer?
     @ObservationIgnored private var answeredTimer: Task<Void, Never>?
     /// How long an answered review stays.
     @ObservationIgnored var answeredDuration = Duration.seconds(2.5)
@@ -59,17 +68,16 @@ import SwiftUI
     package var onVisible: ((UUID?) -> Void)?
     /// A new review waits for the person: the App plays the same sound as a task's question.
     package var onAsk: (() -> Void)?
-    package var onComputerUseDecision: ((Bool) -> Void)?
     /// "Listen again" on the card after the listening window ran out.
     package var onListenAgain: (() -> Void)?
     package var replyState: SpokenReplyState = .unavailable
 
     package init() {}
 
-    func confirm<Decision: Sendable>(
+    func confirm(
         connector: ConnectorID,
-        content: @escaping (@escaping (Decision?) -> Void) -> Content
-    ) async -> Decision? {
+        content: @escaping (@escaping (Answer) -> Void) -> Content
+    ) async -> LocalActionDecision? {
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -81,8 +89,10 @@ import SwiftUI
                     Entry(
                         id: id, connector: connector,
                         build: { [weak self] in
-                            content { [weak self] decision in
-                                self?.finish(id) { continuation.resume(returning: decision) }
+                            content { [weak self] answer in
+                                self?.finish(id, answer: answer) {
+                                    continuation.resume(returning: answer.decision)
+                                }
                             }
                         }, cancel: { continuation.resume(returning: nil) }))
                 present()
@@ -110,7 +120,7 @@ import SwiftUI
     }
 
     private func updateVisibility() {
-        let id = islandVisible && review?.content.reply != nil && answered == nil ? mountedID : nil
+        let id = islandVisible && !collapsed && review?.content.reply != nil && answered == nil ? mountedID : nil
         guard visibleID != id else { return }
         visibleID = id
         replyState = .unavailable
@@ -120,12 +130,14 @@ import SwiftUI
     func collapse() {
         guard review != nil, !collapsed else { return }
         collapsed = true
+        updateVisibility()
         onReviewChange?()
     }
 
     package func expand() {
         guard review != nil, collapsed else { return }
         collapsed = false
+        updateVisibility()
         onReviewChange?()
     }
 
@@ -136,17 +148,16 @@ import SwiftUI
     }
 
     package func handle(_ decision: ReviewSpeechDecision, heard: String, for id: UUID) {
-        guard visibleID == id, let review, review.id == id else { return }
-        answering = Answer(confirmed: decision == .confirm, heard: heard)
-        review.content.reply?.decide(decision)
-        answering = nil
-    }
-
-    /// A click or a key answered the review on show.
-    func answer(confirmed: Bool, _ finish: () -> Void) {
-        answering = Answer(confirmed: confirmed, heard: nil)
-        finish()
-        answering = nil
+        guard visibleID == id, let review, review.id == id, let reply = review.content.reply,
+            !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        let action: LocalActionDecision =
+            switch decision {
+            case .confirm: .approved
+            case .cancel: .declined(userReply: heard)
+            case .answer, .option: .reply(heard)
+            }
+        reply.decide(Answer(decision: action, heard: heard))
     }
 
     package func dismiss(_ connector: ConnectorID? = nil) {
@@ -156,12 +167,11 @@ import SwiftUI
         for action in pending { action.cancel() }
     }
 
-    private func finish(_ id: UUID, decision: (() -> Void)? = nil) {
+    private func finish(_ id: UUID, answer: Answer? = nil, decision: (() -> Void)? = nil) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         let entry = entries.remove(at: index)
-        if decision != nil, review?.id == id, let answering {
-            if entry.connector == .official("computer-use") { onComputerUseDecision?(answering.confirmed) }
-            hold(answering)
+        if review?.id == id, let answer {
+            hold(answer)
         } else {
             present()
         }

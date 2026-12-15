@@ -39,9 +39,72 @@ struct PermissionDragGuideTests {
     }
 
     @Test func theDragSuppliesTheRunningBundleEvenWithMultipleCopiesInstalled() {
-        let item = NSPasteboardItem()
-        AppBundleDragView().pasteboard(nil, item: item, provideDataForType: .fileURL)
+        let item = AppBundleDragView.bundleItem()
         #expect(item.data(forType: .fileURL) == Bundle.main.bundleURL.dataRepresentation)
+    }
+
+    @Test func onlyOneDragStartsPerPressAndAnUnfinishedDropBlocksRetries() throws {
+        let view = AppBundleDragView()
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let down = try mouse(.leftMouseDown)
+        let moved = NSPoint(x: 4, y: 0)
+        view.mouseDown(with: down)
+        #expect(!view.takeDrag(at: NSPoint(x: 1, y: 1), sessionInProgress: false))
+        view.mouseUp(with: try mouse(.leftMouseUp))
+        #expect(!view.takeDrag(at: moved, sessionInProgress: false))
+
+        view.mouseDown(with: down)
+        #expect(view.takeDrag(at: moved, sessionInProgress: false))
+        #expect(!view.takeDrag(at: moved, sessionInProgress: false))
+        view.mouseDown(with: down)
+        #expect(!view.takeDrag(at: moved, sessionInProgress: true))
+        #expect(!view.takeDrag(at: moved, sessionInProgress: false))
+        view.mouseDown(with: down)
+        #expect(view.takeDrag(at: moved, sessionInProgress: false))
+    }
+
+    @Test func mouseUpWhileSettingsIsConfirmingRechecksOnceBeforeTheLateDropCallback() {
+        let card = DragGuideCard(kind: .screenRecording, name: "OpenHoot", icon: NSImage())
+        let permissions = SystemPermissions(openURL: { _ in true }, screenRecordingInNewLaunch: { nil })
+        permissions.openSettings(.screenRecording)
+        let visit = permissions.settingsVisit
+        card.onRelease = permissions.refreshAfterDrag
+        card.shownAt = .now
+        card.beganDrag()
+        card.updateDrag(sessionInProgress: true, buttonDown: true)
+        #expect(card.dragging && permissions.settingsVisit == visit)
+        card.updateDrag(sessionInProgress: true, buttonDown: false)
+        #expect(!card.dragging && !card.dropped)
+        #expect(card.caption.english.contains("+") && card.caption.chinese.contains("+"))
+        #expect(card.animationStart(reduceMotion: false) == nil)
+        card.updateDrag(sessionInProgress: true, buttonDown: false)
+        card.endedDrag(accepted: true)
+        #expect(card.dropped && permissions.settingsVisit == visit + 1)
+        #expect(permissions.status(.screenRecording) == .waiting && permissions.awaitingReopen.isEmpty)
+        permissions.applyScreenRecordingProbe(true)
+        #expect(permissions.awaitingReopen == [.screenRecording])
+    }
+
+    @Test func aLostEndCallbackOrACancelledDragDoesNotLeaveTheGuideDimmed() {
+        let card = DragGuideCard(kind: .screenRecording, name: "OpenHoot", icon: NSImage())
+        let original = card.caption
+        var releases = 0
+        card.onRelease = { releases += 1 }
+        card.beganDrag()
+        card.updateDrag(sessionInProgress: true, buttonDown: false)
+        card.updateDrag(sessionInProgress: false, buttonDown: false)
+        #expect(!card.dragging && card.caption == original && releases == 1)
+        card.beganDrag()
+        card.endedDrag(accepted: false)
+        #expect(!card.dragging && card.caption == original && releases == 2)
+        card.beganDrag()
+        card.endedDrag(accepted: true)
+        #expect(card.dropped && releases == 3)
     }
 
     @Test func theCardSitsUnderTheListWhenThereIsRoom() {
@@ -141,11 +204,12 @@ struct PermissionDragGuideTests {
         #expect(DragGuideCard.arrowLift(at: 0.4) == 6)
         #expect(DragGuideCard.arrowLift(at: 1.2) == 0)
         #expect(DragGuideCard.arrowLift(at: 2) > 5.9)
-        card.dragging = true
+        card.beganDrag()
         #expect(card.animationStart(reduceMotion: false) == nil)
-        card.dragging = false
+        card.endedDrag(accepted: false)
         #expect(card.animationStart(reduceMotion: false) != nil)
-        card.dropped = true
+        card.beganDrag()
+        card.endedDrag(accepted: true)
         #expect(card.animationStart(reduceMotion: false) == nil)
     }
 
@@ -182,6 +246,9 @@ struct PermissionDragGuideTests {
             drag.ended(false)
             #expect(!card.dragging && card.caption == original)
             drag.began()
+            card.updateDrag(sessionInProgress: true, buttonDown: false)
+            host.layoutSubtreeIfNeeded()
+            try renderPreview("permission-finishing-\(language.rawValue)", in: host)
             drag.ended(true)
             #expect(!card.dragging && card.caption.english.contains("confirm if prompted"))
             #expect(actions.isEmpty)

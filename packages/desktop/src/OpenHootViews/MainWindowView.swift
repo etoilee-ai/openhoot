@@ -79,7 +79,7 @@ package struct MainWindowView: View {
         }
         .font(.system(size: 14)).foregroundStyle(MainTheme.text)
         .background(MainTheme.side).tint(MainTheme.accent)
-        .environment(\.colorScheme, .dark).ignoresSafeArea()
+        .environment(\.colorScheme, .light).ignoresSafeArea()
         .environment(\.locale, language.locale)
         .id(language)
         // Home and onboarding show speech readiness even after the picker closes.
@@ -112,9 +112,6 @@ package struct MainWindowView: View {
                     HistoryScrollView(state: state) {
                         if state.selection == .home {
                             home
-                            DictationSummary(statistics: openHootInputTally.statistics)
-                            let tasks = model.openHootTaskStatistics
-                            if !tasks.isEmpty { OpenHootTaskSummary(statistics: tasks) }
                         } else {
                             records
                         }
@@ -177,12 +174,10 @@ package struct MainWindowView: View {
                 case .intentDetection:
                     IntentModelSettingsView(models: intentModels)
                 case .taskExecution:
-                    TaskModelSettingsView(
-                        snapshot: model.connected ? model.executors : nil,
-                        fetchCatalog: intentModels.fetchCatalog, send: send)
+                    TaskModelSettingsView(overlay: model, fetchCatalog: intentModels.fetchCatalog, send: send)
                 case .subscription:
                     SubscriptionSettingsView(
-                        snapshot: model.connected ? model.executors : nil, traces: agents.found,
+                        snapshot: model.currentExecutors, traces: agents.found,
                         inUse: subscriptionInUse, use: useSubscription,
                         connect: { connecting = .select($0) }
                     )
@@ -317,7 +312,7 @@ package struct MainWindowView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 10) {
                     Text(listeningLabel).font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(MainTheme.text)
                     elapsed.font(.system(size: 14))
                 }
                 if let microphoneName {
@@ -360,7 +355,7 @@ package struct MainWindowView: View {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .transition(.opacity)
             } else {
-                stageWords.background { stageGlow }.transition(.opacity)
+                stageWords.background { CaptureParticles.stageGlow }.transition(.opacity)
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity)
@@ -389,12 +384,6 @@ package struct MainWindowView: View {
         return min(liveHeight, Self.listeningRowHeight + liveContentHeight)
     }
 
-    private var stageGlow: some View {
-        EllipticalGradient(
-            colors: [MainTheme.brandDeep.opacity(0.3), MainTheme.brandDeep.opacity(0)])
-            .frame(width: 640, height: 320).blur(radius: 24).offset(y: -8)
-    }
-
     /// The stage before any words: whether it is ready or listening, and Start or Stop.
     private var stageWords: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -412,7 +401,7 @@ package struct MainWindowView: View {
             .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(MainTheme.muted)
             Spacer(minLength: 0)
             Text(captureActive ? listeningLabel : L10n.text("随时可以开始", "Ready when you are"))
-                .font(.system(size: 20, weight: .medium)).foregroundStyle(.white)
+                .font(.system(size: 20, weight: .medium)).foregroundStyle(MainTheme.text)
             if captureActive {
                 Text(
                     microphoneName
@@ -486,10 +475,10 @@ package struct MainWindowView: View {
         guard permissions.known else { return nil }
         return HomeSetup(
             model: speechModels.setupStatus, taskModelReady: speechModels.captureNotice(forDictation: false) == nil,
-            missing: PermissionKind.required.filter { permissions.status($0) != .granted }.map(\.title),
+            missing: PermissionKind.requiredForDictation.filter { permissions.status($0) != .granted }.map(\.title),
             screenRecordingMissing: permissions.status(.screenRecording) != .granted,
             reopen: permissions.awaitingReopen.contains(.screenRecording),
-            snapshot: model.connected ? model.executors : nil, intent: intentModels.agent)
+            snapshot: model.currentExecutors, intent: intentModels.agent)
     }
 
     private func setupAction(_ action: HomeSetup.Action) {
@@ -510,7 +499,7 @@ package struct MainWindowView: View {
         case .reopen: permissions.reopen()
         case .connect:
             agents.refresh()
-            if model.connected, AgentSetup.needsCheck(model.executors) { send(.executorsCheck(nil)) }
+            if AgentSetup.needsCheck(model.currentExecutors) { send(.executorsCheck(nil)) }
             connecting = .choosing
         case .signIn(let id): connecting = .signIn(id)
         }
@@ -525,25 +514,28 @@ package struct MainWindowView: View {
     /// 「改用」: spoken tasks use it from now on, and one not checked since the core started is
     /// checked, as switching an agent on always did.
     private func useSubscription(_ id: ExecutorsSnapshot.ID) {
+        guard let executor = model.currentExecutors?.executors.first(where: { $0.id == id }),
+            executor.state == .ready || (executor.state == .unchecked && executor.saved)
+        else { return }
         chooseAgent(id)
-        if model.executors?.executors.first(where: { $0.id == id })?.state == .unchecked {
+        if executor.state == .unchecked {
             send(.executorsCheck(id))
         }
     }
 
     /// The subscription spoken tasks use, as Home's 「完成设置」 counts it.
     private var subscriptionInUse: ExecutorsSnapshot.ID? {
-        intentModels.agent ?? model.executors?.preferred
+        intentModels.agent ?? model.currentExecutors?.preferred
     }
 
     @ViewBuilder private func subscriptionConnect(_ step: SubscriptionConnect) -> some View {
         switch step {
         case .choosing:
             SubscriptionSheet(
-                rows: AgentSubscription.all(model.executors, traces: agents.found),
+                rows: AgentSubscription.all(model.currentExecutors, traces: agents.found),
                 cancel: { connecting = nil },
                 connect: { id in
-                    if model.executors?.executors.first(where: { $0.id == id })?.state == .ready {
+                    if model.readySubscription(id) != nil {
                         chooseAgent(id)
                         connecting = nil
                     } else {
@@ -553,14 +545,16 @@ package struct MainWindowView: View {
         case .select(let id), .signIn(let id):
             // A failed or cancelled connection leaves the previous choice intact.
             AgentConnectDialog(
-                id: id, executor: model.executors?.executors.first { $0.id == id }, send: send,
+                id: id, model: model, send: send,
                 close: { connecting = nil }, later: { connecting = nil },
-                connected: {
+                connected: { _ in
+                    guard connecting == step else { return }
                     if let selected = step.selectionOnSuccess { chooseAgent(selected) }
                     connecting = nil
                 }
             )
             .id(id)
+            .id(model.executorSessionID)
         }
     }
 
@@ -827,8 +821,7 @@ struct LanguageMenu: View {
         // The window tints controls with the accent; this one stays as quiet as the step labels.
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(MainTheme.muted)
         .padding(.horizontal, 10).frame(height: Self.height)
-        .background(MainTheme.side.opacity(0.7), in: Capsule(style: .circular))
-        .overlay(Capsule(style: .circular).strokeBorder(.white.opacity(0.12)))
+        .contentShape(Rectangle())
         .accessibilityLabel(L10n.text("界面语言", "Interface language"))
     }
 }

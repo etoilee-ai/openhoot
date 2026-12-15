@@ -32,8 +32,6 @@ final class CaptureRun {
     let telemetry: CaptureTelemetry
     private(set) var detection: DetectionWorkflow!
     var stream: (any TranscriptionStream)?
-    /// A review armed mid-utterance must discard the rest of that utterance.
-    var hasOpenFinalSpeech = false
     var phase = Phase.starting
     let kind: CaptureKind
     var audioChannels = 1

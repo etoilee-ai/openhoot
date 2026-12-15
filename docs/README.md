@@ -1,6 +1,6 @@
 # OpenHoot documentation
 
-Start with [your first sentence](../README.md#dictate-your-first-sentence) or check the [known limitations](../README.md#known-limitations). OpenHoot runs in the Mac menu bar. Closing the main window leaves dictation available in other apps.
+Start with [your first sentence](../README.md#dictate-your-first-sentence) or check the [known limitations](../README.md#known-limitations). OpenHoot stays available from the Dock and global shortcuts. Closing the main window leaves dictation available in other apps.
 
 ## Use OpenHoot
 

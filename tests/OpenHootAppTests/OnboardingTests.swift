@@ -51,7 +51,8 @@ struct OnboardingTests {
     }
 
     @Test func dictationRequiresOnlyMicrophoneAndAccessibility() {
-        #expect(PermissionKind.required == [.microphone, .accessibility])
+        #expect(PermissionKind.requiredForDictation == [.microphone, .accessibility])
+        #expect(PermissionsSection.all == [.microphone, .accessibility, .screenRecording])
         #expect(
             PermissionKind.accessibility.settingsURL.absoluteString
                 == "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
@@ -79,11 +80,15 @@ struct OnboardingTests {
             accessibilityNode(microphone, in: host) != nil && accessibilityNode(accessibility, in: host) != nil
         }
         #expect(accessibilityNode(screen, in: host) == nil)
-        flow.next()
+        flow.next(granted: Set(PracticeAsk.allCases))
         try await waitForLayout(in: host) { accessibilityNode(screen, in: host) != nil }
+        let title = PermissionKind.screenRecording.title
+        #expect(texts(host).contains { $0.contains(title) })
+        #expect(!texts(host).contains { $0.contains(L10n.text("可选", "Optional")) })
         #expect(accessibilityNode(microphone, in: host) == nil)
         #expect(accessibilityNode(accessibility, in: host) == nil)
-        #expect(flow.asked.isEmpty && flow.asking == nil && !flow.listening)
+        #expect(flow.asking == nil && !flow.listening)
+        #expect(flow.nextAsk(granted: [.microphone, .accessibility]) == .screenRecording)
         // Exercise the presentation state without asking macOS for access.
         flow.ask(.screenRecording)
         try await waitForLayout(in: host) { accessibilityNode(screen, in: host) != nil }
@@ -96,10 +101,11 @@ struct OnboardingTests {
         let flow = OnboardingFlow()
         flow.ask(.microphone)
         flow.cancelPermissionRequest()
-        #expect(flow.resolveAsk(granted: [.microphone]) == nil)
-        flow.next()
+        flow.reconcile(granted: [.microphone])
+        #expect(flow.asking == nil)
+        flow.next(granted: Set(PracticeAsk.allCases))
         flow.ask(.screenRecording)
-        flow.next()
+        flow.next(granted: Set(PracticeAsk.allCases))
         #expect(flow.isLastStep && flow.asking == nil)
         let permissions = SystemPermissions(
             openURL: { _ in
@@ -144,16 +150,16 @@ struct OnboardingTests {
         #expect(permissions.status(.screenRecording) == .granted)
     }
 
-    @Test func systemAudioIsOptional() throws {
+    @Test func permissionsListIncludesScreenRecordingWithoutAnOptionalBadge() throws {
         let shown = try permissionRows(SystemPermissions(), resting: true, filename: "permissions.png")
         for expected in [
             L10n.text("麦克风", "Microphone"),
-            L10n.text("辅助功能", "Accessibility"), L10n.text("可选", "Optional"),
+            L10n.text("辅助功能", "Accessibility"),
             L10n.text("屏幕与系统录音", "Screen & System Audio Recording"),
         ] {
             #expect(shown.contains(expected), "\(expected)")
         }
-        #expect(shown.count { $0 == L10n.text("可选", "Optional") } == 1)
+        #expect(!shown.contains(L10n.text("可选", "Optional")))
         #expect(shown.count { $0.contains(L10n.text("语音助手", "Voice Assistant")) } == 3)
         #expect(shown.contains { $0.contains(L10n.text("在光标处输入文字", "type at the cursor")) })
         #expect(shown.contains { $0.contains(L10n.text("录制系统音频", "include system audio")) })
@@ -190,20 +196,14 @@ struct OnboardingTests {
             permissions: permissions, surface: "settings", resting: resting
         )
         .frame(width: 544).padding(20).background(MainTheme.panel)
-        .environment(\.colorScheme, .dark).environment(\.accessibilityEnabled, true)
+        .environment(\.colorScheme, .light).environment(\.accessibilityEnabled, true)
         let host = NSHostingView(rootView: section)
-        host.appearance = NSAppearance(named: .darkAqua)
+        host.appearance = NSAppearance(named: .aqua)
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        func texts(_ node: AnyObject) -> [String] {
-            let label: String? = node.accessibilityLabel?()
-            let value: Any? = node.accessibilityValue?()
-            let own = [label, value as? String].compactMap { $0 }
-            return own + (node.accessibilityChildren?() ?? []).flatMap { texts($0 as AnyObject) }
-        }
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
@@ -211,6 +211,13 @@ struct OnboardingTests {
             try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent(filename))
         }
         return texts(host)
+    }
+
+    private func texts(_ node: AnyObject) -> [String] {
+        let label: String? = node.accessibilityLabel?()
+        let value: Any? = node.accessibilityValue?()
+        let own = [label, value as? String].compactMap { $0 }
+        return own + (node.accessibilityChildren?() ?? []).flatMap { texts($0 as AnyObject) }
     }
 
     /// Setup asks to reopen OpenHoot after allowing Screen & System Audio Recording: the first run

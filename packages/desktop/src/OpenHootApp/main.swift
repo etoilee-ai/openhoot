@@ -38,6 +38,7 @@ if let flag = CommandLine.arguments.firstIndex(of: "--render-cues"),
 }
 
 let application = NSApplication.shared
+application.appearance = NSAppearance(named: .aqua)
 let instance: AppInstance
 do {
     try DesktopLaunch.prepareEnvironment()

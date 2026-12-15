@@ -5,17 +5,15 @@ import OpenHootInterface
 /// Whether the card on show hears a spoken reply, and what became of the last one heard.
 package enum SpokenReplyState: Equatable {
     case preparing, listening
+    /// The clip has been submitted and no live words are available yet.
+    case transcribing
     /// The words of a reply still being spoken, as they come (owner 2026-12-04); `tentative` may
     /// still change.
     case hearing(String, tentative: String)
-    /// Heard this; the model is judging what it means for the card.
+    /// The helper is routing this transcript to the current card.
     case judging(String)
-    /// Heard this, a clear reply the card acts on.
+    /// The transcript was delivered to the card.
     case heard(String)
-    /// Heard this, which was not a clear reply to the card: listening for another.
-    case unclear(String)
-    /// The model could not judge this: the buttons decide, or the person speaks again.
-    case failed(String)
     /// The listening window ran out without a reply, and the card offers to listen again.
     case ended
     case paused
@@ -27,13 +25,7 @@ package enum ReplyCard: Hashable, Sendable {
     /// OpenHoot Computer Use asks before an action that cannot be taken back.
     case confirmation(UUID)
     /// A task's question, at the revision that asked it.
-    case question(taskID: String, revision: Int)
-
-    /// A confirmation also hears a spoken task's capture. A question leaves that speech to the
-    /// detector, which decides whether it answers the question or asks for something new.
-    var hearsCapture: Bool {
-        if case .confirmation = self { true } else { false }
-    }
+    case question(TaskQuestionReference)
 }
 
 /// Collect whole utterances from 100 ms microphone frames. Start at a fresh silence after each
@@ -91,24 +83,29 @@ struct ReplyUtterance {
     }
 }
 
-/// This listener only accepts physical microphone frames while the island shows a card waiting for
-/// the person's reply. A live capture supplies its existing input to a confirmation. Between
-/// captures the listener owns a temporary mic for `listenWindow` after the card appears or after the
-/// last reply it did not act on (owner 2026-12-04), and longer only to finish an utterance already
-/// begun or to hear what the model made of it. Each utterance's audio goes to the core while it is
-/// spoken, so the card shows its words as they come. The core transcribes each reply and the
-/// selected intent model judges it against the card (owner 2026-12-04); no words are matched here.
+/// All cards pause during dictation or a spoken task. Only a dedicated microphone session
+/// may supply a reply to the visible card. It streams audio for previews, then sends the whole
+/// clip. The first nonempty final transcript belongs to this card and session only.
 @MainActor package final class SpokenReplyListener {
     package enum Input { case idle, capture, unavailable }
     package var input: Input = .unavailable {
-        didSet { if input != oldValue, let card { begin(card, context: context) } }
+        didSet {
+            guard input != oldValue, let card else { return }
+            switch state {
+            case .judging(let heard):
+                // Switching microphones ends the helper's review. Keep the completed reply.
+                decided(heard, .answer, session: generation)
+            case .heard: break
+            default: begin(card, context: context)
+            }
+        }
     }
     package var connected = false {
         didSet { if connected != oldValue, let card { begin(card, context: context) } }
     }
     package var send: ((AppMessage) -> Void)?
     package var onState: ((SpokenReplyState) -> Void)?
-    /// A clear reply to the card: confirm, cancel, an option or an answer in the heard words.
+    /// Deliver a reply exactly once, with its transcript even when it chooses a button.
     package var onDecision: ((ReviewSpeechDecision, _ heard: String, ReplyCard) -> Void)?
     package private(set) var card: ReplyCard?
     package private(set) var state = SpokenReplyState.unavailable
@@ -120,9 +117,7 @@ struct ReplyUtterance {
     private let listenWindow: Duration
     private var context: ReviewSpeechCard?
     private var canRetryIdle = true
-    private var receiving = false
     private var generation = UUID()
-    private var armedAt = AudioSampleBoundary.now
     private var started = false
     private var windowEnded = false
     private var setup: Task<Void, Never>?
@@ -150,19 +145,14 @@ struct ReplyUtterance {
         stop()
         self.card = card
         self.context = card == nil ? nil : context
-        guard let card, self.context != nil, connected, input != .unavailable else { return }
-        guard input == .idle || card.hearsCapture else {
-            return setState(.paused)
-        }
-        receiving = true
-        armedAt = AudioSampleBoundary.now
+        guard self.context != nil, connected, input != .unavailable else { return }
+        guard input == .idle else { return setState(.paused) }
         setState(.preparing)
-        guard input == .idle else { return }
         guard let mic = audioInput.idleReply() else { return stop() }
         microphone = mic
         let session = generation
         startWindow()
-        setup = Task { [meter] in
+        setup = Task { [self, meter] in
             let allowed = await mic.authorize()
             guard generation == session, mic.isCurrent else { return }
             guard allowed else { return stop() }
@@ -183,24 +173,14 @@ struct ReplyUtterance {
         }
     }
 
-    /// "Listen again" after the window ran out, or after the model could not judge a reply.
+    /// "Listen again" after the window ran out.
     package func listenAgain() {
-        guard let card else { return }
-        switch state {
-        case .ended, .failed: begin(card, context: context)
-        default: return
-        }
-    }
-
-    package func captured(_ frame: SampledAudioFrame) {
-        guard input == .capture, frame.sampledAt >= armedAt else { return }
-        receive(frame.bytes)
+        guard let card, state == .ended else { return }
+        begin(card, context: context)
     }
 
     private func receive(_ frame: Data) {
-        guard receiving, timeout == nil, frame.count == Wire.frameBytes else { return }
-        // After arming, the helper already receives this capture's PCM on its normal stream.
-        if input == .capture && started { return }
+        guard input == .idle, timeout == nil, frame.count == Wire.frameBytes else { return }
         let audible = frame.withUnsafeBytes {
             LevelMeter.rms($0.bindMemory(to: Int16.self)) > 0.006
         }
@@ -208,13 +188,11 @@ struct ReplyUtterance {
         let frames = utterance.append(frame, audible: audible)
         if !started && utterance.armed, let context {
             started = true
-            send?(.reviewSpeechStart(id: generation, capturing: input == .capture, card: context))
+            send?(.reviewSpeechStart(id: generation, capturing: false, card: context))
         }
-        // What the last reply came to stays on the card until the next one is heard.
         if wasArmed != utterance.armed, state == .preparing || state == .listening {
             setState(utterance.armed ? .listening : .preparing)
         }
-        guard input == .idle else { return endWindowIfIdle() }
         let session = generation
         if started, !utterance.added.isEmpty {
             send?(
@@ -229,7 +207,7 @@ struct ReplyUtterance {
             return endWindowIfIdle()
         }
         send?(.reviewSpeechClip(id: session, pcm: Self.joined(frames)))
-        if case .hearing = state {} else { setState(.preparing) }
+        if state == .listening { setState(.transcribing) }
         timeout = Task {
             do { try await Task.sleep(for: recognitionTimeout) } catch { return }
             result(nil, session: session, retryable: true)
@@ -240,65 +218,52 @@ struct ReplyUtterance {
     package func partial(_ text: String, tentative: String, session: UUID) {
         guard session == generation, started else { return }
         switch state {
-        case .preparing, .listening, .hearing, .unclear:
+        case .listening, .transcribing, .hearing:
             setState(.hearing(text, tentative: tentative))
         default: return
         }
     }
 
-    /// What the core heard. Between captures the microphone waits on the model's decision before
-    /// it hears another utterance.
+    /// Do not let later speech replace the first reply while the helper routes it.
     package func result(_ text: String?, session: UUID, retryable: Bool = false) {
         guard session == generation, started, let card else { return }
+        if case .judging(let heard) = state {
+            if text == nil { decided(heard, .answer, session: session) }
+            return
+        }
         guard let text else {
-            guard retryable, input == .idle, timeout != nil, canRetryIdle else { return stop() }
+            guard retryable, timeout != nil, canRetryIdle else { return stop() }
             canRetryIdle = false
             // Cancel the expired clip and change its ID before listening for a fresh utterance.
             begin(card, context: context)
             return
         }
-        if input == .idle {
-            guard timeout != nil else { return }
-            timeout?.cancel()
-            timeout = nil
-            utterance = ReplyUtterance()
-        }
-        // Nothing that could reply was said: keep listening, for a whole window again.
+        guard timeout != nil else { return }
+        timeout?.cancel()
+        timeout = nil
+        utterance = ReplyUtterance()
+        // The fresh utterance needs another pause before it can accept a reply.
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            if case .hearing = state { setState(.listening) }
-            if input == .idle { startWindow() }
+            setState(.preparing)
+            startWindow()
             return
         }
+        // Once the transcript is final, no more audio belongs to this reply.
+        microphone?.stop()
+        microphone = nil
         setState(.judging(text))
-        guard input == .idle else { return }
         timeout = Task {
             do { try await Task.sleep(for: judgeTimeout) } catch { return }
-            decided(text, .unavailable, session: session)
+            decided(text, .answer, session: session)
         }
     }
 
-    /// What the model made of a heard reply. A clear reply goes to the card; an unclear one leaves
-    /// it listening for another; a reply no model could judge ends listening to the card.
+    /// A timeout or an interrupted review returns the transcript without authorizing an action.
+    /// Retire this session before delivery so late decisions cannot reach this or the next card.
     package func decided(_ text: String, _ decision: ReviewSpeechDecision, session: UUID) {
-        guard session == generation, started, let card else { return }
-        if input == .idle {
-            guard timeout != nil else { return }
-            timeout?.cancel()
-            timeout = nil
-            utterance = ReplyUtterance()
-        }
-        switch decision {
-        case .unclear:
-            setState(.unclear(text))
-            // Each reply not acted on leaves a whole window for the next (owner 2026-12-04).
-            if input == .idle { startWindow() }
-        case .unavailable: return stop(failed: text)
-        case .confirm, .cancel, .option, .answer:
-            setState(.heard(text))
-            onDecision?(decision, text, card)
-        }
-        // The reply may have closed the card; otherwise a window that ran out meanwhile ends now.
-        if self.card == card { endWindowIfIdle() }
+        guard session == generation, started, let card, state == .judging(text) else { return }
+        stop(.heard(text))
+        onDecision?(decision, text, card)
     }
 
     private func startWindow() {
@@ -322,7 +287,7 @@ struct ReplyUtterance {
     /// The window ends between utterances: never in the middle of one, nor while it is recognized.
     private func endWindowIfIdle() {
         guard windowEnded, input == .idle, timeout == nil, !utterance.collecting else { return }
-        stop(ended: true)
+        stop(.ended)
     }
 
     private func setState(_ value: SpokenReplyState) {
@@ -330,9 +295,8 @@ struct ReplyUtterance {
         onState?(value)
     }
 
-    private func stop(ended: Bool = false, failed heard: String? = nil) {
+    private func stop(_ finalState: SpokenReplyState = .unavailable) {
         if started { send?(.reviewSpeechStop(id: generation)) }
-        receiving = false
         started = false
         windowEnded = false
         generation = UUID()
@@ -345,6 +309,6 @@ struct ReplyUtterance {
         microphone?.stop()
         microphone = nil
         utterance = ReplyUtterance()
-        setState(heard.map(SpokenReplyState.failed) ?? (ended ? .ended : .unavailable))
+        setState(finalState)
     }
 }

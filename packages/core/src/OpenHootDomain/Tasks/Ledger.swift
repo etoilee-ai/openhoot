@@ -4,6 +4,7 @@ import OpenHootSupport
 import struct OpenHootConnectorContracts.ConnectorActionReceipt
 import struct OpenHootContracts.CoreProblem
 import struct OpenHootContracts.TaskAskSnapshot
+import enum OpenHootContracts.TaskReplyKind
 import struct OpenHootContracts.TaskScreen
 
 package struct TaskUpdate: Codable, Equatable, Sendable {
@@ -539,21 +540,27 @@ package final class TaskLedger {
 
     /// The person's answer to an asking task, or "do it now" (`answer` nil) for a waiting one.
     package func reply(
-        _ id: String, revision: Int, answer: String?, at now: Double = nowMS()
+        _ id: String, revision: Int, answer: String?, questionID: UUID? = nil,
+        replyKind: TaskReplyKind? = nil, at now: Double = nowMS()
     ) -> [TaskEffect] {
         guard let position = index(id), tasks[position].revision == revision else { return [] }
         let task = tasks[position]
         if task.status == TaskRecord.waiting {
-            guard answer == nil else { return [] }
+            guard answer == nil, questionID == nil, replyKind == nil else { return [] }
             return wake(
                 id, reason: .run,
                 text: "The person asked to do this now instead of waiting any longer.", at: now)
         }
+        // Older clients sent a bare answer for both agent replies and waiting buttons.
+        let legacy = questionID == nil && replyKind == nil
         guard task.status == TaskRecord.asking, let ask = task.ask,
-            let answer = TaskAskSnapshot.acceptedAnswer(answer, by: ask.by.rawValue, options: ask.options)
+            legacy || (questionID == ask.id && replyKind != nil),
+            let answer = TaskAskSnapshot.acceptedAnswer(answer, by: ask.by.rawValue),
+            replyKind != .option || ask.options.contains(answer)
         else { return [] }
-        guard ask.by == .agent else {
-            guard answer == TaskAsk.keepWaiting else { return cancel(id, at: now) }
+        let waitingControl = ask.by == .openhoot && (legacy || replyKind == .option)
+        if waitingControl, answer == TaskAsk.stopWaiting { return cancel(id, at: now) }
+        if waitingControl, answer == TaskAsk.keepWaiting {
             tasks[position].status = TaskRecord.waiting
             tasks[position].ask = nil
             tasks[position].summary = tasks[position].wait?.note
@@ -563,10 +570,15 @@ package final class TaskLedger {
             changed(position)
             return []
         }
-        return wake(
-            id, reason: .reply,
-            text: "You asked the person: \"\(ask.question)\". They answered: \"\(answer)\".",
-            answer: answer, at: now)
+        let asker = ask.by == .agent ? "You" : "OpenHoot"
+        var text = "\(asker) asked the person: \"\(ask.question)\"."
+        // A fresh session still needs the choices to interpret a reply such as "the second one, but…".
+        if !ask.options.isEmpty {
+            let choices = ask.options.enumerated().map { "\($0.offset + 1). \"\($0.element)\"" }
+            text += " Options: " + choices.joined(separator: ", ") + "."
+        }
+        text += " They answered: \"\(answer)\"."
+        return wake(id, reason: .reply, text: text, answer: answer, at: now)
     }
 
     /// The first specific description of this live revision earns its single dispatch cue.
@@ -599,8 +611,8 @@ package final class TaskLedger {
     }
 
     /// OpenHoot's own question whether a waiting task should go on waiting: after a week, or once its
-    /// timer used up a day's turns. The answer is handled without a turn; clients show the question
-    /// from `summaryProblem` and the options in their own language.
+    /// timer used up a day's turns. Clients localize the question and options. A reply in the
+    /// person's own words continues the agent with the question and their reply.
     @discardableResult
     package func askToKeepWaiting(
         _ id: String, question: CoreProblem, at now: Double = nowMS()

@@ -78,9 +78,9 @@ The command stops this checkout’s Dev app, builds it and verifies the developm
 
 As on [first launch](docs/guides/usage.md#first-launch), OpenHoot checks installed and cached models and normally downloads missing recommendations automatically.
 
-The reset preserves partial downloads. If any remain, setup waits for your choice. Click the model button at the top of setup and open **Advanced… → Incomplete installations**. For models still available to download, choose **Resume & use**. OpenHoot can reuse compatible files for the current model revision. A download from an older app build or model revision may start over. [More about model downloads](docs/guides/usage.md#download-in-openhoot)
+The reset preserves partial downloads. If any remain, finish setup and open **Settings → AI models → Dictation → Advanced… → Incomplete installations**. For models still available to download, choose **Resume & use**. OpenHoot can reuse compatible files for the current model revision. A download from an older app build or model revision may start over. [More about model downloads](docs/guides/usage.md#download-in-openhoot)
 
-- macOS forgets privacy decisions and app preferences for `ai.adastralab.openhoot.dev`, including shortcuts, onboarding progress and usage totals. The Dev app also removes its **Launch OpenHoot at login** registration if present.
+- macOS forgets privacy decisions and app preferences for `ai.adastralab.openhoot.dev`, including shortcuts, onboarding progress and usage totals. The Dev app removes its previous **Launch OpenHoot at login** registration. The first launch after the reset registers it again by default.
 - Under `~/.openhoot-dev/` and its per-build data directories, OpenHoot clears model selections, dictation settings, the download resume marker and saved agent choices. It moves each active `.env` into a private `.before-onboarding.*` directory next to it and prints the backup path.
 - Downloaded models, history, tasks, external agent logins and signing keys stay in place. The installed app and older apps keep their own settings and permissions.
 
@@ -112,6 +112,6 @@ Open the local URL printed by Next.js. For a production build, run `pnpm build:w
 | Swift cannot find the SDK | Check `xcode-select -p` and `swift --version`. If the command line tools are missing, run `xcode-select --install`. |
 | CMake or `openhoot-transcribe` is missing | Check `cmake --version` and `pkg-config --version`, then retry through `bash scripts/lib/swift.sh`. The wrapper sets up the native library search path. |
 | The build reports that the source changed | Let edits and Git operations finish, then rebuild. The packager checks that the source stayed consistent during the build. |
-| OpenHoot Dev opens only in the menu bar | Choose **Open main window** from the menu bar icon. The app remembers when you complete onboarding. |
+| OpenHoot Dev is running without a main window | Click its Dock icon or choose **Window → Open main window**. The app remembers when you complete onboarding. |
 
 [Contributing](CONTRIBUTING.md) · [Validation](docs/guides/validation.md) · [Release process](docs/guides/release.md)

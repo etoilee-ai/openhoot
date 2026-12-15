@@ -1,6 +1,7 @@
 import Testing
 
 @testable import OpenHootContracts
+@testable import OpenHootInterface
 @testable import OpenHootPresentation
 @testable import OpenHootViews
 
@@ -18,20 +19,26 @@ struct HomeSetupTests {
             intent: .codex)
     }
 
-    @Test func optionalScreenRecordingStaysOnHomeWithoutDisablingEitherShortcut() {
+    @Test func voiceAssistantSetupNeedsScreenRecordingButDictationDoesNot() {
         let off = setup(screenRecordingMissing: true)
         #expect(off.remaining == 1 && off.permissions.action == .allowPermissions)
         #expect(HomeOverview.showsCard(off, state: MainWindowState()))
-        #expect(!off.inputUnset && !off.taskUnset)
+        #expect(!off.inputUnset && off.taskUnset)
+        #expect(
+            off.permissions.status == L10n.text("允许语音助手截取当前窗口", "Allow Voice Assistant to capture the current window"))
+        let both = setup(missing: ["Microphone"], screenRecordingMissing: true)
+        #expect(both.permissions.status.hasSuffix(L10n.text("屏幕与系统录音", "Screen & System Audio Recording")))
+        #expect(both.inputUnset && both.taskUnset)
         let waiting = setup(screenRecordingMissing: true, reopen: true)
         #expect(waiting.remaining == 1 && waiting.permissions.action == .reopen)
-        #expect(!waiting.inputUnset && !waiting.taskUnset)
+        #expect(!waiting.inputUnset && waiting.taskUnset)
         let requiredFirst = setup(missing: ["Microphone"], reopen: true)
         #expect(requiredFirst.permissions.action == .allowPermissions)
         #expect(requiredFirst.inputUnset && requiredFirst.taskUnset)
         let checking = setup(screenRecordingMissing: true, state: .checking)
-        #expect(!checking.onlyChecking && !checking.inputUnset && !checking.taskUnset)
-        #expect(setup().complete)
+        #expect(!checking.onlyChecking && !checking.inputUnset && checking.taskUnset)
+        let ready = setup()
+        #expect(ready.complete && !ready.inputUnset && !ready.taskUnset)
     }
 
     @Test func threeIndependentActionsAndPerShortcutReadiness() {

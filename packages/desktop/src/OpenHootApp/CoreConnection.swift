@@ -78,13 +78,12 @@ extension AppController {
     func updateReplyCard() {
         let wanted =
             visibleReview.map(ReplyCard.confirmation)
-            ?? model.questionCard.map { .question(taskID: $0.taskID, revision: $0.revision) }
+            ?? model.questionCard.map(ReplyCard.question)
         guard wanted != spokenReply.card else { return }
         let context: ReviewSpeechCard? =
             switch wanted {
             case .confirmation(let id): connectorActions.replyCard(for: id)
-            case .question(let taskID, let revision):
-                model.replyCard(.init(taskID: taskID, revision: revision))
+            case .question(let question): model.replyCard(question)
             case nil: nil
             }
         spokenReply.begin(wanted, context: context)

@@ -83,7 +83,6 @@ package final class LocalSpeech {
 @MainActor
 final class LocalSpeechStream: TranscriptionStream {
     var onTokens: ([SpeechToken]) -> Void = { _ in }
-    var onLiveTokens: (([SpeechToken]) -> Void)?
     var onFailure: (CaptureProblem) -> Void = { _ in }
     var onReady: () -> Void = {}
 
@@ -204,21 +203,8 @@ final class LocalSpeechStream: TranscriptionStream {
         let tokens = events.map(Self.token)
         if tokens.contains(where: { $0.isFinal && !$0.isEndpoint && !$0.text.isEmpty }) { hasConfirmedText = true }
         guard dictationSpeed != nil else {
-            for token in tokens {
-                onLiveTokens?([token])
-                onTokens([token])
-            }
+            for token in tokens { onTokens([token]) }
             return
-        }
-        // A pending card hears only the microphone. Its endpoint is a settled turn, never a draft.
-        for (event, token) in zip(events, tokens) {
-            if case .dictationParagraph(let samples, let source, _, true) = event, source != .system {
-                onLiveTokens?([token, Self.token(.utteranceEnded(samples: samples))])
-            }
-        }
-        if !systemAudio {
-            let drafts = tokens.filter { !$0.isFinal }
-            if !drafts.isEmpty { onLiveTokens?(drafts) }
         }
         // Apply settled turns and the whole replaceable draft in one update.
         onTokens(tokens)

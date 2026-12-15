@@ -9,8 +9,9 @@ import WebKit
 
 @MainActor
 package enum ResultPanelAppearance {
+    package static let backgroundColor = NSColor(MainTheme.panel)
     package static let borderWidth: CGFloat = 1
-    package static let borderColor = NSColor.white.withAlphaComponent(0.28)
+    package static let borderColor = NSColor(MainTheme.strongLine)
 }
 
 /// One borderless window holds every result page as a tab. It unfolds from the island when its
@@ -94,7 +95,7 @@ package final class ResultPageWindow: NSObject, NSWindowDelegate {
         pages[id] = Page(session: session)
         state.feedback[id] = session.task.feedback
         session.onRenderer = { [weak self] renderer in
-            renderer.webView.underPageBackgroundColor = .black
+            renderer.webView.underPageBackgroundColor = ResultPanelAppearance.backgroundColor
             renderer.onContentHeight = { [weak self] _, height in
                 self?.contentChanged(id, CGFloat(height))
             }
@@ -375,12 +376,12 @@ package final class ResultPageWindow: NSObject, NSWindowDelegate {
     private func install() {
         guard let container else { return }
         let host = NSHostingView(
-            rootView: ResultTabsView(state: state, actions: actions).preferredColorScheme(.dark))
+            rootView: ResultTabsView(state: state, actions: actions).preferredColorScheme(.light))
         host.sizingOptions = []
         host.wantsLayer = true
         host.layer?.cornerRadius = 18
         host.layer?.masksToBounds = true
-        host.layer?.backgroundColor = NSColor.black.cgColor
+        host.layer?.backgroundColor = ResultPanelAppearance.backgroundColor.cgColor
         host.layer?.borderWidth = ResultPanelAppearance.borderWidth
         host.layer?.borderColor = ResultPanelAppearance.borderColor.cgColor
         container.setContent(host)
@@ -391,7 +392,7 @@ package final class ResultPageWindow: NSObject, NSWindowDelegate {
         let renderer = ImageRenderer(
             content: ResultTabBar(state: state, actions: actions, snapshot: true)
                 .frame(width: width, height: ResultTabMetrics.barHeight)
-                .environment(\.colorScheme, .dark))
+                .environment(\.colorScheme, .light))
         renderer.scale = panel?.backingScaleFactor ?? 2
         return renderer.nsImage
     }
@@ -588,6 +589,7 @@ final class BorderlessResultPanel: NSPanel {
         isFloatingPanel = false
         level = .normal
         collectionBehavior = [.fullScreenAuxiliary]
+        appearance = NSAppearance(named: .aqua)
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true

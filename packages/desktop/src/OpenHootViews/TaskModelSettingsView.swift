@@ -5,7 +5,7 @@ import OpenHootPresentation
 import SwiftUI
 
 struct TaskModelSettingsView: View {
-    let snapshot: ExecutorsSnapshot?
+    let overlay: ActivityOverlayModel
     let fetchCatalog: IntentModels.FetchCatalog?
     let send: (AppMessage) -> Void
 
@@ -22,10 +22,19 @@ struct TaskModelSettingsView: View {
     }
 
     var body: some View {
+        let snapshot = overlay.currentExecutors
+        let session = overlay.executorSessionID
         VStack(alignment: .leading, spacing: 12) {
             if let snapshot, let model = snapshot.preferredTaskModel {
-                TaskModelPicker(agent: snapshot.preferred, model: model, fetchCatalog: fetchCatalog, send: send)
-                    .id(snapshot.preferred)
+                TaskModelPicker(agent: snapshot.preferred, model: model, fetchCatalog: fetchCatalog) { message in
+                    // A delayed picker action or catalog reply belongs to the original agent and session.
+                    guard overlay.executorSessionID == session,
+                        overlay.currentExecutors?.preferred == snapshot.preferred
+                    else { return }
+                    send(message)
+                }
+                .id(snapshot.preferred)
+                .id(session)
             } else if snapshot?.storageErrorText() == nil {
                 Text(Self.summary(snapshot)).font(.callout).foregroundStyle(MainTheme.muted)
             }

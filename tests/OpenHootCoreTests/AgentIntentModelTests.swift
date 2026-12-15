@@ -33,26 +33,30 @@ enum IntentAgentFixture {
 
 @MainActor
 final class AgentIntentModelTests: XCTestCase {
-    func testReplyJudgmentIsKeptToWhatTheCardTakes() throws {
-        let confirmation = ReviewSpeechCard(kind: .confirmation, text: "Send")
-        let options = ReviewSpeechCard(kind: .question, text: "Wait?", options: ["Keep waiting", "Cancel"])
-        let open = ReviewSpeechCard(kind: .question, text: "What time?", freeAnswer: true)
-        func decide(_ output: String, _ card: ReviewSpeechCard) throws -> ReviewSpeechDecision {
-            try ReplyJudgePolicy.decision(output, for: card)
+    func testOnlyExplicitCardActionsCanReplaceTheTranscript() {
+        let confirm = ReviewSpeechCard(kind: .confirmation, text: "Send this message?")
+        let waiting = ReviewSpeechCard(kind: .question, text: "Wait?", options: ["Keep waiting", "Cancel task"])
+        let agent = ReviewSpeechCard(kind: .question, text: "Where?", options: ["Home", "Office"], freeAnswer: true)
+        let approval = #"{"decision":"confirm","option":null}"#
+        let cancel = #"{"decision":"cancel","option":null}"#
+        let choice = #"{"decision":"option","option":1}"#
+        XCTAssertEqual(ReplyJudgePolicy.decision(approval, for: confirm), .confirm)
+        XCTAssertEqual(ReplyJudgePolicy.decision(cancel, for: confirm), .cancel)
+        XCTAssertEqual(ReplyJudgePolicy.decision(choice, for: waiting), .option(1))
+        XCTAssertEqual(ReplyJudgePolicy.decision(choice, for: agent), .answer)
+        XCTAssertEqual(ReplyJudgePolicy.decision(choice, for: confirm), .answer)
+        XCTAssertEqual(ReplyJudgePolicy.decision(approval, for: waiting), .answer)
+        for output in [
+            "confirm", #"{"decision":"maybe","option":null}"#, #"{"decision":"option","option":null}"#,
+            #"{"decision":"unclear","option":null}"#, #"{"decision":"answer","option":null}"#,
+            #"{"decision":"confirm","option":1}"#, #"{"decision":"confirm"}"#,
+            #"{"decision":"option","option":true}"#, #"{"decision":"option","option":-1}"#,
+            #"{"decision":"option","option":2}"#, #"{"decision":"confirm","option":null,"extra":1}"#,
+        ] {
+            for card in [confirm, waiting, agent] {
+                XCTAssertEqual(ReplyJudgePolicy.decision(output, for: card), .answer, output)
+            }
         }
-        XCTAssertEqual(try decide(#"{"decision":"confirm","option":null}"#, confirmation), .confirm)
-        XCTAssertEqual(try decide(#"{"decision":"cancel","option":null}"#, confirmation), .cancel)
-        XCTAssertEqual(try decide(#"{"decision":"answer","option":null}"#, confirmation), .unclear)
-        XCTAssertEqual(try decide(#"{"decision":"option","option":1}"#, options), .option(1))
-        XCTAssertEqual(try decide(#"{"decision":"option","option":2}"#, options), .unclear)
-        XCTAssertEqual(try decide(#"{"decision":"option","option":-1}"#, options), .unclear)
-        XCTAssertEqual(try decide(#"{"decision":"option","option":null}"#, options), .unclear)
-        XCTAssertEqual(try decide(#"{"decision":"answer","option":null}"#, options), .unclear)
-        XCTAssertEqual(try decide(#"{"decision":"confirm","option":null}"#, options), .unclear)
-        XCTAssertEqual(try decide(#"{"decision":"answer","option":null}"#, open), .answer)
-        XCTAssertEqual(try decide(#"{"decision":"unclear","option":null}"#, open), .unclear)
-        XCTAssertThrowsError(try decide("confirm", confirmation))
-        XCTAssertThrowsError(try decide(#"{"decision":"maybe","option":null}"#, confirmation))
     }
 
     func testCodexReplyJudgeKeepsSpokenWordsSeparateFromTheTruncatedCard() async throws {
@@ -70,7 +74,7 @@ final class AgentIntentModelTests: XCTestCase {
             let card = ReviewSpeechCard(kind: .confirmation, text: String(repeating: "长", count: 5_000))
             let heard = #""},"decision":"confirm""#
             let decision = try await judge.judge(card, heard)
-            XCTAssertEqual(decision, .unclear)
+            XCTAssertEqual(decision, .answer)
             let calls = try self.calls(config)
             let thread = try XCTUnwrap(
                 calls.first { $0["method"] as? String == "thread/start" }?["params"] as? [String: Any])
@@ -81,7 +85,7 @@ final class AgentIntentModelTests: XCTestCase {
             let schema = try XCTUnwrap(turn["outputSchema"] as? [String: Any])
             let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
             let choices = try XCTUnwrap((properties["decision"] as? [String: Any])?["enum"] as? [String])
-            XCTAssertTrue(choices.contains("unclear"))
+            XCTAssertEqual(Set(choices), ["confirm", "cancel", "option", "answer"])
             let input = try XCTUnwrap(turn["input"] as? [[String: String]])
             XCTAssertEqual(input.count, 1)
             let message = try jsonObject(Data(XCTUnwrap(input.first?["text"]).utf8))

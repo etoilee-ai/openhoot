@@ -61,7 +61,7 @@ Deleting the keychain also removes it from the search list.
 
 ## Distribution feed
 
-The public site and previously distributed clients can read the distribution feed, which lists signed packages. The current Mac app includes no updater, feed URL or polling schedule. Installation and replacement are [manual](release-install.md).
+The distribution feed lists signed packages for the public site and Mac clients. Preview and stable builds read their channel’s feed only when users choose **OpenHoot → Check for Updates…**. The app offers the full ZIP for [manual installation](release-install.md#update-or-switch-channels).
 
 - [Release](../../.github/workflows/release.yml) selects the channel through `release.sh update-host`. Preview uses `OPENHOOT_UPDATE_DEV_BASE_URL` (`https://updates-dev.openhoot.ai`) and `OPENHOOT_R2_DEV_BUCKET` for arm64. Stable uses `OPENHOOT_UPDATE_PROD_BASE_URL` (`https://updates.openhoot.ai`) and `OPENHOOT_R2_PROD_BUCKET` for arm64 and x64. A merge preview requires a configured preview host because it ships only through the feed. A manual release can skip the feed when its host is unset.
 - The [tool setup](../../scripts/release/prepare-tools.sh) verifies the pinned Sparkle archive by SHA-256 and extracts just `sign_update` and `BinaryDelta` for distribution and testing. The [appcast step](../../scripts/release/update.sh) signs the final ZIP with `OPENHOOT_SPARKLE_PRIVATE_KEY` and verifies the signature against `OPENHOOT_SPARKLE_PUBLIC_KEY`. Keep the private key in the protected release environment.

@@ -35,6 +35,10 @@ package final class PermissionDragGuide {
         guard waiting() else { return }
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
         let card = DragGuideCard(kind: kind, name: name ?? "OpenHoot", icon: NSApp.applicationIconImage)
+        card.onRelease = { [weak self, weak card, weak permissions] in
+            guard let self, let card, self.card === card, waiting() else { return }
+            permissions?.refreshAfterDrag()
+        }
         let view = DragGuideCardView(card: card, dismiss: { [weak self] in self?.dismiss() }, back: onBack)
         let hosting = FirstMouseHostingView(rootView: view)
         hosting.setFrameSize(hosting.fittingSize)
@@ -57,7 +61,12 @@ package final class PermissionDragGuide {
                 return
             }
             MainActor.assumeIsolated {
-                // A delayed screen recording probe must not close a newer Accessibility guide.
+                guard let card = self.card else { return }
+                card.updateDrag(
+                    sessionInProgress: AppBundleDragView.sessionInProgress,
+                    buttonDown: card.dragging && NSEvent.pressedMouseButtons & 1 != 0)
+                // Leave the drag source in place until the pointer is released.
+                guard !card.dragging else { return }
                 if waiting() { self.step(for: kind) } else { self.dismiss() }
             }
         }
@@ -89,8 +98,6 @@ package final class PermissionDragGuide {
     private func step(for kind: PermissionKind) {
         guard let panel, let card else { return }
         guard let frame = SystemSettingsWindow.frameInFront() else {
-            // The drop target is System Settings, so it stays in front while the card is dragged.
-            guard !card.dragging else { return }
             if panel.isVisible {
                 panel.orderOut(nil)
                 card.shownAt = nil
@@ -214,9 +221,11 @@ final class DragGuideCard {
     let name: String
     let icon: NSImage
     var edge = DragGuideEdge.below
-    var dragging = false
-    /// An accepted file drop does not mean macOS has granted access.
-    var dropped = false
+    private enum Drag { case ready, dragging, finishing, dropped }
+    private var drag = Drag.ready
+    var dragging: Bool { drag == .dragging }
+    var dropped: Bool { drag == .dropped }
+    @ObservationIgnored var onRelease: () -> Void = {}
     var shownAt: Date?
 
     init(kind: PermissionKind, name: String, icon: NSImage) {
@@ -225,8 +234,30 @@ final class DragGuideCard {
         self.icon = icon
     }
 
+    func beganDrag() { drag = .dragging }
+
+    /// System Settings can hold the drop open during authorization. Restore the row and
+    /// recheck access on release without telling AppKit to start another drag.
+    func updateDrag(sessionInProgress: Bool, buttonDown: Bool) {
+        if dragging && (!buttonDown || !sessionInProgress) {
+            drag = sessionInProgress ? .finishing : .ready
+            onRelease()
+        } else if drag == .finishing && !sessionInProgress {
+            drag = .ready
+        } else if drag == .ready && sessionInProgress {
+            // A new guide may open while the previous drop is still finishing.
+            drag = .finishing
+        }
+    }
+
+    func endedDrag(accepted: Bool) {
+        let needsRefresh = dragging
+        drag = accepted ? .dropped : .ready
+        if needsRefresh { onRelease() }
+    }
+
     func animationStart(reduceMotion: Bool) -> Date? {
-        reduceMotion || dragging || dropped ? nil : shownAt
+        reduceMotion || drag != .ready ? nil : shownAt
     }
 
     /// Ease six points towards the list and back, then pause before the next nudge.
@@ -237,6 +268,11 @@ final class DragGuideCard {
     }
 
     var caption: AppText {
+        if drag == .finishing {
+            return AppText(
+                "请确认系统提示。列表中没有 \(name) 时，点「+」添加。",
+                "Confirm any prompt. If \(name) is missing, use + to add it.")
+        }
         if dropped {
             return AppText(
                 "打开 \(name) 的开关，并按系统提示确认。",
@@ -277,9 +313,9 @@ struct DragGuideCardView: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.primary.opacity(0.75))
+                    .foregroundStyle(MainTheme.text)
                     .frame(width: 28, height: 28)
-                    .background(.primary.opacity(0.06), in: Circle())
+                    .background(MainTheme.active, in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -294,7 +330,7 @@ struct DragGuideCardView: View {
                     if card.edge != .left { animatedArrow }
                     Text(card.caption.text(in: language))
                         .font(.system(size: 13))
-                        .foregroundStyle(.primary.opacity(0.7))
+                        .foregroundStyle(MainTheme.text)
                         .lineLimit(1).minimumScaleFactor(0.9)
                         .padding(.top, 4)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -307,14 +343,13 @@ struct DragGuideCardView: View {
         }
         .padding(10)
         .padding(.bottom, 6)
-        .background(.primary.opacity(0.08), in: panel)
-        .background(Color(nsColor: .controlBackgroundColor), in: panel)
-        .overlay(panel.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+        .background(MainTheme.side, in: panel)
+        .overlay(panel.strokeBorder(MainTheme.strongLine, lineWidth: 0.5))
         .overlay(alignment: .topLeading) {
             Button(action: dismiss) {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(MainTheme.muted)
                     .frame(width: 32, height: 32)
                     .contentShape(Rectangle())
             }
@@ -324,8 +359,9 @@ struct DragGuideCardView: View {
         }
         .onHover { hoveringGuide = $0 }
         .compositingGroup()
-        .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
         .padding(DragGuidePlacement.inset)
+        .environment(\.colorScheme, .light)
         .accessibilityElement(children: .contain)
     }
 
@@ -334,25 +370,21 @@ struct DragGuideCardView: View {
             "已在列表中？打开开关即可", "Already listed? Turn it on.", language: language)
         return HStack(spacing: 5) {
             Image(nsImage: card.icon).resizable().interpolation(.high).frame(width: 32, height: 32)
-            Text(card.name).font(.system(size: 13)).foregroundStyle(.primary.opacity(0.8))
+            Text(card.name).font(.system(size: 13)).foregroundStyle(MainTheme.text)
             Spacer(minLength: 0)
             if hoveringRow && !card.dropped && !card.dragging {
-                Text(hint).font(.system(size: 12)).foregroundStyle(.secondary).padding(.trailing, 8)
+                Text(hint).font(.system(size: 12)).foregroundStyle(MainTheme.muted).padding(.trailing, 8)
             }
         }
         .padding(.horizontal, 5)
         .frame(height: 42)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.75), in: row)
-        .overlay(row.strokeBorder(hoveringRow ? Color.blue : Color(nsColor: .separatorColor)))
+        .background(MainTheme.panel, in: row)
+        .overlay(row.strokeBorder(hoveringRow ? MainTheme.accent : MainTheme.strongLine))
         .opacity(card.dragging ? 0.55 : 1)
         .overlay {
             AppBundleDragArea(
                 image: card.icon,
-                began: { card.dragging = true },
-                ended: { accepted in
-                    card.dragging = false
-                    card.dropped = accepted
-                })
+                began: card.beganDrag, ended: card.endedDrag)
         }
         .onHover { hoveringRow = $0 }
         .accessibilityElement(children: .ignore)

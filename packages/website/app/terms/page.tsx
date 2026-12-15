@@ -42,8 +42,13 @@ const sections: LegalSection[] = [
           OpenHoot transcribes speech offline and can reuse compatible models already on your Mac.
           You can dictate into other apps and choose whether to polish the text. You can also start
           spoken tasks with Codex or Claude Code installed on your Mac. The website provides
-          information, scripted demonstrations and manual downloads. Mac usage statistics are
-          optional and off by default. See our <Link href="/privacy#collect">Privacy Policy</Link>{" "}
+          information, scripted demonstrations and manual downloads.
+        </p>
+        <p>
+          Sharing Mac usage statistics is optional. The checkbox is selected by default during
+          first-time setup. You can clear it to keep sharing off. If you leave it selected, sharing
+          starts only when you finish setup or choose <strong>Set up later</strong>. Updates
+          preserve your existing choice. See our <Link href="/privacy#collect">Privacy Policy</Link>{" "}
           for website and Mac statistics. References to diagnostics settings in these terms apply to
           earlier releases that offered them.
         </p>
@@ -288,7 +293,7 @@ export default function TermsPage() {
     <LegalPage
       current="/terms"
       title="Terms of Service"
-      effective="14 December 2026"
+      effective="15 December 2026"
       sections={sections}
       summary={[
         "The current Mac app transcribes speech offline. The website provides information and downloads without sign-in.",

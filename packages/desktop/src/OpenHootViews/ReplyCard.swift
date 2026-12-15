@@ -56,8 +56,6 @@ struct ReplyStrip: View {
     let state: ReplyListening
     /// What to say while OpenHoot listens.
     let hint: String
-    /// When the model could not judge a reply: the card's buttons, or where else to answer.
-    let fallback: String
     /// What the strip says while OpenHoot cannot listen to this card.
     var idle: String? = nil
     /// Set once the card was answered: the heard words, or the answer clicked.
@@ -87,6 +85,12 @@ struct ReplyStrip: View {
         } else {
             switch state {
             case .off: if let idle { muted(idle) }
+            case .preparing, .transcribing:
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+                muted(
+                    state == .preparing
+                        ? L10n.text("正在准备语音回复…", "Preparing voice reply…")
+                        : L10n.text("正在识别回复…", "Transcribing reply…"))
             case .listening:
                 wave()
                 muted(L10n.text("在听 · ", "Listening · ") + hint)
@@ -98,21 +102,11 @@ struct ReplyStrip: View {
             case .judging(let heard):
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
                 quoted(heard)
-                muted(L10n.text("正在判断", "Judging")).fixedSize()
+                muted(L10n.text("正在回复", "Replying")).fixedSize()
             case .heard(let heard):
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
                     .foregroundStyle(Palette.done).accessibilityHidden(true)
                 muted(Self.said(heard))
-            case .unclear(let heard):
-                wave()
-                quoted(heard)
-                Text(L10n.text("没听懂，再说一次", "Not clear, say it again"))
-                    .foregroundStyle(Palette.running).fixedSize()
-            case .failed(let heard):
-                quoted(heard)
-                muted(fallback).fixedSize()
-                Spacer(minLength: 4)
-                speakAgain
             case .ended: speakAgain
             case .paused:
                 wave(paused: true)
@@ -175,15 +169,15 @@ struct ReplyAnswer: Equatable {
 }
 
 extension ReplyListening {
-    /// How a card tells the listener's state: getting ready already counts as listening.
+    /// Only invite speech once the microphone has heard a fresh pause.
     package init(_ state: SpokenReplyState) {
         switch state {
-        case .preparing, .listening: self = .listening
+        case .preparing: self = .preparing
+        case .listening: self = .listening
+        case .transcribing: self = .transcribing
         case .hearing(let text, let tentative): self = .hearing(text, tentative: tentative)
         case .judging(let heard): self = .judging(heard: heard)
         case .heard(let heard): self = .heard(heard)
-        case .unclear(let heard): self = .unclear(heard: heard)
-        case .failed(let heard): self = .failed(heard: heard)
         case .ended: self = .ended
         case .paused: self = .paused
         case .unavailable: self = .off
