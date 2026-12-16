@@ -14,6 +14,7 @@ package struct LocalConnectorTool: Codable, Equatable, Sendable {
     /// A direct provider mutation can issue a receipt even when it needs no confirmation card.
     package let recordsDirectWrite: Bool?
 
+    package var isReadOnly: Bool { readOnly }
     package var policy: ConnectorActionPolicy { .init(requiresConfirmation: requiresConfirmation) }
 
     package var schema: [String: Any] {
@@ -84,6 +85,17 @@ package struct LocalToolArguments: Sendable {
         return object
     }
 
+    /// The only app input a draft may propose is scrolling an already observed
+    /// element into view. No menu, focus change, value, fallback click or batch.
+    package func draftNavigation(_ name: String) throws -> Int? {
+        guard let revision = integers["draft"] else { return nil }
+        guard revision > 0, name == "act", strings["action"] == "scroll_to",
+            strings["element"] != nil, strings.count == 2, integers.count == 1,
+            numbers.isEmpty, flags.isEmpty
+        else { throw LocalToolError("A speech draft can only scroll one element into view.") }
+        return revision
+    }
+
     package func text(_ key: String) throws -> String {
         guard let value = strings[key] else { throw LocalToolError("Missing \(key).") }
         return value
@@ -136,13 +148,25 @@ package typealias LocalAccessCheck = @Sendable () throws -> Void
 /// Preparation resolves the exact native object and returns its review. Only the commit closure may mutate it.
 package struct LocalToolMutation: Sendable {
     package let review: LocalActionReview
-    package let commit: @Sendable (@escaping LocalAccessCheck) async throws -> Data
+    package let reviewedOutput: @Sendable (@escaping LocalAccessCheck) async throws -> LocalToolOutput
 
     package init(
         review: LocalActionReview, commit: @escaping @Sendable (@escaping LocalAccessCheck) async throws -> Data
     ) {
         self.review = review
-        self.commit = commit
+        self.reviewedOutput = { check in LocalToolOutput(data: try await commit(check)) }
+    }
+
+    package init(
+        reviewWithPictures review: LocalActionReview,
+        commit: @escaping @Sendable (@escaping LocalAccessCheck) async throws -> LocalToolOutput
+    ) {
+        self.review = review
+        self.reviewedOutput = commit
+    }
+
+    package func commit(_ check: @escaping LocalAccessCheck) async throws -> Data {
+        try await reviewedOutput(check).data
     }
 }
 

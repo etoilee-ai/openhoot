@@ -8,6 +8,19 @@ final class MicrophoneRecoveryTests: XCTestCase {
     private let signal = Data(repeating: 1, count: Wire.frameBytes)
     private let zero = Data(count: Wire.frameBytes)
 
+    func testShortVoicePacketsKeepTheTwoSecondSilenceBudgetAcrossAHandoff() {
+        var recovery = MicrophoneRecovery()
+        let generation = recovery.replaceEngine()
+        let short = Data(count: Wire.voiceFrameBytes)
+        for _ in 0..<4 { XCTAssertEqual(recovery.delivered(zero, generation: generation), .none) }
+        for _ in 0..<79 { XCTAssertEqual(recovery.delivered(short, generation: generation), .none) }
+        XCTAssertEqual(recovery.delivered(short, generation: generation), .rebuild)
+        XCTAssertTrue(recovery.beginAttempt(forSilence: true))
+        let next = recovery.replaceEngine()
+        for _ in 0..<49 { XCTAssertEqual(recovery.delivered(short, generation: next), .none) }
+        XCTAssertEqual(recovery.delivered(short, generation: next), .fail)
+    }
+
     func testBluetoothPlaybackIsolatesTheSelectedInputWhenAVCaptureCanOpenIt() {
         var device = AudioInputDevice(uid: "selected", objectID: 1, name: "Selected", transport: "built_in")
         func usesSession(output: String?, supported: Bool) -> Bool {

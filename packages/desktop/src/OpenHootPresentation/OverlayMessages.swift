@@ -116,6 +116,13 @@ extension ActivityOverlayModel {
         case .openHootTaskEnded(let wakeID, let dispatched):
             openHootTaskActivity.requestEnded(wakeID, handled: dispatched)
             if receivingRequest { withdrawReceived() }
+        case .openHootTaskGuided(let wakeID, let taskID):
+            guard heardWakes.last == wakeID else { return }
+            if let task = tasks.first(where: { $0.id == taskID }) {
+                inform(AppText("「\(task.title)」已收到补充指令。", "“\(task.title)” received your instruction."))
+            } else {
+                inform(AppText("Codex 已收到补充指令。", "Codex received your instruction."))
+            }
         case .openHootTaskInput:
             // Only openHootTaskEnded reports the request outcome.
             if receivingRequest { withdrawReceived() }
@@ -146,6 +153,7 @@ extension ActivityOverlayModel {
             } else {
                 archivedTasks.append(task)
             }
+        case .taskSteered: break
         // Dictation has its own bar at the bottom of the screen and never reaches the island.
         case .page, .taskSessionOpened, .reviewSpeechResult,
             .reviewSpeechDecision, .reviewSpeechPartial,

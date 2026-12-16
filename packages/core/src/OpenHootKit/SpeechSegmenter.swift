@@ -10,6 +10,7 @@ struct SpeechSegmenter {
     /// The shortest silence that ends an utterance, whatever its length.
     private let minimumPause: Int
     private let dictation: Bool
+    private let voiceSession: Bool
     private let preRoll = AudioClip.sampleRate * 450 / 1000
     private let onset = AudioClip.sampleRate * 64 / 1000
     private var candidateStart: Int?
@@ -20,16 +21,28 @@ struct SpeechSegmenter {
     private var lastBoundary = 0
     private var analyzed = 0
 
-    init(frameSamples: Int, maxSamples: Int, minimumPauseMS: Int = 0, dictation: Bool = false) {
+    init(
+        frameSamples: Int, maxSamples: Int, minimumPauseMS: Int = 0, dictation: Bool = false,
+        voiceSession: Bool = false
+    ) {
         self.frameSamples = frameSamples
         self.maxSamples = min(maxSamples, 25 * AudioClip.sampleRate)
         minimumPause = AudioClip.sampleRate * minimumPauseMS / 1_000
         self.dictation = dictation
+        self.voiceSession = voiceSession
     }
 
     var active: Range<Int>? {
         guard utteranceStart != nil, lastSpeech > windowStart else { return nil }
         return windowStart..<analyzed
+    }
+
+    /// Keep holding older actions during a hesitation, but avoid paying for a
+    /// speculative decode of a quiet tail just before the authoritative endpoint.
+    /// Resumed speech still decodes all samples since the previous preview.
+    var previewWindow: Range<Int>? {
+        if voiceSession, analyzed - lastSpeech >= AudioClip.sampleRate * 128 / 1_000 { return nil }
+        return active
     }
 
     /// Keep the start of a quiet syllable while waiting for the onset decision.
@@ -90,6 +103,12 @@ struct SpeechSegmenter {
     }
 
     private func requiredSilenceSamples(segmentLength: Int) -> Int {
+        // A live turn can be continued in the same context. Keep a little extra room
+        // for short phrases. A held shortcut can span arbitrarily many pauses.
+        if voiceSession {
+            let pause = voicedSamples < AudioClip.sampleRate * 3 / 2 ? 520 : 420
+            return max(minimumPause, AudioClip.sampleRate * pause / 1_000)
+        }
         // Count voiced frames so a hesitation cannot age a short phrase out of its longer grace period.
         if voicedSamples < AudioClip.sampleRate * 3 / 2 {
             return max(minimumPause, AudioClip.sampleRate * 1_100 / 1_000)

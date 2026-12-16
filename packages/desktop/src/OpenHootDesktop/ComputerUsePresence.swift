@@ -12,11 +12,16 @@ package protocol ComputerUsePointing: AnyObject {
     func click(at point: CGPoint)
     /// Dimmed while OpenHoot waits for the person to stop using the computer.
     func pause(_ paused: Bool)
+    func draw(_ path: [CGPoint])
     /// Fades out; the next `approach` flies in again from the island.
     func leave()
     /// Taken off the screen while OpenHoot checks what lies under a point, so it never reads as
     /// covering it.
     func stepAside(_ aside: Bool)
+}
+
+extension ComputerUsePointing {
+    package func draw(_ path: [CGPoint]) {}
 }
 
 /// What Computer Use is doing on this Mac where the person can see it (owner 2026-12-03): it tells
@@ -44,6 +49,23 @@ package final class ComputerUsePresence {
     package static let patience: TimeInterval = 45
 
     package var onActivity: (@MainActor (Activity?) -> Void)?
+    nonisolated let control = ComputerUseControl()
+
+    package func voiceInput(_ active: Bool, preparing: Int? = nil) {
+        guard control.hold(active, preparing: preparing) else { return }
+        if active { pointer?.draw([]) }
+        if case .waiting = activity { return }
+        pointer?.pause(active && preparing == nil)
+    }
+
+    package func discardVoicePicture() {
+        control.discardSample()
+    }
+
+    package func invalidateActions() {
+        control.invalidate()
+        pointer?.draw([])
+    }
     package var pointer: (any ComputerUsePointing)?
     package private(set) var activity: Activity? {
         didSet { if activity != oldValue { onActivity?(activity) } }
@@ -90,6 +112,9 @@ package final class ComputerUsePresence {
         pointerShown = true
         await pointer.approach(target)
     }
+
+    /// Annotation ink lives on the overlay, with no mouse button or change to the document.
+    func mark(_ path: [CGPoint]) { pointer?.draw(path) }
 
     /// OpenHoot just clicked at `point`, after `postingInput`.
     package func click(at point: CGPoint) {
@@ -150,10 +175,12 @@ package final class ComputerUsePresence {
         defer {
             if waited {
                 if case .waiting = activity { activity = .acting(app: app) }
-                pointer?.pause(false)
+                if !control.held { pointer?.pause(false) }
             }
         }
-        while personIdle < Self.quiet {
+        while true {
+            let remaining = Self.quiet - personIdle
+            guard remaining > 0 else { break }
             lineTimer?.cancel()
             if !waited {
                 waited = true
@@ -167,7 +194,8 @@ package final class ComputerUsePresence {
                         + "so nothing was done in front of them. Try again later, or do it without "
                         + "bringing \(app) forward.")
             }
-            try await Task.sleep(for: .milliseconds(250))
+            // Keep the full quiet period. Wake near its end and notice a correction promptly.
+            try await Task.sleep(for: .seconds(min(0.1, max(0.01, remaining))))
         }
     }
 

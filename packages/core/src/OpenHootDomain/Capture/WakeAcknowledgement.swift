@@ -19,10 +19,10 @@ package struct WakeAcknowledgement {
     /// off while it was still being said. A spoken task ends at its pause, the shortcut or its
     /// longest wait.
     package static let quietLimit = 4_000.0
-    /// A spoken task's person pauses at least this long before an endpoint says their request is
-    /// finished (owner 2026-12-05, between the 2 s of 2026-12-03, which felt slow, and 1 s, which
-    /// cut in; kept on 2026-12-06): a breath or a short hesitation mid-request is not the end.
-    package static let requestPause = 1_500
+    /// A first request allows a breath mid-sentence. A live correction can use a shorter
+    /// pause. The local segmenter retains its longer grace period for very short speech.
+    package static let requestPause = 1_200
+    package static let guidancePause = 850
 
     package struct Turn: Equatable {
         package let id: String

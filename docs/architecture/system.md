@@ -34,13 +34,21 @@ For the [Mac icons](../../assets/brand/), export the 1024 × 1024 tile with squa
 <a name="one-spoken-task"></a>
 <a name="one-voice-task"></a>
 
-## One Voice Assistant request
+## One Voice Assistant session
 
-Double-tapping the shared shortcut discards the provisional dictation and switches the microphone to task capture. After local recognition, [OpenHootExecution](../../packages/core/src/OpenHootExecution/) asks the configured agent to interpret the request and runs the task with the selected executor. Each agent is a local command-line process using its own account. Its provider connection is outside the offline dictation path.
+Double-tapping the shared shortcut discards provisional dictation and starts listening in the existing task capsule. Results and confirmations use the existing island and task card. [VoiceControls](../../packages/desktop/src/OpenHootApp/VoiceControls.swift) owns the microphone and verified window samples. [VoiceSession](../../packages/core/src/OpenHootApplication/Tasks/VoiceSession.swift) serializes revisable speech, confirmed input and corrections for a single task and conversation. [SpeechProjection](../../packages/core/src/OpenHootApplication/Capture/SpeechProjection.swift) compares overlapping local hypotheses on the audio clock. One replaceable draft can wait behind an in-flight update. Only a confirmed instruction enters task history. The selected agent decides how to respond and order work. The application holds unrelated task wake-ups until the session ends and its executor exits.
+
+[OpenHootExecution](../../packages/core/src/OpenHootExecution/) owns the agent pipes. A live Codex turn accepts ordered steering. Later turns reopen the saved conversation. A session-local checklist holds the current plan without dispatching workers. The agent manages its own account and provider connection. Dictation stays offline. [Voice session lifecycle](../design/core/voice-tasks.md)
 
 When the user resumes a session through a desktop app’s bundled CLI in Terminal, `OpenHootCoreService` calls [DesktopCLIResume](../../packages/core/src/OpenHootExecution/DesktopCLIResume.swift) directly. This entry point asks macOS to enforce the publisher’s signature on the CLI at launch and exits with the CLI’s status. It does not start the local server.
 
 The desktop owns the Computer Use endpoint and macOS permissions. The private parent pipe supplies the endpoint to the helper. [OpenHootConnectorExecution](../../packages/connectors/src/OpenHootConnectorExecution/) gives each eligible task a temporary loopback relay and closes it when access ends.
+
+## Computer Use interruption
+
+The first write asks the owner of the voice session to grant control of the connected Mac. The [session tools](../../packages/core/src/OpenHootDomain/Tasks/VoiceSessionTools.swift) discard permission when the conversation ends. The [local relay](../../packages/connectors/src/OpenHootConnectorExecution/MCPHeaderRelay.swift) checks the embedded tool declaration and the binding generation on the actual request. The current draft can only request a foreground element scroll under a prior grant. Draft and committed input have different interruption tickets. Device reviews remain in effect.
+
+The desktop serializes writes across task relays. It checks physical input, the current voice request, task access and the target before writing. A takeover invalidates unfinished steps. A fallback click checks the element under the intended point. A reviewed coordinate gesture also checks the front window and its picture against a recent full view. Completed writes remain in effect.
 
 ## Boundaries
 

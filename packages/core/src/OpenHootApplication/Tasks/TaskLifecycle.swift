@@ -10,7 +10,7 @@ extension CoreEngine {
     /// Remove the durable records together before updating the open windows.
     @discardableResult
     func deleteTask(id: String) -> Bool {
-        guard !closing else { return false }
+        guard !closing, voiceSession?.state.taskID != id else { return false }
         // Only this session can own a running task. A saved status can predate an interruption.
         guard id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
             ledger.resultTask(id) != nil, ledger.task(id)?.status != "running"
@@ -71,7 +71,7 @@ extension CoreEngine {
         let open = Set(runs.filter { $0.phase != .off }.map(\.captureID))
         do {
             let finished = ledger.finishedForArchive(keeping: followUpTasks).filter { task in
-                !(task.contexts ?? []).contains { open.contains($0.meetingID) }
+                task.id != voiceSession?.state.taskID && !(task.contexts ?? []).contains { open.contains($0.meetingID) }
             }
             for task in finished { try taskRepository.save(task) }
             ledger.archive(finished)

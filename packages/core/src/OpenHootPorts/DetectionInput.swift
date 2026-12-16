@@ -21,7 +21,7 @@ package struct DetectionFrame: Codable, Equatable, Sendable {
     package var sequence: Int?
     private enum CodingKeys: String, CodingKey {
         case speech, taskCall, taskState, toolResult, assistant, answerID, judgeFrom
-        case openHootTask, screen, tasks, unconfirmed, paused, meetingID, recovered, addressed, now
+        case openHootTask, screen, tasks, unconfirmed, paused, meetingID, recovered, addressed, now, steerableTaskIDs
     }
     /// What was in front on the Mac when the spoken task started, as text only: the app, its window,
     /// the focused element (`editable` where the person writes) and the selected text. The detector
@@ -50,6 +50,8 @@ package struct DetectionFrame: Codable, Equatable, Sendable {
     /// The person started a spoken task: everything said is their request to OpenHoot, and the detector
     /// decides only where it goes, never whether (docs/design/core/behavior.md).
     package var openHootTask: Bool?
+    /// Local task IDs only. Turn addresses stay inside the helper.
+    package var steerableTaskIDs: [String]?
     /// On a spoken task's newest frame only, once the App has read the screen.
     package var screen: Screen?
     package struct Result: Codable, Equatable, Sendable {

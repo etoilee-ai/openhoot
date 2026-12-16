@@ -1495,6 +1495,7 @@ final class CoreTests: XCTestCase {
             try await until { (try? final()) != nil }
             let result = try XCTUnwrap(final())
             XCTAssertEqual(result["failed"] as? Bool ?? false, !allowsPartial)
+            XCTAssertEqual(result["incomplete"] as? Bool ?? false, allowsPartial)
             XCTAssertEqual(polished, allowsPartial ? ["已经听清。"] : [])
             if allowsPartial { XCTAssertEqual(result["text"] as? String, "已经听清。") }
             await core.shutdown()

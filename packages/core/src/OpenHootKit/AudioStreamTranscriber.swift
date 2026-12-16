@@ -39,6 +39,7 @@ extension LocalTranscriptionSession {
 /// its original sample clock; OpenHoot's transcript already owns all finalized segments.
 final class AudioStreamTranscriber: LocalTranscriptionSession {
     private let preset: StreamingPreset?
+    private let voicePreview: StreamingPreset?
     private let options: LocalSpeechModel
     private let recognizer: any LocalRecognizer
     private let detector: SpeechDetector
@@ -49,14 +50,15 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
     private var bufferStart = 0
     private var fedThrough: Int?
     private var lastPreview: (end: Int, nextDue: Int, truncated: Bool)?
-    private var incomplete = false
+    private(set) var incomplete = false
+    var speaking: Bool { segmenter.active != nil }
     private var draft = StreamingText.empty
     private var previousText = ""
     private var received = 0
 
     init(
         model: LocalSpeechModel, recognizer: any LocalRecognizer, offlinePartials: Bool,
-        minimumPauseMS: Int = 0, dictationSpeed: LiveTextSpeed? = nil
+        minimumPauseMS: Int = 0, dictationSpeed: LiveTextSpeed? = nil, voiceSession: Bool = false
     ) throws {
         options = model
         self.recognizer = recognizer
@@ -71,11 +73,18 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
             defaultPreset = model.defaultStreamingPreset ?? .windowedDefault
         }
         preset = dictationSpeed.flatMap { defaultPreset.scaled(by: $0, choices: model.streamingPresets ?? []) }
+        // Keep dictation, review and recording settings independent. A live instruction
+        // needs overlapping drafts before the end of a phrase, including on a windowed model.
+        if voiceSession && (native == nil || gguf?.model.streamingMode == .qwenMetal) {
+            voicePreview = StreamingPreset(firstPreviewMs: 560, minDecodeIntervalMs: 480)
+        } else {
+            voicePreview = nil
+        }
         self.offlinePartials = offlinePartials
         detector = try SpeechDetector()
         segmenter = SpeechSegmenter(
             frameSamples: detector.frameSamples, maxSamples: recognizer.maxChunkSamples,
-            minimumPauseMS: minimumPauseMS, dictation: preset != nil)
+            minimumPauseMS: minimumPauseMS, dictation: preset != nil, voiceSession: voiceSession)
     }
 
     func append(_ samples: [Float]) throws -> [LiveSegmentEvent] {
@@ -103,7 +112,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
                 events.append(.utteranceEnded(samples: range))
             }
         }
-        if !finishing, let active = segmenter.active, try updateDraft(in: active) {
+        if !finishing, let active = segmenter.previewWindow, try updateDraft(in: active) {
             let text = draft.displayed
             let seam = Self.separator(after: previousText, before: text)
             events.append(.partial(startSample: active.lowerBound, text: seam + text))
@@ -116,7 +125,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
 
     private func updateDraft(in range: Range<Int>) throws -> Bool {
         if let native { return try feed(native, range: range) }
-        let timing = preset ?? .windowedDefault
+        let timing = voicePreview ?? preset ?? .windowedDefault
         let due = lastPreview?.nextDue ?? (range.lowerBound + timing.firstPreviewSamples)
         guard offlinePartials, range.upperBound >= due else { return false }
         let (result, decodeMs) = try timed { try decodeWindow(range) }
@@ -143,7 +152,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
 
     /// Feed only the not-yet-submitted PCM from this utterance.
     private func feed(_ native: GGUFRecognizer, range: Range<Int>) throws -> Bool {
-        if fedThrough == nil { try native.beginStream(options: options, preset: preset) }
+        if fedThrough == nil { try native.beginStream(options: options, preset: voicePreview ?? preset) }
         let start = fedThrough ?? range.lowerBound
         guard start < range.upperBound else { return false }
         let text = try native.feedStream(buffer[(start - bufferStart)..<(range.upperBound - bufferStart)])

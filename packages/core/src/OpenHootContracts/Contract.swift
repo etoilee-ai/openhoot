@@ -8,7 +8,7 @@ import struct OpenHootConnectorContracts.RemoteConnectorCall
 package struct CoreState: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case capture, network, lagMs, error, problems, source, protocolVersion, wakeID,
-            requestHeard, supportsSystemAudioDictation
+            requestHeard, supportsSystemAudioDictation, voicePending, voiceSession, supportsVoiceSession
     }
     package init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
@@ -21,6 +21,9 @@ package struct CoreState: Codable, Equatable, Sendable {
         protocolVersion = try box.decodeIfPresent(Int.self, forKey: .protocolVersion)
         wakeID = try box.decodeIfPresent(String.self, forKey: .wakeID)
         requestHeard = try box.decodeIfPresent(Bool.self, forKey: .requestHeard)
+        voiceSession = try box.decodeIfPresent(VoiceSessionState.self, forKey: .voiceSession)
+        supportsVoiceSession = try box.decodeIfPresent(Bool.self, forKey: .supportsVoiceSession)
+        voicePending = try box.decodeIfPresent(Bool.self, forKey: .voicePending)
         supportsSystemAudioDictation = try box.decodeIfPresent(Bool.self, forKey: .supportsSystemAudioDictation)
     }
     package func encode(to encoder: Encoder) throws {
@@ -34,6 +37,9 @@ package struct CoreState: Codable, Equatable, Sendable {
         try box.encodeIfPresent(protocolVersion, forKey: .protocolVersion)
         try box.encodeIfPresent(wakeID, forKey: .wakeID)
         try box.encodeIfPresent(requestHeard, forKey: .requestHeard)
+        try box.encodeIfPresent(voiceSession, forKey: .voiceSession)
+        try box.encodeIfPresent(supportsVoiceSession, forKey: .supportsVoiceSession)
+        try box.encodeIfPresent(voicePending, forKey: .voicePending)
         try box.encodeIfPresent(supportsSystemAudioDictation, forKey: .supportsSystemAudioDictation)
     }
     package init(
@@ -68,6 +74,10 @@ package struct CoreState: Codable, Equatable, Sendable {
     /// True while the spoken task's person has finished their request at an endpoint and said
     /// nothing since; absent otherwise.
     package var requestHeard: Bool?
+    /// At least one voice request still owns the desktop, including during final recognition.
+    package var voicePending: Bool?
+    package var voiceSession: VoiceSessionState?
+    package var supportsVoiceSession: Bool?
     /// The helper accepts interleaved microphone and system audio for local dictation.
     package var supportsSystemAudioDictation: Bool?
 
@@ -117,7 +127,7 @@ package struct TaskSnapshot: Codable, Equatable, Identifiable, Sendable {
             detail, resultMode, resultError,
             startedAt, finishedAt, sources, remote, source, summaryProblem, resultProblem,
             dispatchProblem, progressProblem, feedback, wait, ask, clarificationAnswer, spokenFollowUp, session,
-            actionReceipts, remoteConnectorCalls
+            actionReceipts, remoteConnectorCalls, steeringID
     }
     package func encode(to encoder: Encoder) throws {
         var box = encoder.container(keyedBy: CodingKeys.self)
@@ -150,6 +160,7 @@ package struct TaskSnapshot: Codable, Equatable, Identifiable, Sendable {
         try box.encodeIfPresent(clarificationAnswer, forKey: .clarificationAnswer)
         try box.encodeIfPresent(spokenFollowUp, forKey: .spokenFollowUp)
         try box.encodeIfPresent(session, forKey: .session)
+        try box.encodeIfPresent(steeringID, forKey: .steeringID)
         try box.encodeIfPresent(remoteConnectorCalls, forKey: .remoteConnectorCalls)
         try box.encodeIfPresent(actionReceipts, forKey: .actionReceipts)
     }
@@ -262,6 +273,13 @@ package struct TaskSnapshot: Codable, Equatable, Identifiable, Sendable {
     /// The agent conversation the task's latest run saved on this Mac, which the person can continue
     /// in that agent’s own app (`task.openSession`).
     package var session: TaskSessionSnapshot?
+    /// Identifies a single live turn. Never saved with a task or reused for another turn.
+    package var steeringID: String?
+}
+
+/// Acknowledges delivery of guidance. Acceptance does not imply the requested action succeeded.
+package enum TaskSteerOutcome: String, Codable, Sendable {
+    case accepted, unavailable, rejected, unconfirmed
 }
 
 /// A task's agent conversation: Claude Code's session ID or Codex's thread ID.
@@ -468,6 +486,8 @@ package enum CoreMessage: Codable, Sendable {
     /// A spoken task capture (`capture.start` with `kind: task`) finished its final detection; false
     /// when nothing was dispatched from what was said.
     case openHootTaskEnded(wakeID: String, dispatched: Bool)
+    /// Only the speaking desktop receives this receipt. It does not create a task or a cue.
+    case openHootTaskGuided(wakeID: String, taskID: String)
     /// Only to the App that started the spoken task: text its detector wrote for the place the
     /// person writes (an input task), to be typed there as dictation is. No task was created.
     case openHootTaskInput(wakeID: String, text: String)
@@ -483,6 +503,7 @@ package enum CoreMessage: Codable, Sendable {
     case executors(ExecutorsSnapshot)
     /// Only to the App that sent `task.openSession`.
     case taskSessionOpened(TaskSessionHandoff)
+    case taskSteered(requestID: String, outcome: TaskSteerOutcome)
 
     package func encode(to encoder: Encoder) throws {
         var box = encoder.container(keyedBy: Key.self)
@@ -535,6 +556,10 @@ package enum CoreMessage: Codable, Sendable {
             try box.encode("openhoot.task.ended", forKey: .type)
             try box.encode(wakeID, forKey: .wakeID)
             try box.encode(dispatched, forKey: .dispatched)
+        case .openHootTaskGuided(let wakeID, let taskID):
+            try box.encode("openhoot.task.guided", forKey: .type)
+            try box.encode(wakeID, forKey: .wakeID)
+            try box.encode(taskID, forKey: .taskId)
         case .openHootTaskInput(let wakeID, let text):
             try box.encode("openhoot.task.input", forKey: .type)
             try box.encode(wakeID, forKey: .wakeID)
@@ -564,12 +589,16 @@ package enum CoreMessage: Codable, Sendable {
         case .taskSessionOpened(let handoff):
             try box.encode("task.session.opened", forKey: .type)
             try box.encode(handoff, forKey: .handoff)
+        case .taskSteered(let requestID, let outcome):
+            try box.encode("task.steered", forKey: .type)
+            try box.encode(requestID, forKey: .requestID)
+            try box.encode(outcome, forKey: .outcome)
         }
     }
 
     private enum Key: String, CodingKey {
         case type, state, transcript, tasks, task, cue, taskId, ids, kind, id,
-            page, executors, wakeID, owner, handoff, text, retryable, pcm,
+            page, executors, wakeID, owner, handoff, text, retryable, pcm, requestID, outcome,
             succeeded, problem, dispatched, dictation, decision, option, tentative, pendingWakeIDs, captureID
     }
 
@@ -623,6 +652,10 @@ package enum CoreMessage: Codable, Sendable {
             self = .openHootTaskEnded(
                 wakeID: try box.decode(String.self, forKey: .wakeID),
                 dispatched: try box.decode(Bool.self, forKey: .dispatched))
+        case "openhoot.task.guided":
+            self = .openHootTaskGuided(
+                wakeID: try box.decode(String.self, forKey: .wakeID),
+                taskID: try box.decode(String.self, forKey: .taskId))
         case "openhoot.task.input":
             self = .openHootTaskInput(
                 wakeID: try box.decode(String.self, forKey: .wakeID),
@@ -649,6 +682,10 @@ package enum CoreMessage: Codable, Sendable {
             self = .executors(try box.decode(ExecutorsSnapshot.self, forKey: .executors))
         case "task.session.opened":
             self = .taskSessionOpened(try box.decode(TaskSessionHandoff.self, forKey: .handoff))
+        case "task.steered":
+            self = .taskSteered(
+                requestID: try box.decode(String.self, forKey: .requestID),
+                outcome: try box.decode(TaskSteerOutcome.self, forKey: .outcome))
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .type, in: box, debugDescription: "unknown message type \(type)")
@@ -657,12 +694,33 @@ package enum CoreMessage: Codable, Sendable {
 }
 
 package enum AppMessage: Codable, Sendable {
+    /// The combined limit applies after escaping text and encoding the optional JPEG as base64.
+    package static let maximumSteerBytes = 128 * 1024
+    package static let maximumSteerImageBytes = 700_000
+    package static let maximumSteerFrameBytes = 1_048_576
+
+    package static func validSteerImage(_ image: Data?) -> Bool {
+        guard let image else { return true }
+        return image.count > 5 && image.count <= maximumSteerImageBytes
+            && image.starts(with: [0xFF, 0xD8, 0xFF]) && image.suffix(2).elementsEqual([0xFF, 0xD9])
+    }
+
     case pageGenerate(id: String, revision: Int, retry: Bool, requestID: UUID = UUID())
     case pageCancel(id: String, revision: Int)
     /// A spoken task: everything said until `capture.stop` is one request to OpenHoot, dispatched
     /// without confirmation. Wire: `capture.start`, `kind: task`.
     /// When present, the App receives this capture's live draft tagged with the same id.
     case openHootTaskStart(id: String? = nil)
+    /// Opening or unmuting always requires an explicit request from the owning App connection.
+    case voiceSessionStart(id: String, captureID: String)
+    case voiceSessionFinish(id: String, captureID: String)
+    case voiceSessionMute(id: String, captureID: String)
+    case voiceSessionEnd(id: String)
+    case voiceSessionHold(captureID: String, held: Bool)
+    case voiceSessionControl(id: String, requestID: UUID, allow: Bool)
+    case voiceSessionText(id: String, requestID: UUID, text: String)
+    /// A missing screen explicitly clears any previously visible window.
+    case voiceSessionFrame(captureID: String, sequence: Int, capturedAt: Double, screen: TaskScreen?, image: Data?)
     /// What was in front on the Mac when the current spoken task started; the App sends it after
     /// `capture.start` once it is read, only while tasks get OpenHoot Computer Use. Wire:
     /// `capture.screen` with `screen` and, when the App could take one, `image`: a JPEG picture of
@@ -718,6 +776,7 @@ package enum AppMessage: Codable, Sendable {
     /// New clients identify the question and distinguish literal text from selected options.
     case taskReply(
         id: String, revision: Int, answer: String?, questionID: UUID? = nil, replyKind: TaskReplyKind? = nil)
+    case taskSteer(id: String, revision: Int, steeringID: String, requestID: String, text: String, image: Data? = nil)
     /// The Mac woke from sleep: a checkpoint for waiting tasks.
     case systemWoke
     /// Continue the task's saved agent conversation in that agent's own app; answered with
@@ -728,12 +787,12 @@ package enum AppMessage: Codable, Sendable {
     case dictationModelsChanged
 
     private enum Key: String, CodingKey {
-        case type, id, revision, retry, requestID, executor, path, code, model, tuning,
+        case type, id, revision, retry, requestID, executor, path, code, model, tuning, steeringID, text,
             days, kind, language, rating,
             reason, event, answer, capturing, pcm, request, discard, sensitive, systemAudio, card, offset
         case wakeID, questionID, replyKind
         case pending, approved, alwaysAllow
-        case screen, image
+        case screen, image, captureID, sequence, capturedAt, held, allow
     }
     package init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: Key.self)
@@ -762,6 +821,39 @@ package enum AppMessage: Codable, Sendable {
             self = .pageCancel(
                 id: try box.decode(String.self, forKey: .id),
                 revision: try box.decode(Int.self, forKey: .revision))
+        case "voice.session.start":
+            self = .voiceSessionStart(
+                id: try box.decode(String.self, forKey: .id), captureID: try box.decode(String.self, forKey: .captureID)
+            )
+        case "voice.session.finish":
+            self = .voiceSessionFinish(
+                id: try box.decode(String.self, forKey: .id), captureID: try box.decode(String.self, forKey: .captureID)
+            )
+        case "voice.session.mute":
+            self = .voiceSessionMute(
+                id: try box.decode(String.self, forKey: .id), captureID: try box.decode(String.self, forKey: .captureID)
+            )
+        case "voice.session.end":
+            self = .voiceSessionEnd(id: try box.decode(String.self, forKey: .id))
+        case "voice.session.hold":
+            self = .voiceSessionHold(
+                captureID: try box.decode(String.self, forKey: .captureID),
+                held: try box.decode(Bool.self, forKey: .held))
+        case "voice.session.control":
+            self = .voiceSessionControl(
+                id: try box.decode(String.self, forKey: .id), requestID: try box.decode(UUID.self, forKey: .requestID),
+                allow: try box.decode(Bool.self, forKey: .allow))
+        case "voice.session.text":
+            self = .voiceSessionText(
+                id: try box.decode(String.self, forKey: .id), requestID: try box.decode(UUID.self, forKey: .requestID),
+                text: try box.decode(String.self, forKey: .text))
+        case "voice.session.frame":
+            self = .voiceSessionFrame(
+                captureID: try box.decode(String.self, forKey: .captureID),
+                sequence: try box.decode(Int.self, forKey: .sequence),
+                capturedAt: try box.decode(Double.self, forKey: .capturedAt),
+                screen: try box.decodeIfPresent(TaskScreen.self, forKey: .screen),
+                image: try box.decodeIfPresent(Data.self, forKey: .image))
         case "capture.start":
             self =
                 switch try box.decode(String.self, forKey: .kind) {
@@ -840,6 +932,14 @@ package enum AppMessage: Codable, Sendable {
                 answer: try box.decodeIfPresent(String.self, forKey: .answer),
                 questionID: try box.decodeIfPresent(UUID.self, forKey: .questionID),
                 replyKind: try box.decodeIfPresent(TaskReplyKind.self, forKey: .replyKind))
+        case "task.steer":
+            self = .taskSteer(
+                id: try box.decode(String.self, forKey: .id),
+                revision: try box.decode(Int.self, forKey: .revision),
+                steeringID: try box.decode(String.self, forKey: .steeringID),
+                requestID: try box.decode(String.self, forKey: .requestID),
+                text: try box.decode(String.self, forKey: .text),
+                image: try box.decodeIfPresent(Data.self, forKey: .image))
         case "system.woke": self = .systemWoke
         case "task.openSession": self = .taskOpenSession(id: try box.decode(String.self, forKey: .id))
         case "models.intent.changed": self = .intentModelChanged
@@ -862,6 +962,42 @@ package enum AppMessage: Codable, Sendable {
             try box.encode("page.cancel", forKey: .type)
             try box.encode(id, forKey: .id)
             try box.encode(revision, forKey: .revision)
+        case .voiceSessionStart(let id, let captureID):
+            try box.encode("voice.session.start", forKey: .type)
+            try box.encode(id, forKey: .id)
+            try box.encode(captureID, forKey: .captureID)
+        case .voiceSessionFinish(let id, let captureID):
+            try box.encode("voice.session.finish", forKey: .type)
+            try box.encode(id, forKey: .id)
+            try box.encode(captureID, forKey: .captureID)
+        case .voiceSessionMute(let id, let captureID):
+            try box.encode("voice.session.mute", forKey: .type)
+            try box.encode(id, forKey: .id)
+            try box.encode(captureID, forKey: .captureID)
+        case .voiceSessionEnd(let id):
+            try box.encode("voice.session.end", forKey: .type)
+            try box.encode(id, forKey: .id)
+        case .voiceSessionHold(let captureID, let held):
+            try box.encode("voice.session.hold", forKey: .type)
+            try box.encode(captureID, forKey: .captureID)
+            try box.encode(held, forKey: .held)
+        case .voiceSessionControl(let id, let requestID, let allow):
+            try box.encode("voice.session.control", forKey: .type)
+            try box.encode(id, forKey: .id)
+            try box.encode(requestID, forKey: .requestID)
+            try box.encode(allow, forKey: .allow)
+        case .voiceSessionText(let id, let requestID, let text):
+            try box.encode("voice.session.text", forKey: .type)
+            try box.encode(id, forKey: .id)
+            try box.encode(requestID, forKey: .requestID)
+            try box.encode(text, forKey: .text)
+        case .voiceSessionFrame(let captureID, let sequence, let capturedAt, let screen, let image):
+            try box.encode("voice.session.frame", forKey: .type)
+            try box.encode(captureID, forKey: .captureID)
+            try box.encode(sequence, forKey: .sequence)
+            try box.encode(capturedAt, forKey: .capturedAt)
+            try box.encodeIfPresent(screen, forKey: .screen)
+            try box.encodeIfPresent(image, forKey: .image)
         case .openHootTaskStart(let id):
             try box.encode("capture.start", forKey: .type)
             try box.encode("task", forKey: .kind)
@@ -957,6 +1093,14 @@ package enum AppMessage: Codable, Sendable {
             try box.encodeIfPresent(answer, forKey: .answer)
             try box.encodeIfPresent(questionID, forKey: .questionID)
             try box.encodeIfPresent(kind, forKey: .replyKind)
+        case .taskSteer(let id, let revision, let steeringID, let requestID, let text, let image):
+            try box.encode("task.steer", forKey: .type)
+            try box.encode(id, forKey: .id)
+            try box.encode(revision, forKey: .revision)
+            try box.encode(steeringID, forKey: .steeringID)
+            try box.encode(requestID, forKey: .requestID)
+            try box.encode(text, forKey: .text)
+            try box.encodeIfPresent(image, forKey: .image)
         case .systemWoke: try box.encode("system.woke", forKey: .type)
         case .taskOpenSession(let id):
             try box.encode("task.openSession", forKey: .type)

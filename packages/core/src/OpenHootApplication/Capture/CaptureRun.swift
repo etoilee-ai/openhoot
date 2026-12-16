@@ -7,6 +7,7 @@ import OpenHootSupport
 enum CaptureKind: Equatable {
     /// One request to OpenHoot (docs/design/core/behavior.md, 语音任务).
     case openHootTask
+    case voiceSession
     /// Text for the App to type: transcription only.
     case dictation
 }
@@ -42,6 +43,8 @@ final class CaptureRun {
     /// The App cancelled this dictation: its audio is transcribed no further and nothing is
     /// polished.
     var discarded = false
+    /// Explicit handoff can finish an utterance early. Esc or mute never opens this buffer.
+    var voiceTail: [SpeechToken]?
     /// Closed sentences already sent to the App as final transcripts.
     var sentSentences = 0
     var openHootTask: Bool { kind == .openHootTask }

@@ -31,6 +31,8 @@ package struct ExecutorSettings: Codable, Equatable, Sendable {
 
     package var schema = 1
     package var preferred: ExecutorID?
+    /// Older configurations can have an installed agent without an explicit preference.
+    var taskExecutor: ExecutorID { preferred ?? .codex }
     /// Only explicit task-model choices. Older files inherit the environment or the product default.
     package var taskModels: [String: String]?
     package var taskTuning: [String: ExecutorTaskTuning]?

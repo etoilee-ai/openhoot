@@ -15,6 +15,96 @@ import XCTest
 
 @MainActor
 final class ConnectorExecutionTests: XCTestCase {
+    func testSessionRelayUsesTheEmbeddedMacToolAndChecksAccessAgainAfterApproval() async throws {
+        let connection = UUID()
+        let server = MCPServerBinding(
+            name: "openhoot_computer_use", displayName: "OpenHoot Computer Use", connectorID: .official("computer-use"),
+            connectionID: connection, transport: .http(url: URL(string: "http://127.0.0.1:1234/local")!, headers: [:]))
+        let access = AgentConnectorAccess(servers: [server])
+        func message(_ tool: String) -> Data {
+            Data(#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"\#(tool)","arguments":{}},"id":1}"#.utf8)
+        }
+        let read = await MCPHeaderRelay.reviewVoiceCall(message("inspect"), access: access) { _, _, _ in
+            XCTFail("A read does not ask to control the Mac")
+            return false
+        }
+        guard case .forward = read else { return XCTFail("Read unavailable") }
+        let rejected = await MCPHeaderRelay.reviewVoiceCall(message("gesture"), access: access) { tool, id, _ in
+            XCTAssertEqual(id, connection)
+            XCTAssertEqual(tool, "gesture")
+            return false
+        }
+        guard case .respond(let refusal) = rejected else { return XCTFail("Forwarded after denial") }
+        XCTAssertTrue(String(decoding: refusal.data, as: UTF8.self).contains("No action sent"))
+        let unknown = await MCPHeaderRelay.reviewVoiceCall(message("other"), access: access) { _, _, _ in
+            XCTFail("Unregistered tool")
+            return true
+        }
+        guard case .respond = unknown else { return XCTFail("Unknown tool reached relay") }
+        let permitted = await MCPHeaderRelay.reviewVoiceCall(message("act"), access: access) { _, _, _ in true }
+        guard case .forward(let forwarded, _) = permitted else { return XCTFail("Missing approved call") }
+        XCTAssertEqual(forwarded, message("act"))
+        let revoked = await MCPHeaderRelay.reviewVoiceCall(message("computer_commands"), access: access) { _, _, _ in
+            access.revoke()
+            return true
+        }
+        guard case .respond = revoked else { return XCTFail("Revoked call reached relay") }
+    }
+
+    func testSpeechDraftRelayChecksExactNavigationArgumentsBeforeForwarding() async throws {
+        let server = computerUse()
+        let access = AgentConnectorAccess(servers: [server])
+        func message(_ args: String, name: String = "act") -> Data {
+            Data(
+                #"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"\#(name)","arguments":\#(args)},"id":1}"#
+                    .utf8)
+        }
+        let valid = #"{"draft":7,"element":"e1","action":"scroll_to"}"#
+        let accepted = await MCPHeaderRelay.reviewVoiceCall(message(valid), access: access) { name, id, draft in
+            XCTAssertEqual(name, "act")
+            XCTAssertEqual(id, server.connectionID)
+            XCTAssertEqual(draft, 7)
+            return draft == 7
+        }
+        guard case .forward = accepted else { return XCTFail("Valid navigation blocked") }
+        for invalid in [
+            message(valid, name: "type_text"),
+            message(valid.replacingOccurrences(of: "scroll_to", with: "press")),
+            message(valid.replacingOccurrences(of: "7", with: "true")),
+            message(valid.replacingOccurrences(of: "7", with: "0")),
+            message(valid.replacingOccurrences(of: "7", with: "7.5")),
+            message(#"{"draft":7,"element":"e1","action":"scroll_to","value":"hey"}"#),
+            message(#"{"draft":7,"element":"e1","action":"scroll_to","approval":"other"}"#),
+            message(#"{"draft":7,"action":"scroll_to"}"#),
+        ] {
+            let denied = await MCPHeaderRelay.reviewVoiceCall(invalid, access: access) { _, _, _ in
+                XCTFail("Malformed draft reached the permission prompt")
+                return true
+            }
+            guard case .respond = denied else { return XCTFail("Invalid navigation forwarded") }
+        }
+    }
+
+    func testOnlySentDraftPicturesAreDeduplicatedAndFinalStillHasRecentHistory() {
+        let access = AgentConnectorAccess(servers: [computerUse()])
+        let frames = VoiceInput.FrameAccess()
+        let screen = TaskScreen(app: "Example", bundleID: nil, window: "Window", focused: nil, selection: nil)
+        let a = Data([255, 216, 255, 1, 255, 217])
+        let b = Data([255, 216, 255, 2, 255, 217])
+        func content(_ stage: VoiceInput.Stage, _ pictures: [Data]) -> [Data] {
+            let snapshots = pictures.map { VoiceInput.Frame(capturedAt: 1000, screen: screen, image: $0) }
+            return VoiceInput(revision: 1, text: "Read", frames: snapshots, frameAccess: frames, stage: stage)
+                .content(access: access, now: 1001).pictures
+        }
+        XCTAssertEqual(content(.preview(1), [a]), [a])
+        XCTAssertEqual(content(.preview(1), [a]), [])
+        XCTAssertEqual(content(.preview(1), [a, b]), [b])
+        XCTAssertEqual(content(.settled(1), [a, b]), [a, b])
+        XCTAssertEqual(content(.preview(4), [b]), [b])
+        frames.revoke()
+        XCTAssertEqual(content(.settled(4), [b]), [])
+    }
+
     private let projects = [
         FixtureProject(id: 17, name: "Alpha", organizationName: "Example"),
         FixtureProject(id: 29, name: "Beta", organizationName: "Example"),

@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon.HIToolbox
 import Foundation
 import OpenHootConnectorContracts
 
@@ -256,7 +257,18 @@ final class AppElements: @unchecked Sendable {
     private static let clippingRoles: Set<String> = ["AXScrollArea", "AXWebArea"]
     private static let enhancedInterface = "AXEnhancedUserInterface"
 
-    private let queue = DispatchQueue(label: "openhoot.computer-use", qos: .userInitiated)
+    /// Keep blocking Accessibility calls on their own serial queue and in the calling task,
+    /// so a nonescaping access check can run immediately before a write and see cancellation.
+    private actor ElementQueue {
+        private let queue = DispatchSerialQueue(label: "openhoot.computer-use", qos: .userInitiated)
+        nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+        func run<T: Sendable>(_ body: @Sendable () throws -> T) throws -> T {
+            try body()
+        }
+    }
+
+    private let queue = ElementQueue()
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     // Touched only on `queue`.
     private var elements: [String: AXUIElement] = [:]
@@ -271,10 +283,8 @@ final class AppElements: @unchecked Sendable {
     /// Text areas read before, whose value `node` leaves out.
     private var textAreas: Set<ElementKey> = []
 
-    func run<T: Sendable>(_ body: @escaping @Sendable (AppElements) throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try body(self) }) }
-        }
+    func run<T: Sendable>(_ body: @Sendable (AppElements) throws -> T) async throws -> T {
+        try await queue.run { try body(self) }
     }
 
     // MARK: Reading
@@ -496,9 +506,9 @@ final class AppElements: @unchecked Sendable {
     }
 
     /// The text that would match `text` in the working window, for `wait_for`.
-    func windowShows(pid: pid_t, appName: String, text: String) throws -> Bool {
-        try !find(pid: pid, appName: appName, text: text, kind: nil, max: 1, menus: false).matches
-            .isEmpty
+    func windowShows(pid: pid_t, appName: String, text: String, absent: Bool = false) throws -> Bool {
+        let result = try find(pid: pid, appName: appName, text: text, kind: nil, max: 1, menus: false)
+        return absent ? result.complete && result.matches.isEmpty : !result.matches.isEmpty
     }
 
     func selectedText(pid: pid_t) -> String? {
@@ -518,6 +528,28 @@ final class AppElements: @unchecked Sendable {
     func window(of focused: AXUIElement, pid: pid_t) -> (title: String?, frame: CGRect?)? {
         guard let window = element(focused, kAXWindowAttribute), owner(of: window) == pid else { return nil }
         return (string(window, kAXTitleAttribute), node(window)?.frame)
+    }
+
+    func visualWindow(pid: pid_t, appName: String) throws -> (title: String?, frame: CGRect) {
+        let app = AXUIElementCreateApplication(pid)
+        let window = try focusedWindow(app, name: appName)
+        guard pid != ownPID, !focus(pid: pid).secure, let frame = node(window)?.frame, !frame.isEmpty else {
+            throw DesktopView.stale
+        }
+        return (string(window, kAXTitleAttribute), frame)
+    }
+
+    func checkGesture(_ gesture: DesktopGesture, pid: pid_t) throws {
+        let app = AXUIElementCreateApplication(pid)
+        let window = try focusedWindow(app, name: "")
+        let system = AXUIElementCreateSystemWide()
+        for point in gesture.endpoints {
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+                let hit, owner(of: hit) == pid, string(hit, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+                CFEqual(hit, window) || element(hit, kAXWindowAttribute).map({ CFEqual($0, window) }) == true
+            else { throw DesktopView.stale }
+        }
     }
 
     func windowTitle(pid: pid_t) -> String? {
@@ -629,14 +661,41 @@ final class AppElements: @unchecked Sendable {
 
     // MARK: Acting
 
-    func perform(_ ref: String, action: String, value: String?) throws -> ElementOutcome {
+    func scrollDuringSpeech(_ expected: ElementTarget, check: LocalAccessCheck) throws {
+        try check()
+        let pid = expected.pid
+        let ref = expected.element.ref
+        let current = try target(ref)
+        try expected.validate(current)
+        let item = try resolve(ref)
+        let application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, Self.messagingTimeout)
+        guard !current.secure, !focus(pid: pid).secure,
+            let window = element(item, kAXWindowAttribute),
+            let focused = element(application, kAXFocusedWindowAttribute), CFEqual(window, focused),
+            bool(application, kAXFrontmostAttribute) == true, !IsSecureEventInputEnabled()
+        else { throw ActInterruption.guidance }
+        try check()
+        let status = AXUIElementPerformAction(item, "AXScrollToVisible" as CFString)
+        guard status == .success else {
+            throw LocalToolError("Scroll could not be confirmed. Inspect the window before continuing.")
+        }
+    }
+
+    func perform(
+        _ expected: ElementTarget, action: String, value: String?, check: LocalAccessCheck
+    ) throws -> ElementOutcome {
+        try check()
+        ready(expected.pid)
+        try check()
+        let ref = expected.element.ref
+        let current = try target(ref)
+        try expected.validate(current)
         let element = try resolve(ref)
-        ready(owner(of: element))
-        let name = describe(element)?.line ?? ref
-        var names: CFArray?
-        AXUIElementCopyActionNames(element, &names)
-        let actions = (names as? [String]) ?? []
+        let name = current.element.line
+        let actions = current.actions
         func run(_ action: String) throws {
+            try check()
             let status = AXUIElementPerformAction(element, action as CFString)
             // Electron and web content often finish the action yet report cannotComplete.
             guard status == .success || status == .cannotComplete else {
@@ -655,11 +714,13 @@ final class AppElements: @unchecked Sendable {
                 try run(other)
                 return .done("Pressed \(name).")
             }
-            guard let frame = node(element)?.frame, !frame.isEmpty else {
+            guard let point = expected.center else {
                 throw LocalToolError("\(name) cannot be pressed and has no position to click.")
             }
-            return .click(CGPoint(x: frame.midX, y: frame.midY))
+            try expected.validate(current, clickAt: point)
+            return .click(point)
         case "focus":
+            try check()
             try set(element, kAXFocusedAttribute, kCFBooleanTrue, name: name)
             return .done("Focused \(name).")
         case "set_value":
@@ -667,11 +728,17 @@ final class AppElements: @unchecked Sendable {
             if string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole {
                 throw LocalToolError("OpenHoot does not fill in password fields.")
             }
+            try check()
             try set(element, kAXValueAttribute, value as CFString, name: name)
+            func checkAfterWrite() throws {
+                do { try check() } catch is ActInterruption { throw ActInterruption.valueSubmitted }
+            }
             // Chromium sends a web field's new value with the next focus change, and a hidden window
             // has no other; moving the focus to the page and back to the field makes it send the value.
             if let page = webArea(containing: element) {
+                try checkAfterWrite()
                 AXUIElementSetAttributeValue(page, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                try checkAfterWrite()
                 AXUIElementSetAttributeValue(
                     element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             }
@@ -681,6 +748,7 @@ final class AppElements: @unchecked Sendable {
             var shown = self.value(element, role: role, limit: value.count + 1) == wanted
             for _ in 0..<12 where !shown {
                 Thread.sleep(forTimeInterval: 0.05)
+                try checkAfterWrite()
                 shown = self.value(element, role: role, limit: value.count + 1) == wanted
             }
             guard shown else {
@@ -695,6 +763,7 @@ final class AppElements: @unchecked Sendable {
                 == .success,
                 settable.boolValue
             {
+                try check()
                 try set(element, kAXSelectedAttribute, kCFBooleanTrue, name: name)
                 return .done("Selected \(name).")
             }
@@ -702,7 +771,7 @@ final class AppElements: @unchecked Sendable {
                 try run("AXPick")
                 return .done("Selected \(name).")
             }
-            return try perform(ref, action: "press", value: nil)
+            return try perform(expected, action: "press", value: nil, check: check)
         case "show_menu":
             try run(kAXShowMenuAction)
             return .done(
@@ -719,22 +788,35 @@ final class AppElements: @unchecked Sendable {
     /// Types at the cursor of the app's focused element through Accessibility, replacing its selection.
     /// Native text fields take it with the app in the background. Web content is left to pasting: it can
     /// show text this way that the page's own script never sees.
-    func insert(_ text: String, pid: pid_t) -> FieldTyping {
+    func checkFocus(pid: pid_t, expected: String?) throws {
+        let current = focus(pid: pid)
+        guard holdsFocus(pid: pid), !current.secure, current.element?.ref == expected else {
+            throw LocalToolError("The focused field changed. Observe again before entering text.")
+        }
+    }
+
+    func insert(_ text: String, pid: pid_t, expected: String, check: LocalAccessCheck) throws -> FieldTyping {
         ready(pid)
+        try checkFocus(pid: pid, expected: expected)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
         guard let field = element(app, kAXFocusedUIElementAttribute) else { return .unsupported }
-        return insert(text, into: field, when: { true })
+        return try insert(text, into: field) {
+            guard ref(for: field) == expected else { throw ActInterruption.changed(expected) }
+            try checkFocus(pid: pid, expected: expected)
+            try check()
+            return true
+        }
     }
 
     /// The caller supplies the exact control and can recheck it after the blocking metadata reads.
-    func insert(_ text: String, into field: AXUIElement, when verified: () -> Bool) -> FieldTyping {
+    func insert(_ text: String, into field: AXUIElement, when verified: () throws -> Bool) rethrows -> FieldTyping {
         let typed = text.utf16.count
         guard string(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
             field.isAttributeSettable(kAXSelectedTextAttribute), case .native = ancestry(of: field),
             let length = textLength(field), length <= Int.max - typed, let selection = selectedRange(field),
             selection.location >= 0, selection.length >= 0, selection.length <= length,
-            selection.location <= length - selection.length, verified()
+            selection.location <= length - selection.length, try verified()
         else { return .unsupported }
         let status = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString)
         return .result(
@@ -775,7 +857,9 @@ final class AppElements: @unchecked Sendable {
 
     /// The app and element at a screen point, so a click lands only where it was meant to, and the agent
     /// learns what covers it otherwise. OpenHoot's own elements are not described.
-    func covering(_ point: CGPoint) -> (pid: pid_t, element: AppElement?)? {
+    func covering(_ point: CGPoint, target expected: ElementTarget) throws -> (pid: pid_t, element: AppElement?)? {
+        let ref = expected.element.ref
+        try expected.validate(target(ref), clickAt: point)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, Self.messagingTimeout)
         var hit: AXUIElement?
@@ -784,6 +868,18 @@ final class AppElements: @unchecked Sendable {
                 == .success, let hit
         else { return nil }
         let pid = owner(of: hit)
+        if pid == expected.pid {
+            let intended = try resolve(ref)
+            if CFEqual(hit, intended) { return (pid, expected.element) }
+            // A control's own label or icon can be under its center. A different control in
+            // the very same window must not receive the click.
+            if let role = string(hit, kAXRoleAttribute), [kAXStaticTextRole, kAXImageRole].contains(role),
+                let parent = element(hit, kAXParentAttribute), CFEqual(parent, intended)
+            {
+                return (pid, expected.element)
+            }
+            throw ActInterruption.changed(ref)
+        }
         return (pid, pid == ownPID ? nil : describe(hit))
     }
 

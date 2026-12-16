@@ -12,6 +12,21 @@ final class DetectionWorkflow {
     private let detector: any TaskDetecting
     private let ledger: TaskLedger
     private let cancellationEvidence: CancellationEvidence
+    private let voiceExecutor: (any TaskExecuting)?
+    private struct Target {
+        let id: String
+        let revision: Int
+        let turn: String?
+        let running: Bool
+    }
+    private var originalTargets: [Target] = []
+    private var preparation: Task<Void, Never>?
+    private var deliveringGuidance = false
+    private(set) var guidedTaskID: String?
+    private var stoppedAt: ContinuousClock.Instant?
+    private var finalizedAt: ContinuousClock.Instant?
+    private var routedAt: ContinuousClock.Instant?
+    private var voiceRoute: String?
     private let taskContexts: () -> [TaskContext]
     private var captureID = UUID().uuidString.lowercased()
     private let transcriptChanged: () -> Void
@@ -83,6 +98,7 @@ final class DetectionWorkflow {
     private var detectorTask: Task<Void, Never>?
     private var detectionRequest: (id: UUID, rows: [TaskRevision])?
     private var finalDrainID: UUID?
+    private var drainWaiter: CheckedContinuation<Void, Never>?
     private var finalDrainDeadline: Task<Void, Never>?
     private var lastWords = ""
     private var wordChangedAt = 0.0
@@ -90,6 +106,7 @@ final class DetectionWorkflow {
     init(
         config: Configuration, detector: any TaskDetecting, ledger: TaskLedger,
         cancellationEvidence: CancellationEvidence,
+        voiceExecutor: (any TaskExecuting)? = nil,
         taskContexts: @escaping () -> [TaskContext],
         transcriptChanged: @escaping () -> Void,
         errorChanged: @escaping (CoreProblem?) -> Void,
@@ -104,6 +121,7 @@ final class DetectionWorkflow {
         self.detector = detector
         self.ledger = ledger
         self.cancellationEvidence = cancellationEvidence
+        self.voiceExecutor = voiceExecutor
         self.taskContexts = taskContexts
         self.transcriptChanged = transcriptChanged
         self.errorChanged = errorChanged
@@ -117,12 +135,22 @@ final class DetectionWorkflow {
     }
 
     var diagnostics: [String: Any] {
-        [
+        var result: [String: Any] = [
             "hedgeMs": config.detectorHedge * 1000, "timeoutMs": config.detectorTimeout * 1000,
             "historyMessages": conversation.frames.count, "confirmedSentences": assembler.sentences.count,
             "coveredSentences": covered, "inFlight": detectionRequest != nil,
             "queued": false,
         ]
+        // Times start at the request to close the microphone. They exclude the acoustic
+        // pause before that request and any agent work after dispatch.
+        if let stoppedAt, let finalizedAt, let voiceRoute {
+            result["voiceRoute"] = voiceRoute
+            result["finalizeMs"] = Int((finalizedAt - stoppedAt) / .milliseconds(1))
+            if let routedAt {
+                result["routeMs"] = Int((routedAt - finalizedAt) / .milliseconds(1))
+            }
+        }
+        return result
     }
     /// The same fields before any capture has started.
     static func idleDiagnostics(_ config: Configuration) -> [String: Any] {
@@ -145,7 +173,15 @@ final class DetectionWorkflow {
     }
 
     func reset(captureID: String) {
+        finishPreparation()
+        guidedTaskID = nil
+        stoppedAt = nil
+        finalizedAt = nil
+        routedAt = nil
+        voiceRoute = nil
         self.captureID = captureID
+        originalTargets = []
+        deliveringGuidance = false
         wake = WakeAcknowledgement()
         openHootTask = nil
         openHootTaskDiscarded = false
@@ -176,7 +212,7 @@ final class DetectionWorkflow {
 
     func ledgerChanged(_ task: TaskRecord? = nil) {
         conversation.synchronize(taskContexts(), captureID: captureID, changed: task)
-        guard let pending = detectionRequest, pending.rows != ledgerRevisionSignature else {
+        guard !deliveringGuidance, let pending = detectionRequest, pending.rows != ledgerRevisionSignature else {
             return
         }
         invalidateDetection()
@@ -185,6 +221,7 @@ final class DetectionWorkflow {
         }
     }
     func beginStopping() {
+        if openHootTask != nil { stoppedAt = .now }
         cancelWake()
         capture = "stopping"
         invalidateDetection(preservingCompleted: false)
@@ -196,6 +233,11 @@ final class DetectionWorkflow {
     }
     /// Starts listening for a spoken task; the App sounds and shows it as a wake.
     func beginOpenHootTask() {
+        // Bind before the first word. A replacement task or turn must never inherit a correction.
+        originalTargets = liveTargets
+        if detector.configured, !(originalTargets.count == 1 && originalTargets.first?.turn != nil) {
+            preparation = Task { [detector] in await detector.prepareSpokenTask() }
+        }
         let said = (assembler.sentences + assembler.tail).reduce(0) {
             $0 + TaskLedger.words($1.text).count
         }
@@ -208,11 +250,17 @@ final class DetectionWorkflow {
         publishWakeState()
         heard(id)
     }
+    private func finishPreparation() {
+        preparation?.cancel()
+        preparation = nil
+    }
+
     /// Esc on a spoken task (owner 2026-12-05): the detection in flight is dropped with its answer,
     /// and the final drain, the dispatch of unplaced words and the outcome are skipped.
     func discardOpenHootTask() {
         guard openHootTask != nil else { return }
         openHootTaskDiscarded = true
+        finishPreparation()
         generation += 1
         cancelWake()
         invalidateDetection(preservingCompleted: false)
@@ -229,6 +277,16 @@ final class DetectionWorkflow {
         guard let openHootTask, !openHootTask.dispatched, !openHootTaskPlaced, !openHootTaskDiscarded, !closing
         else { return }
         guard let update = Self.unplacedRequest(openHootTaskWords) else { return }
+        // A failed classifier cannot turn a possible change of direction into a second agent.
+        if originalTargets.contains(where: { $0.turn != nil }) {
+            guidanceProblem(.unavailable)
+            return
+        }
+        voiceRoute = "fallback"
+        startSpokenRequest(update, wakeID: openHootTask.id)
+    }
+
+    private func startSpokenRequest(_ update: TaskUpdate, wakeID: String) {
         let context = TaskTranscriptContext(
             meetingID: captureID, sentences: assembler.sentences, provisional: assembler.tail,
             quote: update.quote)
@@ -241,10 +299,11 @@ final class DetectionWorkflow {
                 ledger.setScreen(screen(openHootTaskScreen, for: id), for: id)
             }
             if !applied.isEmpty { self.openHootTask?.dispatched = true }
-            effects(applied, nil, openHootTask.id)
+            effects(applied, nil, wakeID)
         } catch {
-            // The ledger is full: the problem stays the detector's, and the island says nothing was
-            // dispatched.
+            detectorError = CoreProblem(
+                "detect.updates_skipped", ["count": "1"], text: "无法创建语音任务。")
+            errorChanged(detectorError)
         }
     }
     private var openHootTaskWords: String {
@@ -296,6 +355,8 @@ final class DetectionWorkflow {
         return openHootTask
     }
     func endCapture() {
+        if finalizedAt != nil { routedAt = .now }
+        finishPreparation()
         openHootTask = nil
         openHootTaskHeld = false
         openHootTaskEndedAtPause = false
@@ -307,6 +368,7 @@ final class DetectionWorkflow {
         capture = "off"
     }
     func shutdown() {
+        finishPreparation()
         openHootTask = nil
         openHootTaskScreen = nil
         cancelWake()
@@ -319,6 +381,8 @@ final class DetectionWorkflow {
     }
     func drain() async {
         guard !openHootTaskDiscarded else { return }
+        finalizedAt = .now
+        voiceRoute = hasOpenHootTaskRequest ? "classified" : "empty"
         let drainID = UUID()
         finalDrainID = drainID
         // Stopping cancels old recovery waits, but retains the final transcript drain. The
@@ -343,7 +407,7 @@ final class DetectionWorkflow {
             let before = covered
             guard requestDetection() else { break }
             while detectionRequest != nil, finalDrainID == drainID, !closing {
-                try? await Task.sleep(for: .milliseconds(10))
+                await withCheckedContinuation { drainWaiter = $0 }
             }
             if covered == before { break }
         } while covered < assembler.sentences.count && finalDrainID == drainID && !closing
@@ -467,9 +531,15 @@ final class DetectionWorkflow {
     }
     func invalidateDetection(preservingCompleted: Bool = true) {
         detectionRequest = nil
+        wakeDrain()
         detectorTask?.cancel()
         detectorTask = nil
         detector.cancel(preservingCompleted: preservingCompleted)
+    }
+    private func wakeDrain() {
+        let waiter = drainWaiter
+        drainWaiter = nil
+        waiter?.resume()
     }
     @discardableResult
     private func requestDetection() -> Bool {
@@ -498,6 +568,8 @@ final class DetectionWorkflow {
             addressed: Self.spoken(carried))
         trailing.judgeFrom = covered + 1
         trailing.openHootTask = true
+        let turns = originalTargets.filter { $0.turn != nil }.map(\.id)
+        if !turns.isEmpty { trailing.steerableTaskIDs = turns }
         trailing.screen = openHootTaskScreen.map(Self.detectionScreen)
         let requestScreen = openHootTaskScreen
         let requestID = UUID()
@@ -514,8 +586,10 @@ final class DetectionWorkflow {
                     self.detectionRequest = nil
                     self.detectorTask = nil
                 }
+                self.wakeDrain()
             }
             // A stop or newer revision can withdraw this request before its queued task starts.
+            await preparation?.value
             guard !Task.isCancelled, detectionRequest?.id == requestID else { return }
             do {
                 let updates = try await RequestTrace.$captureID.withValue(captureID) {
@@ -535,6 +609,31 @@ final class DetectionWorkflow {
                 // must not invalidate this batch while external revisions invalidate pending work.
                 // Validate every response shape before applying ledger updates.
                 let shown = (openHootTask?.id == requestOpenHootTask ? openHootTaskScreen : nil) ?? requestScreen
+                if let guidance = updates.first(where: { $0.action == "steer" }) {
+                    voiceRoute = "classified-steer"
+                    // A correction is exclusive. A conflicting create, guessed ID or synthetic
+                    // quote never starts work. The executor receives only the original speech.
+                    openHootTaskPlaced = true
+                    let quote = TaskLedger.words(guidance.quote)
+                    let target = originalTargets.first { $0.id == guidance.id && $0.turn != nil }
+                    if updates.count == 1, covered == 0, through == assembler.sentences.count,
+                        let target, guidance.origin == "user", !quote.isEmpty,
+                        TaskLedger.words(openHootTaskWords) == quote
+                    {
+                        await guide(target, text: openHootTaskWords)
+                    } else {
+                        guidanceProblem(.unavailable)
+                    }
+                    guard generation == current, detectionRequest?.id == requestID else { return }
+                    covered = assembler.sentences.count
+                    if let id = detector.answeredRequestID {
+                        let accepted = openHootTask?.dispatched == true
+                        detector.reportApplication(
+                            requestID: id, updates: updates, applied: accepted ? 1 : 0, rejected: accepted ? 0 : 1,
+                            tasks: [], elapsedMS: 0, superseded: false)
+                    }
+                    return
+                }
                 let decoded = Self.openHootTaskUpdates(updates, screen: shown?.screen)
                 if !decoded.isEmpty, openHootTask?.id == requestOpenHootTask {
                     openHootTaskPlaced = true
@@ -662,6 +761,43 @@ final class DetectionWorkflow {
 }
 
 extension DetectionWorkflow {
+    private var liveTargets: [Target] {
+        ledger.tasks.compactMap { task in
+            guard task.status == "running" || task.deferred || task.blocker != nil else { return nil }
+            return Target(
+                id: task.id, revision: task.revision, turn: voiceExecutor?.steeringID(for: task),
+                running: task.status == "running")
+        }
+    }
+
+    private func guide(_ target: Target, text: String) async {
+        openHootTaskPlaced = true
+        guard !closing, !superseded, !openHootTaskDiscarded, !Task.isCancelled,
+            let voiceExecutor, let turn = target.turn, let task = ledger.task(target.id),
+            task.revision == target.revision, task.status == "running", task.allowsLocalConnectors,
+            voiceExecutor.steeringID(for: task) == turn, text.utf8.count <= AppMessage.maximumSteerBytes
+        else { return guidanceProblem(.unavailable) }
+        deliveringGuidance = true
+        defer { deliveringGuidance = false }
+        let outcome = await voiceExecutor.steer(task, steeringID: turn, text: text, image: nil)
+        guard !openHootTaskDiscarded, !closing, !Task.isCancelled else { return }
+        if outcome == .accepted {
+            guidedTaskID = target.id
+            openHootTask?.dispatched = true
+        } else {
+            guidanceProblem(outcome)
+        }
+    }
+
+    private func guidanceProblem(_ outcome: TaskSteerOutcome) {
+        openHootTaskPlaced = true
+        detectorError =
+            outcome == .unconfirmed
+            ? CoreProblem("detect.guidance_unconfirmed", text: "原任务是否收到改动尚不确定，请先检查任务进度。")
+            : CoreProblem("detect.guidance_unavailable", text: "无法把改动交给原任务，请先检查任务进度。")
+        errorChanged(detectorError)
+    }
+
     /// The screen as the detector reads it: text only. The picture goes to the agent alone, so an
     /// input task is not slowed by it.
     static func detectionScreen(_ shown: OpenHootTaskScreen) -> DetectionFrame.Screen {

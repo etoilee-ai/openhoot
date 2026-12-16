@@ -42,20 +42,25 @@ enum Clipboard {
 
     /// Copies the focused app's selection with ⌘C and returns the clipboard to the person at once.
     /// Nil when the app put nothing on the clipboard within `timeout`.
-    static func copySelection(timeout: Duration = .seconds(1)) async -> (
+    static func copySelection(
+        timeout: Duration = .seconds(1), check: @MainActor @Sendable () throws -> Void
+    ) async throws -> (
         text: String?, html: String?
     )? {
         let board = NSPasteboard.general
         let saved = snapshot(from: .general).items
         let before = board.changeCount
+        try check()
         post(command: kVK_ANSI_C)
         let deadline = ContinuousClock.now + timeout
         while board.changeCount == before, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(25))
+            try check()
         }
         guard board.changeCount != before else { return nil }
         // Some apps clear the clipboard and then write it in a second step.
-        try? await Task.sleep(for: .milliseconds(60))
+        try await Task.sleep(for: .milliseconds(60))
+        try check()
         let copied = (text: board.string(forType: .string), html: board.string(forType: .html))
         restore(saved, ifUnchangedSince: board.changeCount, clearIfEmpty: true)
         return copied

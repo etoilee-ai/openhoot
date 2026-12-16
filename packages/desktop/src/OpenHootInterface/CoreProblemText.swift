@@ -148,6 +148,15 @@ package enum CoreProblemText {
         "detect.updates_skipped": .init(
             chinese: "已跳过 {count} 条无法应用的任务更新",
             english: "Skipped {count} task updates that could not be applied."),
+        "detect.stop_target": .init(
+            chinese: "没能确定要停止哪项任务，请在任务列表中查看。",
+            english: "Couldn’t tell which task to stop. Check your task list."),
+        "detect.guidance_unavailable": .init(
+            chinese: "无法把改动交给原任务。请查看任务进度，再选择要继续的任务。",
+            english: "The original task could not take the change. Check its progress and choose a task to continue."),
+        "detect.guidance_unconfirmed": .init(
+            chinese: "暂时无法确认原任务是否收到改动，请先检查进度，避免重复操作。",
+            english: "Delivery is uncertain. Check progress before repeating your instruction."),
         "detect.failed": .init(
             chinese: "任务识别失败，转写已保留", english: "Task detection failed. The transcript is kept."),
         "storage.task_history_unreadable": .init(

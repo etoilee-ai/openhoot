@@ -10,6 +10,8 @@ struct WindowPicture: Sendable {
     var jpeg: Data
     var width: Int
     var height: Int
+    var windowID: CGWindowID = 0
+    var frame: CGRect = .zero
 }
 
 struct WindowPictureFailure: LocalizedError, Sendable {
@@ -33,6 +35,7 @@ struct WindowPictureFailure: LocalizedError, Sendable {
 enum WindowPictures {
     /// Enough to read a window's text, at a bounded cost to the agent.
     static let longestSide = 1_600
+    static let liveSide = 1_024
     /// A spoken task's picture rides one core message, which holds 1 MiB with its base64.
     static let largestJPEG = 700_000
 
@@ -41,7 +44,8 @@ enum WindowPictures {
     /// The window of `pid` whose frame, in Accessibility's screen points, is `frame`; only the part
     /// at `part` (same coordinates) when given.
     static func take(
-        pid: pid_t, frame: CGRect, title: String?, part: CGRect? = nil, requireUniqueMatch: Bool = false
+        pid: pid_t, frame: CGRect, title: String?, part: CGRect? = nil, requireUniqueMatch: Bool = false,
+        liveSample: Bool = false
     ) async throws -> WindowPicture {
         guard allowed else { throw WindowPictureFailure.notAllowed }
         let content = try await SCShareableContent.excludingDesktopWindows(
@@ -60,6 +64,11 @@ enum WindowPictures {
         let scale = CGFloat(filter.pointPixelScale)
         configuration.width = max(1, Int((window.frame.width * scale).rounded()))
         configuration.height = max(1, Int((window.frame.height * scale).rounded()))
+        if liveSample && part == nil {
+            let sample = fitted(width: configuration.width, height: configuration.height, limit: liveSide)
+            configuration.width = sample.width
+            configuration.height = sample.height
+        }
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
         var image = try await SCScreenshotManager.captureImage(
@@ -71,7 +80,12 @@ enum WindowPictures {
             else { throw WindowPictureFailure.partHidden }
             image = cropped
         }
-        return try encode(image)
+        try Task.checkCancellation()
+        guard allowed else { throw WindowPictureFailure.notAllowed }
+        var picture = try encode(image)
+        picture.windowID = window.windowID
+        picture.frame = window.frame
+        return picture
     }
 
     /// The candidate whose frame is the window's, give or take a few points; a single one with the
@@ -122,10 +136,10 @@ enum WindowPictures {
     }
 
     /// The size a picture is sent at: as taken, or scaled down to `longestSide`.
-    static func fitted(width: Int, height: Int) -> (width: Int, height: Int) {
+    static func fitted(width: Int, height: Int, limit: Int = longestSide) -> (width: Int, height: Int) {
         let longest = max(width, height)
-        guard longest > longestSide else { return (width, height) }
-        let scale = Double(longestSide) / Double(longest)
+        guard longest > limit else { return (width, height) }
+        let scale = Double(limit) / Double(longest)
         return (
             max(1, Int((Double(width) * scale).rounded())),
             max(1, Int((Double(height) * scale).rounded()))

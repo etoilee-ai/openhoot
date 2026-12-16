@@ -31,10 +31,12 @@ extension LocalMCPServer {
         func receipt(_ state: ConnectorActionReceipt.State) -> String {
             ConnectorActionReceipt(connector: id, id: UUID(), state: state).headerValue(isUpdate: false)
         }
-        func completedWrite(_ result: Data) -> LocalMCPResult {
+        func completedWrite(_ result: LocalToolOutput) -> LocalMCPResult {
             // Keep the receipt after a completed write, withholding private results if access was withdrawn.
-            .init(
-                data: (try? check()) != nil ? result : Data(#"{"status":"saved"}"#.utf8), receipt: receipt(.succeeded))
+            guard (try? check()) != nil else {
+                return .init(data: Data(#"{"status":"saved"}"#.utf8), receipt: receipt(.succeeded))
+            }
+            return .init(data: result.data, receipt: receipt(.succeeded), pictures: result.pictures)
         }
         do {
             let args = try tool.arguments(raw)
@@ -54,7 +56,7 @@ extension LocalMCPServer {
             try check()
             switch reviewed {
             case (let mutation, .approved)?:
-                return completedWrite(try await mutation.commit(check))
+                return completedWrite(try await mutation.reviewedOutput(check))
             case (_, .reply(let text))?:
                 let response = ["status": "user_reply", "userReply": text]
                 return .init(data: try JSONEncoder().encode(response))
@@ -64,7 +66,7 @@ extension LocalMCPServer {
                 return .init(data: try JSONEncoder().encode(response))
             case nil:
                 let result = try await device.output(name, args, check: check)
-                if tool.recordsDirectWrite == true { return completedWrite(result.data) }
+                if tool.recordsDirectWrite == true { return completedWrite(.init(data: result.data)) }
                 try check()
                 return .init(data: result.data, pictures: result.pictures)
             }

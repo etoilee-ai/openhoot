@@ -7,7 +7,9 @@ import OpenHootTelemetry
 /// 16 kHz mono s16le, the contract's audio format.
 package enum Wire {
     package static let sampleRate = 16_000.0
-    package static let frameBytes = 3_200  // 100 ms
+    static let bytesPerSecond = 32_000
+    package static let frameBytes = bytesPerSecond / 10  // 100 ms
+    static let voiceFrameBytes = bytesPerSecond / 50  // 20 ms
     package static let format = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true)!
 }
@@ -278,10 +280,11 @@ package final class MicrophoneSource: AudioSource, @unchecked Sendable {
     }
 
     private func receive(_ chunk: MicrophonePCMConverter.Chunk, generation: Int) {
-        guard recovery.accepts(generation), chunk.segmentStart == sampleBoundary.start, let onFrame
+        let segment = sampleBoundary.segment
+        guard recovery.accepts(generation), chunk.segmentStart == segment.start, let onFrame
         else { return }
         meter?.record(chunk.bytes, level: chunk.level)
-        for frame in framer.append(chunk) {
+        for frame in framer.append(chunk, voiceSession: segment.voiceSession) {
             onFrame(frame)
             switch recovery.delivered(frame.bytes, generation: generation) {
             case .none: continue

@@ -32,6 +32,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Drops dictations past 30 days while OpenHoot runs.
     var openHootInputExpiry: Task<Void, Never>?
     private var dictationBar: DictationBarController?
+    let voice = VoiceSessionModel()
+    var sessionMenus: Set<ObjectIdentifier> = []
+    var voiceFrames: Task<Void, Never>?
+    var voiceHeld = false
+    var voiceLocalEscape: Any?
+    private var sleepObserver: NSObjectProtocol?
     /// Whether a capture is on, spoken task or dictation; only a spoken task reaches the island.
     var capturing = false
     /// The capture on is dictation.
@@ -62,7 +68,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private(set) lazy var speechModels = TranscriptionModels(
         home: OpenHootEnvironment.modelHome(ProcessInfo.processInfo.environment, home: openHootHome))
     private(set) lazy var intentModels = IntentModels(home: openHootHome)
-    private let computerUsePresence = ComputerUsePresence()
+    let computerUsePresence = ComputerUsePresence()
     private(set) lazy var connectors = ConnectorLibrary(presence: computerUsePresence)
     /// This launch is still on show. Once onboarding is done, OpenHoot launches onto the island alone,
     /// until it is ready or the user opens the main window.
@@ -94,20 +100,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     var failedAttempts = 0
     /// Identifies the current start request, so a late permission answer or timeout of an older one is ignored.
     var captureGeneration = 0
-    /// The capture whose spoken task read the front window: the island's eyes stay while its capsule
-    /// is up.
-    var screenReadGeneration: Int?
     var taskInputTargets = TaskInputTargets()
     /// The latest spoken task's wake: what its dispatch, input and end carry, so the capsule turning
     /// for its request knows what came of it.
     var openHootTaskWake: String?
     /// The spoken task whose input text is being typed: Esc no longer stops it.
     var typingOpenHootTaskInput: String?
-    /// Until the app sends openHootTaskStart, remember whether the initiating shortcut is held.
+    /// Until the app opens the voice capture, remember whether the initiating shortcut is held.
     var holdOnTaskStart: Bool?
     var coreAcknowledgedCapture = false
-    /// A late state of the discarded dictation must not acknowledge or end the spoken task.
-    var awaitingHandoffWake = false
     private var terminationSignals: [DispatchSourceSignal] = []
     private var languageObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
@@ -171,6 +172,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         model.onRequestEnd = { [sounds] in sounds.play(.end) }
         model.onCancel = { [weak self] id in
             guard let self, !self.resultWindows.cancel(id) else { return }
+            self.computerUsePresence.invalidateActions()
             self.client.send(.taskCancel(id: id))
         }
         model.onReply = { [weak self] in self?.client.send($0) }
@@ -179,6 +181,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.model.resultPhases = phases
             self.model.apply(message)
+            self.updateDesktopControl()
             self.computerUsePresence.tasksRunning(self.model.tasks.contains { $0.status == .running })
         }
         resultWindows.onPhasesChanged = { [weak self] phases in
@@ -243,6 +246,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             actions: connectorActions)
         panel.menu = { [weak self] in self?.hiddenMenu() ?? NSMenu() }
         dictationBar = DictationBarController(model: dictation, meter: meter)
+        connectVoiceSession()
         followCapsule()
 
         // `OPENHOOT_CORE_PORT` only attaches. `OPENHOOT_PORT` is the core's own setting, which a core started
@@ -328,6 +332,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         // Waking from sleep is a checkpoint for waiting tasks: the person is likely back at this
         // Mac, so due questions can be put.
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.endVoice() }
+        }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -484,6 +493,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         connectorActions.dismiss()
         if let languageObserver { NotificationCenter.default.removeObserver(languageObserver) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        endVoice()
         stopSystemDictationAudio(deliverTail: false)
         mainWindow.onboardingFlow.stopPractice()
         captureAudio?.stop()

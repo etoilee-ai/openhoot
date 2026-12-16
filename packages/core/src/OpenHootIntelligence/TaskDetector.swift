@@ -55,6 +55,11 @@ package final class TaskDetector: TaskDetecting {
         }
     }
 
+    package func prepareSpokenTask() async {
+        guard !Task.isCancelled, let model = try? local.get() else { return }
+        await model.prepare()
+    }
+
     package func reset() {
         cancel()
         local = Result { try selectLocal() }

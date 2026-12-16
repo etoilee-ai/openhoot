@@ -11,7 +11,7 @@ extension TaskUpdate {
 
     package init(_ value: [String: Any]) throws {
         guard let action = value["action"] as? String,
-            ["create", "amend", "cancel", "resume"].contains(action),
+            ["create", "amend", "cancel", "resume", "steer"].contains(action),
             let kind = value["kind"] as? String,
             TaskRecord.kinds.contains(kind) || kind == Self.inputKind,
             let origin = value["origin"] as? String, ["user", "catch"].contains(origin),

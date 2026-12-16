@@ -10,6 +10,8 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
     package var ended: Bool
     /// It ended without a complete transcript (the stream failed): nothing should be typed.
     package var failed: Bool
+    /// Confirmed words survived a recognition failure. Useful for editing, unsafe as an instruction.
+    package var incomplete = false
     /// The raw transcript is complete. Keep it until polish finishes.
     package var polishing = false
     /// The original transcript was returned because the chosen polisher could not finish.
@@ -32,7 +34,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
     }
 
     private enum Key: String, CodingKey {
-        case text, unconfirmed, ended, failed, polishing, polishFailed, recognitionMS, polishMS, id
+        case text, unconfirmed, ended, failed, incomplete, polishing, polishFailed, recognitionMS, polishMS, id
     }
 
     package init(from decoder: Decoder) throws {
@@ -45,6 +47,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         recognitionMS = try box.decodeIfPresent(Int.self, forKey: .recognitionMS)
         polishMS = try box.decodeIfPresent(Int.self, forKey: .polishMS)
         failed = try box.decodeIfPresent(Bool.self, forKey: .failed) ?? false
+        incomplete = try box.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
         id = try box.decodeIfPresent(String.self, forKey: .id)
     }
 
@@ -56,6 +59,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         if polishing { try box.encode(true, forKey: .polishing) }
         if polishFailed { try box.encode(true, forKey: .polishFailed) }
         if failed { try box.encode(true, forKey: .failed) }
+        if incomplete { try box.encode(true, forKey: .incomplete) }
         try box.encodeIfPresent(recognitionMS, forKey: .recognitionMS)
         try box.encodeIfPresent(polishMS, forKey: .polishMS)
         try box.encodeIfPresent(id, forKey: .id)

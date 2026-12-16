@@ -100,6 +100,11 @@ extension AppController {
             runtimeLog.record(.clientDisconnected, ["capturing": .bool(capturing)])
         }
         model.setConnected(connected)
+        if !connected {
+            computerUsePresence.invalidateActions()
+            endVoice(tellCore: false)
+        }
+        updateDesktopControl()
         coreConnected = connected
         updateSpokenReplyConnection()
         if !connected {

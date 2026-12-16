@@ -22,6 +22,7 @@ extension AppController {
         func add(_ title: String, items: [(String, Selector, String)]) {
             let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             let submenu = NSMenu(title: title)
+            submenu.delegate = self
             for (label, action, key) in items {
                 submenu.addItem(NSMenuItem(title: label, action: action, keyEquivalent: key))
             }
@@ -65,6 +66,7 @@ extension AppController {
     /// The island context menu retains capture and diagnostics actions.
     func hiddenMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
         func add(_ title: String, _ action: Selector) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
@@ -73,12 +75,22 @@ extension AppController {
         add(L10n.text("打开主界面", "Open main window"), #selector(showMainWindow))
         menu.addItem(.separator())
         let active = capturing || model.core.isCapturing
-        add(
-            active
-                ? L10n.text("说完了，交给 OpenHoot", "Done, hand it to OpenHoot")
-                : ShortcutPurpose.openHootTask.menuTitle(shortcut: model.captureShortcut),
-            #selector(menuToggleCapture))
-        if !active {
+        if voice.open {
+            if !voice.lost {
+                if !voice.muted {
+                    add(L10n.text("说完了，交给 OpenHoot", "Done, hand it to OpenHoot"), #selector(finishVoiceCapture))
+                }
+                add(voice.muted ? L10n.text("恢复聆听", "Unmute") : L10n.text("静音", "Mute"), #selector(toggleVoiceMute))
+            }
+            add(L10n.text("结束语音会话", "End voice session"), #selector(endVoiceFromMenu))
+        } else {
+            add(
+                active
+                    ? L10n.text("说完了，交给 OpenHoot", "Done, hand it to OpenHoot")
+                    : ShortcutPurpose.openHootTask.menuTitle(shortcut: model.captureShortcut),
+                #selector(menuToggleCapture))
+        }
+        if !active, !voice.open, model.core.voiceSession == nil {
             let shortcut = hotkey.problem(for: .openHootInput) == nil ? hotkey.gestureTitle(for: .openHootInput) : nil
             add(ShortcutPurpose.openHootInput.menuTitle(shortcut: shortcut), #selector(startDictation))
         }
@@ -100,5 +112,17 @@ extension AppController {
         if let port = resolvedCorePort, let url = URL(string: "http://127.0.0.1:\(port)/debug") {
             NSWorkspace.shared.open(url)
         }
+    }
+}
+
+extension AppController: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        sessionMenus.insert(ObjectIdentifier(menu))
+        updateDesktopControl()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        sessionMenus.remove(ObjectIdentifier(menu))
+        updateDesktopControl()
     }
 }

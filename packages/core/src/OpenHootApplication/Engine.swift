@@ -32,6 +32,9 @@ package final class CoreEngine {
     let context: CaptureContextWorkflow
     let taskRepository: any TaskRepository
     let runner: any TaskExecuting
+    /// Keep delivery receipts until the turn changes. A delayed duplicate after a newer
+    /// instruction must not send the old words again. No guidance goes into the ledger.
+    var steeringReceipts: [String: [String: Task<TaskSteerOutcome, Never>]] = [:]
     private lazy var results = TaskResultWorkflow(
         ledger: ledger, repository: taskRepository,
         publish: { [weak self] in self?.broadcast($0) },
@@ -50,6 +53,8 @@ package final class CoreEngine {
     var speechReview: ReviewSpeechSession?
     package let ledger = TaskLedger()
     let clients = CoreSubscriptions()
+    var voiceSession: VoiceSession?
+    var retiringVoice: Task<Void, Never>?
     var pendingStart: (request: UUID, client: UUID)?
     /// What was on the Mac's screen for a spoken task whose capture has not started yet.
     var pendingScreen: OpenHootTaskScreen?
@@ -180,6 +185,18 @@ package final class CoreEngine {
             for run in self.runs { run.detection.ledgerChanged(task) }
             self.wakeups.changed()
         }
+        executor.observeSteering { [weak self] id in
+            guard let self else { return }
+            self.steeringReceipts[id] = nil
+            if let live = self.voiceSession, live.state.taskID == id {
+                live.pump()
+                return
+            }
+            guard !self.closing, self.openHootTasksEnabled, let task = self.ledger.task(id),
+                task.status == "running", task.allowsLocalConnectors
+            else { return }
+            self.broadcast(.task(self.wire(task)))
+        }
         executorSetup?.onChange = { [weak self] report in
             self?.broadcast(.executors(WireMapping.executors(report)))
         }
@@ -201,6 +218,15 @@ package final class CoreEngine {
             error: errors.isEmpty ? nil : errors, source: .microphone,
             wakeID: active?.detection.wakeID)
         value.problems = problems
+        value.supportsVoiceSession = openHootTasksEnabled
+        if retiringVoice != nil { value.voicePending = true }
+        if let live = voiceSession {
+            value.voiceSession = live.state
+            if live.state.speaking || live.state.pending > 0 { value.voicePending = true }
+        }
+        if runs.contains(where: { $0.openHootTask && $0.phase != .off && !$0.discarded }) {
+            value.voicePending = true
+        }
         if active?.detection.requestHeard == true { value.requestHeard = true }
         if dictationFactory != nil { value.supportsSystemAudioDictation = true }
         return value
@@ -211,6 +237,9 @@ package final class CoreEngine {
         switch event {
         case .task(let task), .taskArchived(let task):
             if var body = try? jsonObject(JSONEncoder().encode(event)) {
+                if var payload = body["task"] as? [String: Any], payload.removeValue(forKey: "steeringID") != nil {
+                    body["task"] = payload
+                }
                 body["taskID"] = task.id
                 body["revision"] = task.revision
                 body["state"] = task.status.rawValue
@@ -234,7 +263,7 @@ package final class CoreEngine {
         let tasks = [ledger.tasks, ledger.history].joined()
         let savedQuote = taskRepository.makeQuoteLookup(for: tasks.lazy.flatMap(\.sources))
         func snapshot(_ task: TaskRecord) -> TaskSnapshot {
-            WireMapping.task(task, savedQuote: savedQuote)
+            wire(task, savedQuote: savedQuote)
         }
         send(
             .snapshot(
@@ -246,14 +275,25 @@ package final class CoreEngine {
         }
         if let executorSetup { send(.executors(WireMapping.executors(executorSetup.report))) }
     }
-    func wire(_ task: TaskRecord) -> TaskSnapshot {
+    func steeringID(for task: TaskRecord) -> String? {
+        guard task.id != voiceSession?.state.taskID, openHootTasksEnabled, !closing, task.status == "running",
+            task.archived != true, task.allowsLocalConnectors
+        else { return nil }
+        return runner.steeringID(for: task)
+    }
+
+    func wire(_ task: TaskRecord, savedQuote: (@MainActor (TaskSource) -> String?)? = nil) -> TaskSnapshot {
         // Fill gaps only in the app's copy. The ledger and saved task revisions stay unchanged.
-        WireMapping.task(task, savedQuote: taskRepository.makeQuoteLookup(for: task.sources))
+        var snapshot = WireMapping.task(
+            task, savedQuote: savedQuote ?? taskRepository.makeQuoteLookup(for: task.sources))
+        snapshot.steeringID = steeringID(for: task)
+        return snapshot
     }
 
     package func disconnect(id: UUID) {
         if speechReview?.owner == id { stopSpeechReview() }
         clients.disconnect(id)
+        if voiceSession?.owner == id { endVoiceSession(reason: "disconnect") }
         if pendingStart?.client == id { pendingStart = nil }
         if let run = active, run.capturing, run.owner == id { stopCapture(reason: "disconnect") }
     }
@@ -261,6 +301,7 @@ package final class CoreEngine {
     package func shutdown() async {
         guard !closing else { return }
         stopSpeechReview()
+        endVoiceSession(reason: "quit")
         closing = true
         pendingStart = nil
         let runs = self.runs
@@ -284,6 +325,7 @@ package final class CoreEngine {
         await shutdownModels()
         await executorSetup?.shutdown()
         await executions.shutdown()
+        await retiringVoice?.value
         RequestTrace.record(
             home: config.home, environment: config.environment, name: "core-shutdown",
             payload: RequestTrace.status(home: config.home, environment: config.environment))

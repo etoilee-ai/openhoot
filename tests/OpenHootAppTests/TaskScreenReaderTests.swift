@@ -109,6 +109,42 @@ struct TaskScreenReaderTests {
         }
     }
 
+    @Test func liveFramesAreDeliveredOnlyAfterRecheckingTheWholeSample() async {
+        enum Change: CaseIterable { case none, focus, permission, window, failed, textOnly }
+        for change in Change.allCases {
+            let control = Mutex<pid_t>(12)
+            let source = origin(current: { control.withLock { $0 } })
+            var permission = change != .textOnly
+            var captured = false
+            var samples = 0
+            await TaskScreenReader.deliver(
+                from: source, live: true, active: { true }, retry: { false },
+                read: { _ in
+                    if change == .window, captured {
+                        var other = context.screen
+                        other.window = "Different window"
+                        return .init(screen: other, pid: context.pid, frame: context.frame)
+                    }
+                    return context
+                },
+                picture: { _ in
+                    captured = true
+                    if change == .focus { control.withLock { $0 = 22 } }
+                    if change == .permission { permission = false }
+                    return change == .failed ? nil : Data([1])
+                },
+                mayRecord: { permission },
+                send: { _, image in
+                    samples += 1
+                    #expect((image == nil) == (change == .textOnly))
+                })
+            #expect(samples == (change == .none || change == .textOnly ? 1 : 0))
+            #expect(captured == (change != .textOnly))
+        }
+        let size = WindowPictures.fitted(width: 3840, height: 2160, limit: WindowPictures.liveSide)
+        #expect(size.width == 1024 && size.height == 576)
+    }
+
     @Test func failedOrUnsafeRetryDoesNotReadTheScreen() async {
         enum Failure: CaseIterable {
             case request, stillPage, missingFocus, unknown, sensitive, wrongTab, missingAncestor, changedApp

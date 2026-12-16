@@ -1887,7 +1887,65 @@ final class LocalTranscriptionTests: XCTestCase {
         XCTAssertTrue(assembler.tail.isEmpty)
     }
 
-    /// A spoken task's request ends only at a 2-second pause (owner 2026-12-03), however long it is.
+    func testContinuousVoiceAllowsShortPausesWithoutChangingDictation() {
+        func closed(_ voice: Int, after silence: Int, floor: Int = 0) -> Bool {
+            var segmenter = SpeechSegmenter(
+                frameSamples: 320, maxSamples: 400_000, minimumPauseMS: floor, voiceSession: true)
+            let frames = Array(repeating: Float(1), count: voice) + Array(repeating: Float(0), count: silence)
+            if case .utteranceEnded = segmenter.accept(frames, through: frames.count * 320).last {
+                return true
+            }
+            return false
+        }
+        XCTAssertFalse(closed(40, after: 25))
+        XCTAssertTrue(closed(40, after: 26))
+        XCTAssertFalse(closed(90, after: 20))
+        XCTAssertTrue(closed(90, after: 21))
+        XCTAssertFalse(closed(50, after: 31, floor: 700))
+
+        var segmenter = SpeechSegmenter(frameSamples: 320, maxSamples: 400_000, voiceSession: true)
+        let words = Array(repeating: Float(1), count: 40)
+        let breath = Array(repeating: Float(0), count: 18)
+        let silence = Array(repeating: Float(0), count: 26)
+        let utterance = words + breath + words + silence
+        let events = segmenter.accept(utterance, through: utterance.count * 320)
+        XCTAssertEqual(events.count, 2, "A 360 ms hesitation is still one window and one endpoint")
+    }
+
+    func testVoiceEndpointSkipsLateDraftsWithoutReleasingTheHoldOrClippingResumedAudio() {
+        for voice in [true, false] {
+            var speech = SpeechSegmenter(frameSamples: 512, maxSamples: 400_000, voiceSession: voice)
+            XCTAssertTrue(speech.accept(Array(repeating: 1, count: 20), through: 20 * 512).isEmpty)
+            XCTAssertEqual(speech.previewWindow, 0..<(20 * 512))
+            XCTAssertTrue(speech.accept([0, 0, 0], through: 23 * 512).isEmpty)
+            XCTAssertNotNil(speech.previewWindow)
+            XCTAssertTrue(speech.accept([0], through: 24 * 512).isEmpty)
+            XCTAssertEqual(speech.active, 0..<(24 * 512))
+            XCTAssertEqual(speech.previewWindow == nil, voice)
+            XCTAssertTrue(speech.accept([1, 1], through: 26 * 512).isEmpty)
+            XCTAssertEqual(speech.previewWindow, 0..<(26 * 512))
+            XCTAssertEqual(speech.finish(), [.window(0..<(26 * 512)), .utteranceEnded(0..<(26 * 512))])
+        }
+    }
+
+    func testVoiceEndpointOnTheSampleClockAndShortPhraseProtection() {
+        func silenceMS(voiceFrames: Int, floor: Int) -> Int? {
+            var segmenter = SpeechSegmenter(frameSamples: 320, maxSamples: 400_000, minimumPauseMS: floor)
+            _ = segmenter.accept(Array(repeating: 1, count: voiceFrames), through: voiceFrames * 320)
+            for frame in 1...100 {
+                let events = segmenter.accept([0], through: (voiceFrames + frame) * 320)
+                if case .utteranceEnded = events.last { return frame * 20 }
+            }
+            return nil
+        }
+        XCTAssertEqual(silenceMS(voiceFrames: 100, floor: 1_500), 1_500)
+        XCTAssertEqual(silenceMS(voiceFrames: 100, floor: WakeAcknowledgement.requestPause), 1_200)
+        XCTAssertEqual(silenceMS(voiceFrames: 100, floor: WakeAcknowledgement.guidancePause), 860)
+        XCTAssertEqual(silenceMS(voiceFrames: 30, floor: WakeAcknowledgement.guidancePause), 1_100)
+        XCTAssertEqual(silenceMS(voiceFrames: 30, floor: 0), 1_100)
+    }
+
+    /// An explicit pause floor is honored even for a long request.
     func testAMinimumPauseKeepsAShorterSilenceInsideTheUtterance() {
         // 20 ms frames: 2 s of speech, then 1.2 s of silence, more speech, and 2 s of silence.
         var segmenter = SpeechSegmenter(

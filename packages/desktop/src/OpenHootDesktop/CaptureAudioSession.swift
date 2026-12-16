@@ -94,13 +94,13 @@ import Foundation
     }
 
     package func listen(
-        meter: LevelMeter, onFrame: @escaping (SampledAudioFrame) -> Void,
+        meter: LevelMeter, voiceSession: Bool = false, onFrame: @escaping (SampledAudioFrame) -> Void,
         onFailure: @escaping (AudioSourceError) -> Void
     ) throws(AudioSourceError) {
         guard isCurrent else { return }
         forward = onFrame
         failure = onFailure
-        forwardFrom = boundary.advance()
+        forwardFrom = boundary.advance(voiceSession: voiceSession)
         if let pendingFailure {
             self.pendingFailure = nil
             onFailure(pendingFailure)

@@ -66,6 +66,43 @@ final class CaptureAudioSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testVoiceHandoffCutsShortFramesWithoutPrecedingDictationAudio() throws {
+        let mic = TestMicrophone()
+        let session = AudioInputCoordinator(mic).capture()
+        defer { session.stop() }
+        try session.listen(meter: LevelMeter(), onFrame: { _ in }, onFailure: { _ in })
+        let boundary = try XCTUnwrap(mic.boundary)
+        let original = boundary.segment
+        XCTAssertFalse(original.voiceSession)
+        var framer = PCMFramer()
+        func push(_ segment: AudioSampleBoundary.Segment, _ count: Int, _ byte: UInt8) -> [SampledAudioFrame] {
+            framer.append(
+                .init(
+                    bytes: Data(repeating: byte, count: count), level: 0.3,
+                    sampledAt: segment.start, segmentStart: segment.start), voiceSession: segment.voiceSession)
+        }
+        XCTAssertTrue(push(original, 3000, 1).isEmpty)
+        session.suspendFrames()
+        try session.listen(meter: LevelMeter(), voiceSession: true, onFrame: { _ in }, onFailure: { _ in })
+        let task = boundary.segment
+        XCTAssertTrue(task.voiceSession)
+        XCTAssertTrue(push(task, 638, 2).isEmpty)
+        let frames = push(task, 2562, 2)
+        XCTAssertEqual(frames.count, 5)
+        for (index, frame) in frames.enumerated() {
+            XCTAssertEqual(frame.sampledAt, task.start + CMTime(value: Int64(index), timescale: 50))
+            XCTAssertEqual(frame.bytes, Data(repeating: 2, count: 640))
+        }
+        XCTAssertTrue(push(original, 3200, 1).isEmpty)
+        XCTAssertTrue(push(task, 318, 2).isEmpty)
+        session.suspendFrames()
+        try session.listen(meter: LevelMeter(), onFrame: { _ in }, onFailure: { _ in })
+        let input = boundary.segment
+        XCTAssertFalse(input.voiceSession)
+        XCTAssertEqual(push(input, 3200, 3).map(\.bytes), [Data(repeating: 3, count: 3200)])
+    }
+
+    @MainActor
     func testHandoffDiscardsAPartialDictationFrameAtTheMicrophone() async throws {
         let mic = TestMicrophone()
         let session = AudioInputCoordinator(mic).capture()

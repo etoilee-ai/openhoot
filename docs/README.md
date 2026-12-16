@@ -10,6 +10,7 @@ Start with [your first sentence](../README.md#dictate-your-first-sentence) or ch
 | Set up a new Mac | [First launch](guides/usage.md#first-launch) · [Permissions](guides/usage.md#permissions) · [Speech models](guides/usage.md#speech-models) |
 | Dictate in another app | [Shortcuts](guides/usage.md#shortcuts) · [System audio](guides/usage.md#microphone-and-system-audio) · [Polish](guides/usage.md#polish) |
 | Give a spoken task to Codex or Claude Code | [Voice Assistant and Computer Use](guides/usage.md#voice-assistant) |
+| Trace streaming speech, a single task plan and interruptible desktop operations | [Voice sessions](design/core/voice-tasks.md) |
 | Check what OpenHoot keeps | [Local data](guides/usage.md#local-data) · [Request logging](guides/usage.md#request-logging) |
 | Get help | [Troubleshooting](guides/usage.md#troubleshooting) · [Contributing](../CONTRIBUTING.md) · [Security reports](../SECURITY.md) |
 

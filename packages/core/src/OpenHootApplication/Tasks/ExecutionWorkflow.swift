@@ -8,7 +8,7 @@ import OpenHootTelemetry
 /// Owns admission, revision fences and executor lifetime; capture can end independently.
 @MainActor
 final class ExecutionWorkflow {
-    private let maxConcurrent: Int
+    private let slots: ExecutionSlots
     private let ledger: TaskLedger
     private let runner: any TaskExecuting
     private let repository: any TaskRepository
@@ -44,7 +44,7 @@ final class ExecutionWorkflow {
         completed: @escaping (TaskRecord) -> Void,
         executed: @escaping (TaskRecord, String) -> Void = { _, _ in }
     ) {
-        self.maxConcurrent = maxConcurrent
+        slots = ExecutionSlots(limit: maxConcurrent)
         self.ledger = ledger
         self.runner = executor
         self.repository = repository
@@ -59,6 +59,7 @@ final class ExecutionWorkflow {
 
     func shutdown() async {
         closing = true
+        slots.close()
         await runner.shutdown()
         for job in Array(jobs.values) { await job.task.value }
     }
@@ -70,6 +71,7 @@ final class ExecutionWorkflow {
         for effect in effects {
             switch effect {
             case .cancel(let id):
+                slots.withdraw(id)
                 presentationSources[id] = nil
                 runner.cancel(id)
             case .revisePresentation(let id):
@@ -114,15 +116,20 @@ final class ExecutionWorkflow {
         // An agent may describe a spoken reply only after its capture and detection have ended.
         let deferredWakeID = task.continuation?.dispatchState == nil ? nil : wakeID
         let previous = jobs[id]?.task
+        slots.withdraw(id)
         let job = Task { [weak self] in
             await previous?.value
             guard let self else { return }
             defer {
                 if jobs[id]?.revision == task.revision { jobs.removeValue(forKey: id) }
             }
-            while runningJobs >= maxConcurrent && !closing {
-                try? await Task.sleep(for: .milliseconds(50))
+            guard !closing, jobs[id]?.revision == task.revision, ledger.task(id)?.status == "running",
+                await slots.take(id)
+            else {
+                diagnostics.finished(task, state: "cancelled")
+                return
             }
+            defer { slots.release() }
             guard !closing, let latest = ledger.task(id), latest.status == "running",
                 latest.revision == task.revision
             else {

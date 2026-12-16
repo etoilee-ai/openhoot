@@ -48,21 +48,29 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 ## Voice Assistant
 
 1. Install a [speech model](#speech-models). In **Settings → AI models → AI subscription**, choose **Connect** and complete the agent’s sign-in if prompted.
-2. Use **Intent detection** to choose which agent interprets the request. Use **Agent tasks** to choose which agent carries it out. Each has its own model, effort and Fast settings. Connecting a subscription selects it for both roles.
-3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” Pause to submit. To speak through pauses, hold the second press and release to submit. Press **Esc** to discard the capture.
-4. Follow progress in OpenHoot. Answer a question or review a Computer Use confirmation on the island. You can cancel a running task, follow up on a recent task or open a supported session in the agent app. Opening History never starts saved work.
+2. Choose the installed agent and model under **Agent tasks**. Live voice sessions go to this agent. The **Intent detection** setting applies to older request flows.
+3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” The listening capsule shows the waveform. Turn on **Show live text** to see the words as you speak. A pause submits the instruction. Hold the second press to group speech across pauses.
+4. Read the result on the island or in the task card. Say “Make it a winter hike” without pressing the shortcut again. The same conversation continues.
 
-**Replying to a task.** While the card says **Listening**, your first transcribed reply goes to that task. You can answer part of a question, ask for details or change the plan. For example, if the agent asks for an address and phone number, you can say “Use the office address. I’ll give you the number later.” You can also type an answer in **Tasks**. Starting dictation or a new spoken task pauses the card’s microphone. Collapse the card to stop listening if other people are speaking nearby.
+**The microphone stays on after each answer.** In the OpenHoot menu, **Done, hand it to OpenHoot** finishes the current utterance and closes the microphone. **Mute** discards unfinished speech and stops automatic window samples. Previously submitted work can continue. Use **Unmute** to speak again. **End voice session** or **Esc** closes the microphone, drops pending input, stops remaining work and releases Mac control. Opening history never resumes listening.
 
-**Confirming a step.** Say “Go ahead” to approve the action as shown, use the confirmation button or choose **Cancel step** to decline. You can also say “Wait, change the date to Friday” or ask a question. OpenHoot returns those words to the agent and leaves the proposed action unapproved. A revised action that needs approval gets a new confirmation.
+OpenHoot checks for a local Codex CLI supplied with ChatGPT or Codex, or a Claude Code CLI managed by Claude Desktop. It can also use a standalone installation. Claude Code may require its own sign-in.
 
-OpenHoot first checks the Codex CLI bundled with ChatGPT or Codex, or the Claude Code CLI managed by Claude Desktop. It then checks other local copies. If none works, install the agent on your Mac and retry. Claude Code may require its own sign-in even when Claude Desktop is signed in.
+### Change a task while it runs
 
-Voice Assistant can type a response directly into the field where you first pressed the shortcut. It never sends **⌘V** for a spoken reply. If you switch fields or apps, or the editor only supports pasting, paste the response yourself. OpenHoot also asks you to paste when it detects secure input or cannot verify the field. In these cases the copy stays on this Mac and the text stays out of History. Clipboard managers may still read it.
+Speak a correction as soon as you think of it. New speech interrupts pending computer actions. The agent decides whether to revise, continue or reorder the work. With a compatible local speech model, Codex can start inspecting the window while you are still speaking. The complete utterance replaces the earlier drafts. Claude Code receives confirmed text and continues in the same conversation after its current turn ends.
 
-**What the agent can access.** OpenHoot transcribes audio on this Mac. The installed agent may send task text, screen context and tool results to its provider and consume your subscription quota. Only request work you trust it to perform. Codex runs with full access and Claude Code skips its per-command permission prompts. Both can read and write files and run commands.
+Use **Cancel task** on an active card to stop work and keep the conversation if the agent has established it. A spoken “stop” goes to the agent in context. Use **Esc** to end the session immediately. If delivery is unconfirmed, check what changed before repeating an instruction.
 
-Computer Use gives the agent access to the Mac for the current task. With permission, OpenHoot can include a picture of the active window. Review any action that OpenHoot asks you to confirm. These confirmations cover the connector’s specified actions and do not restrict commands the agent runs independently.
+### Working with Mac apps
+
+With Computer Use connected and appropriate macOS permissions, OpenHoot can include the foreground app, selection and recent pictures from the same window. A screen indicator appears when a window is being read. The agent can inspect a window, wait briefly for a change, identify controls or preview a point on the screen. Avoid showing secrets.
+
+The first time the agent needs to change something on your Mac, the island asks permission. Choose **Allow for this session** to let it click, type, open apps and make other ordinary changes. **Cancel** declines the request. Another attempt then requires a new instruction. Permission expires when you end the session or the connector changes. You can ask about a permitted window without granting control.
+
+While you speak, the agent can bring a control in the current window into view if you already granted Mac control. Clicking, typing, sending and changing apps wait for confirmed input. Sensitive actions, coordinate gestures and command sequences still require separate confirmation. Check the target and each step before approving. Taking over the mouse or keyboard can interrupt pending actions. Anything already sent to an app may still take effect. Muting retains the grant for submitted work.
+
+**Agent access.** Transcription runs locally. The installed agent can send provisional and confirmed text, permitted window observations and tool results to its provider. A long instruction can make several requests and use more subscription quota. OpenHoot requests a read-only Codex sandbox and disables its shell and delegation tools for live sessions. Claude Code uses the session’s connected tools with built-in tools disabled. Older task workflows can have broader access. Only request work you trust the agent to perform.
 
 ## Dictation
 

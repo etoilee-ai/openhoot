@@ -23,13 +23,18 @@ package final class ComputerUsePointer: ComputerUsePointing {
         let duration = scene.fly(
             to: local(target),
             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        // Arrive and rest a moment, so the action is seen to land where the pointer is.
-        try? await Task.sleep(for: .seconds(duration + 0.1))
+        // The pointer is already there on a repeated target. The ripple and tail draw
+        // asynchronously, without delaying the next action.
+        if duration > 0 { try? await Task.sleep(for: .seconds(duration)) }
     }
 
     package func click(at point: CGPoint) {
         guard screenFrame != nil else { return }
         scene.ripple(at: local(point))
+    }
+
+    package func draw(_ path: [CGPoint]) {
+        scene.ink = path.map { local($0) }
     }
 
     package func pause(_ paused: Bool) { scene.paused = paused }
@@ -189,10 +194,16 @@ final class PointerScene {
     var size = CGSize.zero
     private(set) var flights: [Flight] = []
     private(set) var ripples: [Ripple] = []
+    var ink: [CGPoint] = []
     var paused = false
     var leavingAt: Date?
     private(set) var reduceMotion = false
     var shown: Bool { !flights.isEmpty }
+
+    static func travelTime(distance: CGFloat, first: Bool, reduceMotion: Bool) -> TimeInterval {
+        if reduceMotion || (!first && distance < 2) { return 0 }
+        return first ? 0.20 : min(0.16, 0.06 + distance / 8_000)
+    }
 
     /// Flies to the target, from the island when the pointer is not on screen yet, and returns how
     /// long the flight takes.
@@ -202,8 +213,7 @@ final class PointerScene {
         let to = Self.anchor(of: target)
         let from = position(at: now) ?? CGPoint(x: size.width / 2, y: 14)
         let distance = hypot(to.x - from.x, to.y - from.y)
-        let duration =
-            reduceMotion ? 0 : flights.isEmpty ? 0.5 : min(0.45, 0.2 + distance / 3_000)
+        let duration = Self.travelTime(distance: distance, first: flights.isEmpty, reduceMotion: reduceMotion)
         // A gentle arc, bowed to one side, rather than a straight line.
         let control = CGPoint(
             x: (from.x + to.x) / 2 + (to.y - from.y) * 0.3,
@@ -222,6 +232,7 @@ final class PointerScene {
 
     func reset() {
         flights = []
+        ink = []
         ripples = []
         paused = false
         leavingAt = nil
@@ -248,6 +259,7 @@ final class PointerScene {
         guard let tip = position(at: date) else { return PointerFrame() }
         var frame = PointerFrame()
         frame.tip = tip
+        frame.ink = ink
         frame.opacity = leavingAt.map { max(0, 1 - date.timeIntervalSince($0) / Self.fade) } ?? 1
         frame.paused = paused
         if !reduceMotion {
@@ -291,6 +303,7 @@ struct PointerFrame {
     }
 
     var tip: CGPoint?
+    var ink: [CGPoint] = []
     /// Newest first.
     var tail: [TailPoint] = []
     var ripples: [(center: CGPoint, progress: Double)] = []
@@ -347,6 +360,17 @@ private struct PointerCanvas: View {
     private static func draw(_ frame: PointerFrame, in context: inout GraphicsContext) {
         guard let tip = frame.tip else { return }
         context.opacity = frame.opacity
+        if let start = frame.ink.first, frame.ink.count > 1, !frame.paused {
+            var path = Path()
+            path.move(to: start)
+            for point in frame.ink.dropFirst() { path.addLine(to: point) }
+            context.stroke(
+                path, with: .color(.black.opacity(0.32)),
+                style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+            context.stroke(
+                path, with: .color(.cyan),
+                style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+        }
 
         // A short tail that thins and turns transparent towards its end: one tapered ribbon, so
         // its pieces never overlap into beads.

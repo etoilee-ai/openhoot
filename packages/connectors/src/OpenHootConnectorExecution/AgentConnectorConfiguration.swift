@@ -5,6 +5,21 @@ import OpenHootConnectors
 /// Configured on the client's private control channel, after login and before the user's first turn.
 @MainActor
 package enum AgentConnectorConfiguration {
+    /// Voice sessions use only the signed app's one local Mac provider. Resolve names and
+    /// permissions from the embedded manifest, never from model arguments or MCP hints.
+    package static func voiceTool(
+        _ name: String, access: AgentConnectorAccess, serverName: String? = nil
+    ) -> (connection: UUID, tool: LocalConnectorTool)? {
+        let servers = access.availableServers
+        guard servers.count == 1, let server = servers.first, serverName == nil || serverName == server.name,
+            server.connectorID == .official("computer-use"), case .http(let url, _) = server.transport,
+            receiptProvider(server, at: url) == server.connectorID,
+            let definition = ConnectorRegistry.definitions.first(where: { $0.id == server.connectorID }),
+            let tool = definition.tools.declarations.first(where: { $0.name == name })
+        else { return nil }
+        return (server.connectionID, tool)
+    }
+
     private static func servers(_ access: AgentConnectorAccess, relay: MCPHeaderRelay?) throws -> [MCPServerBinding] {
         try access.availableServers.map { server in
             let configured = relay?.configuration(for: server) ?? server

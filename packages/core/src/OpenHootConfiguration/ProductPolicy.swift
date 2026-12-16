@@ -34,6 +34,7 @@ package struct ProductPolicy: Decodable, Sendable {
 
 package struct ExecutionPolicy: Decodable, Sendable {
     package let commonRules: String
+    package let voiceRules: String
     package let kindRules: [String: String]
     package let metricRules: String
     package let connectorRules: String
@@ -49,13 +50,14 @@ package struct ExecutionPolicy: Decodable, Sendable {
     package let screenRules: String
 
     private enum CodingKeys: String, CodingKey {
-        case commonRules, kindRules, metricRules, deferRules, connectorRules, questionRules
+        case commonRules, voiceRules, kindRules, metricRules, deferRules, connectorRules, questionRules
         case replyOptionRules, replyDispatchRules, screenRules
     }
 
     package init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         // Preserve the native runner's empty defaults for absent or null optional rules.
+        voiceRules = try values.decodeIfPresent(String.self, forKey: .voiceRules) ?? ""
         commonRules = try values.decodeIfPresent(String.self, forKey: .commonRules) ?? ""
         kindRules = try values.decodeIfPresent([String: String].self, forKey: .kindRules) ?? [:]
         connectorRules = try values.decodeIfPresent(String.self, forKey: .connectorRules) ?? ""

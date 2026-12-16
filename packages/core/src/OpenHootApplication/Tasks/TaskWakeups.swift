@@ -23,6 +23,18 @@ final class TaskWakeups {
     private var armedFor: Double?
     private var sweepQueued = false
     private var closing = false
+    /// A live voice session has exclusive use of the installed executor, even between utterances.
+    var suspended = false {
+        didSet {
+            if suspended {
+                timer?.cancel()
+                timer = nil
+                armedFor = nil
+            } else {
+                changed()
+            }
+        }
+    }
 
     init(
         ledger: TaskLedger, now: @escaping () -> Double = nowMS,
@@ -48,7 +60,7 @@ final class TaskWakeups {
     /// A task changed. The sweep runs on the next turn of the main actor, never inside
     /// the ledger change that called this.
     func changed() {
-        guard !closing, !sweepQueued else { return }
+        guard !closing, !suspended, !sweepQueued else { return }
         sweepQueued = true
         Task { [weak self] in
             guard let self else { return }
@@ -60,7 +72,7 @@ final class TaskWakeups {
     /// The person is back: due checkpoint questions are put, a week-long wait is confirmed, and
     /// timers that came due while the Mac slept fire now.
     func checkpoint(_ kind: Checkpoint) {
-        guard !closing else { return }
+        guard !closing, !suspended else { return }
         let time = now()
         for task in ledger.tasks where task.status == TaskRecord.waiting {
             let since = max(task.waitingSince ?? time, task.keptAt ?? 0)
@@ -79,7 +91,7 @@ final class TaskWakeups {
     }
 
     private func sweep() {
-        guard !closing else { return }
+        guard !closing, !suspended else { return }
         let time = now()
         for task in ledger.tasks where task.deferred {
             guard let wait = task.wait else { continue }
@@ -109,7 +121,7 @@ final class TaskWakeups {
 
     /// The earliest timer is the only one with a sleeping task.
     private func arm() {
-        guard !closing else { return }
+        guard !closing, !suspended else { return }
         let time = now()
         let next = ledger.tasks.compactMap { task -> Double? in
             guard task.timerRuns, let wakeAt = task.wait?.wakeAt else { return nil }

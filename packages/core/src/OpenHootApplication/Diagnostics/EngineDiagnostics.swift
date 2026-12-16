@@ -123,7 +123,7 @@ extension CoreEngine {
             "executorConfig": executorConfig,
             "limitations": [
                 "Replay and acoustic speech-end timing pending",
-                "Running task updates restart the agent",
+                "Live guidance requires an active local Codex turn",
             ],
         ]
         return (try? jsonData(result)) ?? Data()

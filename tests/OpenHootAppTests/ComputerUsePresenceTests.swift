@@ -59,6 +59,26 @@ struct ComputerUsePresenceTests {
         #expect(told == [.acting(app: "备忘录"), .waiting(app: "备忘录"), .acting(app: "备忘录")])
     }
 
+    @Test func voiceTakesOverAWaitWithoutFlashingAnActivePointer() async throws {
+        let person = Person()
+        person.idle = 0
+        let pointer = Pointer()
+        let presence = presence(person, pointer)
+        let control = presence.control
+        let ticket = try control.ticket()
+        let waiting = Task {
+            try await presence.waitForPerson(in: "Notes", check: { try control.check(ticket) })
+        }
+        try await eventually { presence.activity == .waiting(app: "Notes") }
+        presence.voiceInput(true)
+        presence.voiceInput(true)
+        await #expect(throws: ActInterruption.guidance) { try await waiting.value }
+        #expect(pointer.calls == ["pause"])
+        presence.voiceInput(false)
+        presence.voiceInput(false)
+        #expect(pointer.calls == ["pause", "resume"])
+    }
+
     @Test func aPersonAwayFromTheComputerIsNotWaitedFor() async throws {
         let pointer = Pointer()
         let presence = presence(Person(), pointer)

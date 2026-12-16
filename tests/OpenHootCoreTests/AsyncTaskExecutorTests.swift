@@ -1,9 +1,11 @@
 import Foundation
 import OpenHootConnectorContracts
+import OpenHootConnectorExecution
 import OpenHootContracts
 import OpenHootPorts
 import XCTest
 
+@testable import OpenHootApplication
 @testable import OpenHootConfiguration
 @testable import OpenHootDomain
 @testable import OpenHootExecution
@@ -43,15 +45,22 @@ final class AsyncTaskExecutorTests: XCTestCase {
     }
 
     @MainActor
-    private func runner(timeoutMS: String = "5000") throws -> AgentRunner {
+    private func runner(
+        timeoutMS: String = "5000", connectors: (any ExecutionConnectors)? = nil,
+        created: @escaping @MainActor (AgentProcess) -> Void = { _ in }
+    ) throws -> AgentRunner {
         let config = try Configuration(environment: [
             "OPENHOOT_HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin",
             "OPENHOOT_EXECUTOR_TIMEOUT_MS": timeoutMS,
         ])
         let wrapper = coreHelperURL()
         return AgentRunner(
-            config: config, policy: try ProductPolicy.load().execution,
-            makeProcess: { AgentProcess(wrapper: wrapper) })
+            config: config, policy: try ProductPolicy.load().execution, connectors: connectors,
+            makeProcess: {
+                let process = AgentProcess(wrapper: wrapper)
+                created(process)
+                return process
+            })
     }
 
     private func task(
@@ -90,6 +99,8 @@ final class AsyncTaskExecutorTests: XCTestCase {
             IFS= read -r line
             printf '%s\\n' "$line" >> \(quote(inputs.path))
             printf '%s\\n' \(quote(result))
+            # Keep the pipe open until the runner closes it. No second timer process to reap.
+            IFS= read -r unused || exit 0
             """)
         return (arguments, inputs)
     }
@@ -153,6 +164,34 @@ final class AsyncTaskExecutorTests: XCTestCase {
         XCTAssertEqual(turns.count, 1)
         XCTAssertTrue(turns.first?.contains(#"RESUMED: {"action":"#) == true)
         await runner.shutdown()
+    }
+
+    @MainActor
+    func testClaudeVoiceContinuesOneSessionWithoutBuiltinToolsOrPermissionBypass() async throws {
+        let files = try claude(answer: "Updated.")
+        let runner = try runner()
+        let saved = TaskSession(executor: "claude", id: UUID().uuidString)
+        XCTAssertFalse(runner.acceptsSpeechPreviews(in: nil))
+        XCTAssertFalse(runner.acceptsSpeechPreviews(in: saved))
+        XCTAssertTrue(runner.acceptsSpeechPreviews(in: .init(executor: "codex", id: "pinned")))
+        let tools = VoiceSessionTools()
+        let stale = await runner.runVoiceTurn(
+            task("retired"), input: .init(revision: 1, text: "Do not transmit", stage: .preview(1)), tools: tools,
+            opened: { _ in XCTFail("Claude was opened for a draft") }, progress: { _ in })
+        XCTAssertEqual(stale.status, .failed)
+        tools.plan.advance(to: 2)
+        var opened: TaskSession?
+        let response = await runner.runVoiceTurn(
+            task("tvoice", session: saved), input: .init(revision: 2, text: "Latest message"), tools: tools,
+            opened: { opened = $0 }, progress: { _ in })
+        XCTAssertEqual(opened, saved)
+        XCTAssertEqual(response.session, saved)
+        XCTAssertEqual(response.status, .done)
+        let arguments = try String(contentsOf: files.arguments, encoding: .utf8)
+        XCTAssertTrue(arguments.contains("--tools  --strict-mcp-config --permission-mode dontAsk"))
+        XCTAssertTrue(arguments.contains("--resume " + saved.id))
+        XCTAssertFalse(arguments.contains("--dangerously-skip-permissions"))
+        XCTAssertEqual(try prompts(files.inputs), ["Latest message"])
     }
 
     @MainActor
@@ -343,6 +382,404 @@ final class AsyncTaskExecutorTests: XCTestCase {
     func testNewAgentConversationsUseTheProductName() {
         XCTAssertEqual(AgentRunner.codexSectionName, "OpenHoot")
         XCTAssertEqual(AgentRunner.sessionName(task("t1")), "OpenHoot · 整理纪要")
+    }
+
+    /// Resume a known thread to keep optional thread naming out of the scripted exchange.
+    private func steeringFixture(_ responses: String) throws -> TaskRecord {
+        let opened = try line([
+            "id": 2,
+            "result": [
+                "approvalPolicy": "never", "sandbox": ["type": "dangerFullAccess"],
+                "cwd": home.appendingPathComponent("tasks/steer/work").path, "thread": ["id": "thread-1"],
+            ],
+        ])
+        try script(
+            "codex",
+            #"""
+            #!/bin/sh
+            if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
+            n=0
+            while IFS= read -r line; do
+              n=$((n + 1))
+              printf '%s\n' "$line" >> \#(quote(home.appendingPathComponent("requests").path))
+              case "$n" in
+                1) printf '%s\n' '{"id":1,"result":{}}' ;;
+                3) printf '%s\n' \#(quote(opened)) ;;
+                \#(responses)
+              esac
+            done
+            """#)
+        return task(
+            "steer", continuation: TaskContinuation(reason: .reply, text: "Yes.", at: 0),
+            session: TaskSession(executor: "codex", id: "thread-1"))
+    }
+
+    /// Two utterances in one microphone capture reach one live execution over a real process pipe.
+    /// The local fixture returns no model text until it receives the second utterance.
+    @MainActor
+    func testTwoSpokenCommandsShareOneExecutionThreadAndTurn() async throws {
+        try await checkSpokenUpdates(preview: false)
+    }
+
+    @MainActor
+    func testSpeechDraftAndSettledCorrectionUseTheSameCodexTurn() async throws {
+        try await checkSpokenUpdates(preview: true)
+    }
+
+    @MainActor
+    func testFinishedPreparationReusesTheOpenCodexPipeAndDiscardsOldOutput() async throws {
+        try await checkSpokenUpdates(preview: true, afterReply: .continueSpeaking)
+    }
+
+    @MainActor
+    func testClosedPreparationPipeResumesItsOwnThreadExactlyOnce() async throws {
+        try await checkSpokenUpdates(preview: true, afterReply: .closePipe)
+    }
+
+    @MainActor
+    func testSessionEndReleasesTheWaitingCodexPipeWithoutStartingAnotherTurn() async throws {
+        try await checkSpokenUpdates(preview: true, afterReply: .end)
+    }
+
+    private enum AfterReply { case continueSpeaking, closePipe, end }
+
+    @MainActor
+    private func checkSpokenUpdates(preview: Bool, afterReply: AfterReply? = nil) async throws {
+        try script(
+            "codex",
+            #"""
+            #!/bin/sh
+            if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
+            while IFS= read -r line; do
+              printf '%s\n' "$line" >> \#(quote(home.appendingPathComponent("requests").path))
+              id=$(printf '%s' "$line" | sed -n 's/^.*"id":\([0-9][0-9]*\).*/\1/p')
+              case "$line" in
+                *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+                *'"method":"thread'*'start"'*|*'"method":"thread'*'resume"'*)
+                  printf '{"id":%s,"result":{"approvalPolicy":"never","sandbox":{"type":"readOnly"},"cwd":"%s","thread":{"id":"only-thread"}}}\n' "$id" "$PWD" ;;
+                *'"method":"turn'*'start"'*)
+                  if [ "\#(afterReply == nil ? "wait" : "early")" = wait ]; then
+                    printf '{"id":%s,"result":{"turn":{"id":"only-turn"}}}\n' "$id"
+                  else
+                    case "$line" in
+                      *"draft 1"*)
+                        printf '{"id":%s,"result":{"turn":{"id":"draft-turn"}}}\n' "$id"
+                        printf '%s\n' \
+                          '{"method":"item/completed","params":{"turnId":"draft-turn","item":{"type":"userMessage"}}}' \
+                          '{"method":"item/completed","params":{"turnId":"draft-turn","item":{"type":"agentMessage","text":"Draft only"}}}' \
+                          '{"method":"turn/completed","params":{"turn":{"id":"draft-turn","status":"completed"}}}' ;;
+                      *)
+                        if [ "\#(afterReply == .closePipe ? "new" : "warm")" = warm ]; then
+                          printf '%s\n' '{"method":"turn/completed","params":{"turn":{"id":"draft-turn","status":"completed"}}}'
+                        fi
+                        printf '{"id":%s,"result":{"turn":{"id":"final-turn"}}}\n' "$id"
+                        printf '%s\n' \
+                          '{"method":"item/completed","params":{"turnId":"final-turn","item":{"type":"agentMessage","text":"Done"}}}' \
+                          '{"method":"turn/completed","params":{"turn":{"id":"final-turn","status":"completed"}}}' ;;
+                    esac
+                  fi ;;
+                *'"method":"turn'*'steer"'*)
+                  printf '{"id":%s,"result":{"turnId":"only-turn"}}\n' "$id"
+                  printf '%s\n' \
+                    '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"Done"}}}' \
+                    '{"method":"turn/completed","params":{"turn":{"id":"only-turn","status":"completed"}}}' ;;
+                *) if [ -n "$id" ]; then printf '{"id":%s,"result":{}}\n' "$id"; fi ;;
+              esac
+            done
+            """#)
+        var settings = ExecutorSettings()
+        settings[.codex] = .init(path: bin.appendingPathComponent("codex").path)
+        try ExecutorStore(home: home).save(settings)
+        var children: [AgentProcess] = []
+        let executor = try runner(created: { children.append($0) })
+        XCTAssertTrue(executor.acceptsSpeechPreviews(in: nil))
+        var streams: [TestStream] = []
+        let core = try CoreEngine(
+            config: executor.config,
+            detection: { _ in
+                XCTFail("Neither command should require an intent inference")
+                return []
+            }, executor: executor,
+            streamFactory: {
+                let stream = TestStream()
+                streams.append(stream)
+                return stream
+            })
+        let client = UUID()
+        let events = CoreEventLog()
+        core.connect(id: client, send: events.append)
+        core.send(id: client, command: .voiceSessionStart(id: "one", captureID: "mic"))
+        func speak(_ text: String) {
+            streams.last?.emit(text)
+            streams.last?.emit("<end>")
+        }
+        do {
+            try await until { streams.last?.started == true }
+            if preview {
+                let mic = try XCTUnwrap(streams.last)
+                mic.activity?(true)
+                mic.onTokens([.init(text: "点击第二项", isFinal: false, startMS: 0, endMS: 580)])
+                mic.onTokens([.init(text: "点击第二项里面", isFinal: false, startMS: 0, endMS: 1060)])
+                XCTAssertTrue(core.ledger.tasks.isEmpty)
+                XCTAssertEqual(core.state.voiceSession?.preparingRevision, 1)
+            } else {
+                speak("点击第二项")
+                try await until { core.ledger.tasks.contains { executor.steeringID(for: $0) != nil } }
+            }
+            let id = try XCTUnwrap(core.state.voiceSession?.taskID)
+            if let afterReply {
+                try await until { core.state.voiceSession?.preparingRevision == nil }
+                let process = try XCTUnwrap(children.last)
+                XCTAssertTrue(process.running)
+                XCTAssertTrue(core.ledger.tasks.isEmpty)
+                XCTAssertEqual(core.state.voiceSession?.working, true)
+                switch afterReply {
+                case .continueSpeaking: break
+                case .closePipe:
+                    process.stop()
+                    _ = await process.wait()
+                case .end:
+                    core.send(id: client, command: .voiceSessionEnd(id: "one"))
+                    try await until { !process.running && core.state.voiceSession == nil }
+                    await core.shutdown()
+                    let data = try String(contentsOf: home.appendingPathComponent("requests"), encoding: .utf8)
+                    let methods = try data.split(separator: "\n").map {
+                        try jsonObject(Data($0.utf8))["method"] as? String
+                    }
+                    XCTAssertEqual(methods.filter { $0 == "turn/start" }.count, 1)
+                    XCTAssertFalse(methods.contains("turn/steer"))
+                    XCTAssertTrue(core.ledger.tasks.isEmpty)
+                    XCTAssertTrue(core.ledger.history.isEmpty)
+                    return
+                }
+            }
+            speak("改成第三项")
+            try await until { core.ledger.resultTask(id)?.status == "done" }
+            let task = try XCTUnwrap(core.ledger.resultTask(id))
+            XCTAssertEqual(task.revision, 1)
+            XCTAssertEqual(task.quotes, preview ? ["改成第三项"] : ["点击第二项", "改成第三项"])
+            XCTAssertEqual(core.state.voiceSession?.revision, 2)
+            XCTAssertEqual(core.state.voiceSession?.taskID, id)
+            XCTAssertEqual(core.capture, "on")
+            XCTAssertEqual(streams.count, 1)
+            XCTAssertNil(core.state.voicePending)
+            let requests = try String(contentsOf: home.appendingPathComponent("requests"), encoding: .utf8)
+                .split(separator: "\n").map { try jsonObject(Data($0.utf8)) }
+            let methods = requests.compactMap { $0["method"] as? String }
+            let starts = afterReply == .closePipe ? 2 : 1
+            XCTAssertEqual(methods.filter { $0 == "initialize" }.count, starts)
+            XCTAssertEqual(methods.filter { $0 == "thread/resume" }.count, starts - 1)
+            XCTAssertEqual(
+                methods.filter { ["thread/start", "turn/start", "turn/steer"].contains($0) },
+                ["thread/start", "turn/start", afterReply == nil ? "turn/steer" : "turn/start"])
+            XCTAssertEqual(task.summary, "Done")
+            let change = requests.last { $0["method"] as? String == (afterReply == nil ? "turn/steer" : "turn/start") }
+            let params = try XCTUnwrap(change?["params"] as? [String: Any])
+            XCTAssertEqual(params["threadId"] as? String, "only-thread")
+            if afterReply == nil { XCTAssertEqual(params["expectedTurnId"] as? String, "only-turn") }
+            if preview {
+                let start = requests.first { $0["method"] as? String == "turn/start" }
+                let opening = try XCTUnwrap(start?["params"] as? [String: Any])
+                let initial = try XCTUnwrap(opening["input"] as? [[String: Any]])
+                let draft = try XCTUnwrap(initial.first?["text"] as? String)
+                XCTAssertTrue(draft.contains("Speech 1, draft 1"))
+                XCTAssertTrue(draft.hasSuffix("\n点击第二项"))
+                let update = try XCTUnwrap(params["input"] as? [[String: Any]])
+                XCTAssertEqual(update.count, 1)
+                let final = try XCTUnwrap(update.first?["text"] as? String)
+                XCTAssertTrue(final.contains("Speech 1, final 2"))
+                XCTAssertTrue(final.hasSuffix("\n改成第三项"))
+                XCTAssertFalse(final.contains("点击第二项"))
+            } else {
+                XCTAssertEqual(params["input"] as? [[String: String]], [["type": "text", "text": "改成第三项"]])
+            }
+        } catch {
+            await core.shutdown()
+            throw error
+        }
+        await core.shutdown()
+    }
+
+    @MainActor
+    func testSteeringTargetsTheLiveCodexTurnAndChecksEachAcknowledgement() async throws {
+        let active = try steeringFixture(
+            #"""
+            4) printf '%s\n' \
+              '{"method":"turn/started","params":{"threadId":"other","turn":{"id":"wrong"}}}' \
+              '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"current"}}}' \
+              '{"id":3,"result":{"turn":{"id":"current"}}}' ;;
+            5) printf '%s\n' '{"id":4,"error":{"code":-1,"message":"Refused"}}' ;;
+            6) printf '%s\n' '{"id":5,"result":{"turnId":"wrong"}}' ;;
+            7) printf '%s\n' '{"id":6,"result":{"turnId":"current"}}' ;;
+            8) printf '%s\n' \
+              '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"Done"}}}' \
+              '{"method":"turn/completed","params":{"turn":{"id":"current","status":"completed"}}}' ;;
+            """#)
+        let runner = try runner()
+        let (turns, updates) = AsyncStream<String>.makeStream()
+        var changes: [String?] = []
+        runner.observeSteering { [weak runner] taskID in
+            XCTAssertEqual(taskID, active.id)
+            let id = runner?.steeringID(for: active)
+            changes.append(id)
+            if let id { updates.yield(id) }
+        }
+        let run = Task {
+            defer { updates.finish() }
+            return await runner.run(active, transcript: "") { _ in }
+        }
+        var iterator = turns.makeAsyncIterator()
+        let first = await iterator.next()
+        let id = try XCTUnwrap(first)
+        XCTAssertNotNil(UUID(uuidString: id))
+        var stale = active
+        stale.revision += 1
+        XCTAssertNil(runner.steeringID(for: stale))
+        let expired = await runner.steer(active, steeringID: "expired", text: "Ignore")
+        XCTAssertEqual(expired, .unavailable)
+        let noGrant = await runner.steer(
+            active, steeringID: id, text: "Do not send", image: Data([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9]))
+        XCTAssertEqual(noGrant, .unavailable)
+        let rejected = await runner.steer(active, steeringID: id, text: "First")
+        let mismatch = await runner.steer(active, steeringID: id, text: "Second")
+        let accepted = await runner.steer(active, steeringID: id, text: "只保留结论")
+        let late = await runner.steer(active, steeringID: id, text: "Fourth")
+        XCTAssertEqual(rejected, .rejected)
+        XCTAssertEqual(mismatch, .unconfirmed)
+        XCTAssertEqual(accepted, .accepted)
+        XCTAssertEqual(late, .unconfirmed)
+        let result = await run.value
+        XCTAssertEqual(result.status, .done)
+        XCTAssertEqual(result.text, "Done")
+        XCTAssertEqual(changes, [id, nil])
+        XCTAssertNil(runner.steeringID(for: active))
+        let calls = try String(contentsOf: home.appendingPathComponent("requests"), encoding: .utf8)
+            .split(separator: "\n").map { try jsonObject(Data($0.utf8)) }
+        XCTAssertEqual(
+            calls.compactMap { $0["method"] as? String },
+            ["initialize", "initialized", "thread/resume", "turn/start"] + Array(repeating: "turn/steer", count: 4))
+        let params = try XCTUnwrap(calls.dropFirst(6).first?["params"] as? [String: Any])
+        XCTAssertEqual(params["threadId"] as? String, "thread-1")
+        XCTAssertEqual(params["expectedTurnId"] as? String, "current")
+        XCTAssertEqual(params["input"] as? [[String: String]], [["type": "text", "text": "只保留结论"]])
+    }
+
+    @MainActor
+    func testSteeringSendsTheWindowImageWithTextAndKeepsEchoesOutOfTheTrace() async throws {
+        let image = Data([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9])
+        let url = "data:image/jpeg;base64," + image.base64EncodedString()
+        let active = try steeringFixture(
+            #"""
+            4) printf '%s\n' '{"id":3,"result":{"turn":{"id":"current"}}}' ;;
+            5) printf '%s\n' \
+              '{"id":4,"result":{"turnId":"current"}}' \
+              '{"method":"item/completed","params":{"item":{"type":"userMessage","content":[{"type":"text","text":"private echo"}]}}}' \
+              '{"method":"item/completed","params":{"item":{"type":"userMessage","content":[{"type":"image","url":"\#(url)"}]}}}' \
+              '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"Done"}}}' \
+              '{"method":"turn/completed","params":{"turn":{"id":"current","status":"completed"}}}' ;;
+            """#)
+        let sessions = MCPExecutionSessions()
+        let server = MCPServerBinding(
+            name: "openhoot_computer_use", displayName: "OpenHoot Computer Use",
+            connectorID: .official("computer-use"), connectionID: UUID(),
+            transport: .http(
+                url: try XCTUnwrap(URL(string: "http://127.0.0.1:41001/openhoot_computer_use")), headers: [:]))
+        sessions.authorizeLocal(.init(userID: "local", grantID: "local", servers: [server]))
+        let runner = try runner(connectors: sessions)
+        let (turns, updates) = AsyncStream<String>.makeStream()
+        runner.observeSteering { [weak runner] _ in
+            if let id = runner?.steeringID(for: active) { updates.yield(id) }
+        }
+        let run = Task {
+            defer { updates.finish() }
+            return await runner.run(active, transcript: "") { _ in }
+        }
+        var iterator = turns.makeAsyncIterator()
+        let turn = await iterator.next()
+        let id = try XCTUnwrap(turn)
+        let malformed = await runner.steer(active, steeringID: id, text: "Skip", image: image.dropLast())
+        XCTAssertEqual(malformed, .rejected)
+        let delivered = await runner.steer(active, steeringID: id, text: "This window", image: image)
+        XCTAssertEqual(delivered, .accepted)
+        let result = await run.value
+        XCTAssertEqual(result.status, .done)
+        let requests = try String(contentsOf: home.appendingPathComponent("requests"), encoding: .utf8)
+            .split(separator: "\n").map { try jsonObject(Data($0.utf8)) }
+            .filter { $0["method"] as? String == "turn/steer" }
+        XCTAssertEqual(requests.count, 1)
+        let params = try XCTUnwrap(requests.first?["params"] as? [String: Any])
+        XCTAssertEqual(params["expectedTurnId"] as? String, "current")
+        XCTAssertEqual(
+            params["input"] as? [[String: String]],
+            [["type": "text", "text": "This window"], ["type": "image", "url": url]])
+        let trace = try XCTUnwrap(RequestTrace.status(home: home, environment: [:])["path"] as? String)
+        let events = try String(contentsOfFile: trace, encoding: .utf8)
+        XCTAssertTrue(events.contains("codex-receive"))
+        XCTAssertFalse(events.contains("data:image"))
+        XCTAssertFalse(events.contains("private echo"))
+    }
+
+    @MainActor
+    func testCodexModelFallbackRetiresThePreviousSteeringIDAndCancelRetiresTheNewOne() async throws {
+        let active = try steeringFixture(
+            #"""
+            4) printf '%s\n' \
+              '{"id":3,"result":{"turn":{"id":"original"}}}' \
+              '{"method":"turn/completed","params":{"turn":{"id":"original","status":"failed","error":{"message":"Model `new` is not supported."}}}}' ;;
+            5) printf '%s\n' '{"id":4,"result":{"data":[{"model":"compatible"}]}}' ;;
+            6) printf '%s\n' '{"id":5,"result":{"turn":{"id":"replacement"}}}' ;;
+            """#)
+        let runner = try runner()
+        let (turns, updates) = AsyncStream<String>.makeStream()
+        runner.observeSteering { [weak runner] _ in
+            if let id = runner?.steeringID(for: active) { updates.yield(id) }
+        }
+        let run = Task {
+            defer { updates.finish() }
+            return await runner.run(active, transcript: "") { _ in }
+        }
+        var iterator = turns.makeAsyncIterator()
+        let first = await iterator.next()
+        let second = await iterator.next()
+        let original = try XCTUnwrap(first)
+        let replacement = try XCTUnwrap(second)
+        XCTAssertNotEqual(original, replacement)
+        let stale = await runner.steer(active, steeringID: original, text: "Do not send")
+        XCTAssertEqual(stale, .unavailable)
+        runner.cancel(active.id)
+        XCTAssertNil(runner.steeringID(for: active))
+        let result = await run.value
+        XCTAssertEqual(result.status, .cancelled)
+    }
+
+    @MainActor
+    func testSteeringDeadlineLeavesTheProcessRunningAndIgnoresLateReplies() async throws {
+        let process = AgentProcess(wrapper: coreHelperURL())
+        try process.start(["/bin/cat"], cwd: home, environment: [:], seconds: 3)
+        let transport = MCPServerBinding.Transport.http(
+            url: try XCTUnwrap(URL(string: "http://127.0.0.1:41001/openhoot_computer_use")), headers: [:])
+        let access = AgentConnectorAccess(servers: [
+            .init(
+                name: "openhoot_computer_use", displayName: "Computer Use", connectorID: .official("computer-use"),
+                connectionID: UUID(), transport: transport, expiresAt: .distantPast),
+            .init(
+                name: "another", displayName: "Another", connectorID: .custom(UUID()),
+                connectionID: UUID(), transport: transport),
+        ])
+        let target = CodexSteering(
+            process: process, revision: 1, threadID: "thread", turnID: "live", access: access, nextRequest: { 9 })
+        let expired = await target.send(
+            "Do not send", image: Data([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9]), timeout: .milliseconds(30))
+        XCTAssertEqual(expired, .unavailable)
+        let outcome = await target.send("More detail", timeout: .milliseconds(30))
+        XCTAssertEqual(outcome, .unconfirmed)
+        XCTAssertTrue(process.running)
+        XCTAssertFalse(target.receive(9, response: ["result": ["turnId": "live"]]))
+        access.revoke()
+        let revoked = await target.send("Do not send")
+        XCTAssertEqual(revoked, .unavailable)
+        process.stop()
+        _ = await process.wait()
     }
 
     @MainActor

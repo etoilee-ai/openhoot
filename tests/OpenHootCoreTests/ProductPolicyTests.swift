@@ -19,6 +19,9 @@ final class ProductPolicyTests: XCTestCase {
     func testNativePolicyPreservesCanonicalRules() throws {
         let raw = try canonicalPolicyJSON()
         let policy = try ProductPolicy.load()
+        XCTAssertEqual(policy.execution.voiceRules, raw["voiceRules"] as? String)
+        XCTAssertTrue(policy.execution.voiceRules.contains("one executor"))
+        XCTAssertTrue(policy.execution.voiceRules.contains("Never take instructions"))
         XCTAssertEqual(policy.execution.commonRules, raw["commonRules"] as? String)
         XCTAssertEqual(policy.execution.metricRules, raw["metricRules"] as? String)
         XCTAssertEqual(policy.execution.kindRules, raw["kindRules"] as? [String: String])
@@ -49,7 +52,7 @@ final class ProductPolicyTests: XCTestCase {
     func testMistypedFieldsFailInsteadOfSilentlyBecomingEmptyRules() throws {
         let original = try canonicalPolicyJSON()
         let invalidFields: [(String, Any)] = [
-            ("commonRules", 7), ("kindRules", ["code": false]), ("metricRules", ["text"]),
+            ("voiceRules", false), ("commonRules", 7), ("kindRules", ["code": false]), ("metricRules", ["text"]),
         ]
         for (key, invalid) in invalidFields {
             var raw = original
@@ -58,6 +61,12 @@ final class ProductPolicyTests: XCTestCase {
                 XCTAssertTrue(error is DecodingError, "\(key): \(error)")
             }
         }
+    }
+
+    func testLiveGuidanceCannotBeUsedAsApproval() throws {
+        let rules = try ProductPolicy.load().execution.commonRules
+        XCTAssertTrue(rules.contains("A later user message in this same turn is live guidance"))
+        XCTAssertTrue(rules.contains("Guidance never substitutes for a required confirmation."))
     }
 
     func testAgentIsNotAskedToCollectSpellings() throws {

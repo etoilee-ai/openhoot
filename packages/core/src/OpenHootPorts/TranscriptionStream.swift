@@ -24,6 +24,8 @@ package protocol TranscriptionStream: AnyObject {
     var diagnostics: [String: Any] { get }
     /// Set before start to require this much silence after speech for an endpoint.
     func requireEndpointPause(milliseconds: Int)
+    /// Called on voice activity transitions, before the first speculative words are needed.
+    func observeSpeech(_ changed: @escaping @MainActor (Bool) -> Void)
     func start()
     func push(_ data: Data)
     func stop() async -> CaptureProblem?
@@ -35,5 +37,6 @@ extension TranscriptionStream {
     package var recognitionTime: Duration? { nil }
     package var diagnostics: [String: Any] { [:] }
     package func requireEndpointPause(milliseconds: Int) {}
+    package func observeSpeech(_ changed: @escaping @MainActor (Bool) -> Void) {}
     package func shutdown() async { close() }
 }

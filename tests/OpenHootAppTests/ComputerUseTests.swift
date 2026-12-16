@@ -27,6 +27,20 @@ final class ComputerUseTests: XCTestCase {
         AppElement(ref: "e2", kind: "text_field", label: "Message")
     }
 
+    func testDraftCanOnlyScrollOneElementWithoutAnyAdditionalEffect() throws {
+        let act = try tool("act")
+        let live: [String: Any] = ["action": "scroll_to", "element": "e1", "draft": 7]
+        XCTAssertEqual(try act.arguments(live).draftNavigation("act"), 7)
+        XCTAssertThrowsError(try act.arguments(live).draftNavigation("click"))
+        for change: [String: Any] in [
+            ["draft": true], ["draft": 0], ["draft": 7.2], ["action": "press"], ["action": "set_value"],
+            ["action": "focus"], ["value": "hi"], ["steps": "e1 press"], ["approval": "x"], ["picture": true],
+        ] {
+            XCTAssertThrowsError(try act.arguments(live.merging(change) { _, new in new }).draftNavigation("act"))
+        }
+        XCTAssertNil(try act.arguments(["action": "press", "element": "e1"]).draftNavigation("act"))
+    }
+
     func testTheManifestDeclaresWhatTheDeviceImplements() throws {
         let definition = try definition()
         let tools = definition.tools.declarations
@@ -35,10 +49,11 @@ final class ComputerUseTests: XCTestCase {
             [
                 "observe", "find_elements", "act", "type_text", "press_key", "read_content",
                 "write_content", "open",
-                "wait_for", "confirm",
+                "wait_for", "inspect", "computer_commands", "preview_commands", "gesture", "confirm",
             ])
-        // Only confirm asks the person; the device itself refuses the irreversible actions without it.
-        XCTAssertEqual(tools.filter(\.policy.requiresConfirmation).map(\.name), ["confirm"])
+        // A visual target has no reliable AX description, so every gesture requires review.
+        XCTAssertEqual(
+            Set(tools.filter(\.policy.requiresConfirmation).map(\.name)), ["computer_commands", "gesture", "confirm"])
         func input(_ name: String) throws -> [String: Any] {
             try XCTUnwrap(try tool(name).schema["inputSchema"] as? [String: Any])
         }
@@ -46,6 +61,279 @@ final class ComputerUseTests: XCTestCase {
             try input("act")["required"] as? [String], [], "act takes element and action, or steps")
         XCTAssertNotNil((try input("act")["properties"] as? [String: Any])?["steps"])
         XCTAssertNotNil((try input("observe")["properties"] as? [String: Any])?["within"])
+    }
+
+    func testVisualFeedbackIsOptionalAndGesturesRequireExplicitReview() throws {
+        for name in ["observe", "act", "press_key", "type_text"] {
+            var args: [String: Any] = ["picture": true]
+            if name == "press_key" { args["key"] = "tab" }
+            if name == "type_text" { args["text"] = "x" }
+            let tool = try tool(name)
+            XCTAssertTrue(try tool.arguments(args).flags["picture"] == true)
+            args["picture"] = 1
+            XCTAssertThrowsError(try tool.arguments(args))
+        }
+        XCTAssertFalse(try tool("inspect").policy.requiresConfirmation)
+        XCTAssertTrue(try tool("gesture").policy.requiresConfirmation)
+        XCTAssertFalse(DesktopComputerUse.usesInput("inspect", source: nil))
+        XCTAssertFalse(DesktopComputerUse.usesInput("read_content", source: "element"))
+        for name in [
+            "act", "type_text", "press_key", "write_content", "read_content", "computer_commands", "gesture", "open",
+        ] {
+            XCTAssertTrue(DesktopComputerUse.usesInput(name, source: nil))
+        }
+    }
+
+    func testNoReadyMutationCanBeDispatchedByPreview() throws {
+        let window = view()
+        var stream = DesktopCommands(viewID: window.id)
+        let start = #"[{"id":"t","phase":"begin","action":"type","element":"e5","text":"Hello"}]"#
+        let delta = #"[{"id":"t","phase":"delta","text":" world"}]"#
+        let ready = #"[{"id":"t","phase":"ready"}]"#
+        XCTAssertEqual(try stream.preview(batch: 1, updates: start, for: window), [])
+        XCTAssertThrowsError(try stream.preview(batch: 3, updates: delta, for: window))
+        XCTAssertEqual(try stream.preview(batch: 2, updates: delta, for: window), [])
+        XCTAssertThrowsError(try stream.preview(batch: 3, updates: ready, for: window))
+        XCTAssertEqual(stream.nextBatch, 3)
+        let commands = try stream.accept(batch: 3, updates: ready, for: window)
+        XCTAssertEqual(commands, [.init(id: "t", action: .type(element: "e5", text: "Hello world"))])
+        XCTAssertThrowsError(try stream.accept(batch: 4, updates: ready, for: window))
+        XCTAssertTrue(try tool("computer_commands").policy.requiresConfirmation)
+        XCTAssertFalse(try tool("preview_commands").policy.requiresConfirmation)
+    }
+
+    func testWholeCommandBatchRejectsOverlapsBadTypesAndStepsAfterNavigation() throws {
+        let window = view()
+        let good = #"{"id":"start","phase":"ready","action":"focus","element":"e7"}"#
+        var stream = DesktopCommands(viewID: window.id)
+        for invalid in [
+            #"{"id":"start","phase":"ready","action":"move","x":30,"y":32}"#,
+            #"{"id":"x","phase":"ready","action":"focus","element":"e5","extra":true}"#,
+            #"{"id":"x","phase":"ready","action":"set_value","element":"e5"}"#,
+            #"{"id":"x","phase":"ready","action":"move","x":1200,"y":0}"#,
+            #"{"id":"x","phase":"ready","action":"wait","ms":false}"#,
+            #"{"id":"x","phase":"ready","action":"wait","ms":2000}"#,
+            #"{"id":"x","phase":"delta","text":"x"}"#,
+            #"{"id":"x","phase":"begin","action":"type","element":"e1"},{"id":"u","phase":"ready","action":"wait","ms":100}"#,
+            #"{"id":"x","phase":"ready","action":"press","element":"e1"},{"id":"u","phase":"ready","action":"press","element":"e2"}"#,
+        ] {
+            XCTAssertThrowsError(try stream.accept(batch: 1, updates: "[\(good),\(invalid)]", for: window))
+            XCTAssertEqual(stream.nextBatch, 1)
+        }
+        XCTAssertThrowsError(try stream.accept(batch: 1, updates: "[\(good)]", for: view()))
+        XCTAssertEqual(try stream.accept(batch: 1, updates: "[\(good)]", for: window).count, 1)
+    }
+
+    func testPreviewCancelClearsDraftAndInkUsesTheActualDisplayScale() throws {
+        let window = view()
+        var stream = DesktopCommands(viewID: window.id)
+        let staged =
+            #"[{"id":"a","phase":"ready","action":"focus","element":"e1"},{"id":"b","phase":"begin","action":"type","element":"e1"}]"#
+        let cancelled = #"[{"id":"b","phase":"cancelled"}]"#
+        XCTAssertTrue(try stream.preview(batch: 1, updates: staged, for: window).isEmpty)
+        XCTAssertTrue(try stream.preview(batch: 2, updates: cancelled, for: window).isEmpty)
+        let ink =
+            #"[{"id":"c","phase":"begin","action":"ink","x":30,"y":40},{"id":"c","phase":"delta","x":50,"y":70},{"id":"c","phase":"ready"}]"#
+        let paths = try stream.preview(batch: 3, updates: ink, for: window)
+        XCTAssertEqual(paths, [[try window.point(x: 30, y: 40), try window.point(x: 50, y: 70)]])
+        XCTAssertEqual(stream.nextBatch, 4)
+        XCTAssertThrowsError(try stream.preview(batch: 4, updates: ink, for: window))
+        let ready = #"[{"id":"d","phase":"ready","action":"press","element":"e4"}]"#
+        XCTAssertEqual(try stream.accept(batch: 4, updates: ready, for: window).map(\.id), ["d"])
+    }
+
+    @MainActor func testMCPRequiresActualReviewBeforeCommitAndSendsApprovedFeedback() async throws {
+        actor Device: LocalToolDevice {
+            private(set) var committed = 0
+            func checkAccess() {}
+            func perform(_ tool: String, _ args: LocalToolArguments, check: LocalAccessCheck) throws -> Data {
+                XCTFail("The command tool cannot use the unreviewed path")
+                throw LocalToolError("Unexpected dispatch")
+            }
+            func prepare(_ tool: String, _ args: LocalToolArguments) -> LocalToolMutation {
+                let review = LocalActionReview(title: "Review", detail: "Focus field")
+                return LocalToolMutation(reviewWithPictures: review) { check in
+                    try check()
+                    return await self.finish()
+                }
+            }
+            func finish() -> LocalToolOutput {
+                committed += 1
+                return LocalToolOutput(
+                    data: Data("Step complete".utf8), pictures: [.init(data: Data([1, 2, 3]), mimeType: "image/jpeg")])
+            }
+        }
+        let device = Device()
+        let tool = try tool("computer_commands")
+        let args: [String: Any] = [
+            "view": UUID().uuidString, "batch": 1,
+            "updates": #"[{"id":"a","phase":"ready","action":"focus","element":"e1"}]"#,
+        ]
+        let call = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": tool.name, "arguments": args],
+        ])
+        for approved in [false, true] {
+            let response = await LocalMCPServer.respond(
+                to: call, connector: .official("computer-use"), serverName: "openhoot_computer_use",
+                instructions: "", tools: [tool], device: device, check: {}, verifyAccess: {},
+                review: { review in
+                    XCTAssertEqual(review.detail, "Focus field")
+                    return approved ? .approved : .declined(userReply: nil)
+                })
+            let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: response.data) as? [String: Any])
+            let result = try XCTUnwrap(body["result"] as? [String: Any])
+            let content = try XCTUnwrap(result["content"] as? [[String: String]])
+            let committed = await device.committed
+            XCTAssertEqual(committed, approved ? 1 : 0)
+            XCTAssertEqual(content.last?["type"], approved ? "image" : "text")
+            XCTAssertEqual(content.last?["data"], approved ? "AQID" : nil)
+        }
+    }
+
+    private func picture() -> WindowPicture {
+        WindowPicture(
+            jpeg: Data([1, 2, 3]), width: 1200, height: 600, windowID: 17,
+            frame: CGRect(x: -800, y: 120, width: 600, height: 300))
+    }
+
+    private func view() -> DesktopView {
+        DesktopView(
+            picture: picture(), app: RunningApp(pid: 42, name: "Canvas", bundleID: nil),
+            title: "Study", ticket: 7)
+    }
+
+    func testLatestSpokenPictureCanBeClaimedOnlyOnceAfterTheMatchingHold() throws {
+        let control = ComputerUseControl()
+        let app = RunningApp(pid: 42, name: "Canvas", bundleID: nil)
+        XCTAssertNil(control.sampleTicket)
+        control.hold(true)
+        let ticket = try XCTUnwrap(control.sampleTicket)
+        let first = DesktopView(picture: picture(), app: app, title: "Canvas", ticket: ticket, liveSample: true)
+        let last = DesktopView(picture: picture(), app: app, title: "Canvas", ticket: ticket, liveSample: true)
+        XCTAssertTrue(control.offer(first))
+        XCTAssertNil(control.takeSample(first.id))
+        XCTAssertTrue(control.offer(last))
+        control.hold(false)
+        XCTAssertNil(control.takeSample(first.id))
+        XCTAssertNil(control.takeSample("fake"))
+        let sample = try XCTUnwrap(control.takeSample(last.id))
+        XCTAssertNil(control.takeSample(last.id))
+        try sample.validate(id: last.id, ticket: control.ticket())
+        XCTAssertTrue(sample.liveSample && sample.matches(picture()))
+        control.hold(true)
+        let next = DesktopView(
+            picture: picture(), app: app, title: "Canvas", ticket: try XCTUnwrap(control.sampleTicket), liveSample: true
+        )
+        XCTAssertFalse(control.offer(last))
+        XCTAssertTrue(control.offer(next))
+        control.invalidate()
+        control.hold(false)
+        XCTAssertNil(control.takeSample(next.id))
+        XCTAssertThrowsError(try sample.validate(id: last.id, ticket: control.ticket()))
+    }
+
+    func testVisualTargetsExpireOnChangesInScreenWindowPixelsOrInstruction() throws {
+        let view = view()
+        try view.validate(id: view.id, ticket: 7, at: view.captured + .seconds(29))
+        XCTAssertThrowsError(try view.validate(id: UUID().uuidString, ticket: 7))
+        XCTAssertThrowsError(try view.validate(id: view.id, ticket: 8))
+        XCTAssertThrowsError(try view.validate(id: view.id, ticket: 7, at: view.captured + .seconds(30)))
+        var other = picture()
+        XCTAssertTrue(view.matches(other))
+        other.frame.origin.x += 1
+        XCTAssertFalse(view.matches(other))
+        other = picture()
+        other.windowID += 1
+        XCTAssertFalse(view.matches(other))
+        other = picture()
+        other.jpeg.append(4)
+        XCTAssertFalse(view.matches(other))
+        other = picture()
+        other.width += 1
+        XCTAssertFalse(view.matches(other))
+    }
+
+    func testVisualWaitIsBoundedAndOnlyReturnsChangedImagesFromTheSameWindow() throws {
+        let tool = try tool("inspect")
+        let view = view()
+        let args = try tool.arguments(["app": "Canvas", "after": view.id, "timeout_ms": 2000])
+        XCTAssertEqual(args.strings["after"], view.id)
+        XCTAssertEqual(args.integers["timeout_ms"], 2000)
+        for invalid in [-1, 2001] {
+            XCTAssertThrowsError(try tool.arguments(["after": view.id, "timeout_ms": invalid]))
+        }
+        let same = picture()
+        XCTAssertEqual(try view.compare(same, remaining: .seconds(1)), .wait(.milliseconds(120)))
+        XCTAssertEqual(try view.compare(same, remaining: .milliseconds(10)), .wait(.milliseconds(10)))
+        XCTAssertEqual(try view.compare(same, remaining: .zero), .unchanged)
+        var next = same
+        next.jpeg.append(4)
+        XCTAssertEqual(try view.compare(next, remaining: .zero), .changed)
+        next.windowID += 1
+        XCTAssertThrowsError(try view.compare(next, remaining: .seconds(1)))
+        next = same
+        next.frame.origin.x += 1
+        XCTAssertThrowsError(try view.compare(next, remaining: .seconds(1)))
+    }
+
+    func testReviewedGestureUsesPixelsOfThatWindowOnARetinaDisplay() throws {
+        let view = view()
+        let gesture = try tool("gesture")
+        var args: [String: Any] = ["view": view.id, "action": "click", "x": 400, "y": 200, "summary": "Choose blue"]
+        func parsed() throws -> DesktopGesture { try DesktopGesture(gesture.arguments(args), view: view) }
+        let click = try parsed()
+        XCTAssertEqual(click.start, CGPoint(x: -599.75, y: 220.25))
+        XCTAssertEqual(click.kind, .click)
+        args["x"] = 1200
+        XCTAssertThrowsError(try parsed())
+        args["x"] = 0
+        args["action"] = "drag"
+        XCTAssertThrowsError(try parsed())
+        args["end_x"] = 1199
+        args["end_y"] = 599
+        XCTAssertEqual(try parsed().kind, .drag(CGPoint(x: -200.25, y: 419.75)))
+        args["lines"] = -3
+        XCTAssertThrowsError(try parsed())
+        args["action"] = "scroll"
+        XCTAssertThrowsError(try parsed())
+        args["end_x"] = nil
+        args["end_y"] = nil
+        XCTAssertEqual(try parsed().kind, .scroll(-3))
+        args["lines"] = 0
+        XCTAssertThrowsError(try parsed())
+        args["lines"] = 13
+        XCTAssertThrowsError(try parsed())
+    }
+
+    func testCoveringWindowOfSameProcessRejectsGesture() throws {
+        let view = view()
+        let point = try view.point(x: 40, y: 20)
+        let row: [String: Any] = [
+            kCGWindowOwnerPID as String: view.app.pid, kCGWindowNumber as String: view.window,
+            kCGWindowBounds as String: view.frame.dictionaryRepresentation,
+        ]
+        XCTAssertTrue(DesktopGesture.visible(point, in: view, windows: [row]))
+        var overlay = row
+        overlay[kCGWindowNumber as String] = CGWindowID(21)
+        XCTAssertFalse(DesktopGesture.visible(point, in: view, windows: [overlay, row]))
+        XCTAssertFalse(DesktopGesture.visible(point, in: view, windows: []))
+    }
+
+    @MainActor
+    func testPointerAndVerificationBudgetForFiveReadBackValues() {
+        let first = PointerScene.travelTime(distance: 700, first: true, reduceMotion: false)
+        let repeated = PointerScene.travelTime(distance: 0, first: false, reduceMotion: false)
+        let far = PointerScene.travelTime(distance: 3_000, first: false, reduceMotion: false)
+        let reduced = PointerScene.travelTime(distance: 500, first: true, reduceMotion: true)
+        XCTAssertEqual(repeated, 0)
+        XCTAssertEqual(reduced, 0)
+        XCTAssertNil(ActionPacing.after("set_value"))
+        XCTAssertEqual(ActionPacing.after("press"), .milliseconds(150))
+        let five =
+            Duration.seconds(first + far * 4) + ActionPacing.firstRead(quick: true)
+            + ActionPacing.nextRead(quick: true, index: 0)
+        XCTAssertLessThan(five, .milliseconds(900))
+        XCTAssertEqual(ActionPacing.nextRead(quick: false, index: 3), .milliseconds(150))
     }
 
     /// The picture is of the window Accessibility read: the same frame, a few points either way, and

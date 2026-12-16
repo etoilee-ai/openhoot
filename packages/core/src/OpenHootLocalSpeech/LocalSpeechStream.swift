@@ -100,6 +100,8 @@ final class LocalSpeechStream: TranscriptionStream {
     private var failure: CaptureProblem?
     private var hasConfirmedText = false
     private var minimumPauseMS = 0
+    private var speechChanged: (@MainActor (Bool) -> Void)?
+    func observeSpeech(_ changed: @escaping @MainActor (Bool) -> Void) { speechChanged = changed }
 
     init(
         model: LocalSpeechModel, useMetal: Bool, provider: LocalTranscriptionProvider,
@@ -131,16 +133,29 @@ final class LocalSpeechStream: TranscriptionStream {
                         model: model, useMetal: useMetal, speed: dictationSpeed, systemAudio: systemAudio,
                         fallback: fallback)
                 } else {
-                    id = try await provider.start(model: model, useMetal: useMetal, minimumPauseMS: minimumPauseMS)
+                    id = try await provider.start(
+                        model: model, useMetal: useMetal, minimumPauseMS: minimumPauseMS,
+                        voiceSession: speechChanged != nil)
                 }
                 session = id
                 try Task.checkCancellation()
                 onReady()
+                var speaking = false
+                var audioBytes = 0
                 for await pcm in packets.stream {
                     try Task.checkCancellation()
-                    let events = try await timed { try await self.provider.push(pcm, to: id) }
+                    let result = try await timed {
+                        if self.speechChanged != nil { return try await self.provider.pushVoice(pcm, to: id) }
+                        return (events: try await self.provider.push(pcm, to: id), speaking: false)
+                    }
                     bufferedBytes -= pcm.count
-                    if !Task.isCancelled { deliver(events) }
+                    try Task.checkCancellation()
+                    audioBytes += pcm.count
+                    deliver(result.events, through: speechChanged == nil ? nil : Double(audioBytes) / 32)
+                    if speaking != result.speaking || !result.events.isEmpty {
+                        speaking = result.speaking
+                        speechChanged?(speaking)
+                    }
                 }
                 try Task.checkCancellation()
                 let tail = try await timed { try await self.provider.finish(id) }
@@ -152,7 +167,7 @@ final class LocalSpeechStream: TranscriptionStream {
         }
     }
 
-    private func timed(_ work: @MainActor () async throws -> [LiveSegmentEvent]) async rethrows -> [LiveSegmentEvent] {
+    private func timed<Value>(_ work: @MainActor () async throws -> Value) async rethrows -> Value {
         let start = ContinuousClock.now
         defer { recognitionTime = (recognitionTime ?? .zero) + (ContinuousClock.now - start) }
         return try await work()
@@ -191,16 +206,21 @@ final class LocalSpeechStream: TranscriptionStream {
     private func fail(_ error: Error) {
         guard failure == nil else { return }
         let incomplete = error as? IncompleteLocalTranscript
-        if let incomplete { deliver(incomplete.segments) }
+        if let incomplete, speechChanged == nil { deliver(incomplete.segments) }
         let problem = CaptureProblem(
             active: LocalSpeech.problem(error), allowsPartialResult: incomplete != nil && hasConfirmedText)
         failure = problem
         onFailure(problem)
     }
 
-    private func deliver(_ events: [LiveSegmentEvent]) {
+    private func deliver(_ events: [LiveSegmentEvent], through audioMS: Double? = nil) {
         guard !events.isEmpty else { return }
-        let tokens = events.map(Self.token)
+        let tokens = events.map { event in
+            if let audioMS, case .partial(let start, let text) = event {
+                return SpeechToken(text: text, isFinal: false, startMS: Double(start) / 16, endMS: audioMS)
+            }
+            return Self.token(event)
+        }
         if tokens.contains(where: { $0.isFinal && !$0.isEndpoint && !$0.text.isEmpty }) { hasConfirmedText = true }
         guard dictationSpeed != nil else {
             for token in tokens { onTokens([token]) }

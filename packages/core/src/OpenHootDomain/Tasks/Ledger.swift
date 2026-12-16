@@ -880,3 +880,81 @@ package final class TaskLedger {
         return (String((line.isEmpty ? title : line).prefix(200)), nil)
     }
 }
+
+/// One voice conversation occupies one live card. A new turn keeps the executor's thread and
+/// increments the durable revision. Mid-turn speech does neither.
+extension TaskLedger {
+    /// Reserving an ID gives the runner a workspace and a continuation, without
+    /// changing the last completed card, context, or anything in the task store.
+    package func reserveVoiceTurn(taskID: String?, at now: Double = nowMS()) -> TaskRecord? {
+        let previous = taskID.flatMap(task)
+        if taskID != nil {
+            guard let previous, previous.status != "running", !previous.deferred, previous.remote == nil,
+                previous.session != nil
+            else { return nil }
+        } else {
+            guard tasks.count < 80 else { return nil }
+            sequence += 1
+        }
+        let id = taskID ?? "t" + UUID().uuidString.prefix(8).lowercased()
+        var turn = TaskRecord(
+            id: id, seq: previous?.seq ?? sequence, key: "voice-\(id)", origin: "user", kind: "action",
+            title: "", dispatchText: "", instruction: "", quote: "", repo: nil,
+            revision: (previous?.revision ?? 0) + 1, startedAt: now, session: previous?.session)
+        turn.actionReceipts = previous?.actionReceipts?.filter { $0.state == .unconfirmed }
+        return turn
+    }
+
+    package func beginVoiceTurn(_ reserved: TaskRecord, text: String) -> TaskRecord {
+        var turn = reserved
+        turn.title = String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(200))
+        turn.dispatchText = turn.title
+        turn.instruction = text
+        turn.quote = text
+        turn.quotes = [text]
+        if let position = index(turn.id) {
+            tasks[position] = turn
+            changed(position)
+        } else {
+            tasks.append(turn)
+            changed(tasks.count - 1)
+        }
+        return turn
+    }
+
+    package func voiceThread(_ turn: TaskRecord, opened session: TaskSession) {
+        guard let position = index(turn.id), tasks[position].revision == turn.revision,
+            tasks[position].status == "running", tasks[position].session == nil,
+            !session.id.isEmpty
+        else { return }
+        tasks[position].session = session
+        changed(position)
+    }
+
+    package func voiceGuidance(_ turn: TaskRecord, text: String) {
+        guard let position = index(turn.id), tasks[position].revision == turn.revision,
+            tasks[position].status == "running"
+        else { return }
+        tasks[position].quotes = Array((tasks[position].quotes + [text]).suffix(12))
+        tasks[position].dispatchText = String(text.prefix(200))
+        changed(position)
+    }
+
+    /// A reply may ask a question or discuss a future plan. Only the next user input starts
+    /// another turn. Even literal WAIT and ASK examples cannot schedule a second job here.
+    package func finishVoiceTurn(
+        _ turn: TaskRecord, status: String, text: String, failure: TaskFailure?, problem: CoreProblem?,
+        session: TaskSession?, actionReceipts: [ConnectorActionReceipt]?
+    ) {
+        guard let position = index(turn.id), tasks[position].revision == turn.revision,
+            tasks[position].status == "running"
+        else { return }
+        var record = Self.finishedRecord(
+            tasks[position], status: status, text: text, failure: failure, problem: problem)
+        if record.session == nil { record.session = session }
+        record.actionReceipts = actionReceipts ?? record.actionReceipts
+        if record.status == "done" { record.resultMode = .text }
+        tasks[position] = record
+        changed(position)
+    }
+}

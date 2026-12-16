@@ -9,10 +9,18 @@ import OpenHootViews
 
 /// Coordinates the local microphone and dictation session with the helper.
 extension AppController {
+    /// Close the desktop write path before a second voice request reaches recognition.
+    /// Dictation never starts a task or supplies the desktop agent with microphone audio.
+    func updateDesktopControl() {
+        let blocked = (capturing && !dictating && !voice.ready) || (voice.open && !sessionMenus.isEmpty)
+        let draft = !blocked && voice.ready && voice.speaking ? voice.state?.preparingRevision : nil
+        computerUsePresence.voiceInput(blocked || model.core.voicePending == true, preparing: draft)
+    }
 
     /// The capsule shows dictation and spoken requests. Only spoken tasks also appear on the island.
     private func setCapturing(_ on: Bool) {
         capturing = on
+        updateDesktopControl()
         // A capture that ended before its wake leaves nothing for a later wake to skip.
         if !on { startSounded = false }
         model.setCapturing(on && !dictating)
@@ -22,7 +30,7 @@ extension AppController {
             dictationAttempt = nil
             openHootTaskWake = nil
             typingOpenHootTaskInput = nil
-            dictation.begin(.task)
+            voice.beginCapture(in: dictation)
         } else if dictation.kind == .task {
             // Only a capsule still listening leaves: one turning waits for its result, and a
             // result already showing (copied, nothing to do) keeps its time, as when an input
@@ -39,13 +47,19 @@ extension AppController {
         guard !dictating, captureAudio != nil else { return }
         if holdOnTaskStart != nil {
             holdOnTaskStart = true
-        } else if capturing {
-            client.send(.openHootTaskHold)
+        } else if capturing, let mic = voice.captureID {
+            voiceHeld = true
+            client.send(.voiceSessionHold(captureID: mic, held: true))
         }
     }
 
     func toggleCapture(trigger: ActivityOverlayModel.CaptureTrigger, origin: CaptureOrigin? = nil) {
         guard !mainWindow.showsOnboarding else { return }
+        if voice.open {
+            if voice.lost { return endVoice() }
+            return voice.muted ? toggleVoiceMute() : finishVoiceCapture()
+        }
+        if model.core.voiceSession != nil { return }
         if capturing && dictating { return finishDictation() }
         clearCaptureProblem()
         refreshProblem()
@@ -97,10 +111,15 @@ extension AppController {
         return true
     }
 
-    /// Both roles need a selected local CLI. Loading a saved choice never starts that CLI.
+    /// The live conversation uses only the selected execution agent.
     func lacksAgent() -> Bool {
         guard model.connected else { return false }
-        switch model.voiceAssistantReadiness(intent: intentModels.agent) {
+        guard model.core.supportsVoiceSession == true else {
+            model.inform(
+                AppText("请重启或更新 OpenHoot 核心以开启会话。", "Restart or update the OpenHoot helper to start a session."))
+            return true
+        }
+        switch model.voiceAssistantReadiness(intent: model.currentExecutors?.preferred) {
         case .ready: return false
         case .checking:
             model.inform(AppText("正在检查 AI 订阅，请稍后重试", "Checking the AI subscription. Try again in a moment."))
@@ -120,16 +139,18 @@ extension AppController {
     /// Do not acquire a second microphone for a recording owned by another connection.
     func updateIdleReplyInput() {
         guard captureAudio == nil, !mainWindow.showsOnboarding else { return }
-        spokenReply.input = microphone.isPhysicalMicrophone && !model.core.isCapturing ? .idle : .unavailable
+        spokenReply.input =
+            microphone.isPhysicalMicrophone && !model.core.isCapturing && !voice.open
+                && model.core.voiceSession == nil ? .idle : .unavailable
     }
 
     /// The helper can end a local capture. A recording already in progress on attach is observable
     /// from Home, but receiving a snapshot or a later update never opens a microphone for it.
     func follow(_ state: CoreState) {
         updateIdleReplyInput()
-        if awaitingHandoffWake, state.source == .microphone {
-            guard state.isCapturing, state.wakeID != nil else { return }
-            awaitingHandoffWake = false
+        if voice.open {
+            followVoice(state)
+            return
         }
         if state.isCapturing {
             if capturing { coreAcknowledgedCapture = true }
@@ -165,22 +186,6 @@ extension AppController {
         shortcutGesture.listeningEnded(
             at: ProcessInfo.processInfo.systemUptime,
             trigger: hotkey.shortcuts.trigger(for: binding.physical))
-    }
-
-    private func sendTaskScreen(generation: Int, origin: CaptureOrigin) {
-        guard connectors.computerUse?.connected == true else { return }
-        Task { @MainActor [weak self] in
-            await TaskScreenReader.send(from: origin) {
-                self?.captureGeneration == generation && self?.connectors.computerUse?.connected == true
-            } send: { screen, image in
-                guard let self else { return }
-                self.client.send(.openHootTaskScreen(screen, image: image))
-                if image == nil {
-                    self.screenReadGeneration = generation
-                    self.updateWatchingScreen()
-                }
-            }
-        }
     }
 
     /// A spoken task can write only to the field captured at the first press.
@@ -241,6 +246,7 @@ extension AppController {
     /// Esc while a spoken task listens or its request is handled: nothing is
     /// dispatched or typed, and the capsule just leaves, as for dictation.
     func cancelOpenHootTask() {
+        if voice.open { return endVoice() }
         guard dictation.kind == .task, !dictation.practice, typingOpenHootTaskInput == nil,
             dictation.phase == .listening || dictation.phase == .finishing
         else { return }
@@ -267,18 +273,11 @@ extension AppController {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                self.updateWatchingScreen()
                 // Esc means something only while the capsule is up.
-                if !self.dictation.visible { self.removeEscapeMonitor() }
+                if !self.dictation.visible, !self.voice.open { self.removeEscapeMonitor() }
                 self.followCapsule()
             }
         }
-    }
-
-    private func updateWatchingScreen() {
-        model.watchScreen(
-            screenReadGeneration == captureGeneration && dictation.visible
-                && dictation.kind == .task)
     }
 
     func startCapture(
@@ -298,10 +297,10 @@ extension AppController {
         let generation = captureGeneration
         holdOnTaskStart = dictation ? nil : false
         coreAcknowledgedCapture = false
-        awaitingHandoffWake = continuing != nil
         let session = continuing ?? microphone.capture()
         captureAudio = session
-        spokenReply.input = microphone.isPhysicalMicrophone ? .capture : .unavailable
+        // Guidance is never an approval for another task.
+        spokenReply.input = dictation && microphone.isPhysicalMicrophone ? .capture : .unavailable
         // Let macOS present the consent dialog on its own.
         let asksFirst = !session.running && session.needsPermissionPrompt
         if !asksFirst {
@@ -348,17 +347,11 @@ extension AppController {
                     audio.start()
                 }
             } else {
-                taskInputTargets.begin(captureID: self.dictation.id, origin: origin)
-                client.send(.openHootTaskStart(id: self.dictation.id))
-                if holdOnTaskStart == true { client.send(.openHootTaskHold) }
-                holdOnTaskStart = nil
-                // Esc cancels it, as it cancels dictation.
-                installEscapeMonitor()
-                sendTaskScreen(generation: generation, origin: origin)
+                startVoice(generation: generation, origin: origin)
             }
             do throws(AudioSourceError) {
                 try session.listen(
-                    meter: meter,
+                    meter: meter, voiceSession: voice.open && !dictating,
                     onFrame: { [weak self] frame in
                         self?.forward(frame, generation: generation)
                     },
@@ -444,7 +437,6 @@ extension AppController {
         }
         stopSystemDictationAudio(deliverTail: tellCore && !discard)
         captureGeneration += 1
-        awaitingHandoffWake = false
         holdOnTaskStart = nil
         // A start the core never confirmed must not be credited to a capture joined later.
         if capturing { captureStateChanged(false) }
@@ -460,6 +452,12 @@ extension AppController {
     }
 
     private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
+        if voice.open {
+            endVoice(tellCore: tellCore || model.connected)
+            captureProblem = problem
+            refreshProblem()
+            return
+        }
         if dictating {
             dictationAttempt?.finish(.captureFailed)
             dictation.hide()

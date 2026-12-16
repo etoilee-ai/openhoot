@@ -86,6 +86,7 @@ private final class FixtureDetector: TaskDetecting {
         set { base.onRecovery = newValue }
     }
     var sleep: @MainActor (Double) async throws -> Void { base.sleep }
+    func prepareSpokenTask() async { await base.prepareSpokenTask() }
     func detect(messages: [DetectionFrame], automaticRecovery: Bool) async throws -> [TaskUpdate] {
         if let operation {
             let request = UUID()

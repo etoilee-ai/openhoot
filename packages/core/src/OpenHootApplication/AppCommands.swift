@@ -17,12 +17,70 @@ extension CoreEngine {
         if !openHootTasksEnabled {
             switch command {
             case .openHootTaskStart, .openHootTaskScreen, .openHootTaskHold, .taskApprove, .taskCancel, .taskReply,
-                .cancelFinishingOpenHootTask, .systemWoke, .taskOpenSession:
+                .taskSteer, .cancelFinishingOpenHootTask, .systemWoke, .taskOpenSession:
+                return
+            default: break
+            }
+        }
+        if retiringVoice != nil {
+            switch command {
+            case .taskReply, .systemWoke: return
+            case .taskOpenSession(let taskID):
+                clients[id]?(.taskSessionOpened(.unavailable(taskID, running: true)))
+                return
+            default: break
+            }
+        }
+        if let session = voiceSession {
+            switch command {
+            case .openHootTaskStart, .dictationStart, .dictationDiscard, .captureStop, .taskReply, .openHootTaskHold,
+                .openHootTaskScreen, .systemWoke:
+                return
+            case .reviewSpeechStart(let reviewID, _, _):
+                clients[id]?(.reviewSpeechResult(id: reviewID, text: nil))
+                return
+            case .taskCancel(let taskID):
+                if session.owner == id, session.state.taskID == taskID { session.stopTurn() }
+                return
+            case .taskSteer(_, _, _, let requestID, _, _):
+                clients[id]?(.taskSteered(requestID: requestID, outcome: .unavailable))
+                return
+            case .taskOpenSession(let taskID):
+                clients[id]?(.taskSessionOpened(.unavailable(taskID, running: true)))
                 return
             default: break
             }
         }
         switch command {
+        case .voiceSessionStart(let sessionID, let captureID):
+            startVoiceSession(owner: id, id: sessionID, captureID: captureID)
+        case .voiceSessionFinish(let sessionID, let captureID):
+            guard let live = voiceSession, live.owner == id, live.state.id == sessionID,
+                live.state.captureID == captureID, let run = active, run.kind == .voiceSession,
+                run.capturing, run.owner == id, run.clientCaptureID == captureID
+            else { return }
+            run.voiceTail = []
+            stopCapture(reason: "user")
+        case .voiceSessionMute(let sessionID, let captureID):
+            guard let live = voiceSession, live.owner == id, live.state.id == sessionID,
+                live.state.captureID == captureID
+            else { return }
+            muteVoiceSession()
+        case .voiceSessionEnd(let sessionID):
+            guard voiceSession?.owner == id, voiceSession?.state.id == sessionID else { return }
+            endVoiceSession()
+        case .voiceSessionControl(let sessionID, let requestID, let allow):
+            guard let live = voiceSession, live.owner == id, live.state.id == sessionID else { return }
+            live.tools.decide(requestID, allow: allow)
+        case .voiceSessionText(let sessionID, let requestID, let text):
+            guard let live = voiceSession, live.owner == id, live.state.id == sessionID else { return }
+            live.type(text, requestID: requestID)
+        case .voiceSessionHold(let captureID, let held):
+            guard let live = voiceSession, live.owner == id, live.state.captureID == captureID else { return }
+            live.hold(held)
+        case .voiceSessionFrame(let captureID, let sequence, let capturedAt, let screen, let image):
+            guard let live = voiceSession, live.owner == id, live.state.captureID == captureID else { return }
+            live.frame(sequence: sequence, capturedAt: capturedAt, screen: screen, image: image)
         case .reviewSpeechStart(let reviewID, let capturing, let card):
             guard let reply = clients[id] else { return }
             // Even an older client must never route dictation or a new task into a reply.
@@ -149,6 +207,41 @@ extension CoreEngine {
                 taskID, revision: revision, answer: answer, questionID: questionID, replyKind: kind)
             handle(effects)
             archiveFinishedTasks()
+        case .taskSteer(let taskID, let revision, let turn, let requestID, let text, let image):
+            let guidance = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !guidance.isEmpty, text.utf8.count <= AppMessage.maximumSteerBytes,
+                (1...128).contains(requestID.utf8.count),
+                AppMessage.validSteerImage(image), command.json.utf8.count <= AppMessage.maximumSteerFrameBytes
+            else {
+                clients[id]?(.taskSteered(requestID: requestID, outcome: .rejected))
+                return
+            }
+            guard let task = ledger.task(taskID), task.revision == revision, steeringID(for: task) == turn else {
+                clients[id]?(.taskSteered(requestID: requestID, outcome: .unavailable))
+                return
+            }
+            // The task can end, restart or move to another turn before the send gets to run.
+            let result: Task<TaskSteerOutcome, Never>
+            if let previous = steeringReceipts[taskID]?[requestID] {
+                result = previous
+            } else {
+                // Bound memory per turn without evicting receipts that protect against replay.
+                guard (steeringReceipts[taskID]?.count ?? 0) < 256 else {
+                    clients[id]?(.taskSteered(requestID: requestID, outcome: .rejected))
+                    return
+                }
+                result = Task {
+                    guard clients[id] != nil, let live = ledger.task(taskID),
+                        live.revision == revision, steeringID(for: live) == turn
+                    else { return .unavailable }
+                    return await runner.steer(live, steeringID: turn, text: guidance, image: image)
+                }
+                steeringReceipts[taskID, default: [:]][requestID] = result
+            }
+            Task {
+                let outcome = await result.value
+                clients[id]?(.taskSteered(requestID: requestID, outcome: outcome))
+            }
         case .systemWoke: wakeups.checkpoint(.woke)
         case .taskOpenSession(let taskID):
             let reply = clients[id]
@@ -173,7 +266,9 @@ extension CoreEngine {
         owner: UUID, kind: CaptureKind, captureID: String?, sensitive: Bool = false, systemAudio: Bool = false
     ) {
         // A stopped capture finishes on its own. Only one still recording blocks a new one.
-        guard active?.capturing != true, pendingStart == nil else { return }
+        guard active?.capturing != true, pendingStart == nil, voiceSession == nil,
+            kind == .dictation || retiringVoice == nil
+        else { return }
         pendingScreen = nil
         pendingHold = false
         let request = UUID()

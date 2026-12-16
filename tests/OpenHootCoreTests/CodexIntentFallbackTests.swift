@@ -91,6 +91,47 @@ final class CodexIntentFallbackTests: XCTestCase {
         return AgentIntentModels(config: config, runner: runner, makeProcess: makeProcess)
     }
 
+    func testSpokenTaskPreparationOnlyInitializesTheLocalClientAndReusesIt() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        var launches = 0
+        let models = try intentModels(
+            home: home, trust: DesktopCLITrust { _, _ in true },
+            makeProcess: {
+                launches += 1
+                return AgentProcess(wrapper: coreHelperURL())
+            })
+        let calls = home.appending(path: "runtime/intent/calls")
+        func methods() throws -> [String] {
+            try Data(contentsOf: calls).split(separator: 10).compactMap {
+                try jsonObject(Data($0))["method"] as? String
+            }
+        }
+        do {
+            try installCodex(
+                at: home.appending(path: "ChatGPT.app/Contents/Resources/codex"),
+                responses: [
+                    [
+                        #"{"method":"item/completed","params":{"threadId":"old","item":{"type":"agentMessage","text":"ok"}}}"#,
+                        #"{"method":"turn/completed","params":{"threadId":"old","turn":{"status":"completed"}}}"#,
+                    ]
+                ])
+            let capture = try XCTUnwrap(models.selection())
+            XCTAssertEqual(launches, 0)
+            await capture.prepare()
+            try await until { (try? methods().count) == 2 }
+            XCTAssertEqual(try methods(), ["initialize", "initialized"])
+            let reply = try await capture.respond(["final"])
+            XCTAssertEqual(reply.text, "ok")
+            XCTAssertEqual(launches, 1)
+            XCTAssertEqual(try methods(), ["initialize", "initialized", "thread/start", "turn/start"])
+        } catch {
+            await models.shutdown()
+            throw error
+        }
+        await models.shutdown()
+    }
+
     func testIntentResolvesTheCLIOnlyOncePerCapture() async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }

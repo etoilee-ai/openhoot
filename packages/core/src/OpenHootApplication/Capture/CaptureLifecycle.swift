@@ -15,6 +15,7 @@ extension CoreEngine {
             DetectionWorkflow(
                 config: config, detector: detector, ledger: ledger,
                 cancellationEvidence: cancellationEvidence,
+                voiceExecutor: runner,
                 taskContexts: { [weak self, weak run] in
                     guard let self, let run else { return [] }
                     // A spoken task is the person talking to OpenHoot about anything on the live list:
@@ -120,8 +121,16 @@ extension CoreEngine {
                 }
                 stream = try RequestTrace.$captureID.withValue(run.captureID) { try makeStream(run.captureID) }
                 if kind == .dictation { run.polish = polishDictation }
+                if kind == .voiceSession {
+                    stream.observeSpeech { [weak self, weak run] active in
+                        guard let self, let run, self.active === run, run.capturing, !run.discarded else { return }
+                        self.voiceSession?.activity(active)
+                    }
+                }
                 if kind == .openHootTask {
-                    stream.requireEndpointPause(milliseconds: WakeAcknowledgement.requestPause)
+                    let live = ledger.tasks.contains { steeringID(for: $0) != nil }
+                    stream.requireEndpointPause(
+                        milliseconds: live ? WakeAcknowledgement.guidancePause : WakeAcknowledgement.requestPause)
                 }
             }
         } catch {
@@ -170,6 +179,16 @@ extension CoreEngine {
         stream.onTokens = { [weak self, weak run] tokens in
             guard let self, let run, run.phase != .off, !self.closing else { return }
             if run === self.active { self.diagnostics.tokens() }
+            if run.kind == .voiceSession {
+                guard self.active === run, !run.discarded, self.voiceSession?.state.captureID == run.clientCaptureID
+                else { return }
+                if run.capturing {
+                    self.voiceSession?.hear(tokens)
+                } else if run.phase == .stopping, run.voiceTail != nil {
+                    run.voiceTail?.append(contentsOf: tokens.filter(\.isFinal))
+                }
+                return
+            }
             run.transcript.accept(tokens)
             run.detection.accept(tokens)
         }
@@ -186,6 +205,10 @@ extension CoreEngine {
                 return
             }
             self.captureIssue = problem
+            if run.kind == .voiceSession {
+                self.endVoiceSession(reason: "failure")
+                return
+            }
             self.publishState()
             self.stopCapture(failed: true, reason: "failure")
         }
@@ -203,7 +226,7 @@ extension CoreEngine {
                 else {
                     return
                 }
-                run.detection.tick()
+                if run.kind != .voiceSession { run.detection.tick() }
                 run.telemetry.tick { Self.bufferedMS(run) }
                 if nowMS() - run.lastDiagnosticAt >= 5000 {
                     self.journalCapture(run, event: "capture-health")
@@ -266,11 +289,14 @@ extension CoreEngine {
         // The last run stays visible after it ends. Its captured model only belongs to the recording.
         defer { run.polish = nil }
         var failed = failed
+        var incomplete = false
         if let stream = run.stream {
             if failed || run.discarded {
                 stream.close()
             } else if let failure = await stream.stop() {
-                failed = !failure.allowsPartialResult
+                // A partial result is useful for dictation, never for executing a command.
+                failed = run.openHootTask || !failure.allowsPartialResult
+                incomplete = failure.allowsPartialResult
                 if run === active {
                     captureIssue = failure
                 } else {
@@ -286,6 +312,16 @@ extension CoreEngine {
         let recognitionTime = run.stream?.recognitionTime
         run.stream = nil
         finishTranscript(run, publish: true)
+        if let tail = run.voiceTail, run === active, !run.discarded,
+            let live = voiceSession, live.owner == run.owner, live.state.captureID == run.clientCaptureID
+        {
+            if failed || incomplete {
+                live.mute()
+            } else {
+                live.finishCapture(tail)
+            }
+        }
+        run.voiceTail = nil
         if !failed, run.openHootTask {
             // Only a submitted spoken task reaches intent detection.
             await run.detection.drain()
@@ -293,6 +329,7 @@ extension CoreEngine {
         guard !closing else { return }
         if run.kind == .dictation {
             var value = Self.dictated(run, ended: true, failed: failed)
+            value.incomplete = incomplete
             if !run.discarded, !run.sensitive, let recognitionTime {
                 value.recognitionMS = Int(recognitionTime / .milliseconds(1))
             }
@@ -331,12 +368,15 @@ extension CoreEngine {
             guard !closing else { return }
             broadcast(.dictation(value))
         }
-        if !failed { run.detection.dispatchUnplacedRequest() }
+        if !failed, run.openHootTask { run.detection.dispatchUnplacedRequest() }
         if !failed, let outcome = run.detection.openHootTaskOutcome {
             traceOpenHootTask(
                 "openhoot-task-ended", wakeID: outcome.id, run: run, ["dispatched": outcome.dispatched]
             )
             broadcast(.openHootTaskEnded(wakeID: outcome.id, dispatched: outcome.dispatched))
+            if let id = run.detection.guidedTaskID {
+                clients[run.owner]?(.openHootTaskGuided(wakeID: outcome.id, taskID: id))
+            }
         }
         run.detection.endCapture()
         run.phase = .off
@@ -344,6 +384,7 @@ extension CoreEngine {
         // A newer capture owns the live state; this one only had its own records to finish.
         guard run === active else {
             archiveFinishedTasks(afterPreviousCapture: true)
+            if run.openHootTask { publishState() }
             return
         }
         archiveFinishedTasks()
@@ -379,7 +420,7 @@ extension CoreEngine {
     }
 
     func finishTranscript(_ run: CaptureRun, publish: Bool) {
-        guard !run.transcriptEnded else { return }
+        guard !run.transcriptEnded, run.kind != .voiceSession else { return }
         run.detection.flush()
         run.transcript.flush()
         run.transcriptEnded = true

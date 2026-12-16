@@ -150,14 +150,14 @@ package actor LocalTranscriptionProvider {
     /// `minimumPauseMS` is the shortest silence that ends an utterance in this session.
     package func start(
         model: LocalSpeechModel, useMetal: Bool, partials: Bool = true, minimumPauseMS: Int = 0,
-        dictationSpeed: LiveTextSpeed? = nil
+        dictationSpeed: LiveTextSpeed? = nil, voiceSession: Bool = false
     ) async throws -> UUID {
         let ready = try await verified(.init(model, useGPU: useMetal))
         return try open(ready) { recognizer in
             if dictationSpeed == .finalOnly { return FinalOnlyTranscriber(model: model, recognizer: recognizer) }
             return try AudioStreamTranscriber(
                 model: model, recognizer: recognizer, offlinePartials: partials,
-                minimumPauseMS: minimumPauseMS, dictationSpeed: dictationSpeed)
+                minimumPauseMS: minimumPauseMS, dictationSpeed: dictationSpeed, voiceSession: voiceSession)
         }
     }
 
@@ -207,6 +207,17 @@ package actor LocalTranscriptionProvider {
             events += try session.append(AudioClip.samples(from: bytes))
         }
         return events
+    }
+
+    /// Use the same VAD and sample clock as the recognizer. A truncated utterance must
+    /// fail before any endpoint from its packet can reach a live executor.
+    package func pushVoice(_ pcm: Data, to id: UUID) throws -> (events: [LiveSegmentEvent], speaking: Bool) {
+        let events = try push(pcm, to: id)
+        guard let stream = sessions[id]?.transcriber as? AudioStreamTranscriber else {
+            throw OpenHootKitError.ended
+        }
+        if stream.incomplete { throw IncompleteLocalTranscript(segments: []) }
+        return (events, stream.speaking)
     }
 
     package func finish(_ id: UUID) throws -> [LiveSegmentEvent] {

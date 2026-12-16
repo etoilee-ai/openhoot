@@ -4,7 +4,9 @@ import OpenHootTelemetry
 
 import struct OpenHootConnectorContracts.ConnectorActionReceipt
 import struct OpenHootContracts.CoreProblem
+import struct OpenHootContracts.TaskScreen
 import struct OpenHootContracts.TaskSessionHandoff
+import enum OpenHootContracts.TaskSteerOutcome
 
 /// A detector owns model requests. The application owns when a batch is requested.
 @MainActor
@@ -20,6 +22,7 @@ package protocol TaskDetecting: AnyObject {
         tasks: [(id: String, revision: Int, action: String)], elapsedMS: Int, superseded: Bool,
         issues: [String])
     func reset()
+    func prepareSpokenTask() async
     func cancel(preservingCompleted: Bool)
     func routes() -> [String: Any]
     func spendSnapshot() -> [String: Any]
@@ -109,6 +112,88 @@ package struct TaskProgress: Sendable, Equatable {
     }
 }
 
+/// Pictures never enter TaskRecord. Only the installed executor, while granted Computer Use,
+/// receives this short sequence of observations alongside a speech draft or a final message.
+package struct VoiceInput: Sendable, Equatable {
+    /// Every queued copy of a sample shares its revocation, even while a CLI starts.
+    @MainActor
+    package final class FrameAccess: Equatable {
+        package private(set) var valid = true
+        package init() {}
+        private var previous: (id: Int, image: Data)?
+        package func revoke() {
+            valid = false
+            previous = nil
+        }
+        /// Compare full JPEG bytes at the last possible moment. Queued drafts
+        /// can be coalesced before delivery, and a final always gets fresh context.
+        package func pictures(_ images: [Data], for stage: Stage) -> [Data] {
+            guard valid else { return [] }
+            guard case .preview(let id) = stage, let image = images.last else {
+                previous = nil
+                return images
+            }
+            guard previous?.id != id || previous?.image != image else { return [] }
+            previous = (id, image)
+            return [image]
+        }
+        package nonisolated static func == (lhs: FrameAccess, rhs: FrameAccess) -> Bool { lhs === rhs }
+    }
+
+    package struct Frame: Sendable, Equatable {
+        package let capturedAt: Double
+        package let screen: TaskScreen
+        package let image: Data?
+        package init(capturedAt: Double, screen: TaskScreen, image: Data?) {
+            self.capturedAt = capturedAt
+            self.screen = screen
+            self.image = image
+        }
+    }
+    /// A stream is a series of replacements for one utterance. A standalone
+    /// message has no earlier draft. The ID is local to this conversation.
+    package enum Stage: Equatable, Sendable {
+        case message
+        case preview(Int)
+        case settled(Int)
+
+        package var isPreview: Bool {
+            if case .preview = self { return true }
+            return false
+        }
+    }
+    package let stage: Stage
+    package let revision: Int
+    package let text: String
+    package var frames: [Frame]
+    package let frameAccess: FrameAccess?
+    package init(
+        revision: Int, text: String, frames: [Frame] = [], frameAccess: FrameAccess? = nil,
+        stage: Stage = .message
+    ) {
+        self.stage = stage
+        self.frameAccess = frameAccess
+        self.revision = revision
+        self.text = text
+        self.frames = frames
+    }
+}
+
+/// A completed preparation can wait for another snapshot on its open pipe.
+/// The owner controls dequeueing and checks liveness again after waking up.
+/// Pipe closure wakes a pending read without consuming an input.
+@MainActor
+package struct VoiceTurnUpdates {
+    package typealias Available = @MainActor () -> Bool
+    package let next: @MainActor (Available) async -> VoiceInput?
+    package let closed: @MainActor () -> Void
+
+    package init(next: @escaping @MainActor (Available) async -> VoiceInput?, closed: @escaping @MainActor () -> Void) {
+        self.next = next
+        self.closed = closed
+    }
+}
+
 @MainActor
 package protocol TaskExecuting: AnyObject {
     /// A deferred task can wake up later to continue the same conversation.
@@ -116,13 +201,43 @@ package protocol TaskExecuting: AnyObject {
         _ task: TaskRecord, transcript: String, mayDefer: Bool,
         progress: @escaping (TaskProgress) -> Void
     ) async -> ExecutionResult
+    func acceptsSpeechPreviews(in session: TaskSession?) -> Bool
+    func runVoiceTurn(
+        _ task: TaskRecord, input: VoiceInput, tools: VoiceSessionTools, updates: VoiceTurnUpdates?,
+        opened: @escaping @MainActor (TaskSession) -> Void,
+        progress: @escaping (TaskProgress) -> Void
+    ) async -> ExecutionResult
+    func steerVoiceTurn(_ task: TaskRecord, steeringID: String, input: VoiceInput) async -> TaskSteerOutcome
     func cancel(_ id: String)
     func shutdown() async
+    func observeSteering(_ changed: @escaping (String) -> Void)
+    func steeringID(for task: TaskRecord) -> String?
+    func steer(_ task: TaskRecord, steeringID: String, text: String, image: Data?) async -> TaskSteerOutcome
     /// Hands the task's saved agent conversation to that agent's own app, or says how the App can.
     func openSession(_ task: TaskRecord) async -> TaskSessionHandoff
 }
 
 extension TaskExecuting {
+    package func acceptsSpeechPreviews(in session: TaskSession?) -> Bool { false }
+    package func runVoiceTurn(
+        _ task: TaskRecord, input: VoiceInput, tools: VoiceSessionTools, updates: VoiceTurnUpdates?,
+        opened: @escaping @MainActor (TaskSession) -> Void,
+        progress: @escaping (TaskProgress) -> Void
+    ) async -> ExecutionResult {
+        await run(task, transcript: input.text, mayDefer: false, progress: progress)
+    }
+    package func steerVoiceTurn(_ task: TaskRecord, steeringID: String, input: VoiceInput) async -> TaskSteerOutcome {
+        await steer(task, steeringID: steeringID, text: input.text, image: input.frames.last?.image)
+    }
+
+    package func observeSteering(_ changed: @escaping (String) -> Void) {}
+    package func steeringID(for task: TaskRecord) -> String? { nil }
+    package func steer(_ task: TaskRecord, steeringID: String, text: String, image: Data? = nil) async
+        -> TaskSteerOutcome
+    {
+        .unavailable
+    }
+
     package func openSession(_ task: TaskRecord) async -> TaskSessionHandoff {
         .unavailable(task.id)
     }
@@ -137,6 +252,8 @@ package typealias DictationCapture = (stream: any TranscriptionStream, polish: P
 
 // Offline/test detectors have no cloud transport. Real adapters report after the ledger owns acceptance.
 extension TaskDetecting {
+    package func prepareSpokenTask() async {}
+
     package func reportApplication(
         requestID: UUID, updates: [TaskUpdate], applied: Int, rejected: Int,
         tasks: [(id: String, revision: Int, action: String)], elapsedMS: Int, superseded: Bool,

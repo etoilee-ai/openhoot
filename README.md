@@ -101,11 +101,13 @@ Click **Download** for missing files or open **Advanced…** to [reuse compatibl
 
 OpenHoot transcribes your request on your Mac. Your agent, Codex or Claude Code, may need an internet connection.
 
-> **[Review agent access](docs/guides/usage.md#voice-assistant) before you start.** Your agent can edit files and run commands without asking each time. It may send task text, screen context and tool results to its provider and use your subscription quota.
+> **[Review agent access](docs/guides/usage.md#voice-assistant) before you start.** The agent can use authorized Mac tools and send speech drafts, confirmed text, window observations and tool results to its provider. These requests can use your subscription quota.
 
 1. Connect your installed agent in **Settings → AI models → AI subscription** and sign in.
 2. Double-tap <kbd>Right ⌥ Option</kbd> and ask for the [hiking checklist](#how-it-works). Pause to submit, or hold the second press until you finish.
-3. If the agent asks about the weather, wait for **Listening** and say **“It might rain.”** You can also reply, check progress or cancel in **Tasks**.
+3. Say **“It might rain”** to update the same task. You can check progress or cancel in **Tasks**.
+
+**The microphone stays on after an answer.** Choose **Mute** in the OpenHoot menu to pause listening. Choose **End voice session** or press **Esc** to stop remaining work and release control.
 
 ## Privacy
 

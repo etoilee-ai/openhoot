@@ -3,14 +3,17 @@
 package struct LocalIntentInference {
     package let provider: String
     package let model: String
+    package let prepare: @MainActor () async -> Void
     package let respond: ([String]) async throws -> LocalModelReply
 
     package init(
         provider: String, model: String,
+        prepare: @escaping @MainActor () async -> Void = {},
         respond: @escaping @MainActor ([String]) async throws -> LocalModelReply
     ) {
         self.provider = provider
         self.model = model
+        self.prepare = prepare
         self.respond = respond
     }
 }

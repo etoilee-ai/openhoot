@@ -26,14 +26,16 @@ extension AgentRunner {
     }
 
     /// Claude Code's user message: the prompt alone, or the prompt and the pictures it mentions.
-    package nonisolated static func claudeContent(_ prompt: String, pictures: [URL]) throws -> Any {
-        guard !pictures.isEmpty else { return prompt }
-        let images: [[String: Any]] = try pictures.map {
+    package nonisolated static func claudeContent(_ prompt: String, pictures: [URL], inline: [Data] = []) throws -> Any
+    {
+        guard !pictures.isEmpty || !inline.isEmpty else { return prompt }
+        let data = try pictures.map { try Data(contentsOf: $0) } + inline
+        let images: [[String: Any]] = data.map {
             [
                 "type": "image",
                 "source": [
                     "type": "base64", "media_type": "image/jpeg",
-                    "data": try Data(contentsOf: $0).base64EncodedString(),
+                    "data": $0.base64EncodedString(),
                 ],
             ]
         }
@@ -45,7 +47,7 @@ extension AgentRunner {
     func runClaude(
         _ process: AgentProcess, owner: String, trace: TraceKey? = nil, launch: ExecutorLaunch,
         cwd: URL, env: [String: String], model: ExecutorTaskModel, rules: String, prompt: String, pictures: [URL] = [],
-        seconds: Double?, session: (id: String, resume: Bool)? = nil, name: String? = nil,
+        voice: VoiceExecution? = nil, seconds: Double?, session: (id: String, resume: Bool)? = nil, name: String? = nil,
         connectorAccess: AgentConnectorAccess? = nil,
         headerRelay: MCPHeaderRelay? = nil, progress: @escaping (String) -> Void
     ) async throws -> ExecutionResult {
@@ -63,7 +65,7 @@ extension AgentRunner {
         let calls = connectorCallTrace(trace, access: connectorAccess, executor: .claude, executionID: executionID)
         defer { calls?.finish() }
         process.onSend = { [config] body in
-            guard let trace else { return }
+            guard voice == nil, let trace else { return }
             RequestTrace.record(
                 home: config.home, environment: config.environment, name: "claude-send",
                 payload: [
@@ -76,7 +78,7 @@ extension AgentRunner {
             sawOutput = true
             let parsed = try? jsonObject(Data(line.utf8))
             let remainingMessage = parsed.flatMap { calls?.claude($0) }
-            if let trace, trace.userConnectors?.hasPrivateSettings != true,
+            if voice == nil, let trace, trace.userConnectors?.hasPrivateSettings != true,
                 !ConnectorCallTrace.containsPrivateServer(line)
             {
                 var payload: [String: Any] = [
@@ -129,6 +131,15 @@ extension AgentRunner {
                 }
                 ?? ["--no-session-persistence"]
             var options = ["--settings", try jsonText(["fastMode": model.fast, "fastModePerSessionOptIn": false])]
+            if voice != nil {
+                // Keep the selected agent as a single conversational executor. Only granted
+                // task connectors are attached, using the existing live MCP control channel.
+                options += ["--tools", "", "--strict-mcp-config", "--permission-mode", "dontAsk"]
+                let allowed = connectorAccess?.availableServers.map { "mcp__" + $0.name + "__*" } ?? []
+                if !allowed.isEmpty { options += ["--allowedTools"] + allowed }
+            } else {
+                options += ["--dangerously-skip-permissions"]
+            }
             if let explicit = model.explicitModel { options += ["--model", explicit] }
             if let effort = model.explicitEffort { options += ["--effort", effort] }
             try launch.requireCurrent(.claude)
@@ -136,7 +147,7 @@ extension AgentRunner {
                 [
                     launch.executable, "-p", "--input-format", "stream-json", "--output-format",
                     "stream-json",
-                    "--verbose", "--dangerously-skip-permissions", "--max-budget-usd", "2",
+                    "--verbose", "--max-budget-usd", "2",
                 ] + options + persistence
                     + ["--append-system-prompt", rules], launch: launch, cwd: cwd, environment: env,
                 seconds: seconds)
@@ -149,9 +160,15 @@ extension AgentRunner {
                 }
                 calls?.configured(servers)
             }
+            let content = voice?.input.content(access: connectorAccess)
+            if let session { voice?.opened(.init(executor: ExecutorID.claude.rawValue, id: session.id)) }
             try await process.send([
                 "type": "user",
-                "message": ["role": "user", "content": try Self.claudeContent(prompt, pictures: pictures)],
+                "message": [
+                    "role": "user",
+                    "content": try Self.claudeContent(
+                        content?.prompt ?? prompt, pictures: pictures, inline: content?.pictures ?? []),
+                ],
             ])
             _ = await process.wait()
         } catch {

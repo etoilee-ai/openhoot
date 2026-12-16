@@ -79,32 +79,47 @@ package final class AgentIntentModels {
         prefer(nil)
     }
 
-    /// Snapshot preferences at the capture boundary. Expensive CLI verification waits for inference.
+    /// Snapshot preferences without starting a CLI. Only a spoken task can request early setup.
     package func selection() throws -> LocalIntentInference? {
         let (options, agent, executors) = try configuration()
         let selection = UUID()
         latestSelection = selection
         var cached: ExecutorLaunch?
-        return LocalIntentInference(provider: agent.rawValue, model: options.model) {
-            messages in
-            try Task.checkCancellation()
-            guard !self.closed else { throw CancellationError() }
-            // One capture runs multiple detection passes. Discover the CLI once, but repeat the
-            // lookup if the executable is replaced or a symlink changes underneath us.
-            let launch: ExecutorLaunch
-            if let cached, cached.isCurrent {
-                launch = cached
-            } else {
-                launch = try await self.launch(agent, settings: executors)
+        return LocalIntentInference(
+            provider: agent.rawValue, model: options.model,
+            prepare: {
+                // Overlap local verification and the Codex initialize handshake with speech.
+                // A Claude process owns its conversation and stays lazy. No model turn is opened.
+                guard agent == .codex, self.latestSelection == selection, !Task.isCancelled,
+                    let launch = try? await self.launch(agent, settings: executors),
+                    !Task.isCancelled, self.latestSelection == selection
+                else { return }
                 cached = launch
-            }
-            let request = try self.detectionTarget(
-                options, agent: agent, launch: launch)
-            // A slower lookup for an older capture must not replace the new capture's warm client.
-            if self.latestSelection == selection { self.prefer(request) }
-            return try await self.complete(
-                request, options: options, messages: messages)
-        }
+                let target = Target(kind: .codex, launch: launch)
+                self.prefer(target)
+                // Inference retries normal startup and reports any failure to the person.
+                _ = try? self.connection(for: target)
+            },
+            respond: {
+                messages in
+                try Task.checkCancellation()
+                guard !self.closed else { throw CancellationError() }
+                // One capture runs multiple detection passes. Discover the CLI once, but repeat the
+                // lookup if the executable is replaced or a symlink changes underneath us.
+                let launch: ExecutorLaunch
+                if let cached, cached.isCurrent {
+                    launch = cached
+                } else {
+                    launch = try await self.launch(agent, settings: executors)
+                    cached = launch
+                }
+                let request = try self.detectionTarget(
+                    options, agent: agent, launch: launch)
+                // A slower lookup for an older capture must not replace the new capture's warm client.
+                if self.latestSelection == selection { self.prefer(request) }
+                return try await self.complete(
+                    request, options: options, messages: messages)
+            })
     }
 
     /// Warm the card's judge while it listens. Closing the card also cancels unfinished verification.

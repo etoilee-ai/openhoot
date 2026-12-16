@@ -12,6 +12,21 @@ package struct TaskScreen: Codable, Equatable, Sendable {
     /// sends the picture itself next to this description (`capture.screen` `image`), never a path.
     package var image: String?
 
+    /// Ephemeral reference to an app-owned front-window sample. The helper does not grant
+    /// control or map coordinates. Only the desktop that made the sample can validate it.
+    package struct LiveView: Codable, Equatable, Sendable {
+        package let id: String
+        package let width: Int
+        package let height: Int
+
+        package init(id: String, width: Int, height: Int) {
+            self.id = id
+            self.width = width
+            self.height = height
+        }
+    }
+    package var liveView: LiveView?
+
     /// A long selection stays readable next to the request; the agent can read the rest with
     /// `read_content`.
     package static let selectionLimit = 4_000

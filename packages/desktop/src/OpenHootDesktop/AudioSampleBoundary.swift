@@ -12,28 +12,36 @@ package struct SampledAudioFrame: Sendable {
 
 /// Shared by the logical capture and its native callbacks, including callbacks from a replaced tap.
 package final class AudioSampleBoundary: Sendable {
-    private let cutoff = Mutex<CMTime>(.zero)
+    struct Segment: Sendable {
+        let start: CMTime
+        let voiceSession: Bool
+    }
+    private let cutoff = Mutex(Segment(start: .zero, voiceSession: false))
 
     package init() {}
 
     package static var now: CMTime { CMClock.hostTimeClock.time }
-    var start: CMTime { cutoff.withLock { $0 } }
+    var segment: Segment { cutoff.withLock { $0 } }
+    var start: CMTime { segment.start }
 
-    func advance() -> CMTime {
+    func advance(voiceSession: Bool = false) -> CMTime {
         cutoff.withLock {
-            $0 = Self.now
-            return $0
+            $0 = Segment(start: Self.now, voiceSession: voiceSession)
+            return $0.start
         }
     }
 }
 
-/// Cuts converted PCM into 100 ms frames. A partial frame belongs to the consumer that started it.
+/// Short packets keep voice interruptions responsive. Dictation and reply
+/// listeners use their existing cadence. Never move a partial packet across a handoff.
 package struct PCMFramer {
     private var pending = Data()
     private var pendingSince = CMTime.zero
     private var segmentStart = CMTime.zero
 
-    package mutating func append(_ chunk: MicrophonePCMConverter.Chunk) -> [SampledAudioFrame] {
+    package mutating func append(_ chunk: MicrophonePCMConverter.Chunk, voiceSession: Bool = false)
+        -> [SampledAudioFrame]
+    {
         guard chunk.segmentStart >= segmentStart else { return [] }
         if chunk.segmentStart != segmentStart {
             pending.removeAll(keepingCapacity: true)
@@ -42,12 +50,14 @@ package struct PCMFramer {
         if pending.isEmpty { pendingSince = chunk.sampledAt }
         pending.append(chunk.bytes)
         var frames: [SampledAudioFrame] = []
-        while pending.count >= Wire.frameBytes {
+        let bytes = voiceSession ? Wire.voiceFrameBytes : Wire.frameBytes
+        let duration = CMTime(value: Int64(bytes), timescale: Int32(Wire.bytesPerSecond))
+        while pending.count >= bytes {
             let frame = SampledAudioFrame(
-                bytes: pending.prefix(Wire.frameBytes), sampledAt: pendingSince, level: chunk.level)
+                bytes: pending.prefix(bytes), sampledAt: pendingSince, level: chunk.level)
             frames.append(frame)
-            pending.removeFirst(Wire.frameBytes)
-            pendingSince = pendingSince + CMTime(value: 1, timescale: 10)
+            pending.removeFirst(bytes)
+            pendingSince = pendingSince + duration
         }
         return frames
     }
