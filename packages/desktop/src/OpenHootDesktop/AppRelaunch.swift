@@ -39,11 +39,16 @@ package enum AppRelaunch {
         exec /usr/bin/open "$2"
         """
 
-    package static func schedule(
+    @MainActor package static func schedule(
         bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws {
         // Test hosts and `swift run` have no App bundle for LaunchServices to open.
         guard bundle.bundleURL.pathExtension == "app" else { throw Failure.notAnApp }
+        // The foreground launcher waits for this app to quit and owns the replacement too.
+        if let console = DesktopLaunch.devConsole {
+            try console.requestRelaunch()
+            return
+        }
         let waiter = Process()
         waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
         waiter.arguments = [

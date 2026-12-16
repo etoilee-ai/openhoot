@@ -1,9 +1,21 @@
 import CryptoKit
 import Foundation
 import OpenHootConfiguration
+import OpenHootTelemetry
 
 /// Resolve before constructing accounts, logs or the helper. A copied development App gets its own home.
 package struct DesktopLaunch {
+    @MainActor package private(set) static var devConsole: DevConsole?
+
+    /// LaunchServices detaches the app from its terminal. Only a supervised Dev launch needs
+    /// this connection. A launcher that has already gone away must not leave a new app running.
+    @MainActor package static func connectDevConsole() throws {
+        guard Bundle.main.object(forInfoDictionaryKey: "OpenHootEnvironment") as? String == "development",
+            let path = ProcessInfo.processInfo.environment["OPENHOOT_DEV_CONSOLE"]
+        else { return }
+        devConsole = try DevConsole(path: path)
+    }
+
     package let home: URL
     package let port: Int
     package let attachOnly: Bool

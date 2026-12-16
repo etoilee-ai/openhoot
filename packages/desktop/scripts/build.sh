@@ -1,9 +1,14 @@
 #!/bin/bash
-# Builds the self-contained Swift App and archive using macOS system tools.
+# Builds the self-contained Swift App. Only the packager needs a distribution archive.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 source scripts/lib/package-provenance.sh
-case "${1:-native}" in native|--stop-running-app) ;; *) echo "Usage: $0 [native|--stop-running-app]" >&2; exit 2 ;; esac
+MODE=${1:-native}
+case "$MODE" in
+  native|--stop-running-app) ;;
+  --dev) export OPENHOOT_ENV=dev ;;
+  *) echo "Usage: $0 [native|--stop-running-app|--dev]" >&2; exit 2 ;;
+esac
 capture_build_source_state
 node scripts/lib/build-info.mjs native output/build-info/package.json
 BUILD_ENVIRONMENT=$(node -e 'const b = require("./output/build-info/package.json"); process.stdout.write({dev:"development",preview:"preview",prod:"production"}[b.buildEnvironment]);')
@@ -28,13 +33,40 @@ case "$(uname -m)" in arm64) ARCH=arm64; SWIFT_ARCH=arm64 ;; x86_64) ARCH=x64; S
 APP=output/OpenHoot.app
 PLIST=$APP/Contents/Info.plist
 # The launcher may replace a running App only after resolving its signing identity.
-if [ "${1:-}" = --stop-running-app ]; then
+if [ "$MODE" != native ]; then
   source scripts/lib/desktop-processes.sh
   openhoot_stop_development_app "$PWD/$APP"
 fi
-build=(bash scripts/lib/swift.sh build -c release --arch "$SWIFT_ARCH")
-"${build[@]}" --product OpenHoot
-"${build[@]}" --product OpenHootCore
+if [ "$MODE" = --dev ]; then
+  # Bind reuse to this signed bundle. A standalone package replaces the plist and
+  # cannot inherit a previous dev build's key. Include names as well as contents
+  # for untracked files inside a new directory (Git status can collapse the directory).
+  DEV_KEY=$({
+    printf '%s\0' "$BUILD_COMMIT" "$BUILD_SOURCE_STATE" "$ARCH" "$IDENTITY" "$APP_IDENTITY" \
+      "${OPENHOOT_VERSION:-}" "${OPENHOOT_BUILD_NUMBER:-}"
+    git ls-files --others --exclude-standard -z
+    swift --version 2>&1
+    xcrun --find swift
+    xcrun --show-sdk-path
+    xcrun --show-sdk-build-version
+  } | shasum -a 256 | cut -d ' ' -f 1)
+  if [ ! -L "$APP" ] && [ -x "$APP/Contents/MacOS/OpenHoot" ] &&
+    [ -x "$APP/Contents/MacOS/OpenHootCore" ] && [ -x "$APP/Contents/MacOS/OpenHootPolish" ] &&
+    [ "$(plutil -extract OpenHootDevBuildKey raw -o - "$PLIST" 2>/dev/null || true)" = "$DEV_KEY" ] &&
+    codesign --verify --deep --strict "$APP"; then
+    require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
+    cp "$APP/Contents/Resources/build-info.json" output/build-info/package.json
+    echo "[dev] Reusing signed OpenHoot Dev (no build changes)"
+    exit 0
+  fi
+  echo "[dev] Building OpenHoot Dev (incremental Debug)"
+  build=(bash scripts/lib/swift.sh build -c debug)
+  "${build[@]}"
+else
+  build=(bash scripts/lib/swift.sh build -c release --arch "$SWIFT_ARCH")
+  "${build[@]}" --product OpenHoot
+  "${build[@]}" --product OpenHootCore
+fi
 BIN=$("${build[@]}" --show-bin-path)
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses"
@@ -86,6 +118,7 @@ plutil -replace CFBundleDisplayName -string "$APP_NAME" "$PLIST"
 require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
 plutil -replace OpenHootSourceCommit -string "$BUILD_COMMIT" "$PLIST"
 plutil -replace OpenHootSourceDirty -bool "$BUILD_DIRTY" "$PLIST"
+if [ "$MODE" = --dev ]; then plutil -replace OpenHootDevBuildKey -string "$DEV_KEY" "$PLIST"; fi
 # Sign inside out. Sparkle is weak-linked so the hardened ad hoc app can run even if
 # macOS refuses to load a framework without a matching Team ID. Only Release sets a feed.
 for CODE in "$SPARKLE_VERSION/Autoupdate" "$SPARKLE_VERSION/Updater.app" "$SPARKLE" \
@@ -94,6 +127,10 @@ for CODE in "$SPARKLE_VERSION/Autoupdate" "$SPARKLE_VERSION/Updater.app" "$SPARK
 done
 codesign --force --sign "$APP_IDENTITY" --options runtime --timestamp=none --entitlements packages/desktop/app/entitlements/app.plist "$APP"
 codesign --verify --deep --strict "$APP"
+if [ "$MODE" = --dev ]; then
+  require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
+  exit 0
+fi
 ZIP="output/openhoot-macos-$ARCH.zip"
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"

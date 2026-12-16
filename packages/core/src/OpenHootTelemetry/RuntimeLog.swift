@@ -25,6 +25,7 @@ package final class RuntimeLog: RuntimeLogging, @unchecked Sendable {
     private let limitBytes: Int
     private let fileLimitBytes: Int
     private let mirror: Bool
+    private let devConsole: DevConsole?
     private let now: @Sendable () -> Date
     private let queue = DispatchQueue(label: "ai.adastralab.openhoot.runtime-log")
 
@@ -57,6 +58,7 @@ package final class RuntimeLog: RuntimeLogging, @unchecked Sendable {
         home: URL, process: LogProcess, appSessionID: String?, runID: String?,
         limitBytes: Int = RuntimeLog.defaultLimitBytes,
         fileLimitBytes: Int = RuntimeLog.defaultFileLimitBytes, mirror: Bool = true,
+        devConsole: DevConsole? = nil,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         root = home.appendingPathComponent("logs")
@@ -67,6 +69,7 @@ package final class RuntimeLog: RuntimeLogging, @unchecked Sendable {
         self.limitBytes = limitBytes
         self.fileLimitBytes = fileLimitBytes
         self.mirror = mirror
+        self.devConsole = devConsole
         self.now = now
     }
 
@@ -116,7 +119,11 @@ package final class RuntimeLog: RuntimeLogging, @unchecked Sendable {
         ]
         var object = ids
         object["v"] = 1
-        object["ts"] = timestamp.string(from: record.at)
+        let time = timestamp.string(from: record.at)
+        devConsole?.record(
+            timestamp: time, process: process, event: record.event, level: record.level, code: record.code,
+            attributes: record.attributes)
+        object["ts"] = time
         object["level"] = record.level.rawValue
         object["process"] = process.rawValue
         object["event"] = record.event.name

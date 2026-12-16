@@ -6,8 +6,8 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "pnpm --filter @openhoot/desktop dev",
-    "dev:onboarding": "bash scripts/dev.sh --onboarding",
+    "dev": "exec bash scripts/dev.sh",
+    "dev:onboarding": "exec bash scripts/dev.sh --onboarding",
     "dev:website": "pnpm --filter @openhoot/website dev",
     "build": "pnpm --filter @openhoot/desktop build && pnpm --filter @openhoot/website build",
     "build:desktop": "pnpm --filter @openhoot/desktop build",

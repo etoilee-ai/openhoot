@@ -435,7 +435,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             atPath: home.appendingPathComponent("logs").path)
         runtimeLog = RuntimeLog(
             home: home, process: .app, appSessionID: appSessionID, runID: nil,
-            limitBytes: RuntimeLog.limitBytes(environment))
+            limitBytes: RuntimeLog.limitBytes(environment), devConsole: DesktopLaunch.devConsole)
         sentinel = SessionSentinel(home: home)
         let info = DesktopRuntime.info
         let previous = sentinel.begin(appSessionID: appSessionID, version: info?.build?.version)

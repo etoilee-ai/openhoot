@@ -22,11 +22,20 @@ package enum CoreAssembly {
         let runtimeInfo = RuntimeMetadata.info(platform: platform, environment: config.environment)
         let store = SQLiteStore(home: config.home)
         let policy = try ProductPolicy.load()
+        // Only the bundled Dev helper mirrors events to its app's terminal. Its lifetime
+        // still belongs to the parent control pipe, even when the terminal disappears.
+        var devConsole: DevConsole?
+        let environment = ProcessInfo.processInfo.environment
+        if runtimeInfo?.build?.buildEnvironment == .dev, environment["OPENHOOT_PARENT_PIPE"] == "1",
+            let path = environment["OPENHOOT_DEV_CONSOLE"]
+        {
+            devConsole = try? DevConsole(path: path)
+        }
         // The App passes its session ID so App and core records of one run can be joined.
         let log = RuntimeLog(
             home: config.home, process: .core,
             appSessionID: config.environment["OPENHOOT_APP_SESSION_ID"], runID: RequestTrace.runID,
-            limitBytes: RuntimeLog.limitBytes(config.environment))
+            limitBytes: RuntimeLog.limitBytes(config.environment), devConsole: devConsole)
         let connectors = MCPExecutionSessions()
         let userHome = FileManager.default.homeDirectoryForCurrentUser
         let locator = ExecutorLocator(
