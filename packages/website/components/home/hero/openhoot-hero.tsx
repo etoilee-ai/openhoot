@@ -133,19 +133,6 @@ type Result = {
   action: string;
 };
 type Island = { state: "idle" | "work" | "done"; app: string; text: string; result?: Result };
-type Cue =
-  | "start"
-  | "stop"
-  | "task"
-  | "word"
-  | "filler"
-  | "out"
-  | "key"
-  | "open"
-  | "close"
-  | "done"
-  | "send"
-  | "intro";
 
 const BARS = 11;
 /** Where the spoken words travel: a loose curve that ends at the voice bar's left edge. */
@@ -596,9 +583,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
   const takeRef = useRef(0);
   const [lang, chooseLang] = useSiteLang();
   const copy = COPY[lang];
-  const audioRef = useRef<AudioContext | null>(null);
-  const soundRef = useRef(true);
-
   const [intro, setIntro] = useState<Intro>("boot");
   const [stillFrame, setStillFrame] = useState(false);
   const [bar, setBar] = useState<Bar>("hide");
@@ -635,20 +619,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
   const eventOn = replay?.eventOn ?? autoEventOn;
   const reply = replay?.reply ?? lines[0] ?? typing;
   const edit = replay?.edit ?? autoEdit;
-
-  useEffect(() => {
-    const go = (smooth: boolean) => {
-      if (window.matchMedia(REDUCED_MOTION).matches) {
-        document.getElementById("apps")?.scrollIntoView();
-        return;
-      }
-      window.scrollTo({ top: scrollUnit() * 0.55, behavior: smooth ? "smooth" : "auto" });
-    };
-    const onHow = () => go(true);
-    window.addEventListener("vh-how", onHow);
-    if (window.location.hash === "#how") go(false);
-    return () => window.removeEventListener("vh-how", onHow);
-  }, []);
 
   // The nav capsule tightens once the page moves under it.
   useEffect(() => {
@@ -760,6 +730,21 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     };
   }, []);
 
+  useEffect(() => {
+    // Set the scroll track height before following a direct #how link.
+    const go = (smooth: boolean) => {
+      if (window.matchMedia(REDUCED_MOTION).matches) {
+        document.getElementById("apps")?.scrollIntoView();
+        return;
+      }
+      window.scrollTo({ top: scrollUnit() * 0.55, behavior: smooth ? "smooth" : "auto" });
+    };
+    const onHow = () => go(true);
+    window.addEventListener("vh-how", onHow);
+    if (window.location.hash === "#how") go(false);
+    return () => window.removeEventListener("vh-how", onHow);
+  }, []);
+
   // Use the same cursor as the timed loop. Targets move when the screen expands or a phone rotates.
   useLayoutEffect(() => {
     const screen = deskRef.current?.querySelector<HTMLElement>(".vh-screen");
@@ -847,103 +832,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
         frame = requestAnimationFrame(tick);
       });
 
-    /** Short synthesized cues, on by default. A browser keeps a page silent until the visitor first clicks or
-        presses a key, so they are heard from that moment on. */
-    // Soft wooden notes around middle C, nothing bright: rising means "I'm listening", falling "got it", two
-    // warm notes "done".
-    const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
-    let room: { context: AudioContext; input: GainNode } | undefined;
-    /** A dry path plus two soft echoes, so the notes ring as they would in a room. */
-    const hall = (audio: AudioContext) => {
-      if (room?.context === audio) return room.input;
-      const input = audio.createGain();
-      input.connect(audio.destination);
-      [0.19, 0.31].forEach((seconds, n) => {
-        const delay = audio.createDelay(1);
-        const back = audio.createGain();
-        const dull = audio.createBiquadFilter();
-        delay.delayTime.value = seconds;
-        back.gain.value = n ? 0.05 : 0.09;
-        dull.type = "lowpass";
-        dull.frequency.value = 1400;
-        input.connect(delay);
-        delay.connect(dull).connect(back).connect(delay);
-        back.connect(audio.destination);
-      });
-      room = { context: audio, input };
-      return input;
-    };
-    const cue = (name: Cue, delay = 0, _pitch = 1, anywhere = false) => {
-      const audio = audioRef.current;
-      // only while the demo is the thing on screen; the key at the foot of the page asks for its own
-      if (!audio || !soundRef.current || document.hidden) return;
-      if (!anywhere && window.scrollY > window.innerHeight * 0.7) return;
-      const out = hall(audio);
-      /** One soft wooden note, like a small marimba bar: a round fundamental, a brief knock of overtone at the
-          start, everything above it filtered away. */
-      const ping = (from: number, to = from, at = 0, length = 0.4, level = 0.06) => {
-        const t = audio.currentTime + delay + at;
-        const gain = audio.createGain();
-        const soft = audio.createBiquadFilter();
-        soft.type = "lowpass";
-        soft.frequency.value = 1700;
-        soft.Q.value = 0.3;
-        gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime(level, t + 0.016);
-        gain.gain.exponentialRampToValueAtTime(level * 0.3, t + length * 0.35);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
-        [
-          [1, 1, 1],
-          [4, 0.07, 0.14],
-        ].forEach(([ratio, share, life]) => {
-          const osc = audio.createOscillator();
-          const part = audio.createGain();
-          osc.type = "sine";
-          osc.frequency.setValueAtTime(hz(from) * ratio, t);
-          if (to !== from) osc.frequency.exponentialRampToValueAtTime(hz(to) * ratio, t + 0.12);
-          part.gain.setValueAtTime(share, t);
-          part.gain.exponentialRampToValueAtTime(0.0001, t + length * life);
-          osc.connect(part).connect(gain);
-          osc.start(t);
-          osc.stop(t + length + 0.05);
-        });
-        gain.connect(soft).connect(out);
-      };
-      // Few sounds, each a moment: called, heard, sent, done. All sit around middle C, nothing bright.
-      // called: two notes stepping up; a task steps up once more
-      if (name === "start" || name === "task") {
-        ping(62, 62, 0, 0.3);
-        ping(67, 67, 0.1, 0.45);
-        if (name === "task") ping(71, 71, 0.2, 0.5, 0.05);
-      }
-      // heard: the same two notes stepping back down
-      if (name === "stop") {
-        ping(67, 67, 0, 0.28, 0.05);
-        ping(62, 62, 0.1, 0.45, 0.05);
-      }
-      // sent: one note that slides up a little
-      if (name === "send") ping(64, 69, 0, 0.36, 0.05);
-      // done: two warm notes, the upper one left to ring
-      if (name === "done") {
-        ping(67, 67, 0, 0.45, 0.055);
-        ping(74, 74, 0.11, 0.8, 0.05);
-      }
-      // the opening: the key goes down and the capsule comes up, three notes climbing
-      if (name === "intro") {
-        ping(57, 57, 0, 0.45, 0.055);
-        ping(64, 64, 0.16, 0.55, 0.05);
-        ping(69, 69, 0.32, 0.9, 0.045);
-      }
-      // words, typing and windows are silent
-    };
-
-    // the closing key is outside this component; it asks for the same two cues by event
-    const onCue = (event: Event) => {
-      const name = (event as CustomEvent<Cue>).detail;
-      if (name === "start" || name === "done") cue(name, 0, 1, true);
-    };
-    window.addEventListener("vh-cue", onCue);
-
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) {
       // One still frame: the desktop open, the first sentence already typed.
@@ -952,7 +840,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setWin("mail");
       setApp("Mail");
       setLines([MAIL_TAKE.typed]);
-      return () => window.removeEventListener("vh-cue", onCue);
+      return;
     }
 
     const onKey = (event: KeyboardEvent) => {
@@ -963,11 +851,9 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     const open = (next: Win) => {
       setWin(next);
       setApp(APP_NAME[next]);
-      cue("open");
     };
     const close = async () => {
       setWin(null);
-      cue("close");
       await wait(420);
     };
 
@@ -977,7 +863,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setMode(as);
       setSaid({ id: ++takeRef.current, words: take.said });
       setBar("ready");
-      cue(as === "task" ? "task" : "start");
       await wait(60); // let the new sentence render before measuring it
       const path = flowPathRef.current;
       const text = flowTextRef.current;
@@ -985,14 +870,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       const total = path.getTotalLength();
       const length = text.getComputedTextLength();
       const travel = total + length;
-      // a drop for each word as it reaches the bar; the sentence goes in tail first
-      const letters = take.said.reduce((sum, word) => sum + word.text.length + 1, 0);
-      let behind = 0;
-      [...take.said].reverse().forEach((word, n) => {
-        const at = (total + (behind / letters) * length) / FLOW_SPEED;
-        behind += word.text.length + 1;
-        cue(word.filler ? "filler" : "word", at / 1000, 0.86 + ((n * 7) % 5) * 0.07);
-      });
       text.setAttribute("startOffset", String(-length));
       // The moment the sentence touches the bar, the clean line starts leaving the other side, at the same pace:
       // one ribbon goes in rough and comes out finished.
@@ -1010,7 +887,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
             ms: Math.round((length + 30) / FLOW_SPEED),
             gone: false,
           });
-          cue("out");
         }
       });
     };
@@ -1018,7 +894,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     /** Done is pressed: the finished line is handed to whatever takes it, and the bar leaves. */
     const hand = async () => {
       setBar("think");
-      cue("stop");
       await wait(460);
       setOut((current) => current && { ...current, gone: true });
       setBar("hide");
@@ -1034,7 +909,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       for (const part of take.typed.split(/(?<= )/)) {
         typed += part;
         onText(typed);
-        cue("key", 0, 0.9 + (typed.length % 4) * 0.06);
         await wait(24);
       }
     };
@@ -1099,7 +973,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     };
     const press = async () => {
       setAgent((now) => ({ ...now, tap: now.tap + 1 }));
-      cue("key", 0, 0.8);
       await wait(220);
     };
     const home = async () => {
@@ -1147,7 +1020,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setIsland({ state: "work", app: "Messages", text: "Sending to Priya" });
       await wait(420);
       setSent(true);
-      cue("send");
       await wait(520);
       setDelivered(true);
       await wait(260);
@@ -1161,7 +1033,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       await wait(600);
       await home();
       setIsland({ state: "done", app: "OpenHoot", text: "2 things done" });
-      cue("done");
       await wait(450);
       // the island opens downward to show what was done
       setIsland({ state: "done", app: "OpenHoot", text: "2 things done", result: DUO_RESULT });
@@ -1209,7 +1080,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setEdit("playing");
       await run(4000, (progress) => editor.current?.seek(progress));
       setEdit("done");
-      cue("done");
       setIsland({ state: "done", app, text: "Edit ready", result: VIDEO_RESULT });
       await wait(3100);
       setIsland(IDLE);
@@ -1239,8 +1109,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
           setIntro("key");
           await wait(400 * TEMPO, true);
           setIntro("press");
-          // heard wherever the browser lets a page sound before a click; elsewhere the first cue after one
-          cue("intro");
           await wait(150 * TEMPO);
           setBar("listen");
           setIntro("capsule");
@@ -1273,7 +1141,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       dead = true;
       cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("vh-cue", onCue);
     };
   }, []);
 
@@ -1303,24 +1170,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [agent.on, replaying]);
-
-  // Sound needs no switch: it starts at the visitor's first click or key press, the earliest a browser allows.
-  useEffect(() => {
-    const wake = () => {
-      if (!audioRef.current && window.AudioContext) audioRef.current = new window.AudioContext();
-      void audioRef.current?.resume().catch(() => undefined);
-    };
-    // try at once, for the opening: a browser that already trusts the site with sound will play it
-    wake();
-    window.addEventListener("pointerdown", wake);
-    window.addEventListener("keydown", wake);
-    return () => {
-      window.removeEventListener("pointerdown", wake);
-      window.removeEventListener("keydown", wake);
-      void audioRef.current?.close().catch(() => undefined);
-      audioRef.current = null;
-    };
-  }, []);
 
   return (
     <LangContext.Provider value={lang}>
@@ -2494,7 +2343,6 @@ function Closing() {
     since.current = performance.now();
     setSent(false);
     setDown(true);
-    window.dispatchEvent(new CustomEvent("vh-cue", { detail: "start" }));
   }, []);
   // a quick tap still shows the capsule for a moment
   const release = useCallback(() => {
@@ -2503,7 +2351,6 @@ function Closing() {
       () => {
         setDown(false);
         setSent(true);
-        window.dispatchEvent(new CustomEvent("vh-cue", { detail: "done" }));
       },
       Math.max(0, 1600 - (performance.now() - since.current)),
     );
