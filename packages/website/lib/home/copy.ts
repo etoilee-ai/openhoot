@@ -1,4 +1,4 @@
-export const headline = ["Say it.", "See it typed."];
+export const headline = ["Between Thinking and Doing,", "Just Speak."];
 export const title = `OpenHoot — ${headline.join(" ")}`;
 export const description =
   "OpenHoot turns speech into text offline on your Mac. Double-tap right Option to use Voice Assistant with Codex or Claude Code.";

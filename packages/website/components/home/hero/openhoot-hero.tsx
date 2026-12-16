@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { headline, privacyCopy } from "../../../lib/home/copy";
+import { VideoEditor, type EditPhase, type VideoPlayback } from "./video-editor";
 import { OpenHootIcon } from "../../site/openhoot-icon";
 import {
   AppleGlyph,
@@ -89,33 +90,10 @@ const DUO_TAKE: Take = {
 };
 const DUO_MESSAGE = "The design review is Thursday at 2 PM.";
 const EVENT_TITLE = "Design review";
-const PR_TAKE: Take = {
-  said: [
-    w("fix"),
-    w("the"),
-    w("empty"),
-    w("email"),
-    w("error"),
-    w("on"),
-    w("login,"),
-    um("and, uh,"),
-    w("open"),
-    w("a"),
-    w("draft"),
-    w("PR"),
-  ],
-  typed: "Fix the empty-email error on login and open a draft PR",
+const VIDEO_TAKE: Take = {
+  said: "cut the city shot and play it back".split(" ").map(w),
+  typed: "Cut the city shot and play it back.",
 };
-
-const TERMINAL_LINES: { kind: "prompt" | "tool" | "sub" | "done"; text: string }[] = [
-  { kind: "prompt", text: PR_TAKE.typed },
-  { kind: "tool", text: "Read(src/app/login/form.tsx)" },
-  { kind: "tool", text: "Edit(src/app/login/form.tsx)" },
-  { kind: "sub", text: "+18 −4" },
-  { kind: "tool", text: "Bash(pnpm test login)" },
-  { kind: "sub", text: "12 passed" },
-  { kind: "done", text: "Draft PR opened: Fix empty-email error on login" },
-];
 
 const DAYS = ["Sun 6", "Mon 7", "Tue 8", "Wed 9", "Thu 10", "Fri 11", "Sat 12"];
 const HOURS = ["10 AM", "11 AM", "Noon", "1 PM", "2 PM", "3 PM", "4 PM"];
@@ -146,10 +124,10 @@ type Bar = "ready" | "listen" | "think" | "write" | "hide";
 type Out = { id: number; words: string[]; ms: number; gone: boolean };
 type Mode = "type" | "task";
 /** `duo` is Calendar and Messages on screen together, for the task that touches both. */
-type Win = "mail" | "calendar" | "messages" | "terminal" | "duo";
+type Win = "mail" | "calendar" | "messages" | "video" | "duo";
 /** What a finished task leaves under the island: what was made, where, and the detail worth checking. */
 type Result = {
-  tone: "calendar" | "code" | "data" | "message" | "map";
+  tone: "calendar" | "video" | "data" | "message" | "map";
   title: string;
   rows: string[];
   action: string;
@@ -181,7 +159,7 @@ const APP_NAME: Record<Win, string> = {
   mail: "Mail",
   calendar: "Calendar",
   messages: "Messages",
-  terminal: "Terminal",
+  video: "Video Editor",
   duo: "Messages",
 };
 const IDLE: Island = { state: "idle", app: "", text: "" };
@@ -201,11 +179,11 @@ const DUO_RESULT: Result = {
   ],
   action: "Open",
 };
-const PR_RESULT: Result = {
-  tone: "code",
-  title: "Fix empty-email error on login",
-  rows: ["openhoot-web · draft pull request", "2 files changed · 12 tests passed"],
-  action: "Review",
+const VIDEO_RESULT: Result = {
+  tone: "video",
+  title: "Sea to Sky",
+  rows: ["City clip removed", "Coast → Peaks · 4 seconds"],
+  action: "Replay",
 };
 
 const STOP = Symbol("stop");
@@ -216,47 +194,54 @@ type Scene = "auto" | "type" | "task" | "page" | "out";
 /** The page's words in each language it can be read in. What happens inside the demo screens stays as it is:
     the Mac in them is an English one. */
 type ReachId =
-  | "mail"
-  | "messages"
-  | "calendar"
-  | "reminders"
-  | "notes"
-  | "safari"
-  | "finder"
-  | "terminal"
-  | "any";
+  "mail" | "messages" | "calendar" | "reminders" | "notes" | "safari" | "finder" | "video" | "any";
 type Copy = {
   nav: NavCopy;
-  h1: string;
   sub: (key: ReactNode) => ReactNode;
-  get: { button: string; free: string; safe: string; needs: string; chip: string };
+  get: {
+    button: string;
+    free: string;
+    safe: string;
+    assistant: string;
+    agentHint: string;
+    needs: string;
+    chip: string;
+  };
   lessons: Record<"type" | "task" | "page", { step: string; title: string; text: string }>;
   hint: { once: string; onceThen: string };
-  demo: string;
   demoDescription: string;
   stillDescription: string;
   listening: string;
-  perks: Record<"free" | "fast" | "lock", string>;
+  perks: Record<(typeof PERKS)[LessonKind][number], string>;
   reach: {
     title: string;
     line: string;
-    apps: Record<ReachId, { name: string; say: string; field: string }>;
+    taskLine: string;
+    disclosure: string;
+    apps: Record<
+      ReachId,
+      { name: string; say: string; field: string; ask: string; result: string }
+    >;
   };
 };
 const COPY: Record<Lang, Copy> = {
   en: {
     nav: NAV_COPY.en,
-    h1: headline.join(" "),
-    sub: (key) => <>Tap {key} to dictate offline. Double-tap to start Voice Assistant.</>,
-    demo: "Scripted demo. Voice Assistant requires Codex or Claude Code on your Mac.",
+    sub: (key) => (
+      <>
+        Tap {key} to dictate offline. <span>Double-tap to give Voice Assistant a task.</span>
+      </>
+    ),
     demoDescription:
-      "The demo shows Voice Assistant sending a message to Priya and adding a meeting to the calendar, followed by a dictated email reply and a draft pull request.",
+      "This simulation shows Voice Assistant sending a message to Priya and adding a meeting to the calendar, a dictated email reply, then Voice Assistant cutting the city shot from a video and playing the edit.",
     stillDescription:
       "A dictated email reply says the contract looks good and will be signed tomorrow.",
     listening: "Dictating…",
     get: {
       button: "Download for Mac",
       free: "Free",
+      assistant: "Voice Assistant",
+      agentHint: "Voice Assistant requires Codex or Claude Code on your Mac.",
       safe: "Offline dictation",
       needs: "macOS 15+",
       chip: "Apple silicon",
@@ -269,45 +254,115 @@ const COPY: Record<Lang, Copy> = {
       },
       task: {
         step: "Voice Assistant demo",
-        title: "From numbers to a reply",
-        text: "Double-tap right Option to ask your agent to total the signups and draft a reply.",
+        title: "Total signups and draft a reply",
+        text: "Double-tap right Option and ask for a signup update for Maya. Voice Assistant checks the spreadsheet and drafts a reply to Maya.",
       },
       page: {
         step: "Voice Assistant demo",
-        title: "A dinner invitation",
-        text: "An agent can use your account and send task details to its provider. Review the result.",
+        title: "Reply and save the date",
+        text: "Ask Voice Assistant to reply to the invitation and add dinner to Calendar. Check the reply before sending.",
       },
     },
     hint: { once: "Tap once", onceThen: "to start, once more to finish" },
-    perks: { free: "Free", fast: "Offline dictation", lock: "Local speech models" },
+    perks: {
+      free: "Free",
+      fast: "Offline dictation",
+      lock: "Local speech models",
+      assistant: "Voice Assistant",
+      total: "Calculate totals",
+      reply: "Draft replies",
+      read: "Read the invite",
+      confirm: "Confirm before sending",
+      calendar: "Add to Calendar",
+    },
     reach: {
-      title: "Dictate where you write.",
+      title: "Dictate or ask for help.",
       line: "Place the cursor in a text field, then say what you want to type.",
+      taskLine: "Choose an app to see what you can ask Voice Assistant to do.",
+      disclosure: "Your agent may send task details to its provider using your account.",
       apps: {
-        mail: { name: "Mail", say: "I’ll sign it tomorrow.", field: "Reply" },
-        messages: { name: "Messages", say: "I’m running ten minutes late.", field: "Draft" },
-        calendar: { name: "Calendar", say: "Friday design review", field: "Event title" },
-        reminders: { name: "Reminders", say: "Call the dentist", field: "Reminder title" },
-        notes: { name: "Notes", say: "Oat milk and coffee", field: "Shopping list" },
-        safari: { name: "Safari", say: "Weekend train times", field: "Search field" },
-        finder: { name: "Finder", say: "Contract", field: "Search field" },
-        terminal: { name: "Terminal", say: "Fix the login bug", field: "Commit message" },
-        any: { name: "Other apps", say: "See you after lunch.", field: "Text field" },
+        mail: {
+          name: "Mail",
+          say: "I’ll sign it tomorrow.",
+          field: "Reply",
+          ask: "Draft a reply to Sam’s invitation.",
+          result: "Reply drafted",
+        },
+        messages: {
+          name: "Messages",
+          say: "I’m running ten minutes late.",
+          field: "Draft",
+          ask: "Tell Maya how many signed up.",
+          result: "Draft ready",
+        },
+        calendar: {
+          name: "Calendar",
+          say: "Friday design review",
+          field: "Event title",
+          ask: "Add dinner on Friday at seven.",
+          result: "Dinner added",
+        },
+        reminders: {
+          name: "Reminders",
+          say: "Call the dentist",
+          field: "Reminder title",
+          ask: "Remind me to call the dentist at noon.",
+          result: "Set for noon",
+        },
+        notes: {
+          name: "Notes",
+          say: "Oat milk and coffee",
+          field: "Shopping list",
+          ask: "Turn these notes into a checklist.",
+          result: "Checklist ready",
+        },
+        safari: {
+          name: "Safari",
+          say: "Weekend train times",
+          field: "Search field",
+          ask: "Find a Saturday train to Boston.",
+          result: "Trains listed",
+        },
+        finder: {
+          name: "Finder",
+          say: "Contract",
+          field: "Search field",
+          ask: "Find the latest contract.",
+          result: "Contract found",
+        },
+        video: {
+          name: "Video Editor",
+          say: "Sea to Sky",
+          field: "Project title",
+          ask: "Cut the city shot and play it back.",
+          result: "4-second preview",
+        },
+        any: {
+          name: "Other apps",
+          say: "See you after lunch.",
+          field: "Text field",
+          ask: "Summarize this window.",
+          result: "Summary ready",
+        },
       },
     },
   },
   zh: {
     nav: NAV_COPY.zh,
-    h1: "说出口，写下来",
-    sub: (key) => <>按一下 {key} 离线听写，连按两下唤起语音助手。</>,
-    demo: "以下为脚本演示。使用语音助手需要在 Mac 上安装 Codex 或 Claude Code。",
+    sub: (key) => (
+      <>
+        按一下 {key} 离线听写，<span>连按两下让语音助手执行任务。</span>
+      </>
+    ),
     demoDescription:
-      "动画模拟语音助手给 Priya 发消息、把会议添加到日历，还展示了听写邮件回复和创建代码合并请求草稿的过程。",
+      "动画模拟语音助手给 Priya 发消息并把会议添加到日历、听写邮件回复，以及让语音助手剪掉视频中的城市镜头并回放成片。",
     stillDescription: "听写的邮件回复写着，合同没问题，明天早上签字。",
     listening: "正在听写…",
     get: {
       button: "下载 Mac 版",
       free: "免费",
+      assistant: "语音助手",
+      agentHint: "语音助手需要在 Mac 上安装 Codex 或 Claude Code。",
       safe: "离线听写",
       needs: "macOS 15+",
       chip: "Apple 芯片",
@@ -320,46 +375,118 @@ const COPY: Record<Lang, Copy> = {
       },
       task: {
         step: "语音助手演示",
-        title: "从表格到回复",
-        text: "连按两下右侧 Option 键，让助手统计报名人数并起草回复。",
+        title: "汇总数据，起草回复",
+        text: "连按两下右侧 Option 键，说「统计本周报名人数，帮我回复 Maya」。语音助手会算出总数，写好草稿。",
       },
       page: {
         step: "语音助手演示",
-        title: "一封晚餐邀请",
-        text: "助手可能通过你的账号把任务内容发给服务商。请核对执行结果。",
+        title: "回复邀请，安排日程",
+        text: "让语音助手根据当前邮件拟好回复，确认发送后，把晚餐时间和地点加入日历。",
       },
     },
     hint: { once: "按一下", onceThen: "开始，再按一下结束" },
-    perks: { free: "免费", fast: "离线听写", lock: "本地语音模型" },
+    perks: {
+      free: "免费",
+      fast: "离线听写",
+      lock: "本地语音模型",
+      assistant: "语音助手",
+      total: "汇总数据",
+      reply: "起草回复",
+      read: "读取邀请",
+      confirm: "发送前确认",
+      calendar: "添加日程",
+    },
     reach: {
-      title: "在输入框里听写",
-      line: "把光标放在要输入文字的地方，说出想写的内容。",
+      title: "在常用应用里开口说",
+      line: "把光标放进输入框，说出想写的内容。",
+      taskLine: "选一个应用，看看语音助手可以帮你做什么。",
+      disclosure: "它们可能会通过你的账号将任务内容发送给服务商。",
       apps: {
-        mail: { name: "邮件", say: "我明天签字。", field: "回复正文" },
-        messages: { name: "信息", say: "我会晚到十分钟。", field: "消息草稿" },
-        calendar: { name: "日历", say: "周五设计评审", field: "日程标题" },
-        reminders: { name: "提醒事项", say: "给牙医打电话", field: "提醒标题" },
-        notes: { name: "备忘录", say: "燕麦奶和咖啡", field: "购物清单" },
-        safari: { name: "Safari", say: "周末列车时刻表", field: "搜索框" },
-        finder: { name: "访达", say: "合同", field: "搜索框" },
-        terminal: { name: "终端", say: "修复登录问题", field: "提交说明" },
-        any: { name: "其他应用", say: "午饭后见。", field: "文本框" },
+        mail: {
+          name: "邮件",
+          say: "我明天签字。",
+          field: "回复正文",
+          ask: "帮我回复 Sam 的晚餐邀请",
+          result: "已起草回复",
+        },
+        messages: {
+          name: "信息",
+          say: "我会晚到十分钟。",
+          field: "消息草稿",
+          ask: "告诉 Maya 这周有多少人报名",
+          result: "草稿已就绪",
+        },
+        calendar: {
+          name: "日历",
+          say: "周五设计评审",
+          field: "日程标题",
+          ask: "把周五晚上七点的聚餐加到日历",
+          result: "已添加聚餐",
+        },
+        reminders: {
+          name: "提醒事项",
+          say: "给牙医打电话",
+          field: "提醒标题",
+          ask: "中午提醒我给牙医打电话",
+          result: "已设为中午提醒",
+        },
+        notes: {
+          name: "备忘录",
+          say: "燕麦奶和咖啡",
+          field: "购物清单",
+          ask: "把这段笔记整理成待办清单",
+          result: "已生成清单",
+        },
+        safari: {
+          name: "Safari",
+          say: "周末列车时刻表",
+          field: "搜索框",
+          ask: "查一下周六去波士顿的火车",
+          result: "已列出车次",
+        },
+        finder: {
+          name: "访达",
+          say: "合同",
+          field: "搜索框",
+          ask: "找出最新版合同",
+          result: "已找到合同",
+        },
+        video: {
+          name: "视频剪辑",
+          say: "从海岸到云端",
+          field: "项目名称",
+          ask: "剪掉城市那一段，放给我看",
+          result: "回放 4 秒成片",
+        },
+        any: {
+          name: "其他应用",
+          say: "午饭后见。",
+          field: "文本框",
+          ask: "总结一下当前窗口的内容",
+          result: "已生成摘要",
+        },
       },
     },
   },
   ja: {
     nav: NAV_COPY.ja,
-    h1: "話すと、文字になる。",
-    sub: (key) => <>{key} を1回押すとオフライン音声入力、2回押すと音声アシスタントが起動します。</>,
-    demo: "台本に沿ったデモです。音声アシスタントは Mac にインストールした Codex または Claude Code を使います。",
+    sub: (key) => (
+      <>
+        {key} を1回押すとオフライン音声入力、
+        <span>2回で音声アシスタントに作業を依頼。</span>
+      </>
+    ),
     demoDescription:
-      "デモでは、音声アシスタントが Priya にメッセージを送り、カレンダーに会議を追加します。メールの返信を音声入力する場面やプルリクエストの下書きを作成する場面もあります。",
+      "音声アシスタントが Priya にメッセージを送り、カレンダーに会議を追加するデモです。次にメールの返信を音声入力し、最後に音声アシスタントが動画から街のシーンをカットして再生します。",
     stillDescription:
       "音声入力した返信メールに、契約書に問題はなく明日の朝に署名すると書かれています。",
     listening: "音声入力中…",
     get: {
       button: "Mac 版をダウンロード",
       free: "無料",
+      assistant: "音声アシスタント",
+      agentHint:
+        "音声アシスタントには Mac にインストールした Codex または Claude Code が必要です。",
       safe: "オフライン音声入力",
       needs: "macOS 15+",
       chip: "Apple シリコン",
@@ -372,30 +499,96 @@ const COPY: Record<Lang, Copy> = {
       },
       task: {
         step: "音声アシスタントのデモ",
-        title: "表をもとに返信",
-        text: "右の Option キーを2回押し、申込数の集計と返信の下書きをエージェントに依頼します。",
+        title: "音声で集計と返信を依頼",
+        text: "右の Option キーを2回押して、今週の申込数を質問。音声アシスタントが表を集計し、マヤへの返信を下書きします。",
       },
       page: {
         step: "音声アシスタントのデモ",
-        title: "夕食へのお誘い",
-        text: "エージェントはご自身のアカウントでタスクの内容を提供元に送る場合があります。結果を確認してください。",
+        title: "返信して予定を追加",
+        text: "音声アシスタントに招待メールへの返信と予定の追加を依頼。送信前に返信を確認します。",
       },
     },
     hint: { once: "一度押して開始", onceThen: "もう一度押して終了" },
-    perks: { free: "無料", fast: "オフライン音声入力", lock: "ローカル音声モデル" },
+    perks: {
+      free: "無料",
+      fast: "オフライン音声入力",
+      lock: "ローカル音声モデル",
+      assistant: "音声アシスタント",
+      total: "データ集計",
+      reply: "返信の下書き",
+      read: "招待を確認",
+      confirm: "送信前に確認",
+      calendar: "予定を追加",
+    },
     reach: {
-      title: "いつものアプリで音声入力",
+      title: "いつものアプリを声で操作",
       line: "入力欄にカーソルを置いて、書きたいことを話してください。",
+      taskLine: "アプリを選ぶと、音声アシスタントに頼めることがわかります。",
+      disclosure: "エージェントはご自身のアカウントでタスクの内容を提供元に送る場合があります。",
       apps: {
-        mail: { name: "メール", say: "明日署名します。", field: "返信の本文" },
-        messages: { name: "メッセージ", say: "10分ほど遅れます。", field: "下書き" },
-        calendar: { name: "カレンダー", say: "金曜日のデザインレビュー", field: "予定のタイトル" },
-        reminders: { name: "リマインダー", say: "歯医者に電話する", field: "タイトル" },
-        notes: { name: "メモ", say: "オーツミルクとコーヒー", field: "買い物リスト" },
-        safari: { name: "Safari", say: "週末の時刻表", field: "検索欄" },
-        finder: { name: "Finder", say: "契約書", field: "検索欄" },
-        terminal: { name: "ターミナル", say: "ログインのバグを修正", field: "コミットメッセージ" },
-        any: { name: "ほかのアプリ", say: "お昼のあとに会いましょう。", field: "入力欄" },
+        mail: {
+          name: "メール",
+          say: "明日署名します。",
+          field: "返信の本文",
+          ask: "サムの招待に返信文を作って",
+          result: "返信の下書き",
+        },
+        messages: {
+          name: "メッセージ",
+          say: "10分ほど遅れます。",
+          field: "下書き",
+          ask: "今週の申込数をマヤに伝えて",
+          result: "下書きが完成",
+        },
+        calendar: {
+          name: "カレンダー",
+          say: "金曜日のデザインレビュー",
+          field: "予定のタイトル",
+          ask: "金曜夜7時の夕食を予定に入れて",
+          result: "予定を追加",
+        },
+        reminders: {
+          name: "リマインダー",
+          say: "歯医者に電話する",
+          field: "タイトル",
+          ask: "正午に歯医者への電話を通知して",
+          result: "正午に設定",
+        },
+        notes: {
+          name: "メモ",
+          say: "オーツミルクとコーヒー",
+          field: "買い物リスト",
+          ask: "このメモをチェックリストにして",
+          result: "リストを作成",
+        },
+        safari: {
+          name: "Safari",
+          say: "週末の時刻表",
+          field: "検索欄",
+          ask: "土曜のボストン行きの列車を探して",
+          result: "候補を表示",
+        },
+        finder: {
+          name: "Finder",
+          say: "契約書",
+          field: "検索欄",
+          ask: "最新の契約書を探して",
+          result: "契約書を表示",
+        },
+        video: {
+          name: "動画編集",
+          say: "海から空へ",
+          field: "プロジェクト名",
+          ask: "街のシーンをカットして再生して",
+          result: "4秒の動画を再生",
+        },
+        any: {
+          name: "ほかのアプリ",
+          say: "お昼のあとに会いましょう。",
+          field: "入力欄",
+          ask: "このウィンドウを要約して",
+          result: "要約を作成",
+        },
       },
     },
   },
@@ -445,7 +638,8 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
   const arrowRef = useRef<HTMLSpanElement>(null);
   const swarmRef = useRef<HTMLDivElement>(null);
   const agentAt = useRef({ x: 630, y: 18 });
-  const [termCount, setTermCount] = useState(0);
+  const [edit, setEdit] = useState<EditPhase>("original");
+  const editor = useRef<VideoPlayback>(null);
   const [scrolled, setScrolled] = useState(false);
   const [scene, setScene] = useState<Scene>("auto");
   /** True where the page simply scrolls: the lessons are then three cards in the page, not scenes in the screen. */
@@ -973,7 +1167,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setDelivered(false);
       setEventOn(false);
       setSlot(false);
-      setTermCount(0);
+      setEdit("original");
       setAgent((now) => ({ ...now, on: false }));
       agentAt.current = { ...HOME };
       if (agentRef.current) agentRef.current.style.translate = `${HOME.x}px ${HOME.y}px`;
@@ -1038,25 +1232,35 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       await close();
       setLines([]);
     };
-    const prBeat = async () => {
-      // 6. A bigger task: Claude Code fixes a bug and opens a draft PR.
-      await command(PR_TAKE, { state: "work", app: "Claude Code", text: "Working" });
-      open("terminal");
-      await wait(500);
-      for (let n = 1; n <= TERMINAL_LINES.length; n++) {
-        setTermCount(n);
-        await wait(TERMINAL_LINES[n - 1].kind === "sub" ? 200 : 460);
-      }
-      setIsland({ state: "done", app: "Claude Code", text: "Draft PR opened" });
+    const videoBeat = async () => {
+      const app = APP_NAME.video;
+      open("video");
+      await wait(720);
+      await command(VIDEO_TAKE, { state: "work", app, text: "Finding city shot" });
+      await reach('.vh-editor-clip[data-clip="city"]');
+      await press();
+      setEdit("selected");
+      setIsland({ state: "work", app, text: "Removing clip" });
+      await wait(680);
+      await reach(".vh-editor-delete");
+      await press();
+      setEdit("cut");
+      await wait(950);
+      setIsland({ state: "work", app, text: "Preview" });
+      await reach(".vh-editor-play");
+      await press();
+      setAgent((now) => ({ ...now, on: false }));
+      editor.current?.seek(0);
+      setEdit("playing");
+      await run(4000, (progress) => editor.current?.seek(progress));
+      setEdit("done");
       cue("done");
-      await wait(700);
-      setIsland({ state: "done", app: "Claude Code", text: "Draft PR opened", result: PR_RESULT });
-      await wait(2400);
-      setIsland({ state: "done", app: "Claude Code", text: "Draft PR opened" });
-      await wait(420);
+      setIsland({ state: "done", app, text: "Edit ready", result: VIDEO_RESULT });
+      await wait(3100);
       setIsland(IDLE);
       await close();
-      setTermCount(0);
+      setApp("Finder");
+      reset();
       await wait(300);
     };
 
@@ -1114,7 +1318,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
             } else {
               await duoBeat();
               await mailBeat();
-              await prBeat();
+              await videoBeat();
             }
             await wait(playing === "auto" ? 0 : 900);
           }
@@ -1230,7 +1434,9 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
 
         <main className="vh-hero">
           <div className="vh-copy">
-            <h1 className="vh-h1">{copy.h1}</h1>
+            <h1 className="vh-h1" lang="en">
+              {headline[0]} <span>{headline[1]}</span>
+            </h1>
             <p className="vh-sub">
               {copy.sub(<kbd>{lang === "en" ? "right ⌥" : lang === "zh" ? "右侧 ⌥" : "右 ⌥"}</kbd>)}
             </p>
@@ -1238,7 +1444,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
           </div>
 
           <div className="vh-deskwrap" id="demo">
-            <p className="vh-demo-note">{copy.demo}</p>
             <div
               className="vh-desk"
               ref={deskRef}
@@ -1261,6 +1466,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                     <div className="vh-menu-l">
                       <AppleGlyph />
                       <b>{app}</b>
+                      {(win === "video" || win === "duo") && <span>{copy.lessons.task.step}</span>}
                     </div>
                     <div className="vh-menu-r">
                       <OpenHootIcon size={20} />
@@ -1333,9 +1539,9 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                         </span>
                       </div>
                       <div className="vh-note">
-                        <b>GitHub</b>
+                        <b>Mia Lee</b>
                         <span>
-                          <em>Yesterday</em> [openhoot-web] Pull request merged
+                          <em>Yesterday</em> Footage for Sea to Sky
                         </span>
                       </div>
                     </aside>
@@ -1560,35 +1766,12 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                     </section>
                   </div>
 
-                  {/* Terminal running Claude Code */}
-                  <div className="vh-win vh-terminal" data-open={win === "terminal" || undefined}>
-                    <div className="vh-term-bar">
-                      <div className="vh-lights">
-                        <i />
-                        <i />
-                        <i />
-                      </div>
-                      <span>openhoot-web — Claude Code</span>
-                    </div>
-                    <div className="vh-term-body">
-                      <div className="vh-term-hello">
-                        <b>✻ Claude Code</b>
-                        <span>~/code/openhoot-web · main</span>
-                      </div>
-                      {TERMINAL_LINES.slice(0, termCount).map((line) => (
-                        <p key={line.text} className={`is-${line.kind}`}>
-                          {line.text}
-                        </p>
-                      ))}
-                      <p className="is-cursor">
-                        <i />
-                      </p>
-                      <p className="vh-term-status">
-                        <span>⏵⏵ accept edits on</span>
-                        <span>openhoot-web · main</span>
-                      </p>
-                    </div>
-                  </div>
+                  <VideoEditor
+                    ref={editor}
+                    open={win === "video"}
+                    phase={edit}
+                    command={VIDEO_TAKE.typed}
+                  />
 
                   <svg className="vh-said" viewBox="0 0 1260 780" aria-hidden="true">
                     <path id="vh-flow-path" ref={flowPathRef} d={FLOW_PATH} fill="none" />
@@ -1682,9 +1865,11 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
         {flow ? (
           <div className="vh-lessons">
             <LessonCard kind="type" />
-            <Perks on />
+            <Perks on kind="type" />
             <LessonCard kind="task" />
+            <Perks on kind="task" />
             <LessonCard kind="page" />
+            <Perks on kind="page" />
           </div>
         ) : (
           <Lesson scene={scene} />
@@ -2014,8 +2199,7 @@ function PageGrain() {
   return <canvas ref={ref} className="vh-grain" aria-hidden="true" />;
 }
 
-/** Apps on the Mac it can work in: what you would say, and what comes of it. It drives them the way a person
-    does, so there is nothing to connect. Anything that cannot be undone waits for a yes. */
+/** Sample requests and dictated phrases for the apps in the Dock. */
 const REACH: { id: ReachId; hue: string }[] = [
   { id: "mail", hue: "#3b9bff" },
   { id: "messages", hue: "#30d158" },
@@ -2024,11 +2208,11 @@ const REACH: { id: ReachId; hue: string }[] = [
   { id: "notes", hue: "#ffd60a" },
   { id: "safari", hue: "#5ac8fa" },
   { id: "finder", hue: "#4aa8ff" },
-  { id: "terminal", hue: "#d97757" },
+  { id: "video", hue: "#9253ea" },
   { id: "any", hue: "#a8a8b3" },
 ];
 
-/** The eight apps, drawn in the plain shapes of a Dock icon. */
+/** Illustrative Dock icons. */
 function AppIcon({ id }: { id: ReachId }) {
   const tile = (fill: string) => <rect width="64" height="64" rx="14.5" fill={fill} />;
   switch (id) {
@@ -2209,36 +2393,25 @@ function AppIcon({ id }: { id: ReachId }) {
           )}
         </svg>
       );
-    default:
+    case "video":
       return (
         <svg viewBox="0 0 64 64" aria-hidden="true">
-          {tile("#1d1d20")}
-          <rect
-            x="1"
-            y="1"
-            width="62"
-            height="62"
-            rx="13.500"
-            fill="none"
-            stroke="#fff"
-            strokeOpacity="0.16"
-            strokeWidth="2"
-          />
+          <defs>
+            <linearGradient id="vh-ic-video" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#b18aff" />
+              <stop offset="1" stopColor="#6922da" />
+            </linearGradient>
+          </defs>
+          {tile("url(#vh-ic-video)")}
           <path
-            d="m16 23 10 8.500-10 8.500"
-            fill="none"
-            stroke="#fff"
-            strokeWidth="3.600"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            fill="#fff"
+            fillRule="evenodd"
+            d="M12 27H52V46Q52 51 47 51H17Q12 51 12 46ZM28 32V46L40 39Z"
           />
-          <path
-            d="M31 42h15"
-            stroke="#fff"
-            strokeOpacity="0.7"
-            strokeWidth="3.600"
-            strokeLinecap="round"
-          />
+          <g transform="rotate(-10 12 24)" fill="#fff">
+            <path d="M12 24V19Q12 15 16 15H52V24Z" />
+            <path d="M21 15L16 24M32 15L27 24M43 15L38 24" stroke="#9559eb" strokeWidth="3" />
+          </g>
         </svg>
       );
   }
@@ -2247,7 +2420,8 @@ function AppIcon({ id }: { id: ReachId }) {
 /** One sentence at a time, each for a different app: it is heard by the capsule, the app's icon rises out of the
     Dock, and what came of it is shown. Pointing at an icon asks for that app's sentence. */
 function Reach() {
-  const [active, setActive] = useState(0);
+  const [assistant, setAssistant] = useState(true);
+  const [active, setActive] = useState(() => REACH.findIndex((app) => app.id === "calendar"));
   const [turn, setTurn] = useState(0);
   const [held, setHeld] = useState(false);
   const [seen, setSeen] = useState(false);
@@ -2276,14 +2450,16 @@ function Reach() {
     setTurn((t) => t + 1);
   };
   const lang = useContext(LangContext);
-  const apps = COPY[lang].reach.apps;
+  const { reach, lessons } = COPY[lang];
+  const apps = reach.apps;
+  const phrase = assistant ? "ask" : "say";
   const item = { ...REACH[active], ...apps[REACH[active].id] };
   // English is heard word by word; Chinese and Japanese, which have no spaces, phrase by phrase
   const words =
     lang === "en" || typeof Intl.Segmenter !== "function"
-      ? item.say.split(" ")
+      ? item[phrase].split(" ")
       : Array.from(
-          new Intl.Segmenter(lang, { granularity: "word" }).segment(item.say),
+          new Intl.Segmenter(lang, { granularity: "word" }).segment(item[phrase]),
           (part) => part.segment,
         );
   return (
@@ -2293,7 +2469,20 @@ function Reach() {
       data-live={seen || undefined}
       style={{ "--hue": item.hue, "--words": words.length } as CSSProperties}
     >
-      <div className="vh-say-stage" key={turn} aria-live="off">
+      <div className="vh-say-modes">
+        {[false, true].map((task) => (
+          <button
+            type="button"
+            key={String(task)}
+            aria-pressed={task === assistant}
+            onClick={() => setAssistant(task)}
+          >
+            {task ? lessons.task.step : lessons.type.step}
+          </button>
+        ))}
+      </div>
+      <p className="vh-after-line">{assistant ? reach.taskLine : reach.line}</p>
+      <div className="vh-say-stage" key={`${assistant}-${turn}`} aria-live="off">
         <p className="vh-say-line">
           {words.map((word, n) => (
             <span key={n} style={{ "--n": n } as CSSProperties}>
@@ -2313,7 +2502,7 @@ function Reach() {
         <p className="vh-say-done">
           <i />
           <b>{item.name}</b>
-          <span>{item.field}</span>
+          <span>{assistant ? item.result : item.field}</span>
         </p>
       </div>
       <ul className="vh-dock" onMouseLeave={() => setHeld(false)}>
@@ -2327,7 +2516,7 @@ function Reach() {
           >
             <button
               type="button"
-              aria-label={`${apps[app.id].name}: “${apps[app.id].say}”`}
+              aria-label={`${apps[app.id].name}: “${apps[app.id][phrase]}”`}
               aria-pressed={n === active}
               onMouseEnter={() => pick(n)}
               onFocus={() => pick(n)}
@@ -2438,10 +2627,14 @@ function Closing() {
           <span>option</span>
         </button>
       </div>
-      <h2 aria-label={copy.h1}>
-        {Array.from(copy.h1).map((letter, n) => (
-          <span key={n} aria-hidden="true" style={{ "--n": n } as CSSProperties}>
-            {letter}
+      <h2 className="vh-h1" lang="en" aria-label={headline.join(" ")}>
+        {headline.map((line, index) => (
+          <span key={line} aria-hidden="true">
+            {Array.from(line).map((letter, n) => (
+              <i key={n} style={{ "--n": n + (index ? headline[0].length : 0) } as CSSProperties}>
+                {letter}
+              </i>
+            ))}
           </span>
         ))}
       </h2>
@@ -2474,7 +2667,6 @@ function Download({ glass }: { glass?: boolean }) {
       </a>
       <p className="vh-get-note">
         <span className="is-idle">
-          {/* one short line: two benefits (free, offline dictation), then what it needs */}
           <span className="vh-get-marks">
             <b>
               <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -2488,6 +2680,12 @@ function Download({ glass }: { glass?: boolean }) {
                 <path d="M5.500 7V5.300a2.500 2.500 0 0 1 5 0V7" />
               </svg>
               {copy.get.safe}
+            </b>
+            <b title={copy.get.agentHint}>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M2 7v2m3-5v8m3-10v12m3-9v6m3-4v2" />
+              </svg>
+              {copy.get.assistant}
             </b>
           </span>
           <i className="vh-get-gap" />
@@ -2510,8 +2708,10 @@ function After() {
     <div className="vh-after">
       <section className="vh-reach" id="apps">
         <h2>{copy.reach.title}</h2>
-        <p className="vh-after-line">{copy.reach.line}</p>
         <Reach />
+        <p className="vh-reach-note">
+          {copy.get.agentHint} {copy.reach.disclosure}
+        </p>
       </section>
 
       <section className="vh-trust">
@@ -2606,8 +2806,11 @@ const TASK_TABLE = [
   ["Fri", "250"],
 ];
 const PAGE_SAID: Word[] = "Reply yes, and put it on my calendar".split(" ").map((text) => w(text));
-/** What it is, in a title each. The row stays under the panel for as long as the visitor is inside the screen. */
-const PERKS = ["free", "fast", "lock"] as const;
+const PERKS = {
+  type: ["free", "fast", "lock"],
+  task: ["assistant", "total", "reply"],
+  page: ["read", "confirm", "calendar"],
+} as const;
 /** Seconds: when the first word is heard, and how long each word takes. */
 const SAY_AT = 1.1;
 /** Dictation is heard word by word; a task is one short line, there almost at once. */
@@ -2621,9 +2824,7 @@ function lessonTiming(kind: "type" | "task" | "page") {
   return { said, step, stop, end: stop + (kind === "type" ? 5.6 : kind === "task" ? 7.6 : 8.4) };
 }
 
-/** The small Mac's pointer: the hero's own, flown the same way. It leaves the island on an arc, runs down the
-    table as the rows fill, carries the sheet across to the chat, presses, and goes home. Each stop is measured
-    from the element it is for. Times are seconds after the sentence ends. */
+/** The small Mac's pointer follows the visible cells and buttons, even on scaled cards. */
 function MiniAgent({
   stop,
   plan = "task",
@@ -2641,7 +2842,7 @@ function MiniAgent({
   useEffect(() => {
     const agent = agentRef.current;
     const mini = agent?.parentElement;
-    if (!agent || !mini) return;
+    if (!agent || !mini || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     let alive = true;
     let frame = 0;
     const timers: number[] = [];
@@ -2668,21 +2869,15 @@ function MiniAgent({
         };
         requestAnimationFrame(tick);
       });
-    // where an element rests inside the screen, whatever it is doing on the way in
     const spot = (selector: string, fx: number, fy: number) => {
       const target = mini.querySelector<HTMLElement>(selector);
       if (!target) return { ...home };
-      let x = target.offsetWidth * fx;
-      let y = target.offsetHeight * fy;
-      for (
-        let node: HTMLElement | null = target;
-        node && node !== mini;
-        node = node.offsetParent as HTMLElement | null
-      ) {
-        x += node.offsetLeft;
-        y += node.offsetTop;
-      }
-      return { x, y };
+      const screen = mini.getBoundingClientRect();
+      const box = target.getBoundingClientRect();
+      return {
+        x: ((box.left - screen.left + box.width * fx) * mini.clientWidth) / screen.width,
+        y: ((box.top - screen.top + box.height * fy) * mini.clientHeight) / screen.height,
+      };
     };
     let side = 1;
     const fly = (to: { x: number; y: number }) => {
@@ -2739,24 +2934,25 @@ function MiniAgent({
         await wait(stop * 1000 + 4300);
         if (!alive) return;
         setOn(true);
-        await fly({ x: mini.clientWidth / 2 + 59, y: 79 });
+        await fly(spot(".vh-see-go", 0.55, 0.55));
         if (!alive) return;
         setTap(1);
-        await wait(140);
+        await wait(200);
+        if (!alive) return;
         onTap?.();
         await wait(520);
         await fly(home);
         if (alive) setOn(false);
         return;
       }
-      await wait(stop * 1000 + 700);
+      await wait(stop * 1000 + 870);
       if (!alive) return;
       setOn(true);
-      await fly(spot(".is-table .vh-mini-tr:nth-child(3)", 0.86, 0.5));
-      await slide(spot(".is-table .vh-mini-tr.is-total", 0.86, 0.5), 620);
+      await fly(spot(".is-table .vh-mini-tr:nth-child(3)", 0.72, 0.5));
+      await slide(spot(".is-table .vh-mini-tr.is-total", 0.72, 0.5), 720);
       await wait(120);
       if (!alive) return;
-      await fly(spot(".is-chat .vh-mini-draft", 0.3, 0.5));
+      await fly(spot(".is-chat .vh-mini-draft", 0.23, 0.85));
       if (!alive) return;
       setTap(1);
       await wait(420);
@@ -2796,32 +2992,53 @@ function MiniAgent({
 /** One gesture, taught: the key is pressed, the capsule listens to a rough sentence, and the result lands in the
     example above it. It plays as one timed CSS sequence and starts over every few seconds. */
 type LessonKind = Exclude<Scene, "auto" | "out">;
-/** The width a lesson's stage is drawn at inside a card. */
-/** What dictation is, in three marks: free, fast, private. Under the lesson panel for as long as the visitor
-    is inside the screen; under the first card where the page simply scrolls. The marks move on hover. */
-function Perks({ on }: { on: boolean }) {
+/** Show the actions in this lesson, both on the pinned desktop and under each mobile card. */
+function Perks({ on, kind }: { on: boolean; kind: LessonKind }) {
   const words = useCopy();
+  const marks = {
+    free: (
+      <path
+        className="is-loop"
+        pathLength={100}
+        d="M24 24c-3.6-5-6.8-7.5-10.5-7.5a7.5 7.5 0 0 0 0 15c3.7 0 6.9-2.5 10.5-7.5s6.8-7.5 10.5-7.5a7.5 7.5 0 0 1 0 15c-3.7 0-6.9-2.5-10.5-7.5z"
+      />
+    ),
+    fast: <path className="is-bolt" d="M27 5 11 27h11l-2 16 17-23H25.500z" />,
+    lock: (
+      <>
+        <path className="is-shackle" d="M16 21v-6a8 8 0 0 1 16 0v6" />
+        <rect className="is-body" x="9.500" y="21" width="29" height="21" rx="5" />
+        <circle className="is-hole" cx="24" cy="31.500" r="2.600" />
+      </>
+    ),
+    assistant: <path d="M6 20v8m9-15v22m9-29v36m9-27v18m9-13v8" />,
+    total: <path d="M6 41h36M11 33V22m13 11V8m13 25V16" />,
+    reply: <path d="M20 9 5 23l15 14v-9c11 0 17 4 22 12-1-15-8-22-22-22Z" />,
+    read: (
+      <>
+        <rect x="5" y="10" width="38" height="28" rx="5" />
+        <path d="m7 13 17 13 17-13" />
+      </>
+    ),
+    confirm: (
+      <>
+        <circle cx="24" cy="24" r="18" />
+        <path d="m15 24 6 6 12-13" />
+      </>
+    ),
+    calendar: (
+      <>
+        <rect x="6" y="10" width="36" height="32" rx="5" />
+        <path d="M15 6v8M33 6v8M6 20h36M24 25v12m-6-6h12" />
+      </>
+    ),
+  };
   return (
     <ul className="vh-perks" data-on={on || undefined}>
-      {PERKS.map((icon) => (
+      {PERKS[kind].map((icon) => (
         <li key={icon} data-icon={icon}>
           <svg viewBox="0 0 48 48" aria-hidden="true">
-            {icon === "free" ? (
-              // forever: one line that never ends
-              <path
-                className="is-loop"
-                pathLength={100}
-                d="M24 24c-3.600-5-6.800-7.500-10.500-7.500a7.500 7.500 0 0 0 0 15c3.700 0 6.900-2.500 10.500-7.500s6.800-7.500 10.500-7.500a7.500 7.500 0 0 1 0 15c-3.700 0-6.900-2.500-10.500-7.500z"
-              />
-            ) : icon === "fast" ? (
-              <path className="is-bolt" d="M27 5 11 27h11l-2 16 17-23H25.500z" />
-            ) : (
-              <>
-                <path className="is-shackle" d="M16 21v-6a8 8 0 0 1 16 0v6" />
-                <rect className="is-body" x="9.500" y="21" width="29" height="21" rx="5" />
-                <circle className="is-hole" cx="24" cy="31.500" r="2.600" />
-              </>
-            )}
+            {marks[icon]}
           </svg>
           <b>{words.perks[icon]}</b>
         </li>
@@ -2885,6 +3102,7 @@ function Lesson({ scene, card }: { scene: Scene; card?: LessonKind }) {
     if (scene === "auto" || scene === "out") return;
     setShown(scene);
     setRound((n) => n + 1);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const timer = window.setInterval(() => setRound((n) => n + 1), lessonTiming(scene).end * 1000);
     return () => window.clearInterval(timer);
   }, [scene]);
@@ -3002,7 +3220,19 @@ function Lesson({ scene, card }: { scene: Scene; card?: LessonKind }) {
                 <i className="vh-see-scan" />
                 <b className="vh-see-tag">Reading this window</b>
               </div>
-              <MiniAgent stop={stop} plan="see" onTap={markSent} />
+              <div className="vh-see-event">
+                <span>
+                  Friday<b>7 PM</b>
+                </span>
+                <div>
+                  <b>Dinner with Sam</b>
+                  <span>Nopa</span>
+                </div>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 12 4 4 8-9" />
+                </svg>
+              </div>
+              {scene === "page" && <MiniAgent stop={stop} plan="see" onTap={markSent} />}
               {voice}
             </div>
           ) : task ? (
@@ -3018,7 +3248,6 @@ function Lesson({ scene, card }: { scene: Scene; card?: LessonKind }) {
               <p className="vh-mini-menu">
                 <AppleGlyph />
                 <b className="vh-mini-app">
-                  <i>Finder</i>
                   <i>Numbers</i>
                   <i>Messages</i>
                 </b>
@@ -3084,11 +3313,13 @@ function Lesson({ scene, card }: { scene: Scene; card?: LessonKind }) {
                 </p>
                 <p className="vh-mini-bubble">How were signups this week?</p>
                 <p className="vh-mini-draft">
-                  <span>1,034 signups this week. Friday was the best day, with 250.</span>
+                  <span>
+                    <strong>1,034 signups</strong> this week. <span>Friday led with 250.</span>
+                  </span>
                   <i />
                 </p>
               </div>
-              <MiniAgent stop={stop} />
+              {scene === "task" && <MiniAgent stop={stop} />}
               {voice}
             </div>
           ) : (
@@ -3132,7 +3363,7 @@ function Lesson({ scene, card }: { scene: Scene; card?: LessonKind }) {
           )}
         </div>
       </div>
-      {card ? null : <Perks on={scene !== "auto" && scene !== "out"} />}
+      {card ? null : <Perks kind={shown} on={scene !== "auto" && scene !== "out"} />}
     </section>
   );
 }
@@ -3195,8 +3426,8 @@ function ResultCard({ result }: { result?: Result }) {
               <path d="M12 4.2c-4.7 0-8.5 3.1-8.5 7 0 2.2 1.2 4.1 3.1 5.4-.2 1-.7 2-1.6 2.9 1.7-.1 3.2-.7 4.3-1.6.9.2 1.8.3 2.7.3 4.7 0 8.5-3.1 8.5-7s-3.8-7-8.5-7Z" />
             </svg>
           ) : (
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M6.5 5.5v9m0-9a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Zm0 9a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm7-1.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm0 0V9.2a2.4 2.4 0 0 0-2.4-2.4H9.4m0 0 1.8-1.8M9.4 6.8l1.8 1.8" />
+            <svg className="vh-isl-msg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 5v14l11-7Z" />
             </svg>
           )}
         </i>

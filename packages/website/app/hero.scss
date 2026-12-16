@@ -1,6 +1,8 @@
 // The public hero: copy, primary button and a Mac desktop drawn at 1280×800 and scaled to fit.
 // Everything is scoped to .vh so the rest of the site is untouched.
 
+@use "./video-editor";
+
 html:has(.vh) {
   background: #131209;
 }
@@ -98,12 +100,6 @@ html:has(.vh) {
     transform: translateY(26px) scale(0.7);
   }
 }
-@keyframes vh-line {
-  from {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-}
 @keyframes vh-ring {
   from {
     opacity: 0.85;
@@ -155,7 +151,7 @@ html:has(.vh) {
   --vh-gr: max(20px, env(safe-area-inset-right, 0px));
   // one width for the screen and the nav above it, so their edges line up
   // --vh-head is everything above and below the screen on the first view: nav, headline block, margins
-  --vh-head: 400px;
+  --vh-head: 480px;
   --vh-deskw: min(1400px, 100%, max(384px, calc((100svh - var(--vh-head)) * 1.6)));
 
   position: relative;
@@ -398,15 +394,29 @@ html:has(.vh) {
     --in: 300ms;
   }
 }
-// The headline is set whole in the italic serif: one voice, spoken once.
-.vh-h1 {
+.vh-h1,
+.vh .vh-after .vh-close .vh-h1 {
   font-family: var(--font-serif), "Times New Roman", serif;
   font-style: italic;
   font-weight: 400;
-  font-size: clamp(40px, 5.2vw, 66px);
+  font-size: clamp(25px, 5vw, 60px);
+  span {
+    display: block;
+  }
+  span:last-child {
+    color: #fff;
+    font-size: 1.14em;
+  }
+  color: rgba(255, 255, 255, 0.82);
   line-height: 1.02;
   letter-spacing: -0.02em;
   text-wrap: balance;
+}
+@media (max-width: 720px) {
+  .vh-h1,
+  .vh .vh-after .vh-close .vh-h1 {
+    font-size: 7.8vw;
+  }
 }
 .vh-sub {
   margin-top: 20px;
@@ -550,14 +560,6 @@ html:has(.vh) {
   max-width: 100%;
   transform-origin: 50% 92%;
   transition: transform 1150ms var(--vh-spring);
-}
-.vh-demo-note {
-  margin: 0 auto 10px;
-  color: rgba(255, 255, 255, 0.74);
-  font: 500 13px/1.4 var(--vh-ui);
-  text-align: center;
-  text-wrap: balance;
-  opacity: calc(1 - var(--zoom, 0) * 3);
 }
 .vh-desk {
   position: relative;
@@ -901,8 +903,8 @@ html:has(.vh) {
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  .vh-isl-card[data-tone="code"] & {
-    background: #0f2417;
+  .vh-isl-card[data-tone="video"] & {
+    background: linear-gradient(#a076ff, #6922da);
   }
   .vh-isl-card[data-tone="data"] & {
     background: #2a1a0c;
@@ -2131,124 +2133,6 @@ html:has(.vh) {
   to {
     opacity: 0;
     transform: scale(1.7);
-  }
-}
-
-/* Terminal */
-.vh-terminal {
-  top: 92px;
-  left: 250px;
-  width: 760px;
-  height: 460px;
-  display: flex;
-  flex-direction: column;
-  background: #1b1b1d;
-  color: #e8e8ea;
-}
-.vh-term-bar {
-  position: relative;
-  flex: none;
-  height: 38px;
-  padding-left: 10px;
-  background: #2a2a2d;
-  box-shadow: 0 0.5px 0 #000;
-
-  .vh-lights {
-    height: 38px;
-  }
-  span {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: #a0a0a6;
-  }
-}
-.vh-term-hello {
-  display: inline-flex;
-  flex-direction: column;
-  margin: 0 0 12px -10px;
-  padding: 7px 14px 8px;
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px rgba(217, 119, 87, 0.7);
-  line-height: 1.5;
-
-  b {
-    font-weight: 600;
-    color: #e08a6d;
-  }
-  span {
-    color: #8a8a8e;
-  }
-}
-.vh-term-body .vh-term-status {
-  position: absolute;
-  right: 24px;
-  bottom: 12px;
-  left: 24px;
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  color: #6e6e73;
-  animation: none;
-
-  span:first-child {
-    color: #c9a227;
-  }
-}
-.vh-term-body {
-  padding: 18px 24px;
-  font:
-    13.5px/1.75 ui-monospace,
-    "SF Mono",
-    SFMono-Regular,
-    Menlo,
-    monospace;
-
-  p {
-    white-space: pre;
-    animation: vh-line 260ms var(--vh-out) backwards;
-  }
-  .is-prompt {
-    margin: 0 -10px 10px;
-    padding: 3px 10px;
-    border-radius: 6px;
-    color: #fff;
-    background: rgba(255, 255, 255, 0.07);
-  }
-  .is-prompt::before {
-    content: "> ";
-    color: #8a8a8e;
-  }
-  .is-tool {
-    font-weight: 600;
-  }
-  .is-tool::before {
-    content: "● ";
-    color: #30d158;
-  }
-  .is-sub {
-    color: #8a8a8e;
-  }
-  .is-sub::before {
-    content: "  └ ";
-  }
-  .is-done {
-    margin-top: 10px;
-  }
-  .is-done::before {
-    content: "● ";
-    color: #2f6bff;
-  }
-  .is-cursor i {
-    display: inline-block;
-    width: 8px;
-    height: 16px;
-    vertical-align: -3px;
-    background: #d0d0d4;
-    animation: vh-caret 1.06s linear infinite;
   }
 }
 
@@ -3583,39 +3467,6 @@ html:has(.vh) {
     animation: vh-l-rise 620ms var(--vh-spring) calc(var(--stop) + 2.1s + var(--n) * 0.08s) forwards;
   }
 }
-.vh-lesson-pr {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  height: 26px;
-  font-size: 12.5px;
-  opacity: 0;
-  animation: vh-l-in 300ms ease calc(var(--stop) + 2.6s + var(--n) * 0.12s) forwards;
-
-  i {
-    flex: none;
-    width: 18px;
-    height: 18px;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    background: #e8e8ed;
-    font: 600 8.5px/1 var(--vh-ui);
-    font-style: normal;
-    color: #5c5c61;
-  }
-  b {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 500;
-  }
-  span {
-    color: #8e8e93;
-  }
-}
 .vh-lesson-copyimg {
   position: absolute;
   right: 14px;
@@ -4049,11 +3900,11 @@ html:has(.vh) {
       center / 10px no-repeat;
   }
 }
-/* The two windows: a table that fills in, and the chat it is sent to. Each one comes down out of the island. */
+/* The source sheet and Maya's question are on screen before the request. */
 .vh-mini-win {
   position: absolute;
-  top: 136px;
-  width: calc(50% - 26px);
+  top: 52px;
+  width: calc(50% - 20px);
   height: 176px;
   border-radius: 10px;
   background: #fff;
@@ -4062,34 +3913,18 @@ html:has(.vh) {
     0 0 0 0.5px rgba(0, 0, 0, 0.2),
     0 16px 30px -10px rgba(0, 0, 40, 0.65);
   overflow: hidden;
-  opacity: 0;
-  animation: vh-m-win 620ms var(--vh-spring) forwards;
+  animation: vh-m-room 480ms var(--vh-out) calc(var(--stop) + 0.38s) forwards;
 
   &.is-table {
-    left: 20px;
-    transform-origin: 100% -40%;
-    animation-delay: calc(var(--stop) + 0.85s);
+    left: 14px;
   }
   &.is-chat {
-    right: 20px;
-    transform-origin: 0% -40%;
-    animation-delay: calc(var(--stop) + 1.9s);
+    right: 14px;
   }
 }
-@keyframes vh-m-win {
-  from {
-    opacity: 0;
-    transform: translateY(-46px) scale(0.5);
-    filter: blur(4px);
-  }
-  60% {
-    opacity: 1;
-    filter: blur(0);
-  }
+@keyframes vh-m-room {
   to {
-    opacity: 1;
-    transform: none;
-    filter: blur(0);
+    translate: 0 82px;
   }
 }
 .vh-mini-bar {
@@ -5010,21 +4845,12 @@ html:has(.vh) {
     font-style: normal;
     opacity: 0;
   }
-  i:nth-child(1) {
+  i:first-child {
     opacity: 1;
-    animation:
-      vh-l-out 200ms ease calc(var(--stop) + 1s) forwards,
-      vh-l-in 200ms ease calc(var(--stop) + 6.9s) forwards;
+    animation: vh-l-out 200ms ease calc(var(--stop) + 2.6s) forwards;
   }
-  i:nth-child(2) {
-    animation:
-      vh-l-in 200ms ease calc(var(--stop) + 1.05s) forwards,
-      vh-l-out 200ms ease calc(var(--stop) + 2.6s) forwards;
-  }
-  i:nth-child(3) {
-    animation:
-      vh-l-in 200ms ease calc(var(--stop) + 2.65s) forwards,
-      vh-l-out 200ms ease calc(var(--stop) + 6.85s) forwards;
+  i:last-child {
+    animation: vh-l-in 200ms ease calc(var(--stop) + 2.65s) forwards;
   }
 }
 
@@ -5057,38 +4883,6 @@ html:has(.vh) {
   }
 }
 
-/* The beats, re-timed to the pointer; and an ending: the windows go back into the island, the island closes to
-   the notch, and only then does the next round begin. */
-.vh .vh-mini-win .vh-mini-tr {
-  animation-delay: calc(var(--stop) + 1.55s + var(--n) * 0.1s);
-
-  &.is-head {
-    animation-delay: calc(var(--stop) + 1.4s);
-  }
-}
-.vh-mini-win {
-  &.is-table {
-    animation:
-      vh-m-win 620ms var(--vh-spring) calc(var(--stop) + 0.85s) forwards,
-      vh-m-leave 420ms cubic-bezier(0.5, 0, 0.8, 0.4) calc(var(--stop) + 6.6s) forwards;
-  }
-  &.is-chat {
-    animation:
-      vh-m-win 620ms var(--vh-spring) calc(var(--stop) + 2s) forwards,
-      vh-m-leave 420ms cubic-bezier(0.5, 0, 0.8, 0.4) calc(var(--stop) + 6.7s) forwards;
-  }
-}
-@keyframes vh-m-leave {
-  from {
-    opacity: 1;
-    transform: none;
-  }
-  to {
-    opacity: 0;
-    transform: translateY(-60px) scale(0.4);
-    filter: blur(3px);
-  }
-}
 .vh-mini-bubble.is-mine {
   animation-delay: calc(var(--stop) + 3.5s);
 }
@@ -5370,9 +5164,7 @@ html:has(.vh) {
   box-shadow:
     0 0 0 0.5px rgba(0, 0, 0, 0.2),
     0 16px 30px -10px rgba(0, 0, 40, 0.65);
-  animation:
-    vh-s-down 520ms var(--vh-spring) calc(var(--stop) + 3.1s) forwards,
-    vh-m-leave 420ms cubic-bezier(0.5, 0, 0.8, 0.4) calc(var(--end) - 1s) forwards;
+  animation: vh-s-down 520ms var(--vh-spring) calc(var(--stop) + 3.1s) forwards;
 
   .vh-mini-bar {
     border-radius: 10px 10px 0 0;
@@ -5467,11 +5259,6 @@ html:has(.vh) {
     color: #b0b0b6;
     animation: vh-l-out 120ms ease calc(var(--stop) + 2.1s) forwards;
   }
-  [data-sent] & {
-    background: #0a7cff;
-    box-shadow: none;
-    color: #fff;
-  }
 }
 @keyframes vh-s-type {
   to {
@@ -5541,17 +5328,13 @@ html:has(.vh) {
 /* The island asks: what it is about to send, and one button the pointer has to press. */
 .is-see {
   .vh-mini-island {
-    animation:
-      vh-m-open 560ms var(--vh-spring) calc(var(--stop) + 3.1s) forwards,
-      vh-m-notch 520ms var(--vh-out) calc(var(--end) - 0.75s) forwards;
+    animation: vh-m-open 560ms var(--vh-spring) calc(var(--stop) + 3.1s) forwards;
     transition:
       width 620ms var(--vh-spring),
       height 620ms var(--vh-spring);
   }
   .vh-mini-head {
-    animation:
-      vh-l-in 260ms ease calc(var(--stop) + 3.3s) forwards,
-      vh-l-out 200ms ease calc(var(--end) - 0.9s) forwards;
+    animation: vh-l-in 260ms ease calc(var(--stop) + 3.3s) forwards;
 
     .is-busy {
       color: #fff;
@@ -5584,18 +5367,22 @@ html:has(.vh) {
       opacity: 1;
     }
     .vh-see-win {
-      animation:
-        vh-s-up 620ms var(--vh-spring) forwards,
-        vh-m-leave 420ms cubic-bezier(0.5, 0, 0.8, 0.4) calc(var(--end) - 1s) forwards;
+      animation: vh-s-up 620ms var(--vh-spring) forwards;
+    }
+    .vh-see-reply {
+      background: #0a7cff;
+      box-shadow: none;
+      color: #fff;
+    }
+    .vh-see-event {
+      animation: vh-m-job 460ms var(--vh-out) 480ms forwards;
     }
     .vh-mini-island-in {
       height: 38px;
     }
   }
   &[data-sent] .vh-mini-island {
-    animation:
-      vh-s-shut 620ms var(--vh-spring) forwards,
-      vh-m-notch2 520ms var(--vh-out) calc(var(--end) - 0.75s) forwards;
+    animation: vh-s-shut 620ms var(--vh-spring) forwards;
   }
 }
 @keyframes vh-s-shut {
@@ -5610,16 +5397,45 @@ html:has(.vh) {
     border-radius: 0 0 16px 16px;
   }
 }
-@keyframes vh-m-notch2 {
-  from {
-    width: 232px;
-    height: 38px;
-    border-radius: 0 0 16px 16px;
+// The event stays below the sent message until the lesson repeats.
+.vh-see-event {
+  position: absolute;
+  inset: 280px 18% auto;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-radius: 11px;
+  color: #1d1d1f;
+  background: #fff;
+  box-shadow: 0 12px 28px -10px rgba(0, 0, 40, 0.5);
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0;
+
+  > span {
+    padding-right: 12px;
+    border-right: 3px solid #ff514b;
+    color: #d22e2e;
+    font-weight: 600;
   }
-  to {
-    width: 104px;
-    height: 21px;
-    border-radius: 0 0 9px 9px;
+  b {
+    display: block;
+    color: #1d1d1f;
+    font-size: 13px;
+  }
+  svg {
+    margin-left: auto;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #22ac50;
+    fill: none;
+    stroke: white;
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 }
 @keyframes vh-s-up {
@@ -5690,20 +5506,22 @@ html:has(.vh) {
   opacity: 1;
   animation: none;
 }
-.vh .vh-mini-win .vh-mini-tr.is-total span:not(:first-child) {
-  opacity: 0;
-  animation: vh-l-in 260ms ease calc(var(--stop) + 2.25s) forwards;
+.vh .vh-mini-win .vh-mini-tr:not(.is-head, .is-total) span:last-child {
+  animation: vh-m-count 400ms ease calc(var(--stop) + 1.46s + var(--n) * 0.14s) forwards;
 }
-.vh .vh-mini-win .vh-mini-tr.is-total {
-  animation: vh-m-total 900ms ease calc(var(--stop) + 2.25s) backwards;
-}
-@keyframes vh-m-total {
-  from {
-    background: rgba(10, 124, 255, 0.22);
+@keyframes vh-m-count {
+  50% {
+    background: #9fcaff;
   }
   to {
-    background: rgba(10, 124, 255, 0);
+    background: #e1efff;
   }
+}
+.vh .vh-mini-win .vh-mini-tr.is-total span:not(:first-child) {
+  opacity: 0;
+  color: #0056b8;
+  background: #d5e8ff;
+  animation: vh-l-in 220ms ease calc(var(--stop) + 2.25s) forwards;
 }
 /* The reply is written into the message field and left there, unsent. */
 .vh .vh-mini-win .vh-mini-draft {
@@ -5719,10 +5537,18 @@ html:has(.vh) {
   line-height: 1.3;
   color: #1d1d1f;
 
-  span {
+  > span {
     flex: 1;
     opacity: 0;
-    animation: vh-l-in 420ms ease calc(var(--stop) + 3.55s) forwards;
+    animation: vh-l-in 220ms ease calc(var(--stop) + 3.1s) forwards;
+
+    strong {
+      color: #0056b8;
+    }
+    span {
+      opacity: 0;
+      animation: vh-l-in 220ms ease calc(var(--stop) + 3.4s) forwards;
+    }
   }
   i {
     flex: none;
@@ -5741,7 +5567,79 @@ html:has(.vh) {
   }
 }
 
+// The mini windows stay visible throughout the round, including the reset.
+.vh-lesson-stage[data-task] {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vh .vh-mini-win .vh-mini-tr.is-total span:not(:first-child),
+  .vh .vh-mini-win .vh-mini-draft > span,
+  .vh .vh-mini-win .vh-mini-draft > span span,
+  .vh .vh-mini .vh-lesson-said span,
+  .vh .vh-mini .vh-see-event {
+    opacity: 1;
+  }
+  .vh .vh-mini .vh-lesson-said {
+    bottom: 50px;
+  }
+  .vh .vh-mini .vh-mini-draft i {
+    background-color: #0a7cff;
+  }
+  .vh .is-see {
+    .vh-lesson-said,
+    .vh-see-reply em,
+    .vh-mini-head .is-busy {
+      display: none;
+    }
+    .vh-mini-island {
+      width: 232px;
+      height: 38px;
+    }
+    .vh-mini-head,
+    .vh-mini-head .is-done {
+      opacity: 1;
+    }
+    .vh-see-reply {
+      background: #0a7cff;
+      color: #fff;
+
+      span {
+        max-width: none;
+      }
+    }
+  }
+}
+
 /* ---------- one sentence, any app: the talking Dock ---------- */
+.vh-say-modes {
+  display: inline-flex;
+  padding: 4px;
+  border-radius: 99px;
+  background: #ffffff10;
+  box-shadow: inset 0 0 0 1px #ffffff1a;
+  button {
+    padding: 10px clamp(10px, 2vw, 22px);
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    font: 500 clamp(12px, 2vw, 15px)/1.3 var(--vh-ui);
+    color: #fffc;
+    cursor: pointer;
+    &[aria-pressed="true"] {
+      background: #fff;
+      color: #131209;
+    }
+    &:focus-visible {
+      outline: 2px solid #9fe3b6;
+      outline-offset: 3px;
+    }
+  }
+}
+.vh .vh-after .vh-say .vh-after-line {
+  margin: 20px 0 14px;
+  font-size: clamp(14px, 2vw, 17px);
+}
 
 .vh .vh-after .vh-say {
   --unit: 68px;
@@ -6025,7 +5923,11 @@ html:has(.vh) {
 .vh .vh-after .vh-reach-note {
   margin-top: 40px;
   font-size: 13.5px;
-  color: rgba(255, 255, 255, 0.46);
+  color: rgba(255, 255, 255, 0.64);
+  max-width: 54em;
+  margin-inline: auto;
+  line-height: 1.5;
+  text-wrap: balance;
 }
 @media (max-width: 720px) {
   .vh .vh-after .vh-say {
@@ -6094,7 +5996,7 @@ html:has(.vh) {
 }
 @media (max-width: 720px) {
   .vh .vh-after .vh-say {
-    --unit: 34px;
+    --unit: min(34px, 9.35vw);
   }
   .vh .vh-after .vh-dock {
     padding-inline: 8px;
@@ -6238,9 +6140,8 @@ html:has(.vh) {
 }
 .vh[data-lang="zh"],
 .vh[data-lang="ja"] {
-  .vh-h1,
   .vh-lesson-copy h2,
-  .vh-after h2,
+  .vh-after h2:not(.vh-h1),
   .vh-after .vh-say-line {
     font-family: var(--vh-cjk);
     font-style: normal;
@@ -6253,9 +6154,6 @@ html:has(.vh) {
     text-wrap: balance;
     font-synthesis: none;
   }
-  .vh-h1 {
-    font-size: clamp(34px, 4.5vw, 58px);
-  }
   .vh-copy .vh-sub {
     margin-top: 18px;
   }
@@ -6263,7 +6161,7 @@ html:has(.vh) {
     margin-bottom: 18px;
     font-size: clamp(30px, 3.3vw, 46px);
   }
-  .vh-after h2 {
+  .vh-after h2:not(.vh-h1) {
     font-size: clamp(32px, 3.9vw, 52px);
   }
   .vh-after .vh-after-line {
@@ -6357,9 +6255,8 @@ html:has(.vh) {
 /* Chinese and Japanese headings in the sans face (owner's call): semibold, a touch smaller, close tracking. */
 .vh[data-lang="zh"],
 .vh[data-lang="ja"] {
-  .vh-h1,
   .vh-lesson-copy h2,
-  .vh-after h2,
+  .vh-after h2:not(.vh-h1),
   .vh-after .vh-say-line {
     font-family: var(--vh-cjk);
     font-style: normal;
@@ -6367,13 +6264,10 @@ html:has(.vh) {
     letter-spacing: 0.01em;
     line-height: 1.3;
   }
-  .vh-h1 {
-    font-size: clamp(32px, 4.1vw, 54px);
-  }
   .vh-lesson-copy h2 {
-    font-size: clamp(28px, 3vw, 42px);
+    font-size: clamp(26px, 2.9vw, 38px);
   }
-  .vh-after h2 {
+  .vh-after h2:not(.vh-h1) {
     font-size: clamp(30px, 3.5vw, 46px);
   }
   .vh-after .vh-say-line {
@@ -6728,8 +6622,8 @@ html:has(.vh) {
 }
 
 /* while the key is held the headline is "said": each letter comes up in turn; on release the button answers */
-.vh .vh-after .vh-close[data-down] h2 span {
-  animation: vh-close-say 220ms ease-out calc(260ms + var(--n) * 42ms) both;
+.vh .vh-after .vh-close[data-down] h2 i {
+  animation: vh-close-say 220ms ease-out calc(260ms + var(--n) * 28ms) both;
 }
 @keyframes vh-close-say {
   from {
@@ -6756,7 +6650,7 @@ html:has(.vh) {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .vh .vh-after .vh-close[data-down] h2 span,
+  .vh .vh-after .vh-close[data-down] h2 i,
   .vh .vh-after .vh-close[data-sent] .vh-btn {
     animation: none;
   }
@@ -6895,7 +6789,7 @@ html:has(.vh) {
 }
 @media (min-width: 721px) and (max-height: 960px) {
   .vh {
-    --vh-head: 278px;
+    --vh-head: 350px;
   }
   .vh-hero {
     gap: 18px;
@@ -6903,7 +6797,7 @@ html:has(.vh) {
     padding-bottom: 12px;
   }
   .vh-h1 {
-    font-size: clamp(36px, 4.2vw, 56px);
+    font-size: clamp(38px, 3.8vw, 50px);
   }
   .vh .vh-copy .vh-sub {
     margin-top: 8px;
@@ -6930,18 +6824,6 @@ html:has(.vh) {
       scale: 0.52;
       translate: 160px 146px;
     }
-  }
-}
-
-/* Chinese and Japanese headlines stand taller than the English serif, so they reserve more room above the screen. */
-.vh[data-lang="zh"],
-.vh[data-lang="ja"] {
-  --vh-head: 428px;
-}
-@media (min-width: 721px) and (max-height: 960px) {
-  .vh[data-lang="zh"],
-  .vh[data-lang="ja"] {
-    --vh-head: 306px;
   }
 }
 
@@ -7127,6 +7009,14 @@ html:has(.vh) {
 
 .vh .vh-copy .vh-sub {
   text-wrap: balance;
+  span {
+    display: inline-block;
+  }
+}
+@media (max-width: 620px) {
+  .vh .vh-copy .vh-sub span {
+    display: block;
+  }
 }
 
 /* ---------- under the download button: one plain caption, free and private first ---------- */
@@ -7137,7 +7027,7 @@ html:has(.vh) {
     justify-content: center;
     row-gap: 6px;
   }
-  // two marked words, then the requirements in the caption's own colour
+  // Keep the three benefits together when the system requirements wrap.
   .is-idle > span {
     display: inline-flex;
     align-items: center;
@@ -7164,6 +7054,14 @@ html:has(.vh) {
   }
 }
 @media (max-width: 620px) {
+  .vh .vh-get .vh-get-note {
+    .vh-get-marks {
+      gap: clamp(6px, 2.4vw, 14px);
+    }
+    b {
+      gap: 3px;
+    }
+  }
   // two short lines, each centred, with no dot left hanging at a line end
   .vh .vh-get .vh-get-note .is-idle {
     flex-direction: column;
@@ -7173,7 +7071,13 @@ html:has(.vh) {
   }
 }
 
-/* ---------- the three marks stay with the first lesson at every size ---------- */
+@media (max-width: 370px) {
+  .vh .vh-get .vh-get-note {
+    font-size: 11px;
+    letter-spacing: 0;
+  }
+}
+/* ---------- lesson highlights ---------- */
 
 // a narrower window: the same row, a size down
 @media (max-width: 980px) {
@@ -7189,7 +7093,7 @@ html:has(.vh) {
     }
   }
 }
-// where the lessons are cards in the page, the row sits under the first card, on the page's own ground
+// Each card has its own row of actions.
 .vh .vh-lessons .vh-perks {
   display: grid;
   width: min(720px, 100%);

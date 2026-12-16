@@ -180,7 +180,7 @@ test("the site serves the OpenHoot icon, browser and home screen icons, and shar
   }
 });
 
-test("the homepage distinguishes offline dictation from the scripted Voice Assistant demo", async () => {
+test("the homepage introduces dictation and Voice Assistant with a video editing demo", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
   const html = await response.text();
@@ -197,14 +197,30 @@ test("the homepage distinguishes offline dictation from the scripted Voice Assis
   );
   assert.match(
     html,
-    /<kbd>right ⌥<\/kbd>.*?to dictate offline.*?Double-tap to start Voice Assistant/,
+    /<kbd>right ⌥<\/kbd>.*?to dictate offline.*?Double-tap to give Voice Assistant a task/,
   );
-  assert.match(html, /class="vh-demo-note">Scripted demo\./);
+  assert.doesNotMatch(html, /vh-demo-note|Scripted demo|vh-terminal|Draft PR opened/);
+  assert.match(html, /class="vh-get-marks".*?Free.*?Offline dictation.*?Voice Assistant/);
   assert.match(
     html,
-    /role="img" aria-label="[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*email[^"]*"/i,
+    /class="vh-editor-film".*?data-clip="coast".*?data-clip="city".*?data-clip="peaks"/,
   );
-  assert.match(html, /<title>OpenHoot — Say it\. See it typed\.<\/title>/);
+  assert.match(html, /class="vh-editor-command".*?Cut the city shot and play it back/);
+  assert.match(
+    html,
+    /class="vh-say-modes".*?aria-pressed="false">Dictation.*?aria-pressed="true">Voice Assistant demo/,
+  );
+  assert.match(html, /aria-label="Video Editor: “Cut the city shot and play it back\.”"/);
+  for (const name of ["coast", "city", "peaks"]) {
+    const shot = await fetch(origin + "/hero/" + name + ".svg");
+    assert.equal(shot.status, 200);
+    assert.match(shot.headers.get("content-type"), /image\/svg\+xml/);
+  }
+  assert.match(
+    html,
+    /role="img" aria-label="[^"]*simulation[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*email[^"]*video[^"]*"/i,
+  );
+  assert.match(html, /<title>OpenHoot — Between Thinking and Doing, Just Speak\.<\/title>/);
   assert.match(html, /property="og:site_name" content="OpenHoot"/);
   assert.match(html, /Voice Assistant requires Codex or Claude Code on your Mac/);
   assert.doesNotMatch(

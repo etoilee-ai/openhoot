@@ -3,20 +3,14 @@ import { join } from "node:path";
 import { ImageResponse } from "next/og";
 import { openHootIconUri } from "../lib/brand-mark";
 import { headline as lines, title } from "../lib/home/copy";
-import { pixelHeadlineSvg } from "../lib/home/pixel-headline";
+import { pixelHeadlineLine } from "../lib/home/pixel-headline";
 
-/* The share card: the hero's pixel headline (white, then grey) on the page's dark ground, mark top left */
 export const alt = title;
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
-const headline = pixelHeadlineSvg(lines)
-  .replace(/ class="h1-px"/, ' xmlns="http://www.w3.org/2000/svg"')
-  .replace(/ (width|height)="\d+"/g, "")
-  .replace('class="h1-px-l1"', 'fill="#ffffff"')
-  .replace('class="h1-px-l2"', 'fill="#8a8a85"');
-const [, columns, rows] = headline.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/)!.map(Number);
-const headlineWidth = 1000;
+const lead = pixelHeadlineLine(lines[0], 1020, "#b5b4af");
+const closing = pixelHeadlineLine(lines[1], 784, "#ffffff");
 
 /* the image renderer reads TTF, not the site's WOFF2, so the Poppins it needs ships as Latin subsets */
 const font = (file: string) => readFile(join(process.cwd(), "assets/fonts", file));
@@ -58,12 +52,8 @@ export default async function OpenGraphImage() {
           gap: 36,
         }}
       >
-        <img
-          src={`data:image/svg+xml,${encodeURIComponent(headline)}`}
-          width={headlineWidth}
-          height={Math.round((headlineWidth * rows) / columns)}
-          alt=""
-        />
+        <img {...lead} alt="" />
+        <img {...closing} alt="" />
         <div style={{ fontSize: 30, color: "rgba(255, 255, 255, 0.64)" }}>
           Offline dictation and Voice Assistant for Mac.
         </div>
