@@ -13,12 +13,15 @@ extension AppController {
     /// Dictation never starts a task or supplies the desktop agent with microphone audio.
     func updateDesktopControl() {
         let blocked = (capturing && !dictating && !voice.ready) || (voice.open && !sessionMenus.isEmpty)
-        let draft = !blocked && voice.ready && voice.speaking ? voice.state?.preparingRevision : nil
+        let snapshot = model.core
+        let live = snapshot.voiceSession
+        let owner = voice.ready && live?.id == voice.id && live?.captureID == voice.captureID
+        let draft = !blocked && owner && live?.speaking == true ? live?.preparingRevision : nil
         // A native mutation is suspended inside its own review. Speech for that exact
         // visible card must not invalidate its ticket. Folding or replacing the card,
         // a pending steer, a menu or any other speech still interrupts the write.
-        let answering = voice.ready && voiceHarness.cards.receivingSpeech(on: visibleReview, state: voice.state)
-        computerUsePresence.voiceInput(blocked || (model.core.voicePending == true && !answering), preparing: draft)
+        let hold = voiceHarness.cards.requiresInputHold(in: snapshot, visible: owner ? visibleReview : nil)
+        computerUsePresence.voiceInput(blocked || hold, preparing: draft)
     }
 
     /// The capsule shows dictation and spoken requests. Only spoken tasks also appear on the island.

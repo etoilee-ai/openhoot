@@ -544,8 +544,11 @@ final class VoiceCardTests: XCTestCase {
         XCTAssertEqual(queue.replyState, .listening)
         cards.partial(.init(text: "Use", unconfirmed: " another", id: "mic"))
         XCTAssertEqual(queue.replyState, .hearing("Use", tentative: " another"))
-        XCTAssertTrue(cards.receivingSpeech(on: id, state: state))
-        XCTAssertFalse(cards.receivingSpeech(on: UUID(), state: state))
+        var snapshot = CoreState.initial
+        snapshot.voiceSession = state
+        snapshot.voicePending = true
+        XCTAssertFalse(cards.requiresInputHold(in: snapshot, visible: id))
+        XCTAssertTrue(cards.requiresInputHold(in: snapshot, visible: UUID()))
         XCTAssertNil(queue.answered)
         XCTAssertEqual(bench.requests.count, 1)
         state.speaking = false
@@ -564,6 +567,54 @@ final class VoiceCardTests: XCTestCase {
         }
         XCTAssertTrue(result.contains("Use the third"))
         bench.harness.end()
+    }
+
+    func testFirstSpeechSnapshotKeepsOnlyTheVisibleReviewTicketAlive() throws {
+        let bench = VoiceBench()
+        let cards = bench.harness.cards
+        let id = UUID()
+        let address = bench.address(1)
+        cards.expect(address, kind: .confirmation)
+        cards.present(id, card: .init(kind: .confirmation, text: "Send the sample?"), captureID: "mic")
+        defer { cards.end() }
+        var live = VoiceSessionState(id: "live", captureID: "mic")
+        live.revision = 1
+        live.replyCardID = try token(bench)
+        cards.update(live)
+        let presence = ComputerUsePresence(idle: { _ in 10 })
+        let ticket = try presence.control.ticket()
+        var snapshot = CoreState.initial
+        snapshot.voiceSession = live
+        snapshot.voicePending = true
+        snapshot.voiceSession?.speaking = true
+        // The island applies the incoming snapshot before followVoice advances its local copy.
+        presence.voiceInput(cards.requiresInputHold(in: snapshot, visible: id))
+        XCTAssertNoThrow(try presence.control.check(ticket))
+        live.speaking = true
+        cards.update(live)
+        presence.voiceInput(cards.requiresInputHold(in: snapshot, visible: id))
+        XCTAssertNoThrow(try presence.control.check(ticket))
+        XCTAssertTrue(cards.requiresInputHold(in: snapshot, visible: nil))
+        var other = snapshot
+        other.voiceSession?.captureID = "other"
+        XCTAssertTrue(cards.requiresInputHold(in: other, visible: id))
+        other = snapshot
+        other.voiceSession?.replyCardID = UUID()
+        XCTAssertTrue(cards.requiresInputHold(in: other, visible: id))
+        other = snapshot
+        other.voiceSession?.pending = 1
+        XCTAssertTrue(cards.requiresInputHold(in: other, visible: id))
+        snapshot.voicePending = nil
+        snapshot.voiceSession?.speaking = false
+        snapshot.voiceSession?.replyCardID = nil
+        presence.voiceInput(cards.requiresInputHold(in: snapshot, visible: id))
+        XCTAssertNoThrow(try presence.control.check(ticket))
+        // New speech outside the listening window must invalidate the old ticket permanently.
+        snapshot.voicePending = true
+        snapshot.voiceSession?.speaking = true
+        presence.voiceInput(cards.requiresInputHold(in: snapshot, visible: id))
+        presence.voiceInput(false)
+        XCTAssertThrowsError(try presence.control.check(ticket))
     }
 
     func testOnlyTheCurrentVisibleNativeReviewReceivesOneDecision() async throws {

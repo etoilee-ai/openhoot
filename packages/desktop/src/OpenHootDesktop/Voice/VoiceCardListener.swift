@@ -75,12 +75,16 @@ package final class VoiceCardListener {
         }
     }
 
-    package func receivingSpeech(on visible: UUID?, state: VoiceSessionState?) -> Bool {
-        guard let state, let binding, state.speaking, state.pending == 0,
-            state.replyCardID == binding.token, state.id == binding.address.session,
-            state.revision == binding.address.revision
-        else { return false }
-        return listening(to: visible, captureID: state.captureID)
+    /// The island receives the helper's snapshot before the local voice model does.
+    /// Even a momentary hold retires the native ticket. Read both flags from one
+    /// snapshot, so the start of a spoken answer cannot appear to be a correction.
+    package func requiresInputHold(in snapshot: CoreState, visible: UUID?) -> Bool {
+        guard snapshot.voicePending == true else { return false }
+        guard let state = snapshot.voiceSession, let binding, state.speaking, state.pending == 0,
+            state.notice != .conversationLost, state.replyCardID == binding.token,
+            state.id == binding.address.session, state.revision == binding.address.revision
+        else { return true }
+        return !listening(to: visible, captureID: state.captureID)
     }
 
     private func listening(to id: UUID?, captureID: String?) -> Bool {
