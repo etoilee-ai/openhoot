@@ -6,9 +6,35 @@
 SIGN_UPDATE=${SIGN_UPDATE:-$ROOT/output/release-tools/bin/sign_update}
 BINARY_DELTA=${BINARY_DELTA:-$ROOT/output/release-tools/bin/BinaryDelta}
 plist_value() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || fail "Signed App is missing $2"; }
+update_public_key() {
+  [[ "${OPENHOOT_SPARKLE_PUBLIC_KEY:-}" =~ ^[A-Za-z0-9+/]{43}=$ ]] || fail 'Missing or invalid release public key'
+  printf '%s' "$OPENHOOT_SPARKLE_PUBLIC_KEY"
+}
+check_update_channel() {
+  local expected
+  case "${OPENHOOT_RELEASE_CHANNEL:-}" in
+    preview) expected=preview ;;
+    stable) expected=production ;;
+    *) fail 'Missing release channel for the distribution feed' ;;
+  esac
+  [ "$(plist_value "$1" OpenHootEnvironment)" = "$expected" ] || fail 'The App belongs to a different release channel'
+}
+# A signing rehearsal can exercise archive signing without shipping a live update client.
+check_update_plist() {
+  local plist=$1 feed=$2 key=$3
+  check_update_channel "$plist"
+  if [ "${OPENHOOT_VERIFY_ONLY:-false}" = true ]; then check_offline_plist "$plist"; return; fi
+  [ "$(plist_value "$plist" SUFeedURL)" = "$feed" ] &&
+    [ "$(plist_value "$plist" SUPublicEDKey)" = "$key" ] || fail 'Signed App does not match the update feed and key'
+  [ "$(plutil -extract SUEnableAutomaticChecks raw -expect bool -o - "$plist")" = true ] &&
+    [ "$(plutil -extract SUAutomaticallyUpdate raw -expect bool -o - "$plist")" = true ] &&
+    [ "$(plutil -extract SUScheduledCheckInterval raw -expect integer -o - "$plist")" = 86400 ] &&
+    [ "$(plutil -extract SUEnableSystemProfiling raw -expect bool -o - "$plist")" = false ] &&
+    [ "$(plutil -extract SUSendProfileInfo raw -expect bool -o - "$plist")" = false ] || fail 'Unexpected update policy in signed App'
+}
 # Only a configured distribution channel exports a host, bucket and signing key.
 update_host() {
-  local channel=$1 base bucket
+  local channel=$1 base bucket key=''
   case "$channel" in
     preview) base=${OPENHOOT_UPDATE_DEV_BASE_URL:-}; bucket=${OPENHOOT_R2_DEV_BUCKET:-} ;;
     stable) base=${OPENHOOT_UPDATE_PROD_BASE_URL:-}; bucket=${OPENHOOT_R2_PROD_BUCKET:-} ;;
@@ -24,8 +50,10 @@ update_host() {
   fi
   base=$(OPENHOOT_UPDATE_BASE_URL=$base update_base) || exit 1
   [[ "$bucket" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || fail "The $channel update host needs its R2 bucket name"
+  # The publisher only needs the host and bucket. Validate a signer key before writing GITHUB_ENV.
+  if [ -n "${OPENHOOT_SPARKLE_PUBLIC_KEY:-}" ]; then key=$(update_public_key) || exit 1; fi
   printf 'OPENHOOT_UPDATE_BASE_URL=%s\nOPENHOOT_R2_BUCKET=%s\n' "$base" "$bucket"
-  [ -z "${OPENHOOT_SPARKLE_PUBLIC_KEY:-}" ] || printf 'OPENHOOT_SPARKLE_PUBLIC_KEY=%s\n' "$OPENHOOT_SPARKLE_PUBLIC_KEY"
+  [ -z "$key" ] || printf 'OPENHOOT_SPARKLE_PUBLIC_KEY=%s\n' "$key"
 }
 update_signature() {
   local file=$1 key=$2 signature
@@ -38,7 +66,7 @@ update_signature() {
   printf '%s' "$signature"
 }
 appcast() {
-  local input=$1 output=$2 name arch dmg base plist short build minimum feed expected key signature object length
+  local input=$1 output=$2 name arch dmg base plist short build minimum feed key signature object length
   name=$(basename "$input" .zip)
   [[ "$(basename "$input")" =~ ^openhoot-macos-(arm64|x64)\.zip$ ]] || fail 'Unexpected native package name'
   arch=${name#openhoot-macos-}
@@ -56,17 +84,11 @@ appcast() {
   short=$(plist_value "$plist" CFBundleShortVersionString) || exit 1
   build=$(plist_value "$plist" CFBundleVersion) || exit 1
   minimum=$(plist_value "$plist" LSMinimumSystemVersion) || exit 1
-  key=${OPENHOOT_SPARKLE_PUBLIC_KEY:-}
-  [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || fail 'Missing or invalid release public key'
+  key=$(update_public_key) || exit 1
   [[ "$short" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$build" =~ ^[1-9][0-9]*$ ]] && [[ "$minimum" =~ ^[0-9]+(\.[0-9]+)*$ ]] || fail 'Unexpected version metadata'
   feed="$base/macos/$arch/appcast.xml"
-  case "${OPENHOOT_RELEASE_CHANNEL:-}" in
-    preview) expected=preview ;;
-    stable) expected=production ;;
-    *) fail 'Missing release channel for the distribution feed' ;;
-  esac
-  [ "$(plist_value "$plist" OpenHootEnvironment)" = "$expected" ] || fail 'The App belongs to a different release channel'
-  check_offline_plist "$plist"
+  check_sparkle_bundle "$WORK/update-app/OpenHoot.app/Contents/Frameworks/Sparkle.framework"
+  check_update_plist "$plist" "$feed" "$key"
   signature=$(update_signature "$input" "$key") || exit 1
   object="openhoot-macos-$arch-$build-$(hash "$input" | cut -c 1-12).zip"
   length=$(wc -c < "$input" | tr -d ' ')

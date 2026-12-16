@@ -40,6 +40,15 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses"
 cp output/build-info/package.json "$APP/Contents/Resources/build-info.json"
 cp "$BIN/OpenHoot" "$BIN/OpenHootCore" "$BIN/OpenHootPolish" "$APP/Contents/MacOS/"
+# Keep Sparkle's updater tools and localized resources. This app runs without a sandbox,
+# so it needs neither the optional XPC services nor any development files.
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+SPARKLE_VERSION="$SPARKLE/Versions/B"
+ditto --arch "$SWIFT_ARCH" "$BIN/Sparkle.framework" "$SPARKLE"
+for part in Headers PrivateHeaders Modules XPCServices; do
+  rm -f "${SPARKLE:?}/$part"
+  rm -rf "${SPARKLE_VERSION:?}/$part"
+done
 cp packages/desktop/app/Resources/Info.plist "$PLIST"
 # Only stable carries the plain badge. Preview and local builds use the red badge.
 case "$BUILD_ENVIRONMENT" in production) ICON=Stable ;; *) ICON=Preview ;; esac
@@ -77,8 +86,10 @@ plutil -replace CFBundleDisplayName -string "$APP_NAME" "$PLIST"
 require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
 plutil -replace OpenHootSourceCommit -string "$BUILD_COMMIT" "$PLIST"
 plutil -replace OpenHootSourceDirty -bool "$BUILD_DIRTY" "$PLIST"
-# Sign the local helper and polish process before the app.
-for CODE in "$APP/Contents/MacOS/OpenHootPolish" "$APP/Contents/MacOS/OpenHootCore"; do
+# Sign inside out. Sparkle is weak-linked so the hardened ad hoc app can run even if
+# macOS refuses to load a framework without a matching Team ID. Only Release sets a feed.
+for CODE in "$SPARKLE_VERSION/Autoupdate" "$SPARKLE_VERSION/Updater.app" "$SPARKLE" \
+  "$APP/Contents/MacOS/OpenHootPolish" "$APP/Contents/MacOS/OpenHootCore"; do
   codesign --force --sign "$IDENTITY" --options runtime --timestamp=none "$CODE"
 done
 codesign --force --sign "$APP_IDENTITY" --options runtime --timestamp=none --entitlements packages/desktop/app/entitlements/app.plist "$APP"

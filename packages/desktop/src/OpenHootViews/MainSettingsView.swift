@@ -6,6 +6,7 @@ import OpenHootPresentation
 import SwiftUI
 
 package struct MainSettingsView: View {
+    @Environment(AppUpdates.self) private var updates: AppUpdates?
     @Environment(UsageSharing.self) private var usageSharing: UsageSharing?
     package let model: ActivityOverlayModel
     package let inputDevices: AudioInputDevices
@@ -123,6 +124,10 @@ package struct MainSettingsView: View {
                 SettingsDivider()
                 if let usageSharing, usageSharing.available {
                     UsageSharingRow(sharing: usageSharing)
+                    SettingsDivider()
+                }
+                if let updates {
+                    AppUpdateRow(updates: updates).id("app-updates")
                     SettingsDivider()
                 }
                 DisclosureGroup {

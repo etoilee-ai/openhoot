@@ -45,15 +45,16 @@ stage_delta() {
   command_capture ditto -x -k "$zip" "$WORK/previous" >/dev/null
   plist="$old/Contents/Info.plist"
   [ "$(plist_value "$plist" CFBundleVersion)" = "$from" ] || fail 'Previous App does not match this feed'
-  # Earlier releases carried their feed and key. Offline packages carry only the build channel.
-  if plutil -extract SUFeedURL raw -o - "$plist" >/dev/null 2>&1; then
-    [ "$(plist_value "$plist" SUFeedURL)" = "$feed" ] &&
-      [ "$(plist_value "$plist" SUPublicEDKey)" = "$key" ] || fail 'Previous App does not match this feed'
-  else
+  # The first build that restores the updater requires a manual install from an offline app.
+  if ! plutil -extract SUFeedURL raw -o - "$plist" >/dev/null 2>&1; then
     check_offline_plist "$plist"
     [ "$(plist_value "$plist" OpenHootEnvironment)" = "$(plist_value "$target/Contents/Info.plist" OpenHootEnvironment)" ] ||
       fail 'Previous App does not match this feed'
+    echo 'Previous app has no updater, offering the full ZIP' >&2
+    return 0
   fi
+  [ "$(plist_value "$plist" SUFeedURL)" = "$feed" ] &&
+    [ "$(plist_value "$plist" SUPublicEDKey)" = "$key" ] || fail 'Previous App does not match this feed'
 
   # Sparkle 2.10.1 understands format 4. Verify a complete round trip before signing a smaller patch.
   command_capture "$BINARY_DELTA" create --version 4 "$old" "$target" "$patch" >/dev/null || fail 'Delta creation failed'

@@ -9,12 +9,14 @@
 OpenHoot requires **macOS 15 or later**. On Apple silicon or Intel, [Homebrew](https://brew.sh/) installs the latest stable release.
 
 ```sh
-brew tap etoilee-ai/openhoot https://github.com/etoilee-ai/openhoot.git && brew install --cask etoilee-ai/openhoot/openhoot
+brew install etoilee-ai/tap/openhoot
 ```
 
 To install manually, download a [stable DMG](docs/guides/release-install.md#choose-a-build) or the [Apple silicon preview](https://openhoot.ai/download) and drag `OpenHoot.app` into Applications.
 
-Launch OpenHoot from Applications. The app includes its speech engine. On first launch, OpenHoot checks installed models and the local Hugging Face cache. It automatically downloads missing recommended speech and polish models from Hugging Face. Setup shows read-only download progress. After setup, manage downloads in **Settings → AI models → Dictation**.
+Launch OpenHoot from Applications. Releases with [automatic updates](docs/guides/release-install.md#update-or-switch-channels) check your installed channel at launch and daily. For older versions without automatic updates, install the latest release manually once. If you installed with [Homebrew](docs/guides/release-install.md#homebrew), quit OpenHoot and run `brew upgrade openhoot`.
+
+The app includes its speech engine. On first launch, OpenHoot checks installed models and the local Hugging Face cache. It automatically downloads missing recommended speech and polish models from Hugging Face. Setup shows read-only download progress. After setup, manage downloads in **Settings → AI models → Dictation**.
 
 ![OpenHoot’s keyboard preview, speech model and macOS permissions on Try Dictation](docs/images/first-launch.png)
 
@@ -49,7 +51,7 @@ OpenHoot processes audio on your Mac. Preview and stable releases preselect [opt
 ## Known limitations
 
 - Dictation needs a verified local speech model. If polish is unavailable, OpenHoot keeps the original words.
-- [Updates are manual](docs/guides/release-install.md#update-or-switch-channels). Published builds can differ from this source. Older `Voice.app` installations keep their own data and preferences. OpenHoot does not migrate them.
+- Published builds can differ from this source. Older `Voice.app` installations keep their own data and preferences. OpenHoot does not migrate them.
 - The [website demo](docs/design/homepage.md) uses scripted examples. Voice Assistant on a Mac requires a working agent login and may need a network connection.
 
 ## Development

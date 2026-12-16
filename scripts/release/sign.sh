@@ -38,16 +38,41 @@ strip_release_binaries() {
   command_capture strip -S -x "$bin/OpenHoot" "$bin/OpenHootCore" "$bin/OpenHootPolish" >/dev/null ||
     fail 'Could not strip local and debug symbols before signing'
 }
-# Distribution metadata stays outside the offline executable.
+# Only the trusted signing step can select a feed, key or update policy.
 check_offline_plist() {
-  local plist=$1 key
-  [ -f "$plist" ] || fail 'Missing Info.plist'
-  for key in SUFeedURL SUPublicEDKey SUScheduledCheckInterval SUEnableAutomaticChecks SUAutomaticallyUpdate; do
-    ! plutil -extract "$key" raw -o - "$plist" >/dev/null 2>&1 || fail 'Unexpected update settings in the App'
+  local xml
+  xml=$(plutil -convert xml1 -o - "$1") || fail 'Missing or invalid Info.plist'
+  [[ "$xml" != *'<key>SU'* ]] || fail 'Unexpected update settings in the App'
+}
+check_sparkle_bundle() {
+  local framework=$1 path binary
+  [ "$(readlink "$framework/Versions/Current")" = B ] || fail 'Unexpected Sparkle framework version'
+  for path in "$framework/XPCServices" "$framework/Versions/B/XPCServices"; do
+    [ ! -e "$path" ] && [ ! -L "$path" ] || fail 'Unexpected Sparkle XPC services'
+  done
+  for binary in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
+    path="$framework/Versions/B/$binary"
+    [ -f "$path" ] && [ -x "$path" ] && [ ! -L "$path" ] &&
+      [ "$framework/$binary" -ef "$path" ] || fail "Missing Sparkle component: $binary"
   done
 }
+configure_updates() {
+  local plist=$1 arch=$2 base key
+  check_offline_plist "$plist"
+  if [ -z "${OPENHOOT_UPDATE_BASE_URL:-}" ] || [ "${OPENHOOT_VERIFY_ONLY:-false}" = true ]; then return; fi
+  check_update_channel "$plist"
+  base=$(update_base) || exit 1
+  key=$(update_public_key) || exit 1
+  plutil -insert SUFeedURL -string "$base/macos/$arch/appcast.xml" "$plist"
+  plutil -insert SUPublicEDKey -string "$key" "$plist"
+  plutil -insert SUEnableAutomaticChecks -bool true "$plist"
+  plutil -insert SUAutomaticallyUpdate -bool true "$plist"
+  plutil -insert SUScheduledCheckInterval -integer 86400 "$plist"
+  plutil -insert SUEnableSystemProfiling -bool false "$plist"
+  plutil -insert SUSendProfileInfo -bool false "$plist"
+}
 sign() {
-  local embedded=0 sourceCommit
+  local embedded=0 sourceCommit framework
   local input=$1 output=$2 receipts=$3 name arch sourceHash file magic app helper zip dmg attempt
   sourceCommit=$(read_build_commit "$input") || fail 'Cannot verify archive source revision'
   name=$(basename "$input" .zip)
@@ -65,6 +90,8 @@ sign() {
   for file in "$zip" "$dmg" "$zip.sha256" "$dmg.sha256"; do [ ! -e "$file" ] || fail 'Release outputs already exist; refusing to overwrite'; done
   command_capture ditto -x -k "$input" "$WORK/unpacked" >/dev/null
   app="$WORK/unpacked/OpenHoot.app"; helper="$app/Contents/MacOS/OpenHootCore"
+  framework="$app/Contents/Frameworks/Sparkle.framework"
+  check_sparkle_bundle "$framework"
   [ -f "$app/Contents/MacOS/OpenHoot" ] && [ ! -L "$app/Contents/MacOS/OpenHoot" ] && [ -f "$helper" ] && [ ! -L "$helper" ] || fail 'Missing App or helper'
   while IFS= read -r -d '' file; do
     magic=$(od -An -tx1 -N4 "$file" | tr -d ' \n')
@@ -72,21 +99,24 @@ sign() {
       embedded=$((embedded + 1))
       case "$file" in
         "$helper"|"$app/Contents/MacOS/OpenHootPolish"|"$app/Contents/MacOS/OpenHoot") ;;
+        "$framework/Versions/B/Sparkle"|"$framework/Versions/B/Autoupdate"|"$framework/Versions/B/Updater.app/Contents/MacOS/Updater") ;;
         *) fail 'Unexpected embedded executable' ;;
       esac
       [ "$(command_capture lipo -archs "$file")" = "$arch" ] || fail 'Package architecture mismatch' ;;
     esac
   done < <(find "$app" -type f -print0)
-  [ "$embedded" = 3 ] || fail 'Expected exactly three Mach-O executables: OpenHoot, OpenHootCore and OpenHootPolish'
+  [ "$embedded" = 6 ] || fail 'Expected exactly three OpenHoot and three Sparkle Mach-O binaries'
   while IFS= read -r -d '' file; do
     case "$(basename "$file")" in *.env*) fail 'The App must not contain environment files or templates' ;; esac
   done < <(find "$app" -print0)
   # Local development builds carry ai.adastralab.openhoot.dev; only the shipped identity is distributed.
   [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" = ai.adastralab.openhoot ] ||
     fail 'Only the ai.adastralab.openhoot identity may be signed for distribution'
-  check_offline_plist "$app/Contents/Info.plist"
+  configure_updates "$app/Contents/Info.plist" "${name#openhoot-macos-}"
   strip_release_binaries "$app"
-  for file in "$app/Contents/MacOS/OpenHootPolish" "$helper"; do
+  # Sign inside out so the framework and the outer app seal the final nested signatures.
+  for file in "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app" "$framework" \
+    "$app/Contents/MacOS/OpenHootPolish" "$helper"; do
     command_capture codesign "${FLAGS[@]}" "$file" >/dev/null; verify_code "$file" false
   done
   command_capture codesign "${FLAGS[@]}" --entitlements "$ROOT/packages/desktop/app/entitlements/app.plist" "$app" >/dev/null; verify_code "$app" true
