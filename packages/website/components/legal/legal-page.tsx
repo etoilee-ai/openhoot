@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import "../../app/hero.scss";
 import "../../app/pages.scss";
 import { siteFontClass } from "../../lib/site-fonts";
+import { OpenHootIcon } from "../site/openhoot-icon";
 import { SitePage } from "../site/site-shell";
 import { legalEmail, legalEntity } from "./legal-info";
 import { LegalEnglishNote } from "./legal-note";
@@ -79,9 +80,7 @@ export function LegalPage({
               </section>
             ))}
             <p className="vp-end" aria-hidden="true">
-              <i />
-              <i />
-              <i />
+              <OpenHootIcon size={28} />
             </p>
           </article>
         </div>

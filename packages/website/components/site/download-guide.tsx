@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { reportWebsite } from "../../lib/website-events";
-import { AppleGlyph, EchoMark, usePageLang, type Lang } from "./site-shell";
+import { OpenHootIcon } from "./openhoot-icon";
+import { AppleGlyph, usePageLang, type Lang } from "./site-shell";
 
 type Copy = {
   h1: string;
@@ -138,9 +139,7 @@ export function DownloadGuide({ url, version }: { url?: string; version?: string
   const [again, setAgain] = useState(0);
   const art = [
     <div className="vp-drag" key="drag">
-      <span className="vp-app">
-        <EchoMark lit />
-      </span>
+      <OpenHootIcon size={56} tile />
       <svg viewBox="0 0 24 24">
         <path d="M5 12h14m0 0-5-5m5 5-5 5" />
       </svg>

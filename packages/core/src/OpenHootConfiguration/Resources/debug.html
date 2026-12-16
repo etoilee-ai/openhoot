@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>OpenHoot · Diagnostics</title>
+    <link rel="icon" type="image/svg+xml" href="/debug/icon.svg" />
     <style>
       :root {
         color-scheme: dark;
@@ -195,28 +196,11 @@
         background: var(--side);
       }
       .brand {
-        font-size: 15px;
-        font-weight: 650;
-      }
-      .brand-mark {
         display: inline-flex;
         align-items: center;
-        gap: 3px;
-        height: 18px;
-        margin-right: 8px;
-        vertical-align: middle;
-      }
-      .brand-mark i {
-        width: 3px;
-        height: 10px;
-        background: var(--blue);
-        border-radius: 2px;
-      }
-      .brand-mark i:nth-child(2) {
-        height: 18px;
-      }
-      .brand-mark i:nth-child(3) {
-        height: 14px;
+        gap: 8px;
+        font-size: 15px;
+        font-weight: 650;
       }
       .header-end {
         margin-left: auto;
@@ -1062,12 +1046,9 @@
   </head>
   <body>
     <header>
-      <span class="brand"
-        ><span class="brand-mark" aria-hidden="true"
-          ><i></i><i></i><i></i><i></i></span
-        >OpenHoot</span
-      ><span class="muted">/</span
-      ><span>Diagnostics <span class="muted mono">/ console</span></span>
+      <span class="brand"><img src="/debug/mark.svg" width="28" height="28" alt="" />OpenHoot</span>
+      <span class="muted">/</span>
+      <span>Diagnostics <span class="muted mono">/ console</span></span>
       <div class="header-end">
         <span class="small muted">Local inspection</span
         ><a href="/api/trace" class="small">Live JSON</a>

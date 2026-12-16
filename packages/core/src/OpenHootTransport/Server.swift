@@ -258,7 +258,7 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                 headers.add(
                     name: "Content-Security-Policy",
                     value:
-                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
                 )
             }
             let head = HTTPResponseHead(

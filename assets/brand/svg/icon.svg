@@ -1,0 +1,89 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>OpenHoot</title>
+  <path fill="#fff" d="M362 0H662C765 0 825 6 880 34C928 58 966 96 990 144C1018 199 1024 259 1024 362V662C1024 765 1018 825 990 880C966 928 928 966 880 990C825 1018 765 1024 662 1024H362C259 1024 199 1018 144 990C96 966 58 928 34 880C6 825 0 765 0 662V362C0 259 6 199 34 144C58 96 96 58 144 34C199 6 259 0 362 0Z"/>
+  <defs>
+    <path id="form" d="M512 231C642 231 685 275 800 182C827 160 864 173 863 217C862 264 849 321 826 355C866 408 895 462 895 561C895 728 724 849 512 849C300 849 129 728 129 561C129 462 158 408 198 355C175 321 162 264 161 217C160 173 197 160 224 182C339 275 382 231 512 231Z"/>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#35298a" stop-opacity="0"/><stop offset="0.36" stop-color="#35298a" stop-opacity="0.13"/><stop offset="0.7" stop-color="#35298a" stop-opacity="0.48"/><stop offset="1" stop-color="#35298a" stop-opacity="0.85"/></linearGradient>
+    <linearGradient id="line" x1="0.32" y1="0" x2="0.54" y2="1"><stop stop-color="#A195fa" stop-opacity="0.55"/><stop offset="0.44" stop-color="#5145ac" stop-opacity="0.96"/><stop offset="0.8" stop-color="#A195fa"/><stop offset="1" stop-color="#35298a" stop-opacity="0.4"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0.2" y2="1"><stop stop-color="#FFFFFF"/><stop offset="0.44" stop-color="#77a6ff"/><stop offset="0.82" stop-color="#5145ac" stop-opacity="0.75"/><stop offset="1" stop-color="#FFFFFF"/></linearGradient>
+    <linearGradient id="reflect" x1="0.2" y1="0" x2="0.52" y2="1"><stop stop-color="#8275f7"/><stop offset="0.4" stop-color="#f7f6ff"/><stop offset="0.8" stop-color="#8275f7"/><stop offset="1" stop-color="#A195fa"/></linearGradient>
+    <linearGradient id="light" x1="0.19" y1="0.02" x2="0.33" y2="1"><stop stop-color="#f7f6ff"/><stop offset="0.45" stop-color="#FFFFFF"/><stop offset="1" stop-color="#f7f6ff"/></linearGradient>
+    <linearGradient id="field" x1="0.29" y1="0.06" x2="0.52" y2="1"><stop stop-color="#b2a4ff"/><stop offset="0.37" stop-color="#77a6ff"/><stop offset="1" stop-color="#8275f7"/></linearGradient>
+    <radialGradient id="cyan" cx="0.61" cy="0.35" r="0.38"><stop stop-color="#94c7ff" stop-opacity="1"/><stop offset="0.45" stop-color="#94c7ff" stop-opacity="0.86"/><stop offset="0.78" stop-color="#94c7ff" stop-opacity="0.14"/><stop offset="1" stop-color="#94c7ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="base" cx="0.51" cy="0.662" r="0.35"><stop stop-color="#5520f4" stop-opacity="1"/><stop offset="0.45" stop-color="#5520f4" stop-opacity="0.73"/><stop offset="0.78" stop-color="#5520f4" stop-opacity="0.14"/><stop offset="1" stop-color="#5520f4" stop-opacity="0"/></radialGradient>
+    <radialGradient id="inklight" cx="0.52" cy="0.698" r="0.29"><stop stop-color="#5621e4" stop-opacity="1"/><stop offset="0.45" stop-color="#5621e4" stop-opacity="0.5"/><stop offset="0.78" stop-color="#5621e4" stop-opacity="0.14"/><stop offset="1" stop-color="#5621e4" stop-opacity="0"/></radialGradient>
+    <radialGradient id="left" cx="0.26" cy="0.46" r="0.25"><stop stop-color="#b5b1ff" stop-opacity="1"/><stop offset="0.45" stop-color="#b5b1ff" stop-opacity="0.7"/><stop offset="0.78" stop-color="#b5b1ff" stop-opacity="0.14"/><stop offset="1" stop-color="#b5b1ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="glint" cx="0.34" cy="0.26" r="0.24"><stop stop-color="#FFFFFF" stop-opacity="1"/><stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0.5"/><stop offset="0.78" stop-color="#FFFFFF" stop-opacity="0.14"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>
+    <linearGradient id="opal" x1=".5" y1="0" x2=".49" y2="1">
+      <stop stop-color="#FFFFFF" stop-opacity=".98"/>
+      <stop offset=".54" stop-color="#F1F6FF" stop-opacity="0.88"/>
+      <stop offset="1" stop-color="#E3DFFF" stop-opacity="0.7"/>
+    </linearGradient>
+    <linearGradient id="edgeGlow" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#FFFFFF" stop-opacity=".92"/>
+      <stop offset=".55" stop-color="#FBFCFF" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#DBDCFC" stop-opacity=".68"/>
+    </linearGradient>
+    <radialGradient id="iris" cx=".33" cy=".18" r=".88">
+      <stop stop-color="#413379"/>
+      <stop offset=".65" stop-color="#1B124C"/>
+      <stop offset="1" stop-color="#130D3C"/>
+    </radialGradient>
+    <linearGradient id="beak" x1=".3" y1="0" x2=".51" y2=".82">
+      <stop stop-color="#FFB046"/>
+      <stop offset="1" stop-color="#F86832"/>
+    </linearGradient>
+    <radialGradient id="behind" cx=".5" cy=".5" r=".5">
+      <stop stop-color="#5240EB" stop-opacity="0.78"/>
+      <stop offset=".48" stop-color="#4649DF" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#4544D7" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g transform="rotate(-8 512 512)">
+    <use xlink:href="#form" fill="url(#shade)" opacity="0.022" transform="matrix(1.04 0 0 1.04 -20.48 -8.48)"/>
+    <use xlink:href="#form" fill="url(#shade)" opacity="0.045" transform="matrix(1.032 0 0 1.032 -16.384 -4.384)"/>
+    <use xlink:href="#form" fill="url(#shade)" opacity="0.055" transform="matrix(1.024 0 0 1.024 -12.288 -0.288)"/>
+    <use xlink:href="#form" fill="url(#shade)" opacity="0.07" transform="matrix(1.016 0 0 1.016 -8.192 3.808)"/>
+    <use xlink:href="#form" fill="url(#shade)" opacity="0.09" transform="matrix(1.012 0 0 1.012 -6.144 5.856)"/>
+    <use xlink:href="#form" fill="url(#shade)" opacity="0.06" transform="matrix(1.012 0 0 1.012 -6.144 5.856)"/>
+    <use xlink:href="#form" fill="url(#line)"/>
+    <use xlink:href="#form" fill="url(#rim)" transform="matrix(0.9895 0 0 0.9895 5.376 5.376)"/>
+    <use xlink:href="#form" fill="url(#reflect)" transform="matrix(0.98 0 0 0.98 10.24 10.24)"/>
+    <use xlink:href="#form" fill="url(#light)" transform="matrix(0.965 0 0 0.965 17.92 17.92)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.002" transform="matrix(0.941 0 0 0.941 30.208 30.208)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.01662" transform="matrix(0.92628 0 0 0.92628 37.74578 37.74578)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.0424" transform="matrix(0.91156 0 0 0.91156 45.28356 45.28356)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.07342" transform="matrix(0.89683 0 0 0.89683 52.82133 52.82133)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.1061" transform="matrix(0.88211 0 0 0.88211 60.35911 60.35911)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.13744" transform="matrix(0.86739 0 0 0.86739 67.89689 67.89689)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.1648" transform="matrix(0.85267 0 0 0.85267 75.43467 75.43467)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.18601" transform="matrix(0.83794 0 0 0.83794 82.97244 82.97244)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.19941" transform="matrix(0.82322 0 0 0.82322 90.51022 90.51022)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.204" transform="matrix(0.8085 0 0 0.8085 98.048 98.048)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.19941" transform="matrix(0.79378 0 0 0.79378 105.58578 105.58578)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.18601" transform="matrix(0.77906 0 0 0.77906 113.12356 113.12356)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.1648" transform="matrix(0.76433 0 0 0.76433 120.66133 120.66133)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.13744" transform="matrix(0.74961 0 0 0.74961 128.19911 128.19911)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.1061" transform="matrix(0.73489 0 0 0.73489 135.73689 135.73689)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.07342" transform="matrix(0.72017 0 0 0.72017 143.27467 143.27467)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.0424" transform="matrix(0.70544 0 0 0.70544 150.81244 150.81244)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.01662" transform="matrix(0.69072 0 0 0.69072 158.35022 158.35022)"/>
+    <use xlink:href="#form" fill="url(#field)" opacity="0.002" transform="matrix(0.676 0 0 0.676 165.888 165.888)"/>
+    <use xlink:href="#form" fill="url(#cyan)" opacity="0.73" transform="matrix(0.897 0 0 0.897 52.736 52.736)"/>
+    <use xlink:href="#form" fill="url(#base)" opacity="0.86" transform="matrix(0.846 0 0 0.846 78.848 78.848)"/>
+    <use xlink:href="#form" fill="url(#inklight)" opacity="0.91" transform="matrix(0.893 0 0 0.893 54.784 54.784)"/>
+    <use xlink:href="#form" fill="url(#left)" opacity="0.49" transform="matrix(0.888 0 0 0.888 57.344 57.344)"/>
+    <use xlink:href="#form" fill="url(#glint)" opacity="0.48" transform="matrix(0.885 0 0 0.885 58.88 58.88)"/>
+    <ellipse cx="512" cy="371" rx="248" ry="137" fill="url(#behind)"/>
+    <g stroke-linecap="round" fill="none" stroke-width="38">
+      <path d="M392 338V353M452 316V375M512 292V399M572 316V375M632 338V353" stroke="#313477" stroke-opacity="0.17" transform="translate(0 5)"/>
+      <path d="M392 338V353M452 316V375M512 292V399M572 316V375M632 338V353" stroke="#fff"/>
+    </g>
+    <path d="M512 480C413 362 237 392 237 536C237 673 389 733 512 733C635 733 787 673 787 536C787 392 611 362 512 480Z" fill="#382B9F" transform="translate(0 6)" opacity=".12"/>
+    <path d="M512 480C413 362 237 392 237 536C237 673 389 733 512 733C635 733 787 673 787 536C787 392 611 362 512 480Z" fill="url(#opal)" stroke="url(#edgeGlow)" stroke-width="4"/>
+    <ellipse cx="376" cy="532" rx="56" ry="64" fill="url(#iris)"/>
+    <circle cx="360" cy="507" r="12.88" fill="#fff" fill-opacity=".97"/>
+    <path d="M597 550C623 504 659 496 698 536" stroke="#221753" stroke-width="41" stroke-linecap="round" fill="none"/>
+    <path fill="url(#beak)" d="M462 585C486 568 538 568 562 585Q575 595 562 612L529 651Q512 672 495 651L462 612Q449 595 462 585Z"/>
+  </g>
+</svg>

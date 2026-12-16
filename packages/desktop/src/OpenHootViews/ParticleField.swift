@@ -11,21 +11,15 @@ package struct ParticleFieldDot: Sendable {
     package var tint = 0
 }
 
-/// Where the echo is drawn and in which form, reported by the view that leaves room for it.
-package struct ParticleEchoPlace {
-    package var bounds: Anchor<CGRect>
-    /// The mark itself (a centre, six dots, ten fainter ones) rather than the breathing rings.
-    package var mark: Bool
-}
-
+/// Where the echo is drawn, reported by the view that leaves room for it.
 package struct ParticleEchoAnchor: PreferenceKey {
-    package static var defaultValue: ParticleEchoPlace? { nil }
-    package static func reduce(value: inout ParticleEchoPlace?, nextValue: () -> ParticleEchoPlace?) {
+    package static var defaultValue: Anchor<CGRect>? { nil }
+    package static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
     }
 }
 
-/// The particles behind onboarding: the echo mark alive. At rest they are rings of
+/// The particles behind onboarding. At rest they are rings of
 /// dots that breathe outward from one point; while listening they gather into the sphere of the
 /// capture stage. A few motes drift across the rest of the page. The pointer pushes the particles
 /// near it aside and drags a wake along its path, and a spring brings them back with a little
@@ -60,8 +54,6 @@ package final class ParticleFieldPhysics {
     /// built-in microphone: below the floor is silence, and speech spreads over the whole range.
     private static let quietLevel = 0.15
     private static let loudLevel = 0.7
-    /// 0 the rings, 1 the mark; it only rests at one or the other.
-    private var markAmount: Double?
     /// Where the echo is now; it glides to wherever the page next leaves room for it.
     private var center: SIMD2<Double>?
     private var radius = 0.0
@@ -95,7 +87,7 @@ package final class ParticleFieldPhysics {
     /// ripples with the microphone's `level` (0...1) as the capture stage's does; `still` draws one
     /// resting frame for Reduce Motion.
     package func advance(
-        to date: Date, size: CGSize, echo: CGRect?, mark asMark: Bool = false, listening: Bool,
+        to date: Date, size: CGSize, echo: CGRect?, listening: Bool,
         level: Double = 0, still: Bool
     ) -> [ParticleFieldDot] {
         let width = Double(size.width)
@@ -133,8 +125,7 @@ package final class ParticleFieldPhysics {
         }
         let drag = exp(-step * 6.5)
 
-        /// `give` is how much the pointer moves this particle: 1 fully, 0 not at all.
-        func settle(_ index: Int, _ home: SIMD2<Double>, give: Double = 1) -> (
+        func settle(_ index: Int, _ home: SIMD2<Double>) -> (
             SIMD2<Double>, Double
         ) {
             var offset = offsets[index]
@@ -144,12 +135,12 @@ package final class ParticleFieldPhysics {
                 velocity = .zero
             } else {
                 var force = offset * -70
-                if presence > 0.001, give > 0.001 {
+                if presence > 0.001 {
                     let away = home + offset - felt
                     let distance = max(0.001, (away * away).sum().squareRoot())
                     if distance < Self.reach {
                         let near = 1 - distance / Self.reach
-                        let push = near * near * presence * give
+                        let push = near * near * presence
                         force += away / distance * (6400 * push)
                         force += pointerVelocity * (8 * push)
                     }
@@ -170,14 +161,7 @@ package final class ParticleFieldPhysics {
             radius += (size - radius) * glide
             self.center = center
             let radius = self.radius
-            // The dots keep their weight down to a small mark, then thin with it.
             let weight = max(0.5, min(1, radius / 150))
-            // As the mark, only its seventeen dots stay; the other particles would crowd it, so
-            // they fade. The page says which form it wants, so a resting echo is wholly one.
-            let wantedMark = asMark ? 1.0 : 0
-            let amount = markAmount ?? wantedMark
-            markAmount = amount + (wantedMark - amount) * (still ? 1 : 1 - exp(-step * 5))
-            let mark = Self.ease(markAmount ?? wantedMark)
             let pulse = 0.5 + 0.5 * sin(time * 2.4)
             let sphere = radius * (0.56 + 0.035 * pulse * gather) * (1 + 0.3 * volume)
             glow = (CGPoint(x: center.x, y: center.y), sphere, volume * gather)
@@ -191,33 +175,9 @@ package final class ParticleFieldPhysics {
                 let turn = time * 0.05 * (ring % 2 == 0 ? 1 : -1)
                 for slot in 0..<count {
                     let angle = Double(slot) / Double(count) * 2 * .pi + turn + k * 0.4
-                    var rest = center + SIMD2(sin(angle), -cos(angle)) * reach
-                    var restSize = (ring == 0 ? 9 : 4.6 - k * 0.42) * weight
-                    var restAlpha = (1 - k / (last + 1.6)) * (0.5 + 0.5 * (0.5 + 0.5 * sin(phase)))
-                    if mark > 0 {
-                        // Its place in the mark, on the mark's 56-unit half grid, or none.
-                        var spot: (angle: Double, reach: Double, size: Double, alpha: Double)?
-                        if ring == 0 {
-                            spot = (0, 0, 22, 1)
-                        } else if ring == 1, slot < 6 {
-                            spot = (Double(slot) * .pi / 3, 25, 16, 1)
-                        } else if ring == 2, slot < 10 {
-                            spot = (
-                                (Double(slot) + 0.5) * .pi / 5, 45, 11.2,
-                                0.5 + 0.1 * sin(time * 1.3 - Double(slot) * 0.6)
-                            )
-                        }
-                        if let spot {
-                            let unit = radius / 56
-                            let place =
-                                center + SIMD2(sin(spot.angle), -cos(spot.angle)) * (spot.reach * unit)
-                            rest += (place - rest) * mark
-                            restSize += (spot.size * unit - restSize) * mark
-                            restAlpha += (spot.alpha - restAlpha) * mark
-                        } else {
-                            restAlpha *= (1 - mark) * (1 - mark)
-                        }
-                    }
+                    let rest = center + SIMD2(sin(angle), -cos(angle)) * reach
+                    let restSize = (ring == 0 ? 9 : 4.6 - k * 0.42) * weight
+                    let resting = (1 - k / (last + 1.6)) * (0.5 + 0.5 * (0.5 + 0.5 * sin(phase)))
 
                     let yy = 1 - Double(index) / Double(Self.echo - 1) * 2
                     let band = sqrt(max(0, 1 - yy * yy))
@@ -234,10 +194,8 @@ package final class ParticleFieldPhysics {
                     let swirl = sin(.pi * e) * 22 * weight
                     let home =
                         rest + (ball - rest) * e + SIMD2(cos(theta), sin(theta) * 0.5) * swirl
-                    // As the small mark it is a logo, and holds still under the pointer.
-                    let (place, moved) = settle(index, home, give: 1 - mark)
+                    let (place, moved) = settle(index, home)
 
-                    let resting = restAlpha
                     let gathered = (0.2 + depth * 0.8) * (0.8 + 0.5 * volume)
                     var dot = ParticleFieldDot()
                     dot.x = place.x
@@ -249,7 +207,7 @@ package final class ParticleFieldPhysics {
                     dot.tint =
                         e > 0.5
                         ? (Self.noise(index + 5) < 0.22 + 0.45 * volume ? 2 : 0)
-                        : (ring < (mark > 0.5 ? 2 : 3) ? 1 : 2)
+                        : (ring < 3 ? 1 : 2)
                     dots[index] = dot
                     index += 1
                 }
@@ -258,7 +216,6 @@ package final class ParticleFieldPhysics {
             for index in 0..<Self.echo { dots[index].alpha = 0 }
             center = nil
             glow = nil
-            markAmount = nil
         }
 
         // Motes: a few slow points across the page, so the pointer always has something to move.
@@ -330,14 +287,12 @@ private struct ParticleBackdrop: ViewModifier {
         content
             .backgroundPreferenceValue(ParticleEchoAnchor.self) { anchor in
                 GeometryReader { proxy in
-                    let echo = anchor.map { proxy[$0.bounds] }
-                    let mark = anchor?.mark ?? false
+                    let echo = anchor.map { proxy[$0] }
                     ZStack {
                         MainTheme.stage
                         if let echo {
                             EllipticalGradient(
                                 colors: [
-                                    // The small mark needs only a hint of light behind it.
                                     MainTheme.brandDeep.opacity(echo.width < 120 ? 0.06 : 0.13),
                                     MainTheme.brandDeep.opacity(0),
                                 ])
@@ -348,7 +303,7 @@ private struct ParticleBackdrop: ViewModifier {
                         }
                         TimelineView(.animation(paused: reduceMotion)) { context in
                             let dots = physics.advance(
-                                to: context.date, size: proxy.size, echo: echo, mark: mark,
+                                to: context.date, size: proxy.size, echo: echo,
                                 listening: listening, level: Double(meter?.level ?? 0),
                                 still: reduceMotion)
                             let glow = physics.glow
@@ -378,10 +333,8 @@ extension View {
         modifier(ParticleBackdrop(listening: listening, meter: meter))
     }
 
-    /// Marks this view's frame as the square the echo fills: as breathing rings, or as the mark.
-    package func particleEcho(mark: Bool = false) -> some View {
-        anchorPreference(key: ParticleEchoAnchor.self, value: .bounds) {
-            ParticleEchoPlace(bounds: $0, mark: mark)
-        }
+    /// Marks this view's frame as the square the echo fills.
+    package func particleEcho() -> some View {
+        anchorPreference(key: ParticleEchoAnchor.self, value: .bounds) { $0 }
     }
 }

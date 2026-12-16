@@ -1,23 +1,14 @@
 import { ImageResponse } from "next/og";
-import { brandBackground, echoMarkUri } from "../lib/brand-mark";
+import { openHootIconUri } from "../lib/brand-mark";
 
-/* iOS rounds the corners itself, so the square is full-bleed and opaque */
 export const size = { width: 180, height: 180 };
 export const contentType = "image/png";
 
-export default function AppleIcon() {
+export default async function AppleIcon() {
+  // iOS applies its own mask to the opaque square.
   return new ImageResponse(
-    <div
-      style={{
-        width: "100%",
-        height: "100%",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: brandBackground,
-      }}
-    >
-      <img src={echoMarkUri} width={128} height={128} alt="" />
+    <div style={{ display: "flex", background: "#fff" }}>
+      <img src={await openHootIconUri()} {...size} alt="" />
     </div>,
     size,
   );

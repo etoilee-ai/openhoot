@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Poppins } from "next/font/google";
 import localFont from "next/font/local";
 import Link from "next/link";
-import { echoMarkUri } from "../lib/brand-mark";
+import { OpenHootIcon } from "../components/site/openhoot-icon";
 
 /* the same self-hosted Poppins as the homepage, and the site's Geist Mono for the label */
 const poppins = Poppins({ subsets: ["latin"], weight: ["400", "600"], display: "swap" });
@@ -14,16 +14,14 @@ const geistMono = localFont({
 
 export const metadata: Metadata = { title: "Page not found — OpenHoot" };
 
-/** The site-wide 404: the homepage's dark ground and echo mark, one sentence, one way back. */
 export default function NotFound() {
   return (
     <main
       className={`${poppins.className} flex min-h-svh flex-col items-center justify-center bg-[#131209] px-4 text-center text-white`}
     >
-      {/* decorative: the shared echo mark, so its geometry lives in one place */}
-      <img className="size-10" src={echoMarkUri} width={40} height={40} alt="" aria-hidden="true" />
+      <OpenHootIcon size={56} />
       <p
-        className={`${geistMono.className} mt-8 text-xs uppercase tracking-[0.14em] text-white/45`}
+        className={`${geistMono.className} mt-6 text-xs uppercase tracking-[0.14em] text-white/45`}
       >
         404 · Page not found
       </p>

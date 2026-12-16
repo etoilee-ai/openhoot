@@ -234,11 +234,16 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     try require(
         bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") == nil, "Retired sign-in callback is still registered")
     let iconVariant = buildEnvironment == "production" ? "Stable" : "Preview"
-    let icon = root.appendingPathComponent(
-        "packages/desktop/app/Resources/AppIcon-\(iconVariant).icns")
+    let icon = root.appendingPathComponent("assets/brand/AppIcon-\(iconVariant).icns")
     try require(
         try Data(contentsOf: bundle.url(forResource: "AppIcon", withExtension: "icns")!)
             == Data(contentsOf: icon), "App icon does not match the release channel")
+    for file in ["icon.svg", "mark.svg"] {
+        let packaged = app.appendingPathComponent("Contents/Resources/OpenHootConfiguration.bundle/\(file)")
+        try require(
+            try Data(contentsOf: packaged) == Data(contentsOf: root.appendingPathComponent("assets/brand/svg/\(file)")),
+            "Bundled artwork does not match \(file)")
+    }
     // The App stays in the Dock; either key would hide it there and in the app switcher.
     for key in ["LSUIElement", "LSBackgroundOnly"] {
         try require(bundle.object(forInfoDictionaryKey: key) == nil, "\(key) hides the Dock icon")

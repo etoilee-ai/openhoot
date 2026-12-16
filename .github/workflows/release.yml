@@ -23,6 +23,7 @@ on:
     branches: [main]
     # Keep identical to RELEASE_APP_PATHS in scripts/release/metadata.sh.
     paths:
+      - 'assets/brand/**'
       - 'packages/core/**'
       - 'packages/connectors/**'
       - 'packages/desktop/**'

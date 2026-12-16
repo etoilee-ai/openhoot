@@ -334,7 +334,8 @@ html:has(.vh) {
 .vh-brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex: none;
   color: #fff;
   text-decoration: none;
   border-radius: 8px;
@@ -343,21 +344,6 @@ html:has(.vh) {
     outline: 2px solid #fff;
     outline-offset: 4px;
   }
-  .vh-echo {
-    width: 26px;
-    height: 26px;
-  }
-}
-.vh-echo {
-  fill: #2f6bff;
-
-  /* the lit mark carries a shadow that falls outside its own box */
-  &.is-lit {
-    overflow: visible;
-  }
-}
-.vh-echo-o {
-  fill: rgba(111, 155, 255, 0.55);
 }
 .vh-wordmark {
   font-family: var(--font-word), var(--font-poppins), system-ui, sans-serif;
@@ -653,20 +639,9 @@ html:has(.vh) {
   gap: 14px;
 }
 .vh-menu-r {
+  gap: 10px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-
-  .vh-echo,
-  .vh-echo-o {
-    fill: var(--vh-ink);
-  }
-  .vh-echo {
-    width: 16px;
-    height: 16px;
-  }
-  .vh-echo-o {
-    fill-opacity: 0.55;
-  }
 }
 .vh-apple {
   width: 15px;
@@ -3216,14 +3191,6 @@ html:has(.vh) {
   font-size: 13px;
   font-weight: 600;
 
-  .vh-echo {
-    width: 16px;
-    height: 16px;
-    fill: #fff;
-  }
-  .vh-echo-o {
-    fill: rgba(255, 255, 255, 0.5);
-  }
   .is-busy {
     color: rgba(255, 255, 255, 0.6);
     animation: vh-l-out 200ms ease calc(var(--stop) + 2.5s) forwards;
@@ -3986,9 +3953,10 @@ html:has(.vh) {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   height: 20px;
-  padding: 0 9px;
+  // Center the 18px owl over the 14px progress ticks and keep the text aligned.
+  padding: 0 9px 0 7px;
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
@@ -3998,14 +3966,8 @@ html:has(.vh) {
     vh-l-in 260ms ease calc(var(--stop) + 0.7s) forwards,
     vh-m-centre 620ms var(--vh-spring) calc(var(--stop) + 4.1s) forwards;
 
-  .vh-echo {
+  > img {
     flex: none;
-    width: 14px;
-    height: 14px;
-    fill: #fff;
-  }
-  .vh-echo-o {
-    fill: rgba(255, 255, 255, 0.5);
   }
   .is-busy {
     color: rgba(255, 255, 255, 0.62);
@@ -6999,6 +6961,14 @@ html:has(.vh) {
   }
 }
 @media (max-width: 360px) {
+  .vh .vh-nav .vh-brand {
+    gap: 5px;
+
+    > img {
+      width: 22px;
+      height: 22px;
+    }
+  }
   .vh .vh-nav .vh-wordmark {
     font-size: 15px;
   }
@@ -7354,7 +7324,7 @@ html:has(.vh) {
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   transform: translate(-50%, -50%) translateY(10px);
   pointer-events: none;
   opacity: 0;
@@ -7365,11 +7335,9 @@ html:has(.vh) {
     filter 220ms ease,
     visibility 0s 420ms;
 
-  .vh-echo {
+  > img {
     flex: none;
-    width: 34px;
-    height: 34px;
-    transform: scale(0.6) rotate(-100deg);
+    transform: scale(0.6);
     transition: transform 560ms var(--vh-spring);
   }
   .vh-wordmark {
@@ -7387,7 +7355,7 @@ html:has(.vh) {
     opacity 300ms ease,
     transform 520ms var(--vh-out);
 
-  .vh-echo {
+  > img {
     transform: none;
   }
 }
@@ -7397,17 +7365,18 @@ html:has(.vh) {
   transform: translate(-50%, -50%) translateY(-16px);
   filter: blur(4px);
 
-  .vh-echo {
+  > img {
     transform: none;
   }
 }
 @media (max-width: 520px) {
   .vh .vh-brandmark {
     top: calc(44% - 100px);
+    gap: 6px;
 
-    .vh-echo {
-      width: 28px;
-      height: 28px;
+    > img {
+      width: 32px;
+      height: 32px;
     }
     .vh-wordmark {
       font-size: 22px;

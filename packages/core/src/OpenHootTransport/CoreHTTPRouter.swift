@@ -107,14 +107,23 @@ package struct CoreHTTPRouter {
         case ("GET", "/health"): return (200, engine.healthSnapshot(), json)
         case ("GET", "/api/trace"): return (200, engine.traceSnapshot(), json)
         case ("GET", "/debug"):
-            if let file = CoreResources.url(forResource: "debug", withExtension: "html"),
-                let page = try? Data(contentsOf: file)
-            {
-                return (200, page, "text/html; charset=utf-8")
-            }
-            return error(500, "Native debug page resource is missing or unreadable")
+            return debugResource("debug", extension: "html", type: "text/html; charset=utf-8", label: "page")
+        case ("GET", "/debug/icon.svg"):
+            return debugResource("icon", extension: "svg", type: "image/svg+xml", label: "icon")
+        case ("GET", "/debug/mark.svg"):
+            return debugResource("mark", extension: "svg", type: "image/svg+xml", label: "mark")
         default: return error(404, "Not found")
         }
+    }
+    private func debugResource(_ name: String, extension ext: String, type: String, label: String) -> (
+        Int, Data, String
+    ) {
+        guard let file = CoreResources.url(forResource: name, withExtension: ext),
+            let data = try? Data(contentsOf: file)
+        else {
+            return error(500, "Native debug \(label) resource is missing or unreadable")
+        }
+        return (200, data, type)
     }
     private func error(_ status: Int, _ message: String) -> (Int, Data, String) {
         (status, (try? jsonData(["error": message])) ?? Data(), "application/json; charset=utf-8")

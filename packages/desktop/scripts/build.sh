@@ -84,7 +84,7 @@ done
 cp packages/desktop/app/Resources/Info.plist "$PLIST"
 # Only stable carries the plain badge. Preview and local builds use the red badge.
 case "$BUILD_ENVIRONMENT" in production) ICON=Stable ;; *) ICON=Preview ;; esac
-cp "packages/desktop/app/Resources/AppIcon-$ICON.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "assets/brand/AppIcon-$ICON.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Permission prompts follow the macOS language: English base Info.plist, Chinese in zh-Hans.lproj. Declaring
 # zh-Hans also turns AppKit's own text (text field menus, standard panels) Chinese on a Chinese Mac.
 for LOCALIZATION in en zh-Hans; do

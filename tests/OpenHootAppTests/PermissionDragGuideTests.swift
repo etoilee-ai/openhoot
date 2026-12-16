@@ -215,7 +215,7 @@ struct PermissionDragGuideTests {
 
     @Test func theEntireRowDragsButBackReturnsToTheApp() throws {
         let iconURL = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "packages/desktop/app/Resources/AppIcon-Preview.icns")
+            .deletingLastPathComponent().appending(path: "assets/brand/AppIcon-Preview.icns")
         let icon = try #require(NSImage(contentsOf: iconURL))
         for language in AppLanguage.allCases {
             let card = DragGuideCard(kind: .screenRecording, name: "OpenHoot Dev", icon: icon)

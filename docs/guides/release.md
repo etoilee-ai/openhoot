@@ -16,14 +16,14 @@ Configured releases [check for updates](release-install.md#update-or-switch-chan
 
 Preview builds target Apple silicon (`arm64`). Stable builds also target Intel (`x64`).
 Pull requests and tag pushes cannot publish a release. The `push.paths` filter matches
-`RELEASE_APP_PATHS` in [metadata.sh](../../scripts/release/metadata.sh). It covers the core,
+`RELEASE_APP_PATHS` in [metadata.sh](../../scripts/release/metadata.sh). It covers the shared [brand assets](../../assets/brand/), the core,
 connectors and desktop packages except their top-level READMEs, `LICENSE`, the Swift package manifest and lockfile,
 `scripts/build.sh`, `scripts/release.sh`, `scripts/lib/`, `scripts/release/` and the Release workflow itself.
 Website files, guides under `docs/`, package READMEs and files under `tests/` do not trigger
 a preview or count as app changes for stable promotion.
 
 Stable uses `AppIcon-Stable.icns`. Preview and local builds use `AppIcon-Preview.icns` with the
-red Preview label. The build copies the selected [asset](../../packages/desktop/app/Resources/) as
+red Preview label. The build copies the selected [asset](../../assets/brand/) as
 `AppIcon.icns`. The package check verifies the choice.
 
 **Authorization.** Approval to merge app changes to `main` authorizes signing, notarizing and

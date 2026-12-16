@@ -1,15 +1,7 @@
 "use client";
 
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { QUOTE_A, QUOTE_B } from "../../lib/brand-mark";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { OpenHootIcon } from "./openhoot-icon";
 
 /** The public site's languages. Legal text and what happens inside the demo screens stay English. */
 export type Lang = "en" | "zh" | "ja";
@@ -72,79 +64,6 @@ const LangContext = createContext<Lang>("en");
 /** The language of the page a component sits in (inside `SitePage`). */
 export const usePageLang = () => useContext(LangContext);
 
-/**
- * The quote mark: two interlocking quotes (see lib/brand-mark.ts). The name is kept from the mark it replaced.
- * `lit` draws it as a solid object under a light from the upper left: lighter on top, a bright edge where the
- * light catches it, a darker edge and a soft shadow below. Without it the mark is flat and takes its colour
- * from CSS, which is what the small marks inside the demo screens need.
- */
-export function EchoMark({ lit = false }: { lit?: boolean }) {
-  const id = useId().replace(/[^a-zA-Z0-9]/g, "");
-  if (!lit) {
-    return (
-      <svg className="vh-echo" viewBox="0 0 100 100" aria-hidden="true">
-        <path d={QUOTE_A} />
-        <path d={QUOTE_B} />
-      </svg>
-    );
-  }
-  return (
-    <svg className="vh-echo is-lit" viewBox="0 0 100 100" aria-hidden="true">
-      <defs>
-        {/* the glass itself: tinted, a little see-through, lighter where the light enters */}
-        <linearGradient id={`${id}b`} gradientUnits="userSpaceOnUse" x1="30" y1="8" x2="70" y2="94">
-          <stop offset="0" stopColor="#8db0ff" stopOpacity="0.95" />
-          <stop offset="0.5" stopColor="#3a74ff" stopOpacity="0.9" />
-          <stop offset="1" stopColor="#2a5cf0" stopOpacity="0.82" />
-        </linearGradient>
-        {/* the edge of the glass catches the light at the upper left and again, faintly, at the lower right */}
-        <linearGradient id={`${id}r`} gradientUnits="userSpaceOnUse" x1="22" y1="6" x2="78" y2="94">
-          <stop offset="0" stopColor="#fff" stopOpacity="0.95" />
-          <stop offset="0.45" stopColor="#fff" stopOpacity="0.08" />
-          <stop offset="1" stopColor="#fff" stopOpacity="0.4" />
-        </linearGradient>
-        {/* a soft reflection across the upper part */}
-        <linearGradient id={`${id}s`} gradientUnits="userSpaceOnUse" x1="40" y1="0" x2="60" y2="62">
-          <stop offset="0" stopColor="#fff" stopOpacity="0.42" />
-          <stop offset="1" stopColor="#fff" stopOpacity="0" />
-        </linearGradient>
-        <clipPath id={`${id}c`}>
-          <path d={QUOTE_A} />
-          <path d={QUOTE_B} />
-        </clipPath>
-        <filter
-          id={`${id}f`}
-          x="-25%"
-          y="-25%"
-          width="150%"
-          height="160%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feGaussianBlur in="SourceAlpha" stdDeviation="2.8" />
-          <feOffset dy="3" result="sh" />
-          <feFlood floodColor="#1438c8" floodOpacity="0.32" />
-          <feComposite in2="sh" operator="in" result="shC" />
-          <feMerge>
-            <feMergeNode in="shC" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-      </defs>
-      <g filter={`url(#${id}f)`} fill={`url(#${id}b)`}>
-        <path d={QUOTE_A} />
-        <path d={QUOTE_B} />
-      </g>
-      <g clipPath={`url(#${id}c)`}>
-        <rect width="100" height="100" fill={`url(#${id}s)`} />
-        <g fill="none" stroke={`url(#${id}r)`} strokeWidth="3.4">
-          <path d={QUOTE_A} />
-          <path d={QUOTE_B} />
-        </g>
-      </g>
-    </svg>
-  );
-}
-
 export function AppleGlyph() {
   return (
     <svg className="vh-apple" viewBox="0 0 24 24" aria-hidden="true">
@@ -193,7 +112,7 @@ export function SiteNav({
     <header className="vh-top" data-scrolled={scrolled || undefined}>
       <nav className="vh-nav" aria-label="Main">
         <a className="vh-brand" href="/" aria-label="OpenHoot home">
-          <EchoMark lit />
+          <OpenHootIcon size={28} />
           <span className="vh-wordmark">
             OpenHoot
             <i aria-hidden="true" />

@@ -164,8 +164,20 @@ package func checkDiagnostics(_ port: Int) throws {
     try require(
         headers.lowercased().contains("content-type: text/html; charset=utf-8"), "Debug MIME type")
     try require(headers.lowercased().contains("cache-control: no-store"), "Debug cache policy")
+    let html = String(decoding: page, as: UTF8.self)
+    try require(html.hasPrefix("<!doctype html>"), "Debug HTML resource")
+    try require(headers.contains("img-src 'self';"), "Debug page loads only local images")
     try require(
-        String(decoding: page, as: UTF8.self).hasPrefix("<!doctype html>"), "Debug HTML resource")
+        html.contains(#"src="/debug/mark.svg""#) && html.contains(#"href="/debug/icon.svg""#),
+        "Debug header and favicon use the bundled artwork")
+    for path in ["/debug/icon.svg", "/debug/mark.svg"] {
+        let (iconStatus, icon, iconHeaders) = try http(port, path: path)
+        try require(
+            iconStatus == 200 && iconHeaders.lowercased().contains("content-type: image/svg+xml"), "Debug icon response"
+        )
+        let root = try XMLDocument(data: icon, options: .nodeLoadExternalEntitiesNever).rootElement()
+        try require(root?.localName == "svg" && root?.uri == "http://www.w3.org/2000/svg", "Debug icon SVG resource")
+    }
     let (traceStatus, data, traceHeaders) = try http(port, path: "/api/trace")
     try require(traceStatus == 200 && traceHeaders.contains("application/json"), "Trace remains JSON")
     let trace = try object(data)
