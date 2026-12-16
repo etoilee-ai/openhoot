@@ -1,10 +1,12 @@
 ---
 name: verify-openhoot
-description: Verify OpenHoot Dev on macOS through Accessibility. Use for manual checks of onboarding, the application and Window menus, local diagnostics and clean shutdown.
+description: Use macOS Accessibility to verify OpenHoot Dev's visible windows, focus, menus, connection to its helper and clean shutdown.
 ---
 
 # Verify OpenHoot Dev
 
-Follow the [manual checks](../../../docs/guides/validation.md#manual-checks) from the repository root. Build locally and use [openhoot-verify.sh](../../../scripts/verify/openhoot-verify.sh) to drive only its own copy of OpenHoot Dev. Start with `launch --menu-only` for background checks. Plain `launch` brings onboarding forward. Avoid changing shared Dev preferences.
+From the repository root, use `launch --menu-only` for the [four routine Mac checks](../../../docs/guides/validation.md#inspect-a-dev-copy-with-the-microphone-disabled). Verify launch focus, the helper connection, the Window menu and clean shutdown. Skip checks already covered by CI.
 
-Use sample data. Keep evidence private and clean up the run when finished. Report only the behavior you verified. The verifier disables the microphone. Never use the onboarding reset command as routine verification.
+For changes to onboarding, model settings or signal handling, check the [launch and quit options](../../../docs/guides/validation.md#checks-for-specific-changes) before starting. Test only the affected or requested behavior. The verifier disables the microphone. Test and report [physical input and local inference](../../../docs/guides/validation.md#test-physical-input-and-local-inference) separately when relevant.
+
+Drive only the [verifier](../../../scripts/verify/openhoot-verify.sh) copy you launched. Preserve shared Dev preferences and never reset onboarding for routine verification. Check the exit before `cleanup`. Clean up your run even on failure. Use sample data, keep evidence private and report only what you observed.

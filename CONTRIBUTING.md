@@ -1,6 +1,6 @@
 # Contributing to OpenHoot
 
-You can help by reproducing a bug, improving a guide, testing a Mac setup or sending a code change. Start with [Build OpenHoot from source](BUILD.md), [known limitations](README.md#known-limitations) and [checks that need real hardware](docs/guides/validation.md#manual-checks).
+You can help by reproducing a bug, improving a guide, testing a Mac setup or sending a code change. Start with [Build OpenHoot from source](BUILD.md), [known limitations](README.md#known-limitations) and [manual Mac checks](docs/guides/validation.md#manual-checks).
 
 ## Report a problem or suggest a feature
 
@@ -44,7 +44,7 @@ Run commands from the repository root. Use the [Swift wrapper](scripts/lib/swift
 
 Continuous integration (CI) [selects checks by changed file](docs/guides/ci.md#pull-request-checks) on each PR. Mac checks run affected fast Swift suites and skip [local-only tests](tests/local-only-tests.txt). Run relevant skipped tests locally. The desktop and core package `check` commands run the full native suite, so use a filter during development. Maintainers handle [final verification](docs/guides/ci.md#final-verification) before merging.
 
-Automated Mac tests should run offscreen. Report hardware, visible UI, local inference and signed installation checks separately. [Validation guide](docs/guides/validation.md)
+Keep [automated Mac tests](docs/guides/validation.md#offline-app) offscreen. Run [physical input and local inference checks](docs/guides/validation.md#test-physical-input-and-local-inference) only when relevant. Report hardware, visible UI, local inference and signed installation checks separately.
 
 ## Lint and formatting
 

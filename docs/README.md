@@ -22,5 +22,5 @@ Start with [your first sentence](../README.md#dictate-your-first-sentence) or ch
 | Local helper | [Processing and saved work](design/core/behavior.md) · [App and helper protocol](contracts/app-helper.md) · [Computer Use](../packages/connectors/README.md) |
 | Debugging | [Local diagnostics](design/desktop/diagnostics.md) · [Runtime logs](design/desktop/logging.md) · [Build metadata](contracts/build-source.md) |
 | Public website | [Demo and downloads](design/homepage.md) · [Development and deployment](../packages/website/README.md) · [Usage statistics](guides/posthog.md) |
-| Testing | [Focused checks](../CONTRIBUTING.md#run-focused-checks) · [Reset Dev onboarding](../BUILD.md#test-onboarding-from-the-beginning) · [Validation](guides/validation.md) · [Continuous integration](guides/ci.md) |
+| Testing | [Focused checks](../CONTRIBUTING.md#run-focused-checks) · [Offline app tests](guides/validation.md#offline-app) · [Manual Mac checks](guides/validation.md#manual-checks) · [Continuous integration](guides/ci.md) |
 | Distribution | [Release process](guides/release.md) · [Signing and packaging](guides/release-signing.md) · [Third-party notices](../THIRD_PARTY.md) |

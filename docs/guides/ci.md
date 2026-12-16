@@ -26,9 +26,9 @@ excluded by the plan were skipped. This includes website and lint results when s
 
 | Changed files | Additional jobs |
 | --- | --- |
-| Guides, documentation images, root and package READMEs, issue and PR templates | None |
+| Guides, documentation images, root and package READMEs, issue and PR templates, [verification skill instructions](../../.agents/skills/verify-openhoot/SKILL.md) | None |
 | Website or website tests only | Website and web lint |
-| Native app, helper, connectors or Swift tests only | Mac tests, arm64 packaging and lint |
+| Native app, helper, connectors, Swift tests or [verification scripts](../../scripts/verify/) only | Mac tests, arm64 packaging and lint |
 | Shared fixtures, workspace configuration, CI or unknown paths | Both platforms and lint |
 
 The selector compares the PR merge commit with its first parent. It checks both ends of a move
