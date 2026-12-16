@@ -23,7 +23,7 @@ Text frames carry JSON messages with a `type` field. Audio frames carry binary s
 | App → helper | `capture.stop` | Finish the recording. Set `discard` to cancel it. The ID can identify a finishing dictation. |
 | Helper → app | `dictation` | Draft or final text for this capture |
 
-An optional `incomplete: true` marks a recoverable failure after some words were confirmed. Its absence means false. The app can keep that text for ordinary dictation. A live guidance recording uses a sensitive microphone-only capture and discards partial, failed or stale output.
+An optional `incomplete: true` marks a recoverable failure after some words were confirmed. Its absence means false. The app can keep that text for ordinary dictation. A live voice instruction or correction discards partial, failed or stale output. When a provider allows recovery and there is no follow-up target, the legacy one-shot detector can still process confirmed words. Unplaced partial text cannot launch a fallback task.
 
 For ordinary dictation, the helper can include optional integer milliseconds in the local `dictation` message. `recognitionMS` sums time spent processing audio and finishing the stream. It can accompany the complete raw text while polish is pending and the final text. On the final message, `polishMS` sums the durations of paragraph calls that returned an edit, including an empty edit. If all calls failed or were skipped, the field is absent. A partial failure can produce both `polishFailed` and a timing for the completed calls. Sensitive and discarded results omit both fields. A missing field means the stage was skipped or its duration is unavailable. Older messages still decode. The app can include these values in [optional usage sharing](../guides/posthog.md#dictation).
 
@@ -111,6 +111,8 @@ The app-hosted helper advertises `state.supportsVoiceSession`. Only the client t
 | `voice.session.mute` | `id` and active `captureID`. Discard open speech and revoke queued pictures. |
 | `task.cancel` | The owning client can stop this session’s task ID. The conversation remains available if the thread was established. |
 | `voice.session.end` | `id`. Discard outstanding input, revoke pictures, cancel the turn and close the microphone. Disconnect has the same effect. |
+
+While a voice session is muted, its owner can start an ordinary dictation with `capture.start` and `kind: "dictation"`. Dictation has its own capture ID. Its drafts, raw polish input and final text return only to the initiating connection, even if the session ends before the result arrives. The helper ignores ordinary start and stop requests from other clients during the session. A second tap discards the provisional dictation before `voice.session.start` resumes the same conversation with a fresh capture ID. Dictation never supplies agent input.
 
 The desktop sends 16 kHz mono PCM16 in 20 ms packets for voice sessions. Ordinary dictation and reply listeners keep their 100 ms packets. At the end of a successful capture, confirmed tokens can be handed off even when the recognizer closes without an endpoint marker. Unconfirmed tokens never become authoritative.
 

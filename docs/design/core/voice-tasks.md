@@ -31,6 +31,8 @@ sequenceDiagram
 
 **Done, hand it to OpenHoot** drains confirmed tokens and closes the microphone. **Mute** discards the unfinished utterance and revokes unsent samples. An unsent draft can be withdrawn without cancelling earlier submitted work. If a draft already reached the agent or is in flight, withdrawing it stops that turn. The conversation stays available if the thread is known. A submitted task can still use its authorized tools while muted. Ending the session or losing the connection drops pending input, cancels the active turn and releases the grant.
 
+Shortcut routing follows the local microphone, including a pending permission prompt. A muted conversation keeps its thread and can accept an independent local dictation. The first tap starts dictation immediately. A second tap on the shared shortcut discards that dictation and resumes voice with a fresh capture ID. The helper routes dictation results only to the initiating connection throughout this handoff. Neither speech drafts nor window samples are sent to the task for a single tap.
+
 ## Streaming speech
 
 [AudioSampleBoundary](../../../packages/desktop/src/OpenHootDesktop/AudioSampleBoundary.swift) switches from 100 ms to 20 ms packets for live voice at the capture boundary. Dictation, practice and reply listeners retain their original cadence. A partial packet from the previous capture cannot cross the handoff. Microphone recovery measures PCM duration so a shorter packet does not accelerate its silence timeout.

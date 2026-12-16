@@ -55,12 +55,12 @@ extension AppController {
 
     func toggleCapture(trigger: ActivityOverlayModel.CaptureTrigger, origin: CaptureOrigin? = nil) {
         guard !mainWindow.showsOnboarding else { return }
+        if capturing && dictating { return finishDictation() }
         if voice.open {
             if voice.lost { return endVoice() }
-            return voice.muted ? toggleVoiceMute() : finishVoiceCapture()
+            return voice.muted ? resumeVoiceCapture(origin: origin) : finishVoiceCapture()
         }
         if model.core.voiceSession != nil { return }
-        if capturing && dictating { return finishDictation() }
         clearCaptureProblem()
         refreshProblem()
         switch model.captureControl(for: trigger) {
@@ -150,7 +150,8 @@ extension AppController {
         updateIdleReplyInput()
         if voice.open {
             followVoice(state)
-            return
+            // A dictation owns its own capture acknowledgement and stop while voice is muted.
+            if !dictating { return }
         }
         if state.isCapturing {
             if capturing { coreAcknowledgedCapture = true }
@@ -300,7 +301,7 @@ extension AppController {
         let session = continuing ?? microphone.capture()
         captureAudio = session
         // Guidance is never an approval for another task.
-        spokenReply.input = dictation && microphone.isPhysicalMicrophone ? .capture : .unavailable
+        spokenReply.input = dictation && !voice.open && microphone.isPhysicalMicrophone ? .capture : .unavailable
         // Let macOS present the consent dialog on its own.
         let asksFirst = !session.running && session.needsPermissionPrompt
         if !asksFirst {
@@ -452,7 +453,7 @@ extension AppController {
     }
 
     private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
-        if voice.open {
+        if voice.open && !dictating {
             endVoice(tellCore: tellCore || model.connected)
             captureProblem = problem
             refreshProblem()

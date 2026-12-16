@@ -52,7 +52,9 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” The listening capsule shows the waveform. Turn on **Show live text** to see the words as you speak. A pause submits the instruction. Hold the second press to group speech across pauses.
 4. Read the result on the island or in the task card. Say “Make it a winter hike” without pressing the shortcut again. The same conversation continues.
 
-**The microphone stays on after each answer.** In the OpenHoot menu, **Done, hand it to OpenHoot** finishes the current utterance and closes the microphone. **Mute** discards unfinished speech and stops automatic window samples. Previously submitted work can continue. Use **Unmute** to speak again. **End voice session** or **Esc** closes the microphone, drops pending input, stops remaining work and releases Mac control. Opening history never resumes listening.
+**The microphone stays on after each answer.** In the OpenHoot menu, **Done, hand it to OpenHoot** finishes the current utterance and closes the microphone. **Mute** discards unfinished speech and stops automatic window samples. Previously submitted work can continue. Use **Unmute** to speak again. **End voice session** or **Esc** outside dictation closes the microphone, drops pending input, stops remaining work and releases Mac control. Opening history never resumes listening.
+
+With the default shortcuts, tap **right ⌥ Option** once while Voice Assistant listens to finish speaking and close its microphone. While the session is muted, tap or hold to dictate at the cursor. Pressing **Esc** during dictation cancels only that dictation. Double-tap to continue the same voice task.
 
 OpenHoot checks for a local Codex CLI supplied with ChatGPT or Codex, or a Claude Code CLI managed by Claude Desktop. It can also use a standalone installation. Claude Code may require its own sign-in.
 

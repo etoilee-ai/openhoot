@@ -97,7 +97,7 @@ extension CoreEngine {
     /// person's own; dictation only transcribes, for the App to type.
     func startCapture(
         owner: UUID, kind: CaptureKind, clientCaptureID: String? = nil,
-        sensitive: Bool = false, systemAudio: Bool = false
+        sensitive: Bool = false, systemAudio: Bool = false, ownerOnlyDictation: Bool = false
     ) {
         guard active?.capturing != true, !closing, clients[owner] != nil else { return }
         if finishing.contains(where: { $0.detector === liveDetector }) {
@@ -156,6 +156,7 @@ extension CoreEngine {
         run.audioChannels = systemAudio ? 2 : 1
         run.clientCaptureID = clientCaptureID
         run.sensitive = kind == .dictation && sensitive
+        run.ownerOnlyDictation = ownerOnlyDictation
         active = run
         // Listening starts with the capture: the App sounds and shows it as after a call by name.
         if kind == .openHootTask {
@@ -294,9 +295,10 @@ extension CoreEngine {
             if failed || run.discarded {
                 stream.close()
             } else if let failure = await stream.stop() {
-                // A partial result is useful for dictation, never for executing a command.
-                failed = run.openHootTask || !failure.allowsPartialResult
+                // Keep the provider's final-detection contract for standalone legacy
+                // requests. A partial tail cannot guide an existing task or live turn.
                 incomplete = failure.allowsPartialResult
+                failed = !incomplete || (run.openHootTask && run.detection.hasFollowUpTarget)
                 if run === active {
                     captureIssue = failure
                 } else {
@@ -340,7 +342,7 @@ extension CoreEngine {
                     var raw = DictationTranscript(text: DictationText.format(value.text), id: value.id)
                     raw.polishing = true
                     raw.recognitionMS = value.recognitionMS
-                    broadcast(.dictation(raw))
+                    emitDictation(raw, for: run)
                     let assembler = run.detection.assembler
                     let paragraphs = assembler.hasDictationParagraphs ? assembler.sentences : [Speech(text: value.text)]
                     let task = Task { await Self.polish(paragraphs, using: polish) }
@@ -366,9 +368,9 @@ extension CoreEngine {
                 value.text = DictationText.format(value.text)
             }
             guard !closing else { return }
-            broadcast(.dictation(value))
+            emitDictation(value, for: run)
         }
-        if !failed, run.openHootTask { run.detection.dispatchUnplacedRequest() }
+        if !failed, !incomplete, run.openHootTask { run.detection.dispatchUnplacedRequest() }
         if !failed, let outcome = run.detection.openHootTaskOutcome {
             traceOpenHootTask(
                 "openhoot-task-ended", wakeID: outcome.id, run: run, ["dispatched": outcome.dispatched]
@@ -448,10 +450,19 @@ extension CoreEngine {
             unconfirmed: confirmed.isEmpty ? draft.trimmingCharacters(in: .whitespacesAndNewlines) : draft,
             ended: ended, failed: failed, id: run.clientCaptureID)
     }
+
+    private func emitDictation(_ value: DictationTranscript, for run: CaptureRun) {
+        if run.ownerOnlyDictation {
+            clients[run.owner]?(.dictation(value))
+        } else {
+            broadcast(.dictation(value))
+        }
+    }
+
     func emitTranscript(_ run: CaptureRun) {
         // Dictation shows everything said in its own bar, not the latest sentence on the island.
         if run.kind == .dictation {
-            if run === active, run.capturing { broadcast(.dictation(Self.dictated(run))) }
+            if run === active, run.capturing { emitDictation(Self.dictated(run), for: run) }
             return
         }
         guard run === active else { return }

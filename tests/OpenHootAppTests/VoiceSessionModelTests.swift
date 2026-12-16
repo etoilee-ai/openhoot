@@ -1,10 +1,76 @@
 import Foundation
 import OpenHootContracts
+import OpenHootDesktop
 import OpenHootPresentation
 import Testing
 
 @Suite @MainActor
 struct VoiceSessionModelTests {
+    @Test func mutedVoiceUsesTheSameSingleDoubleAndHoldGesturesAsIdle() throws {
+        let voice = VoiceSessionModel()
+        let capsule = DictationModel()
+        var capture = ShortcutCapture<Int>()
+        let key = CaptureShortcuts.standard.openHootInput.physical
+        let trigger = CaptureShortcuts.standard.trigger(for: key)
+        let release = ShortcutPress.up(long: false, alone: true)
+        let first = ShortcutPress.down(second: false)
+        var hasCapture = false
+        var dictating = false
+        func press(_ event: ShortcutPress) -> ShortcutGesture.Use? {
+            capture.use(event, hasCapture: hasCapture, dictating: dictating, trigger: trigger, current: { 42 })?.0
+        }
+
+        let remote = VoiceSessionState(id: "another", captureID: nil)
+        #expect(voice.allowsDictation(alongside: nil))
+        #expect(voice.allowsDictation(alongside: remote) == false)
+        #expect(press(first) == .startOpenHootInput)
+        hasCapture = true
+        dictating = true
+        #expect(press(release) == nil)
+        #expect(press(.down(second: true)) == .upgradeToOpenHootTask)
+        dictating = false
+        voice.beginCapture(in: capsule)
+        let id = try #require(voice.id)
+        var state = VoiceSessionState(id: id, captureID: voice.captureID)
+        #expect(voice.accept(state))
+        #expect(press(release) == nil)
+        #expect(!voice.allowsDictation(alongside: state))
+        #expect(press(first) == nil)
+        #expect(press(release) == .finish)
+        hasCapture = false
+        voice.mute()
+        #expect(!voice.allowsDictation(alongside: state))
+        state.captureID = nil
+        #expect(voice.accept(state))
+        #expect(voice.allowsDictation(alongside: state))
+        #expect(voice.allowsDictation(alongside: remote) == false)
+
+        for hold in [false, true] {
+            #expect(press(first) == .startOpenHootInput)
+            capsule.begin()
+            dictating = true
+            hasCapture = true
+            if hold {
+                #expect(press(.held) == .hold)
+                #expect(press(.up(long: true, alone: true)) == .finish)
+            } else {
+                #expect(press(release) == nil)
+                #expect(press(first) == nil)
+                #expect(press(release) == .finish)
+            }
+            capsule.hide()
+            hasCapture = false
+            #expect(voice.muted && voice.id == id)
+        }
+
+        #expect(press(first) == .startOpenHootInput)
+        hasCapture = true
+        #expect(press(release) == nil)
+        #expect(press(.down(second: true)) == .upgradeToOpenHootTask)
+        voice.beginCapture(in: capsule)
+        #expect(voice.id == id && !voice.muted)
+    }
+
     @Test func onlyTheOriginalTaskCapsuleOwnsTheCurrentMicrophone() throws {
         let model = VoiceSessionModel()
         let capsule = DictationModel()

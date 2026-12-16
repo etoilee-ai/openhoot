@@ -33,8 +33,11 @@ extension CoreEngine {
         }
         if let session = voiceSession {
             switch command {
-            case .openHootTaskStart, .dictationStart, .dictationDiscard, .captureStop, .taskReply, .openHootTaskHold,
-                .openHootTaskScreen, .systemWoke:
+            case .dictationStart, .dictationDiscard, .captureStop:
+                // A muted conversation reserves its thread, not its owner's microphone.
+                // The ordinary capture messages must never stop or replace live speech.
+                guard session.owner == id, session.state.muted else { return }
+            case .openHootTaskStart, .taskReply, .openHootTaskHold, .openHootTaskScreen, .systemWoke:
                 return
             case .reviewSpeechStart(let reviewID, _, _):
                 clients[id]?(.reviewSpeechResult(id: reviewID, text: nil))
@@ -266,18 +269,20 @@ extension CoreEngine {
         owner: UUID, kind: CaptureKind, captureID: String?, sensitive: Bool = false, systemAudio: Bool = false
     ) {
         // A stopped capture finishes on its own. Only one still recording blocks a new one.
-        guard active?.capturing != true, pendingStart == nil, voiceSession == nil,
-            kind == .dictation || retiringVoice == nil
+        guard active?.capturing != true, pendingStart == nil,
+            kind == .dictation || (voiceSession == nil && retiringVoice == nil)
         else { return }
         pendingScreen = nil
         pendingHold = false
         let request = UUID()
+        let ownerOnlyDictation = kind == .dictation && voiceSession != nil
         pendingStart = (request, owner)
         Task {
             guard pendingStart?.request == request else { return }
             pendingStart = nil
             startCapture(
-                owner: owner, kind: kind, clientCaptureID: captureID, sensitive: sensitive, systemAudio: systemAudio)
+                owner: owner, kind: kind, clientCaptureID: captureID, sensitive: sensitive, systemAudio: systemAudio,
+                ownerOnlyDictation: ownerOnlyDictation)
         }
     }
 

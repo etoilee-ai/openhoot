@@ -20,6 +20,9 @@ final class DetectionWorkflow {
         let running: Bool
     }
     private var originalTargets: [Target] = []
+    /// A legacy standalone capture can recover provider-confirmed words. An
+    /// interrupted correction must never be applied to pending or newly active work.
+    var hasFollowUpTarget: Bool { !originalTargets.isEmpty || !liveTargets.isEmpty }
     private var preparation: Task<Void, Never>?
     private var deliveringGuidance = false
     private(set) var guidedTaskID: String?

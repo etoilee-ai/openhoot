@@ -77,9 +77,15 @@ extension AppController {
             closeVoiceMicrophone()
             client.send(.voiceSessionMute(id: id, captureID: mic))
         } else {
-            guard voice.ready, model.connected, captureAudio == nil, !lacksSpeechModel() else { return }
-            startCapture()
+            resumeVoiceCapture()
         }
+    }
+
+    func resumeVoiceCapture(origin: CaptureOrigin? = nil) {
+        guard voice.ready, voice.muted, !voice.lost, model.connected, captureAudio == nil, !hasActiveDictation,
+            !needsMicrophoneSettings(), !lacksSpeechModel()
+        else { return }
+        startCapture(origin: origin)
     }
 
     private func closeVoiceMicrophone() {
@@ -94,8 +100,8 @@ extension AppController {
     func endVoice(tellCore: Bool = true) {
         guard let id = voice.id else { return }
         computerUsePresence.invalidateActions()
-        shortcutGesture.cancelPending()
-        if captureAudio != nil {
+        if !hasActiveDictation { shortcutGesture.cancelPending() }
+        if captureAudio != nil && !dictating {
             closeVoiceMicrophone()
         } else {
             stopVoiceFrames()
@@ -103,7 +109,7 @@ extension AppController {
         if tellCore { client.send(.voiceSessionEnd(id: id)) }
         voice.close()
         updateDesktopControl()
-        removeEscapeMonitor()
+        if !hasActiveDictation { removeEscapeMonitor() }
         updateIdleReplyInput()
         if tellCore { sounds.play(.end) }
     }

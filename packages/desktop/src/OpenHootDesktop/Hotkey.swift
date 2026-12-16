@@ -303,7 +303,17 @@ package struct ShortcutCapture<Origin> {
         gesture.listeningEnded(at: time, trigger: trigger)
     }
 
+    /// Only the local microphone (including a pending authorization) owns a stop
+    /// gesture. A muted conversation has no recording and uses the normal bindings.
     package mutating func use(
+        _ press: ShortcutPress, hasCapture: Bool, dictating: Bool, trigger: ShortcutGesture.Trigger,
+        current: () -> Origin
+    ) -> (ShortcutGesture.Use, Origin?)? {
+        let listening: ShortcutGesture.Listening? = hasCapture ? (dictating ? .openHootInput : .openHootTask) : nil
+        return use(press, listening: listening, trigger: trigger, current: current)
+    }
+
+    mutating func use(
         _ press: ShortcutPress, listening: ShortcutGesture.Listening?, trigger: ShortcutGesture.Trigger,
         at time: TimeInterval = ProcessInfo.processInfo.systemUptime, current: () -> Origin
     ) -> (ShortcutGesture.Use, Origin?)? {

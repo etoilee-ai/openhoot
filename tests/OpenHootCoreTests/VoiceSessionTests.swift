@@ -264,6 +264,124 @@ final class VoiceSessionTests: XCTestCase {
         try await s.close()
     }
 
+    func testMutedOwnerCanDictateWithoutSteeringOrReplacingTheConversation() async throws {
+        for done in [false, true] {
+            let s = try Conversation()
+            let mic = s.stream
+            s.say("Keep working on my slides")
+            try await until { s.runner.started.count == 1 }
+            s.runner.ready()
+            let taskID = try XCTUnwrap(s.core.state.voiceSession?.taskID)
+            // Ordinary controls cannot take over a listening session, even from its owner.
+            s.send(.dictationStart(id: "early"))
+            s.send(.dictationDiscard)
+            s.send(.captureStop)
+            XCTAssertTrue(s.core.state.isCapturing)
+            XCTAssertTrue(s.stream === mic)
+            s.send(
+                done
+                    ? .voiceSessionFinish(id: "live", captureID: "mic")
+                    : .voiceSessionMute(id: "live", captureID: "mic"))
+            try await until { s.core.state.voiceSession?.muted == true && s.core.capture == "off" }
+
+            s.send(.dictationStart(id: "other"), by: s.observer)
+            XCTAssertNil(s.core.pendingStart)
+            s.send(.dictationStart(id: "local"))
+            s.send(.dictationDiscard, by: s.observer)
+            try await until { s.streams.count == 2 && s.core.state.isCapturing }
+            s.send(.captureStop, by: s.observer)
+            s.send(.voiceSessionStart(id: "live", captureID: "busy"))
+            XCTAssertEqual(s.core.state.voiceSession?.muted, true)
+            XCTAssertTrue(s.core.state.isCapturing)
+            XCTAssertEqual(s.streams.count, 2)
+            s.core.audio(id: s.owner, data: Data(count: 320))
+            XCTAssertEqual(s.stream.bytes, 320)
+            XCTAssertEqual(mic.bytes, 0)
+            s.say("Dictated locally")
+            s.send(.captureStop)
+            try await until { s.core.capture == "off" }
+            let result = try XCTUnwrap(s.events.typed("dictation").last?["dictation"] as? [String: Any])
+            XCTAssertEqual(result["id"] as? String, "local")
+            XCTAssertEqual(result["ended"] as? Bool, true)
+            XCTAssertTrue((result["text"] as? String)?.contains("Dictated locally") == true)
+            XCTAssertTrue(s.observations.typed("dictation").isEmpty)
+            XCTAssertTrue(s.runner.guided.isEmpty)
+            XCTAssertEqual(s.core.state.voiceSession?.taskID, taskID)
+            XCTAssertEqual(s.core.state.voiceSession?.muted, true)
+            s.send(.voiceSessionStart(id: "live", captureID: "again"))
+            s.say("Make slide two shorter")
+            try await until { s.runner.guided.count == 1 }
+            XCTAssertEqual(s.runner.guided.first?.text, "Make slide two shorter")
+            XCTAssertEqual(s.runner.started.count, 1)
+            XCTAssertTrue(s.runner.cancelled.isEmpty)
+            try await s.close()
+        }
+    }
+
+    func testSecondPressDiscardsOnlyLocalDictationAndResumesTheMutedThread() async throws {
+        for pending in [true, false] {
+            let s = try Conversation()
+            s.send(.voiceSessionMute(id: "live", captureID: "mic"))
+            try await until { s.core.capture == "off" }
+            s.send(.dictationStart(id: "provisional"))
+            var old: TestStream?
+            if !pending {
+                try await until { s.streams.count == 2 }
+                old = s.stream
+                s.stream.emit("Private words")
+            }
+            s.send(.dictationDiscard)
+            s.send(.voiceSessionStart(id: "live", captureID: "second"))
+            old?.emit("<end>")
+            XCTAssertEqual(s.core.state.voiceSession?.captureID, "second")
+            XCTAssertEqual(s.streams.count, pending ? 2 : 3)
+            s.say("Find the report")
+            try await until { s.runner.inputs.count == 1 }
+            XCTAssertEqual(s.runner.inputs.first?.text, "Find the report")
+            XCTAssertTrue(s.runner.guided.isEmpty)
+            XCTAssertEqual(s.core.state.voiceSession?.id, "live")
+            try await s.close()
+        }
+    }
+
+    func testEndingVoiceWhileDictationIsQueuedOrRunningKeepsItsOutputPrivate() async throws {
+        for queued in [true, false] {
+            let s = try Conversation()
+            s.send(.voiceSessionMute(id: "live", captureID: "mic"))
+            try await until { s.core.capture == "off" }
+            s.send(.dictationStart(id: "local"))
+            if !queued { try await until { s.streams.count == 2 } }
+            s.send(.voiceSessionEnd(id: "live"))
+            try await until { s.streams.count == 2 && s.core.state.isCapturing }
+            XCTAssertNil(s.core.state.voiceSession)
+            s.stream.emit("Local only")
+            s.send(.captureStop)
+            try await until { s.core.capture == "off" }
+            let final = try XCTUnwrap(s.events.typed("dictation").last?["dictation"] as? [String: Any])
+            XCTAssertEqual(final["id"] as? String, "local")
+            XCTAssertTrue((final["text"] as? String)?.contains("Local only") == true)
+            XCTAssertTrue(s.observations.typed("dictation").isEmpty)
+            XCTAssertTrue(s.runner.inputs.isEmpty)
+            try await s.close()
+        }
+    }
+
+    func testCancellingDictationDoesNotUnmuteOrEndTheVoiceSession() async throws {
+        let s = try Conversation()
+        s.send(.voiceSessionMute(id: "live", captureID: "mic"))
+        try await until { s.core.capture == "off" }
+        s.send(.dictationStart(id: "to-cancel"))
+        try await until { s.streams.count == 2 }
+        s.stream.emit("Never deliver this")
+        s.send(.dictationDiscard)
+        try await until { s.core.capture == "off" }
+        XCTAssertTrue(s.stream.closed)
+        XCTAssertEqual(s.core.state.voiceSession?.muted, true)
+        XCTAssertEqual(s.core.state.voiceSession?.id, "live")
+        XCTAssertTrue(s.runner.inputs.isEmpty)
+        try await s.close()
+    }
+
     func testMuteDropsOnlyOpenDraftAndRejectsOldAudioFramesAndForeignControls() async throws {
         let s = try Conversation()
         let first = s.stream

@@ -19,12 +19,10 @@ extension AppController {
             }
             return
         }
-        // A second tap still belongs to the first while macOS asks for microphone access.
-        let listening: ShortcutGesture.Listening? =
-            voice.open ? .openHootTask : (captureAudio == nil ? nil : (dictating ? .openHootInput : .openHootTask))
         guard
             let (use, origin) = shortcutGesture.use(
-                press, listening: listening, trigger: trigger, current: { CaptureOrigin.current() })
+                press, hasCapture: captureAudio != nil, dictating: dictating, trigger: trigger,
+                current: { CaptureOrigin.current() })
         else { return }
         switch use {
         case .startOpenHootInput:
@@ -38,7 +36,6 @@ extension AppController {
             holdOpenHootTask()
         case .finish:
             if voiceHeld { return releaseVoiceHold() }
-            if voice.open, voice.muted { return voice.lost ? endVoice() : toggleVoiceMute() }
             // A release can also arrive while microphone authorization or startup is pending.
             if press == .up(long: true, alone: true),
                 holdOnTaskStart == true
@@ -47,7 +44,13 @@ extension AppController {
                 return
             }
             guard capturing else { return cancelPendingCapture() }
-            if dictating { finishDictation() } else { toggleCapture(trigger: .shortcut) }
+            if dictating {
+                finishDictation()
+            } else if voice.open {
+                finishVoiceCapture()
+            } else {
+                toggleCapture(trigger: .shortcut)
+            }
         case .discard:
             // The press was part of something else, a symbol typed with ⌥ or an ⌥-click.
             guard capturing else { return cancelPendingCapture() }
@@ -61,7 +64,7 @@ extension AppController {
         guard dictating, let audio = captureAudio else { return }
         clearCaptureProblem()
         refreshProblem()
-        guard model.connected, !lacksSpeechModel(), !lacksAgent() else {
+        guard model.connected, !voice.lost, !lacksSpeechModel(), !lacksAgent() else {
             cancelDictation()
             return
         }
@@ -92,7 +95,8 @@ extension AppController {
     }
 
     private func beginDictation(origin: CaptureOrigin?) {
-        guard !voice.open, model.core.voiceSession == nil, !mainWindow.showsOnboarding, !capturing, captureAudio == nil
+        guard voice.allowsDictation(alongside: model.core.voiceSession),
+            !mainWindow.showsOnboarding, !capturing, captureAudio == nil
         else { return }
         guard model.captureControl != .stopAttached else { return }
         // The previous text is still coming (the core may be polishing it): a new bar now would
@@ -284,11 +288,23 @@ extension AppController {
         }
     }
 
+    var hasActiveDictation: Bool {
+        dictating && dictation.kind == .input && (captureAudio != nil || dictation.phase == .finishing)
+    }
+
+    private func cancelCurrentCapture() {
+        if hasActiveDictation {
+            cancelDictation()
+        } else {
+            cancelOpenHootTask()
+        }
+    }
+
     func installEscapeMonitor() {
         if voice.open, voiceLocalEscape == nil {
             voiceLocalEscape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard event.keyCode == UInt16(kVK_Escape), let self, self.voice.open else { return event }
-                self.endVoice()
+                self.cancelCurrentCapture()
                 return nil
             }
         }
@@ -297,17 +313,15 @@ extension AppController {
             guard event.keyCode == UInt16(kVK_Escape) else { return }
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.voice.open || self.dictation.kind == .task {
-                    self.cancelOpenHootTask()
-                } else {
-                    self.cancelDictation()
-                }
+                self.cancelCurrentCapture()
             }
         }
     }
 
     func removeEscapeMonitor() {
         defer { updateDesktopControl() }
+        // Esc remains available after a dictation ends inside a muted conversation.
+        guard !voice.open else { return }
         if let voiceLocalEscape { NSEvent.removeMonitor(voiceLocalEscape) }
         voiceLocalEscape = nil
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }

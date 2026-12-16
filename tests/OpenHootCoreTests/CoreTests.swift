@@ -1463,6 +1463,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(try state()["error"] as? String, stream.stopFailure?.active.legacyText)
         XCTAssertEqual(core.state.problems.first?.code, "speech.local_failed")
         XCTAssertEqual(finalDetections, 1)
+        XCTAssertTrue(core.ledger.tasks.isEmpty, "A failed drain cannot dispatch the unplaced text as a new task")
         await core.shutdown()
     }
 
@@ -1949,6 +1950,7 @@ final class CoreTests: XCTestCase {
         let second = TestStream()
         var created = 0
         var held: CheckedContinuation<Void, Never>?
+        var executionKeys: [String] = []
         var lastRequest: [String] = []
         let core = try CoreEngine(
             config: fixture.config,
@@ -1964,8 +1966,11 @@ final class CoreTests: XCTestCase {
                     ]
                 ]
             },
-            execution: { _, _, _ in
-                await withCheckedContinuation { held = $0 }
+            execution: { task, _, _ in
+                // Only the first request has to stay open for the follow-up. A separate
+                // legacy fallback must not replace its continuation during the drain.
+                executionKeys.append(task.key)
+                if executionKeys.count == 1 { await withCheckedContinuation { held = $0 } }
                 return ("done", "SUMMARY: 已记录\n\n已记录。")
             },
             streamFactory: {
@@ -1990,9 +1995,12 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(newest.contains("\"now\":\""), newest)
         XCTAssertTrue(
             lastRequest.contains { $0.contains("我们继续开会") && $0.contains("\"at\":\"") })
+        XCTAssertEqual(core.ledger.tasks.first(where: { $0.key == "first-request" })?.status, "running")
         held?.resume()
         held = nil
         await core.shutdown()
+        XCTAssertEqual(executionKeys.first, "first-request")
+        XCTAssertEqual(executionKeys.filter { $0 == "first-request" }.count, 1)
     }
 }
 

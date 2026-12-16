@@ -15,6 +15,14 @@ package final class VoiceSessionModel {
     package var ready: Bool { open && state?.id == id && state?.captureID == captureID }
     package var lost: Bool { state?.notice == .conversationLost }
     package var speaking: Bool { !muted && state?.speaking == true }
+
+    /// Wait for the helper to release the voice input before routing audio to local
+    /// dictation. A snapshot of someone else's conversation cannot grant that right.
+    package func allowsDictation(alongside live: VoiceSessionState?) -> Bool {
+        guard open else { return live == nil }
+        return muted && ready && live?.id == id && live?.muted == true
+    }
+
     private weak var capsule: DictationModel?
     private var review: Task<Void, Never>?
     private var requested: UUID?

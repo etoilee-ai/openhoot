@@ -76,7 +76,9 @@ extension AppController {
         menu.addItem(.separator())
         let active = capturing || model.core.isCapturing
         if voice.open {
-            if !voice.lost {
+            if capturing && dictating {
+                add(L10n.text("说完了，交给 OpenHoot", "Done, hand it to OpenHoot"), #selector(menuToggleCapture))
+            } else if !voice.lost && !hasActiveDictation {
                 if !voice.muted {
                     add(L10n.text("说完了，交给 OpenHoot", "Done, hand it to OpenHoot"), #selector(finishVoiceCapture))
                 }
@@ -90,7 +92,7 @@ extension AppController {
                     : ShortcutPurpose.openHootTask.menuTitle(shortcut: model.captureShortcut),
                 #selector(menuToggleCapture))
         }
-        if !active, !voice.open, model.core.voiceSession == nil {
+        if !active, voice.allowsDictation(alongside: model.core.voiceSession) {
             let shortcut = hotkey.problem(for: .openHootInput) == nil ? hotkey.gestureTitle(for: .openHootInput) : nil
             add(ShortcutPurpose.openHootInput.menuTitle(shortcut: shortcut), #selector(startDictation))
         }

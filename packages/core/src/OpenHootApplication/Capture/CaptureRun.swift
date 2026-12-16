@@ -25,6 +25,9 @@ final class CaptureRun {
     var transcriptEnded = false
     /// Password-field dictation is never saved or polished.
     var sensitive = false
+    /// A dictation opened alongside a muted voice session belongs to that connection
+    /// even if the session ends before recognition or polish returns.
+    var ownerOnlyDictation = false
     let startedAt = nowMS()
     /// A finishing run keeps its detector: one detector serves one request at a time, and a newer
     /// capture's requests must not cancel this run's final detection.
