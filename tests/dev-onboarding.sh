@@ -5,14 +5,15 @@ cd "$(dirname "$0")/.."
 mkdir -p output
 work=$(mktemp -d "$(pwd -P)/output/dev-onboarding.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/scripts/verify" "$work/bin" "$work/home"
+mkdir -p "$work/scripts/verify" "$work/scripts/lib" "$work/bin" "$work/home"
 cp scripts/dev.sh "$work/scripts/"
 cp scripts/verify/reset-onboarding.sh "$work/scripts/verify/"
-for tool in bash dirname plutil mktemp mv rm; do ln -s "$(command -v "$tool")" "$work/bin/$tool"; done
+cp scripts/lib/{dev-session.mjs,dev-build.sh} "$work/scripts/lib/"
+for tool in bash node dirname plutil mktemp mv rm; do ln -s "$(command -v "$tool")" "$work/bin/$tool"; done
 cat > "$work/scripts/build.sh" <<'SH'
 #!/bin/bash
 set -eu
-[ "$1" = --stop-running-app ] && [ "$OPENHOOT_ENV" = dev ] || exit 2
+[ "$1" = --dev ] || exit 2
 echo build >> "$EVENTS"
 [ "${FAIL_BUILD:-0}" = 0 ] || exit 1
 app=output/OpenHoot.app/Contents
@@ -39,7 +40,11 @@ case "${0##*/}" in
     if [ "$1" = domains ]; then
       echo "ai.adastralab.openhoot, ${DOMAINS-ai.adastralab.openhoot.dev}, other.app"
     else echo "defaults $*" >> "$EVENTS"; fi ;;
-  open) echo "open $1 ${!#}" >> "$EVENTS" ;;
+  open)
+    echo "open $1 ${!#}" >> "$EVENTS"
+    for arg do
+      case "$arg" in OPENHOOT_DEV_CONSOLE=*) printf stopped > "${arg#*=}.exit" ;; esac
+    done ;;
 esac
 SH
 chmod +x "$work/bin/stub"

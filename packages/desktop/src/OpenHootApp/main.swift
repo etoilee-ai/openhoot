@@ -39,16 +39,29 @@ if let flag = CommandLine.arguments.firstIndex(of: "--render-cues"),
 
 let application = NSApplication.shared
 application.appearance = NSAppearance(named: .aqua)
+do {
+    try DesktopLaunch.connectDevConsole()
+    DesktopLaunch.devConsole?.onDisconnect {
+        Task { @MainActor in NSApp.terminate(nil) }
+    }
+} catch {
+    FileHandle.standardError.write(Data("Could not connect to the OpenHoot Dev terminal: \(error)\n".utf8))
+    exit(1)
+}
 let instance: AppInstance
 do {
     try DesktopLaunch.prepareEnvironment()
-    guard let claimed = try AppInstance.claim() else { exit(0) }
+    guard let claimed = try AppInstance.claim() else {
+        DesktopLaunch.devConsole?.reportExit(.duplicate)
+        exit(0)
+    }
     instance = claimed
 } catch {
     let alert = NSAlert()
     alert.messageText = "OpenHoot could not start"
     alert.informativeText = error.localizedDescription
     alert.runModal()
+    DesktopLaunch.devConsole?.reportExit(.startupFailed)
     exit(1)
 }
 let controller = AppController()

@@ -435,7 +435,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             atPath: home.appendingPathComponent("logs").path)
         runtimeLog = RuntimeLog(
             home: home, process: .app, appSessionID: appSessionID, runID: nil,
-            limitBytes: RuntimeLog.limitBytes(environment))
+            limitBytes: RuntimeLog.limitBytes(environment), devConsole: DesktopLaunch.devConsole)
         sentinel = SessionSentinel(home: home)
         let info = DesktopRuntime.info
         let previous = sentinel.begin(appSessionID: appSessionID, version: info?.build?.version)
@@ -499,6 +499,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             .appStopped, ["uptime_ms": .int(Int(Date().timeIntervalSince(launchedAt) * 1000))])
         sentinel.end()
         runtimeLog.flush()
+        DesktopLaunch.devConsole?.reportExit(.stopped)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

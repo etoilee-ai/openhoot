@@ -43,7 +43,15 @@ To check the archive without opening the app, run `pnpm check:package` after the
 pnpm dev
 ```
 
-This command quits the app built from this checkout, waits for its helper, then rebuilds and opens OpenHoot Dev. It runs once per invocation. Save any work in that copy before restarting it.
+This command quits the app built from this checkout and waits for its helper. Save any work in that copy before restarting it.
+
+When the source, toolchain and build settings match, `pnpm dev` verifies the signature and reopens the existing app. Otherwise, Swift uses its incremental Debug build to recompile affected files. The first Debug build can take longer. The native speech and polish engines still use optimized builds.
+
+Development runs update `output/OpenHoot.app` and leave any existing ZIP untouched. Run `pnpm build:desktop` for a fresh optimized app and archive before running `pnpm check:package`.
+
+Keep the terminal open to see live [runtime events](docs/design/desktop/logging.md) from the app and its bundled helper. Each line shows the UTC time, process, severity and event, with error codes and numeric measurements when available. The terminal omits dictation text, task content and request bodies. A quiet terminal means no new events have arrived.
+
+Press **Ctrl+C**, close the terminal or quit OpenHoot Dev to end the session. The app also quits if the launcher dies unexpectedly. The bundled helper stops its work and releases its port. A separately started helper selected with `OPENHOOT_CORE_PORT` stays running. To run independently of the terminal, use the [first build commands](#first-build).
 
 Local builds normally use **OpenHoot Dev Local Signing** in the default keychain. macOS may ask to use its private key. Keeping the same signing identity helps OpenHoot Dev retain its macOS permissions across builds.
 
@@ -74,7 +82,7 @@ See [desktop settings](.env.example) and [local records](docs/guides/usage.md#lo
 pnpm dev:onboarding
 ```
 
-The command stops this checkout’s Dev app, builds it and verifies the development identity before resetting anything. It opens the rebuilt app on the first setup step so you can grant permissions again.
+The command stops this checkout’s Dev app, builds or reuses it and verifies the development identity before resetting anything. It opens the app on the first setup step so you can grant permissions again. The [terminal session](#daily-development) continues across **Reopen to apply** without repeating the reset.
 
 As on [first launch](docs/guides/usage.md#first-launch), OpenHoot checks installed and cached models and normally downloads missing recommendations automatically.
 

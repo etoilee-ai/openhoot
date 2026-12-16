@@ -8,13 +8,13 @@ trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/scripts/lib" "$fixture/packages/desktop/scripts" "$fixture/bin"
 cp LICENSE "$fixture/LICENSE"
 cp scripts/{dev,build}.sh "$fixture/scripts/"
-cp scripts/lib/{package-provenance.sh,build-info.mjs} "$fixture/scripts/lib/"
+cp scripts/lib/{package-provenance.sh,build-info.mjs,dev-session.mjs,dev-build.sh} "$fixture/scripts/lib/"
 cp packages/desktop/scripts/build.sh "$fixture/packages/desktop/scripts/"
 ln -s "$PWD/packages/desktop/app" "$fixture/packages/desktop/app"
 products="$fixture/products"
 mkdir -p "$products"
 touch "$products/OpenHoot" "$products/OpenHootCore" "$products/OpenHootPolish"
-chmod +x "$products/OpenHoot"
+chmod +x "$products/OpenHoot" "$products/OpenHootCore" "$products/OpenHootPolish"
 source tests/release-sparkle-fixture.sh
 sparkle_fixture "$fixture"
 mv "$fixture/Contents/Frameworks/Sparkle.framework" "$products/"
@@ -42,12 +42,14 @@ echo LOCALHASH
 SH
 cat > "$fixture/scripts/lib/swift.sh" <<'SH'
 case "${!#}" in
-  OpenHoot) echo build >> "$OPENHOOT_DEV_TEST_STEPS" ;;
+  debug) test "$*" = "build -c debug" || exit 1; echo incremental >> "$OPENHOOT_DEV_TEST_STEPS" ;;
+  OpenHoot) test "$2 $3" = "-c release" || exit 1; echo build >> "$OPENHOOT_DEV_TEST_STEPS" ;;
   --show-bin-path) echo "$PWD/products" ;;
 esac
 SH
 cat > "$fixture/bin/codesign" <<'SH'
 #!/bin/bash
+if [ "$1" = --verify ] && [ -e "${!#}/invalid-signature" ]; then exit 1; fi
 if [ "$1" = --force ]; then
   test -e "${!#}" || exit 1
   printf '%s=%s\n' "$(basename "${!#}")" "$3" >> "$OPENHOOT_DEV_TEST_IDENTITY"
@@ -57,8 +59,21 @@ cat > "$fixture/bin/open" <<'SH'
 #!/bin/bash
 printf '%s\n' "$@" > "$OPENHOOT_DEV_TEST_ARGS"
 printf '%s\n' open >> "$OPENHOOT_DEV_TEST_STEPS"
+for arg do
+  case "$arg" in OPENHOOT_DEV_CONSOLE=*) printf stopped > "${arg#*=}.exit" ;; esac
+done
 SH
 chmod +x "$fixture/bin/open" "$fixture/bin/codesign"
+
+# Give source checks a real revision and keep fixture logs out of the build inputs.
+(
+  cd "$fixture"
+  git init -q
+  printf '%s\n' '/output/' '/products/' '/bin/' '/verify-*' '/steps' '/identity' '/args' '/build.log' > .gitignore
+  git add .gitignore LICENSE scripts packages
+  git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
+    -c core.hooksPath=/dev/null commit -qm 'Local launcher fixture' -m 'Agent: Codex'
+)
 
 run_entry() {
   local entry=$1
@@ -72,6 +87,8 @@ run_entry() {
 launch() {
   run_entry scripts/dev.sh "$@"
   test "$(head -n 1 "$fixture/args")" = '-n'
+  grep -Fxq -- '-W' "$fixture/args"
+  grep -q '^OPENHOOT_DEV_CONSOLE=/' "$fixture/args"
   test "$(tail -n 1 "$fixture/args")" = 'output/OpenHoot.app'
 }
 assert_identities() {
@@ -110,6 +127,9 @@ verify_preferences() {
     cmp - "$fixture/verify-args"
 }
 launch OPENHOOT_HOME='/tmp/openhoot dev home'
+assert_identities - LOCALHASH
+test "$(cat "$fixture/steps")" = "$(printf 'sign\nstop\nincremental\nopen')"
+test ! -e "$fixture/output/openhoot-macos-${arch/x86_64/x64}.zip"
 verify_preferences NO
 verify_preferences YES --menu-only
 echo 'PASS isolated first-launch and menu-only preferences'
@@ -130,21 +150,49 @@ test -f "$resources/OpenHootKit.bundle/silero-vad-v6.2-F32.gguf"
 for engine in transcribe polish; do test -s "$resources/licenses/$engine-LICENSE"; done
 assert_offline
 grep -Fxq 'OPENHOOT_HOME=/tmp/openhoot dev home' "$fixture/args"
-launch OPENHOOT_DIAGNOSTICS_UPLOAD=1 OPENHOOT_TELEMETRY=1
+cp "$resources/build-info.json" "$fixture/output/first.json"
+launch OPENHOOT_DIAGNOSTICS_UPLOAD=1 OPENHOOT_TELEMETRY=1 OPENHOOT_NO_MIC=1
 assert_offline
-assert_identities - LOCALHASH
-test "$(cat "$fixture/steps")" = "$(printf 'sign\nstop\nbuild\nopen')"
+grep -Fxq 'OPENHOOT_NO_MIC=1' "$fixture/args"
+test "$(cat "$fixture/steps")" = "$(printf 'sign\nstop\nopen')"
+test ! -s "$fixture/identity"
+cmp "$resources/build-info.json" "$fixture/output/first.json"
+cmp "$resources/build-info.json" "$fixture/output/build-info/package.json"
+
+expect_rebuild() {
+  launch "$@"
+  test "$(cat "$fixture/steps")" = "$(printf 'sign\nstop\nincremental\nopen')"
+}
+echo change >> "$fixture/LICENSE"
+expect_rebuild
+cmp "$fixture/LICENSE" "$resources/licenses/OpenHoot-LICENSE.txt"
+mkdir "$fixture/packages/new"
+touch "$fixture/packages/new/First.swift"
+expect_rebuild
+mv "$fixture/packages/new/"{First,Second}.swift
+expect_rebuild
+touch "$fixture/output/OpenHoot.app/invalid-signature"
+expect_rebuild
+chmod -x "$fixture/output/OpenHoot.app/Contents/MacOS/OpenHootCore"
+expect_rebuild
+expect_rebuild OPENHOOT_VERSION=2.3.4
+expect_rebuild OPENHOOT_VERSION=2.3.4 OPENHOOT_BUILD_NUMBER=5
+test "$(plutil -extract CFBundleVersion raw -o - "$plist")" = 5
 launch OPENHOOT_SIGN_IDENTITY=-
 assert_identities - -
-test "$(cat "$fixture/steps")" = "$(printf 'stop\nbuild\nopen')"
+test "$(cat "$fixture/steps")" = "$(printf 'stop\nincremental\nopen')"
 launch OPENHOOT_DEV_APP_SIGN_IDENTITY=EXISTING
 assert_identities - EXISTING
-test "$(cat "$fixture/steps")" = "$(printf 'stop\nbuild\nopen')"
+test "$(cat "$fixture/steps")" = "$(printf 'stop\nincremental\nopen')"
 launch OPENHOOT_SIGN_IDENTITY='Apple Development: Someone (ABCDE12345)' OPENHOOT_DEV_APP_SIGN_IDENTITY=EXISTING
 assert_identities 'Apple Development: Someone (ABCDE12345)' 'Apple Development: Someone (ABCDE12345)'
-test "$(cat "$fixture/steps")" = "$(printf 'stop\nbuild\nopen')"
+test "$(cat "$fixture/steps")" = "$(printf 'stop\nincremental\nopen')"
 if run_entry scripts/dev.sh OPENHOOT_DEV_TEST_SIGN_FAIL=1; then exit 1; fi
 test "$(cat "$fixture/steps")" = sign
+
+launch CI=true
+test "$(plutil -extract OpenHootEnvironment raw -o - "$plist")" = development
+expect_rebuild
 
 # Both standalone package entry points must sign the same bundle as the launcher.
 for entry in scripts/build.sh packages/desktop/scripts/build.sh; do
@@ -152,6 +200,13 @@ for entry in scripts/build.sh packages/desktop/scripts/build.sh; do
   assert_identities - LOCALHASH
   test "$(cat "$fixture/steps")" = "$(printf 'sign\nbuild')"
 done
+archive="$fixture/output/openhoot-macos-${arch/x86_64/x64}.zip"
+test -s "$archive"
+test -s "$archive.build.json"
+test -s "$archive.sha256"
+cp "$archive" "$fixture/output/previous.zip"
+expect_rebuild
+cmp "$archive" "$fixture/output/previous.zip"
 touch "$fixture/output/OpenHoot.app/last-good"
 if run_entry scripts/build.sh OPENHOOT_DEV_TEST_SIGN_FAIL=1; then exit 1; fi
 test -e "$fixture/output/OpenHoot.app/last-good"
@@ -164,4 +219,4 @@ for target in OPENHOOT_ENV=preview OPENHOOT_ENV=prod CI=true CI=1; do
 done
 run_entry scripts/build.sh CI=true OPENHOOT_ENV=dev OPENHOOT_DEV_TEST_SIGN_FAIL=1
 assert_identities - -
-echo 'PASS dev launcher and package signing, offline environment and process order'
+echo 'PASS incremental Dev builds, signed app reuse, archive isolation and launch order'

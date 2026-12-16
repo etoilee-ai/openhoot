@@ -43,7 +43,7 @@ native() {
   bash tests/desktop-processes.sh
   bash tests/affected-tests.sh
   bash tests/local-only-tests.sh
-  node --test tests/build-info.test.mjs
+  node --test tests/build-info.test.mjs tests/dev-session.test.mjs
   # OPENHOOT_TEST_BASE limits the Swift suites to those the commits since that revision can affect.
   if [ -n "${OPENHOOT_TEST_BASE:-}" ]; then
     suites=$(bash scripts/checks/affected-tests.sh "$OPENHOOT_TEST_BASE")

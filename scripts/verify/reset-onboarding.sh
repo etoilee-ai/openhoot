@@ -1,5 +1,6 @@
 #!/bin/bash
-# Sourced only by scripts/dev.sh --onboarding. All checkouts share the Dev bundle ID.
+# Sourced only for scripts/dev.sh --onboarding. All checkouts share the Dev bundle ID.
+readonly APP=output/OpenHoot.app
 readonly DEV_DOMAIN=ai.adastralab.openhoot.dev
 
 onboarding_error() { echo "OpenHoot Dev onboarding: $*" >&2; exit 1; }
