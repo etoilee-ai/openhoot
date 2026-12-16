@@ -8,12 +8,12 @@
 
 OpenHoot requires **macOS 15 or later**. Check **Apple menu → About This Mac** to [identify your Mac’s chip](docs/guides/release-install.md#choose-a-build).
 
-| Platform | Stable | Preview |
-| --- | :---: | :---: |
-| macOS (Apple silicon) | [`.dmg`](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) | [`.zip`](https://openhoot.ai/download/mac) |
-| macOS (Intel) | [`.dmg`](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) | — |
+| Platform | Download |
+| --- | :---: |
+| macOS (Apple silicon) | [`.dmg`](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) |
+| macOS (Intel) | [`.dmg`](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) |
 
-Open the `.dmg` or extract the `.zip`, then drag `OpenHoot.app` into Applications.
+Open the `.dmg` and drag `OpenHoot.app` into Applications.
 
 Or use the [Homebrew cask](https://github.com/etoilee-ai/homebrew-tap) to install the latest stable release for your Mac.
 

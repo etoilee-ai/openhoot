@@ -25,7 +25,7 @@ The [OpenHoot website](https://openhoot.ai/download) offers the Apple silicon pr
 brew install etoilee-ai/tap/openhoot
 ```
 
-This command adds the [OpenHoot Homebrew tap](https://github.com/etoilee-ai/homebrew-tap) and [trusts only the OpenHoot cask](https://docs.brew.sh/Tap-Trust#installing-from-a-tap). Launch OpenHoot from Applications to [finish setup](usage.md#first-launch).
+This command adds the [OpenHoot Homebrew tap](https://github.com/etoilee-ai/homebrew-tap) and [trusts only the OpenHoot cask](https://docs.brew.sh/Tap-Trust#installing-from-a-tap). Launch OpenHoot from Applications to [finish setup](https://github.com/etoilee-ai/openhoot/blob/main/docs/guides/usage.md#first-launch).
 
 - To update through Homebrew, quit OpenHoot and run `brew upgrade openhoot`. A general `brew upgrade` skips casks marked `latest` by default.
 - To remove the app and keep your data in `~/.openhoot`, run `brew uninstall openhoot`.
