@@ -29,7 +29,7 @@
 - **Clean up a rough sentence.** Local polish can fix punctuation and remove repeated words. Some polish models also accept your own editing instructions. [Polish settings](docs/guides/usage.md#polish)
 - **Transcribe both sides of a call.** Include system audio to capture the other side. When it contains speech, OpenHoot labels words from other apps `Them` and words from your microphone `You`. [System audio settings](docs/guides/usage.md#microphone-and-system-audio)
 - **Choose your speech and polish models.** Use the recommended pair for your language or reuse compatible models already on your Mac. [Speech models](#speech-models)
-- **Copy a past dictation.** Open **History** to copy a sentence you want to use again. Saved dictations stay on your Mac for up to 30 days. [Local data](docs/guides/usage.md#local-data)
+- **Copy a past dictation.** Open **History** to copy a sentence saved on your Mac. OpenHoot removes dictation entries older than 30 days when it loads your history and periodically while it runs. [Local data](docs/guides/usage.md#local-data)
 - **Give Codex or Claude Code a task.** Ask Voice Assistant to draft a reply. You can answer a follow-up by voice, review a proposed action or cancel the task as it runs. [Use Voice Assistant](#use-voice-assistant)
 
 ## How it works
