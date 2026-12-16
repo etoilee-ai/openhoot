@@ -196,9 +196,14 @@ package struct LocalToolOutput: Sendable {
     package let data: Data
     package let pictures: [LocalToolPicture]
 
-    package init(data: Data, pictures: [LocalToolPicture] = []) {
+    /// A partial operation or a reply on a confirmation card is never proof of completion.
+    package enum Outcome: Sendable { case returned, interrupted, reply, declined }
+    package let outcome: Outcome
+
+    package init(data: Data, pictures: [LocalToolPicture] = [], outcome: Outcome = .returned) {
         self.data = data
         self.pictures = pictures
+        self.outcome = outcome
     }
 }
 

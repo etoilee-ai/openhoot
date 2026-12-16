@@ -1,6 +1,6 @@
 # OpenHoot for macOS
 
-The desktop app captures audio, shows local settings and history and inserts dictation in the focused app. [Voice Assistant](../../docs/guides/usage.md#voice-assistant) sends requests to the selected agent. [First launch](../../docs/design/desktop/onboarding.md) · [Dictation](../../docs/guides/usage.md) · [Build](../../BUILD.md)
+The desktop app captures audio, shows local settings and history and inserts dictation in the focused app. [Voice Assistant](../../docs/guides/usage.md#voice-assistant) streams model requests directly to OpenAI. Its desktop controller manages one live conversation and calls native Computer Use tools. [First launch](../../docs/design/desktop/onboarding.md) · [Dictation](../../docs/guides/usage.md) · [Build](../../BUILD.md)
 
 | Source | Responsibility |
 | --- | --- |

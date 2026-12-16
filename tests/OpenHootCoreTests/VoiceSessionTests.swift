@@ -9,7 +9,7 @@ import XCTest
 @testable import OpenHootApplication
 
 @MainActor
-private final class SessionExecutor: TaskExecuting {
+private final class SessionExecutor: TaskExecuting, VoiceExecuting {
     let thread = TaskSession(executor: "codex", id: "persistent-thread")
     private var onSteering: ((String) -> Void)?
     private var waiting: CheckedContinuation<ExecutionResult, Never>?
@@ -107,7 +107,7 @@ final class VoiceSessionTests: XCTestCase {
                 detection: { _ in
                     XCTFail("There is no voice intent router")
                     return []
-                }, executor: runner,
+                }, executor: runner, voiceExecutor: runner,
                 streamFactory: { [unowned self] in
                     let stream = TestStream()
                     streams.append(stream)

@@ -157,10 +157,11 @@ actor DesktopComputerUse: LocalToolDevice {
         } else {
             expected = nil
         }
+        var outcome = LocalToolOutput.Outcome.returned
         let result: String =
             switch tool {
             case "find_elements": try await find(args)
-            case "act": try await act(args, check: check)
+            case "act": try await act(args, check: check, outcome: &outcome)
             case "type_text": try await type(args, app: expected, check: check)
             case "press_key": try await press(args, app: expected, check: check)
             case "read_content": try await read(args, check: check)
@@ -172,14 +173,16 @@ actor DesktopComputerUse: LocalToolDevice {
         if let expected {
             do {
                 try check()
-                return try await inspect(expected, result: result + "\n", check: check)
+                let observed = try await inspect(expected, result: result + "\n", check: check)
+                return .init(data: observed.data, pictures: observed.pictures, outcome: outcome)
             } catch {
                 // The action might already have completed. Never turn a missing picture into a retry.
                 return LocalToolOutput(
-                    data: Data((result + "\nNo follow-up picture. " + error.localizedDescription).utf8))
+                    data: Data((result + "\nNo follow-up picture. " + error.localizedDescription).utf8),
+                    outcome: outcome)
             }
         }
-        return LocalToolOutput(data: Data(result.utf8))
+        return LocalToolOutput(data: Data(result.utf8), outcome: outcome)
     }
 
     func prepare(_ tool: String, _ args: LocalToolArguments) async throws -> LocalToolMutation {
@@ -460,7 +463,9 @@ actor DesktopComputerUse: LocalToolDevice {
 
     // MARK: Acting
 
-    private func act(_ args: LocalToolArguments, check: LocalAccessCheck) async throws -> String {
+    private func act(_ args: LocalToolArguments, check: LocalAccessCheck, outcome: inout LocalToolOutput.Outcome)
+        async throws -> String
+    {
         let steps = try ActStep.list(args)
         let first = try await elements.run { try $0.target(steps[0].element) }
         let app = try await RunningApps.app(pid: first.pid)
@@ -491,10 +496,12 @@ actor DesktopComputerUse: LocalToolDevice {
             } catch let interruption as ActInterruption {
                 let progress = interruption.progress(done: done, total: steps.count)
                 guard !done.isEmpty else { throw LocalToolError(progress) }
+                outcome = .interrupted
                 return progress
             } catch {
                 try check()
                 guard !done.isEmpty else { throw error }
+                outcome = .interrupted
                 let change = await settle(app, from: before, follow: clicked)
                 return
                     (done + [
@@ -809,7 +816,7 @@ actor DesktopComputerUse: LocalToolDevice {
     private func open(_ args: LocalToolArguments, check: LocalAccessCheck) async throws -> String {
         let target = try args.text("target").trimmingCharacters(in: .whitespacesAndNewlines)
         try check()
-        var needsLaunchWait = true
+        let expected: RunningApp
         // Opening brings an app forward, so it waits for the person as keys and clicks do; the
         // island names the app that opens it.
         func comingForward(_ app: String) async throws {
@@ -823,24 +830,25 @@ actor DesktopComputerUse: LocalToolDevice {
             }
             let file = URL(fileURLWithPath: path)
             try await comingForward(Self.opener(of: file) ?? file.lastPathComponent)
-            guard
-                try await MainActor.run(body: {
-                    try check()
-                    return RunningApps.open(file)
-                })
-            else {
-                throw LocalToolError("Could not open \(path).")
-            }
+            expected = try await RunningApps.open(file, check: check)
         } else if let running = try? await RunningApps.resolve(target) {
             try await comingForward(running.name)
             try await bringToFront(running, check: check)
-            needsLaunchWait = false
+            expected = running
         } else {
             try await comingForward(target)
-            try await RunningApps.launch(target, check: check)
+            expected = try await RunningApps.launch(target, check: check)
         }
-        if needsLaunchWait { try await Task.sleep(for: .milliseconds(800)) }
-        guard let front = try? await RunningApps.resolve(nil) else { return "Opened \(target)." }
+        // The system's completion handler identifies the actual application. A frontmost app
+        // can be ready immediately. A slow launch must not be reported against the old window.
+        if !(await RunningApps.isFrontmost(expected.pid)) {
+            _ = try await waitInFront(expected, for: .milliseconds(800), check: check)
+        }
+        try check()
+        guard let front = try? await RunningApps.resolve(nil), expected.pid == front.pid else {
+            throw LocalToolOutcomeUnknown(
+                "The open request was sent but its window is not in front. Inspect before retrying.")
+        }
         let title = try await elements.run {
             $0.follow(pid: front.pid)
             return $0.windowTitle(pid: front.pid)
@@ -1258,12 +1266,18 @@ enum RunningApps {
         app.activate()
     }
 
-    static func open(_ url: URL) -> Bool {
-        NSWorkspace.shared.open(url)
+    static func open(_ url: URL, check: LocalAccessCheck) async throws -> RunningApp {
+        try check()
+        do {
+            let application = try await NSWorkspace.shared.open(url, configuration: .init())
+            return running(application)
+        } catch {
+            throw LocalToolError("Could not open \(url.lastPathComponent).")
+        }
     }
 
     /// Starts an app that is not running, by bundle ID or by name in the usual Applications folders.
-    static func launch(_ query: String, check: LocalAccessCheck) async throws {
+    static func launch(_ query: String, check: LocalAccessCheck) async throws -> RunningApp {
         let workspace = NSWorkspace.shared
         let folders = [
             "/Applications", "/Applications/Utilities", "/System/Applications",
@@ -1283,7 +1297,7 @@ enum RunningApps {
         configuration.activates = true
         try check()
         do {
-            _ = try await workspace.openApplication(at: url, configuration: configuration)
+            return running(try await workspace.openApplication(at: url, configuration: configuration))
         } catch {
             throw LocalToolError("Could not open \(query): \(error.localizedDescription)")
         }

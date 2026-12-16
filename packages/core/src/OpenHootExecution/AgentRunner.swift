@@ -139,7 +139,10 @@ package final class AgentRunner: TaskExecuting {
         _ task: TaskRecord, transcript: String, mayDefer: Bool = false,
         progress: @escaping (TaskProgress) -> Void
     ) async -> ExecutionResult {
-        await execute(task, transcript: transcript, mayDefer: mayDefer, voice: nil, progress: progress)
+        guard task.session?.executor != "openhoot", task.key != "voice-" + task.id else {
+            return ExecutionResult(status: .failed, text: "Open a new voice session in OpenHoot.")
+        }
+        return await execute(task, transcript: transcript, mayDefer: mayDefer, voice: nil, progress: progress)
     }
 
     package func acceptsSpeechPreviews(in session: TaskSession?) -> Bool {

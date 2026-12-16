@@ -2,7 +2,7 @@
 
 [Using Voice Assistant](../../guides/usage.md#voice-assistant) · [App and helper protocol](../../contracts/app-helper.md#live-instructions)
 
-A person opens one conversation and stays in it until they end it. The first confirmed utterance starts one task card. A follow-up can interrupt that turn or continue its saved conversation. The selected agent decides what the person meant, which steps to keep and what to do next. The helper controls delivery and cancellation. It never dispatches the entries in the plan as jobs.
+A person opens one conversation and stays in it until they end it. The first confirmed utterance starts one task card. A follow-up can interrupt that turn or continue its saved conversation. The selected ChatGPT model decides what the person meant, which steps to keep and what to do next. The helper controls delivery and cancellation. It never dispatches the entries in the plan as jobs.
 
 ## Lifecycle
 
@@ -10,26 +10,33 @@ A person opens one conversation and stays in it until they end it. The first con
 sequenceDiagram
     participant Mac as OpenHoot on Mac
     participant Core as Local helper
-    participant CLI as Selected agent
-    Mac->>Core: Start one conversation and microphone capture
-    loop While the microphone is open
-        Mac->>Core: Local PCM and permitted window samples
-        Core-->>Mac: Speech hold and live text in the task capsule
-        opt Stable text and a compatible Codex executor
-            Core->>CLI: Replaceable speech draft and latest changed image
-            CLI-->>Mac: Inspect or preview the target through Computer Use
+    participant API as OpenAI Responses
+    participant UI as Computer Use
+    Mac->>Core: Open a conversation and start microphone capture
+    loop While listening
+        Mac->>Core: Local PCM
+        Core-->>Mac: Provisional or settled speech and revision
+        Mac-->>Core: Received
+        Mac->>API: Text, recent window observations and native tool declarations
+        API-->>Mac: Stream text and one function call
+        opt First ordinary action
+            Mac->>Core: Request control for this session
+            Core-->>Mac: Return the owner's decision
         end
-        Core->>CLI: Confirmed utterance and recent observations
-        CLI-->>Core: Progress and result in the same thread
-        Core-->>Mac: Update the single task card, keep listening
+        opt Completed, validated tool call
+            Mac->>UI: Perform or review the action
+            UI-->>Mac: Outcome and current view
+            Mac->>API: Return the result for the next step
+        end
+        Mac-->>Core: Progress, plan or final result
+        Core-->>Mac: Update the same task card
     end
-    Mac->>Core: End session
-    Core->>CLI: Cancel remaining work and release tools
+    Mac->>Core: End session and release control
 ```
 
 [VoiceControls](../../../packages/desktop/src/OpenHootApp/VoiceControls.swift) uses the existing [task capsule](../../../packages/desktop/src/OpenHootViews/DictationBar.swift), island and task card. The capsule shows the listening waveform and the optional live caption. Only a local start or unmute opens the microphone. [VoiceLifecycle](../../../packages/core/src/OpenHootApplication/Capture/VoiceLifecycle.swift) binds the session to its connection. Each unmute uses a new capture ID. A state update or a saved task cannot open a microphone.
 
-**Done, hand it to OpenHoot** drains confirmed tokens and closes the microphone. **Mute** discards the unfinished utterance and revokes unsent samples. An unsent draft can be withdrawn without cancelling earlier submitted work. If a draft already reached the agent or is in flight, withdrawing it stops that turn. The conversation stays available if the thread is known. A submitted task can still use its authorized tools while muted. Ending the session or losing the connection drops pending input, cancels the active turn and releases the grant.
+**Done, hand it to OpenHoot** drains confirmed tokens and closes the microphone. **Mute** discards the unfinished utterance and revokes unsent samples. An unsent draft can be withdrawn without cancelling earlier submitted work. If a draft already reached the model or is in flight, withdrawing it stops that turn. The conversation stays available if the thread is known. A submitted task can still use its authorized tools while muted. Ending the session or losing the connection drops pending input, cancels the active turn and releases the grant.
 
 Shortcut routing follows the local microphone, including a pending permission prompt. A muted conversation keeps its thread and can accept an independent local dictation. The first tap starts dictation immediately. A second tap on the shared shortcut discards that dictation and resumes voice with a fresh capture ID. The helper routes dictation results only to the initiating connection throughout this handoff. Neither speech drafts nor window samples are sent to the task for a single tap.
 
@@ -41,44 +48,33 @@ Shortcut routing follows the local microphone, including a pending permission pr
 
 In [live transcription](../../../packages/core/src/OpenHootKit/AudioStreamTranscriber.swift), Qwen Metal and windowed recognizers with partial results target a 560 ms first preview and a minimum 480 ms decode interval. Native streaming models can keep their own cadence. The [segmenter](../../../packages/core/src/OpenHootKit/SpeechSegmenter.swift) stops requesting speculative decodes after 128 ms of quiet while continuing to hold earlier actions. A short utterance ends after 520 ms of silence. The threshold drops to 420 ms after 1.5 seconds of voiced input. These thresholds exclude decoding, scheduling, provider and tool latency.
 
-Only confirmed recognition tokens can submit an instruction. Holding the shortcut groups pauses and suppresses drafts to the agent. Releasing it never promotes tentative words. An explicit **Done** can submit confirmed text after a successful recognizer drain without a trailing endpoint marker. A failed drain, cancellation or stale capture cannot commit the tail. An oversized instruction is rejected in full.
+Only confirmed recognition tokens can submit an instruction. Holding the shortcut groups pauses and suppresses drafts to the model. Releasing it never promotes tentative words. An explicit **Done** can submit confirmed text after a successful recognizer drain without a trailing endpoint marker. A failed drain, cancellation or stale capture cannot commit the tail. An oversized instruction is rejected in full.
 
 ## One executor
 
-[VoiceSession](../../../packages/core/src/OpenHootApplication/Tasks/VoiceSession.swift) owns a bounded queue of up to 16 undelivered inputs. At most one turn runs and one correction is in flight. One unsent draft can be replaced behind it. Confirmed messages retain their order. An input revision identifies a snapshot. The first draft's revision identifies its utterance. A task revision identifies a turn on the card. One revision on that card can span many messages and several consecutive CLI turns. Scheduled wake-ups resume only after shutdown of the session executor.
+[VoiceSession](../../../packages/core/src/OpenHootApplication/Tasks/VoiceSession.swift) owns the local input queue. [DesktopVoiceChannel](../../../packages/core/src/OpenHootApplication/Tasks/DesktopVoiceChannel.swift) addresses the desktop connection that opened the session. It waits for a receipt before delivering another revision. The first confirmed instruction creates one card. A correction uses the same turn, and a follow-up after completion uses another turn on that card.
 
-| Event | Handling |
-| --- | --- |
-| First stable draft | Reserve an ID and open the selected conversation. Keep progress and preliminary replies out of the task store. Leave a previous result intact. |
-| Later stable draft | Replace the previous text of that utterance. Send only the newest unsent snapshot. |
-| First confirmed input | Start a turn or finalize the prepared turn. Publish one card with the confirmed instruction and the conversation identity. |
-| More input during startup | Wait for a steerable turn or for that turn to finish. |
-| Active Codex turn | Send [turn/steer](../../../packages/core/src/OpenHootExecution/CodexSteering.swift) with the exact thread and expected turn. A matching acknowledgement removes the message from the queue. |
-| Agent answers a draft early | Keep the same reservation, card revision, thread and live Codex process. Wait without polling. If that process exits cleanly, leave the next input queued until the same thread can be resumed. |
-| Address retired before the write | Continue on the next turn of the same conversation. |
-| Rejected or uncertain delivery | Never replay an uncertain input. Report a missing final receipt. A failed draft still permits an authoritative final message. |
-| Confirmed reply completed | Keep listening. The next input resumes the same thread. A later turn can use a new process. |
-| Cancel task | Cancel pending work and the active turn. Keep listening if a conversation was established. A lost identity requires an explicit new session. |
+The [voice controller](../../../packages/desktop/src/OpenHootDesktop/Voice/VoiceHarness.swift) owns one worker. It records confirmed words in order, skips superseded work and cancels a stale response stream immediately. Its successor waits for any native write to retire. A tool call that may already have changed the UI requires a fresh observation before another action. There is no automatic replay after cancellation, network failure or missing completion.
 
-The [Codex adapter](../../../packages/core/src/OpenHootExecution/CodexExecution.swift) asks the installed app-server for a read-only sandbox, disables shell, goal and multi-agent features for this conversation and registers a dynamic `session_plan` tool. It checks the resumed thread identity before sending input. These features depend on the installed CLI. The [Claude Code adapter](../../../packages/core/src/OpenHootExecution/ClaudeExecution.swift) disables built-in tools with `--tools ""`, uses strict MCP configuration and resumes the same session on the next turn. It cannot accept mid-turn steering. A queued correction blocks new desktop writes while it waits. The product uses the agent's account and provider connection.
+[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) registers OpenHoot in a browser with PKCE and a temporary loopback callback. The desktop verifies the ID token and plan scope and stores credentials in a local Keychain item. A rotating refresh is serialized for the active profile. The [model picker](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) preserves server ordering among visible image-capable entries. A new profile uses the first eligible model. Account or model changes end live work.
 
-No intent model or text classifier runs ahead of a live turn. Even an utterance such as “stop” goes to the agent in context. **Cancel task**, **End voice session** and **Esc** are direct local controls. Existing one-shot clients and older task cards retain their separate contracts.
+The [model adapter](../../../packages/desktop/src/OpenHootDesktop/Voice/VoiceModelRequest.swift) uses streamed Responses with storage and parallel tool calls disabled. A request contains at most 36 retained history items within 192 KiB plus transient turn context. The model can choose a native tool, `session_plan` or `voice_reply`. No shell, CLI, file API, delegation or background scheduling tool is registered. Progress text can stream to the island. Dispatch requires a completed response containing a single valid call. A performed result needs successful native action evidence for the current instruction. A blocked result, denial, interruption or uncertain action is reported separately. A confirmed revision has a bound of 32 model calls. Drafts get at most one.
 
 ## Model-owned plan
 
-The [plan](../../../packages/core/src/OpenHootDomain/Tasks/VoicePlan.swift) is a session-local ordered list. The model can read or replace it with `session_plan`. Replacement carries a base version and at most 32 steps, each up to 240 characters. Status is `pending`, `inProgress` or `completed`. At most one step is active. A stale version yields a conflict and the latest state. Duplicate call IDs do not advance the version twice. A newer input retires the earlier plan snapshot. This checklist belongs to the agent and has no separate user interface. An update for a retired turn cannot bring it back. Codex plan notifications are also accepted when their thread and turn match. Closing discards the plan. Saved task records and the agent's own conversation remain subject to their existing retention rules.
+The [plan](../../../packages/core/src/OpenHootDomain/Tasks/VoicePlan.swift) is a session-local checklist. The model can replace it with `session_plan`. The helper validates the revision and its current plan version. There are at most 32 steps of up to 240 characters and at most one in progress. Steps cannot run independently. Spoken corrections go to the model in context. The native cancel and end controls remain deterministic.
 
 ## Permission to act
 
 The first ordinary Mac action after a confirmed instruction asks for **Allow for this session** on the existing island confirmation card. Only the owning client can answer the current request ID. Denial prevents another prompt for that input revision. A new instruction, stop, connection loss or timeout releases pending calls without sending an action. The grant covers one conversation and the current connection UUID. It is never written to disk as a permanent CLI approval.
 
-Codex uses interactive approvals with Computer Use. The adapter recognizes only a matching `mcpServer/elicitation/request` for a tool declared by the bound, official loopback provider. It answers for a single call. A separate [relay check](../../../packages/connectors/src/OpenHootConnectorExecution/MCPHeaderRelay.swift) enforces the same consent for both agents before dispatch. The embedded manifest determines read-only status. An unknown operation fails closed. Sensitive actions, coordinate gestures and command batches keep their native confirmation. Moving the mouse to grant permission can invalidate an earlier view. If so the agent needs a fresh one.
+The [in-process provider](../../../packages/connectors/src/OpenHootMCP/LocalToolProvider.swift) reuses the Computer Use manifest, argument validation, native device, review UI and connection generation checks. The local owner must still be active. A session grant never authorizes sensitive operations, coordinate gestures or command batches by itself.
 
-During speech, only the current accepted draft can prepare a target. The relay accepts a navigation request only for `act` with exactly `draft` equal to its revision, `action` equal to `scroll_to` and one existing `element`. It cannot request a new grant. [AppElements](../../../packages/desktop/src/OpenHootDesktop/AppElements.swift) checks the foreground window, focus and element again before a native scroll. A failed scroll cannot fall back to a click. The [desktop interruption check](../../../packages/desktop/src/OpenHootDesktop/ComputerUseInterruption.swift) keeps draft tickets separate from ordinary actions. A correction, takeover, changed binding, stale ticket or finished utterance invalidates the earlier target. Clicks, typing, app launches, gestures and command batches require settled input.
+During speech, only the current accepted draft can prepare a target. The desktop accepts a navigation request only for `act` with exactly `draft` equal to its revision, `action` equal to `scroll_to` and one existing `element`. It cannot request a new grant. [AppElements](../../../packages/desktop/src/OpenHootDesktop/AppElements.swift) checks the foreground window, focus and element again before a native scroll. A failed scroll cannot fall back to a click. The [desktop interruption check](../../../packages/desktop/src/OpenHootDesktop/ComputerUseInterruption.swift) keeps draft tickets separate from ordinary actions. A correction, takeover, changed binding, stale ticket or finished utterance invalidates the earlier target. Clicks, typing, app launches, gestures and command batches require settled input.
 
 ## Screen and interaction tools
 
-The desktop samples the verified foreground window on entry and during speech, at most once per 400 ms. There is one outstanding read. It skips missed intervals. Speech and picture capture run concurrently. A draft carries at most the latest image. Repeating identical JPEG bytes within that utterance sends the observation text alone. Drafts omit actionable view IDs. Confirmed input can include up to three samples in chronological order, within four seconds of the CLI write. The active Computer Use grant must still be present. Automatic pictures are JPEGs with a maximum long side of 1,024 pixels. Without recording permission a verified Accessibility description may still be available. The sample is dropped on a sensitive or unverifiable focus. A changed window, mute or explicit clear revokes the previous images. Automatic samples and preliminary replies stay out of task history. The agent and its provider can receive and retain provisional speech and observations before the user finishes. Revisions can consume additional subscription quota. Withdrawing input cannot recall messages that already reached the agent.
+The desktop samples the verified foreground window on entry and during speech, at most once per 400 ms. Only one read runs at a time. [VoicePictures](../../../packages/desktop/src/OpenHootDesktop/Voice/VoicePictures.swift) keeps up to three recent, consecutive distinct JPEGs for the same window within four seconds. A draft uses the latest picture without the live view ID. A settled request can also reuse a recent observation for the same utterance. Images are excluded from retained conversation history. Tool calls can request fresh images, including after an action.
 
 A picture exposed during a voice hold can carry a [view ID](../../../packages/desktop/src/OpenHootDesktop/DesktopView.swift). The Mac retains the geometry, capture time, window identity, input counters and a digest. Only the latest matching reference can be claimed after that hold ends. A new instruction invalidates older actions. Before a reviewed action the Mac checks the view again against the front window, permissions and current pixels at the same resolution. Coordinates are window pixels and map to Mac screen points. An expired or stale view requires another inspection.
 
@@ -95,8 +91,8 @@ A picture exposed during a voice hold can carry a [view ID](../../../packages/de
 
 ## Verification and scope
 
-[Voice session tests](../../../tests/OpenHootCoreTests/VoiceSessionTests.swift) exercise ownership, speech boundaries, interruptions, cancellation, picture lifetime and thread loss. [Plan tests](../../../tests/OpenHootCoreTests/VoicePlanTests.swift) cover revisions, concurrent edits, replay and redaction. [Executor tests](../../../tests/OpenHootCoreTests/AsyncTaskExecutorTests.swift) exercise the local pipes. [Computer Use tests](../../../tests/OpenHootAppTests/ComputerUseTests.swift) and [screen tests](../../../tests/OpenHootAppTests/TaskScreenReaderTests.swift) exercise view expiry, review, batches and focus changes without operating a real application.
+[Delivery tests](../../../tests/OpenHootCoreTests/DesktopVoiceChannelTests.swift) exercise the real message codec, owner gates, corrections and session control. [Controller tests](../../../tests/OpenHootAppTests/DirectVoiceTests.swift) exercise native routing against a synthetic device. [Protocol tests](../../../tests/OpenHootAppTests/VoiceProtocolTests.swift) cover the tool list, streamed completions and frame freshness. [Sign-in tests](../../../tests/OpenHootAppTests/ChatGPTLoginTests.swift) use synthetic credentials, an ephemeral signing key and loopback.
 
-Measure speech onset to write hold, last voiced sample to final text, final text to CLI receipt, model reply to tool start and tool completion to next observation separately. A CLI receipt does not imply that the model has acted. A local fixture cannot establish provider latency or real Mac interaction time.
+For a user-approved live check, choose **Settings → AI models → AI subscription → Check tool calling**. It uses one request and verifies an `observe` call without dispatching it. Verify real microphone latency and target application behavior separately. Record speech onset, final text, first model output, first tool dispatch and visible change separately when measuring latency.
 
-This implementation uses installed CLI turns, local speech recognition and sampled window observations. It does not implement continuous audio or video transmission to the model, direct access to a private realtime service, a remote scheduler, multiple display video or rollback of completed actions. There is no guaranteed equivalence to another product’s model, prompts or server behavior.
+This path uses local speech recognition, fresh window samples and direct model inference. OpenHoot does not stream microphone audio or continuous video to a realtime service.

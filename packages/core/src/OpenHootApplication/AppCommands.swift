@@ -22,6 +22,17 @@ extension CoreEngine {
             default: break
             }
         }
+        if !allowsLegacyTaskCapture {
+            switch command {
+            case .openHootTaskStart:
+                var status = state
+                status.error = "Voice tasks require a current OpenHoot desktop session."
+                clients[id]?(.state(status))
+                return
+            case .openHootTaskHold, .openHootTaskScreen, .cancelFinishingOpenHootTask: return
+            default: break
+            }
+        }
         if retiringVoice != nil {
             switch command {
             case .taskReply, .systemWoke: return
@@ -55,6 +66,11 @@ extension CoreEngine {
             }
         }
         switch command {
+        case .voiceResponse(let response):
+            guard let session = voiceSession, session.owner == id, session.state.id == response.address.session else {
+                return
+            }
+            session.receive(response)
         case .voiceSessionStart(let sessionID, let captureID):
             startVoiceSession(owner: id, id: sessionID, captureID: captureID)
         case .voiceSessionFinish(let sessionID, let captureID):
@@ -205,6 +221,11 @@ extension CoreEngine {
         case .captureAudioEvent(let event):
             if let run = active, run.owner == id, run.capturing { run.telemetry.audioEvent(event) }
         case .taskReply(let taskID, let revision, let answer, let questionID, let kind):
+            // A closed desktop conversation has no resumable CLI thread.
+            if let task = ledger.task(taskID), task.session?.executor == "openhoot" || task.key == "voice-" + taskID {
+                clients[id]?(.task(wire(task)))
+                return
+            }
             // Only a built-in waiting control is handled locally. Other replies resume the agent.
             let effects = ledger.reply(
                 taskID, revision: revision, answer: answer, questionID: questionID, replyKind: kind)

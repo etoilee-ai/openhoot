@@ -79,7 +79,7 @@ extension AppController {
             // A permission prompt or a finishing dictation still belongs to the previous request.
             guard captureAudio == nil, !(dictating && dictation.phase == .finishing) else { return }
         }
-        guard !needsMicrophoneSettings(), !lacksSpeechModel(), !lacksAgent() else { return }
+        guard !needsMicrophoneSettings(), !lacksSpeechModel(), !lacksVoiceModel() else { return }
         if model.connected {
             startCapture(origin: origin)
         } else {
@@ -111,28 +111,27 @@ extension AppController {
         return true
     }
 
-    /// The live conversation uses only the selected execution agent.
-    func lacksAgent() -> Bool {
+    /// A live task never starts an installed coding agent, including when sign-in is unavailable.
+    func lacksVoiceModel() -> Bool {
         guard model.connected else { return false }
-        guard model.core.supportsVoiceSession == true else {
+        guard model.core.supportsDesktopVoice == true else {
             model.inform(
                 AppText("请重启或更新 OpenHoot 核心以开启会话。", "Restart or update the OpenHoot helper to start a session."))
             return true
         }
-        switch model.voiceAssistantReadiness(intent: model.currentExecutors?.preferred) {
-        case .ready: return false
-        case .checking:
-            model.inform(AppText("正在检查 AI 订阅，请稍后重试", "Checking the AI subscription. Try again in a moment."))
-            return true
-        case .needsSetup: break
-        }
+        let plan = ChatGPTPlan.shared
+        plan.restore()
+        guard !plan.ready else { return false }
         let action = ActivityOverlayModel.IslandAction(label: AppText("AI 订阅", "AI subscription")) {
             [weak self] in
             self?.endLaunch(ready: false)
             self?.mainWindow.showSettings(.subscription)
         }
         model.inform(
-            AppText("使用语音助手前，请先连接本机 Agent", "Connect a local agent to use Voice Assistant"), action: action)
+            plan.connected
+                ? AppText("请选择可用的 ChatGPT 模型", "Choose an available ChatGPT model")
+                : AppText("请先连接 ChatGPT 使用语音助手", "Connect ChatGPT to use Voice Assistant"),
+            action: action)
         return true
     }
 
@@ -317,8 +316,8 @@ extension AppController {
                 if !asksFirst && microphone.isPhysicalMicrophone { mainWindow.openMicrophoneSettings() }
                 return
             }
-            // The agent can become unavailable while macOS is asking for the microphone.
-            if !dictating && lacksAgent() {
+            // The model can become unavailable while macOS is asking for the microphone.
+            if !dictating && lacksVoiceModel() {
                 abandonCapture(tellCore: false, problem: nil)
                 return
             }

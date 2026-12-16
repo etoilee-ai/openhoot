@@ -4,13 +4,13 @@ import OpenHootPresentation
 import SwiftUI
 
 /// Settings › AI 模型 › 「AI 订阅」 (owner 2026-12-07), in place of the sidebar's Agent page: the
-/// same Claude and ChatGPT rows as onboarding's last step. The one spoken tasks use says so, another
+/// same Claude and ChatGPT rows as onboarding's last step. The selected local agent says so, another
 /// that works offers 「改用」, and one not connected offers 「连接」, which opens the connect dialog.
 struct SubscriptionSettingsView: View {
     /// Nil until the core reports its agents.
     let snapshot: ExecutorsSnapshot?
     let traces: [ExecutorsSnapshot.ID: (folder: String?, app: String?, lastUsed: Date?)]
-    /// The subscription spoken tasks use.
+    /// The subscription selected for legacy tasks.
     let inUse: ExecutorsSnapshot.ID?
     let use: (ExecutorsSnapshot.ID) -> Void
     let connect: (ExecutorsSnapshot.ID) -> Void
@@ -28,7 +28,12 @@ struct SubscriptionSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(OnboardingText.subscriptionNote).font(.system(size: 13))
+            Text(
+                L10n.text(
+                    "本地 Agent 用于其他任务，可联网、读写文件和运行命令。语音助手使用上面的 ChatGPT 连接。",
+                    "Local agents for other tasks can use the network, edit files and run commands. Voice Assistant uses the ChatGPT connection above."
+                )
+            ).font(.system(size: 13))
                 .foregroundStyle(MainTheme.muted).lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
             if let error = snapshot?.storageErrorText() {

@@ -11,6 +11,7 @@ import OpenHootTelemetry
 @MainActor
 package final class CoreEngine {
     let openHootTasksEnabled: Bool
+    let allowsLegacyTaskCapture: Bool
     let executorSetup: (any ExecutorSetting)?
     let config: Configuration
     let runtimeInfo: RuntimeInfo?
@@ -32,6 +33,7 @@ package final class CoreEngine {
     let context: CaptureContextWorkflow
     let taskRepository: any TaskRepository
     let runner: any TaskExecuting
+    let voiceExecutor: (any VoiceExecuting)?
     /// Keep delivery receipts until the turn changes. A delayed duplicate after a newer
     /// instruction must not send the old words again. No guidance goes into the ledger.
     var steeringReceipts: [String: [String: Task<TaskSteerOutcome, Never>]] = [:]
@@ -117,6 +119,7 @@ package final class CoreEngine {
         detector: any TaskDetecting,
         makeDetector: @escaping @MainActor () throws -> any TaskDetecting,
         executor: any TaskExecuting,
+        voiceExecutor: (any VoiceExecuting)? = nil,
         streamFactory: @escaping @MainActor (String) throws -> any TranscriptionStream,
         shutdownModels: @escaping @MainActor () async -> Void = {},
         cancellationEvidence: CancellationEvidence,
@@ -128,10 +131,12 @@ package final class CoreEngine {
         dictationFactory: (@MainActor (_ sensitive: Bool, _ systemAudio: Bool) throws -> DictationCapture?)? = nil,
         polishDictation: @escaping PolishDictation = { _ in nil },
         openHootTasksEnabled: Bool = true,
+        allowsLegacyTaskCapture: Bool = false,
         executorSetup: (any ExecutorSetting)? = nil,
         followUpTasks: Int = 0
     ) throws {
         self.openHootTasksEnabled = openHootTasksEnabled
+        self.allowsLegacyTaskCapture = allowsLegacyTaskCapture
         self.executorSetup = executorSetup
         self.followUpTasks = followUpTasks
         pages = ResultPageWorkflow(repository: pageRepository)
@@ -150,6 +155,7 @@ package final class CoreEngine {
         liveDetector = detector
         self.makeDetector = makeDetector
         self.runner = executor
+        self.voiceExecutor = voiceExecutor
         self.makeStream = streamFactory
         self.shutdownModels = shutdownModels
         context = CaptureContextWorkflow(repository: contextRepository)
@@ -219,6 +225,7 @@ package final class CoreEngine {
             wakeID: active?.detection.wakeID)
         value.problems = problems
         value.supportsVoiceSession = openHootTasksEnabled
+        value.supportsDesktopVoice = openHootTasksEnabled && voiceExecutor == nil
         if retiringVoice != nil { value.voicePending = true }
         if let live = voiceSession {
             value.voiceSession = live.state

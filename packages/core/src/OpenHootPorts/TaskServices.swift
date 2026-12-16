@@ -195,12 +195,7 @@ package struct VoiceTurnUpdates {
 }
 
 @MainActor
-package protocol TaskExecuting: AnyObject {
-    /// A deferred task can wake up later to continue the same conversation.
-    func run(
-        _ task: TaskRecord, transcript: String, mayDefer: Bool,
-        progress: @escaping (TaskProgress) -> Void
-    ) async -> ExecutionResult
+package protocol VoiceExecuting: AnyObject {
     func acceptsSpeechPreviews(in session: TaskSession?) -> Bool
     func runVoiceTurn(
         _ task: TaskRecord, input: VoiceInput, tools: VoiceSessionTools, updates: VoiceTurnUpdates?,
@@ -208,6 +203,17 @@ package protocol TaskExecuting: AnyObject {
         progress: @escaping (TaskProgress) -> Void
     ) async -> ExecutionResult
     func steerVoiceTurn(_ task: TaskRecord, steeringID: String, input: VoiceInput) async -> TaskSteerOutcome
+    func cancel(_ id: String)
+    func steeringID(for task: TaskRecord) -> String?
+}
+
+@MainActor
+package protocol TaskExecuting: AnyObject {
+    /// A deferred task can wake up later to continue the same conversation.
+    func run(
+        _ task: TaskRecord, transcript: String, mayDefer: Bool,
+        progress: @escaping (TaskProgress) -> Void
+    ) async -> ExecutionResult
     func cancel(_ id: String)
     func shutdown() async
     func observeSteering(_ changed: @escaping (String) -> Void)
@@ -218,18 +224,6 @@ package protocol TaskExecuting: AnyObject {
 }
 
 extension TaskExecuting {
-    package func acceptsSpeechPreviews(in session: TaskSession?) -> Bool { false }
-    package func runVoiceTurn(
-        _ task: TaskRecord, input: VoiceInput, tools: VoiceSessionTools, updates: VoiceTurnUpdates?,
-        opened: @escaping @MainActor (TaskSession) -> Void,
-        progress: @escaping (TaskProgress) -> Void
-    ) async -> ExecutionResult {
-        await run(task, transcript: input.text, mayDefer: false, progress: progress)
-    }
-    package func steerVoiceTurn(_ task: TaskRecord, steeringID: String, input: VoiceInput) async -> TaskSteerOutcome {
-        await steer(task, steeringID: steeringID, text: input.text, image: input.frames.last?.image)
-    }
-
     package func observeSteering(_ changed: @escaping (String) -> Void) {}
     package func steeringID(for task: TaskRecord) -> String? { nil }
     package func steer(_ task: TaskRecord, steeringID: String, text: String, image: Data? = nil) async

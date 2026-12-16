@@ -47,14 +47,24 @@ package struct HomeSetup: Equatable {
     package init(
         model: Model, taskModelReady: Bool, missing: [String],
         screenRecordingMissing: Bool = false, reopen: Bool = false,
-        snapshot: ExecutorsSnapshot?, intent: ExecutorsSnapshot.ID?
+        snapshot: ExecutorsSnapshot?, intent: ExecutorsSnapshot.ID?, voiceReady: Bool? = nil
     ) {
         self.model = Self.speech(model, taskModelReady: taskModelReady)
         self.taskModelReady = taskModelReady
         dictationReady = model == .ready
         dictationPermissionsGranted = missing.isEmpty
         permissions = Self.permissions(missing: missing, screenRecordingMissing: screenRecordingMissing, reopen: reopen)
-        subscription = Self.agent(snapshot, intent: intent)
+        if let voiceReady {
+            subscription = Item(
+                title: L10n.text("AI 订阅", "AI subscription"),
+                status: voiceReady
+                    ? L10n.text("已连接 ChatGPT", "ChatGPT connected")
+                    : L10n.text("连接 ChatGPT 使用语音助手", "Connect ChatGPT for Voice Assistant"),
+                mark: voiceReady ? .done : .todo, action: voiceReady ? nil : .connect,
+                actionTitle: voiceReady ? nil : L10n.text("连接", "Connect"))
+        } else {
+            subscription = Self.agent(snapshot, intent: intent)
+        }
     }
 
     package var items: [Item] { [model, permissions, subscription] }

@@ -1,6 +1,6 @@
 # OpenHootCore
 
-The Mac app starts this local Swift helper. It handles speech recognition, optional text polish, local storage and requests from Voice Assistant. See [behavior](../../docs/design/core/behavior.md) and the [app and helper contract](../../docs/contracts/app-helper.md).
+The Mac app starts this local Swift helper. It handles speech recognition, optional text polish, local storage and speech delivery for Voice Assistant. It sends voice turns to the desktop that opened the session. ChatGPT credentials and model requests stay in the desktop app. See [behavior](../../docs/design/core/behavior.md) and the [app and helper contract](../../docs/contracts/app-helper.md).
 
 ## Source map
 

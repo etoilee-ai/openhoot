@@ -14,6 +14,19 @@ final class VoiceSession {
     private(set) var state: VoiceSessionState
     let tools = VoiceSessionTools()
     private var plan: VoicePlan { tools.plan }
+    private lazy var desktop = DesktopVoiceChannel(
+        session: state.id,
+        send: { [weak self] request in
+            guard let self else { return }
+            self.core.clients[self.owner]?(.voiceRequest(request))
+        },
+        ready: { [weak self] in self?.pump() })
+    private var runner: any VoiceExecuting { core.voiceExecutor ?? desktop }
+
+    func receive(_ reply: VoiceResponse) {
+        guard !closed, !stopping, core.voiceExecutor == nil else { return }
+        desktop.receive(reply)
+    }
     private var capture = VoiceCapture()
     private var frameAccess = VoiceInput.FrameAccess()
     private var usedCaptures: Set<String> = []
@@ -190,7 +203,7 @@ final class VoiceSession {
         guard !stopping, !undelivered, state.notice == nil,
             queue.allSatisfy({ $0.stage.isPreview }),
             draftID != nil
-                || core.runner.acceptsSpeechPreviews(
+                || runner.acceptsSpeechPreviews(
                     in: currentTurn?.session)
         else { return }
         let id = draftID ?? (state.revision + 1)
@@ -221,7 +234,7 @@ final class VoiceSession {
         else { return warn(.inputTooLong) }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        // Retain exact order and bound memory even while the CLI is starting or unresponsive.
+        // Retain exact order and bound memory while the desktop is processing a stream.
         guard queue.count < 16 else {
             if case .settled = stage { stopTurn() }
             return warn(.queueFull)
@@ -265,14 +278,14 @@ final class VoiceSession {
         }
         if execution != nil {
             guard let task = currentTurn,
-                let turn = core.runner.steeringID(for: task), turn != retiredTurn
+                let turn = runner.steeringID(for: task), turn != retiredTurn
             else { return }
             sending = next.revision
             delivery = Task { [weak self] in
                 guard let self, !self.closed, !Task.isCancelled,
                     let input = self.queue.first, input.revision == next.revision
                 else { return }
-                let outcome = await self.core.runner.steerVoiceTurn(task, steeringID: turn, input: input)
+                let outcome = await self.runner.steerVoiceTurn(task, steeringID: turn, input: input)
                 guard !self.closed, !Task.isCancelled else { return }
                 self.delivery = nil
                 self.sending = nil
@@ -389,7 +402,7 @@ final class VoiceSession {
         var current: TaskRecord
         while true {
             let activeTurn = turn
-            result = await core.runner.runVoiceTurn(activeTurn, input: input, tools: tools, updates: updates) {
+            result = await runner.runVoiceTurn(activeTurn, input: input, tools: tools, updates: updates) {
                 [weak self] thread in
                 guard let self, !self.closed, !self.stopping else { return }
                 if self.reserved != nil {
@@ -403,7 +416,7 @@ final class VoiceSession {
                     activeTurn.id, revision: activeTurn.revision, text: progress.text, problem: progress.problem)
             }
             tools.interrupt()
-            // Completion and the last steering acknowledgement can share a pipe read.
+            // Completion can arrive alongside the final receipt.
             await delivery?.value
             guard !closed, !Task.isCancelled, let saved = currentTurn,
                 saved.revision == turn.revision, saved.status == "running"
@@ -492,7 +505,7 @@ final class VoiceSession {
         delivery = nil
         if let execution, let id = state.taskID {
             execution.cancel()
-            core.runner.cancel(id)
+            runner.cancel(id)
             if reserved != nil {
                 if reserved?.session == nil {
                     reserved = nil

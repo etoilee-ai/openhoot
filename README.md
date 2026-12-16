@@ -1,7 +1,7 @@
 <h1 align="center"><img src="assets/brand/svg/icon.svg" width="40" height="40" align="absmiddle" alt=""> OpenHoot</h1>
 
 <p align="center">
-  Tap <kbd>Right ⌥ Option</kbd> to dictate offline, or double‑tap to ask Codex or Claude&nbsp;Code.
+  Tap <kbd>Right ⌥ Option</kbd> to dictate offline, or double‑tap for Voice Assistant with ChatGPT.
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
   <a href="https://openhoot.ai/">
     <picture>
       <source media="(prefers-reduced-motion: no-preference)" srcset="docs/images/openhoot-demo.gif">
-      <img src="docs/images/how-it-works.png" alt="OpenHoot transcribes speech on your Mac. Dictation pastes text at the cursor. Voice Assistant gives your request to Codex or Claude Code.">
+      <img src="docs/images/how-it-works.png" alt="OpenHoot transcribes speech on your Mac. Dictation pastes text at the cursor. Voice Assistant works in a single conversation.">
     </picture>
   </a>
 </p>
@@ -33,7 +33,7 @@
 | Right&nbsp;Option | What happens |
 | --- | --- |
 | Tap&nbsp;or&nbsp;hold | **Dictation** puts those words at your cursor. |
-| Double‑tap | [Voice Assistant](#use-voice-assistant) asks Codex or Claude Code to make the list. |
+| Double‑tap | [Voice Assistant](#use-voice-assistant) asks ChatGPT to make the list. |
 
 OpenHoot is free and open source. Dictate in English or Chinese without an account. [See how both modes work](docs/images/how-it-works.png)
 
@@ -99,11 +99,11 @@ Click **Download** for missing files or open **Advanced…** to [reuse compatibl
 
 ## Use Voice Assistant
 
-OpenHoot transcribes your request on your Mac. Your agent, Codex or Claude Code, may need an internet connection.
+OpenHoot transcribes your speech locally. Voice Assistant uses [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) and the Responses API. The model chooses how to handle each instruction. OpenHoot performs requested Mac actions through Computer Use.
 
-> **[Review agent access](docs/guides/usage.md#voice-assistant) before you start.** The agent can use authorized Mac tools and send speech drafts, confirmed text, window observations and tool results to its provider. These requests can use your subscription quota.
+> **[Review what is shared](docs/guides/usage.md#voice-assistant) before starting.** Voice Assistant can send stable speech drafts, confirmed text, permitted window observations and tool results to OpenAI. These requests use your ChatGPT plan. A Mac action requires your permission.
 
-1. Connect your installed agent in **Settings → AI models → AI subscription** and sign in.
+1. In **Settings → AI models → AI subscription**, choose **Continue with ChatGPT**. Authorize OpenHoot in the browser and choose an available **Voice model**.
 2. Double-tap <kbd>Right ⌥ Option</kbd> and ask for the [hiking checklist](#how-it-works). Pause to submit, or hold the second press until you finish.
 3. Say **“It might rain”** to update the same task. You can check progress or cancel in **Tasks**.
 

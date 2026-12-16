@@ -11,6 +11,11 @@ extension AppController {
     // MARK: Core connection
 
     func received(_ message: CoreMessage) {
+        if case .voiceRequest(let request) = message {
+            guard voice.id == request.address.session, !voice.lost else { return }
+            voiceHarness.receive(request)
+            return
+        }
         if case .reviewSpeechResult(let id, let text, let retryable) = message {
             spokenReply.result(text, session: id, retryable: retryable)
             return

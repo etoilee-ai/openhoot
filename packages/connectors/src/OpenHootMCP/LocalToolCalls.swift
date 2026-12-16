@@ -36,7 +36,8 @@ extension LocalMCPServer {
             guard (try? check()) != nil else {
                 return .init(data: Data(#"{"status":"saved"}"#.utf8), receipt: receipt(.succeeded))
             }
-            return .init(data: result.data, receipt: receipt(.succeeded), pictures: result.pictures)
+            return .init(
+                data: result.data, receipt: receipt(.succeeded), pictures: result.pictures, outcome: result.outcome)
         }
         do {
             let args = try tool.arguments(raw)
@@ -59,16 +60,16 @@ extension LocalMCPServer {
                 return completedWrite(try await mutation.reviewedOutput(check))
             case (_, .reply(let text))?:
                 let response = ["status": "user_reply", "userReply": text]
-                return .init(data: try JSONEncoder().encode(response))
+                return .init(data: try JSONEncoder().encode(response), outcome: .reply)
             case (_, .declined(let reply))?:
                 var response = ["status": "action_declined"]
                 response["userReply"] = reply
-                return .init(data: try JSONEncoder().encode(response))
+                return .init(data: try JSONEncoder().encode(response), outcome: .declined)
             case nil:
                 let result = try await device.output(name, args, check: check)
                 if tool.recordsDirectWrite == true { return completedWrite(.init(data: result.data)) }
                 try check()
-                return .init(data: result.data, pictures: result.pictures)
+                return .init(data: result.data, pictures: result.pictures, outcome: result.outcome)
             }
         } catch {
             // Preparation and withdrawal of a review do not dispatch an action. A later corrected

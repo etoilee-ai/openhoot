@@ -1,6 +1,6 @@
 # Using OpenHoot on macOS
 
-OpenHoot turns speech into text on your Mac. Dictation and optional polish work offline. Voice Assistant uses a local agent. Install [model files](#speech-models) once and keep them on a local disk.
+OpenHoot turns speech into text on your Mac. Dictation and optional polish work offline. Voice Assistant connects directly to ChatGPT and requires internet access. Install [model files](#speech-models) once and keep them on a local disk.
 
 ## First launch
 
@@ -10,7 +10,7 @@ The first two steps each have one main button. Each click or shortcut requests o
 
 1. On **Try Dictation**, choose **Allow microphone** or press right ⌥ Option, then accept the macOS prompt. The shortcut lights up blue on the keyboard when you press it. Then choose **Open Accessibility settings** and turn on OpenHoot. Return to OpenHoot and choose **Continue**.
 2. On **Voice Assistant**, choose **Open screen recording settings** and turn on OpenHoot under **Screen & System Audio Recording**. If OpenHoot shows **Reopen to apply**, choose it. OpenHoot returns to step 2 and checks access again. Choose **Continue** once all three permissions are active.
-3. On **Connect your AI subscription**, choose Claude or ChatGPT to connect, or choose **Set up later** to defer only the subscription. You can dictate offline without a subscription.
+3. On **Connect your AI subscription**, choose **Continue with ChatGPT** to sign in, or choose **Set up later** to defer only the subscription. You can dictate offline without a subscription.
 
 Shortcut practice is optional. Choose **Change shortcut** to try another key or combination. If access is missing, use the shortcut to request it. After granting all permissions for a step, press the shortcut again to practice. Voice Assistant shows scripted examples. Practice shows your microphone level without taking screenshots, inserting text, saving your words or running a task.
 
@@ -47,8 +47,8 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 
 ## Voice Assistant
 
-1. Install a [speech model](#speech-models). In **Settings → AI models → AI subscription**, choose **Connect** and complete the agent’s sign-in if prompted.
-2. Choose the installed agent and model under **Agent tasks**. Live voice sessions go to this agent. The **Intent detection** setting applies to older request flows.
+1. Install a [speech model](#speech-models). In **Settings → AI models → AI subscription**, choose **Continue with ChatGPT**. Authorize OpenHoot in the browser and allow ChatGPT plan usage. This sign-in is separate from any coding agent on your Mac.
+2. Choose a **Voice model** from the models available to your account. **Check tool calling** sends one sample prompt using your plan. The app validates the returned tool call without reading your screen, starting the microphone or performing an action.
 3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” The listening capsule shows the waveform. Turn on **Show live text** to see the words as you speak. A pause submits the instruction. Hold the second press to group speech across pauses.
 4. Read the result on the island or in the task card. Say “Make it a winter hike” without pressing the shortcut again. The same conversation continues.
 
@@ -56,23 +56,23 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 
 With the default shortcuts, tap **right ⌥ Option** once while Voice Assistant listens to finish speaking and close its microphone. While the session is muted, tap or hold to dictate at the cursor. Pressing **Esc** during dictation cancels only that dictation. Double-tap to continue the same voice task.
 
-OpenHoot checks for a local Codex CLI supplied with ChatGPT or Codex, or a Claude Code CLI managed by Claude Desktop. It can also use a standalone installation. Claude Code may require its own sign-in.
+Use **Manage usage** to review ChatGPT plan usage. Use the account menu to change accounts, add an account or sign out. Signing out ends the session. If the model list is empty, refresh it or sign in again. Voice Assistant cannot use a local agent as a fallback. Dictation remains available offline.
 
 ### Change a task while it runs
 
-Speak a correction as soon as you think of it. New speech interrupts pending computer actions. The agent decides whether to revise, continue or reorder the work. With a compatible local speech model, Codex can start inspecting the window while you are still speaking. The complete utterance replaces the earlier drafts. Claude Code receives confirmed text and continues in the same conversation after its current turn ends.
+Speak a correction as soon as you think of it. Speech activity holds pending computer actions. The model decides whether to revise, continue or reorder the work. With a streaming speech model, OpenHoot can inspect a window while you are still speaking. The complete utterance replaces earlier drafts. One conversation has one active turn.
 
-Use **Cancel task** on an active card to stop work and keep the conversation if the agent has established it. A spoken “stop” goes to the agent in context. Use **Esc** to end the session immediately. If delivery is unconfirmed, check what changed before repeating an instruction.
+Use **Cancel task** on an active card to stop work and keep the conversation if the conversation has started. A spoken “stop” goes to the model in context. Use **Esc** to end the session immediately. If delivery is unconfirmed, check what changed before repeating an instruction.
 
 ### Working with Mac apps
 
-With Computer Use connected and appropriate macOS permissions, OpenHoot can include the foreground app, selection and recent pictures from the same window. A screen indicator appears when a window is being read. The agent can inspect a window, wait briefly for a change, identify controls or preview a point on the screen. Avoid showing secrets.
+With Computer Use connected and appropriate macOS permissions, OpenHoot can include the foreground app, selection and recent pictures from the same window. A screen indicator appears when a window is being read. OpenHoot can inspect a window, wait briefly for a change, identify controls or preview a point on the screen. Avoid showing secrets.
 
-The first time the agent needs to change something on your Mac, the island asks permission. Choose **Allow for this session** to let it click, type, open apps and make other ordinary changes. **Cancel** declines the request. Another attempt then requires a new instruction. Permission expires when you end the session or the connector changes. You can ask about a permitted window without granting control.
+The first time OpenHoot needs to change something on your Mac, the island asks permission. Choose **Allow for this session** to let it click, type, open apps and make other ordinary changes. **Cancel** declines the request. Another attempt then requires a new instruction. Permission expires when you end the session or the connector changes. You can ask about a permitted window without granting control.
 
-While you speak, the agent can bring a control in the current window into view if you already granted Mac control. Clicking, typing, sending and changing apps wait for confirmed input. Sensitive actions, coordinate gestures and command sequences still require separate confirmation. Check the target and each step before approving. Taking over the mouse or keyboard can interrupt pending actions. Anything already sent to an app may still take effect. Muting retains the grant for submitted work.
+While you speak, OpenHoot can bring a control in the current window into view if you already granted Mac control. Clicking, typing, sending and changing apps wait for confirmed input. Sensitive actions, coordinate gestures and command sequences still require separate confirmation. Check the target and each step before approving. Taking over the mouse or keyboard can interrupt pending actions. Anything already sent to an app may still take effect. Muting retains the grant for submitted work.
 
-**Agent access.** Transcription runs locally. The installed agent can send provisional and confirmed text, permitted window observations and tool results to its provider. A long instruction can make several requests and use more subscription quota. OpenHoot requests a read-only Codex sandbox and disables its shell and delegation tools for live sessions. Claude Code uses the session’s connected tools with built-in tools disabled. Older task workflows can have broader access. Only request work you trust the agent to perform.
+**What the model receives.** Speech recognition runs locally. During a voice session OpenHoot can send stable drafts, confirmed text, permitted window observations, selections, screenshots and Computer Use results directly to OpenAI. The model receives no live audio or video stream. One instruction can use several requests against your ChatGPT plan. Ordinary dictation and polish stay offline. Use **End voice session** to stop sharing and release control.
 
 ## Dictation
 

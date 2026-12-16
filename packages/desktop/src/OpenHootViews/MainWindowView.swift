@@ -184,13 +184,16 @@ package struct MainWindowView: View {
                 case .taskExecution:
                     TaskModelSettingsView(overlay: model, fetchCatalog: intentModels.fetchCatalog, send: send)
                 case .subscription:
-                    SubscriptionSettingsView(
-                        snapshot: model.currentExecutors, traces: agents.found,
-                        inUse: subscriptionInUse, use: useSubscription,
-                        connect: { connecting = .select($0) }
-                    )
-                    // Discover local installations here. Check the CLI only when connecting.
-                    .onAppear { agents.refresh() }
+                    VoiceSubscriptionView(plan: .shared)
+                    DisclosureGroup(L10n.text("其他任务的本地 Agent", "Local agents for other tasks")) {
+                        SubscriptionSettingsView(
+                            snapshot: model.currentExecutors, traces: agents.found,
+                            inUse: subscriptionInUse, use: useSubscription,
+                            connect: { connecting = .select($0) }
+                        )
+                        .onAppear { agents.refresh() }
+                    }
+                    .font(.system(size: 13)).padding(.top, 8)
                 case .main:
                     MainSettingsView(
                         model: model, inputDevices: inputDevices, hotkey: hotkey,
@@ -497,7 +500,7 @@ package struct MainWindowView: View {
             missing: PermissionKind.requiredForDictation.filter { permissions.status($0) != .granted }.map(\.title),
             screenRecordingMissing: permissions.status(.screenRecording) != .granted,
             reopen: permissions.awaitingReopen.contains(.screenRecording),
-            snapshot: model.currentExecutors, intent: intentModels.agent)
+            snapshot: model.currentExecutors, intent: intentModels.agent, voiceReady: ChatGPTPlan.shared.ready)
     }
 
     private func setupAction(_ action: HomeSetup.Action) {
@@ -517,9 +520,8 @@ package struct MainWindowView: View {
             Task { await permissions.request(kind, surface: "home") }
         case .reopen: permissions.reopen()
         case .connect:
-            agents.refresh()
-            if AgentSetup.needsCheck(model.currentExecutors) { send(.executorsCheck(nil)) }
-            connecting = .choosing
+            state.selection = .settings
+            state.settingsPage = .subscription
         case .signIn(let id): connecting = .signIn(id)
         }
     }
@@ -530,7 +532,7 @@ package struct MainWindowView: View {
         intentModels.select(id)
     }
 
-    /// 「改用」: spoken tasks use it from now on, and one not checked since the core started is
+    /// Select the agent for legacy tasks. One not checked since the core started is
     /// checked, as switching an agent on always did.
     private func useSubscription(_ id: ExecutorsSnapshot.ID) {
         guard let executor = model.currentExecutors?.executors.first(where: { $0.id == id }),
@@ -542,7 +544,7 @@ package struct MainWindowView: View {
         }
     }
 
-    /// The subscription spoken tasks use, as Home's 「完成设置」 counts it.
+    /// The subscription selected for legacy agent tasks.
     private var subscriptionInUse: ExecutorsSnapshot.ID? {
         intentModels.agent ?? model.currentExecutors?.preferred
     }

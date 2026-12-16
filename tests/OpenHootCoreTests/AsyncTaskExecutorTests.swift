@@ -11,6 +11,9 @@ import XCTest
 @testable import OpenHootExecution
 @testable import OpenHootSupport
 
+// Legacy adapter coverage uses explicit injection. The application cannot use AgentRunner as a voice executor.
+extension AgentRunner: VoiceExecuting {}
+
 /// A woken task continues its agent conversation: Claude Code keeps its session and reopens it with
 /// `--resume`, Codex reopens its thread with `thread/resume`, and a conversation that cannot be
 /// reopened starts afresh with what the agent reported before (docs/design/core/async-tasks.md).
@@ -499,7 +502,7 @@ final class AsyncTaskExecutorTests: XCTestCase {
             detection: { _ in
                 XCTFail("Neither command should require an intent inference")
                 return []
-            }, executor: executor,
+            }, executor: executor, voiceExecutor: executor,
             streamFactory: {
                 let stream = TestStream()
                 streams.append(stream)

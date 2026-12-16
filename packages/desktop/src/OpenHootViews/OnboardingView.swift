@@ -90,7 +90,7 @@ struct OnboardingView: View {
             keyLit = false
         }
         .onChange(of: subscriptionReady, initial: true) { _, ready in
-            if ready { agents.refresh() }
+            if ready && !directVoice { agents.refresh() }
         }
         .onChange(of: agentSessionToCheck, initial: true) { _, session in
             guard let session, session != flow.checkedAgentSessionID else { return }
@@ -233,8 +233,11 @@ struct OnboardingView: View {
         flow.isLastStep && flow.isSetUp(granted: grants ?? [])
     }
 
+    private var directVoice: Bool { model.core.supportsDesktopVoice == true }
+
     private var canConnect: Bool {
-        subscriptionReady && chosen != nil && model.currentExecutors != nil && validating == nil
+        if directVoice { return subscriptionReady && !ChatGPTPlan.shared.busy && validating == nil }
+        return subscriptionReady && chosen != nil && model.currentExecutors != nil && validating == nil
     }
 
     /// Each practice offers just the next action. Continue never doubles as a permission request.
@@ -272,8 +275,12 @@ struct OnboardingView: View {
             }
         } else if let grants, flow.isSetUp(granted: grants) {
             if flow.isLastStep {
-                action(L10n.text("开始使用", "Get started"), id: "onboarding.next", perform: connectChosen)
-                    .disabled(!canConnect)
+                action(
+                    directVoice && !ChatGPTPlan.shared.ready
+                        ? VoiceSubscriptionView.signInLabel
+                        : L10n.text("开始使用", "Get started"), id: "onboarding.next", perform: connectChosen
+                )
+                .disabled(!canConnect)
             } else {
                 action(L10n.text("继续", "Continue"), id: "onboarding.next") {
                     withCurrentPermissions { flow.next(granted: $0) }
@@ -446,7 +453,7 @@ struct OnboardingView: View {
             Text(L10n.text("连接你的 AI 订阅", "Connect your AI subscription"))
                 .font(.system(size: 32, weight: .bold)).foregroundStyle(MainTheme.text)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(offline + "\n" + OnboardingText.subscriptionNote)
+            Text(offline + "\n" + (directVoice ? VoiceSubscriptionView.information : OnboardingText.subscriptionNote))
                 .font(.system(size: 14)).foregroundStyle(MainTheme.muted).lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
                 .accessibilityIdentifier("onboarding.subscriptionNote")
@@ -497,7 +504,11 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             EnvironmentHeading(title: L10n.text("AI 订阅", "AI subscription"))
                 .padding(.horizontal, 20)
-            SubscriptionList(rows: rows, selected: chosen, pick: { flow.picked = $0 })
+            if directVoice {
+                VoiceSubscriptionView(plan: .shared, compact: true)
+            } else {
+                SubscriptionList(rows: rows, selected: chosen, pick: { flow.picked = $0 })
+            }
         }
     }
 
@@ -510,14 +521,25 @@ struct OnboardingView: View {
 
     /// Check once per connection, after its first snapshot. Rechecking would cancel a sign-in.
     private var agentSessionToCheck: UUID? {
-        guard subscriptionReady, connecting == nil, validating == nil, AgentSetup.needsCheck(model.currentExecutors)
+        guard !directVoice, subscriptionReady, connecting == nil, validating == nil,
+            AgentSetup.needsCheck(model.currentExecutors)
         else { return nil }
         return model.executorSessionID
     }
 
     /// Use the installed tool's own sign-in flow. Never install or switch an agent on cancellation.
     private func connectChosen() {
-        guard canConnect, let id = chosen else { return }
+        guard canConnect else { return }
+        if directVoice {
+            let plan = ChatGPTPlan.shared
+            if plan.ready {
+                complete(with: nil)
+            } else {
+                plan.signIn(account: plan.selectedAccount ?? plan.accounts.last?.id)
+            }
+            return
+        }
+        guard let id = chosen else { return }
         if let ready = model.readySubscription(id) {
             complete(with: ready)
         } else {

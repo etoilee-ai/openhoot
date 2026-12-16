@@ -69,9 +69,7 @@ package struct MainSettingsView: View {
             SettingsSection(L10n.text("AI 模型", "AI models")) {
                 SettingsLinkRow(
                     SubscriptionSettingsView.title,
-                    description: SubscriptionSettingsView.summary(
-                        model.currentExecutors,
-                        inUse: intentModels.agent ?? model.currentExecutors?.preferred)
+                    description: ChatGPTPlan.shared.currentName ?? L10n.text("连接 ChatGPT", "Connect ChatGPT")
                 ) { openPage(.subscription) }
                 SettingsDivider()
                 SettingsLinkRow(TranscriptionModelSettings.title, description: speechModels.dictationSummary) {
@@ -83,7 +81,7 @@ package struct MainSettingsView: View {
                 }
                 SettingsDivider()
                 SettingsLinkRow(
-                    L10n.text("任务执行", "Agent tasks"),
+                    L10n.text("其他任务的 Agent", "Other agent tasks"),
                     description: TaskModelSettingsView.summary(model.currentExecutors)
                 ) {
                     openPage(.taskExecution)

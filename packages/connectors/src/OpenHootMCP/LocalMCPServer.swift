@@ -19,14 +19,17 @@ package struct LocalMCPResult {
     let receipt: String?
     /// Sent after the text as MCP image content.
     let pictures: [LocalToolPicture]
+    let outcome: LocalToolOutput.Outcome
 
     package init(
-        data: Data, isError: Bool = false, receipt: String? = nil, pictures: [LocalToolPicture] = []
+        data: Data, isError: Bool = false, receipt: String? = nil, pictures: [LocalToolPicture] = [],
+        outcome: LocalToolOutput.Outcome = .returned
     ) {
         self.data = data
         self.isError = isError
         self.receipt = receipt
         self.pictures = pictures
+        self.outcome = outcome
     }
 
     package static func error(_ message: String, receipt: String? = nil) -> Self {

@@ -32,6 +32,8 @@ extension CoreEngine {
             @MainActor (TaskRecord, String, @escaping (String) -> Void) async -> (String, String)
         )? = nil,
         executor: (any TaskExecuting)? = nil,
+        voiceExecutor: (any VoiceExecuting)? = nil,
+        allowsLegacyTaskCapture: Bool = true,
         streamFactory: (@MainActor () -> any TranscriptionStream)? = nil,
         detector supplied: TaskDetector? = nil,
         taskRepository: (any TaskRepository)? = nil,
@@ -54,6 +56,7 @@ extension CoreEngine {
             },
             executor: executor
                 ?? FixtureExecutor(operation: execution, onCancel: onCancel),
+            voiceExecutor: voiceExecutor,
             streamFactory: { _ in streamFactory?() ?? TestStream() },
             cancellationEvidence: CancellationEvidence(
                 direct: policy.cancellation.direct, excluded: policy.cancellation.excluded,
@@ -64,7 +67,8 @@ extension CoreEngine {
             pageRepository: LocalPageRepository(store: store),
             runtimeInfo: runtimeInfo,
             telemetry: telemetry,
-            dictationFactory: dictationFactory, polishDictation: polishing, followUpTasks: followUpTasks)
+            dictationFactory: dictationFactory, polishDictation: polishing,
+            allowsLegacyTaskCapture: allowsLegacyTaskCapture, followUpTasks: followUpTasks)
     }
 }
 

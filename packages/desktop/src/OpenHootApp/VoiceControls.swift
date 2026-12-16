@@ -7,9 +7,13 @@ import OpenHootViews
 
 extension AppController {
     func connectVoiceSession() {
+        ChatGPTPlan.shared.restore()
+        ChatGPTPlan.shared.onDisconnect = { [weak self] in self?.endVoice() }
         voice.onNotice = { [weak self] in self?.model.inform($0) }
         voice.onReview = { [weak self] in
-            guard let self, let provider = self.connectors.computerUse, provider.connected else { return false }
+            guard let self, let provider = self.connectors.computerUse, provider.activeGeneration != nil else {
+                return false
+            }
             return await self.connectorActions.confirm(
                 .init(
                     title: L10n.text("允许本次会话", "Allow for this session"),
@@ -21,13 +25,14 @@ extension AppController {
         }
         voice.onControl = { [weak self] request, allow in
             guard let self, let id = self.voice.id else { return }
-            let granted = allow && self.connectors.computerUse?.connected == true
+            let granted = allow && self.connectors.voiceGeneration != nil
             self.client.send(.voiceSessionControl(id: id, requestID: request, allow: granted))
         }
     }
 
     func startVoice(generation: Int, origin: CaptureOrigin) {
         guard let id = voice.id, let mic = voice.captureID else { return }
+        voiceHarness.begin(id)
         client.send(.voiceSessionStart(id: id, captureID: mic))
         if holdOnTaskStart == true {
             voiceHeld = true
@@ -53,6 +58,7 @@ extension AppController {
             closeVoiceMicrophone()
         }
         guard voice.accept(live) else { return }
+        voiceHarness.update(live)
         if !live.muted, state.isCapturing { coreAcknowledgedCapture = true }
         updateDesktopControl()
     }
@@ -74,6 +80,7 @@ extension AppController {
     @objc func toggleVoiceMute() {
         guard let id = voice.id, !voice.lost else { return }
         if let mic = voice.captureID {
+            voiceHarness.clearScreen()
             closeVoiceMicrophone()
             client.send(.voiceSessionMute(id: id, captureID: mic))
         } else {
@@ -83,7 +90,7 @@ extension AppController {
 
     func resumeVoiceCapture(origin: CaptureOrigin? = nil) {
         guard voice.ready, voice.muted, !voice.lost, model.connected, captureAudio == nil, !hasActiveDictation,
-            !needsMicrophoneSettings(), !lacksSpeechModel()
+            !needsMicrophoneSettings(), !lacksSpeechModel(), !lacksVoiceModel()
         else { return }
         startCapture(origin: origin)
     }
@@ -99,6 +106,7 @@ extension AppController {
 
     func endVoice(tellCore: Bool = true) {
         guard let id = voice.id else { return }
+        voiceHarness.end()
         computerUsePresence.invalidateActions()
         if !hasActiveDictation { shortcutGesture.cancelPending() }
         if captureAudio != nil && !dictating {
@@ -123,7 +131,7 @@ extension AppController {
     }
 
     /// Read once on entry, then sample only while local VAD hears speech. Wait for each
-    /// read to finish and skip missed intervals rather than queuing outdated window reads.
+    /// read to finish and skip missed intervals. Keep the samples in this process.
     private func startVoiceFrames(generation: Int, captureID: String, origin: CaptureOrigin) {
         stopVoiceFrames()
         voiceFrames = Task { @MainActor [weak self] in
@@ -133,16 +141,12 @@ extension AppController {
                     && self.capturing && self.model.connected
             }
             @MainActor func allowed() -> Bool {
-                active() && self.voice.ready && self.connectors.computerUse?.connected == true
+                active() && self.voice.ready && self.connectors.voiceGeneration != nil
             }
-            var sequence = 0
+            self.voiceHarness.clearScreen()
             @MainActor func send(_ screen: TaskScreen?, _ image: Data?, _ time: Date) {
                 if screen?.liveView == nil { self.computerUsePresence.discardVoicePicture() }
-                sequence += 1
-                let event = AppMessage.voiceSessionFrame(
-                    captureID: captureID, sequence: sequence, capturedAt: time.timeIntervalSince1970 * 1000,
-                    screen: screen, image: AppMessage.validSteerImage(image) ? image : nil)
-                self.client.send(event)
+                self.voiceHarness.sample(screen, image: image, time: time)
                 self.voice.sharing = screen != nil
                 self.model.watchScreen(screen != nil)
             }

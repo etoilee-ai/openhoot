@@ -33,6 +33,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     var openHootInputExpiry: Task<Void, Never>?
     private var dictationBar: DictationBarController?
     let voice = VoiceSessionModel()
+    lazy var voiceHarness = VoiceHarness(connectors: connectors, presence: computerUsePresence) {
+        [weak self] response in
+        guard let self, self.voice.id == response.address.session else { return }
+        self.client.send(.voiceResponse(response))
+    }
     var sessionMenus: Set<ObjectIdentifier> = []
     var voiceFrames: Task<Void, Never>?
     var voiceHeld = false

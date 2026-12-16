@@ -64,7 +64,7 @@ extension AppController {
         guard dictating, let audio = captureAudio else { return }
         clearCaptureProblem()
         refreshProblem()
-        guard model.connected, !voice.lost, !lacksSpeechModel(), !lacksAgent() else {
+        guard model.connected, !voice.lost, !lacksSpeechModel(), !lacksVoiceModel() else {
             cancelDictation()
             return
         }

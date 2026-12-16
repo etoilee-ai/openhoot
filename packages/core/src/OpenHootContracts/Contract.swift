@@ -8,7 +8,8 @@ import struct OpenHootConnectorContracts.RemoteConnectorCall
 package struct CoreState: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case capture, network, lagMs, error, problems, source, protocolVersion, wakeID,
-            requestHeard, supportsSystemAudioDictation, voicePending, voiceSession, supportsVoiceSession
+            requestHeard, supportsSystemAudioDictation, voicePending, voiceSession, supportsVoiceSession,
+            supportsDesktopVoice
     }
     package init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
@@ -23,6 +24,7 @@ package struct CoreState: Codable, Equatable, Sendable {
         requestHeard = try box.decodeIfPresent(Bool.self, forKey: .requestHeard)
         voiceSession = try box.decodeIfPresent(VoiceSessionState.self, forKey: .voiceSession)
         supportsVoiceSession = try box.decodeIfPresent(Bool.self, forKey: .supportsVoiceSession)
+        supportsDesktopVoice = try box.decodeIfPresent(Bool.self, forKey: .supportsDesktopVoice)
         voicePending = try box.decodeIfPresent(Bool.self, forKey: .voicePending)
         supportsSystemAudioDictation = try box.decodeIfPresent(Bool.self, forKey: .supportsSystemAudioDictation)
     }
@@ -39,6 +41,7 @@ package struct CoreState: Codable, Equatable, Sendable {
         try box.encodeIfPresent(requestHeard, forKey: .requestHeard)
         try box.encodeIfPresent(voiceSession, forKey: .voiceSession)
         try box.encodeIfPresent(supportsVoiceSession, forKey: .supportsVoiceSession)
+        try box.encodeIfPresent(supportsDesktopVoice, forKey: .supportsDesktopVoice)
         try box.encodeIfPresent(voicePending, forKey: .voicePending)
         try box.encodeIfPresent(supportsSystemAudioDictation, forKey: .supportsSystemAudioDictation)
     }
@@ -78,6 +81,7 @@ package struct CoreState: Codable, Equatable, Sendable {
     package var voicePending: Bool?
     package var voiceSession: VoiceSessionState?
     package var supportsVoiceSession: Bool?
+    package var supportsDesktopVoice: Bool?
     /// The helper accepts interleaved microphone and system audio for local dictation.
     package var supportsSystemAudioDictation: Bool?
 
@@ -503,6 +507,7 @@ package enum CoreMessage: Codable, Sendable {
     case executors(ExecutorsSnapshot)
     /// Only to the App that sent `task.openSession`.
     case taskSessionOpened(TaskSessionHandoff)
+    case voiceRequest(VoiceRequest)
     case taskSteered(requestID: String, outcome: TaskSteerOutcome)
 
     package func encode(to encoder: Encoder) throws {
@@ -589,6 +594,9 @@ package enum CoreMessage: Codable, Sendable {
         case .taskSessionOpened(let handoff):
             try box.encode("task.session.opened", forKey: .type)
             try box.encode(handoff, forKey: .handoff)
+        case .voiceRequest(let request):
+            try box.encode("voice.session.request", forKey: .type)
+            try box.encode(request, forKey: .voice)
         case .taskSteered(let requestID, let outcome):
             try box.encode("task.steered", forKey: .type)
             try box.encode(requestID, forKey: .requestID)
@@ -597,7 +605,7 @@ package enum CoreMessage: Codable, Sendable {
     }
 
     private enum Key: String, CodingKey {
-        case type, state, transcript, tasks, task, cue, taskId, ids, kind, id,
+        case type, state, transcript, tasks, task, cue, taskId, ids, kind, id, voice,
             page, executors, wakeID, owner, handoff, text, retryable, pcm, requestID, outcome,
             succeeded, problem, dispatched, dictation, decision, option, tentative, pendingWakeIDs, captureID
     }
@@ -682,6 +690,8 @@ package enum CoreMessage: Codable, Sendable {
             self = .executors(try box.decode(ExecutorsSnapshot.self, forKey: .executors))
         case "task.session.opened":
             self = .taskSessionOpened(try box.decode(TaskSessionHandoff.self, forKey: .handoff))
+        case "voice.session.request":
+            self = .voiceRequest(try box.decode(VoiceRequest.self, forKey: .voice))
         case "task.steered":
             self = .taskSteered(
                 requestID: try box.decode(String.self, forKey: .requestID),
@@ -712,6 +722,7 @@ package enum AppMessage: Codable, Sendable {
     /// When present, the App receives this capture's live draft tagged with the same id.
     case openHootTaskStart(id: String? = nil)
     /// Opening or unmuting always requires an explicit request from the owning App connection.
+    case voiceResponse(VoiceResponse)
     case voiceSessionStart(id: String, captureID: String)
     case voiceSessionFinish(id: String, captureID: String)
     case voiceSessionMute(id: String, captureID: String)
@@ -792,7 +803,7 @@ package enum AppMessage: Codable, Sendable {
             reason, event, answer, capturing, pcm, request, discard, sensitive, systemAudio, card, offset
         case wakeID, questionID, replyKind
         case pending, approved, alwaysAllow
-        case screen, image, captureID, sequence, capturedAt, held, allow
+        case screen, image, captureID, sequence, capturedAt, held, allow, voice
     }
     package init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: Key.self)
@@ -821,6 +832,8 @@ package enum AppMessage: Codable, Sendable {
             self = .pageCancel(
                 id: try box.decode(String.self, forKey: .id),
                 revision: try box.decode(Int.self, forKey: .revision))
+        case "voice.session.response":
+            self = .voiceResponse(try box.decode(VoiceResponse.self, forKey: .voice))
         case "voice.session.start":
             self = .voiceSessionStart(
                 id: try box.decode(String.self, forKey: .id), captureID: try box.decode(String.self, forKey: .captureID)
@@ -962,6 +975,9 @@ package enum AppMessage: Codable, Sendable {
             try box.encode("page.cancel", forKey: .type)
             try box.encode(id, forKey: .id)
             try box.encode(revision, forKey: .revision)
+        case .voiceResponse(let response):
+            try box.encode("voice.session.response", forKey: .type)
+            try box.encode(response, forKey: .voice)
         case .voiceSessionStart(let id, let captureID):
             try box.encode("voice.session.start", forKey: .type)
             try box.encode(id, forKey: .id)

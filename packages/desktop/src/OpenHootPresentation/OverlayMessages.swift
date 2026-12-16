@@ -153,7 +153,7 @@ extension ActivityOverlayModel {
             } else {
                 archivedTasks.append(task)
             }
-        case .taskSteered: break
+        case .taskSteered, .voiceRequest: break
         // Dictation has its own bar at the bottom of the screen and never reaches the island.
         case .page, .taskSessionOpened, .reviewSpeechResult,
             .reviewSpeechDecision, .reviewSpeechPartial,
