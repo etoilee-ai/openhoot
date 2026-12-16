@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="#install"><strong>Download for Mac</strong></a> ·
-  <a href="docs/guides/usage.md">Guide</a> ·
-  <a href="BUILD.md">Build</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="#install"><strong>Install for Mac</strong></a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="docs/guides/usage.md">User guide</a> ·
+  <a href="#development">Development</a>
 </p>
 
 [![OpenHoot turns a spoken reply into a draft in Mail, removing filler words and adding punctuation.](docs/images/dictation.gif)](https://openhoot.ai/)
@@ -25,19 +25,28 @@
 
 ## Features
 
-- **Dictate at the cursor.** Write in English or Chinese. Turn on [live text](docs/guides/usage.md#live-text) to see a draft as you speak.
-- **Clean up speech locally.** Optional [polish](docs/guides/usage.md#polish) can fix punctuation and remove repeated words.
-- **Transcribe a call.** [Include system audio](docs/guides/usage.md#microphone-and-system-audio) to label speech from your microphone as `You` and other apps as `Them`.
-- **Give your agent a task.** Ask [Voice Assistant](#use-voice-assistant) to draft a reply, then refine it by voice.
+- **Dictate at the cursor.** Write an email, reply in a chat or take notes in English or Chinese. Turn on **Show live text** to see a draft beside the waveform as you speak. [Live text settings](docs/guides/usage.md#live-text)
+- **Clean up a rough sentence.** Local polish can fix punctuation and remove repeated words. Some polish models also accept your own editing instructions. [Polish settings](docs/guides/usage.md#polish)
+- **Transcribe both sides of a call.** Include system audio to capture the other side. When it contains speech, OpenHoot labels words from other apps `Them` and words from your microphone `You`. [System audio settings](docs/guides/usage.md#microphone-and-system-audio)
+- **Choose your speech and polish models.** Use the recommended pair for your language or reuse compatible models already on your Mac. [Speech models](#speech-models)
+- **Copy a past dictation.** Open **History** to copy a sentence you want to use again. Saved dictations stay on your Mac for up to 30 days. [Local data](docs/guides/usage.md#local-data)
+- **Give Codex or Claude Code a task.** Ask Voice Assistant to draft a reply. You can answer a follow-up by voice, review a proposed action or cancel the task as it runs. [Use Voice Assistant](#use-voice-assistant)
+
+## How it works
+
+OpenHoot captures audio from your microphone. A helper running on your Mac uses the installed speech model to turn that audio into text. The right <kbd>⌥ Option</kbd> key controls both modes by default.
+
+[![OpenHoot transcribes speech locally. Dictation can polish “meet me at at three” into “Meet me at three.” Voice Assistant asks Codex or Claude Code for a hiking checklist and takes follow-ups by voice.](docs/images/how-it-works.png)](docs/images/how-it-works.png)
+
+- **Tap or hold for Dictation.** OpenHoot pastes the text at your cursor after any local polish. If it can’t verify the destination field, it leaves a copy for you to paste.
+- **Double-tap for Voice Assistant.** OpenHoot hands the transcript to your signed-in agent. The agent can send the request and screen context to its provider. Follow its progress in **Tasks**.
 
 ## Install
 
-OpenHoot runs on **macOS 15 or later**. Open **Apple menu → About This Mac** to [check which chip you have](docs/guides/release-install.md#choose-a-build).
+Choose the stable download for your Mac (**macOS 15 or later**). Open **Apple menu → About This Mac** to [check which chip you have](docs/guides/release-install.md#choose-a-build).
 
-| Mac chip | Stable release |
-| --- | --- |
-| Apple silicon | [Download .dmg](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) |
-| Intel | [Download .dmg](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) |
+[![Download OpenHoot for Apple silicon (stable DMG)](docs/images/download-apple-silicon.svg)](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg)
+[![Download OpenHoot for Intel (stable DMG)](docs/images/download-intel.svg)](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg)
 
 Open the `.dmg` and drag `OpenHoot.app` into Applications. Or let [Homebrew](https://github.com/etoilee-ai/homebrew-tap) choose the right build for your Mac.
 
@@ -98,7 +107,7 @@ Answer follow-up questions by voice or in **Tasks**, where you can also check pr
 
 ## Privacy
 
-- **Dictation** and optional text cleanup work offline. History and diagnostics can contain private text. Check [what OpenHoot stores on your Mac](docs/guides/usage.md#local-data) before sharing an error report.
+- **Dictation** and optional polish work offline once their models are installed. History and diagnostics can contain private text. Check [what OpenHoot stores on your Mac](docs/guides/usage.md#local-data) before sharing an error report.
 - **Usage sharing** is optional. Preview and stable builds preselect it on the last setup screen. Sharing stays off until you finish setup or choose **Set up later**. Clear the checkbox to keep it off. [See what gets shared](docs/guides/usage.md#optional-usage-sharing).
 - **The website** counts visits and download requests without analytics cookies.
 
@@ -110,9 +119,11 @@ Answer follow-up questions by voice or in **Tasks**, where you can also check pr
 
 ## Development
 
-[Build from source](BUILD.md) to work on the [Mac app and its helper](docs/architecture/system.md). The [website](packages/website/README.md) runs independently.
-
-[Documentation](docs/README.md) · [Validation guide](docs/guides/validation.md) · [Contributing guide](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md)
+- **Build the Mac app.** Package `OpenHoot.app` with its helper or run a development build with `pnpm dev`. [Build guide](BUILD.md)
+- **Run the website.** Start the site independently with `pnpm dev:website`. [Website setup](packages/website/README.md#local-development)
+- **Find the code.** Locate the packages that handle audio capture, text insertion and agent tasks. [Workspace map](docs/architecture/system.md#workspace-layout) · [Documentation index](docs/README.md)
+- **Test a change.** Pick the checks for the files you edited, including any hands-on Mac tests. [Focused checks](CONTRIBUTING.md#run-focused-checks) · [Validation guide](docs/guides/validation.md)
+- **Contribute.** Submit a fix, open a bug report or report a security issue privately. [Contributing guide](CONTRIBUTING.md) · [Private security reports](SECURITY.md)
 
 ## License and credits
 
