@@ -2,21 +2,28 @@
 
 [OpenHoot](https://openhoot.ai) turns speech into text at the cursor on your Mac. Speech recognition and optional text cleanup run offline. Double-tap right ⌥ Option to ask Voice Assistant to do a task with Codex or Claude Code.
 
-[Download for Mac](https://openhoot.ai/download) · [Build from source](BUILD.md) · [User guide](docs/guides/usage.md) · [Contribute](CONTRIBUTING.md)
+[Download for Mac](#install) · [Build from source](BUILD.md) · [User guide](docs/guides/usage.md) · [Contribute](CONTRIBUTING.md)
 
 ## Install
 
-OpenHoot requires **macOS 15 or later**. On Apple silicon or Intel, [Homebrew](https://brew.sh/) installs the latest stable release.
+OpenHoot requires **macOS 15 or later**. Check **Apple menu → About This Mac** to [identify your Mac’s chip](docs/guides/release-install.md#choose-a-build).
+
+| Platform | Stable | Preview |
+| --- | :---: | :---: |
+| macOS (Apple silicon) | [`.dmg`](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) | [`.zip`](https://openhoot.ai/download/mac) |
+| macOS (Intel) | [`.dmg`](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) | — |
+
+Open the `.dmg` or extract the `.zip`, then drag `OpenHoot.app` into Applications.
+
+Or use the [Homebrew cask](https://github.com/etoilee-ai/homebrew-tap) to install the latest stable release for your Mac.
 
 ```sh
 brew install etoilee-ai/tap/openhoot
 ```
 
-To install manually, download a [stable DMG](docs/guides/release-install.md#choose-a-build) or the [Apple silicon preview](https://openhoot.ai/download) and drag `OpenHoot.app` into Applications.
+The first time you open OpenHoot from Applications, it checks your local cache and downloads any missing [recommended models](docs/guides/usage.md#first-launch) from Hugging Face.
 
-Launch OpenHoot from Applications. Releases with [automatic updates](docs/guides/release-install.md#update-or-switch-channels) check your installed channel at launch and daily. For older versions without automatic updates, install the latest release manually once. If you installed with [Homebrew](docs/guides/release-install.md#homebrew), quit OpenHoot and run `brew upgrade openhoot`.
-
-The app includes its speech engine. On first launch, OpenHoot checks installed models and the local Hugging Face cache. It automatically downloads missing recommended speech and polish models from Hugging Face. Setup shows read-only download progress. After setup, manage downloads in **Settings → AI models → Dictation**.
+[Verify a download](docs/guides/release-install.md#check-a-stable-download) · [Manage a Homebrew installation](docs/guides/release-install.md#homebrew) · [Update or switch channels](docs/guides/release-install.md#update-or-switch-channels)
 
 ![OpenHoot’s keyboard preview, speech model and macOS permissions on Try Dictation](docs/images/first-launch.png)
 
