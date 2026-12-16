@@ -23,53 +23,50 @@ that CI skips. Follow the [final verification steps](ci.md#final-verification) b
 
 ## Manual checks
 
-To repeat first launch with fresh Dev settings and macOS permissions, see [Test onboarding from the beginning](../../BUILD.md#test-onboarding-from-the-beginning). This resets every default Dev copy for your account.
-
 ### Inspect a Dev copy with the microphone disabled
 
-Build with `OPENHOOT_SIGN_IDENTITY=- bash scripts/build.sh`. The [verification script](../../scripts/verify/openhoot-verify.sh) launches its own copy in `output/verify/` with a temporary data directory, its own helper port and the microphone disabled. The verifier skips automatic model installation and keeps manual download requests separate from other Dev copies. All Dev copies still share macOS permissions and other preferences. Advancing onboarding or changing settings can affect other Dev copies.
+These four checks cover a routine Mac session. For onboarding, model settings or signal handling, see the [launch and quit options](#checks-for-specific-changes) before starting.
+
+The app running your shell needs macOS **Accessibility** permission. From the repository root, reuse a current OpenHoot Dev build or run `OPENHOOT_SIGN_IDENTITY=- bash scripts/build.sh`.
+
+The [verifier](../../scripts/verify/openhoot-verify.sh) launches a copy with a temporary data directory and its own helper port. It disables the microphone and skips automatic model downloads. Dev copies still share macOS permissions and preferences.
 
 ```sh
 verify=scripts/verify/openhoot-verify.sh
-OPENHOOT_VERIFY_ENV="HF_HUB_CACHE=$PWD/output/verify/empty-hub" bash "$verify" launch --menu-only
-bash "$verify" doctor
-bash "$verify" menu
+bash "$verify" launch --menu-only
 ```
 
-Check the process ID and port against [local diagnostics](../design/desktop/diagnostics.md). The empty cache path keeps this run separate from your Hugging Face cache. Choose **Window → Open main window** (or run `bash "$verify" menu "Open main window"`) and go to **Settings → AI models → Dictation**.
+1. **Launch.** Confirm the island appears, the main window stays closed and the previous app keeps focus.
+2. **Connection.** Run `bash "$verify" doctor`. Match the `ESTABLISHED` connection in `app socket` to the port in `core listens on`. Note that port for the exit check.
+3. **Window menu.** Run `bash "$verify" menu "Open main window"`. Confirm the main window comes to the front.
+4. **Quit.** Run `bash "$verify" menu "Quit OpenHoot"`, then `bash "$verify" wait-exit 30` to wait for both processes. Check that the port is free. In the directory printed by `bash "$verify" path home`, confirm that `logs/session.json` is gone and the [app log](../design/desktop/logging.md#local-retention) in `logs/app/` contains `app.stopped`.
 
-1. Choose **English**. Check for **Automatic selection** and a download size. With an empty library, confirm the status reads **Models selected. Download to start dictating.** Model names and both pickers should be hidden.
-2. Expand **Advanced…** and compare **Speech model** and **Polish model** with the [recommended pair](usage.md#speech-models). Switch to **Chinese** and confirm both choices change. Open **Show more** and dismiss it. No download should start.
-3. In **Polish model**, choose **Show more → Turn off polish**. Check for **Custom**, then click **Restore automatic**. Confirm Chinese stays selected and both models return to automatic selection.
-4. Turn polish off again. Switch to English and back to Chinese. Confirm both languages use automatic selection and the previous manual choice stays cleared.
+**Check the exit before cleanup.** Finish with `bash "$verify" cleanup` even if a check fails. Use it only on your own run. It stops any remaining processes for that copy and removes the temporary directory. Keep logs and snapshots in `output/verify/evidence/` private.
 
-```sh
-bash "$verify" menu "Quit OpenHoot"
-bash "$verify" wait-exit 30
-bash "$verify" cleanup
-```
+### Checks for specific changes
 
-Confirm that both processes exit, the port is free, `logs/session.json` is gone and the final app log contains `app.stopped`. To test termination by signal, use `stop` instead of the menu command on a fresh run. `cleanup` removes that run’s copy and retains logs and any snapshots under `output/verify/evidence/`. Keep evidence private. Use `bash "$verify" help` for other commands.
+- **Onboarding.** Use `bash "$verify" launch` on a fresh run. [Setup](../design/desktop/onboarding.md#three-steps) opens at the saved step. Avoid advancing it or changing shared preferences. Reserve a [full reset](../../BUILD.md#test-onboarding-from-the-beginning) for testing a fresh install. It resets permissions and settings for every default Dev copy on your account.
+- **Model settings.** Prefix the launch command with `OPENHOOT_VERIFY_ENV="HF_HUB_CACHE=$PWD/output/verify/empty-hub"` to isolate the model cache. In **Settings → AI models → Dictation**, inspect only the affected controls. Expand **Advanced…** for the [model pickers](usage.md#download-in-openhoot). Check that the menus fit and that opening them starts no download.
+- **Signal handling.** On a fresh run, use `bash "$verify" stop` to send SIGTERM to the app in place of the menu quit. Check the same exit conditions before cleanup.
 
 ### Test physical input and local inference
 
-Quit the verifier and save any work in the [Dev app](../../BUILD.md#daily-development). On a test Mac with compatible models installed, build while connected so the build can fetch any missing dependencies.
+Use a test Mac for the cases below that apply to your change. Finish the verifier run first. Save your work in the [Dev app](../../BUILD.md#daily-development) before rebuilding. For offline dictation, install compatible models and build while connected.
 
 ```sh
 OPENHOOT_ENV=dev bash scripts/build.sh --stop-running-app
 ```
 
-Disconnect the network, then run `open -n output/OpenHoot.app`. On a test Mac running setup for the first time, check that clicking the speech model status leaves setup unchanged. Then check each step.
+Disconnect the network for offline checks, then run `open -n output/OpenHoot.app`.
 
-1. In **Try Dictation**, tap and hold right ⌥ Option before granting access. The instructions should explain how to start and stop speaking. Only the matching key on the keyboard should turn blue. Check that it returns to white on release or focus loss. Expect a single macOS microphone prompt. Decline, then press again to open the microphone pane directly. Grant access and check that setup stays on step one without opening Accessibility. Click **Open Accessibility settings** or press the shortcut again to open that pane. Change the shortcut, test the new binding, then choose **Reset**. Repeat at the minimum window size. The permission rows should show status. Verify that the main button offers **Allow microphone** and then **Open Accessibility settings** for missing permissions. Check that **Continue** appears once both permissions are active, even without practice.
-2. On **Voice Assistant**, check all three demo choices. Double-tap the shortcut and verify that it opens Screen & System Audio Recording once. While waiting for a grant, verify that setup still offers **Open screen recording settings**. Confirm that dropping the app into the list alone cannot advance setup. Control-click **Open screen recording settings** after a visit without a grant. Choose **Request again…** and cancel the confirmation. Verify that the original button still opens System Settings and setup remains on step 2. Turn on OpenHoot and confirm any macOS prompt. If you see **Reopen to apply**, verify that it reopens step 2 and rechecks access. **Continue** should appear only when all three permissions are active.
-3. Choose **Back** and check that existing grants let you continue without another prompt. On the subscription step, confirm that OpenHoot Dev has no usage sharing checkbox. Choose **Set up later**. If no agent is signed in, check that Home lists the missing subscription. If you revoke a permission on the test Mac after setup, check that **Home → Finish setting up** offers to restore it. Restore access before testing dictation.
+- **Keyboard and microphone.** In **Try Dictation**, tap and hold right ⌥ Option. Check that the matching key lights up and clears on release or focus loss. Test a custom shortcut and restore it. On first use, expect one microphone prompt. After denial, the next press should open microphone settings. Granting access should leave step 1 open until you request Accessibility.
+- **Screen recording.** On **Voice Assistant**, double-tap the shortcut. Dropping the app into System Settings alone must leave **Continue** unavailable. Before granting access, Control-click **Open screen recording settings**, choose [**Request again…**](../design/desktop/accessibility.md) and cancel. Verify the button still opens settings. Grant access and choose **Reopen to apply** if prompted. Check that step 2 requires all three permissions before you can continue.
+- **Permission recovery.** Go back and confirm existing grants persist without new prompts. After setup, revoke a permission and verify **Home → Finish setting up** offers to restore it. Restore access before dictating.
+- **Login.** Check **Settings → General → Launch OpenHoot at login** against macOS Login Items, including any approval request. Turn it off, relaunch and verify it stays off. Restore the original setting.
+- **Offline dictation.** Dictate sample text into TextEdit with polish on and off. Check that speech still works without polish. When changing installed models, test again after **Restore automatic**. Relaunch and check the saved text. Use a network monitor if you need evidence of outbound traffic.
+- **System audio.** With permission, test [microphone and system audio](usage.md#microphone-and-system-audio) together and check the **You** and **Them** labels.
 
-On a new installation, check **Settings → General → Launch OpenHoot at login**. Expect the switch to be on if registration succeeded. If macOS requires approval, look for instructions to open Login Items. Turn the switch off, quit and reopen OpenHoot, and verify it stays off. Restore the original setting.
-
-Check that the speech badge stays ready when polish is unavailable. Under **Settings → AI models → Dictation → Advanced…**, choose a different installed **Speech model** and **Polish model**. Verify dictation in TextEdit with polish on and off. Click **Restore automatic** and check both choices before dictating again. Test system audio separately with permission. Quit, reopen and inspect the saved text. Use a network monitor if the test requires evidence of outbound connection behavior.
-
-Record the app revision, CPU architecture, language, model variant and which checks actually ran. A fixture cannot establish microphone quality, visible window behavior, successful inference on a particular model or Gatekeeper acceptance of a distributed build.
+Report what you ran, the revision, CPU architecture, language and model variant. Record visible UI, microphone, inference and Gatekeeper results separately.
 
 ## Public website and releases
 
