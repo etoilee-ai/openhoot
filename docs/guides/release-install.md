@@ -6,12 +6,12 @@ OpenHoot runs on **macOS 15 or later**. The download includes the app and its Sw
 
 Open Apple menu → **About This Mac**. A **Chip** entry such as Apple M2 means Apple silicon. An Intel **Processor** uses the Intel build.
 
-| Mac | Stable | Preview |
-| --- | --- | --- |
-| Apple silicon (`arm64`) | [DMG](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) | [DMG](https://openhoot.ai/download/mac) |
-| Intel (`x64`) | [DMG](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) | Unavailable |
+| Mac | Stable installer |
+| --- | --- |
+| Apple silicon (`arm64`) | [Download DMG](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) |
+| Intel (`x64`) | [Download DMG](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) |
 
-The [OpenHoot website](https://openhoot.ai/download) offers the Apple silicon preview. For the exact revision described here, [build from source](../../BUILD.md).
+The [OpenHoot download page](https://openhoot.ai/download) also offers the stable DMG for Apple silicon. To run a specific source revision, [build from source](../../BUILD.md).
 
 **Earlier downloads.** Older packages may contain an app with a different name. Keep its data in place and follow the instructions included with that version.
 
@@ -31,7 +31,7 @@ This command adds the [OpenHoot Homebrew tap](https://github.com/etoilee-ai/home
 - To remove the app and keep your data in `~/.openhoot`, run `brew uninstall openhoot`.
 - To install again while the tap is configured and the cask is trusted, run `brew install openhoot`.
 
-The download URL follows the latest release, so the cask has no fixed SHA-256 checksum. To [verify a checksum](#check-a-stable-download) before installation, use a versioned DMG instead.
+The download URL follows the latest stable release, so the cask has no fixed SHA-256 checksum. To [verify a checksum](#check-a-stable-download) before installation, use a versioned DMG instead.
 
 ### DMG or ZIP
 
@@ -45,7 +45,7 @@ Packaged builds of `OpenHoot.app` keep [settings, models and records](usage.md#l
 
 ## Check a stable download
 
-[GitHub Releases](https://github.com/etoilee-ai/openhoot/releases) provides versioned downloads for releases published in this repository, matching `.sha256` files and a `release.json` file that identifies the build. A SHA-256 checksum lets you check that an archive matches the published file.
+The [latest stable release on GitHub](https://github.com/etoilee-ai/openhoot/releases/latest) includes versioned downloads, matching `.sha256` files and a `release.json` file that identifies the build. A SHA-256 checksum lets you check that an archive matches the published file.
 
 Download the archive and its matching checksum from **the same release**. In the folder containing both files, run the command for your download. For example, for an Apple silicon DMG named `openhoot-macos-arm64.dmg`, run the following.
 
@@ -65,7 +65,7 @@ Releases with automatic updates check at launch and daily while OpenHoot is runn
 
 When the sidebar shows **A new version is ready**, choose **Restart to Update** or use the **Later** close button. To install a deferred update, go to **Settings → General** and choose **Restart Now** beside **Version**. When possible, Sparkle installs the update the next time you quit. Closing the window leaves the app running.
 
-An update stays on the installed channel and CPU architecture. To switch between stable and preview on Apple silicon, [download the other build](#choose-a-build), quit OpenHoot and replace the app in Applications. Intel Macs use the stable channel.
+Automatic updates stay on the installed channel and CPU architecture. If you have a preview on Apple silicon, [download the stable DMG](#choose-a-build), quit OpenHoot and replace the app in Applications to switch to stable. Intel Macs use the stable channel.
 
 Update checks contact the distribution host even when usage sharing is off. They send no system profile, recordings, transcripts, task content or logs. Dictation and polish still work offline with installed models.
 

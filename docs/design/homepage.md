@@ -5,7 +5,7 @@ The [OpenHoot website](https://openhoot.ai) runs independently of the Mac app. S
 ## Pages
 
 - [Home](../../packages/website/app/page.tsx) presents the demo, language picker and navigation. Use the bundled fonts, honor reduced motion and keep the page usable at narrow widths.
-- [Download](../../packages/website/app/download/) uses [mac-download.ts](../../packages/website/lib/mac-download.ts) to check the Apple silicon preview DMG with a five-second timeout. If the installer is unavailable, the page offers a retry and `/download/mac` returns 503. Otherwise both routes use the same DMG. Only the page reads the Sparkle feed for an optional version label.
+- [Download](../../packages/website/app/download/) uses [mac-download.ts](../../packages/website/lib/mac-download.ts) to check the stable Apple silicon DMG on `updates.openhoot.ai` with a five-second timeout. If the installer is unavailable, the page offers a retry and `/download/mac` returns 503. Neither route falls back to a preview. Only the page reads the Sparkle feed for an optional version label.
 - The [privacy notice](../../packages/website/app/privacy/page.tsx) and [terms](../../packages/website/app/terms/page.tsx) share the site navigation.
 
 [Website checks](../../packages/website/README.md#verify-changes) · [Manual installation](../guides/release-install.md)

@@ -1,7 +1,17 @@
-const PREVIEW_BASE = "https://updates-dev.openhoot.ai";
+const STABLE_ORIGIN = "https://updates.openhoot.ai";
 const TIMEOUT_MS = 5000;
 
 export type MacBuild = { url: string; version?: string };
+
+/** Public downloads always use the stable feed. Local development can use a loopback server. */
+function downloadOrigin() {
+  const base = process.env.OPENHOOT_DOWNLOAD_BASE_URL;
+  if (!process.env.VERCEL && base && URL.canParse(base)) {
+    const url = new URL(base);
+    if (url.protocol === "http:" && url.hostname === "127.0.0.1") return url.origin;
+  }
+  return STABLE_ORIGIN;
+}
 
 /** The release job replaces the fixed DMG before publishing the Sparkle feed.
  * Hide the version during that gap or when its freshness cannot be established. */
@@ -18,16 +28,7 @@ async function versionLabel(directory: string, options: RequestInit) {
 /** Check the Apple silicon installer without transferring the image through the website.
  * The Sparkle feed can supply a display version only. Its archive links are for in-app updates. */
 export async function latestMacBuild({ includeVersion = false } = {}): Promise<MacBuild> {
-  const base = new URL(process.env.OPENHOOT_DOWNLOAD_BASE_URL ?? PREVIEW_BASE);
-  if (
-    !["https:", "http:"].includes(base.protocol) ||
-    base.username ||
-    base.password ||
-    base.search ||
-    base.hash
-  )
-    throw new Error("Invalid download base URL");
-  const directory = `${base.href.replace(/\/+$/, "")}/macos/arm64/`;
+  const directory = `${downloadOrigin()}/macos/arm64/`;
   const url = `${directory}openhoot-macos-arm64.dmg`;
   const options = {
     cache: "no-store",

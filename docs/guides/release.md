@@ -32,9 +32,9 @@ manual publication. The owner can pause scheduled promotion independently.
 
 ### Merge previews
 
-A merge preview skips GitHub publication. The configured distribution host receives the Apple
-silicon package. The public download page reads the preview feed. Only stable releases trigger
-the team notification.
+A merge preview skips GitHub publication. The preview feed delivers the Apple silicon package
+to existing preview installations. The public website serves the stable Apple silicon DMG
+and reads the stable feed for its version label. Only stable releases trigger the team notification.
 
 Release runs use one lock per channel. Each lock is shared with retries of earlier workflows
 because a retry uses the workflow from its original commit.
