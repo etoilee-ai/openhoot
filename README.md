@@ -5,8 +5,8 @@
 <h1 align="center">OpenHoot</h1>
 
 <p align="center">
-  <strong>Offline dictation for Mac, no account required.</strong><br>
-  Tap right <kbd>⌥ Option</kbd> to type with your voice. Double-tap to give Codex or Claude Code a task.
+  <strong>Between Thinking and Doing, Just Speak.</strong><br>
+  Dictation and Voice Assistant for Mac. Free forever and open source.
 </p>
 
 <p align="center">
@@ -16,16 +16,15 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-[![OpenHoot turns a spoken reply into a draft in Mail, removing filler words and adding punctuation.](docs/images/dictation.gif)](https://openhoot.ai/)
+[![OpenHoot demo showing a voice request to message Priya and schedule a meeting, a dictated email reply, and a voice command to cut a video clip.](docs/images/openhoot-demo.gif)](https://openhoot.ai/)
 
 <p align="center">
-  <em>Scripted dictation example.</em>
-  <a href="https://openhoot.ai/">Watch&nbsp;the&nbsp;full&nbsp;demo</a>
+  <a href="https://openhoot.ai/#how">Explore the interactive demo</a>
 </p>
 
 ## Features
 
-- **Dictate at the cursor.** Write in English or Chinese. Turn on [live text](docs/guides/usage.md#live-text) to see a draft as you speak.
+- **Dictate at the cursor.** Write offline in English or Chinese without an account. Turn on [live text](docs/guides/usage.md#live-text) to see a draft as you speak.
 - **Clean up speech locally.** Optional [polish](docs/guides/usage.md#polish) can fix punctuation and remove repeated words.
 - **Transcribe a call.** [Include system audio](docs/guides/usage.md#microphone-and-system-audio) to label speech from your microphone as `You` and other apps as `Them`.
 - **Give your agent a task.** Ask [Voice Assistant](#use-voice-assistant) to draft a reply, then refine it by voice.
