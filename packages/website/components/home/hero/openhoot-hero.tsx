@@ -11,9 +11,9 @@ import {
   useState,
 } from "react";
 import { headline, privacyCopy } from "../../../lib/home/copy";
+import { OpenHootIcon } from "../../site/openhoot-icon";
 import {
   AppleGlyph,
-  EchoMark,
   NAV_COPY,
   SiteFoot,
   SiteNav,
@@ -1186,7 +1186,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
         <PageGrain />
         {/* whose page this is, over the key for as long as the key is up; it adds no time to the opening */}
         <div className="vh-brandmark" aria-hidden="true">
-          <EchoMark lit />
+          <OpenHootIcon size={38} />
           <span className="vh-wordmark">
             OpenHoot
             <i />
@@ -1263,7 +1263,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                       <b>{app}</b>
                     </div>
                     <div className="vh-menu-r">
-                      <EchoMark />
+                      <OpenHootIcon size={20} />
                       <span>9:41</span>
                     </div>
                   </div>
@@ -2966,7 +2966,7 @@ function Lesson({ scene, card }: { scene: Scene; card?: LessonKind }) {
               <div className="vh-mini-island">
                 <div className="vh-mini-island-in">
                   <p className="vh-mini-head">
-                    <EchoMark />
+                    <OpenHootIcon size={18} />
                     <span className="is-busy">Send this reply to Sam?</span>
                     <span className="is-done">Sent · Added to Calendar</span>
                   </p>
@@ -3030,7 +3030,7 @@ function Lesson({ scene, card }: { scene: Scene; card?: LessonKind }) {
               <div className="vh-mini-island">
                 <div className="vh-mini-island-in">
                   <p className="vh-mini-head">
-                    <EchoMark />
+                    <OpenHootIcon size={18} />
                     <span className="is-busy">Working on it</span>
                     <span className="is-done">2 things done</span>
                   </p>

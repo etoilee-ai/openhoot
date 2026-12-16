@@ -205,10 +205,16 @@ package struct MainWindowView: View {
         }
     }
 
+    // Keep the sidebar aligned with the navigation icons, without the Dock tile or Preview badge.
+    private static let brandMark: NSImage =
+        DesktopRuntime.brandMarkURL.flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 10) {
-                EchoMark(size: 28)
+                Image(nsImage: Self.brandMark)
+                    .resizable().interpolation(.high).scaledToFit()
+                    .frame(width: 28, height: 28).accessibilityHidden(true)
                 Text("OpenHoot").font(.system(size: 16, weight: .bold))
             }.padding(.horizontal, 10).padding(.bottom, 16).padding(.top, 50)
             // In a short window the task list and the sections below it scroll; the list itself

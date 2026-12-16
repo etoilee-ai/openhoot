@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="packages/website/app/icon.svg" width="88" height="88" alt="">
+  <img src="assets/brand/svg/mark.svg" width="88" height="88" alt="">
 </p>
 
 <h1 align="center">OpenHoot</h1>

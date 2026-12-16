@@ -8,6 +8,7 @@ The [pnpm workspace](../../pnpm-workspace.yaml) coordinates all four packages. O
 
 | Directory | Responsibility |
 | --- | --- |
+| [assets/brand](../../assets/brand/) | Shared SVG artwork for the Mac app, local diagnostics, website and README, plus the Mac icons for each channel |
 | [packages/desktop](../../packages/desktop/README.md) | Mac windows, system integration, helper client, [bundle assets](../../packages/desktop/app/) and packaging |
 | [packages/core](../../packages/core/README.md) | Local speech and polish, capture, storage, agent execution, protocol and helper entry point |
 | [packages/connectors](../../packages/connectors/README.md) | Mac control and temporary access for a single task |
@@ -16,6 +17,12 @@ The [pnpm workspace](../../pnpm-workspace.yaml) coordinates all four packages. O
 | [tests](../../tests/) | Unit suites, offline fixtures and package checks |
 
 Run [scripts/lib/swift.sh](../../scripts/lib/swift.sh) from the repository root. Keep native products under `output/` and website builds under `packages/website/.next/`. [Build instructions](../../BUILD.md)
+
+### Brand artwork
+
+Edit the white tile in [icon.svg](../../assets/brand/svg/icon.svg). For the [transparent mark](../../assets/brand/svg/mark.svg), remove the outer white path and use `viewBox="92 92 840 840"` to trim the margin. Keep the owl and waveform identical. The website builds [static routes](../../packages/website/app/brand/) from these SVG files. The Mac build copies both into the app so it can run away from the checkout.
+
+For the [Mac icons](../../assets/brand/), export the full 1024 × 1024 tile on opaque white and let Icon Composer apply the system mask. Keep the red Preview badge on the [preview and development icon](../../assets/brand/AppIcon-Preview.icns) only. The [package check](../../tests/OpenHootPackageSmoke/main.swift) compares the bundled artwork with the shared files.
 
 ## One dictation
 

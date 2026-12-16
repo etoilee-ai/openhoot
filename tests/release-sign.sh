@@ -297,6 +297,12 @@ echo 'PASS archive provenance: missing, stale, dirty, explicit mismatch and move
   require_build_source_state "$commit" "$state"
   printf edited >> 'untracked source.txt'
   assert_fails require_build_source_state "$commit" "$state"
+  mkdir brand-a brand-b
+  ln -s brand-a Brand
+  state=$(build_source_state)
+  require_build_source_state "$commit" "$state"
+  ln -sfn brand-b Brand
+  assert_fails require_build_source_state "$commit" "$state"
   capture_build_source_state
   [ "$BUILD_DIRTY" = true ] || fail 'Dirty capture reported clean'
   # Simulate an editor save between the initial fingerprint and dirty observation.

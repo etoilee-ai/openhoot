@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
-import { brandBackground, echoMarkUri } from "../lib/brand-mark";
+import { openHootIconUri } from "../lib/brand-mark";
 import { headline as lines, title } from "../lib/home/copy";
 import { pixelHeadlineSvg } from "../lib/home/pixel-headline";
 
@@ -22,9 +22,10 @@ const headlineWidth = 1000;
 const font = (file: string) => readFile(join(process.cwd(), "assets/fonts", file));
 
 export default async function OpenGraphImage() {
-  const [regular, semibold] = await Promise.all([
+  const [regular, semibold, icon] = await Promise.all([
     font("poppins-400-latin.ttf"),
     font("poppins-600-latin.ttf"),
+    openHootIconUri(),
   ]);
   return new ImageResponse(
     <div
@@ -33,7 +34,7 @@ export default async function OpenGraphImage() {
         height: "100%",
         display: "flex",
         flexDirection: "column",
-        background: brandBackground,
+        background: "#131209",
         backgroundImage:
           "radial-gradient(ellipse 70% 55% at 50% 118%, rgba(84, 120, 255, 0.34), rgba(84, 120, 255, 0) 70%)",
         padding: "64px 72px",
@@ -42,7 +43,7 @@ export default async function OpenGraphImage() {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-        <img src={echoMarkUri} width={44} height={44} alt="" />
+        <img src={icon} width={44} height={44} alt="" />
         <div style={{ display: "flex", fontSize: 36, fontWeight: 600 }}>
           OpenHoot<span style={{ color: "#ffffff" }}>.</span>
         </div>

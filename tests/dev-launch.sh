@@ -5,8 +5,9 @@ cd "$(dirname "$0")/.."
 mkdir -p output
 fixture=$(mktemp -d "$PWD/output/dev-launch-test.XXXXXX")
 trap 'rm -rf "$fixture"' EXIT
-mkdir -p "$fixture/scripts/lib" "$fixture/packages/desktop/scripts" "$fixture/bin"
+mkdir -p "$fixture/scripts/lib" "$fixture/packages/desktop/scripts" "$fixture/bin" "$fixture/assets/brand"
 cp LICENSE "$fixture/LICENSE"
+cp assets/brand/AppIcon-{Preview,Stable}.icns "$fixture/assets/brand/"
 cp scripts/{dev,build}.sh "$fixture/scripts/"
 cp scripts/lib/{package-provenance.sh,build-info.mjs,dev-session.mjs,dev-build.sh} "$fixture/scripts/lib/"
 cp packages/desktop/scripts/build.sh "$fixture/packages/desktop/scripts/"
@@ -70,7 +71,7 @@ chmod +x "$fixture/bin/open" "$fixture/bin/codesign"
   cd "$fixture"
   git init -q
   printf '%s\n' '/output/' '/products/' '/bin/' '/verify-*' '/steps' '/identity' '/args' '/build.log' > .gitignore
-  git add .gitignore LICENSE scripts packages
+  git add .gitignore LICENSE assets scripts packages
   git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
     -c core.hooksPath=/dev/null commit -qm 'Local launcher fixture' -m 'Agent: Codex'
 )
@@ -137,6 +138,7 @@ resources="$fixture/output/OpenHoot.app/Contents/Resources"
 plist="$fixture/output/OpenHoot.app/Contents/Info.plist"
 test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = 'OpenHoot Dev'
 test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = OpenHoot
+cmp assets/brand/AppIcon-Preview.icns "$resources/AppIcon.icns"
 cmp LICENSE "$resources/licenses/OpenHoot-LICENSE.txt"
 framework="$fixture/output/OpenHoot.app/Contents/Frameworks/Sparkle.framework"
 for binary in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
@@ -216,6 +218,10 @@ for target in OPENHOOT_ENV=preview OPENHOOT_ENV=prod CI=true CI=1; do
   assert_identities - -
   test "$(plutil -extract CFBundleName raw -o - "$plist")" = OpenHoot
   test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = OpenHoot
+  case "$target" in
+    OPENHOOT_ENV=prod) cmp assets/brand/AppIcon-Stable.icns "$resources/AppIcon.icns" ;;
+    *) cmp assets/brand/AppIcon-Preview.icns "$resources/AppIcon.icns" ;;
+  esac
 done
 run_entry scripts/build.sh CI=true OPENHOOT_ENV=dev OPENHOOT_DEV_TEST_SIGN_FAIL=1
 assert_identities - -

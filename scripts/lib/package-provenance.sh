@@ -5,7 +5,12 @@ build_source_state() {
     git status --porcelain
     git diff --binary HEAD
     git ls-files --others --exclude-standard -z | while IFS= read -r -d '' path; do
-      git hash-object --no-filters -- "$path" || return 1
+      if [ -L "$path" ]; then
+        # Fingerprint the link itself, including links to shared resource directories.
+        readlink "$path" | git hash-object --stdin || return 1
+      else
+        git hash-object --no-filters -- "$path" || return 1
+      fi
     done
   } | shasum -a 256 | cut -d ' ' -f 1
 }

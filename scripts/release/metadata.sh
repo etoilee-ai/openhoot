@@ -6,6 +6,7 @@ release_fail() { echo "$*" >&2; exit 1; }
 # Keep identical to `on.push.paths` in .github/workflows/release.yml (checked by tests/release-plan.sh).
 # shellcheck disable=SC2034 # read by the scripts that source this file
 RELEASE_APP_PATHS=(
+  'assets/brand/**'
   'packages/core/**' 'packages/connectors/**' 'packages/desktop/**'
   '!packages/core/README.md' '!packages/connectors/README.md' '!packages/desktop/README.md'
   LICENSE Package.swift Package.resolved

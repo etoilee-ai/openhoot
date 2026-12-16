@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -150,6 +151,35 @@ test("the public site has no console, accounts, legacy telemetry or management r
   assert.equal(result.status, 404);
 });
 
+test("the site serves the OpenHoot icon, browser and home screen icons, and share card", async () => {
+  const html = await (await fetch(origin)).text();
+  assert.match(html, /<img [^>]*src="\/brand\/mark\.svg"/);
+  assert.match(html, /<link rel="icon"[^>]*href="\/brand\/icon\.svg"/);
+  for (const file of ["icon", "mark"]) {
+    const icon = await fetch(origin + `/brand/${file}.svg`);
+    assert.equal(icon.status, 200);
+    assert.match(icon.headers.get("content-type"), /^image\/svg\+xml/);
+    const svg = await icon.text();
+    const source = new URL(`../../assets/brand/svg/${file}.svg`, import.meta.url);
+    assert.equal(svg, await readFile(source, "utf8"));
+    assert.match(svg, /<svg\b[^>]*viewBox=/);
+    assert.doesNotMatch(svg, /<image\b|data:image\//);
+  }
+  for (const [image, width, height] of [
+    [html.match(/<link rel="apple-touch-icon"[^>]*href="([^"]+)"/)?.[1], 180, 180],
+    [html.match(/property="og:image" content="([^"]+)"/)?.[1], 1200, 630],
+  ]) {
+    assert.ok(image, `Missing ${width}×${height} image`);
+    const { pathname, search } = new URL(image, origin);
+    const response = await fetch(origin + pathname + search);
+    assert.equal(response.status, 200, image);
+    assert.match(response.headers.get("content-type"), /^image\/png/);
+    const png = Buffer.from(await response.arrayBuffer());
+    assert.equal(png.readUInt32BE(16), width, image);
+    assert.equal(png.readUInt32BE(20), height, image);
+  }
+});
+
 test("the homepage distinguishes offline dictation from the scripted Voice Assistant demo", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
@@ -296,6 +326,7 @@ test("missing pages link back to OpenHoot", async () => {
   assert.equal(response.status, 404);
   const html = await response.text();
   assert.match(html, /Back to OpenHoot/);
+  assert.match(html, /<img [^>]*src="\/brand\/mark\.svg"/);
 });
 
 test("Privacy and Terms are public static pages linked from the homepage", async () => {

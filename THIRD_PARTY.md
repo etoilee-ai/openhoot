@@ -52,10 +52,10 @@ The maintainers confirmed the following distribution scope.
 
 ### Website artwork
 
-The [two wallpapers](packages/website/public/hero/) and [OpenHoot quotation mark](packages/website/public/brand/mark.svg) introduced in the website redesign may be published with the source and displayed on the website and its built copies. This includes the [mark drawn in code](packages/website/lib/brand-mark.ts), [site icon](packages/website/app/icon.svg), [home screen icon](packages/website/app/apple-icon.tsx) and [link preview](packages/website/app/opengraph-image.tsx) shown when sharing links to the project.
+The [two wallpapers](packages/website/public/hero/) and [OpenHoot owl](assets/brand/svg/mark.svg) may be published with the source and displayed on the website and its built copies. The owl also appears in the [home screen icon](packages/website/app/apple-icon.tsx) and [link preview](packages/website/app/opengraph-image.tsx).
 
 ### Mac icons
 
-The default icons may be published with the source and distributed with builds of the app that use them. [Stable builds](packages/desktop/app/Resources/AppIcon-Stable.icns) use the original blue dot icon without a badge. [Preview and development builds](packages/desktop/app/Resources/AppIcon-Preview.icns) use the icon with the red Preview badge.
+The default icons may be published with the source and distributed with builds of the app that use them. [Stable builds](assets/brand/AppIcon-Stable.icns) use a winking blue-violet owl with a white waveform and an orange beak. [Preview and development builds](assets/brand/AppIcon-Preview.icns) add a red Preview badge.
 
 Including these assets does not imply that OpenHoot published or endorsed a build. For original attribution or separate use in another product or brand, [contact the maintainers](mailto:contact@openhoot.ai) to confirm the applicable rights.
