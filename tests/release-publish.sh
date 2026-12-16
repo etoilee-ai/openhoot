@@ -73,6 +73,10 @@ if grep -qx -- '--prerelease' "$WORK/gh.log"; then
   exit 1
 fi
 grep -qx "$PWD/assets/openhoot-macos-x64.zip" "$WORK/gh.log"
+# Homebrew downloads these exact filenames from GitHub's latest stable release.
+for arch in arm64 x64; do
+  grep -Fxq "$PWD/assets/openhoot-macos-$arch.dmg" "$WORK/gh.log"
+done
 grep -Fq '[OpenHoot 2026.11.2 (stable), build 217]' "$GITHUB_STEP_SUMMARY"
 # A newer stable does not block the older preview run; a newer preview does.
 printf '[]\n' > "$WORK/releases.json"

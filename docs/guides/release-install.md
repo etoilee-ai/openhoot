@@ -17,6 +17,24 @@ The [OpenHoot website](https://openhoot.ai/download) offers the Apple silicon pr
 
 ## Install
 
+### Homebrew
+
+[Homebrew](https://brew.sh/) selects the DMG for your Mac from the [latest stable release](https://github.com/etoilee-ai/openhoot/releases/latest), even when you run this command from the notes for a preview or an older release.
+
+```sh
+brew install etoilee-ai/tap/openhoot
+```
+
+This command adds the [OpenHoot Homebrew tap](https://github.com/etoilee-ai/homebrew-tap) and [trusts only the OpenHoot cask](https://docs.brew.sh/Tap-Trust#installing-from-a-tap). Launch OpenHoot from Applications to [finish setup](https://github.com/etoilee-ai/openhoot/blob/main/docs/guides/usage.md#first-launch).
+
+- To update through Homebrew, quit OpenHoot and run `brew upgrade openhoot`. A general `brew upgrade` skips casks marked `latest` by default.
+- To remove the app and keep your data in `~/.openhoot`, run `brew uninstall openhoot`.
+- To install again while the tap is configured and the cask is trusted, run `brew install openhoot`.
+
+The download URL follows the latest release, so the cask has no fixed SHA-256 checksum. To [verify a checksum](#check-a-stable-download) before installation, use a versioned DMG instead.
+
+### DMG or ZIP
+
 Use these steps only for a DMG or ZIP containing `OpenHoot.app`.
 
 1. Choose **OpenHoot → Quit OpenHoot** to quit the running copy. Closing the window keeps OpenHoot running.
@@ -58,7 +76,7 @@ run that built the app. Check the commit on the run page because different revis
 artifact name. [PRs without native changes](ci.md#pull-request-checks) can skip packaging.
 
 1. Sign in to GitHub with read access to the repository that ran **Checks**. Under **Artifacts**, download and extract `openhoot-macos-arm64`.
-2. Follow the [installation steps](#install) with `openhoot-macos-arm64.zip` inside, replacing your previous test copy of OpenHoot.
+2. Follow the [ZIP installation steps](#dmg-or-zip) with `openhoot-macos-arm64.zip` inside, replacing your previous test copy of OpenHoot.
 3. In **Settings → General → Build information**, compare **Commit** with `commit` in the `.zip.build.json` file next to the archive.
 
 For Intel, use the stable download above or [build from source](../../BUILD.md) on an Intel Mac
