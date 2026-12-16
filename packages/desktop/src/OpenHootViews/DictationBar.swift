@@ -123,6 +123,12 @@ struct DictationBarView: View {
                 Waveform(
                     meter: meter, active: true, weak: model.quiet(at: now),
                     listening: model.kind != .input)
+                if model.voiceListening {
+                    Text(L10n.text("正在听", "Listening"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .fixedSize()
+                }
                 if let caption {
                     CapsuleTranscript(text: caption)
                         .transition(.asymmetric(insertion: .opacity, removal: .identity))

@@ -347,3 +347,191 @@ struct ActivityOverlayDetailTests {
         #expect(!model.pointerInside)
     }
 }
+
+extension ActivityOverlayDetailTests {
+    private func voice(_ id: String = "v", revision: Int = 1, reply: String? = nil) -> TaskSnapshot {
+        var item = task(id, seq: 100 + revision, reply == nil ? .running : .done)
+        item.session = .init(executor: "openhoot", id: "room")
+        item.title = "A spoken request"
+        item.revision = revision
+        item.summary = reply
+        item.detail = reply
+        item.resultMode = reply == nil ? nil : .text
+        return item
+    }
+
+    @Test func voiceIslandKeepsOldRecordsInTasksWithoutTabsOrQueuedDispatches() throws {
+        let model = model()
+        model.setConnected(true)
+        model.setCapturing(true)
+        model.apply(.taskArchived(task("old", seq: 1, .done)))
+        model.apply(.taskArchived(voice("previous", reply: "Earlier reply")))
+        #expect(model.islandTasks.map(\.id) == ["previous"])
+        var state = CoreState.initial
+        state.capture = .on
+        state.voiceSession = .init(id: "room", captureID: "mic")
+        model.apply(.state(state))
+        #expect(model.islandTasks.isEmpty && model.glance == nil)
+        var sounds: [Cue] = []
+        model.onCue = { sounds.append($0) }
+        var turn = voice()
+        model.apply(.task(turn))
+        model.apply(.cue(.dispatch, taskId: turn.id))
+        #expect(sounds.isEmpty && model.toast == nil && model.queue.isEmpty)
+        state.voiceSession?.taskID = turn.id
+        state.voiceSession?.revision = 1
+        model.apply(.state(state))
+        #expect(model.glance == nil)
+        #expect(model.allTasks.count == 3)
+        #expect(model.islandTasks.map(\.id) == ["v"])
+        turn.progress = "Looking"
+        model.apply(.task(turn))
+        #expect(model.showsDetail && model.voiceDetail?.id == turn.id)
+        turn.progress = "Looking in Calendar for the next free hour."
+        model.apply(.task(turn))
+        #expect(model.glance?.text == turn.progress)
+        let (window, host) = host(model)
+        defer { window.orderOut(nil) }
+        let labels = buttons(in: host).map(\.label)
+        #expect(!labels.contains(turn.title))
+        #expect(labels.contains("取消任务") || labels.contains("Cancel task"))
+        #expect(model.sheetHeight < NotchGeometry.sheet / 2)
+        try renderPreview("voice-island-progress", in: host)
+        model.closeDetail()
+        turn.progress = "Found two slots."
+        model.apply(.task(turn))
+        #expect(!model.showsDetail)
+        #expect(model.glance?.text == turn.progress)
+        let answer = voice(reply: "There are two free slots.")
+        model.apply(.task(answer))
+        model.apply(.cue(.done, taskId: answer.id))
+        #expect(model.showsDetail && model.voiceDetail?.resultText == answer.summary)
+        #expect(!ActivityOverlayModel.canOpenSession(answer))
+        #expect(sounds == [.done])
+        var next = voice(revision: 2)
+        model.apply(.task(next))
+        model.apply(.cue(.dispatch, taskId: next.id))
+        #expect(model.toast == nil && model.queue.isEmpty && model.resultOnShow == nil)
+        next.progress = "Checking the afternoon."
+        model.apply(.task(next))
+        #expect(model.showsDetail && model.voiceDetail?.revision == 2)
+        #expect(model.glance?.text == next.progress)
+        let second = voice(revision: 2, reply: "You are free at 3 PM.")
+        model.apply(.task(second))
+        model.apply(.cue(.done, taskId: second.id))
+        #expect(model.voiceDetail?.resultText == second.summary)
+        #expect(model.queue.isEmpty && model.showsDetail)
+        #expect(sounds == [.done, .done])
+        model.apply(.state(.initial))
+        model.apply(.taskArchived(second))
+        model.apply(.tasksCleared(ids: [second.id]))
+        #expect(model.islandTasks.map(\.id) == ["v"])
+        #expect(model.allTasks.count == 3)
+    }
+
+    @Test func voiceCancellationRetiresProgressWithoutHidingTheNextReply() {
+        let model = model()
+        var state = CoreState.initial
+        state.voiceSession = .init(id: "room", captureID: "mic")
+        state.voiceSession?.taskID = "v"
+        model.apply(.state(state))
+        var turn = voice()
+        turn.progress = "Preparing the draft."
+        model.apply(.task(turn))
+        #expect(model.showsDetail)
+        model.connectorReviewHeight = 150
+        turn.status = .cancelled
+        model.apply(.task(turn))
+        #expect(model.confirmingConnectorAction && !model.showsDetail)
+        model.connectorReviewHeight = nil
+        #expect(!model.showsDetail && model.glance == nil && model.toast == nil)
+        #expect(model.core.voiceSession?.captureID == "mic")
+        var next = voice(revision: 2)
+        next.progress = "Looking for a different draft."
+        model.apply(.task(next))
+        #expect(model.showsDetail && model.glance?.text == next.progress)
+    }
+
+    @Test func voiceReplyAppearsAsSoonAsTheAnsweredReviewYieldsTheIsland() {
+        let model = model()
+        var state = CoreState.initial
+        state.voiceSession = .init(id: "room", captureID: "mic")
+        state.voiceSession?.taskID = "v"
+        model.apply(.state(state))
+        model.connectorReviewHeight = 150
+        let task = voice(reply: "I opened the chosen window.")
+        model.apply(.task(task))
+        model.apply(.cue(.done, taskId: task.id))
+        #expect(model.toast == nil && model.queue.count == 1)
+        model.connectorReviewHeight = nil
+        #expect(model.showsDetail && model.queue.isEmpty)
+        #expect(model.voiceDetail?.resultText == task.summary)
+        #expect(model.resultOnShow == task.id)
+    }
+
+    @Test func voiceReplyRetainsTheFirstLineAndNeverShowsTaskTabs() throws {
+        let model = model()
+        var answer = voice(reply: "Your draft is ready.")
+        answer.detail = "I left it open for you to review."
+        model.apply(.taskArchived(task("old", seq: 1, .done)))
+        model.apply(.task(answer))
+        model.apply(.cue(.done, taskId: answer.id))
+        #expect(model.voiceDetail?.resultText == "Your draft is ready.\n\nI left it open for you to review.")
+        let (window, view) = host(model)
+        defer { window.orderOut(nil) }
+        let labels = buttons(in: view).map(\.label)
+        #expect(!labels.contains(answer.title))
+        #expect(!labels.contains("任务 old"))
+        #expect(model.sheetHeight < NotchGeometry.sheet)
+        try renderPreview("voice-island-result", in: view)
+    }
+
+    @Test(arguments: [false, true])
+    func voiceCardShowsListeningAndTheCurrentReplyWhileTheSameCaptureStaysOpen(confirmation: Bool) async throws {
+        let model = model()
+        let queue = ConnectorActionQueue()
+        let call = Task { () -> String? in
+            if confirmation {
+                let answer = await queue.confirm(
+                    .init(title: "Send", detail: "Send the project update to the design team?"),
+                    connector: .official("computer-use"))
+                guard case .reply(let text) = answer else { return nil }
+                return text
+            }
+            return await queue.ask(
+                .init(
+                    kind: .question, text: "Which project should I open?", options: ["Desktop", "Website"],
+                    freeAnswer: true),
+                connector: .official("computer-use"))
+        }
+        for _ in 0..<100 where queue.review == nil { await Task.yield() }
+        defer { queue.dismiss() }
+        let card = try #require(queue.review)
+        queue.setIslandVisible(true)
+        queue.appeared(card.id)
+        queue.replyState = .listening
+        model.connectorReviewHeight = card.content.height
+        let view = ActivityOverlayView(model: model, meter: LevelMeter(), actions: queue)
+            .frame(width: model.layout.width, height: model.geometry.topInset + model.layout.height)
+            .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        if !confirmation { #expect((model.connectorReviewHeight ?? NotchGeometry.sheet) < 150) }
+        #expect(buttons(in: host).map(\.label).contains(confirmation ? "Send" : "Website"))
+        #expect(accessibilityNode("island.spokenReply", in: host) != nil)
+        try renderPreview(confirmation ? "voice-island-confirm" : "voice-island-ask", in: host)
+        let tail = confirmation ? "shorter draft" : "desktop project"
+        queue.replyState = .hearing("Use the ", tentative: tail)
+        try await Task.sleep(for: .milliseconds(30))
+        host.layoutSubtreeIfNeeded()
+        try renderPreview(confirmation ? "voice-island-confirm-hearing" : "voice-island-hearing", in: host)
+        queue.handle(confirmation ? .answer : .confirm, heard: "Use the " + tail, for: card.id)
+        let result = await call.value
+        #expect(result == "Use the " + tail, "A clarification or revision cannot authorize the action")
+    }
+}

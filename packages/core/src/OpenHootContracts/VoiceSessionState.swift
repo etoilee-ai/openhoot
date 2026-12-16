@@ -27,6 +27,8 @@ package struct VoiceSessionState: Codable, Equatable, Sendable {
     package var receivedTextID: UUID?
     package var controlRequest: ControlRequest?
     package var controlAllowed: Bool?
+    /// The visible card taking the next complete utterance from this capture.
+    package var replyCardID: UUID?
     /// Latest speculative input accepted for observation and limited navigation.
     package var preparingRevision: Int?
     package var speaking = false

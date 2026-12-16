@@ -10,23 +10,19 @@ extension AppController {
         ChatGPTPlan.shared.restore()
         ChatGPTPlan.shared.onDisconnect = { [weak self] in self?.endVoice() }
         voice.onNotice = { [weak self] in self?.model.inform($0) }
-        voice.onReview = { [weak self] in
-            guard let self, let provider = self.connectors.computerUse, provider.activeGeneration != nil else {
-                return false
-            }
-            return await self.connectorActions.confirm(
-                .init(
-                    title: L10n.text("允许本次会话", "Allow for this session"),
-                    detail: L10n.text(
-                        "允许 OpenHoot 在本次语音会话中点击、输入和打开应用？会话结束后授权失效。敏感操作、坐标手势和批量操作仍会单独确认。",
-                        "Allow OpenHoot to click, type and open apps until this voice session ends? Sensitive actions, gestures and batches still require confirmation."
-                    )),
-                connector: provider.id) == .approved
+        voiceHarness.ask = { [weak self] question in
+            guard let self, let provider = self.connectors.computerUse else { return nil }
+            return await self.connectorActions.ask(question, connector: provider.id)
         }
-        voice.onControl = { [weak self] request, allow in
-            guard let self, let id = self.voice.id else { return }
-            let granted = allow && self.connectors.voiceGeneration != nil
-            self.client.send(.voiceSessionControl(id: id, requestID: request, allow: granted))
+        voiceHarness.cards.onState = { [weak self] id, state in
+            guard let self, self.visibleReview == id else { return }
+            self.connectorActions.replyState = state
+        }
+        voiceHarness.cards.onDecision = { [weak self] id, decision, heard in
+            guard let self, self.visibleReview == id, self.voice.ready, !self.voice.muted,
+                !self.voice.lost, !self.voice.speaking
+            else { return }
+            self.connectorActions.handle(decision, heard: heard, for: id)
         }
     }
 
@@ -57,8 +53,10 @@ extension AppController {
         if live.muted, !voice.muted, coreAcknowledgedCapture {
             closeVoiceMicrophone()
         }
+        let changingMic = live.captureID != voice.state?.captureID
         guard voice.accept(live) else { return }
         voiceHarness.update(live)
+        if changingMic, visibleReview != nil { updateReplyCard() }
         if !live.muted, state.isCapturing { coreAcknowledgedCapture = true }
         updateDesktopControl()
     }
@@ -99,6 +97,7 @@ extension AppController {
         stopVoiceFrames()
         voiceHeld = false
         voice.mute()
+        voiceHarness.cards.present(nil, card: nil, captureID: nil)
         stopCapture(tellCore: false, discard: true)
     }
 
@@ -153,7 +152,7 @@ extension AppController {
             var initial = true
             var lastReading: ContinuousClock.Instant?
             while active() {
-                guard allowed(), initial || self.voice.speaking else {
+                guard allowed(), self.voice.state?.replyCardID == nil, initial || self.voice.speaking else {
                     if self.voice.sharing,
                         !allowed() || lastReading.map({ ContinuousClock.now - $0 >= .seconds(4) }) == true
                     {

@@ -42,10 +42,10 @@ Only an app-hosted helper accepts Voice Assistant sessions. The desktop owns the
 | App → helper | `voice.session.finish` | Drain confirmed tokens for the last utterance and close the microphone. |
 | App → helper | `voice.session.mute`, `voice.session.end` | Drop the microphone capture or end the entire conversation. |
 | App → helper | `voice.session.hold` | Group speech boundaries. |
-| Helper → owner | `voice.session.request` | Deliver one provisional or confirmed input, an approval decision or a stop. |
-| Owner → helper | `voice.session.response` | Acknowledge a revision and report its progress, checklist, control request or result. |
+| Helper → owner | `voice.session.request` | Deliver a provisional or confirmed input, a card reply or a stop. |
+| Owner → helper | `voice.session.response` | Acknowledge a revision and report progress, a checklist, a visible card binding or a result. |
 | App → helper | `voice.session.text` | Send text to the same conversation, including while muted. |
-| App → helper | `voice.session.control` | Allow or decline the current session’s request for Mac control. |
+| App → helper | `voice.session.control` | Compatibility response for earlier clients. Current voice sessions use native action reviews. |
 | Helper → app | `state`, `dictation`, `task` | Session state, the owning app's local draft and the conversation's task card. |
 | App → helper | `capture.start` with `kind: "task"` | Legacy one-shot input. The current Mac helper refuses this with a state error. |
 | App → helper | `capture.hold`, `capture.screen`, `capture.stop` | Listen through pauses, supply permitted window context or finish capture. |
@@ -108,7 +108,7 @@ The app-hosted helper advertises `state.supportsVoiceSession` and `state.support
 | `voice.session.hold` | `captureID`, `held`. While held, final text across pauses belongs to one input. Releasing never promotes provisional text. |
 | `voice.session.frame` | Compatibility input with capture ID, sequence, time and an optional window image. Current desktop builds keep observations in memory and do not send this message. |
 | `voice.session.text` | `id`, UUID `requestID` and `text`. A repeated ID cannot dispatch twice. The input limit is 128 KiB of UTF-8. |
-| `voice.session.control` | `id`, UUID `requestID` and boolean `allow`. The current owner can answer the live request once. Other connections and stale IDs have no effect. |
+| `voice.session.control` | `id`, UUID `requestID` and boolean `allow`. Only for earlier control requests. Current desktop sessions never use this message for native confirmation. |
 | `voice.session.finish` | `id` and active `captureID`. Stop listening and drain the recognizer. Only successful final tokens can commit. Failure, cancellation or a stale capture discards the tail. |
 | `voice.session.mute` | `id` and active `captureID`. Discard open speech and revoke queued pictures. |
 | `task.cancel` | The owning client can stop this session’s task ID. The conversation remains available if the thread was established. |
@@ -127,8 +127,10 @@ Both directions carry a `voice` object with `address` containing `session` (the 
 | Helper to app | `command.input` | `text`, `draft` and optional `utterance`. A draft and its settled replacement share the utterance number. Input may steer an existing turn. |
 | App to helper | `event.received` | Accept delivery before returning any other event. The helper can now dispatch the next queued revision. This receipt does not confirm an action. |
 | App to helper | `event.progress`, `event.plan` | A short progress line or up to 32 ordered steps with at most one in progress. |
-| App to helper | `event.authorize` | Request ID, tool name, connector generation UUID and optional preparation revision. The helper exposes a separate request ID for the island review. |
-| Helper to app | `command.authorization` | The original request ID and `allowed`. A stale answer cannot unlock the new turn. |
+| App to helper | `event.listen` | Bind a fresh `card` UUID and the current `captureID` to a received, settled input. The helper ignores a request during an utterance or pending steer. |
+| App to helper | `event.stopListening` | Detach the matching card and discard a partial answer. |
+| Helper to app | `command.reply` | Return one confirmed `text` to the owning desktop with its `card` token and `captureID`. A reply does not increment the input revision. |
+| App to helper | `event.cancelled` | Stop the current turn after a cancelled question or refused action. The voice session stays open. |
 | App to helper | `event.completed`, `event.failed` | Final result or failure text. Provisional input cannot produce a successful task. |
 | Helper to app | `command.stop` | Retire the addressed work, including a pending review. Missing delivery or completion times out without replay. |
 
@@ -136,9 +138,11 @@ OAuth tokens, tool arguments and automatic screen images stay out of these messa
 
 `state.voiceSession` carries `id`, optional `captureID` (absent when muted), optional `taskID`, input `revision`, `pending`, `speaking`, `working`, optional `notice` and optional `receivedTextID`. The last field acknowledges local receipt. Desktop delivery can still be pending, rejected or uncertain. The optional `preparingRevision` identifies the current accepted draft eligible for observation and restricted navigation. An unsent or retired revision carries no such authority. A model-authored `plan` with `planRevision` belongs to the matching input revision. Each entry has `step` and `status`. No plan entry starts a separate executor.
 
-The optional `controlRequest` contains `id` and `tool`. `controlAllowed` indicates a session grant for the current Mac provider. The grant cannot replace confirmation of sensitive actions, reviewed gestures or command batches. It expires at the end of the session or on a different binding generation.
+The optional `replyCardID` acknowledges the listening window for one visible question or native review. While bound, `dictation` still carries the owner's partial transcript. A final answer can only reach the matching card and microphone in this turn. Speech for the card leaves its suspended review intact. A hidden card, ordinary steering or a changed capture invalidates that route.
 
-The optional `state.voicePending` marks speech, undelivered guidance, a draining executor or a legacy request being recorded or finalized. An idle, open microphone by itself does not block tools. A menu or a local send can extend the desktop hold. The app invalidates earlier operations and blocks ordinary writes until the hold clears. While speaking, the only permitted input action is `act` with exactly `action: scroll_to`, an existing `element` and `draft` equal to `preparingRevision`. The owner must already have granted control for this connection. Releasing the hold invalidates the draft ticket. Ordinary dictation has no effect on this flag.
+The earlier `event.authorize`, `command.authorization`, `controlRequest` and `controlAllowed` fields remain decodable. The current desktop never requests a blanket grant or uses those fields to permit a native action.
+
+The optional `state.voicePending` marks speech, undelivered guidance, a draining executor or a legacy request being recorded or finalized. An idle, open microphone by itself does not block tools. A menu or a local send can extend the desktop hold. The app invalidates earlier operations and blocks ordinary writes until the hold clears. While speaking, the only permitted input action is `act` with exactly `action: scroll_to`, an existing `element` and `draft` equal to `preparingRevision`. The current voice session must have completed a native action on this connection. Releasing the hold invalidates the draft ticket. Ordinary dictation has no effect on this flag.
 
 ### Task card instructions outside a live session
 

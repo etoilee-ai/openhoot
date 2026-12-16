@@ -93,7 +93,7 @@ struct ReplyStrip: View {
                         : L10n.text("正在识别回复…", "Transcribing reply…"))
             case .listening:
                 wave()
-                muted(L10n.text("在听 · ", "Listening · ") + hint)
+                muted(L10n.text("正在听 · ", "Listening · ") + hint)
             case .hearing(let text, let tentative):
                 wave()
                 (Text(verbatim: text).foregroundStyle(Palette.text)

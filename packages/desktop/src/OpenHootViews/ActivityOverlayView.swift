@@ -109,7 +109,16 @@ package struct ActivityOverlayView: View {
                 // A review folded away by hand leaves the island to the tasks until pointed at.
                 if let review = actions.review, !actions.collapsed {
                     review.content.view
-                        .frame(width: model.geometry.detailWidth, height: review.content.height)
+                        .frame(width: model.geometry.detailWidth)
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.size.height
+                        } action: { height in
+                            guard review.content.reply?.card.kind == .question,
+                                actions.review?.id == review.id, !actions.collapsed, height > 0
+                            else { return }
+                            model.connectorReviewHeight = min(height, review.content.height)
+                        }
+                        .frame(height: review.content.height, alignment: .top)
                         .onAppear { actions.appeared(review.id) }
                         .onDisappear { actions.disappeared(review.id) }
                         .id(review.id)
@@ -329,9 +338,10 @@ private struct GlanceLine: View {
 
     package var body: some View {
         let visible = model.showsGlance
+        let progress = model.glance.map { Line.progress($0.line()) }
         let current =
-            model.presenceLine.map { Line.presence($0) }
-            ?? model.glance.map { Line.progress($0.line()) }
+            (model.core.voiceSession != nil ? progress : nil)
+            ?? model.presenceLine.map { Line.presence($0) } ?? progress
         let shown = visible ? current : retained
         ZStack {
             switch shown {

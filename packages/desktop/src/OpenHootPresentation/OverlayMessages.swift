@@ -31,8 +31,21 @@ extension ActivityOverlayModel {
         return task.resultMode == .pending ? .preparing : nil
     }
 
+    /// Only model output belongs in the voice progress line. The user's words already
+    /// appear in the recording capsule. Fall back to the current model-authored plan.
+    package func voiceProgress(_ task: TaskSnapshot) -> String? {
+        guard let live = core.voiceSession, task.id == live.taskID, task.status == .running else { return nil }
+        if let line = task.progressLine(), !line.isEmpty { return line }
+        guard live.planRevision == live.revision else { return nil }
+        return live.plan?.first { $0.status == .inProgress }?.step
+    }
+
     /// The newest task in progress and what it is doing now, before pacing.
     private var glanceTarget: Glance? {
+        if core.voiceSession != nil {
+            guard let task = islandTasks.first, let line = voiceProgress(task) else { return nil }
+            return Glance(taskID: task.id, stage: .executing, text: line)
+        }
         for task in tasks.reversed() {
             guard let stage = glanceStage(task) else { continue }
             let progress = task.progressLine().flatMap { $0.isEmpty ? nil : $0 }
@@ -55,7 +68,8 @@ extension ActivityOverlayModel {
         let now = ContinuousClock.now
         let due = (glanceSince ?? now) + .seconds(glanceHold)
         let paced =
-            target != nil && target?.taskID == glance?.taskID && target?.stage == glance?.stage
+            core.voiceSession == nil && target != nil && target?.taskID == glance?.taskID
+            && target?.stage == glance?.stage
         guard paced, now < due else {
             glanceTimer?.cancel()
             glanceTimer = nil
@@ -94,6 +108,13 @@ extension ActivityOverlayModel {
             if openHootTaskActivity.tracks(task.id) { openHootTaskActivity.updateLive(task) }
             if let index = tasks.firstIndex(where: { $0.id == task.id }) {
                 let wasClarified = tasks[index].hasFollowUp
+                // Cancelling a native review has no result cue to close the progress sheet.
+                // Leave the answered review in place, then return to listening.
+                if task.status == .cancelled, tasks[index].status == .running,
+                    task.id == core.voiceSession?.taskID, detailTaskID == task.id, !detailPinned
+                {
+                    closeDetail()
+                }
                 tasks[index] = task
                 if wasClarified || task.hasFollowUp { refreshReplyToast(task) }
             } else {
@@ -134,6 +155,13 @@ extension ActivityOverlayModel {
             let archived = live == nil || cue == .dispatch ? archivedTasks.first { $0.id == taskID } : nil
             if cue == .dispatch {
                 openHootTaskActivity.dispatch(taskID, live: live, archived: archived, wakeID: wakeID)
+            }
+            // A voice turn updates the same conversation. Its dispatch must never queue
+            // a second notification ahead of the actual reply, even before the first task ID arrives.
+            if cue == .dispatch, wakeID == nil, let session = core.voiceSession,
+                session.taskID == nil || session.taskID == taskID
+            {
+                break
             }
             var item = CueTask(id: taskID, snapshot: live ?? archived)
             // The request's end sounded already, also when its words came after it or the ring
@@ -183,8 +211,40 @@ extension ActivityOverlayModel {
             }
         }
         settleQuestion()
+        if let task = listed.first, task.id == core.voiceSession?.taskID, task.status == .running {
+            updateVoiceSheet(task)
+        }
         refreshGlance()
         scheduleRingRefresh()
+    }
+
+    /// Drop obsolete task banners, never notices or a pending native review. Otherwise a
+    /// quick follow-up waits behind the previous answer's eight-second reading timer.
+    private func clearVoiceBanners(for id: String? = nil) {
+        queue.removeAll {
+            guard case .cue(let cue, let task) = $0, cue != .asking && cue != .waiting else { return false }
+            return id == nil || id == task.id
+        }
+        if let told, told.cue != .asking, told.cue != .waiting,
+            id == nil || told.tasks.contains(where: { $0.id == id })
+        {
+            showNext()
+        }
+    }
+
+    private func updateVoiceSheet(_ task: TaskSnapshot) {
+        clearVoiceBanners(for: task.id)
+        let turn = TaskResultID(task)
+        guard voiceProgressShown != turn, voiceProgress(task) != nil,
+            !confirmingConnectorAction, !connectorReviewFolded, toastAction == nil,
+            problem == nil, hint == nil, !menuOpen
+        else { return }
+        voiceProgressShown = turn
+        if !showsDetail || detailTaskID != task.id {
+            detailPinned = false
+            showDetail(task.id)
+            detailOpen = true
+        }
     }
 
     /// Changes the sheet's task without the user asking, and holds its buttons back for a moment.
@@ -208,7 +268,13 @@ extension ActivityOverlayModel {
         // Acknowledging a stop ends duplicate suppression. A new capture can start without
         // an intervening off state while the previous transcript finishes.
         if !state.isCapturing { captureStopPending = false }
+        let startingVoice = state.voiceSession != nil && core.voiceSession?.id != state.voiceSession?.id
         core = state
+        if startingVoice {
+            voiceProgressShown = nil
+            clearVoiceBanners()
+            detailPinned = false
+        }
         if let notice, localProblem == nil { enqueue(.notice(notice)) }
         if state.requestHeard == true, state.wakeID != nil, state.wakeID == heardWakes.last {
             receive()

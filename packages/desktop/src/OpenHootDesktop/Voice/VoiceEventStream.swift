@@ -66,6 +66,8 @@ struct VoiceEventStream {
         switch kind {
         case "response.output_text.delta":
             if let part = event["delta"] as? String { text = String((text + part).suffix(500)) }
+        case "response.output_text.done":
+            if let complete = event["text"] as? String { text = String(complete.suffix(500)) }
         case "response.incomplete":
             throw VoiceServiceError.truncated
         case "response.failed", "error":
@@ -83,6 +85,15 @@ struct VoiceEventStream {
                     guard item["encrypted_content"] is String else { continue }
                 case "message":
                     guard item["role"] as? String == "assistant" else { throw VoiceServiceError.invalidCall }
+                    // Some streams supply only the final assistant message. Never display
+                    // reasoning, function arguments or tool output as the assistant's words.
+                    if let parts = item["content"] as? [[String: Any]] {
+                        let line = parts.compactMap { part -> String? in
+                            guard part["type"] as? String == "output_text" else { return nil }
+                            return part["text"] as? String
+                        }.joined()
+                        if !line.isEmpty { text = String(line.suffix(500)) }
+                    }
                 case "function_call":
                     guard call == nil, let id = item["call_id"] as? String, (1...256).contains(id.utf8.count),
                         let name = item["name"] as? String, (1...64).contains(name.utf8.count),
@@ -149,14 +160,18 @@ extension ChatGPTPlan: VoiceModel {
         return try await withTaskCancellationHandler {
             var events = VoiceEventStream()
             var next = ContinuousClock.now
+            var shown = ""
             for try await line in stream.lines {
                 try Task.checkCancellation()
-                let previous = events.text
-                if let result = try events.read(line) { return result }
-                if events.text != previous && ContinuousClock.now >= next {
-                    await progress(events.text)
+                let result = try events.read(line)
+                // Flush the last words before tool dispatch even if a short sentence
+                // finishes inside the throttle window.
+                if events.text != shown && (result != nil || ContinuousClock.now >= next) {
+                    shown = events.text
+                    await progress(shown)
                     next = .now + .milliseconds(75)
                 }
+                if let result { return result }
             }
             throw events.received ? VoiceServiceError.stream : .format
         } onCancel: {

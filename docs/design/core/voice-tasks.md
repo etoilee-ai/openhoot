@@ -19,9 +19,10 @@ sequenceDiagram
         Mac-->>Core: Received
         Mac->>API: Text, recent window observations and native tool declarations
         API-->>Mac: Stream text and one function call
-        opt First ordinary action
-            Mac->>Core: Request control for this session
-            Core-->>Mac: Return the owner's decision
+        opt Clarification or native action review
+            Mac->>Core: Bind the visible card to this microphone and turn
+            Core-->>Mac: Show partial words and deliver one confirmed reply
+            Mac->>Mac: Apply a choice or classify explicit approval
         end
         opt Completed, validated tool call
             Mac->>UI: Perform or review the action
@@ -34,7 +35,7 @@ sequenceDiagram
     Mac->>Core: End session and release control
 ```
 
-[VoiceControls](../../../packages/desktop/src/OpenHootApp/VoiceControls.swift) uses the existing [task capsule](../../../packages/desktop/src/OpenHootViews/DictationBar.swift), island and task card. The capsule shows the listening waveform and the optional live caption. Only a local start or unmute opens the microphone. [VoiceLifecycle](../../../packages/core/src/OpenHootApplication/Capture/VoiceLifecycle.swift) binds the session to its connection. Each unmute uses a new capture ID. A state update or a saved task cannot open a microphone.
+[VoiceControls](../../../packages/desktop/src/OpenHootApp/VoiceControls.swift) uses the existing [task capsule](../../../packages/desktop/src/OpenHootViews/DictationBar.swift), island and task card. The capsule shows **Listening** after the helper acknowledges the current microphone. The optional live caption appears beside the waveform. The island presents model progress and the complete reply in place. Prior tasks stay in the main window. Only a local start or unmute opens the microphone. [VoiceLifecycle](../../../packages/core/src/OpenHootApplication/Capture/VoiceLifecycle.swift) binds the session to its connection. Each unmute uses a new capture ID. A state update or a saved task cannot open a microphone.
 
 **Done, hand it to OpenHoot** drains confirmed tokens and closes the microphone. **Mute** discards the unfinished utterance and revokes unsent samples. An unsent draft can be withdrawn without cancelling earlier submitted work. If a draft already reached the model or is in flight, withdrawing it stops that turn. The conversation stays available if the thread is known. A submitted task can still use its authorized tools while muted. Ending the session or losing the connection drops pending input, cancels the active turn and releases the grant.
 
@@ -58,7 +59,7 @@ The [voice controller](../../../packages/desktop/src/OpenHootDesktop/Voice/Voice
 
 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) registers OpenHoot in a browser with PKCE and a temporary loopback callback. The desktop verifies the ID token and plan scope and stores credentials in a local Keychain item. A rotating refresh is serialized for the active profile. The [model catalog](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) preserves server ordering among visible image-capable entries. A new profile uses the first eligible model. Signing out ends live work. The settings row shows connection status and a sign-out action.
 
-The [model adapter](../../../packages/desktop/src/OpenHootDesktop/Voice/VoiceModelRequest.swift) uses streamed Responses with storage and parallel tool calls disabled. A request contains at most 36 retained history items within 192 KiB plus transient turn context. The model can choose a native tool, `session_plan` or `voice_reply`. No shell, CLI, file API, delegation or background scheduling tool is registered. Progress text can stream to the island. Dispatch requires a completed response containing a single valid call. A performed result needs successful native action evidence for the current instruction. A blocked result, denial, interruption or uncertain action is reported separately. A confirmed revision has a bound of 32 model calls. Drafts get at most one.
+The [model adapter](../../../packages/desktop/src/OpenHootDesktop/Voice/VoiceModelRequest.swift) uses streamed Responses with storage and parallel tool calls disabled. A request contains at most 36 retained history items within 192 KiB plus transient turn context. The model can choose a native tool, `session_plan`, `ask` or `voice_reply`. No shell, CLI, file API, delegation or background scheduling tool is registered. Progress text can stream to the island. Dispatch requires a completed response containing a single valid call. A performed result needs successful native action evidence for the current instruction. A blocked result, denial, interruption or uncertain action is reported separately. A confirmed revision has a bound of 32 conversation calls. A spoken native confirmation can use one additional, isolated judgment request. Drafts get at most one.
 
 ## Model-owned plan
 
@@ -66,11 +67,19 @@ The [plan](../../../packages/core/src/OpenHootDomain/Tasks/VoicePlan.swift) is a
 
 ## Permission to act
 
-The first ordinary Mac action after a confirmed instruction asks for **Allow for this session** on the existing island confirmation card. Only the owning client can answer the current request ID. Denial prevents another prompt for that input revision. A new instruction, stop, connection loss or timeout releases pending calls without sending an action. The grant covers one conversation and the current connection UUID. It is never written to disk as a permanent CLI approval.
+An explicit local voice start binds the desktop to one conversation and one Computer Use connection. Opening apps, pressing ordinary controls and typing into ordinary fields proceed directly after the instruction settles. Disconnecting the device or ending the conversation invalidates that access. Starting dictation or viewing a saved task cannot activate it.
 
-The [in-process provider](../../../packages/connectors/src/OpenHootMCP/LocalToolProvider.swift) reuses the Computer Use manifest, argument validation, native device, review UI and connection generation checks. The local owner must still be active. A session grant never authorizes sensitive operations, coordinate gestures or command batches by itself.
+The [in-process provider](../../../packages/connectors/src/OpenHootMCP/LocalToolProvider.swift) reuses the Computer Use manifest, argument validation, native device, review UI and connection generation checks. The local owner must still be active. Sensitive operations, coordinate gestures and command batches retain their native reviews. The connector validates the approved target and the device ticket before committing a change.
 
-During speech, only the current accepted draft can prepare a target. The desktop accepts a navigation request only for `act` with exactly `draft` equal to its revision, `action` equal to `scroll_to` and one existing `element`. It cannot request a new grant. [AppElements](../../../packages/desktop/src/OpenHootDesktop/AppElements.swift) checks the foreground window, focus and element again before a native scroll. A failed scroll cannot fall back to a click. The [desktop interruption check](../../../packages/desktop/src/OpenHootDesktop/ComputerUseInterruption.swift) keeps draft tickets separate from ordinary actions. A correction, takeover, changed binding, stale ticket or finished utterance invalidates the earlier target. Clicks, typing, app launches, gestures and command batches require settled input.
+During speech, only the current accepted draft can prepare a target. The desktop accepts a navigation request only for `act` with exactly `draft` equal to its revision, `action` equal to `scroll_to` and one existing `element`. A draft can only scroll after a successful native action in this conversation. [AppElements](../../../packages/desktop/src/OpenHootDesktop/AppElements.swift) checks the foreground window, focus and element again before a native scroll. A failed scroll cannot fall back to a click. The [desktop interruption check](../../../packages/desktop/src/OpenHootDesktop/ComputerUseInterruption.swift) keeps draft tickets separate from ordinary actions. A correction, takeover, changed binding, stale ticket or finished utterance invalidates the earlier target. Clicks, typing, app launches, gestures and command batches require settled input.
+
+## Visible questions and confirmations
+
+The model calls `ask` for a clarification with up to three suggestions. The [island](../../../packages/desktop/src/OpenHootViews/LocalActionConfirmationView.swift) shows the question, choices and live reply strip. A choice or a free answer returns as user text in the same turn. A new question cannot substitute for the connector's own action review.
+
+The [card listener](../../../packages/desktop/src/OpenHootDesktop/Voice/VoiceCardListener.swift) pairs the active turn, current microphone and a fresh token for each visible card. The helper suppresses speculative requests while listening to that card. Partial words update the strip. Only a final, nonempty utterance can answer. Folding the card, losing the microphone or replacing the turn retires the token. A new capture needs a fresh binding.
+
+For a native confirmation, the desktop sends the visible review and the final words to the existing [reply policy](../../../packages/core/src/OpenHootConfiguration/ReplyJudgePolicy.swift) through a separate direct model request. That request has one judgment function and no Mac tools, history or screen images. Only explicit approval of the exact visible action can authorize it. A correction, malformed answer or missing decision returns the words without approval. New speech or a dismissed review cancels a pending decision. The desktop uses the regular connector checks after review.
 
 ## Screen and interaction tools
 

@@ -44,6 +44,8 @@ package final class DictationModel {
     /// How long the result says what happened to the text before the capsule leaves.
     package static let resultDuration: TimeInterval = 2
 
+    /// Set only after the helper acknowledges this local voice capture.
+    package internal(set) var voiceListening = false
     package private(set) var kind = Kind.input
     package private(set) var phase = Phase.hidden
     package private(set) var text = ""
@@ -79,6 +81,7 @@ package final class DictationModel {
     package func begin(_ kind: Kind = .input, practice: Bool = false, at now: Date = Date()) {
         hideTimer?.cancel()
         hideTimer = nil
+        voiceListening = false
         self.kind = kind
         self.practice = practice
         id = UUID().uuidString
@@ -164,6 +167,7 @@ package final class DictationModel {
     package func hide() {
         hideTimer?.cancel()
         hideTimer = nil
+        voiceListening = false
         phase = .hidden
     }
 

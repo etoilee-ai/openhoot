@@ -14,7 +14,7 @@ struct DictationBarLayoutTests {
 
     private func render(
         _ words: String, enabled: Bool, legacyEnabled: Bool = false, preview: String? = nil,
-        result: DictationModel.Phase? = nil
+        result: DictationModel.Phase? = nil, voice: Bool = false
     ) throws -> NSBitmapImageRep {
         let suite = "DictationBarLayoutTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -22,8 +22,16 @@ struct DictationBarLayoutTests {
         if legacyEnabled { defaults.set(true, forKey: "openhoot.capsuleLiveText") }
         if enabled { defaults.set(true, forKey: AppPreferences.capsuleLiveTextKey) }
         let model = DictationModel()
-        model.begin()
-        model.heard(DictationTranscript(text: words, id: model.id))
+        let session = VoiceSessionModel()
+        if voice {
+            session.beginCapture(in: model)
+            let id = try #require(session.id)
+            #expect(session.accept(.init(id: id, captureID: session.captureID)))
+            model.heardTaskDraft(.init(text: words, id: model.id))
+        } else {
+            model.begin()
+            model.heard(DictationTranscript(text: words, id: model.id))
+        }
         if let result { model.show(result) }
         let view = DictationBarView(model: model, meter: LevelMeter())
             .defaultAppStorage(defaults)
@@ -61,6 +69,20 @@ struct DictationBarLayoutTests {
         return CGRect(
             x: CGFloat(x) / scale, y: CGFloat(y) / scale,
             width: CGFloat(lastX - x + 1) / scale, height: CGFloat(lastY - y + 1) / scale)
+    }
+
+    @Test func voiceListeningLabelFitsWithOptionalCaptionAndLeavesDictationAlone() throws {
+        let regular = try bounds(render("", enabled: false))
+        let idle = try bounds(render("", enabled: false, preview: "voice-island-listening", voice: true))
+        let speaking = try bounds(
+            render(
+                String(repeating: "next ", count: 40), enabled: true,
+                preview: "voice-island-caption", voice: true))
+        #expect(idle.width > regular.width)
+        #expect(idle.height == regular.height)
+        #expect(speaking.width > idle.width)
+        #expect(speaking.width <= DictationBarController.maximumWidth + 1)
+        #expect(speaking.height == regular.height)
     }
 
     @Test func anUnconfirmedPasteShowsTheWarningEvenWithLiveTextOff() throws {

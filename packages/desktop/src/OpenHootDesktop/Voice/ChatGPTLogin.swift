@@ -29,7 +29,7 @@ enum VoiceServiceError: Error, Equatable, LocalizedError {
         case .capability:
             L10n.text("当前 ChatGPT 订阅不支持请求中的部分功能。", "Your ChatGPT plan does not support part of this request.")
         case .truncated: L10n.text("模型未完成回复，已暂停操作。", "The model did not finish. Actions paused.")
-        case .declined: L10n.text("未获授权，本次操作已取消。", "This action was cancelled without approval.")
+        case .declined: L10n.text("已取消这一步。", "This step was cancelled.")
         case .rejected:
             L10n.text("模型未接受此请求，请检查订阅权限。", "The model rejected this request. Check your plan access.")
         case .expired: L10n.text("登录已过期，请在 AI 订阅中重新登录。", "Sign-in expired. Reconnect in AI subscription.")

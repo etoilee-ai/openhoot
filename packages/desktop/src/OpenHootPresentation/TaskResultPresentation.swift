@@ -17,6 +17,11 @@ package struct TaskResultID: Hashable {
 }
 
 extension TaskSnapshot {
+    /// A local OpenHoot thread has no external app to open. Its saved turns stay in Tasks.
+    package var isVoiceConversation: Bool {
+        session?.executor == "openhoot" && source == nil && remote == nil
+    }
+
     /// The failure headline already contains a one-line error. Keep longer details and copy text intact.
     package var islandResultDetail: String? {
         guard let detail, !detail.isEmpty else { return nil }

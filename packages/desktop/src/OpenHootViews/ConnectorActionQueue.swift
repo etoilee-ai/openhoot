@@ -151,6 +151,10 @@ import SwiftUI
         guard visibleID == id, let review, review.id == id, let reply = review.content.reply,
             !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
+        if reply.card.kind == .question {
+            reply.decide(Answer(decision: .reply(heard), heard: heard))
+            return
+        }
         let action: LocalActionDecision =
             switch decision {
             case .confirm: .approved

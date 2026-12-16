@@ -29,7 +29,14 @@ extension AppController {
             return
         }
         if case .dictation(let value) = message {
-            if dictation.kind == .task { return dictation.heardTaskDraft(value) }
+            if dictation.kind == .task {
+                if voice.ready, !voice.muted, value.id == voice.captureID,
+                    !value.ended, !value.failed, !value.incomplete, !value.polishing
+                {
+                    voiceHarness.cards.partial(value)
+                }
+                return dictation.heardTaskDraft(value)
+            }
             return dictationHeard(value)
         }
         switch message {
@@ -81,6 +88,15 @@ extension AppController {
     /// else the question on show. Not while it reads a line aloud, which it would hear: the card
     /// says so and listens once the line ends.
     func updateReplyCard() {
+        if voice.open {
+            // Reuse the live capture. The legacy listener opens its own microphone and
+            // must never compete with this session or start an agent to judge its reply.
+            if spokenReply.card != nil { spokenReply.begin(nil, context: nil) }
+            let card = visibleReview.flatMap { connectorActions.replyCard(for: $0) }
+            voiceHarness.cards.present(visibleReview, card: card, captureID: voice.ready ? voice.captureID : nil)
+            updateDesktopControl()
+            return
+        }
         let wanted =
             visibleReview.map(ReplyCard.confirmation)
             ?? model.questionCard.map(ReplyCard.question)

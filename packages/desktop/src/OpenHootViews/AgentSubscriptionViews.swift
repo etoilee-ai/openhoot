@@ -409,8 +409,8 @@ struct SubscriptionSheet: View {
 enum OnboardingText {
     static var voicePrivacy: String {
         L10n.text(
-            "语音助手会将转写文字、相关窗口画面和操作结果发给 ChatGPT，使用你的订阅额度。",
-            "Voice Assistant shares speech transcripts, relevant window images and action results with ChatGPT using your plan."
+            "语音助手会将转写文字、相关窗口画面和操作结果发给 ChatGPT，使用你的订阅额度。开启后可直接操作 Mac，发送、删除等敏感操作会先确认。",
+            "Voice Assistant shares transcripts, relevant window images and action results with ChatGPT using your plan. It can control your Mac during a session and asks before sensitive actions such as sending or deleting."
         )
     }
 

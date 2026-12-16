@@ -14,7 +14,11 @@ extension AppController {
     func updateDesktopControl() {
         let blocked = (capturing && !dictating && !voice.ready) || (voice.open && !sessionMenus.isEmpty)
         let draft = !blocked && voice.ready && voice.speaking ? voice.state?.preparingRevision : nil
-        computerUsePresence.voiceInput(blocked || model.core.voicePending == true, preparing: draft)
+        // A native mutation is suspended inside its own review. Speech for that exact
+        // visible card must not invalidate its ticket. Folding or replacing the card,
+        // a pending steer, a menu or any other speech still interrupts the write.
+        let answering = voice.ready && voiceHarness.cards.receivingSpeech(on: visibleReview, state: voice.state)
+        computerUsePresence.voiceInput(blocked || (model.core.voicePending == true && !answering), preparing: draft)
     }
 
     /// The capsule shows dictation and spoken requests. Only spoken tasks also appear on the island.

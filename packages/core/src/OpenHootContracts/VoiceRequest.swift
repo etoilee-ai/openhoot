@@ -18,6 +18,8 @@ package struct VoiceRequest: Codable, Sendable, Equatable {
     package enum Command: Codable, Sendable, Equatable {
         case input(text: String, draft: Bool, utterance: Int?)
         case authorization(request: UUID, allowed: Bool)
+        /// Final words for a single visible card. This is not a steering input.
+        case reply(card: UUID, captureID: String, text: String)
         case stop
     }
 
@@ -33,9 +35,12 @@ package struct VoiceRequest: Codable, Sendable, Equatable {
 package struct VoiceResponse: Codable, Sendable, Equatable {
     package enum Event: Codable, Sendable, Equatable {
         case received
+        case listen(card: UUID, captureID: String)
+        case stopListening(card: UUID)
         case progress(String)
         case plan([VoicePlanStep])
         case authorize(request: UUID, tool: String, connection: UUID, draft: Int?)
+        case cancelled
         case completed(String)
         case failed(String)
     }

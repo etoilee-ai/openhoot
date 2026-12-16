@@ -25,11 +25,15 @@ package final class VoiceHarness {
     private var highest = 0
     private var observed = 0
     private var worker: Task<Void, Never>?
-    private var permission: (UUID, CheckedContinuation<Bool, Never>)?
+    package let cards: VoiceCardListener
+    package var ask: ((ReviewSpeechCard) async -> String?)?
+    private var asking = false
     private var gate: CheckedContinuation<Void, Never>?
     private var pending = false
     private var preparing: Int?
-    private var granted: UUID?
+    /// Bound on explicit local start. A reconnect cannot inherit this conversation's device.
+    private var device: UUID?
+    private var usedDevice = false
     private var history: [VoiceItem] = []
     private var pictures = VoicePictures()
     private var preview: (utterance: Int, time: Date, window: UUID, item: VoiceItem)?
@@ -49,6 +53,7 @@ package final class VoiceHarness {
         model: any VoiceModel, computer: any VoiceComputer, send: @escaping (VoiceResponse) -> Void,
         invalidate: @escaping () -> Void
     ) {
+        cards = VoiceCardListener(model: model, send: send)
         self.model = model
         self.computer = computer
         self.send = send
@@ -59,6 +64,7 @@ package final class VoiceHarness {
         guard session != id else { return }
         end()
         session = id
+        device = computer.voiceGeneration
     }
 
     package func end() {
@@ -66,7 +72,8 @@ package final class VoiceHarness {
         session = nil
         highest = 0
         observed = 0
-        granted = nil
+        device = nil
+        usedDevice = false
         pending = false
         preparing = nil
         history.removeAll()
@@ -92,7 +99,7 @@ package final class VoiceHarness {
         observed = state.revision
         pending = state.speaking || state.pending > 0
         preparing = state.preparingRevision
-        if state.controlAllowed != true { granted = nil }
+        cards.update(state)
         if let active, state.revision > active.revision || state.notice == .conversationLost { cancel() }
         if !pending || preparing == active?.revision { releaseGate() }
     }
@@ -108,9 +115,12 @@ package final class VoiceHarness {
                 preview = nil
                 performed = false
             }
-        case .authorization(let id, let allow):
-            guard active == address, permission?.0 == id else { return }
-            answer(allow)
+        case .authorization:
+            // Earlier helpers could request a blanket grant. Only native action reviews apply now.
+            break
+        case .reply(let id, let mic, let text):
+            guard active == address, !pending else { return }
+            cards.receive(address, card: id, captureID: mic, text: text)
         case .input(let text, let draft, let utterance):
             guard address.revision > highest, (1...AppMessage.maximumSteerBytes).contains(text.utf8.count),
                 !draft || utterance != nil
@@ -137,7 +147,15 @@ package final class VoiceHarness {
                     // A speculative failure is not the result of the user's unfinished instruction.
                     if !draft {
                         let failure = error as? VoiceServiceError ?? .network
-                        self.finish(address, reply: failure.localizedDescription, failed: true)
+                        if failure == .declined {
+                            self.active = nil
+                            self.lastPlan.removeAll()
+                            self.remember(
+                                .words(role: "assistant", text: "The user cancelled this step. Do not retry it."))
+                            self.send(.init(address, .cancelled))
+                        } else {
+                            self.finish(address, reply: failure.localizedDescription, failed: true)
+                        }
                     }
                 }
             }
@@ -145,6 +163,9 @@ package final class VoiceHarness {
     }
 
     private func cancel() {
+        cards.end()
+        if asking { computer.dismissVoiceReview() }
+        asking = false
         if writing {
             uncertain = true
             invalidate()
@@ -154,13 +175,6 @@ package final class VoiceHarness {
         active = nil
         worker?.cancel()
         releaseGate()
-        answer(false)
-    }
-
-    private func answer(_ allowed: Bool) {
-        let callback = permission?.1
-        permission = nil
-        callback?.resume(returning: allowed)
     }
 
     private func releaseGate() {
@@ -208,7 +222,7 @@ package final class VoiceHarness {
             input.append(
                 .words(role: "assistant", text: "Previous checklist. Reconsider against the latest request.\n" + list))
         }
-        let connection = computer.voiceGeneration
+        let connection = device == computer.voiceGeneration ? device : nil
         let window = pictures.window
         if connection != nil, let screen = pictures.item(draft: draft) { input.append(screen) }
         if !draft {
@@ -234,7 +248,7 @@ package final class VoiceHarness {
         var rejected = 0
         for _ in 0..<(draft ? 1 : 32) {
             try check(address)
-            let navigate = draft && connection != nil && granted == connection && preparing == address.revision
+            let navigate = draft && connection != nil && usedDevice && preparing == address.revision
             let request = VoiceModelRequest(input: input, draft: draft ? address.revision : nil, canNavigate: navigate)
             let reply = try await model.respond(request) { [weak self] line in
                 guard let self, self.active == address, !draft, !self.pending else { return }
@@ -265,6 +279,19 @@ package final class VoiceHarness {
                 if kind == "answer" && attempted && !performed { throw VoiceServiceError.noAction }
                 finish(address, reply: message, failed: kind == "blocked")
                 return
+            }
+            if reply.name == "ask", !draft {
+                let card = try Self.question(args)
+                let words = try await clarification(card, address)
+                try check(address)
+                remember(.words(role: "assistant", text: card.text))
+                remember(.words(role: "user", text: words))
+                input.append(.result(call: reply.callID, text: "Question answered.", pictures: []))
+                input.append(.words(role: "user", text: words))
+                // Answers may change the target. A preceding action is not evidence for the new request.
+                performed = false
+                attempted = false
+                continue
             }
             if reply.name == "session_plan", !draft {
                 guard let steps = try? JSONDecoder().decode(Plan.self, from: Data(reply.arguments.utf8)).steps,
@@ -323,13 +350,11 @@ package final class VoiceHarness {
                             text: "Check the result with observe or inspect before any further action.", pictures: []))
                     continue
                 }
-                guard await authorize(tool.name, address: address, connection: connection, draft: scroll) else {
-                    if draft { return }
-                    throw VoiceServiceError.declined
-                }
+                // This is a direct call inside the explicitly started voice session. The
+                // connector still binds and reviews sensitive actions, gestures and batches.
                 try check(address)
-                if !draft { try await settled(address) }
-                guard computer.voiceGeneration == connection, draft ? preparing == address.revision : !pending
+                guard device == connection, computer.voiceGeneration == connection,
+                    draft ? preparing == address.revision : !pending
                 else { throw VoiceServiceError.incomplete }
             }
             var raw = args
@@ -339,7 +364,15 @@ package final class VoiceHarness {
             let result: LocalToolOutput
             do {
                 writing = controlsInput
-                defer { if active == address { writing = false } }
+                if tool.policy.requiresConfirmation {
+                    cards.expect(address, kind: .confirmation)
+                }
+                defer {
+                    if active == address {
+                        writing = false
+                        cards.end()
+                    }
+                }
                 result = try await computer.callVoiceTool(tool.name, arguments: raw, connection: connection)
                 try check(address)
             } catch is LocalToolOutcomeUnknown {
@@ -366,10 +399,15 @@ package final class VoiceHarness {
             case .declined:
                 throw VoiceServiceError.declined
             case .reply:
-                input.append(
-                    .result(
-                        call: reply.callID, text: "User replied instead of approving. No action taken.\n" + detail,
-                        pictures: []))
+                guard tool.policy.requiresConfirmation,
+                    let info = try? JSONDecoder().decode([String: String].self, from: result.data),
+                    info["status"] == "user_reply", let words = info["userReply"], !words.isEmpty
+                else { throw VoiceServiceError.invalidCall }
+                input.append(.result(call: reply.callID, text: "No approval. No action taken.", pictures: []))
+                input.append(.words(role: "user", text: words))
+                remember(.words(role: "user", text: words))
+                attempted = false
+                performed = false
                 continue
             case .returned: break
             }
@@ -389,6 +427,7 @@ package final class VoiceHarness {
             }
             if controlsInput && !tool.isReadOnly && tool.name != "confirm" {
                 performed = true
+                usedDevice = true
                 clearScreen()
                 remember(
                     .words(
@@ -406,17 +445,31 @@ package final class VoiceHarness {
         let steps: [VoicePlanStep]
     }
 
-    private func authorize(_ tool: String, address: VoiceTurnAddress, connection: UUID, draft: Int?) async -> Bool {
-        guard active == address, !Task.isCancelled, permission == nil else { return false }
-        if granted == connection { return true }
-        guard draft == nil else { return false }
-        let id = UUID()
-        let ok = await withCheckedContinuation { callback in
-            permission = (id, callback)
-            send(.init(address, .authorize(request: id, tool: tool, connection: connection, draft: draft)))
+    private static func question(_ args: [String: Any]) throws -> ReviewSpeechCard {
+        guard Set(args.keys).isSubset(of: ["question", "options"]),
+            let question = (args["question"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            (1...320).contains(question.count), args["options"] == nil || args["options"] is [String]
+        else { throw VoiceServiceError.invalidCall }
+        let options = ((args["options"] as? [String]) ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard options.count <= 3, Set(options).count == options.count,
+            options.allSatisfy({ (1...36).contains($0.count) && !$0.contains(where: \.isNewline) })
+        else { throw VoiceServiceError.invalidCall }
+        return ReviewSpeechCard(kind: .question, text: question, options: options, freeAnswer: true)
+    }
+
+    private func clarification(_ card: ReviewSpeechCard, _ address: VoiceTurnAddress) async throws -> String {
+        guard let ask else { throw VoiceServiceError.unsupported }
+        cards.expect(address, kind: .question)
+        asking = true
+        defer {
+            if active == address {
+                asking = false
+                cards.end()
+            }
         }
-        guard active == address, !Task.isCancelled, ok, connection == computer.voiceGeneration else { return false }
-        granted = connection
-        return true
+        guard let words = await ask(card), !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            words.utf8.count <= AppMessage.maximumSteerBytes
+        else { throw VoiceServiceError.declined }
+        return words
     }
 }

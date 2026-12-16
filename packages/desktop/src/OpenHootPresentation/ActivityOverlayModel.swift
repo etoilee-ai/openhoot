@@ -37,7 +37,12 @@ package final class ActivityOverlayModel {
         didSet { publishQuestionCard() }
     }
     package var connectorReviewHeight: CGFloat? {
-        didSet { publishQuestionCard() }
+        didSet {
+            publishQuestionCard()
+            if oldValue != nil, connectorReviewHeight == nil, toast == nil, toastTimer == nil, !queue.isEmpty {
+                showNext()
+            }
+        }
     }
     package var confirmingConnectorAction: Bool { connectorReviewHeight != nil }
     /// A Computer Use confirmation the person folded away by hand; pointing at the island unfolds
@@ -251,6 +256,8 @@ package final class ActivityOverlayModel {
     @ObservationIgnored var requested: Set<String> = []
     /// Whether the island was listening at the last state change, to resume the queue when it stops.
     @ObservationIgnored var wasListening = false
+    /// Once collapsed by the user, another delta of the same reply must not reopen the sheet.
+    @ObservationIgnored var voiceProgressShown: TaskResultID?
     /// The result the island opened by itself; it closes with its turn unless the pointer is on it.
     @ObservationIgnored var resultOnShow: String?
     @ObservationIgnored var queue: [Pending] = []

@@ -24,10 +24,6 @@ package final class VoiceSessionModel {
     }
 
     private weak var capsule: DictationModel?
-    private var review: Task<Void, Never>?
-    private var requested: UUID?
-    package var onReview: (@MainActor () async -> Bool)?
-    package var onControl: (@MainActor (UUID, Bool) -> Void)?
     package var onNotice: (@MainActor (AppText) -> Void)?
 
     package init() {}
@@ -48,9 +44,6 @@ package final class VoiceSessionModel {
     }
 
     package func close() {
-        review?.cancel()
-        review = nil
-        requested = nil
         mute()
         state = nil
         id = nil
@@ -66,22 +59,8 @@ package final class VoiceSessionModel {
         if let notice = value.notice, previous?.notice != notice || previous?.revision != value.revision {
             onNotice?(Self.message(notice))
         }
-        // Keep the original listening waveform while the mic is open, even if the
-        // agent is busy. Progress and results already belong to the task on the island.
-        if requested != value.controlRequest?.id {
-            review?.cancel()
-            review = nil
-            requested = value.controlRequest?.id
-            if let request = requested {
-                review = Task { [weak self] in
-                    guard !Task.isCancelled, let show = self?.onReview else { return }
-                    let decision = await show()
-                    guard !Task.isCancelled, let self, self.requested == request,
-                        self.id == value.id, !self.lost
-                    else { return }
-                    self.onControl?(request, decision)
-                }
-            }
+        if let capsule, capsule.kind == .task, capsule.id == captureID {
+            capsule.voiceListening = !value.muted && !lost
         }
         return true
     }

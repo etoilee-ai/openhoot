@@ -23,9 +23,38 @@ final class VoiceSession {
         ready: { [weak self] in self?.pump() })
     private var runner: any VoiceExecuting { core.voiceExecutor ?? desktop }
 
+    private var replyAddress: VoiceTurnAddress?
+
     func receive(_ reply: VoiceResponse) {
         guard !closed, !stopping, core.voiceExecutor == nil else { return }
-        desktop.receive(reply)
+        switch reply.event {
+        case .listen(let card, let mic):
+            guard state.captureID == mic, desktop.canReply(to: reply.address), state.replyCardID == nil,
+                !capture.speaking, draftID == nil, queue.isEmpty, state.revision == reply.address.revision
+            else { return }
+            replyAddress = reply.address
+            state.replyCardID = card
+            publish()
+        case .stopListening(let card):
+            guard state.replyCardID == card, replyAddress == reply.address else { return }
+            detachReply(discard: true)
+            publish()
+        case .cancelled:
+            guard desktop.canReply(to: reply.address), reply.address.revision == state.revision else { return }
+            stopTurn()
+        case .completed, .failed:
+            if replyAddress == reply.address { detachReply(discard: true) }
+            desktop.receive(reply)
+        default:
+            desktop.receive(reply)
+        }
+    }
+
+    /// Never re-route a half-spoken confirmation to a different card or turn.
+    private func detachReply(discard: Bool = false) {
+        if discard, replyAddress != nil, capture.speaking { capture.discardUtterance() }
+        replyAddress = nil
+        state.replyCardID = nil
     }
     private var capture = VoiceCapture()
     private var frameAccess = VoiceInput.FrameAccess()
@@ -101,12 +130,14 @@ final class VoiceSession {
         hold(false)
         if let commit = capture.finish() { settle(commit) }
         if draftID != nil { return mute() }
+        detachReply()
         state.captureID = nil
         capture = VoiceCapture()
         publish()
     }
 
     func mute() {
+        detachReply()
         state.captureID = nil
         let withdraw =
             draftID.map { id in
@@ -151,7 +182,7 @@ final class VoiceSession {
                 settle(commit)
             } else {
                 withdrawChangedDraft()
-                if !token.isFinal, let stable = capture.preview(through: token.endMS) {
+                if replyAddress == nil, !token.isFinal, let stable = capture.preview(through: token.endMS) {
                     project(stable)
                 }
             }
@@ -213,6 +244,19 @@ final class VoiceSession {
     }
 
     private func settle(_ commit: VoiceCapture.Commit) {
+        if let address = replyAddress, let card = state.replyCardID, let mic = state.captureID {
+            guard case .words(let raw) = commit, raw.utf8.count <= AppMessage.maximumSteerBytes else {
+                return warn(.inputTooLong)
+            }
+            let words = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !words.isEmpty else { return }
+            detachReply()
+            // Release speech suspension before the desktop can answer the pending review.
+            publish()
+            guard desktop.canReply(to: address), state.revision == address.revision else { return }
+            core.clients[owner]?(.voiceRequest(.init(address, .reply(card: card, captureID: mic, text: words))))
+            return
+        }
         guard let id = draftID else { return submit(commit) }
         draftID = nil
         discardQueuedDraft(id)
@@ -241,6 +285,7 @@ final class VoiceSession {
         }
         if !stage.isPreview { undelivered = false }
         state.notice = nil
+        detachReply(discard: true)
         tools.interrupt()
         state.revision += 1
         plan.advance(to: state.revision)
@@ -415,6 +460,7 @@ final class VoiceSession {
                 core.ledger.progress(
                     activeTurn.id, revision: activeTurn.revision, text: progress.text, problem: progress.problem)
             }
+            detachReply(discard: true)
             tools.interrupt()
             // Completion can arrive alongside the final receipt.
             await delivery?.value
@@ -489,6 +535,7 @@ final class VoiceSession {
 
     /// An explicit Stop is an immediate control, independent of spoken language.
     func stopTurn() {
+        detachReply()
         draftID = nil
         runningDraft = nil
         acceptedDraftRevision = nil

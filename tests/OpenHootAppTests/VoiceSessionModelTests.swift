@@ -116,56 +116,40 @@ struct VoiceSessionModelTests {
         #expect(capsule.visible && capsule.kind == .input)
     }
 
-    @Test func oneIslandReviewPerRequestAndNoApprovalAfterClose() async throws {
+    @Test func listeningFollowsOnlyTheAcknowledgedCaptureWithoutAControlPrompt() throws {
         let model = VoiceSessionModel()
         let capsule = DictationModel()
         model.beginCapture(in: capsule)
+        #expect(!capsule.voiceListening)
         var state = VoiceSessionState(id: try #require(model.id), captureID: model.captureID)
-        var reviews = 0
-        var decisions: [UUID] = []
-        model.onReview = {
-            reviews += 1
-            if reviews == 2 { model.close() }
-            return true
-        }
-        model.onControl = { id, allow in if allow { decisions.append(id) } }
-        let first = UUID()
-        state.controlRequest = .init(id: first, tool: "act")
+        // A stale blanket permission request cannot open a prompt or trigger a decision.
+        state.controlRequest = .init(id: UUID(), tool: "open")
         #expect(model.accept(state))
+        #expect(capsule.voiceListening)
+        model.mute()
+        #expect(!capsule.voiceListening)
+        #expect(!model.accept(state))
+        model.beginCapture(in: capsule)
+        #expect(!model.accept(state))
+        #expect(!capsule.voiceListening)
+        state.captureID = model.captureID
         #expect(model.accept(state))
-        for _ in 0..<20 where decisions.isEmpty { await Task.yield() }
-        #expect(decisions == [first] && reviews == 1)
-        state.controlRequest = nil
-        #expect(model.accept(state))
-        state.controlRequest = .init(id: UUID(), tool: "act")
-        #expect(model.accept(state))
-        for _ in 0..<20 where model.open { await Task.yield() }
-        #expect(decisions == [first] && reviews == 2)
-        model.onReview = nil
+        #expect(capsule.voiceListening)
+        model.close()
+        #expect(!capsule.voiceListening)
     }
 
-    @Test func aChangedInstructionWithdrawsThePendingIslandReview() async throws {
+    @Test func aRepeatedNoticeDoesNotDuplicateTheIslandMessage() throws {
         let model = VoiceSessionModel()
         let capsule = DictationModel()
         model.beginCapture(in: capsule)
         var state = VoiceSessionState(id: try #require(model.id), captureID: model.captureID)
-        var shown = false
-        var decided = false
         var notices = 0
         model.onNotice = { _ in notices += 1 }
-        model.onControl = { _, _ in decided = true }
-        model.onReview = {
-            shown = true
-            return true
-        }
-        state.controlRequest = .init(id: UUID(), tool: "act")
-        #expect(model.accept(state))
-        state.controlRequest = nil
         state.notice = .deliveryUnknown
         #expect(model.accept(state))
         #expect(model.accept(state))
-        await Task.yield()
-        #expect(notices == 1 && !shown && !decided)
+        #expect(notices == 1)
         model.close()
     }
 }

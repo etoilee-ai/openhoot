@@ -5,6 +5,7 @@ import OpenHootContracts
 import XCTest
 
 @testable import OpenHootDesktop
+@testable import OpenHootViews
 
 @MainActor
 private final class VoiceBench: VoiceModel, VoiceComputer {
@@ -16,7 +17,6 @@ private final class VoiceBench: VoiceModel, VoiceComputer {
     var voiceGeneration: UUID? = UUID()
     var events: [VoiceCompletion] = []
     var outcome: LocalToolOutput.Outcome = .returned
-    var grant: Bool? = true
     var holdModel = false
     var holdTool = false
     var outgoing: CheckedContinuation<Void, Never>?
@@ -73,9 +73,6 @@ private final class VoiceBench: VoiceModel, VoiceComputer {
 
     func handle(_ response: VoiceResponse) {
         replies.append(response)
-        if case .authorize(let id, _, _, _) = response.event, let grant {
-            harness.receive(.init(response.address, .authorization(request: id, allowed: grant)))
-        }
     }
 
     var authorizationCount: Int {
@@ -98,7 +95,7 @@ private final class VoiceBench: VoiceModel, VoiceComputer {
                 self.replies.first {
                     guard $0.address.revision == revision else { return false }
                     switch $0.event {
-                    case .completed, .failed: return true
+                    case .completed, .failed, .cancelled: return true
                     default: return false
                     }
                 }?.event
@@ -125,14 +122,14 @@ final class DirectVoiceTests: XCTestCase {
         bench.input(1)
         await bench.expect(1, .completed("Opened"))
         XCTAssertEqual(bench.calls.map(\.0), ["observe", "open"])
-        XCTAssertEqual(bench.authorizationCount, 1)
+        XCTAssertEqual(bench.authorizationCount, 0)
         XCTAssertTrue(bench.replies.contains { $0.event == .progress("Checking") })
         XCTAssertTrue(bench.replies.contains { $0.event == .plan([.init(step: "Open", status: .inProgress)]) })
         bench.open()
         bench.done()
         bench.input(2, "One more")
         await bench.expect(2, .completed("Opened"))
-        XCTAssertEqual(bench.authorizationCount, 1)
+        XCTAssertEqual(bench.authorizationCount, 0)
         XCTAssertTrue(
             bench.requests.last?.input.contains { item in
                 if case .words("user", "Open a window") = item { return true }
@@ -144,7 +141,7 @@ final class DirectVoiceTests: XCTestCase {
         bench.done()
         bench.input(3)
         await bench.expect(3, .completed("Opened"))
-        XCTAssertEqual(bench.authorizationCount, 2)
+        XCTAssertEqual(bench.authorizationCount, 0)
         XCTAssertEqual(bench.requests.dropLast().last?.input.count, 1)
     }
 
@@ -200,30 +197,31 @@ final class DirectVoiceTests: XCTestCase {
         XCTAssertEqual(bench.requests.count, 4)
     }
 
-    func testHoldActionsDuringSpeechAndDiscardPendingApprovalOnNewInput() async {
+    func testOrdinaryActionsWaitForSpeechAndStayOnTheOriginalConnection() async {
         let bench = VoiceBench()
-        bench.grant = nil
         var state = VoiceSessionState(id: "live", captureID: "a")
         state.speaking = true
         bench.harness.update(state)
         bench.open()
+        bench.done()
         bench.input(1)
         await bench.wait { !bench.requests.isEmpty }
-        XCTAssertEqual(bench.authorizationCount, 0)
+        XCTAssertTrue(bench.calls.isEmpty)
         state.speaking = false
         bench.harness.update(state)
-        await bench.wait { bench.authorizationCount == 1 }
-        guard case .authorize(let id, _, _, _) = bench.replies.last?.event else { return XCTFail("No approval") }
-        bench.answer()
-        bench.input(2, "Wait")
-        bench.harness.receive(.init(bench.address(1), .authorization(request: id, allowed: true)))
-        await bench.expect(2, .completed("Hello"))
-        XCTAssertTrue(bench.calls.isEmpty)
-        bench.grant = false
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.authorizationCount, 0)
+        XCTAssertEqual(bench.calls.map(\.0), ["open"])
+        bench.voiceGeneration = UUID()
         bench.open()
+        bench.input(2)
+        await bench.expect(2, .failed(VoiceServiceError.disconnected.localizedDescription))
+        XCTAssertEqual(bench.calls.count, 1)
+        bench.harness.end()
+        bench.harness.receive(.init(bench.address(2), .authorization(request: UUID(), allowed: true)))
         bench.input(3)
-        await bench.expect(3, .failed(VoiceServiceError.declined.localizedDescription))
-        XCTAssertTrue(bench.calls.isEmpty)
+        await Task.yield()
+        XCTAssertEqual(bench.calls.count, 1)
     }
 
     func testInterruptingNativeActionWaitsForRetirementAndRequiresObservation() async {
@@ -268,14 +266,18 @@ final class DirectVoiceTests: XCTestCase {
     }
 
     func testInterruptedAndRejectedNativeActionsFailExplicitly() async {
-        for (outcome, error) in [
-            (LocalToolOutput.Outcome.interrupted, VoiceServiceError.incomplete), (.declined, .declined),
+        for (outcome, event) in [
+            (
+                LocalToolOutput.Outcome.interrupted,
+                VoiceResponse.Event.failed(VoiceServiceError.incomplete.localizedDescription)
+            ),
+            (.declined, .cancelled),
         ] {
             let bench = VoiceBench()
             bench.open()
             bench.outcome = outcome
             bench.input(1)
-            await bench.expect(1, .failed(error.localizedDescription))
+            await bench.expect(1, event)
             XCTAssertEqual(bench.requests.count, 1)
         }
         let bench = VoiceBench()
@@ -301,7 +303,9 @@ private actor SyntheticMac: LocalToolDevice {
         operations.append(tool)
         switch tool {
         case "open": window = try arguments.text("target")
-        case "observe": break
+        case "observe", "act", "type_text": break
+        case "press_key":
+            guard operations.dropLast().last == "approved" else { throw LocalToolError("Approval missing") }
         default: throw LocalToolError("Unexpected operation")
         }
         return Data((window ?? "None").utf8)
@@ -320,6 +324,73 @@ private actor SyntheticMac: LocalToolDevice {
 }
 
 extension DirectVoiceTests {
+    func testNativeReviewOnlyAfterOrdinaryNavigationAndTyping() async throws {
+        let device = SyntheticMac()
+        let library = ConnectorLibrary(computerUse: device)
+        library.activate()
+        defer { library.setAccount(nil) }
+        let computer = try XCTUnwrap(library.computerUse)
+        let queue = ConnectorActionQueue()
+        queue.setIslandVisible(true)
+        let model = VoiceBench()
+        var events: [VoiceResponse.Event] = []
+        let live = VoiceHarness(model: model, computer: library, send: { events.append($0.event) }, invalidate: {})
+        let id = computer.id
+        computer.review = { [weak queue] in await queue?.confirm($0, connector: id) }
+        computer.dismiss = { [weak queue] in queue?.dismiss(id) }
+        live.begin("live")
+        defer { live.end() }
+        queue.onVisible = { [weak queue, weak live] visible in
+            live?.cards.present(visible, card: visible.flatMap { queue?.replyCard(for: $0) }, captureID: "mic")
+        }
+        live.cards.onState = { [weak queue] _, state in queue?.replyState = state }
+        live.cards.onDecision = { [weak queue] target, decision, heard in
+            queue?.handle(decision, heard: heard, for: target)
+        }
+        model.open()
+        model.enqueue("act", #"{"element":"e1","action":"press"}"#)
+        model.enqueue("type_text", #"{"text":"sample"}"#)
+        model.enqueue("confirm", #"{"summary":"Send sample","key":"return"}"#)
+        model.enqueue("openhoot_reply_judgment", #"{"decision":"confirm","option":null}"#)
+        model.enqueue("press_key", #"{"key":"return","approval":"sample"}"#)
+        model.done()
+        live.receive(.init(model.address(1), .input(text: "Prepare a sample", draft: false, utterance: nil)))
+        await model.wait { queue.review != nil }
+        let first = await device.operations
+        XCTAssertEqual(first, ["open", "act", "type_text"])
+        let current = try XCTUnwrap(queue.review?.id)
+        queue.appeared(current)
+        guard case .listen(let token, "mic") = events.last else { return XCTFail("Expected only native review") }
+        var state = VoiceSessionState(id: "live", captureID: "mic")
+        state.revision = 1
+        state.replyCardID = token
+        live.update(state)
+        state.speaking = true
+        live.update(state)
+        live.cards.partial(.init(text: "", unconfirmed: "Yes", id: "mic"))
+        XCTAssertEqual(queue.replyState, .hearing("", tentative: "Yes"))
+        XCTAssertNil(queue.answered)
+        XCTAssertEqual(model.requests.count, 4)
+        state.speaking = false
+        state.replyCardID = nil
+        live.update(state)
+        live.receive(.init(model.address(1), .reply(card: token, captureID: "mic", text: "Yes, send it")))
+        await model.wait { events.contains(.completed("Opened")) }
+        let operations = await device.operations
+        XCTAssertEqual(operations, ["open", "act", "type_text", "approved", "press_key"])
+        XCTAssertEqual(queue.answered?.decision, .approved)
+        XCTAssertFalse(
+            events.contains {
+                if case .authorize = $0 { return true }
+                return false
+            })
+        XCTAssertEqual(
+            events.filter {
+                if case .listen = $0 { return true }
+                return false
+            }.count, 1)
+    }
+
     func testNativeDispatchUsesActualManifestAndReturnsTheChangedWindowToModel() async throws {
         let device = SyntheticMac()
         let library = ConnectorLibrary(computerUse: device)
@@ -334,10 +405,7 @@ extension DirectVoiceTests {
             model: model, computer: library,
             send: { response in
                 switch response.event {
-                case .authorize(let request, let name, let id, _):
-                    XCTAssertEqual(name, "open")
-                    XCTAssertEqual(id, generation)
-                    live.receive(.init(response.address, .authorization(request: request, allowed: true)))
+                case .authorize: XCTFail("Ordinary actions must not ask for a blanket grant")
                 case .completed(let text): final = text
                 case .failed(let text): XCTFail(text)
                 default: break
@@ -433,4 +501,165 @@ extension VoiceModelRequest {
         else { throw VoiceServiceError.unsupported }
     }
 
+}
+
+@MainActor
+final class VoiceCardTests: XCTestCase {
+    private func token(_ bench: VoiceBench) throws -> UUID {
+        guard case .listen(let token, "mic") = bench.replies.last?.event else {
+            throw VoiceServiceError.incomplete
+        }
+        return token
+    }
+
+    func testAskShowsTheDraftAndReturnsTheFinalWordsInsideTheOriginalTurn() async throws {
+        let bench = VoiceBench()
+        let queue = ConnectorActionQueue()
+        let cards = bench.harness.cards
+        queue.setIslandVisible(true)
+        queue.onVisible = { [weak queue] id in
+            cards.present(id, card: id.flatMap { queue?.replyCard(for: $0) }, captureID: "mic")
+        }
+        cards.onState = { [weak queue] _, state in queue?.replyState = state }
+        cards.onDecision = { [weak queue] id, decision, words in
+            queue?.handle(decision, heard: words, for: id)
+        }
+        bench.harness.ask = { question in await queue.ask(question, connector: .official("computer-use")) }
+        bench.enqueue("ask", #"{"question":"Which window?","options":["First","Last"]}"#)
+        bench.answer()
+        bench.input(1)
+        await bench.wait { queue.review != nil }
+        let id = try XCTUnwrap(queue.review?.id)
+        queue.appeared(id)
+        let binding = try token(bench)
+        XCTAssertEqual(queue.replyState, .preparing)
+        var state = VoiceSessionState(id: "live", captureID: "mic")
+        state.revision = 1
+        state.replyCardID = binding
+        bench.harness.update(state)
+        XCTAssertEqual(queue.replyState, .listening)
+        state.speaking = true
+        bench.harness.update(state)
+        cards.partial(.init(text: "Stale", unconfirmed: "", id: "old"))
+        XCTAssertEqual(queue.replyState, .listening)
+        cards.partial(.init(text: "Use", unconfirmed: " another", id: "mic"))
+        XCTAssertEqual(queue.replyState, .hearing("Use", tentative: " another"))
+        XCTAssertTrue(cards.receivingSpeech(on: id, state: state))
+        XCTAssertFalse(cards.receivingSpeech(on: UUID(), state: state))
+        XCTAssertNil(queue.answered)
+        XCTAssertEqual(bench.requests.count, 1)
+        state.speaking = false
+        state.replyCardID = nil
+        bench.harness.update(state)
+        let reply = VoiceRequest(bench.address(1), .reply(card: binding, captureID: "mic", text: "Use the third"))
+        bench.harness.receive(reply)
+        bench.harness.receive(reply)
+        await bench.expect(1, .completed("Hello"))
+        XCTAssertEqual(queue.answered?.heard, "Use the third")
+        XCTAssertEqual(bench.requests.count, 2)
+        XCTAssertEqual(bench.authorizationCount, 0)
+        XCTAssertTrue(bench.calls.isEmpty)
+        guard case .words("user", let result) = bench.requests.last?.input.last else {
+            return XCTFail("The answer must return to the waiting tool")
+        }
+        XCTAssertTrue(result.contains("Use the third"))
+        bench.harness.end()
+    }
+
+    func testOnlyTheCurrentVisibleNativeReviewReceivesOneDecision() async throws {
+        let bench = VoiceBench()
+        let cards = bench.harness.cards
+        let id = UUID()
+        let address = bench.address(1)
+        let card = ReviewSpeechCard(kind: .confirmation, text: "Send the sample note?")
+        var answers: [ReviewSpeechDecision] = []
+        cards.onDecision = { _, decision, _ in answers.append(decision) }
+        var state = VoiceSessionState(id: "live", captureID: "mic")
+        state.revision = 1
+        cards.expect(address, kind: .confirmation)
+        cards.present(id, card: card, captureID: "mic")
+        let old = try token(bench)
+        state.replyCardID = old
+        cards.update(state)
+        cards.present(nil, card: nil, captureID: nil)
+        cards.present(id, card: card, captureID: "mic")
+        let fresh = try token(bench)
+        XCTAssertNotEqual(old, fresh)
+        cards.receive(address, card: fresh, captureID: "mic", text: "Before the listening state")
+        state.replyCardID = fresh
+        cards.update(state)
+        cards.receive(address, card: old, captureID: "mic", text: "First")
+        cards.receive(address, card: fresh, captureID: "other", text: "Another mic")
+        cards.receive(bench.address(2), card: fresh, captureID: "mic", text: "Newer")
+        XCTAssertTrue(bench.requests.isEmpty)
+        bench.enqueue("openhoot_reply_judgment", #"{"decision":"confirm","option":null}"#)
+        cards.receive(address, card: fresh, captureID: "mic", text: "Send it")
+        cards.receive(address, card: fresh, captureID: "mic", text: "Duplicate")
+        await bench.wait { answers.count == 1 }
+        XCTAssertEqual(answers, [.confirm])
+        XCTAssertEqual(bench.requests.count, 1)
+        let model = ChatGPTModel(
+            slug: "test", displayName: "Test", visibility: "list",
+            supportedReasoningLevels: nil, inputModalities: nil)
+        let data = try XCTUnwrap(bench.requests.first).body(model: model)
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let tools = try XCTUnwrap(body["tools"] as? [[String: Any]])
+        XCTAssertEqual(tools.compactMap { $0["name"] as? String }, ["openhoot_reply_judgment"])
+        XCTAssertEqual(bench.requests.first?.input.count, 1)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("data:image/"))
+        cards.end()
+    }
+
+    func testInvalidDecisionAndCollapsedCardCannotGrantApproval() async throws {
+        for (name, arguments, folded) in [
+            ("act", #"{"decision":"confirm","option":null}"#, false),
+            ("openhoot_reply_judgment", #"{"decision":"confirm","option":0}"#, false),
+            ("openhoot_reply_judgment", #"{"decision":"answer","option":null}"#, false),
+            ("openhoot_reply_judgment", #"{"decision":"confirm","option":null}"#, true),
+        ] {
+            let bench = VoiceBench()
+            let cards = bench.harness.cards
+            let address = bench.address(1)
+            var answers: [ReviewSpeechDecision] = []
+            cards.onDecision = { _, decision, _ in answers.append(decision) }
+            cards.expect(address, kind: .confirmation)
+            cards.present(UUID(), card: .init(kind: .confirmation, text: "Send?"), captureID: "mic")
+            let key = try token(bench)
+            var state = VoiceSessionState(id: "live", captureID: "mic")
+            state.revision = 1
+            state.replyCardID = key
+            cards.update(state)
+            bench.holdModel = folded
+            bench.enqueue(name, arguments)
+            cards.receive(address, card: key, captureID: "mic", text: "Change the address first")
+            if folded {
+                await bench.wait { bench.outgoing != nil }
+                cards.present(nil, card: nil, captureID: nil)
+                bench.outgoing?.resume()
+                await Task.yield()
+                XCTAssertTrue(answers.isEmpty)
+            } else {
+                await bench.wait { !answers.isEmpty }
+                XCTAssertEqual(answers, [.answer])
+            }
+            cards.end()
+        }
+    }
+
+    func testInvalidAskCannotAuthorizeOrOperate() async {
+        let bench = VoiceBench()
+        bench.harness.ask = { _ in
+            XCTFail("Invalid question was shown")
+            return nil
+        }
+        for (i, args) in [
+            #"{"question":"","options":[]}"#, #"{"question":"Where?","options":["A","A"]}"#,
+            #"{"question":"Where?","options":["A","B","C","D"]}"#, #"{"question":"Send?","approval":true}"#,
+        ].enumerated() {
+            bench.enqueue("ask", args)
+            bench.input(i + 1)
+            await bench.expect(i + 1, .failed(VoiceServiceError.invalidCall.localizedDescription))
+        }
+        XCTAssertTrue(bench.calls.isEmpty)
+    }
 }

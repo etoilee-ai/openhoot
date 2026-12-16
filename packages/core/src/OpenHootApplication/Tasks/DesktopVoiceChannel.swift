@@ -79,6 +79,10 @@ final class DesktopVoiceChannel: VoiceExecuting {
         send(.init(next, .input(text: input.text, draft: preview, utterance: utterance)))
     }
 
+    func canReply(to target: VoiceTurnAddress) -> Bool {
+        address == target && !preview && acknowledged && result != nil && target.revision == tools?.plan.inputRevision
+    }
+
     func receive(_ message: VoiceResponse) {
         guard let address, message.address == address, let tools, result != nil else { return }
         if case .received = message.event {
@@ -92,7 +96,7 @@ final class DesktopVoiceChannel: VoiceExecuting {
         }
         guard acknowledged, address.revision == tools.plan.inputRevision else { return }
         switch message.event {
-        case .received: break
+        case .received, .listen, .stopListening, .cancelled: break
         case .progress(let line):
             if !preview, !line.isEmpty { progress?(TaskProgress(String(line.prefix(500)))) }
             deadline(.seconds(180))

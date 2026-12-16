@@ -70,6 +70,11 @@ extension ActivityOverlayModel {
     private var holdsNews: Bool { listening || receivingRequest }
 
     private func showsNow(_ pending: Pending) -> Bool {
+        // A reply may arrive during the checkmark on an answered card. Start its
+        // reading time only once the card actually gives the island back.
+        if confirmingConnectorAction, case .cue(_, let task) = pending, task.id == core.voiceSession?.taskID {
+            return false
+        }
         guard holdsNews else { return true }
         switch pending {
         case .cue(_, let task): return requested.contains(task.id)

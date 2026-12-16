@@ -40,7 +40,7 @@ final class VoiceProtocolTests: XCTestCase {
         let expected: Set<String> = [
             "observe", "find_elements", "inspect", "open", "act", "type_text", "press_key",
             "read_content", "write_content", "wait_for", "preview_commands", "computer_commands",
-            "gesture", "confirm", "voice_reply", "session_plan",
+            "gesture", "confirm", "voice_reply", "session_plan", "ask",
         ]
         let tools = try XCTUnwrap(raw["tools"] as? [[String: Any]])
         XCTAssertEqual(tools.count, expected.count)
@@ -151,6 +151,19 @@ private final class SyntheticResponses: URLProtocol, @unchecked Sendable {
             #"{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","name":"observe","call_id":"one","arguments":"{\"picture\":false}"}]}}"#
         let body: String
         switch key {
+        case "Bearer progress":
+            body = """
+                data: {"type":"response.output_text.delta","delta":"正在"}
+                data: {"type":"response.output_text.delta","delta":"查看窗口"}
+                data: {"type":"response.function_call_arguments.delta","delta":"private"}
+                data: \(completed)
+
+                """
+        case "Bearer message":
+            body = #"""
+                data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Checking the window"},{"type":"other","text":"private"}]},{"type":"function_call","name":"observe","call_id":"one","arguments":"{}"}]}}
+
+                """#
         case "Bearer html": body = "<html>Connection error</html>\n"
         case "Bearer service": body = #"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#
         case "Bearer truncated": body = "data: {\"type\":\"response.created\"}\n\n"
@@ -187,6 +200,14 @@ extension VoiceProtocolTests {
             let event = try await ChatGPTPlan.stream(request, session: session, transport: local) { _ in }
             XCTAssertEqual(event.name, "observe")
             XCTAssertEqual(event.arguments, #"{"picture":false}"#)
+        }
+        for (key, final) in [("progress", "正在查看窗口"), ("message", "Checking the window")] {
+            let session = ChatGPTPlan.Session(client: "sample", token: key, model: model)
+            var shown: [String] = []
+            let event = try await ChatGPTPlan.stream(request, session: session, transport: local) { shown.append($0) }
+            XCTAssertEqual(event.name, "observe")
+            XCTAssertEqual(shown.last, final)
+            XCTAssertFalse(shown.contains { $0.contains("private") })
         }
         for (key, expected) in [
             ("truncated", VoiceServiceError.stream), ("html", .format), ("service", .unavailable), ("limit", .limit),

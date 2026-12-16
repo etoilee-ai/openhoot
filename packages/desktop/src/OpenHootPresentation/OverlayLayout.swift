@@ -19,7 +19,7 @@ extension ActivityOverlayModel {
     }
     package var weak: Bool { capturing && core.network == .weak }
     package var listening: Bool {
-        capturing && core.isCapturing && core.wakeID != nil && localProblem == nil
+        capturing && core.voiceSession == nil && core.isCapturing && core.wakeID != nil && localProblem == nil
     }
     /// Listening shows in the capsule at the bottom of the screen, never on the island
     /// (owner 2026-12-02): the island keeps its height while the person speaks.
@@ -42,11 +42,30 @@ extension ActivityOverlayModel {
     /// How many tasks the open island lists (owner 2026-12-01).
     package static let historyLimit = 10
 
-    /// The tasks the open island lists, oldest first: the newest `historyLimit` of those on the
+    /// A live conversation owns the island from the first capture, including before its
+    /// first complete instruction. History stays available through allTasks in the main window.
+    package var voiceDetail: TaskSnapshot? {
+        guard let task = detailTask, task.isVoiceConversation || task.id == core.voiceSession?.taskID else {
+            return nil
+        }
+        return task
+    }
+
+    /// For other tasks the open island lists, oldest first, the newest `historyLimit` of those on the
     /// island and those the core archived, with every task not yet ended (running, asking, held,
     /// waiting) among them. Hovering opens them at any time, capturing or not (owner 2026-12-01).
     package var islandTasks: [TaskSnapshot] {
-        let all = allTasks.sorted { ($0.startedAt, $0.seq) < ($1.startedAt, $1.seq) }
+        if let voice = core.voiceSession {
+            guard let id = voice.taskID else { return [] }
+            return tasks.first(where: { $0.id == id }).map { [$0] } ?? []
+        }
+        let ordered = allTasks.sorted { ($0.startedAt, $0.seq) < ($1.startedAt, $1.seq) }
+        if let latest = ordered.last, latest.isVoiceConversation,
+            !ordered.contains(where: { !Self.ended($0) && $0.id != latest.id })
+        {
+            return [latest]
+        }
+        let all = ordered.filter { !$0.isVoiceConversation || !Self.ended($0) }
         let open = all.filter { !Self.ended($0) }
         let room = max(0, Self.historyLimit - open.count)
         let kept = Set(open.map(\.id) + all.filter(Self.ended).suffix(room).map(\.id))
@@ -254,7 +273,10 @@ extension ActivityOverlayModel {
         // bottom of the screen (owner 2026-12-02).
         var rows: [RowContent] = []
         if let task = overviewTask {
-            if task.resultMode == .pending || resultPhases[task.id] == .running {
+            if task.status == .running, task.id == core.voiceSession?.taskID {
+                rows.append(
+                    .running(title: voiceProgress(task) ?? L10n.text("进行中", "Working"), startedAt: task.startedAt))
+            } else if task.resultMode == .pending || resultPhases[task.id] == .running {
                 rows.append(
                     .running(title: task.progressLine() ?? task.title, startedAt: task.startedAt))
             } else {

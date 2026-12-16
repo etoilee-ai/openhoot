@@ -101,7 +101,7 @@ Click **Download** for missing files or open **Advanced…** to [reuse compatibl
 
 OpenHoot transcribes your speech locally. Voice Assistant uses [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) and the Responses API. The model chooses how to handle each instruction. OpenHoot performs requested Mac actions through Computer Use.
 
-> **[Review what is shared](docs/guides/usage.md#voice-assistant) before starting.** Voice Assistant can send stable speech drafts, confirmed text, permitted window observations and tool results to OpenAI. These requests use your ChatGPT plan. A Mac action requires your permission.
+> **[Review what is shared](docs/guides/usage.md#voice-assistant) before starting.** Voice Assistant can send stable speech drafts, confirmed text, permitted window observations and tool results to OpenAI. These requests use your ChatGPT plan. During the session OpenHoot can open apps, click ordinary controls and type. It asks before sensitive actions such as sending or deleting.
 
 1. In **Settings → AI models → AI subscription**, choose **Connect** next to **ChatGPT**. Authorize OpenHoot in the browser. The app selects an available model automatically.
 2. Double-tap <kbd>Right ⌥ Option</kbd> and ask for the [hiking checklist](#how-it-works). Pause to submit, or hold the second press until you finish.

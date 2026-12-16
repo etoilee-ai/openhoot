@@ -6,7 +6,7 @@ import OpenHootPageRendering
 import OpenHootPresentation
 import SwiftUI
 
-/// One task's full result under the tabs, one tab per task even when there is only one. The tab
+/// A voice conversation shows the latest reply in place. Other tasks keep their tabs. Each tab
 /// carries the title and its dot the status; no title or status line repeats them, so the result,
 /// progress or question comes first (owner 2026-12-06). A running task keeps no result area, and
 /// the sheet is as tall as what it shows, up to `NotchGeometry.sheet` (owner 2026-12-02).
@@ -19,36 +19,10 @@ package struct SheetView: View {
     package var body: some View {
         let visible = model.showsDetail
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                tabs
-                CollapseButton { model.closeDetail() }
-            }
-            if let task = model.detailTask, let answered = model.answeredQuestion,
-                answered.question.taskID == task.id
-            {
-                answeredQuestion(answered)
-            } else if let task = model.detailTask, task.status == .asking, let ask = task.ask,
-                ActivityOverlayModel.canReply(task)
-            {
-                question(task, ask)
-            } else if let task = model.detailTask {
-                if task.status == .running {
-                    // The latest progress, nothing waiting for a result.
-                    result(task)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 12)
-                } else {
-                    // A short result keeps the island short; a long one scrolls in the tallest
-                    // sheet.
-                    ViewThatFits(in: .vertical) {
-                        resultBody(task)
-                        ScrollView(.vertical, showsIndicators: false) { resultBody(task) }
-                            .mask(EdgeFade(edges: .vertical, length: 12))
-                    }
-                    .id(task.id)
-                }
-                actions(task)
+            if let voice = model.voiceDetail {
+                voiceReply(voice)
+            } else {
+                taskSheet
             }
         }
         .padding(EdgeInsets(top: 6, leading: 20, bottom: 16, trailing: 20))
@@ -65,6 +39,72 @@ package struct SheetView: View {
         }
         .frame(height: NotchGeometry.sheet, alignment: .top)
         .modifier(Reveal(visible: visible, delay: 0.14))
+    }
+
+    /// Use the existing reply, collapse and action controls. Neither the transcript
+    /// nor a tab for each previous request belongs above the reply.
+    private func voiceReply(_ task: TaskSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                ViewThatFits(in: .vertical) {
+                    voiceText(task).fixedSize(horizontal: false, vertical: true)
+                    ScrollView(.vertical, showsIndicators: false) { voiceText(task) }
+                        .mask(EdgeFade(edges: .vertical, length: 12))
+                }
+                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                .id(TaskResultID(task))
+                CollapseButton { model.closeDetail() }
+            }
+            actions(task)
+        }
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private func voiceText(_ task: TaskSnapshot) -> some View {
+        if task.status == .running {
+            Text(verbatim: model.voiceProgress(task) ?? L10n.text("进行中", "Working"))
+                .font(.system(size: 13)).foregroundStyle(Palette.text)
+        } else if task.status == .done, let answer = task.resultText {
+            MarkdownView(answer, baseDirectory: TaskFolder.workingDirectory(for: task))
+        } else {
+            result(task)
+        }
+    }
+
+    @ViewBuilder
+    private var taskSheet: some View {
+        HStack(spacing: 8) {
+            tabs
+            CollapseButton { model.closeDetail() }
+        }
+        if let task = model.detailTask, let answered = model.answeredQuestion,
+            answered.question.taskID == task.id
+        {
+            answeredQuestion(answered)
+        } else if let task = model.detailTask, task.status == .asking, let ask = task.ask,
+            ActivityOverlayModel.canReply(task)
+        {
+            question(task, ask)
+        } else if let task = model.detailTask {
+            if task.status == .running {
+                // The latest progress, nothing waiting for a result.
+                result(task)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 12)
+            } else {
+                // A short result keeps the island short; a long one scrolls in the tallest
+                // sheet.
+                ViewThatFits(in: .vertical) {
+                    resultBody(task)
+                    ScrollView(.vertical, showsIndicators: false) { resultBody(task) }
+                        .mask(EdgeFade(edges: .vertical, length: 12))
+                }
+                .id(task.id)
+            }
+            actions(task)
+        }
     }
 
     @ViewBuilder
@@ -250,7 +290,7 @@ package struct SheetView: View {
                     .mask(EdgeFade(edges: .vertical, length: 12))
             }
             .id(task.id)
-            answers(
+            Self.answers(
                 ask.options.map { TaskWaitText.option($0, of: ask) },
                 cancel: cancels ? { model.cancel(task: task.id) } : nil
             ) { model.reply(task, answer: ask.options[$0], kind: .option) }
@@ -270,7 +310,7 @@ package struct SheetView: View {
             Text(verbatim: answered.text).font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Palette.text).lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
-            answers(answered.options, chosen: answered.choice) { _ in }
+            Self.answers(answered.options, chosen: answered.choice) { _ in }
                 .disabled(true)
             ReplyStrip(
                 state: .off, hint: "",
@@ -289,7 +329,7 @@ package struct SheetView: View {
     }
 
     /// A reply card's answers at the right; "Cancel task", when offered, at the left.
-    private func answers(
+    static func answers(
         _ labels: [String], chosen: Int? = nil, cancel: (() -> Void)? = nil,
         choose: @escaping (Int) -> Void
     ) -> some View {
@@ -311,7 +351,7 @@ package struct SheetView: View {
         .padding(.top, labels.isEmpty && cancel == nil ? 0 : 11)
     }
 
-    private func answerButtons(
+    private static func answerButtons(
         _ labels: [String], chosen: Int?, choose: @escaping (Int) -> Void
     ) -> some View {
         ForEach(Array(labels.enumerated()), id: \.offset) { index, label in

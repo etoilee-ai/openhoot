@@ -936,6 +936,8 @@ extension TaskLedger {
             tasks[position].status == "running"
         else { return }
         tasks[position].quotes = Array((tasks[position].quotes + [text]).suffix(12))
+        tasks[position].progress = nil
+        tasks[position].progressProblem = nil
         tasks[position].dispatchText = String(text.prefix(200))
         changed(position)
     }

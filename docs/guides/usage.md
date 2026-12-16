@@ -68,9 +68,13 @@ Use **Cancel task** on an active card to stop work and keep the conversation if 
 
 With Computer Use connected and appropriate macOS permissions, OpenHoot can include the foreground app, selection and recent pictures from the same window. A screen indicator appears when a window is being read. OpenHoot can inspect a window, wait briefly for a change, identify controls or preview a point on the screen. Avoid showing secrets.
 
-The first time OpenHoot needs to change something on your Mac, the island asks permission. Choose **Allow for this session** to let it click, type, open apps and make other ordinary changes. **Cancel** declines the request. Another attempt then requires a new instruction. Permission expires when you end the session or the connector changes. You can ask about a permitted window without granting control.
+During a voice session, ordinary clicks, typing and opening apps do not need an extra approval. The island shows one conversation. Progress and answers appear in the same place. Earlier tasks stay available in **Tasks**.
 
-While you speak, OpenHoot can bring a control in the current window into view if you already granted Mac control. Clicking, typing, sending and changing apps wait for confirmed input. Sensitive actions, coordinate gestures and command sequences still require separate confirmation. Check the target and each step before approving. Taking over the mouse or keyboard can interrupt pending actions. Anything already sent to an app may still take effect. Muting retains the grant for submitted work.
+When the island asks a question, choose an option or speak your answer. **Listening** means the current microphone is ready. The card shows your words as you speak. You can change the request in your own words. Answering a question never approves an action.
+
+The island asks before sensitive actions such as sending or deleting, coordinate gestures and command sequences. Check the target and each step. Confirm the exact action or cancel it. You can also explain a change without approving the action. While muted, use the buttons or resume voice to speak.
+
+While you speak, OpenHoot can bring an observed control into view after the session has already used the connected Mac. Clicking, typing and changing apps wait for confirmed input. Taking over the mouse or keyboard can interrupt pending actions. Anything already sent to an app can still take effect. Muting leaves submitted work active.
 
 **What the model receives.** Speech recognition runs locally. During a voice session OpenHoot can send stable drafts, confirmed text, permitted window observations, selections, screenshots and Computer Use results directly to OpenAI. The model receives no live audio or video stream. One instruction can use several requests against your ChatGPT plan. Ordinary dictation and polish stay offline. Use **End voice session** to stop sharing and release control.
 

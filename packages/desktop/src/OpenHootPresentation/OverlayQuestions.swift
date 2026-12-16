@@ -146,7 +146,7 @@ extension ActivityOverlayModel {
     /// Whether this Mac holds the task's agent conversation. Another device's replica, or a task
     /// another device runs, keeps it there.
     package static func canOpenSession(_ task: TaskSnapshot) -> Bool {
-        task.session != nil && task.source == nil && task.remote == nil
+        task.session != nil && !task.isVoiceConversation && task.source == nil && task.remote == nil
     }
 
     /// Asks the core to open the conversation in the agent's own app. A running turn still writes

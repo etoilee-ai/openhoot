@@ -6,6 +6,24 @@ import OpenHootPresentation
 import SwiftUI
 
 extension ConnectorActionQueue {
+    /// Clarifications use the same single visible card as native reviews. Its only
+    /// successful result is text. Even a choice named "Confirm" cannot approve a tool.
+    package func ask(_ card: ReviewSpeechCard, connector: ConnectorID) async -> String? {
+        guard card.kind == .question else { return nil }
+        let outcome = await confirm(connector: connector) { [weak self] finish in
+            let reply = Reply(card: card, decide: finish)
+            let view = VoiceQuestionView(
+                card: card, state: { [weak self] in self?.replyState ?? .unavailable },
+                answer: { [weak self] in self?.answered },
+                collapse: { [weak self] in self?.collapse() },
+                cancel: { reply.click(approved: false) },
+                choose: { text in finish(Answer(decision: .reply(text), heard: nil)) })
+            return Content(height: NotchGeometry.sheet, view: AnyView(view), reply: reply)
+        }
+        guard case .reply(let text) = outcome else { return nil }
+        return text
+    }
+
     package func confirm(_ action: LocalActionReview, connector: ConnectorID) async -> LocalActionDecision? {
         await confirm(connector: connector) { [weak self] finish in
             let card = ReviewSpeechCard(kind: .confirmation, text: action.title + "\n" + action.detail)
@@ -102,5 +120,55 @@ struct CollapseButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel(L10n.text("收起", "Collapse"))
         .accessibilityIdentifier("island.collapse")
+    }
+}
+
+/// A question belongs to the current voice turn, with the familiar choices and
+/// listening strip. A free-form answer can change the request at any time.
+private struct VoiceQuestionView: View {
+    let card: ReviewSpeechCard
+    let state: () -> SpokenReplyState
+    let answer: () -> ConnectorActionQueue.Answer?
+    let collapse: () -> Void
+    let cancel: () -> Void
+    let choose: (String) -> Void
+
+    var body: some View {
+        let result = answer()
+        let chosen: String? = {
+            if case .reply(let text) = result?.decision { return text }
+            return nil
+        }()
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 8) {
+                let question = Text(verbatim: card.text)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 5)
+                ViewThatFits(in: .vertical) {
+                    question
+                    ScrollView(.vertical, showsIndicators: false) { question }
+                }
+                CollapseButton(action: collapse)
+            }
+            SheetView.answers(card.options, chosen: chosen.flatMap { card.options.firstIndex(of: $0) }, cancel: cancel)
+            {
+                choose(card.options[$0])
+            }
+            .disabled(result != nil)
+            ReplyStrip(
+                state: ReplyListening(state()),
+                hint: L10n.text("直接说出你的回答", "Say your answer"),
+                idle: L10n.text("恢复语音后可以直接回答", "Resume voice to answer aloud"),
+                answered: result.map {
+                    ReplyAnswer(heard: $0.heard, choice: chosen ?? L10n.text("已取消", "Cancelled"))
+                }, again: {}
+            )
+            .padding(.top, 12)
+        }
+        .foregroundStyle(Palette.text).preferredColorScheme(.dark)
+        .padding(EdgeInsets(top: 6, leading: 20, bottom: 15, trailing: 20))
+        .accessibilityElement(children: .contain)
     }
 }
