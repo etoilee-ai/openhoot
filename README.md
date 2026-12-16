@@ -1,69 +1,118 @@
-# OpenHoot
+<p align="center">
+  <img src="packages/website/app/icon.svg" width="88" height="88" alt="">
+</p>
 
-[OpenHoot](https://openhoot.ai) turns speech into text at the cursor on your Mac. Speech recognition and optional text cleanup run offline. Double-tap right ⌥ Option to ask Voice Assistant to do a task with Codex or Claude Code.
+<h1 align="center">OpenHoot</h1>
 
-[Download for Mac](#install) · [Build from source](BUILD.md) · [User guide](docs/guides/usage.md) · [Contribute](CONTRIBUTING.md)
+<p align="center">
+  <strong>Offline dictation for Mac, no account required.</strong><br>
+  Tap right <kbd>⌥ Option</kbd> to type with your voice. Double-tap to give Codex or Claude Code a task.
+</p>
+
+<p align="center">
+  <a href="#install"><strong>Download for Mac</strong></a> ·
+  <a href="docs/guides/usage.md">Guide</a> ·
+  <a href="BUILD.md">Build</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
+
+[![OpenHoot turns a spoken reply into a draft in Mail, removing filler words and adding punctuation.](docs/images/dictation.gif)](https://openhoot.ai/)
+
+<p align="center">
+  <em>Scripted dictation example.</em>
+  <a href="https://openhoot.ai/">Watch&nbsp;the&nbsp;full&nbsp;demo</a>
+</p>
+
+## Features
+
+- **Dictate at the cursor.** Write in English or Chinese. Turn on [live text](docs/guides/usage.md#live-text) to see a draft as you speak.
+- **Clean up speech locally.** Optional [polish](docs/guides/usage.md#polish) can fix punctuation and remove repeated words.
+- **Transcribe a call.** [Include system audio](docs/guides/usage.md#microphone-and-system-audio) to label speech from your microphone as `You` and other apps as `Them`.
+- **Give your agent a task.** Ask [Voice Assistant](#use-voice-assistant) to draft a reply, then refine it by voice.
 
 ## Install
 
-OpenHoot requires **macOS 15 or later**. Check **Apple menu → About This Mac** to [identify your Mac’s chip](docs/guides/release-install.md#choose-a-build).
+OpenHoot runs on **macOS 15 or later**. Open **Apple menu → About This Mac** to [check which chip you have](docs/guides/release-install.md#choose-a-build).
 
-| Platform | Download |
-| --- | :---: |
-| macOS (Apple silicon) | [`.dmg`](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) |
-| macOS (Intel) | [`.dmg`](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) |
+| Mac chip | Stable release |
+| --- | --- |
+| Apple silicon | [Download .dmg](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) |
+| Intel | [Download .dmg](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) |
 
-Open the `.dmg` and drag `OpenHoot.app` into Applications.
-
-Or use the [Homebrew cask](https://github.com/etoilee-ai/homebrew-tap) to install the latest stable release for your Mac.
+Open the `.dmg` and drag `OpenHoot.app` into Applications. Or let [Homebrew](https://github.com/etoilee-ai/homebrew-tap) choose the right build for your Mac.
 
 ```sh
 brew install etoilee-ai/tap/openhoot
 ```
 
-The first time you open OpenHoot from Applications, it checks your local cache and downloads any missing [recommended models](docs/guides/usage.md#first-launch) from Hugging Face.
-
 [Verify a download](docs/guides/release-install.md#check-a-stable-download) · [Manage a Homebrew installation](docs/guides/release-install.md#homebrew) · [Update or switch channels](docs/guides/release-install.md#update-or-switch-channels)
-
-![OpenHoot’s keyboard preview, speech model and macOS permissions on Try Dictation](docs/images/first-launch.png)
 
 ## Dictate your first sentence
 
-1. During [first launch](docs/guides/usage.md#first-launch), allow **Microphone** and **Accessibility** on the Try Dictation step, then choose **Continue**. Practicing either shortcut is optional.
-2. On the Voice Assistant step, allow **Screen & System Audio Recording**. If you see **Reopen to apply**, choose it to return to this step. Choose **Continue** once all three permissions are active.
-3. Connect an AI subscription or choose **Set up later** to defer just the subscription. Once the speech model is ready, you can dictate offline while the optional polish model finishes downloading.
-4. Click in a TextEdit document. Tap **right ⌥ Option**, say “Meet me at three,” then tap again. You can also hold the key while speaking and release to finish. Press **Esc** to cancel.
+Launch OpenHoot from Applications. It downloads missing [recommended models](docs/guides/usage.md#speech-models) from Hugging Face while you [finish setup](docs/guides/usage.md#first-launch).
 
-Change your shortcut and microphone in **Settings → Capture**. Use **Home → Finish setting up** to revisit setup.
+1. On **Try Dictation**, allow **Microphone** and **Accessibility**, then choose **Continue**.
+2. On **Voice Assistant**, allow **Screen & System Audio Recording**. Choose **Reopen to apply** if prompted, then **Continue**. Setup requires [all three permissions](docs/guides/usage.md#permissions) even if you only plan to dictate.
+3. Review the [usage sharing](#privacy) checkbox. Choose **Set up later** to skip connecting an AI subscription, or connect one for Voice Assistant.
 
-New installations enable **Settings → General → Launch OpenHoot at login** by default. At login, unfinished setup opens in the foreground. After setup, OpenHoot starts with just the island.
+Once the speech model is ready, click in a new TextEdit document. Tap right <kbd>⌥ Option</kbd>, say “Meet me at three,” then tap again. Keep the cursor in place until the words appear.
+
+<details>
+<summary>First launch and permissions</summary>
+
+![Try Dictation with the right Option key, speech model and macOS permissions](docs/images/first-launch.png)
+
+Shortcut practice is optional. Choose **Home → Finish setting up** to return to setup later.
+
+By default, OpenHoot starts at login and opens any unfinished setup. After setup, only the floating island appears. To turn off automatic launch, go to **Settings → General → Launch OpenHoot at login**.
+
+</details>
+
+### Everyday shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| Tap right <kbd>⌥ Option</kbd> | Start dictating. Tap again to finish. |
+| Hold right <kbd>⌥ Option</kbd> | Dictate until you release the key. |
+| Double-tap right <kbd>⌥ Option</kbd> | Start Voice Assistant. Pause to submit. |
+| <kbd>Esc</kbd> | Discard the current recording. |
+
+Change your shortcuts and microphone in **Settings → Capture**.
 
 ### Speech models
 
-Choose **Chinese** or **English** in **Settings → AI models → Dictation**. OpenHoot selects [speech and polish models](docs/guides/usage.md#speech-models) for that language. If files are missing, click **Download**. Open **Advanced…** to choose either model yourself or restore automatic selection. [Model sources and licenses](THIRD_PARTY.md#model-files)
+Choose **English** or **Chinese** in **Settings → AI models → Dictation**. OpenHoot selects a speech model and a polish model for that language. If files are missing, click **Download**. You can dictate while the optional polish model downloads.
+
+Open **Advanced…** to [choose your own models or restore automatic selection](docs/guides/usage.md#download-in-openhoot). [Model sources and licenses](THIRD_PARTY.md#model-files)
 
 <a name="run-a-spoken-task"></a>
 <a name="run-a-voice-task"></a>
 
 ## Use Voice Assistant
 
-Connect an installed Codex or Claude Code agent in **Settings → AI models → AI subscription**. Double-tap **right ⌥ Option**, say what to do and pause. Check the result in **Tasks**. You can answer questions, cancel work or continue in the agent’s own session.
+Connect an installed copy of Codex or Claude Code in **Settings → AI models → AI subscription**. Double-tap right <kbd>⌥ Option</kbd> and say “Create a short packing list for a day hike.” Pause to submit, or hold the second press until you finish speaking.
 
-**Only request work you trust the agent to perform.** It can run commands, edit files, send task text and screen context to its provider and use subscription quota. Review [agent access and Computer Use confirmations](docs/guides/usage.md#voice-assistant) before starting.
+Answer follow-up questions by voice or in **Tasks**, where you can also check progress, cancel work or continue in the agent’s own session. Opening History never restarts a task.
+
+> **Only request work you trust the agent to perform.** It can run commands, edit files, send task text and screen context to its provider, and use subscription quota. Review [agent access and Computer Use confirmations](docs/guides/usage.md#voice-assistant) before you start.
 
 ## Privacy
 
-OpenHoot processes audio on your Mac. Preview and stable releases preselect [optional usage sharing](docs/guides/usage.md#optional-usage-sharing) on the last step of first-time setup. Sharing stays off until you finish setup or choose **Set up later**. Clear the checkbox to keep it off. The website counts visits and download requests without analytics cookies. History and diagnostics can contain private text. [Review local storage and logging](docs/guides/usage.md#local-data) before sharing an error report.
+- **Dictation** and optional text cleanup work offline. History and diagnostics can contain private text. Check [what OpenHoot stores on your Mac](docs/guides/usage.md#local-data) before sharing an error report.
+- **Usage sharing** is optional. Preview and stable builds preselect it on the last setup screen. Sharing stays off until you finish setup or choose **Set up later**. Clear the checkbox to keep it off. [See what gets shared](docs/guides/usage.md#optional-usage-sharing).
+- **The website** counts visits and download requests without analytics cookies.
 
 ## Known limitations
 
-- Dictation needs a verified local speech model. If polish is unavailable, OpenHoot keeps the original words.
-- Published builds can differ from this source. Older `Voice.app` installations keep their own data and preferences. OpenHoot does not migrate them.
-- The [website demo](docs/design/homepage.md) uses scripted examples. Voice Assistant on a Mac requires a working agent login and may need a network connection.
+- Dictation requires a verified local speech model. If polish is unavailable, OpenHoot keeps the original transcript.
+- The [website demo](docs/design/homepage.md) uses scripted examples. Voice Assistant requires a signed-in agent and may need a network connection.
+- Published builds can differ from this source. OpenHoot leaves older `Voice.app` data and preferences in place and does not import them.
 
 ## Development
 
-The [Mac app and helper](docs/architecture/system.md) build together. The [public website](packages/website/README.md) runs independently. Start with the [build guide](BUILD.md), [documentation index](docs/README.md) and [validation guide](docs/guides/validation.md). [Report security issues privately](SECURITY.md).
+[Build from source](BUILD.md) to work on the [Mac app and its helper](docs/architecture/system.md). The [website](packages/website/README.md) runs independently.
+
+[Documentation](docs/README.md) · [Validation guide](docs/guides/validation.md) · [Contributing guide](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md)
 
 ## License and credits
 
