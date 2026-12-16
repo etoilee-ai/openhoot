@@ -1,6 +1,6 @@
 # @openhoot/website
 
-The [OpenHoot homepage](../../docs/design/homepage.md) uses scripted examples to show offline dictation and [Voice Assistant](../../docs/guides/usage.md#voice-assistant) with Codex or Claude Code on Mac. The download page and `/download/mac` offer the Apple silicon preview DMG. You can [build and run OpenHoot](../../BUILD.md) without running this Next.js site.
+The [OpenHoot homepage](../../docs/design/homepage.md) uses scripted examples to show offline dictation and [Voice Assistant](../../docs/guides/usage.md#voice-assistant) with Codex or Claude Code on Mac. The download page and `/download/mac` serve the stable Apple silicon DMG. You can [build and run OpenHoot](../../BUILD.md) without running this Next.js site.
 
 ## Local development
 
@@ -42,10 +42,12 @@ The first command generates route types and checks TypeScript. The tests start t
 Serve [OpenHoot](https://openhoot.ai) at the root domain. Redirect `www.openhoot.ai` to
 `openhoot.ai` with HTTP 308, preserving the path and query string.
 
-Cloudflare R2 serves previews at `updates-dev.openhoot.ai` and stable downloads at
-`updates.openhoot.ai`. The website checks `/macos/arm64/openhoot-macos-arm64.dmg` on the preview
-host with a `HEAD` request. The host must serve the image directly with the
-`application/x-apple-diskimage` media type. Set `OPENHOOT_DOWNLOAD_BASE_URL` to use another base.
+The website checks the stable DMG at `https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg`
+with a `HEAD` request. Cloudflare R2 must serve the image directly with the
+`application/x-apple-diskimage` media type. Vercel deployments always use the stable host.
+Outside Vercel, `OPENHOOT_DOWNLOAD_BASE_URL` accepts a local HTTP origin on `127.0.0.1`
+for development. The site ignores remote overrides.
+
 The download page shows the version from the adjacent `appcast.xml` only when the feed's
 `Last-Modified` date is at least as recent as the DMG's. Sparkle continues to use the ZIP and
 delta files for in-app updates.

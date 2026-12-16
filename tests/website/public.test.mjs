@@ -65,6 +65,7 @@ before(async () => {
         ...process.env,
         NODE_ENV: "production",
         NEXT_TELEMETRY_DISABLED: "1",
+        VERCEL: "",
         OPENHOOT_DOWNLOAD_BASE_URL: `http://127.0.0.1:${distribution.address().port}`,
       },
       stdio: ["ignore", "pipe", "pipe"],

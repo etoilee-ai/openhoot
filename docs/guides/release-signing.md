@@ -61,7 +61,7 @@ Deleting the keychain also removes it from the search list.
 
 ## Distribution feed
 
-The Mac app uses Sparkle 2.10.1 to [check for updates](release-install.md#update-or-switch-channels). Only Developer ID releases configured by CI with a distribution host and public key can check. Dev builds, ad hoc packages, verification runs and releases without a feed stay unconfigured. The public site reads the preview feed independently.
+The Mac app uses Sparkle 2.10.1 to [check for updates](release-install.md#update-or-switch-channels). Only Developer ID releases configured by CI with a distribution host and public key can check. Dev builds, ad hoc packages, verification runs and releases without a feed stay unconfigured. The public download page reads the stable Apple silicon feed separately for its version label.
 
 The signer sets `SUFeedURL` to `<host>/macos/<arch>/appcast.xml` and embeds `OPENHOOT_SPARKLE_PUBLIC_KEY` as `SUPublicEDKey`. The private key stays on the release runner. Automatic checks and downloads default to on, with a daily check interval and system profiling disabled.
 
