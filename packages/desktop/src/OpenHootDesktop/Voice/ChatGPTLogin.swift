@@ -6,6 +6,7 @@ import Security
 enum VoiceServiceError: Error, Equatable, LocalizedError {
     case signIn, cancelled, callback, identity, storage, scope, models, limit, network, stream, rejected, expired
     case disconnected, incomplete, uncertain, noAction, steps, unsupported, revoke
+    case format, invalidCall, unavailable, ineligible, capability, truncated, declined
 
     var errorDescription: String? {
         switch self {
@@ -16,12 +17,21 @@ enum VoiceServiceError: Error, Equatable, LocalizedError {
         case .storage: L10n.text("无法访问本机的 OpenHoot 钥匙串项目。", "Cannot access the OpenHoot Keychain item on this Mac.")
         case .scope: L10n.text("请在 ChatGPT 登录时允许使用订阅额度。", "Allow ChatGPT plan usage during sign-in.")
         case .models:
-            L10n.text("未找到可用模型。请在 AI 订阅中刷新模型列表。", "No models available. Refresh the model list in AI subscription.")
+            L10n.text("未找到可用模型，请在 AI 订阅中重试。", "No models available. Try again in AI subscription.")
         case .limit: L10n.text("已达用量限制。请在 ChatGPT 用量设置中查看。", "Usage limit reached. Check ChatGPT usage settings.")
         case .network: L10n.text("无法连接 ChatGPT，请检查网络。", "Cannot connect to ChatGPT. Check your connection.")
-        case .stream: L10n.text("回复中断，请检查操作结果。", "Reply interrupted. Check the result before trying again.")
+        case .stream: L10n.text("连接在模型回复结束前断开，请检查操作结果。", "The stream ended early. Check the last action.")
+        case .format: L10n.text("未收到有效的模型回复，请检查网络或代理。", "No valid model response. Check your network or proxy.")
+        case .invalidCall: L10n.text("模型返回了无效的操作指令，已暂停。", "Paused after an invalid tool call.")
+        case .unavailable: L10n.text("ChatGPT 服务暂时不可用，请稍后再试。", "ChatGPT is temporarily unavailable. Try again later.")
+        case .ineligible:
+            L10n.text("当前 ChatGPT 账户或工作区不支持此订阅用法。", "This ChatGPT account or workspace cannot use the plan here.")
+        case .capability:
+            L10n.text("当前 ChatGPT 订阅不支持请求中的部分功能。", "Your ChatGPT plan does not support part of this request.")
+        case .truncated: L10n.text("模型未完成回复，已暂停操作。", "The model did not finish. Actions paused.")
+        case .declined: L10n.text("未获授权，本次操作已取消。", "This action was cancelled without approval.")
         case .rejected:
-            L10n.text("模型无法处理此请求。请检查模型和权限。", "The model rejected this request. Check the model and permissions.")
+            L10n.text("模型未接受此请求，请检查订阅权限。", "The model rejected this request. Check your plan access.")
         case .expired: L10n.text("登录已过期，请在 AI 订阅中重新登录。", "Sign-in expired. Reconnect in AI subscription.")
         case .disconnected: L10n.text("电脑操作已断开，请重新开启语音任务。", "Computer Use disconnected. Start a new voice session.")
         case .incomplete: L10n.text("操作没有全部完成，请检查当前窗口。", "Some actions did not finish. Check the current window.")

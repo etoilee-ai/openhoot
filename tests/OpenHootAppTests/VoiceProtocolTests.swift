@@ -131,3 +131,71 @@ final class VoiceProtocolTests: XCTestCase {
         XCTAssertNil(buffer.item(draft: false, now: now))
     }
 }
+
+private final class SyntheticResponses: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let client, let url = request.url else { return }
+        XCTAssertEqual(url.absoluteString, "https://api.openai.com/v1/responses")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "text/event-stream")
+        // This protocol intercepts every request in a private session. Tokens are test case names.
+        let key = request.value(forHTTPHeaderField: "Authorization")
+        let status = key == "Bearer service" ? 503 : 200
+        let fields = key == "Bearer absent" ? [:] : ["Content-Type": "text/plain; charset=UTF-8"]
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields)!
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let completed =
+            #"{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","name":"observe","call_id":"one","arguments":"{\"picture\":false}"}]}}"#
+        let body: String
+        switch key {
+        case "Bearer html": body = "<html>Connection error</html>\n"
+        case "Bearer service": body = #"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#
+        case "Bearer truncated": body = "data: {\"type\":\"response.created\"}\n\n"
+        case "Bearer limit":
+            body =
+                #"data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}"#
+        case "Bearer json": body = completed + "\n"
+        default:
+            body =
+                "\u{feff}: heartbeat\r\n\r\nevent: response.completed\r\ndata: " + completed
+                + "\r\n\r\ndata: [DONE]\r\n\r\n"
+        }
+        let bytes = Data(body.utf8)
+        for start in stride(from: 0, to: bytes.count, by: 7) {
+            client.urlProtocol(self, didLoad: bytes.subdata(in: start..<min(start + 7, bytes.count)))
+        }
+        client.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension VoiceProtocolTests {
+    @MainActor
+    func testDirectHTTPParserValidatesBodyEvenWhenMIMELabelIsMissingOrDifferent() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SyntheticResponses.self]
+        let local = URLSession(configuration: configuration)
+        defer { local.invalidateAndCancel() }
+        let model = ChatGPTModel(
+            slug: "synthetic", displayName: "Synthetic", visibility: "list", supportedReasoningLevels: nil,
+            inputModalities: nil)
+        let request = VoiceModelRequest(input: [.words(role: "user", text: "Test")], draft: nil, canNavigate: false)
+        for key in ["plain", "absent", "json"] {
+            let session = ChatGPTPlan.Session(client: "sample", token: key, model: model)
+            let event = try await ChatGPTPlan.stream(request, session: session, transport: local) { _ in }
+            XCTAssertEqual(event.name, "observe")
+            XCTAssertEqual(event.arguments, #"{"picture":false}"#)
+        }
+        for (key, expected) in [
+            ("truncated", VoiceServiceError.stream), ("html", .format), ("service", .unavailable), ("limit", .limit),
+        ] {
+            let session = ChatGPTPlan.Session(client: "sample", token: key, model: model)
+            do {
+                _ = try await ChatGPTPlan.stream(request, session: session, transport: local) { _ in }
+                XCTFail("Accepted \(key)")
+            } catch { XCTAssertEqual(error as? VoiceServiceError, expected, key) }
+        }
+    }
+}

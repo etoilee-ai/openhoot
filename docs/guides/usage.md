@@ -47,8 +47,8 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 
 ## Voice Assistant
 
-1. Install a [speech model](#speech-models). In **Settings → AI models → AI subscription**, choose **Continue with ChatGPT**. Authorize OpenHoot in the browser and allow ChatGPT plan usage. This sign-in is separate from any coding agent on your Mac.
-2. Choose a **Voice model** from the models available to your account. **Check tool calling** sends one sample prompt using your plan. The app validates the returned tool call without reading your screen, starting the microphone or performing an action.
+1. Install a [speech model](#speech-models). In **Settings → AI models → AI subscription**, choose **Connect** next to **ChatGPT**. Authorize OpenHoot in the browser and allow ChatGPT plan usage. This sign-in is separate from coding agents on your Mac.
+2. Check that **ChatGPT** shows **In use**. OpenHoot keeps the current model if it remains available, otherwise it chooses the first eligible model returned for the account.
 3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” The listening capsule shows the waveform. Turn on **Show live text** to see the words as you speak. A pause submits the instruction. Hold the second press to group speech across pauses.
 4. Read the result on the island or in the task card. Say “Make it a winter hike” without pressing the shortcut again. The same conversation continues.
 
@@ -56,7 +56,7 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 
 With the default shortcuts, tap **right ⌥ Option** once while Voice Assistant listens to finish speaking and close its microphone. While the session is muted, tap or hold to dictate at the cursor. Pressing **Esc** during dictation cancels only that dictation. Double-tap to continue the same voice task.
 
-Use **Manage usage** to review ChatGPT plan usage. Use the account menu to change accounts, add an account or sign out. Signing out ends the session. If the model list is empty, refresh it or sign in again. Voice Assistant cannot use a local agent as a fallback. Dictation remains available offline.
+Review plan usage in [ChatGPT settings](https://chatgpt.com/settings/usage). **Sign out** next to **ChatGPT** ends voice work and signs out of OpenHoot. If the connection fails, choose **Retry**. Local agents cannot take over voice requests. Dictation remains available offline.
 
 ### Change a task while it runs
 

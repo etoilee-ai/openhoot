@@ -1,51 +1,47 @@
 import OpenHootContracts
+import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// Settings › AI 模型 › 「AI 订阅」 (owner 2026-12-07), in place of the sidebar's Agent page: the
-/// same Claude and ChatGPT rows as onboarding's last step. The selected local agent says so, another
-/// that works offers 「改用」, and one not connected offers 「连接」, which opens the connect dialog.
+/// The original two provider rows. Voice sign-in is independent of installed CLI state.
 struct SubscriptionSettingsView: View {
+    @Bindable private var plan = ChatGPTPlan.shared
+
     /// Nil until the core reports its agents.
     let snapshot: ExecutorsSnapshot?
     let traces: [ExecutorsSnapshot.ID: (folder: String?, app: String?, lastUsed: Date?)]
-    /// The subscription selected for legacy tasks.
+    /// Selection for earlier agent tasks only.
     let inUse: ExecutorsSnapshot.ID?
     let use: (ExecutorsSnapshot.ID) -> Void
     let connect: (ExecutorsSnapshot.ID) -> Void
 
     nonisolated static var title: String { L10n.text("AI 订阅", "AI subscription") }
 
-    /// The line under 「AI 订阅」 on Settings: as Home's 「完成设置」 says it.
-    static func summary(_ snapshot: ExecutorsSnapshot?, inUse: ExecutorsSnapshot.ID?) -> String {
-        guard let snapshot else { return L10n.text("正在检查", "Checking") }
-        guard let current = snapshot.executors.first(where: { $0.id == inUse }),
-            current.state == .ready || (current.state == .unchecked && current.saved)
-        else { return L10n.text("未连接", "Not connected") }
-        return current.id == .codex ? "ChatGPT (Codex)" : "Claude (Claude Code)"
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(
-                L10n.text(
-                    "本地 Agent 用于其他任务，可联网、读写文件和运行命令。语音助手使用上面的 ChatGPT 连接。",
-                    "Local agents for other tasks can use the network, edit files and run commands. Voice Assistant uses the ChatGPT connection above."
-                )
-            ).font(.system(size: 13))
-                .foregroundStyle(MainTheme.muted).lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
+            if !plan.connected {
+                Text(OnboardingText.voicePrivacy).font(.system(size: 13))
+                    .foregroundStyle(MainTheme.muted).lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let notice = plan.notice {
+                Text(notice).font(.system(size: 12.5)).foregroundStyle(MainTheme.danger)
+            }
             if let error = snapshot?.storageErrorText() {
                 Text(error).font(.system(size: 12.5)).foregroundStyle(MainTheme.danger)
                     .textSelection(.enabled)
             }
             VStack(spacing: 0) {
-                ForEach(AgentSubscription.all(snapshot, traces: traces)) { row in
+                ForEach(AgentSubscription.all(snapshot, traces: traces, chatGPTConnected: plan.connected)) { row in
                     if row.id != .claude { Divider().padding(.leading, 72) }
                     HStack(spacing: 16) {
                         SubscriptionRowLabel(row: row)
-                        offer(row)
+                        if row.id == .codex {
+                            chatGPTAction
+                        } else if !plan.connected || (!row.ready && !row.unverified) {
+                            offer(row)
+                        }
                     }
                     .padding(.horizontal, 20).frame(minHeight: 64).padding(.vertical, 6)
                 }
@@ -53,6 +49,30 @@ struct SubscriptionSettingsView: View {
             .mainCard()
         }
         .padding(.top, 10)
+        .chatGPTWelcome(plan)
+    }
+
+    @ViewBuilder private var chatGPTAction: some View {
+        if plan.busy {
+            if plan.authorizing {
+                Button(L10n.text("取消", "Cancel")) { plan.cancelSignIn() }.buttonStyle(MainButtonStyle())
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        } else if plan.connected {
+            if plan.ready {
+                Label(L10n.text("正在使用", "In use"), systemImage: "checkmark")
+                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(MainTheme.text)
+            } else {
+                Button(L10n.text("重试", "Retry")) { plan.connect() }.buttonStyle(MainButtonStyle())
+            }
+            Button(L10n.text("退出登录", "Sign out")) { plan.signOut() }
+                .buttonStyle(MainButtonStyle())
+        } else {
+            Button(L10n.text("连接", "Connect")) { plan.connect() }
+                .buttonStyle(MainButtonStyle(primary: true))
+                .accessibilityIdentifier("voice.chatgpt.connect")
+        }
     }
 
     @ViewBuilder private func offer(_ row: AgentSubscription) -> some View {
@@ -68,5 +88,20 @@ struct SubscriptionSettingsView: View {
             Button(L10n.text("连接", "Connect")) { connect(row.id) }
                 .buttonStyle(MainButtonStyle(primary: true)).disabled(snapshot == nil)
         }
+    }
+}
+
+extension View {
+    func chatGPTWelcome(_ plan: ChatGPTPlan) -> some View {
+        self
+            .alert(L10n.text("已连接 ChatGPT", "Connected to ChatGPT"), isPresented: Bindable(plan).welcome) {
+                Button(L10n.text("继续", "Continue")) {}
+                Button(L10n.text("管理用量", "Manage usage")) { plan.manageUsage() }
+            } message: {
+                Text(
+                    L10n.text(
+                        "语音助手会使用你的 ChatGPT 订阅额度。你可以在 ChatGPT 设置中管理用量。",
+                        "Eligible voice requests use your ChatGPT plan. Manage usage in ChatGPT settings."))
+            }
     }
 }

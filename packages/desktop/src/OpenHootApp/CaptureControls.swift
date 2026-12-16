@@ -129,7 +129,7 @@ extension AppController {
         }
         model.inform(
             plan.connected
-                ? AppText("请选择可用的 ChatGPT 模型", "Choose an available ChatGPT model")
+                ? AppText("请在 AI 订阅中重试连接 ChatGPT", "Retry the ChatGPT connection in AI subscription")
                 : AppText("请先连接 ChatGPT 使用语音助手", "Connect ChatGPT to use Voice Assistant"),
             action: action)
         return true

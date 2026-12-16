@@ -21,6 +21,18 @@ struct TaskResultPresentationTests {
             finishedAt: status == .running ? nil : finishedAt, resultMode: .generativeUI)
     }
 
+    @Test func oneLineFailureIsShownOnceAndCanStillBeCopied() {
+        var item = task(status: .failed)
+        item.detail = item.summary
+        #expect(item.islandResultDetail == nil)
+        #expect(item.resultText == "Summary")
+        item.detail = "A different explanation"
+        #expect(item.islandResultDetail == item.detail)
+        item.status = .done
+        item.detail = item.summary
+        #expect(item.islandResultDetail == item.summary)
+    }
+
     @Test func initialHistoryAndRepeatedCuesDoNotGeneratePages() {
         var tracker = TaskResultTracker()
         #expect(

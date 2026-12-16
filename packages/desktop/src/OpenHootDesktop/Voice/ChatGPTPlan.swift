@@ -6,11 +6,6 @@ import OpenHootInterface
 @MainActor @Observable
 package final class ChatGPTPlan {
     package static let shared = ChatGPTPlan()
-    package struct Option: Identifiable, Equatable, Sendable {
-        package let id: String
-        package let title: String
-    }
-
     struct Session: Sendable {
         let client: String
         let token: String
@@ -29,17 +24,11 @@ package final class ChatGPTPlan {
     @ObservationIgnored package var onDisconnect: (() -> Void)?
     package private(set) var busy = false
     package private(set) var authorizing = false
-    package private(set) var accounts: [Option] = []
-    package private(set) var selectedAccount: String?
-    package private(set) var models: [Option] = []
-    package private(set) var selectedModel: String?
     package private(set) var notice: String?
     package private(set) var connected = false
-    package private(set) var confirmedModel: String?
     package var welcome = false
-    package var ready: Bool { connected && selectedModel != nil }
-    package var currentName: String? { models.first { $0.id == selectedModel }?.title }
-    package var accountName: String? { accounts.first { $0.id == selectedAccount }?.title }
+    package private(set) var ready = false
+    private(set) var currentName: String?
 
     init(
         load: @escaping () throws -> VoiceProfiles = { try VoiceKeychain().load() },
@@ -71,17 +60,12 @@ package final class ChatGPTPlan {
     }
 
     private func publish() {
-        accounts = profiles.profiles.enumerated().map { index, item in
-            Option(id: item.client, title: "\(item.account?.email ?? "ChatGPT") · \(index + 1)")
-        }
-        selectedAccount = profiles.selected
         let active = profiles.active
         connected =
             active?.account != nil && active?.credential?.scopes.contains(ChatGPTLogin.permission) == true
             && active?.credential?.scopes.contains("resource.invoke") == true
-        if !connected || active?.selected != selectedModel { confirmedModel = nil }
-        models = connected ? (active?.models ?? []).map { Option(id: $0.slug, title: $0.displayName) } : []
-        selectedModel = connected ? active?.selected : nil
+        currentName = connected ? active?.models.first(where: { $0.slug == active?.selected })?.displayName : nil
+        ready = currentName != nil
     }
 
     private func perform(signIn: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
@@ -147,29 +131,13 @@ package final class ChatGPTPlan {
         }
     }
 
-    package func select(_ client: String) {
-        guard !busy, client != selectedAccount,
-            let item = profiles.profiles.first(where: { $0.client == client })
-        else { return }
-        guard item.credential != nil else { return signIn(account: client) }
-        perform { [self] in
-            invalidateSession()
-            var next = profiles
-            next.selected = item.client
-            try persist(next)
-            try await discover()
+    package func connect() {
+        restore()
+        if connected {
+            refresh()
+        } else {
+            signIn(account: profiles.selected ?? profiles.profiles.last?.client)
         }
-    }
-
-    package func choose(_ model: String) {
-        guard !busy, var item = profiles.active, item.selected != model,
-            item.models.contains(where: { $0.slug == model })
-        else { return }
-        invalidateSession()
-        item.selected = model
-        var next = profiles
-        next.update(item)
-        do { try persist(next) } catch { notice = VoiceServiceError.storage.localizedDescription }
     }
 
     package func refresh() { perform { [self] in try await discover() } }
@@ -201,19 +169,6 @@ package final class ChatGPTPlan {
         return catalog.models.compactMap(\.model).filter {
             $0.visibility == "list" && !$0.slug.isEmpty && !$0.displayName.isEmpty
                 && $0.inputModalities?.contains("image") != false && slugs.insert($0.slug).inserted
-        }
-    }
-
-    /// A user-initiated capability check uses the same model and declarations. It cannot access
-    /// a session, any window, the microphone or the tool dispatcher, and never sends a tool result.
-    package func checkToolSupport() {
-        guard ready else { return }
-        perform { [self] in
-            confirmedModel = nil
-            let version = generation
-            try await VoiceModelRequest.checkToolSupport(using: self)
-            guard version == generation else { throw VoiceServiceError.expired }
-            confirmedModel = selectedModel
         }
     }
 
@@ -281,7 +236,6 @@ package final class ChatGPTPlan {
     }
 
     private func invalidateSession() {
-        confirmedModel = nil
         generation = UUID()
         renewal?.cancel()
         renewal = nil

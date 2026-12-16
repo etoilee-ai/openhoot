@@ -244,7 +244,7 @@ package final class VoiceHarness {
             if !draft { try await settled(address) }
             guard calls.insert(reply.callID).inserted,
                 let args = try? JSONSerialization.jsonObject(with: Data(reply.arguments.utf8)) as? [String: Any]
-            else { throw VoiceServiceError.stream }
+            else { throw VoiceServiceError.invalidCall }
             if reply.name != "session_plan" { input = input.compactMap(\.withoutPictures) }
             input += reply.items
             if reply.name == "voice_reply" {
@@ -252,7 +252,7 @@ package final class VoiceHarness {
                 guard let kind = args["kind"] as? String, ["answer", "performed", "blocked"].contains(kind),
                     let message = (args["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                     (1...8192).contains(message.count)
-                else { throw VoiceServiceError.stream }
+                else { throw VoiceServiceError.invalidCall }
                 if kind == "performed" && (!performed || uncertain) {
                     guard !missingEvidence else { throw VoiceServiceError.noAction }
                     missingEvidence = true
@@ -325,7 +325,7 @@ package final class VoiceHarness {
                 }
                 guard await authorize(tool.name, address: address, connection: connection, draft: scroll) else {
                     if draft { return }
-                    throw VoiceServiceError.noAction
+                    throw VoiceServiceError.declined
                 }
                 try check(address)
                 if !draft { try await settled(address) }
@@ -364,7 +364,7 @@ package final class VoiceHarness {
                 uncertain = true
                 throw VoiceServiceError.incomplete
             case .declined:
-                throw VoiceServiceError.noAction
+                throw VoiceServiceError.declined
             case .reply:
                 input.append(
                     .result(

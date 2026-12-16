@@ -17,6 +17,18 @@ package struct TaskResultID: Hashable {
 }
 
 extension TaskSnapshot {
+    /// The failure headline already contains a one-line error. Keep longer details and copy text intact.
+    package var islandResultDetail: String? {
+        guard let detail, !detail.isEmpty else { return nil }
+        if status == .failed,
+            detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                == summaryText()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        {
+            return nil
+        }
+        return detail
+    }
+
     /// The executor's answer as the result shows it, and what every copy entry copies. The core keeps
     /// the first line as the summary and the rest as the detail; a one-line answer stays whole in the
     /// detail (TaskLedger.result, cases in tests/task-result-cases.json).

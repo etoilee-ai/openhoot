@@ -196,7 +196,7 @@ package struct SheetView: View {
                     Text(L10n.text("正在整理结果", "Preparing the result"))
                         .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 }
-                if let detail = task.detail, !detail.isEmpty {
+                if let detail = task.islandResultDetail {
                     MarkdownView(detail, baseDirectory: TaskFolder.workingDirectory(for: task))
                 } else if task.status == .done, let summary = task.summary {
                     Text(summary).font(.system(size: 13)).foregroundStyle(Palette.text)

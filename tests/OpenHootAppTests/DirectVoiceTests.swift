@@ -222,7 +222,7 @@ final class DirectVoiceTests: XCTestCase {
         bench.grant = false
         bench.open()
         bench.input(3)
-        await bench.expect(3, .failed(VoiceServiceError.noAction.localizedDescription))
+        await bench.expect(3, .failed(VoiceServiceError.declined.localizedDescription))
         XCTAssertTrue(bench.calls.isEmpty)
     }
 
@@ -269,7 +269,7 @@ final class DirectVoiceTests: XCTestCase {
 
     func testInterruptedAndRejectedNativeActionsFailExplicitly() async {
         for (outcome, error) in [
-            (LocalToolOutput.Outcome.interrupted, VoiceServiceError.incomplete), (.declined, .noAction),
+            (LocalToolOutput.Outcome.interrupted, VoiceServiceError.incomplete), (.declined, .declined),
         ] {
             let bench = VoiceBench()
             bench.open()
@@ -416,4 +416,21 @@ extension DirectVoiceTests {
         }
         XCTAssertEqual(words, ["Show the calendar", "Tomorrow", "Tell me instead"])
     }
+}
+
+extension VoiceModelRequest {
+    @MainActor
+    fileprivate static func checkToolSupport(using model: any VoiceModel) async throws {
+        let prompt =
+            "Connectivity check. Call observe once with picture=false and no other arguments. Do not answer in text."
+        let request = Self(input: [.words(role: "user", text: prompt)], draft: nil, canNavigate: false)
+        let result = try await model.respond(request) { _ in }
+        guard result.name == "observe",
+            let fields = try? JSONSerialization.jsonObject(with: Data(result.arguments.utf8)) as? [String: Any],
+            fields.count == 1, fields["picture"] as? Bool == false,
+            let tool = ConnectorLibrary.voiceTools.first(where: { $0.name == "observe" }),
+            (try? tool.arguments(fields)) != nil
+        else { throw VoiceServiceError.unsupported }
+    }
+
 }

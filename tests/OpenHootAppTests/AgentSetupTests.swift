@@ -5,6 +5,19 @@ import Testing
 
 @Suite @MainActor
 struct AgentSetupTests {
+    @Test func chatGPTSubscriptionReflectsTheDesktopSignInIndependentlyOfCodex() throws {
+        let ready = AgentSubscription.all(nil, traces: [:], chatGPTConnected: true)
+        #expect(ready.map(\.id) == [.claude, .codex])
+        #expect(ready[1].ready)
+        #expect(ready[1].title == "ChatGPT")
+        #expect(!ready[0].ready)
+        let cli = ExecutorsSnapshot.Executor(id: .codex, state: .ready)
+        let disconnected = AgentSubscription(.codex, executor: cli, chatGPTConnected: false)
+        #expect(!disconnected.ready)
+        #expect(!disconnected.unverified)
+        #expect(disconnected.offer(inUse: .codex) == .connect)
+    }
+
     @Test func setupOnlyProbesFreshAgents() {
         #expect(!AgentSetup.needsCheck(nil))
         var snapshot = ExecutorsSnapshot(preferred: .codex, executors: [])

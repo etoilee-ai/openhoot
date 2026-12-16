@@ -184,16 +184,13 @@ package struct MainWindowView: View {
                 case .taskExecution:
                     TaskModelSettingsView(overlay: model, fetchCatalog: intentModels.fetchCatalog, send: send)
                 case .subscription:
-                    VoiceSubscriptionView(plan: .shared)
-                    DisclosureGroup(L10n.text("其他任务的本地 Agent", "Local agents for other tasks")) {
-                        SubscriptionSettingsView(
-                            snapshot: model.currentExecutors, traces: agents.found,
-                            inUse: subscriptionInUse, use: useSubscription,
-                            connect: { connecting = .select($0) }
-                        )
-                        .onAppear { agents.refresh() }
-                    }
-                    .font(.system(size: 13)).padding(.top, 8)
+                    SubscriptionSettingsView(
+                        snapshot: model.currentExecutors, traces: agents.found,
+                        inUse: subscriptionInUse, use: useSubscription,
+                        connect: { connecting = .select($0) }
+                    )
+                    // Discover local installations here. Check the CLI only when connecting.
+                    .onAppear { agents.refresh() }
                 case .main:
                     MainSettingsView(
                         model: model, inputDevices: inputDevices, hotkey: hotkey,

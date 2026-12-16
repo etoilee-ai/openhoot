@@ -407,6 +407,13 @@ struct SubscriptionSheet: View {
 
 /// Agent capabilities disclosed on Home and in Settings.
 enum OnboardingText {
+    static var voicePrivacy: String {
+        L10n.text(
+            "语音助手会将转写文字、相关窗口画面和操作结果发给 ChatGPT，使用你的订阅额度。",
+            "Voice Assistant shares speech transcripts, relevant window images and action results with ChatGPT using your plan."
+        )
+    }
+
     static var subscriptionNote: String {
         L10n.text(
             "语音助手通过本机的 Claude Code 或 Codex 执行任务，会使用你的订阅额度。Agent 可联网、读写文件和运行命令，无需逐次确认。",

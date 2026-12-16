@@ -47,10 +47,17 @@ package struct AgentSubscription: Equatable, Identifiable, Sendable {
     ///   - app: the desktop app's path.
     package init(
         _ id: ExecutorsSnapshot.ID, executor: ExecutorsSnapshot.Executor?, folder: String? = nil,
-        app: String? = nil, lastUsed: Date? = nil
+        app: String? = nil, lastUsed: Date? = nil, chatGPTConnected: Bool? = nil
     ) {
         self.id = id
         self.lastUsed = lastUsed
+        if id == .codex, let chatGPTConnected {
+            ready = chatGPTConnected
+            unverified = false
+            installed = false
+            found = chatGPTConnected ? .signedIn : .none
+            return
+        }
         let state = executor?.state
         ready = state == .ready
         unverified = state == .unchecked && executor?.saved == true
@@ -74,13 +81,14 @@ package struct AgentSubscription: Equatable, Identifiable, Sendable {
     /// Claude first, then ChatGPT, each with its traces on this Mac.
     package static func all(
         _ snapshot: ExecutorsSnapshot?,
-        traces: [ExecutorsSnapshot.ID: (folder: String?, app: String?, lastUsed: Date?)]
+        traces: [ExecutorsSnapshot.ID: (folder: String?, app: String?, lastUsed: Date?)],
+        chatGPTConnected: Bool? = nil
     ) -> [AgentSubscription] {
         [ExecutorsSnapshot.ID.claude, .codex].map { id in
             let found = traces[id]
             return AgentSubscription(
                 id, executor: snapshot?.executors.first { $0.id == id }, folder: found?.folder,
-                app: found?.app, lastUsed: found?.lastUsed)
+                app: found?.app, lastUsed: found?.lastUsed, chatGPTConnected: chatGPTConnected)
         }
     }
 
