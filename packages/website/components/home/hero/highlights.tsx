@@ -1,0 +1,135 @@
+import type { CSSProperties } from "react";
+import { OpenHootIcon } from "../../site/openhoot-icon";
+import { OPENHOOT_REPOSITORY_URL, type Lang } from "../../site/site-shell";
+
+const copy = {
+  en: {
+    title: "Why OpenHoot?",
+    listening: "Dictating…",
+    speed: "Fast dictation",
+    speedLine: "Tap right Option and speak. Your words go straight to the cursor.",
+    source: "Open source",
+    sourceLine: "Read, change and share the code under the MIT license.",
+    repo: "View on GitHub",
+    free: "Free to use",
+    freeLine: "Dictate without an account or subscription. Agent services may cost extra.",
+    local: "Offline and private",
+    localLine: "Once the model is downloaded, your Mac transcribes speech offline.",
+    privacy: "Privacy policy",
+  },
+  zh: {
+    title: "为什么选择 OpenHoot",
+    listening: "正在听写…",
+    speed: "速度快",
+    speedLine: "按一下右侧 Option 键开始听写，说完就能在光标处看到文字。",
+    source: "开源",
+    sourceLine: "采用 MIT 许可证，你可以查看、修改和分享源码。",
+    repo: "在 GitHub 查看",
+    free: "免费使用",
+    freeLine: "听写无需注册或订阅。语音助手调用的第三方服务可能收费。",
+    local: "本地离线，数据安全",
+    localLine: "下载模型后，听写在你的 Mac 上完成，语音无需上传。",
+    privacy: "隐私说明",
+  },
+  ja: {
+    title: "OpenHoot が選ばれる理由",
+    listening: "音声入力中…",
+    speed: "すばやく入力",
+    speedLine: "右の Option キーを押して話すと、カーソルの位置に文字が入ります。",
+    source: "オープンソース",
+    sourceLine: "MIT ライセンスのもと、コードを閲覧、変更、再配布できます。",
+    repo: "GitHub で見る",
+    free: "無料で使える",
+    freeLine: "音声入力は登録も月額料金も不要。外部のエージェントには料金がかかる場合があります。",
+    local: "オフラインで安心",
+    localLine: "モデルのダウンロード後は、音声を外部に送信せず、Mac 上で文字に変換します。",
+    privacy: "プライバシーポリシー",
+  },
+};
+
+function SourceWindow() {
+  return (
+    <div className="vh-source-window">
+      <div className="vh-source-title">openhoot</div>
+      <div className="vh-source-history">
+        <svg width="114" height="44" viewBox="0 0 114 44" fill="none">
+          <g strokeWidth="2.5">
+            <path d="M8 11H106" stroke="#dedee2" />
+            <path d="M29 11C41 11 34 33 48 33H67C81 33 74 11 86 11" stroke="#8caeff" />
+          </g>
+          <g fill="#8caeff">
+            <circle cx="48" cy="33" r="4" />
+            <circle cx="67" cy="33" r="4" />
+          </g>
+          <g fill="white">
+            {[8, 29, 57, 86, 106].map((x) => (
+              <circle key={x} cx={x} cy="11" r="4" />
+            ))}
+          </g>
+        </svg>
+        <span>main</span>
+      </div>
+    </div>
+  );
+}
+
+export function Highlights({ lang, freeLabel }: { lang: Lang; freeLabel: string }) {
+  const t = copy[lang];
+  return (
+    <section className="vh-highlights" aria-labelledby="vh-highlights-title">
+      <h2 id="vh-highlights-title">{t.title}</h2>
+      <div className="vh-highlights-grid">
+        <article>
+          <div className="vh-highlight-art" aria-hidden="true">
+            <div className="vh-trust-confirm">
+              <span>{t.listening}</span>
+              <b>Esc</b>
+            </div>
+          </div>
+          <h3>{t.speed}</h3>
+          <p>{t.speedLine}</p>
+        </article>
+        <article>
+          <div className="vh-highlight-art" aria-hidden="true">
+            <SourceWindow />
+          </div>
+          <h3>{t.source}</h3>
+          <p>{t.sourceLine}</p>
+          <a href={OPENHOOT_REPOSITORY_URL}>
+            {t.repo} <span aria-hidden="true">↗</span>
+          </a>
+        </article>
+        <article>
+          <div className="vh-highlight-art" aria-hidden="true">
+            <div className="vh-app-row">
+              <OpenHootIcon size={46} tile />
+              <span>OpenHoot</span>
+              <b>{freeLabel}</b>
+            </div>
+          </div>
+          <h3>{t.free}</h3>
+          <p>{t.freeLine}</p>
+        </article>
+        <article>
+          <div className="vh-highlight-art" aria-hidden="true">
+            <div className="vh-trust-mac">
+              <div className="vh-trust-screen">
+                <span className="vh-trust-bars">
+                  {[0.3, 0.55, 0.9, 0.5, 1, 0.65, 0.4, 0.8, 0.35].map((h, i) => (
+                    <i key={i} style={{ "--h": h, "--i": i } as CSSProperties} />
+                  ))}
+                </span>
+              </div>
+              <div className="vh-trust-base" />
+            </div>
+          </div>
+          <h3>{t.local}</h3>
+          <p>{t.localLine}</p>
+          <a href="/privacy">
+            {t.privacy} <span aria-hidden="true">→</span>
+          </a>
+        </article>
+      </div>
+    </section>
+  );
+}

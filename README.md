@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/brand/svg/mark.svg" width="88" height="88" alt="">
+  <img src="assets/brand/svg/icon.svg" width="88" height="88" alt="">
 </p>
 
 <h1 align="center">OpenHoot</h1>
 
 <p align="center">
-  <strong>Offline dictation for Mac, no account required.</strong><br>
-  Tap right <kbd>⌥ Option</kbd> to type with your voice. Double-tap to give Codex or Claude Code a task.
+  <strong>Between Thinking and Doing, Just Speak.</strong><br>
+  Dictation and Voice Assistant for Mac. Free forever and open source.
 </p>
 
 <p align="center">
@@ -16,16 +16,15 @@
   <a href="#development">Development</a>
 </p>
 
-[![OpenHoot turns a spoken reply into a draft in Mail, removing filler words and adding punctuation.](docs/images/dictation.gif)](https://openhoot.ai/)
+[![OpenHoot demo showing a voice request to message Priya and schedule a meeting, a dictated email reply, and a voice command to cut a video clip.](docs/images/openhoot-demo.gif)](https://openhoot.ai/)
 
 <p align="center">
-  <em>Scripted dictation example.</em>
-  <a href="https://openhoot.ai/">Watch&nbsp;the&nbsp;full&nbsp;demo</a>
+  <a href="https://openhoot.ai/#how">Explore the interactive demo</a>
 </p>
 
 ## Features
 
-- **Dictate at the cursor.** Write an email, reply in a chat or take notes in English or Chinese. Turn on **Show live text** to see a draft beside the waveform as you speak. [Live text settings](docs/guides/usage.md#live-text)
+- **Dictate at the cursor.** Write an email, reply in a chat or take notes offline in English or Chinese without an account. Turn on **Show live text** to see a draft beside the waveform as you speak. [Live text settings](docs/guides/usage.md#live-text)
 - **Clean up a rough sentence.** Local polish can fix punctuation and remove repeated words. Some polish models also accept your own editing instructions. [Polish settings](docs/guides/usage.md#polish)
 - **Transcribe both sides of a call.** Include system audio to capture the other side. When it contains speech, OpenHoot labels words from other apps `Them` and words from your microphone `You`. [System audio settings](docs/guides/usage.md#microphone-and-system-audio)
 - **Choose your speech and polish models.** Use the recommended pair for your language or reuse compatible models already on your Mac. [Speech models](#speech-models)

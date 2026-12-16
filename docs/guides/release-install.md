@@ -8,7 +8,7 @@ Open Apple menu → **About This Mac**. A **Chip** entry such as Apple M2 means 
 
 | Mac | Stable | Preview |
 | --- | --- | --- |
-| Apple silicon (`arm64`) | [DMG](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) | [ZIP](https://openhoot.ai/download/mac) |
+| Apple silicon (`arm64`) | [DMG](https://updates.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg) | [DMG](https://openhoot.ai/download/mac) |
 | Intel (`x64`) | [DMG](https://updates.openhoot.ai/macos/x64/openhoot-macos-x64.dmg) | Unavailable |
 
 The [OpenHoot website](https://openhoot.ai/download) offers the Apple silicon preview. For the exact revision described here, [build from source](../../BUILD.md).

@@ -2,15 +2,18 @@
 
 import {
   type CSSProperties,
-  type ReactNode,
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import { headline, privacyCopy } from "../../../lib/home/copy";
+import { Highlights } from "./highlights";
+import { headline, subtitle } from "../../../lib/home/copy";
+import { VideoEditor, type EditPhase, type VideoPlayback } from "./video-editor";
 import { OpenHootIcon } from "../../site/openhoot-icon";
 import {
   AppleGlyph,
@@ -31,10 +34,8 @@ import {
 const CANVAS_W = 1280;
 /** Below this scale the windows stop being readable, so narrow screens crop the sides instead. */
 const MIN_SCALE = 0.46;
-/** Where the page simply scrolls: no pinned hero, no growing screen. Phones, windows too short to hold a
-    lesson, and visitors who asked for less motion. */
-const FLOW_QUERY = "(max-width: 720px), (max-height: 640px)";
-const STILL_QUERY = `(prefers-reduced-motion: reduce), ${FLOW_QUERY}`;
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+const STILL_QUERY = `${REDUCED_MOTION}, (max-width: 720px), (max-height: 640px)`;
 
 type Word = { text: string; filler?: boolean };
 /** `typed` is what lands in the app; `clean` is the tidy line the voice bar hands over, when the two differ. */
@@ -89,33 +90,10 @@ const DUO_TAKE: Take = {
 };
 const DUO_MESSAGE = "The design review is Thursday at 2 PM.";
 const EVENT_TITLE = "Design review";
-const PR_TAKE: Take = {
-  said: [
-    w("fix"),
-    w("the"),
-    w("empty"),
-    w("email"),
-    w("error"),
-    w("on"),
-    w("login,"),
-    um("and, uh,"),
-    w("open"),
-    w("a"),
-    w("draft"),
-    w("PR"),
-  ],
-  typed: "Fix the empty-email error on login and open a draft PR",
+const VIDEO_TAKE: Take = {
+  said: "cut the city shot and play it back".split(" ").map(w),
+  typed: "Cut the city shot and play it back.",
 };
-
-const TERMINAL_LINES: { kind: "prompt" | "tool" | "sub" | "done"; text: string }[] = [
-  { kind: "prompt", text: PR_TAKE.typed },
-  { kind: "tool", text: "Read(src/app/login/form.tsx)" },
-  { kind: "tool", text: "Edit(src/app/login/form.tsx)" },
-  { kind: "sub", text: "+18 −4" },
-  { kind: "tool", text: "Bash(pnpm test login)" },
-  { kind: "sub", text: "12 passed" },
-  { kind: "done", text: "Draft PR opened: Fix empty-email error on login" },
-];
 
 const DAYS = ["Sun 6", "Mon 7", "Tue 8", "Wed 9", "Thu 10", "Fri 11", "Sat 12"];
 const HOURS = ["10 AM", "11 AM", "Noon", "1 PM", "2 PM", "3 PM", "4 PM"];
@@ -146,28 +124,15 @@ type Bar = "ready" | "listen" | "think" | "write" | "hide";
 type Out = { id: number; words: string[]; ms: number; gone: boolean };
 type Mode = "type" | "task";
 /** `duo` is Calendar and Messages on screen together, for the task that touches both. */
-type Win = "mail" | "calendar" | "messages" | "terminal" | "duo";
+type Win = "mail" | "calendar" | "messages" | "video" | "duo";
 /** What a finished task leaves under the island: what was made, where, and the detail worth checking. */
 type Result = {
-  tone: "calendar" | "code" | "data" | "message" | "map";
+  tone: "calendar" | "video" | "data" | "message" | "map";
   title: string;
   rows: string[];
   action: string;
 };
 type Island = { state: "idle" | "work" | "done"; app: string; text: string; result?: Result };
-type Cue =
-  | "start"
-  | "stop"
-  | "task"
-  | "word"
-  | "filler"
-  | "out"
-  | "key"
-  | "open"
-  | "close"
-  | "done"
-  | "send"
-  | "intro";
 
 const BARS = 11;
 /** Where the spoken words travel: a loose curve that ends at the voice bar's left edge. */
@@ -181,7 +146,7 @@ const APP_NAME: Record<Win, string> = {
   mail: "Mail",
   calendar: "Calendar",
   messages: "Messages",
-  terminal: "Terminal",
+  video: "Video Editor",
   duo: "Messages",
 };
 const IDLE: Island = { state: "idle", app: "", text: "" };
@@ -201,206 +166,402 @@ const DUO_RESULT: Result = {
   ],
   action: "Open",
 };
-const PR_RESULT: Result = {
-  tone: "code",
-  title: "Fix empty-email error on login",
-  rows: ["openhoot-web · draft pull request", "2 files changed · 12 tests passed"],
-  action: "Review",
+const VIDEO_RESULT: Result = {
+  tone: "video",
+  title: "Sea to Sky",
+  rows: ["City clip removed", "Coast → Peaks · 4 seconds"],
+  action: "Replay",
 };
 
 const STOP = Symbol("stop");
-/** Thrown inside the story when scrolling moves it to another scene: the running beat is dropped at once. */
 const RESTART = Symbol("restart");
-/** `auto` is the self-playing loop above the fold; the others play one gesture each, chosen by scroll position. */
-type Scene = "auto" | "type" | "task" | "page" | "out";
+
+/** One viewport gesture walks through a scene. No timers need to finish before the next one. */
+const INTRO_DISTANCE = 0.18;
+const DEMOS = ["duo", "mail", "video"] as const;
+const scrollUnit = () => Math.max(490, Math.min(1000, window.innerHeight * 0.88));
+const clamp = (n: number) => Math.max(0, Math.min(n, 1));
+
+function replayAt(position: number) {
+  const index = Math.min(Math.floor(position), DEMOS.length - 1);
+  const win = DEMOS[index];
+  const p = position - index;
+  let island: Island;
+  let target = "";
+  let edit: EditPhase = "original";
+  let reply = "";
+  if (win === "duo") {
+    if (p < 0.4) {
+      island = { state: "work", app: "Messages", text: "Confirm", result: DUO_CONFIRM };
+      if (p > 0.18) target = ".vh-isl-go";
+    } else if (p < 0.53) {
+      island = { state: "work", app: "Messages", text: "Sending to Priya" };
+      target = ".vh-thread .vh-delivered";
+    } else if (p < 0.78) {
+      island = { state: "work", app: "Calendar", text: "Adding event" };
+      target = ".vh-event.is-new";
+    } else {
+      island = { state: "done", app: "OpenHoot", text: "2 things done", result: DUO_RESULT };
+    }
+  } else if (win === "mail") {
+    const done = p >= 0.8;
+    reply = MAIL_TAKE.typed.slice(0, Math.ceil(MAIL_TAKE.typed.length * clamp(p / 0.8)));
+    island = done
+      ? { state: "done", app: "Mail", text: "Reply drafted" }
+      : { state: "work", app: "Mail", text: "Dictating" };
+  } else {
+    const app = APP_NAME.video;
+    if (p < 0.16) {
+      target = '.vh-editor-clip[data-clip="city"]';
+      island = { state: "work", app, text: "Finding city shot" };
+    } else if (p < 0.32) {
+      edit = "selected";
+      target = p < 0.23 ? '.vh-editor-clip[data-clip="city"]' : ".vh-editor-delete";
+      island = { state: "work", app, text: "Removing clip" };
+    } else if (p < 0.48) {
+      edit = "cut";
+      target = ".vh-editor-play";
+      island = { state: "work", app, text: "Preview" };
+    } else if (p < 0.9) {
+      edit = "playing";
+      island = { state: "work", app, text: "Preview" };
+    } else {
+      edit = "done";
+      island = { state: "done", app, text: "Edit ready", result: VIDEO_RESULT };
+    }
+  }
+  return {
+    win,
+    index,
+    island,
+    target,
+    edit,
+    reply,
+    sent: win === "duo" && p >= 0.4,
+    delivered: win === "duo" && p >= 0.5,
+    slot: win === "duo" && p >= 0.57,
+    eventOn: win === "duo" && p >= 0.68,
+    playback: clamp((p - 0.48) / 0.42),
+    removed: clamp((p - 0.32) / 0.11),
+  } as const;
+}
+
 /** The page's words in each language it can be read in. What happens inside the demo screens stays as it is:
     the Mac in them is an English one. */
 type ReachId =
-  | "mail"
-  | "messages"
-  | "calendar"
-  | "reminders"
-  | "notes"
-  | "safari"
-  | "finder"
-  | "terminal"
-  | "any";
+  "mail" | "messages" | "calendar" | "reminders" | "notes" | "safari" | "finder" | "video" | "any";
 type Copy = {
   nav: NavCopy;
-  h1: string;
-  sub: (key: ReactNode) => ReactNode;
-  get: { button: string; free: string; safe: string; needs: string; chip: string };
-  lessons: Record<"type" | "task" | "page", { step: string; title: string; text: string }>;
-  hint: { once: string; onceThen: string };
-  demo: string;
+  get: {
+    button: string;
+    free: string;
+    safe: string;
+    assistant: string;
+    agentHint: string;
+    needs: string;
+    chip: string;
+  };
+  dictation: string;
+  assistantDemo: string;
+  tap: string;
+  prompts: [string, string, string];
   demoDescription: string;
   stillDescription: string;
-  listening: string;
-  perks: Record<"free" | "fast" | "lock", string>;
   reach: {
     title: string;
     line: string;
-    apps: Record<ReachId, { name: string; say: string; field: string }>;
+    taskLine: string;
+    disclosure: string;
+    apps: Record<
+      ReachId,
+      { name: string; say: string; field: string; ask: string; result: string }
+    >;
   };
 };
 const COPY: Record<Lang, Copy> = {
   en: {
     nav: NAV_COPY.en,
-    h1: headline.join(" "),
-    sub: (key) => <>Tap {key} to dictate offline. Double-tap to start Voice Assistant.</>,
-    demo: "Scripted demo. Voice Assistant requires Codex or Claude Code on your Mac.",
     demoDescription:
-      "The demo shows Voice Assistant sending a message to Priya and adding a meeting to the calendar, followed by a dictated email reply and a draft pull request.",
+      "This simulation shows Voice Assistant sending a message to Priya and adding a meeting to the calendar, a dictated email reply, then Voice Assistant cutting the city shot from a video and playing the edit.",
     stillDescription:
       "A dictated email reply says the contract looks good and will be signed tomorrow.",
-    listening: "Dictating…",
     get: {
       button: "Download for Mac",
       free: "Free",
+      assistant: "Voice Assistant",
+      agentHint: "Voice Assistant requires Codex or Claude Code on your Mac.",
       safe: "Offline dictation",
       needs: "macOS 15+",
       chip: "Apple silicon",
     },
-    lessons: {
-      type: {
-        step: "Dictation",
-        title: "Tap once. Just talk.",
-        text: "Tap again to finish, or hold the key while you speak and release to finish.",
-      },
-      task: {
-        step: "Voice Assistant demo",
-        title: "From numbers to a reply",
-        text: "Double-tap right Option to ask your agent to total the signups and draft a reply.",
-      },
-      page: {
-        step: "Voice Assistant demo",
-        title: "A dinner invitation",
-        text: "An agent can use your account and send task details to its provider. Review the result.",
-      },
-    },
-    hint: { once: "Tap once", onceThen: "to start, once more to finish" },
-    perks: { free: "Free", fast: "Offline dictation", lock: "Local speech models" },
+    dictation: "Dictation",
+    assistantDemo: "Voice Assistant demo",
+    tap: "Tap once",
+    prompts: [DUO_TAKE.typed, MAIL_TAKE.clean!, VIDEO_TAKE.typed],
     reach: {
-      title: "Dictate where you write.",
+      title: "Dictate or ask for help.",
       line: "Place the cursor in a text field, then say what you want to type.",
+      taskLine: "Choose an app to see what you can ask Voice Assistant to do.",
+      disclosure: "Your agent may send task details to its provider using your account.",
       apps: {
-        mail: { name: "Mail", say: "I’ll sign it tomorrow.", field: "Reply" },
-        messages: { name: "Messages", say: "I’m running ten minutes late.", field: "Draft" },
-        calendar: { name: "Calendar", say: "Friday design review", field: "Event title" },
-        reminders: { name: "Reminders", say: "Call the dentist", field: "Reminder title" },
-        notes: { name: "Notes", say: "Oat milk and coffee", field: "Shopping list" },
-        safari: { name: "Safari", say: "Weekend train times", field: "Search field" },
-        finder: { name: "Finder", say: "Contract", field: "Search field" },
-        terminal: { name: "Terminal", say: "Fix the login bug", field: "Commit message" },
-        any: { name: "Other apps", say: "See you after lunch.", field: "Text field" },
+        mail: {
+          name: "Mail",
+          say: "I’ll sign it tomorrow.",
+          field: "Reply",
+          ask: "Draft a reply to Sam’s invitation.",
+          result: "Reply drafted",
+        },
+        messages: {
+          name: "Messages",
+          say: "I’m running ten minutes late.",
+          field: "Draft",
+          ask: "Tell Maya how many signed up.",
+          result: "Draft ready",
+        },
+        calendar: {
+          name: "Calendar",
+          say: "Friday design review",
+          field: "Event title",
+          ask: "Add dinner on Friday at seven.",
+          result: "Dinner added",
+        },
+        reminders: {
+          name: "Reminders",
+          say: "Call the dentist",
+          field: "Reminder title",
+          ask: "Remind me to call the dentist at noon.",
+          result: "Set for noon",
+        },
+        notes: {
+          name: "Notes",
+          say: "Oat milk and coffee",
+          field: "Shopping list",
+          ask: "Turn these notes into a checklist.",
+          result: "Checklist ready",
+        },
+        safari: {
+          name: "Safari",
+          say: "Weekend train times",
+          field: "Search field",
+          ask: "Find a Saturday train to Boston.",
+          result: "Trains listed",
+        },
+        finder: {
+          name: "Finder",
+          say: "Contract",
+          field: "Search field",
+          ask: "Find the latest contract.",
+          result: "Contract found",
+        },
+        video: {
+          name: "Video Editor",
+          say: "Sea to Sky",
+          field: "Project title",
+          ask: "Cut the city shot and play it back.",
+          result: "4-second preview",
+        },
+        any: {
+          name: "Other apps",
+          say: "See you after lunch.",
+          field: "Text field",
+          ask: "Summarize this window.",
+          result: "Summary ready",
+        },
       },
     },
   },
   zh: {
     nav: NAV_COPY.zh,
-    h1: "说出口，写下来",
-    sub: (key) => <>按一下 {key} 离线听写，连按两下唤起语音助手。</>,
-    demo: "以下为脚本演示。使用语音助手需要在 Mac 上安装 Codex 或 Claude Code。",
     demoDescription:
-      "动画模拟语音助手给 Priya 发消息、把会议添加到日历，还展示了听写邮件回复和创建代码合并请求草稿的过程。",
+      "动画模拟语音助手给 Priya 发消息并把会议添加到日历、听写邮件回复，以及让语音助手剪掉视频中的城市镜头并回放成片。",
     stillDescription: "听写的邮件回复写着，合同没问题，明天早上签字。",
-    listening: "正在听写…",
     get: {
       button: "下载 Mac 版",
       free: "免费",
+      assistant: "语音助手",
+      agentHint: "语音助手需要在 Mac 上安装 Codex 或 Claude Code。",
       safe: "离线听写",
       needs: "macOS 15+",
       chip: "Apple 芯片",
     },
-    lessons: {
-      type: {
-        step: "语音输入",
-        title: "按一下，开口说",
-        text: "再按一次结束。也可以按住说话，松开结束。",
-      },
-      task: {
-        step: "语音助手演示",
-        title: "从表格到回复",
-        text: "连按两下右侧 Option 键，让助手统计报名人数并起草回复。",
-      },
-      page: {
-        step: "语音助手演示",
-        title: "一封晚餐邀请",
-        text: "助手可能通过你的账号把任务内容发给服务商。请核对执行结果。",
-      },
-    },
-    hint: { once: "按一下", onceThen: "开始，再按一下结束" },
-    perks: { free: "免费", fast: "离线听写", lock: "本地语音模型" },
+    dictation: "语音输入",
+    assistantDemo: "语音助手演示",
+    tap: "按一下",
+    prompts: [
+      "告诉 Priya 周四下午两点开设计评审会，帮我加到日历。",
+      "Jonah，合同没问题。我明早签字，谢谢！",
+      "剪掉城市那一段，放给我看。",
+    ],
     reach: {
-      title: "在输入框里听写",
-      line: "把光标放在要输入文字的地方，说出想写的内容。",
+      title: "在常用应用里开口说",
+      line: "把光标放进输入框，说出想写的内容。",
+      taskLine: "选一个应用，看看语音助手可以帮你做什么。",
+      disclosure: "它们可能会通过你的账号将任务内容发送给服务商。",
       apps: {
-        mail: { name: "邮件", say: "我明天签字。", field: "回复正文" },
-        messages: { name: "信息", say: "我会晚到十分钟。", field: "消息草稿" },
-        calendar: { name: "日历", say: "周五设计评审", field: "日程标题" },
-        reminders: { name: "提醒事项", say: "给牙医打电话", field: "提醒标题" },
-        notes: { name: "备忘录", say: "燕麦奶和咖啡", field: "购物清单" },
-        safari: { name: "Safari", say: "周末列车时刻表", field: "搜索框" },
-        finder: { name: "访达", say: "合同", field: "搜索框" },
-        terminal: { name: "终端", say: "修复登录问题", field: "提交说明" },
-        any: { name: "其他应用", say: "午饭后见。", field: "文本框" },
+        mail: {
+          name: "邮件",
+          say: "我明天签字。",
+          field: "回复正文",
+          ask: "帮我回复 Sam 的晚餐邀请",
+          result: "已起草回复",
+        },
+        messages: {
+          name: "信息",
+          say: "我会晚到十分钟。",
+          field: "消息草稿",
+          ask: "告诉 Maya 这周有多少人报名",
+          result: "草稿已就绪",
+        },
+        calendar: {
+          name: "日历",
+          say: "周五设计评审",
+          field: "日程标题",
+          ask: "把周五晚上七点的聚餐加到日历",
+          result: "已添加聚餐",
+        },
+        reminders: {
+          name: "提醒事项",
+          say: "给牙医打电话",
+          field: "提醒标题",
+          ask: "中午提醒我给牙医打电话",
+          result: "已设为中午提醒",
+        },
+        notes: {
+          name: "备忘录",
+          say: "燕麦奶和咖啡",
+          field: "购物清单",
+          ask: "把这段笔记整理成待办清单",
+          result: "已生成清单",
+        },
+        safari: {
+          name: "Safari",
+          say: "周末列车时刻表",
+          field: "搜索框",
+          ask: "查一下周六去波士顿的火车",
+          result: "已列出车次",
+        },
+        finder: {
+          name: "访达",
+          say: "合同",
+          field: "搜索框",
+          ask: "找出最新版合同",
+          result: "已找到合同",
+        },
+        video: {
+          name: "视频剪辑",
+          say: "从海岸到云端",
+          field: "项目名称",
+          ask: "剪掉城市那一段，放给我看",
+          result: "回放 4 秒成片",
+        },
+        any: {
+          name: "其他应用",
+          say: "午饭后见。",
+          field: "文本框",
+          ask: "总结一下当前窗口的内容",
+          result: "已生成摘要",
+        },
       },
     },
   },
   ja: {
     nav: NAV_COPY.ja,
-    h1: "話すと、文字になる。",
-    sub: (key) => <>{key} を1回押すとオフライン音声入力、2回押すと音声アシスタントが起動します。</>,
-    demo: "台本に沿ったデモです。音声アシスタントは Mac にインストールした Codex または Claude Code を使います。",
     demoDescription:
-      "デモでは、音声アシスタントが Priya にメッセージを送り、カレンダーに会議を追加します。メールの返信を音声入力する場面やプルリクエストの下書きを作成する場面もあります。",
+      "音声アシスタントが Priya にメッセージを送り、カレンダーに会議を追加するデモです。次にメールの返信を音声入力し、最後に音声アシスタントが動画から街のシーンをカットして再生します。",
     stillDescription:
       "音声入力した返信メールに、契約書に問題はなく明日の朝に署名すると書かれています。",
-    listening: "音声入力中…",
     get: {
       button: "Mac 版をダウンロード",
       free: "無料",
+      assistant: "音声アシスタント",
+      agentHint:
+        "音声アシスタントには Mac にインストールした Codex または Claude Code が必要です。",
       safe: "オフライン音声入力",
       needs: "macOS 15+",
       chip: "Apple シリコン",
     },
-    lessons: {
-      type: {
-        step: "音声入力",
-        title: "キーを押して話す",
-        text: "もう一度押すと終了。押したまま話して、離して終了することもできます。",
-      },
-      task: {
-        step: "音声アシスタントのデモ",
-        title: "表をもとに返信",
-        text: "右の Option キーを2回押し、申込数の集計と返信の下書きをエージェントに依頼します。",
-      },
-      page: {
-        step: "音声アシスタントのデモ",
-        title: "夕食へのお誘い",
-        text: "エージェントはご自身のアカウントでタスクの内容を提供元に送る場合があります。結果を確認してください。",
-      },
-    },
-    hint: { once: "一度押して開始", onceThen: "もう一度押して終了" },
-    perks: { free: "無料", fast: "オフライン音声入力", lock: "ローカル音声モデル" },
+    dictation: "音声入力",
+    assistantDemo: "音声アシスタントのデモ",
+    tap: "一度押して開始",
+    prompts: [
+      "木曜午後2時のデザインレビューを Priya に伝えて、予定に追加して。",
+      "契約書は問題ありません。明日の朝に署名します。",
+      "街のシーンをカットして再生して。",
+    ],
     reach: {
-      title: "いつものアプリで音声入力",
+      title: "いつものアプリを声で操作",
       line: "入力欄にカーソルを置いて、書きたいことを話してください。",
+      taskLine: "アプリを選ぶと、音声アシスタントに頼めることがわかります。",
+      disclosure: "エージェントはご自身のアカウントでタスクの内容を提供元に送る場合があります。",
       apps: {
-        mail: { name: "メール", say: "明日署名します。", field: "返信の本文" },
-        messages: { name: "メッセージ", say: "10分ほど遅れます。", field: "下書き" },
-        calendar: { name: "カレンダー", say: "金曜日のデザインレビュー", field: "予定のタイトル" },
-        reminders: { name: "リマインダー", say: "歯医者に電話する", field: "タイトル" },
-        notes: { name: "メモ", say: "オーツミルクとコーヒー", field: "買い物リスト" },
-        safari: { name: "Safari", say: "週末の時刻表", field: "検索欄" },
-        finder: { name: "Finder", say: "契約書", field: "検索欄" },
-        terminal: { name: "ターミナル", say: "ログインのバグを修正", field: "コミットメッセージ" },
-        any: { name: "ほかのアプリ", say: "お昼のあとに会いましょう。", field: "入力欄" },
+        mail: {
+          name: "メール",
+          say: "明日署名します。",
+          field: "返信の本文",
+          ask: "サムの招待に返信文を作って",
+          result: "返信の下書き",
+        },
+        messages: {
+          name: "メッセージ",
+          say: "10分ほど遅れます。",
+          field: "下書き",
+          ask: "今週の申込数をマヤに伝えて",
+          result: "下書きが完成",
+        },
+        calendar: {
+          name: "カレンダー",
+          say: "金曜日のデザインレビュー",
+          field: "予定のタイトル",
+          ask: "金曜夜7時の夕食を予定に入れて",
+          result: "予定を追加",
+        },
+        reminders: {
+          name: "リマインダー",
+          say: "歯医者に電話する",
+          field: "タイトル",
+          ask: "正午に歯医者への電話を通知して",
+          result: "正午に設定",
+        },
+        notes: {
+          name: "メモ",
+          say: "オーツミルクとコーヒー",
+          field: "買い物リスト",
+          ask: "このメモをチェックリストにして",
+          result: "リストを作成",
+        },
+        safari: {
+          name: "Safari",
+          say: "週末の時刻表",
+          field: "検索欄",
+          ask: "土曜のボストン行きの列車を探して",
+          result: "候補を表示",
+        },
+        finder: {
+          name: "Finder",
+          say: "契約書",
+          field: "検索欄",
+          ask: "最新の契約書を探して",
+          result: "契約書を表示",
+        },
+        video: {
+          name: "動画編集",
+          say: "海から空へ",
+          field: "プロジェクト名",
+          ask: "街のシーンをカットして再生して",
+          result: "4秒の動画を再生",
+        },
+        any: {
+          name: "ほかのアプリ",
+          say: "お昼のあとに会いましょう。",
+          field: "入力欄",
+          ask: "このウィンドウを要約して",
+          result: "要約を作成",
+        },
       },
     },
   },
 };
-/** "How it works", pressed on the homepage itself: the page scrolls to the first lesson. */
+/** "How it works", pressed on the homepage itself: the page zooms into the desktop. */
 const goHow = (event: { preventDefault: () => void }) => {
   event.preventDefault();
   window.history.replaceState(null, "", "#how");
@@ -422,70 +583,44 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
   const takeRef = useRef(0);
   const [lang, chooseLang] = useSiteLang();
   const copy = COPY[lang];
-  const audioRef = useRef<AudioContext | null>(null);
-  const soundRef = useRef(true);
-
   const [intro, setIntro] = useState<Intro>("boot");
   const [stillFrame, setStillFrame] = useState(false);
   const [bar, setBar] = useState<Bar>("hide");
   const [mode, setMode] = useState<Mode>("type");
-  const [win, setWin] = useState<Win | null>(null);
-  const [app, setApp] = useState("Finder");
-  const [island, setIsland] = useState<Island>(IDLE);
+  const [autoWin, setWin] = useState<Win | null>(null);
+  const [autoApp, setApp] = useState("Finder");
+  const [autoIsland, setIsland] = useState<Island>(IDLE);
   const [said, setSaid] = useState<{ id: number; words: Word[] }>({ id: 0, words: [] });
   const [out, setOut] = useState<Out | null>(null);
   const [lines, setLines] = useState<string[]>([]);
   const [typing, setTyping] = useState("");
-  const [sent, setSent] = useState(false);
-  const [delivered, setDelivered] = useState(false);
-  const [eventOn, setEventOn] = useState(false);
-  const [slot, setSlot] = useState(false);
+  const [autoSent, setSent] = useState(false);
+  const [autoDelivered, setDelivered] = useState(false);
+  const [autoEventOn, setEventOn] = useState(false);
+  const [autoSlot, setSlot] = useState(false);
   const [agent, setAgent] = useState({ on: false, tap: 0 });
   const agentRef = useRef<HTMLDivElement>(null);
   const arrowRef = useRef<HTMLSpanElement>(null);
   const swarmRef = useRef<HTMLDivElement>(null);
   const agentAt = useRef({ x: 630, y: 18 });
-  const [termCount, setTermCount] = useState(0);
+  const [autoEdit, setEdit] = useState<EditPhase>("original");
+  const editor = useRef<VideoPlayback>(null);
   const [scrolled, setScrolled] = useState(false);
-  const [scene, setScene] = useState<Scene>("auto");
-  /** True where the page simply scrolls: the lessons are then three cards in the page, not scenes in the screen. */
-  const [flow, setFlow] = useState(false);
-  useEffect(() => {
-    // reduced motion counts too: with no growing screen, the lessons must still be shown somewhere
-    const query = window.matchMedia(STILL_QUERY);
-    const sync = () => setFlow(query.matches);
-    sync();
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
-  }, []);
-  const sceneRef = useRef<Scene>("auto");
+  const [position, setPosition] = useState<number | null>(null);
+  const scrubbing = useRef(false);
+  const replay = position === null ? null : replayAt(position);
+  const replaying = replay !== null;
+  const win = replay?.win ?? autoWin;
+  const demoLabel = win === "video" || win === "duo" ? copy.assistantDemo : null;
+  const app = replay ? (replay.slot ? APP_NAME.calendar : APP_NAME[replay.win]) : autoApp;
+  const island = replay?.island ?? autoIsland;
+  const sent = replay?.sent ?? autoSent;
+  const delivered = replay?.delivered ?? autoDelivered;
+  const slot = replay?.slot ?? autoSlot;
+  const eventOn = replay?.eventOn ?? autoEventOn;
+  const reply = replay?.reply ?? lines[0] ?? typing;
+  const edit = replay?.edit ?? autoEdit;
 
-  // "How it works" leads to the first lesson: a place in the scroll scene, or the first card where the page
-  // simply scrolls. Arriving from another page with #how lands there too.
-  useEffect(() => {
-    const go = (smooth: boolean) => {
-      const behavior: ScrollBehavior = smooth ? "smooth" : "auto";
-      const cards = document.querySelector<HTMLElement>(".vh-lessons");
-      if (cards)
-        window.scrollTo({
-          top: cards.getBoundingClientRect().top + window.scrollY - NAV_H - 22,
-          behavior,
-        });
-      else if (window.matchMedia("(prefers-reduced-motion: reduce)").matches)
-        document.getElementById("apps")?.scrollIntoView();
-      else window.scrollTo({ top: window.innerHeight * 1.25, behavior });
-    };
-    const onHow = () => go(true);
-    window.addEventListener("vh-how", onHow);
-    // after the first layout, so the cards (if any) are in the page
-    const timer = window.location.hash === "#how" ? window.setTimeout(() => go(false), 120) : 0;
-    return () => {
-      window.removeEventListener("vh-how", onHow);
-      window.clearTimeout(timer);
-    };
-  }, []);
-
-  // Fit the 1280-wide drawing to the space it gets.
   // The nav capsule tightens once the page moves under it.
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 16);
@@ -499,7 +634,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
   const levelRef = useRef<number[]>([]);
   useEffect(() => {
     const bars = barRef.current?.querySelectorAll<HTMLElement>(".vh-wave i");
-    const live = bar === "listen" || bar === "ready";
+    const live = !replaying && (bar === "listen" || bar === "ready");
     if (!bars || !live || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const level = levelRef.current;
     const gain = bar === "listen" ? 1 : 0.13;
@@ -522,7 +657,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       cancelAnimationFrame(frame);
       if (!live) levelRef.current = [];
     };
-  }, [bar]);
+  }, [bar, replaying]);
 
   useEffect(() => {
     if (bar === "listen" || bar === "ready") return;
@@ -532,107 +667,110 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       .forEach((el) => el.style.removeProperty("height"));
   }, [bar]);
 
+  // Keep the original desktop under the header. Its bezel leaves the viewport as it grows.
   useEffect(() => {
     const desk = deskRef.current;
-    if (!desk) return;
-    const fit = () => {
-      // phones crop the screen to its middle so it stays legible; a short, wide window shows all of it, smaller
-      const floor = window.innerWidth <= 720 ? MIN_SCALE : 0.3;
-      const scale = Math.max(desk.clientWidth / CANVAS_W, floor);
-      desk.style.setProperty("--s", String(scale));
-    };
-    fit();
-    const observer = new ResizeObserver(fit);
-    observer.observe(desk);
-    return () => observer.disconnect();
-  }, []);
-
-  // Scrolling does not move the page at first: the hero stays put and the screen grows until it fills the window,
-  // so the visitor goes into the Mac instead of past it. Scrolling back shrinks it again.
-  useEffect(() => {
-    const desk = deskRef.current;
-    const hero = desk?.closest<HTMLElement>(".vh-hero");
+    const wrap = desk?.parentElement;
+    const hero = wrap?.closest<HTMLElement>(".vh-hero");
+    const text = hero?.querySelector(".vh-copy");
     const page = hero?.parentElement;
-    if (!desk || !hero || !page) return;
-    const still = window.matchMedia(STILL_QUERY);
+    if (!desk || !wrap || !hero || !page || !text) return;
+    const reduced = window.matchMedia(REDUCED_MOTION);
     let frame = 0;
     const place = () => {
       frame = 0;
-      const track = window.innerHeight * 1.1;
-      const p = still.matches ? 0 : Math.min(Math.max(window.scrollY / track, 0), 1);
-      const e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
-      page.style.setProperty("--zoom", e.toFixed(4));
-      // once inside, each further screen of scrolling is one gesture
-      const depth = still.matches ? 0 : window.scrollY / window.innerHeight;
-      const next: Scene =
-        depth < 0.95
-          ? "auto"
-          : depth < 2.1
-            ? "type"
-            : depth < 3.25
-              ? "task"
-              : depth < 4.35
-                ? "page"
-                : "out";
-      if (next !== sceneRef.current) {
-        sceneRef.current = next;
-        setScene(next);
-      }
-      if (e === 0) {
+      const unit = scrollUnit();
+      const depth = reduced.matches ? 0 : window.scrollY / unit;
+      const start = depth - INTRO_DISTANCE;
+      scrubbing.current = start > 0;
+      // Quantize to one hundred positions per scene, including the final still.
+      setPosition(start <= 0 ? null : Math.min(DEMOS.length, Math.floor(start * 100) / 100));
+      const t = clamp(depth / 0.54);
+      const zoom = t * t * (3 - 2 * t);
+      page.style.setProperty("--zoom", String(zoom));
+      page.style.setProperty("--demo-track", unit * (DEMOS.length + INTRO_DISTANCE) + "px");
+      const width = desk.clientWidth;
+      if (!width) return;
+      const scale = Math.max(width / CANVAS_W, window.innerWidth <= 720 ? MIN_SCALE : 0.3);
+      desk.style.setProperty("--s", String(scale));
+      if (zoom === 0) {
         desk.style.removeProperty("--h");
+        desk.style.removeProperty("--fit");
         desk.style.removeProperty("transform");
         desk.style.removeProperty("border-radius");
         return;
       }
-      // where the screen rests inside the pinned hero, which is also where it sits in the window
-      let left = 0;
-      let top = 0;
-      for (
-        let node: HTMLElement | null = desk;
-        node && node !== hero;
-        node = node.offsetParent as HTMLElement | null
-      ) {
-        left += node.offsetLeft;
-        top += node.offsetTop;
-      }
-      const scale = desk.offsetWidth / CANVAS_W;
-      const bezel = 10 * scale;
-      const wide = desk.offsetWidth - bezel * 2;
-      // The screen always grows to the window's full width, so nothing on it is ever magnified past that.
-      // Its height then follows the window: the desktop gets taller on a squarer window and shorter on a wide
-      // one, the way a real display would, and what is pinned to its bottom edge (the voice bar) moves with it.
-      const room = window.innerHeight - NAV_H;
-      const full = window.innerWidth / wide;
-      const k = 1 + (full - 1) * e;
-      const x = (-left - bezel * full) * e;
-      const y = (NAV_H - top - bezel * full) * e;
-      const fitted = room / (full * scale);
-      desk.style.setProperty("--h", (780 + (fitted - 780) * e).toFixed(1));
-      // Leaving: the full screen steps back into a card around the middle of the window, and the rest of the
-      // page comes up over it.
-      const q = Math.min(Math.max((depth - 4.35) / 0.8, 0), 1);
-      const away = q * q * (3 - 2 * q);
-      const s = 1 - 0.14 * away;
-      const cx = window.innerWidth / 2 - left;
-      const cy = NAV_H + room / 2 - top;
-      const tx = x * s + cx * (1 - s);
-      const ty = y * s + cy * (1 - s);
-      page.style.setProperty("--away", away.toFixed(4));
-      desk.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px) scale(${(k * s).toFixed(4)})`;
-      desk.style.borderRadius = `${(28 * scale * (1 - e) + (26 * away) / (k * s)).toFixed(1)}px`;
+      const margin = Math.max(0, (width - 1260 * scale) / 2);
+      const full = document.documentElement.clientWidth / (width - 2 * margin);
+      const magnification = 1 + (full - 1) * zoom;
+      const x = -(wrap.offsetLeft + margin * full) * zoom;
+      const y = (NAV_H - wrap.offsetTop - 10 * scale * full) * zoom;
+      const fitted = (window.innerHeight - NAV_H) / (full * scale);
+      const height = 780 + (fitted - 780) * zoom;
+      desk.style.setProperty("--h", height.toFixed(1));
+      desk.style.setProperty("--fit", String(Math.min(height / 780, 1)));
+      desk.style.transform = `translate(${x}px,${y}px) scale(${magnification})`;
+      desk.style.borderRadius = `${28 * scale * (1 - zoom)}px`;
     };
     const queue = () => {
       if (!frame) frame = requestAnimationFrame(place);
     };
+    const sizes = new ResizeObserver(queue);
+    sizes.observe(hero);
+    sizes.observe(text);
     place();
     window.addEventListener("scroll", queue, { passive: true });
     window.addEventListener("resize", queue);
+    reduced.addEventListener("change", queue);
     return () => {
       cancelAnimationFrame(frame);
+      sizes.disconnect();
       window.removeEventListener("scroll", queue);
       window.removeEventListener("resize", queue);
+      reduced.removeEventListener("change", queue);
     };
   }, []);
+
+  useEffect(() => {
+    // Set the scroll track height before following a direct #how link.
+    const go = (smooth: boolean) => {
+      if (window.matchMedia(REDUCED_MOTION).matches) {
+        document.getElementById("apps")?.scrollIntoView();
+        return;
+      }
+      window.scrollTo({ top: scrollUnit() * 0.55, behavior: smooth ? "smooth" : "auto" });
+    };
+    const onHow = () => go(true);
+    window.addEventListener("vh-how", onHow);
+    if (window.location.hash === "#how") go(false);
+    return () => window.removeEventListener("vh-how", onHow);
+  }, []);
+
+  // Use the same cursor as the timed loop. Targets move when the screen expands or a phone rotates.
+  useLayoutEffect(() => {
+    const screen = deskRef.current?.querySelector<HTMLElement>(".vh-screen");
+    const pointer = agentRef.current;
+    if (!screen || !pointer) return;
+    const target = replay?.target ? screen.querySelector(replay.target) : null;
+    if (!target) {
+      pointer.style.removeProperty("--pointer");
+      return;
+    }
+    const move = () => {
+      const box = target.getBoundingClientRect();
+      const bounds = screen.getBoundingClientRect();
+      const scale = bounds.width / screen.clientWidth;
+      const x = (box.left + box.width / 2 - bounds.left) / scale;
+      const y = (box.top + box.height / 2 - bounds.top) / scale;
+      pointer.style.setProperty("--pointer", `${x}px ${y}px`);
+    };
+    move();
+    const sizes = new ResizeObserver(move);
+    sizes.observe(screen);
+    const notch = target.closest(".vh-island");
+    if (notch) sizes.observe(notch);
+    return () => sizes.disconnect();
+  }, [replay?.target]);
 
   // Stop the story while the desktop is scrolled out of view.
   useEffect(() => {
@@ -653,9 +791,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     if (!desk) return;
     let dead = false;
     let frame = 0;
-    /** The scene the running beat belongs to; when scroll picks another, the clocks below throw RESTART. */
-    let playing: Scene = "auto";
-
     /** The first act plays quicker still than the rest: it is what a visitor waits through before anything lands. */
     let quick = 1;
     /** True during the opening, which always runs to its end: scrolled away mid-way, its key must not stay up. */
@@ -668,12 +803,11 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
         let last = performance.now();
         const tick = (now: number) => {
           if (dead) return reject(STOP);
-          if (sceneRef.current !== playing) return reject(RESTART);
           // the visitor has already scrolled on: the opening ends at once instead of playing over the page
           if (opening && window.scrollY > 40) return reject(RESTART);
           const dt = Math.min(now - last, 50);
           last = now;
-          if (!offscreenRef.current || opening) left -= dt;
+          if ((!offscreenRef.current && !scrubbing.current) || opening) left -= dt;
           if (left <= 0 || (skippable && skipRef.current)) resolve();
           else frame = requestAnimationFrame(tick);
         };
@@ -687,113 +821,17 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
         let last = performance.now();
         const tick = (now: number) => {
           if (dead) return reject(STOP);
-          if (sceneRef.current !== playing) return reject(RESTART);
           const dt = Math.min(now - last, 50);
           last = now;
-          if (!offscreenRef.current) spent += dt;
-          onFrame(Math.min(spent / ms, 1));
+          if (!offscreenRef.current && !scrubbing.current) {
+            spent += dt;
+            onFrame(Math.min(spent / ms, 1));
+          }
           if (spent >= ms) resolve();
           else frame = requestAnimationFrame(tick);
         };
         frame = requestAnimationFrame(tick);
       });
-
-    /** Short synthesized cues, on by default. A browser keeps a page silent until the visitor first clicks or
-        presses a key, so they are heard from that moment on. */
-    // Soft wooden notes around middle C, nothing bright: rising means "I'm listening", falling "got it", two
-    // warm notes "done".
-    const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
-    let room: { context: AudioContext; input: GainNode } | undefined;
-    /** A dry path plus two soft echoes, so the notes ring as they would in a room. */
-    const hall = (audio: AudioContext) => {
-      if (room?.context === audio) return room.input;
-      const input = audio.createGain();
-      input.connect(audio.destination);
-      [0.19, 0.31].forEach((seconds, n) => {
-        const delay = audio.createDelay(1);
-        const back = audio.createGain();
-        const dull = audio.createBiquadFilter();
-        delay.delayTime.value = seconds;
-        back.gain.value = n ? 0.05 : 0.09;
-        dull.type = "lowpass";
-        dull.frequency.value = 1400;
-        input.connect(delay);
-        delay.connect(dull).connect(back).connect(delay);
-        back.connect(audio.destination);
-      });
-      room = { context: audio, input };
-      return input;
-    };
-    const cue = (name: Cue, delay = 0, _pitch = 1, anywhere = false) => {
-      const audio = audioRef.current;
-      // only while the demo is the thing on screen; the key at the foot of the page asks for its own
-      if (!audio || !soundRef.current || document.hidden) return;
-      if (!anywhere && window.scrollY > window.innerHeight * 0.7) return;
-      const out = hall(audio);
-      /** One soft wooden note, like a small marimba bar: a round fundamental, a brief knock of overtone at the
-          start, everything above it filtered away. */
-      const ping = (from: number, to = from, at = 0, length = 0.4, level = 0.06) => {
-        const t = audio.currentTime + delay + at;
-        const gain = audio.createGain();
-        const soft = audio.createBiquadFilter();
-        soft.type = "lowpass";
-        soft.frequency.value = 1700;
-        soft.Q.value = 0.3;
-        gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime(level, t + 0.016);
-        gain.gain.exponentialRampToValueAtTime(level * 0.3, t + length * 0.35);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
-        [
-          [1, 1, 1],
-          [4, 0.07, 0.14],
-        ].forEach(([ratio, share, life]) => {
-          const osc = audio.createOscillator();
-          const part = audio.createGain();
-          osc.type = "sine";
-          osc.frequency.setValueAtTime(hz(from) * ratio, t);
-          if (to !== from) osc.frequency.exponentialRampToValueAtTime(hz(to) * ratio, t + 0.12);
-          part.gain.setValueAtTime(share, t);
-          part.gain.exponentialRampToValueAtTime(0.0001, t + length * life);
-          osc.connect(part).connect(gain);
-          osc.start(t);
-          osc.stop(t + length + 0.05);
-        });
-        gain.connect(soft).connect(out);
-      };
-      // Few sounds, each a moment: called, heard, sent, done. All sit around middle C, nothing bright.
-      // called: two notes stepping up; a task steps up once more
-      if (name === "start" || name === "task") {
-        ping(62, 62, 0, 0.3);
-        ping(67, 67, 0.1, 0.45);
-        if (name === "task") ping(71, 71, 0.2, 0.5, 0.05);
-      }
-      // heard: the same two notes stepping back down
-      if (name === "stop") {
-        ping(67, 67, 0, 0.28, 0.05);
-        ping(62, 62, 0.1, 0.45, 0.05);
-      }
-      // sent: one note that slides up a little
-      if (name === "send") ping(64, 69, 0, 0.36, 0.05);
-      // done: two warm notes, the upper one left to ring
-      if (name === "done") {
-        ping(67, 67, 0, 0.45, 0.055);
-        ping(74, 74, 0.11, 0.8, 0.05);
-      }
-      // the opening: the key goes down and the capsule comes up, three notes climbing
-      if (name === "intro") {
-        ping(57, 57, 0, 0.45, 0.055);
-        ping(64, 64, 0.16, 0.55, 0.05);
-        ping(69, 69, 0.32, 0.9, 0.045);
-      }
-      // words, typing and windows are silent
-    };
-
-    // the closing key is outside this component; it asks for the same two cues by event
-    const onCue = (event: Event) => {
-      const name = (event as CustomEvent<Cue>).detail;
-      if (name === "start" || name === "done") cue(name, 0, 1, true);
-    };
-    window.addEventListener("vh-cue", onCue);
 
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) {
@@ -803,7 +841,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setWin("mail");
       setApp("Mail");
       setLines([MAIL_TAKE.typed]);
-      return () => window.removeEventListener("vh-cue", onCue);
+      return;
     }
 
     const onKey = (event: KeyboardEvent) => {
@@ -814,11 +852,9 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     const open = (next: Win) => {
       setWin(next);
       setApp(APP_NAME[next]);
-      cue("open");
     };
     const close = async () => {
       setWin(null);
-      cue("close");
       await wait(420);
     };
 
@@ -828,7 +864,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setMode(as);
       setSaid({ id: ++takeRef.current, words: take.said });
       setBar("ready");
-      cue(as === "task" ? "task" : "start");
       await wait(60); // let the new sentence render before measuring it
       const path = flowPathRef.current;
       const text = flowTextRef.current;
@@ -836,14 +871,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       const total = path.getTotalLength();
       const length = text.getComputedTextLength();
       const travel = total + length;
-      // a drop for each word as it reaches the bar; the sentence goes in tail first
-      const letters = take.said.reduce((sum, word) => sum + word.text.length + 1, 0);
-      let behind = 0;
-      [...take.said].reverse().forEach((word, n) => {
-        const at = (total + (behind / letters) * length) / FLOW_SPEED;
-        behind += word.text.length + 1;
-        cue(word.filler ? "filler" : "word", at / 1000, 0.86 + ((n * 7) % 5) * 0.07);
-      });
       text.setAttribute("startOffset", String(-length));
       // The moment the sentence touches the bar, the clean line starts leaving the other side, at the same pace:
       // one ribbon goes in rough and comes out finished.
@@ -861,7 +888,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
             ms: Math.round((length + 30) / FLOW_SPEED),
             gone: false,
           });
-          cue("out");
         }
       });
     };
@@ -869,7 +895,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     /** Done is pressed: the finished line is handed to whatever takes it, and the bar leaves. */
     const hand = async () => {
       setBar("think");
-      cue("stop");
       await wait(460);
       setOut((current) => current && { ...current, gone: true });
       setBar("hide");
@@ -885,7 +910,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       for (const part of take.typed.split(/(?<= )/)) {
         typed += part;
         onText(typed);
-        cue("key", 0, 0.9 + (typed.length % 4) * 0.06);
         await wait(24);
       }
     };
@@ -950,7 +974,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     };
     const press = async () => {
       setAgent((now) => ({ ...now, tap: now.tap + 1 }));
-      cue("key", 0, 0.8);
       await wait(220);
     };
     const home = async () => {
@@ -973,7 +996,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setDelivered(false);
       setEventOn(false);
       setSlot(false);
-      setTermCount(0);
+      setEdit("original");
       setAgent((now) => ({ ...now, on: false }));
       agentAt.current = { ...HOME };
       if (agentRef.current) agentRef.current.style.translate = `${HOME.x}px ${HOME.y}px`;
@@ -998,7 +1021,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       setIsland({ state: "work", app: "Messages", text: "Sending to Priya" });
       await wait(420);
       setSent(true);
-      cue("send");
       await wait(520);
       setDelivered(true);
       await wait(260);
@@ -1012,7 +1034,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       await wait(600);
       await home();
       setIsland({ state: "done", app: "OpenHoot", text: "2 things done" });
-      cue("done");
       await wait(450);
       // the island opens downward to show what was done
       setIsland({ state: "done", app: "OpenHoot", text: "2 things done", result: DUO_RESULT });
@@ -1038,25 +1059,34 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       await close();
       setLines([]);
     };
-    const prBeat = async () => {
-      // 6. A bigger task: Claude Code fixes a bug and opens a draft PR.
-      await command(PR_TAKE, { state: "work", app: "Claude Code", text: "Working" });
-      open("terminal");
-      await wait(500);
-      for (let n = 1; n <= TERMINAL_LINES.length; n++) {
-        setTermCount(n);
-        await wait(TERMINAL_LINES[n - 1].kind === "sub" ? 200 : 460);
-      }
-      setIsland({ state: "done", app: "Claude Code", text: "Draft PR opened" });
-      cue("done");
-      await wait(700);
-      setIsland({ state: "done", app: "Claude Code", text: "Draft PR opened", result: PR_RESULT });
-      await wait(2400);
-      setIsland({ state: "done", app: "Claude Code", text: "Draft PR opened" });
-      await wait(420);
+    const videoBeat = async () => {
+      const app = APP_NAME.video;
+      open("video");
+      await wait(720);
+      await command(VIDEO_TAKE, { state: "work", app, text: "Finding city shot" });
+      await reach('.vh-editor-clip[data-clip="city"]');
+      await press();
+      setEdit("selected");
+      setIsland({ state: "work", app, text: "Removing clip" });
+      await wait(680);
+      await reach(".vh-editor-delete");
+      await press();
+      setEdit("cut");
+      await wait(950);
+      setIsland({ state: "work", app, text: "Preview" });
+      await reach(".vh-editor-play");
+      await press();
+      setAgent((now) => ({ ...now, on: false }));
+      editor.current?.seek(0);
+      setEdit("playing");
+      await run(4000, (progress) => editor.current?.seek(progress));
+      setEdit("done");
+      setIsland({ state: "done", app, text: "Edit ready", result: VIDEO_RESULT });
+      await wait(3100);
       setIsland(IDLE);
       await close();
-      setTermCount(0);
+      setApp("Finder");
+      reset();
       await wait(300);
     };
 
@@ -1080,8 +1110,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
           setIntro("key");
           await wait(400 * TEMPO, true);
           setIntro("press");
-          // heard wherever the browser lets a page sound before a click; elsewhere the first cue after one
-          cue("intro");
           await wait(150 * TEMPO);
           setBar("listen");
           setIntro("capsule");
@@ -1098,29 +1126,12 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
         opening = false;
       }
 
-      // The loop above the fold plays every beat; inside the screen, scroll position picks one gesture and it repeats.
+      // Keep our position in the automatic loop while scroll controls the same windows.
+      reset(opened);
       for (;;) {
-        playing = sceneRef.current;
-        quick = 1;
-        reset(opened && playing === "auto");
-        opened = false;
-        try {
-          await wait(playing === "auto" ? 0 : 500);
-          for (;;) {
-            if (playing !== "auto") {
-              // inside the screen the desktop is only a backdrop: the lesson in front of it does the showing
-              setApp("Finder");
-              await wait(3600000);
-            } else {
-              await duoBeat();
-              await mailBeat();
-              await prBeat();
-            }
-            await wait(playing === "auto" ? 0 : 900);
-          }
-        } catch (reason) {
-          if (reason !== RESTART) throw reason;
-        }
+        await duoBeat();
+        await mailBeat();
+        await videoBeat();
       }
     };
 
@@ -1131,13 +1142,12 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
       dead = true;
       cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("vh-cue", onCue);
     };
   }, []);
 
   // The trailing lights: a spring chain behind the pointer, each one also circling on its own.
   useEffect(() => {
-    if (!agent.on) return;
+    if (!agent.on || replaying) return;
     const dots = Array.from(swarmRef.current?.children ?? []) as HTMLElement[];
     const at = dots.map(() => ({ ...agentAt.current }));
     let frame = 0;
@@ -1160,25 +1170,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [agent.on]);
-
-  // Sound needs no switch: it starts at the visitor's first click or key press, the earliest a browser allows.
-  useEffect(() => {
-    const wake = () => {
-      if (!audioRef.current && window.AudioContext) audioRef.current = new window.AudioContext();
-      void audioRef.current?.resume().catch(() => undefined);
-    };
-    // try at once, for the opening: a browser that already trusts the site with sound will play it
-    wake();
-    window.addEventListener("pointerdown", wake);
-    window.addEventListener("keydown", wake);
-    return () => {
-      window.removeEventListener("pointerdown", wake);
-      window.removeEventListener("keydown", wake);
-      void audioRef.current?.close().catch(() => undefined);
-      audioRef.current = null;
-    };
-  }, []);
+  }, [agent.on, replaying]);
 
   return (
     <LangContext.Provider value={lang}>
@@ -1230,15 +1222,14 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
 
         <main className="vh-hero">
           <div className="vh-copy">
-            <h1 className="vh-h1">{copy.h1}</h1>
-            <p className="vh-sub">
-              {copy.sub(<kbd>{lang === "en" ? "right ⌥" : lang === "zh" ? "右侧 ⌥" : "右 ⌥"}</kbd>)}
-            </p>
+            <h1 className="vh-h1" lang="en">
+              {headline[0]} <span>{headline[1]}</span>
+            </h1>
+            <p className="vh-sub">{subtitle[lang]}</p>
             <Download glass />
           </div>
 
           <div className="vh-deskwrap" id="demo">
-            <p className="vh-demo-note">{copy.demo}</p>
             <div
               className="vh-desk"
               ref={deskRef}
@@ -1248,6 +1239,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
               <div className="vh-canvas" aria-hidden="true">
                 <div
                   className="vh-screen"
+                  data-scrub={replay?.win}
                   data-duo={win === "duo" || undefined}
                   data-driven={island.state === "work" || undefined}
                 >
@@ -1261,6 +1253,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                     <div className="vh-menu-l">
                       <AppleGlyph />
                       <b>{app}</b>
+                      {demoLabel && <span>{demoLabel}</span>}
                     </div>
                     <div className="vh-menu-r">
                       <OpenHootIcon size={20} />
@@ -1277,6 +1270,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                   >
                     <div className="vh-isl-in">
                       <div className="vh-isl-row">
+                        {demoLabel && <span className="vh-isl-demo">{demoLabel}</span>}
                         <div className="vh-isl-l">
                           <span className="vh-isl-bars">
                             <i />
@@ -1298,297 +1292,300 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                     </div>
                   </div>
 
-                  {/* Mail: a message that wants an answer, and the reply being spoken into it */}
-                  <div className="vh-win vh-notes vh-mail" data-open={win === "mail" || undefined}>
-                    <aside className="vh-notes-side">
-                      <div className="vh-lights">
-                        <i />
-                        <i />
-                        <i />
-                      </div>
-                      <div className="vh-notes-search">
-                        <svg viewBox="0 0 16 16" aria-hidden="true">
-                          <circle cx="7" cy="7" r="4.2" />
-                          <path d="m10.2 10.2 3 3" />
-                        </svg>
-                        Search
-                      </div>
-                      <p className="vh-notes-group">Inbox</p>
-                      <div className="vh-note is-on">
-                        <b>Jonah Reyes</b>
-                        <span>
-                          <em>9:12 AM</em> Contract v3, ready to sign?
-                        </span>
-                      </div>
-                      <div className="vh-note">
-                        <b>Priya Shah</b>
-                        <span>
-                          <em>8:40 AM</em> Notes from the design review
-                        </span>
-                      </div>
-                      <div className="vh-note">
-                        <b>Maya Chen</b>
-                        <span>
-                          <em>Yesterday</em> Onboarding copy, second pass
-                        </span>
-                      </div>
-                      <div className="vh-note">
-                        <b>GitHub</b>
-                        <span>
-                          <em>Yesterday</em> [openhoot-web] Pull request merged
-                        </span>
-                      </div>
-                    </aside>
-                    <section className="vh-notes-main">
-                      <div className="vh-toolbar">
-                        <ToolbarGlyphs />
-                      </div>
-                      <div className="vh-mail-body">
-                        <h2>Contract v3, ready to sign?</h2>
-                        <div className="vh-mail-from">
-                          <i>JR</i>
-                          <p>
-                            <b>Jonah Reyes</b>
-                            <span>To: me · 9:12 AM</span>
-                          </p>
+                  <div className="vh-windows">
+                    {/* Mail: a message that wants an answer, and the reply being spoken into it */}
+                    <div
+                      className="vh-win vh-notes vh-mail"
+                      data-open={win === "mail" || undefined}
+                    >
+                      <aside className="vh-notes-side">
+                        <div className="vh-lights">
+                          <i />
+                          <i />
+                          <i />
                         </div>
-                        <p>
-                          Attached is the final version with the two changes we talked about. Can
-                          you confirm before Friday?
-                        </p>
-                        <span className="vh-mail-file">
+                        <div className="vh-notes-search">
                           <svg viewBox="0 0 16 16" aria-hidden="true">
-                            <path d="M4 1.8h5.2L12.5 5v8.2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1Zm5 .2V5h3" />
+                            <circle cx="7" cy="7" r="4.2" />
+                            <path d="m10.2 10.2 3 3" />
                           </svg>
-                          Contract-v3.pdf <em>184 KB</em>
-                        </span>
-                        <div className="vh-reply">
-                          <p className="vh-reply-to">
-                            <svg viewBox="0 0 16 16" aria-hidden="true">
-                              <path d="M6.5 4 2.8 7.7l3.7 3.7M3 7.7h6.200a3.800 3.800 0 0 1 3.800 3.800v.5" />
-                            </svg>
-                            Jonah Reyes
-                          </p>
-                          <p className="vh-doc-live vh-reply-text">
-                            {(lines[0] ?? typing).split(/(?<= )/).map((part, n) => (
-                              <span key={n}>{part}</span>
-                            ))}
-                            <i className="vh-caret" />
-                          </p>
-                          <span
-                            className="vh-reply-send"
-                            data-ready={lines.length > 0 || undefined}
-                          >
-                            Send
-                          </span>
+                          Search
                         </div>
-                      </div>
-                    </section>
-                  </div>
-
-                  {/* Calendar */}
-                  <div
-                    className="vh-win vh-calendar"
-                    data-open={win === "calendar" || win === "duo" || undefined}
-                  >
-                    <div className="vh-cal-bar">
-                      <div className="vh-lights">
-                        <i />
-                        <i />
-                        <i />
-                      </div>
-                      <h2>
-                        December <span>2026</span>
-                      </h2>
-                      <div className="vh-cal-nav">
-                        <svg viewBox="0 0 16 16" aria-hidden="true">
-                          <path d="m9.6 3.8-4 4.2 4 4.2" />
-                        </svg>
-                        <span>Today</span>
-                        <svg viewBox="0 0 16 16" aria-hidden="true">
-                          <path d="m6.4 3.8 4 4.2-4 4.2" />
-                        </svg>
-                      </div>
-                      <div className="vh-seg">
-                        <span>Day</span>
-                        <span className="is-on">Week</span>
-                        <span>Month</span>
-                        <span>Year</span>
-                      </div>
-                    </div>
-                    <div className="vh-cal-days">
-                      {DAYS.map((day) => (
-                        <span key={day}>
-                          {day.split(" ")[0]} <b>{day.split(" ")[1]}</b>
-                        </span>
-                      ))}
-                    </div>
-                    <div className="vh-cal-allday">
-                      <em>all-day</em>
-                      <span>Release week</span>
-                    </div>
-                    <div className="vh-cal-grid">
-                      {HOURS.map((hour, n) => (
-                        <em key={hour} style={{ top: n * 60 }}>
-                          {hour}
-                        </em>
-                      ))}
-                      {EVENTS.map((event) => (
-                        <div
-                          key={event.title}
-                          className={`vh-event is-${event.tone}`}
-                          style={{
-                            left: `calc(${event.day} * 100% / 7)`,
-                            top: (event.start - 10) * 60,
-                            height: event.hours * 60 - 3,
-                          }}
-                        >
-                          <b>{event.title}</b>
-                          {event.hours > 0.5 && <span>{event.time}</span>}
-                        </div>
-                      ))}
-                      <i className="vh-slot" data-on={(slot && !eventOn) || undefined} />
-                      <div
-                        className="vh-event is-blue is-new"
-                        data-on={eventOn || undefined}
-                        style={{ left: "calc(4 * 100% / 7)", top: 240, height: 57 }}
-                      >
-                        <b>{EVENT_TITLE}</b>
-                        <span>2 – 3 PM</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Messages */}
-                  <div
-                    className="vh-win vh-messages"
-                    data-open={win === "messages" || win === "duo" || undefined}
-                  >
-                    <aside className="vh-msg-side">
-                      <div className="vh-lights">
-                        <i />
-                        <i />
-                        <i />
-                      </div>
-                      <div className="vh-msg-search">
-                        <svg viewBox="0 0 20 20" aria-hidden="true">
-                          <circle cx="9" cy="9" r="5" />
-                          <path d="m13 13 3.5 3.5" />
-                        </svg>
-                        Search
-                      </div>
-                      <div className="vh-chat is-on">
-                        <i className="vh-av vh-av-p">PS</i>
-                        <div>
-                          <p>
-                            <b>Priya Shah</b>
-                            <em>9:38 AM</em>
-                          </p>
+                        <p className="vh-notes-group">Inbox</p>
+                        <div className="vh-note is-on">
+                          <b>Jonah Reyes</b>
                           <span>
-                            {sent ? DUO_MESSAGE : "When is it? I need to block the time."}
+                            <em>9:12 AM</em> Contract v3, ready to sign?
                           </span>
                         </div>
-                      </div>
-                      <div className="vh-chat">
-                        <i className="vh-av vh-av-j">JR</i>
-                        <div>
-                          <p>
-                            <b>Jonah Reyes</b>
-                            <em>9:12 AM</em>
-                          </p>
-                          <span>Staging stays frozen until the sync is fixed.</span>
+                        <div className="vh-note">
+                          <b>Priya Shah</b>
+                          <span>
+                            <em>8:40 AM</em> Notes from the design review
+                          </span>
                         </div>
-                      </div>
-                      <div className="vh-chat">
-                        <i className="vh-av vh-av-m">MC</i>
-                        <div>
-                          <p>
-                            <b>Maya Chen</b>
-                            <em>Yesterday</em>
-                          </p>
-                          <span>Sent you the onboarding copy. Tear it apart.</span>
+                        <div className="vh-note">
+                          <b>Maya Chen</b>
+                          <span>
+                            <em>Yesterday</em> Onboarding copy, second pass
+                          </span>
                         </div>
-                      </div>
-                      <div className="vh-chat">
-                        <i className="vh-av vh-av-d">D</i>
-                        <div>
-                          <p>
-                            <b>Design team</b>
-                            <em>Tuesday</em>
-                          </p>
-                          <span>Leo: pushing the new icons tonight</span>
+                        <div className="vh-note">
+                          <b>Mia Lee</b>
+                          <span>
+                            <em>Yesterday</em> Footage for Sea to Sky
+                          </span>
                         </div>
-                      </div>
-                    </aside>
-                    <section className="vh-msg-main">
-                      <div className="vh-msg-head">
-                        <span>To:</span> Priya Shah
-                        <svg viewBox="0 0 22 16" aria-hidden="true">
-                          <rect x="1" y="2.5" width="13" height="11" rx="3" />
-                          <path d="m14.5 6.6 5-2.6v8l-5-2.6" />
-                        </svg>
-                      </div>
-                      <div className="vh-thread">
-                        <p className="vh-thread-time">
-                          <b>iMessage</b> Yesterday 6:02 PM
-                        </p>
-                        <p className="vh-bubble is-mine">
-                          The launch deck is in the shared folder.
-                        </p>
-                        <p className="vh-bubble">Got it. Looks good to me 👍</p>
-                        <p className="vh-thread-time">
-                          <b>iMessage</b> Today 9:38 AM
-                        </p>
-                        <p className="vh-bubble">Are we still doing the design review this week?</p>
-                        <p className="vh-bubble">When is it? I need to block the time.</p>
-                        {sent && (
-                          <>
-                            <p className="vh-bubble is-mine">{DUO_MESSAGE}</p>
-                            <p className="vh-delivered" data-on={delivered || undefined}>
-                              Delivered
+                      </aside>
+                      <section className="vh-notes-main">
+                        <div className="vh-toolbar">
+                          <ToolbarGlyphs />
+                        </div>
+                        <div className="vh-mail-body">
+                          <h2>Contract v3, ready to sign?</h2>
+                          <div className="vh-mail-from">
+                            <i>JR</i>
+                            <p>
+                              <b>Jonah Reyes</b>
+                              <span>To: me · 9:12 AM</span>
                             </p>
-                          </>
-                        )}
-                      </div>
-                      <div className="vh-compose">
-                        <i className="vh-compose-plus" />
-                        <div className="vh-field">
-                          iMessage
-                          <i className="vh-caret" />
+                          </div>
+                          <p>
+                            Attached is the final version with the two changes we talked about. Can
+                            you confirm before Friday?
+                          </p>
+                          <span className="vh-mail-file">
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path d="M4 1.8h5.2L12.5 5v8.2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1Zm5 .2V5h3" />
+                            </svg>
+                            Contract-v3.pdf <em>184 KB</em>
+                          </span>
+                          <div className="vh-reply">
+                            <p className="vh-reply-to">
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M6.5 4 2.8 7.7l3.7 3.7M3 7.7h6.200a3.800 3.800 0 0 1 3.800 3.800v.5" />
+                              </svg>
+                              Jonah Reyes
+                            </p>
+                            <p className="vh-doc-live vh-reply-text">
+                              {reply.split(/(?<= )/).map((part, n) => (
+                                <span key={n}>{part}</span>
+                              ))}
+                              <i className="vh-caret" />
+                            </p>
+                            <span
+                              className="vh-reply-send"
+                              data-ready={reply === MAIL_TAKE.typed || undefined}
+                            >
+                              Send
+                            </span>
+                          </div>
+                        </div>
+                      </section>
+                    </div>
+
+                    {/* Calendar */}
+                    <div
+                      className="vh-win vh-calendar"
+                      data-open={win === "calendar" || win === "duo" || undefined}
+                    >
+                      <div className="vh-cal-bar">
+                        <div className="vh-lights">
+                          <i />
+                          <i />
+                          <i />
+                        </div>
+                        <h2>
+                          December <span>2026</span>
+                        </h2>
+                        <div className="vh-cal-nav">
+                          <svg viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="m9.6 3.8-4 4.2 4 4.2" />
+                          </svg>
+                          <span>Today</span>
+                          <svg viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="m6.4 3.8 4 4.2-4 4.2" />
+                          </svg>
+                        </div>
+                        <div className="vh-seg">
+                          <span>Day</span>
+                          <span className="is-on">Week</span>
+                          <span>Month</span>
+                          <span>Year</span>
                         </div>
                       </div>
-                    </section>
-                  </div>
+                      <div className="vh-cal-days">
+                        {DAYS.map((day) => (
+                          <span key={day}>
+                            {day.split(" ")[0]} <b>{day.split(" ")[1]}</b>
+                          </span>
+                        ))}
+                      </div>
+                      <div className="vh-cal-allday">
+                        <em>all-day</em>
+                        <span>Release week</span>
+                      </div>
+                      <div className="vh-cal-grid">
+                        {HOURS.map((hour, n) => (
+                          <em key={hour} style={{ top: n * 60 }}>
+                            {hour}
+                          </em>
+                        ))}
+                        {EVENTS.map((event) => (
+                          <div
+                            key={event.title}
+                            className={`vh-event is-${event.tone}`}
+                            style={{
+                              left: `calc(${event.day} * 100% / 7)`,
+                              top: (event.start - 10) * 60,
+                              height: event.hours * 60 - 3,
+                            }}
+                          >
+                            <b>{event.title}</b>
+                            {event.hours > 0.5 && <span>{event.time}</span>}
+                          </div>
+                        ))}
+                        <i className="vh-slot" data-on={(slot && !eventOn) || undefined} />
+                        <div
+                          className="vh-event is-blue is-new"
+                          data-on={eventOn || undefined}
+                          style={{ left: "calc(4 * 100% / 7)", top: 240, height: 57 }}
+                        >
+                          <b>{EVENT_TITLE}</b>
+                          <span>2 – 3 PM</span>
+                        </div>
+                      </div>
+                    </div>
 
-                  {/* Terminal running Claude Code */}
-                  <div className="vh-win vh-terminal" data-open={win === "terminal" || undefined}>
-                    <div className="vh-term-bar">
-                      <div className="vh-lights">
-                        <i />
-                        <i />
-                        <i />
-                      </div>
-                      <span>openhoot-web — Claude Code</span>
+                    {/* Messages */}
+                    <div
+                      className="vh-win vh-messages"
+                      data-open={win === "messages" || win === "duo" || undefined}
+                    >
+                      <aside className="vh-msg-side">
+                        <div className="vh-lights">
+                          <i />
+                          <i />
+                          <i />
+                        </div>
+                        <div className="vh-msg-search">
+                          <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <circle cx="9" cy="9" r="5" />
+                            <path d="m13 13 3.5 3.5" />
+                          </svg>
+                          Search
+                        </div>
+                        <div className="vh-chat is-on">
+                          <i className="vh-av vh-av-p">PS</i>
+                          <div>
+                            <p>
+                              <b>Priya Shah</b>
+                              <em>9:38 AM</em>
+                            </p>
+                            <span>
+                              {sent ? DUO_MESSAGE : "When is it? I need to block the time."}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="vh-chat">
+                          <i className="vh-av vh-av-j">JR</i>
+                          <div>
+                            <p>
+                              <b>Jonah Reyes</b>
+                              <em>9:12 AM</em>
+                            </p>
+                            <span>Staging stays frozen until the sync is fixed.</span>
+                          </div>
+                        </div>
+                        <div className="vh-chat">
+                          <i className="vh-av vh-av-m">MC</i>
+                          <div>
+                            <p>
+                              <b>Maya Chen</b>
+                              <em>Yesterday</em>
+                            </p>
+                            <span>Sent you the onboarding copy. Tear it apart.</span>
+                          </div>
+                        </div>
+                        <div className="vh-chat">
+                          <i className="vh-av vh-av-d">D</i>
+                          <div>
+                            <p>
+                              <b>Design team</b>
+                              <em>Tuesday</em>
+                            </p>
+                            <span>Leo: pushing the new icons tonight</span>
+                          </div>
+                        </div>
+                      </aside>
+                      <section className="vh-msg-main">
+                        <div className="vh-msg-head">
+                          <span>To:</span> Priya Shah
+                          <svg viewBox="0 0 22 16" aria-hidden="true">
+                            <rect x="1" y="2.5" width="13" height="11" rx="3" />
+                            <path d="m14.5 6.6 5-2.6v8l-5-2.6" />
+                          </svg>
+                        </div>
+                        <div className="vh-thread">
+                          <p className="vh-thread-time">
+                            <b>iMessage</b> Yesterday 6:02 PM
+                          </p>
+                          <p className="vh-bubble is-mine">
+                            The launch deck is in the shared folder.
+                          </p>
+                          <p className="vh-bubble">Got it. Looks good to me 👍</p>
+                          <p className="vh-thread-time">
+                            <b>iMessage</b> Today 9:38 AM
+                          </p>
+                          <p className="vh-bubble">
+                            Are we still doing the design review this week?
+                          </p>
+                          <p className="vh-bubble">When is it? I need to block the time.</p>
+                          {sent && (
+                            <>
+                              <p className="vh-bubble is-mine">{DUO_MESSAGE}</p>
+                              <p className="vh-delivered" data-on={delivered || undefined}>
+                                Delivered
+                              </p>
+                            </>
+                          )}
+                        </div>
+                        <div className="vh-compose">
+                          <i className="vh-compose-plus" />
+                          <div className="vh-field">
+                            iMessage
+                            <i className="vh-caret" />
+                          </div>
+                        </div>
+                      </section>
                     </div>
-                    <div className="vh-term-body">
-                      <div className="vh-term-hello">
-                        <b>✻ Claude Code</b>
-                        <span>~/code/openhoot-web · main</span>
-                      </div>
-                      {TERMINAL_LINES.slice(0, termCount).map((line) => (
-                        <p key={line.text} className={`is-${line.kind}`}>
-                          {line.text}
-                        </p>
-                      ))}
-                      <p className="is-cursor">
-                        <i />
-                      </p>
-                      <p className="vh-term-status">
-                        <span>⏵⏵ accept edits on</span>
-                        <span>openhoot-web · main</span>
-                      </p>
-                    </div>
+
+                    <VideoEditor
+                      ref={editor}
+                      open={win === "video"}
+                      phase={edit}
+                      command={VIDEO_TAKE.typed}
+                      playback={replay?.playback}
+                      removed={replay?.removed}
+                    />
                   </div>
+                  {replay && position !== null && (
+                    <div className="vh-replay">
+                      <div className="vh-replay-speech">
+                        <svg viewBox="0 0 20 20">
+                          <path d="M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4" />
+                        </svg>
+                        {copy.prompts[replay.index]}
+                      </div>
+                      <div className="vh-replay-progress">
+                        {copy.prompts.map((prompt, index) => (
+                          <i key={prompt}>
+                            <b style={{ transform: `scaleX(${clamp(position - index)})` }} />
+                          </i>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <svg className="vh-said" viewBox="0 0 1260 780" aria-hidden="true">
                     <path id="vh-flow-path" ref={flowPathRef} d={FLOW_PATH} fill="none" />
@@ -1607,7 +1604,11 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                   </svg>
 
                   {/* the lights that trail OpenHoot’s pointer: each chases the one ahead, so the group swings wide on turns */}
-                  <div className="vh-swarm" ref={swarmRef} data-on={agent.on || undefined}>
+                  <div
+                    className="vh-swarm"
+                    ref={swarmRef}
+                    data-on={(!replaying && agent.on) || undefined}
+                  >
                     <i />
                     <i />
                     <i />
@@ -1617,10 +1618,10 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                   <div
                     className="vh-agent"
                     ref={agentRef}
-                    data-on={agent.on || undefined}
+                    data-on={(replay ? Boolean(replay.target) : agent.on) || undefined}
                     style={{ translate: "630px 18px" }}
                   >
-                    {agent.tap > 0 && <i key={agent.tap} className="vh-agent-ring" />}
+                    {!replaying && agent.tap > 0 && <i key={agent.tap} className="vh-agent-ring" />}
                     <span className="vh-agent-in">
                       <span className="vh-agent-arrow" ref={arrowRef}>
                         <svg key={`p${agent.tap}`} viewBox="0 0 24 24" aria-hidden="true">
@@ -1678,18 +1679,6 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
             </div>
           </div>
         </main>
-        {/* Dictation instructions and two scripted examples. */}
-        {flow ? (
-          <div className="vh-lessons">
-            <LessonCard kind="type" />
-            <Perks on />
-            <LessonCard kind="task" />
-            <LessonCard kind="page" />
-          </div>
-        ) : (
-          <Lesson scene={scene} />
-        )}
-        {/* the distance scrolled while the screen grows, and a little more to rest in it */}
         <div className="vh-zoomtrack" aria-hidden="true" />
         {/* Out of the desktop: what it reaches, where your voice goes, and the way in */}
         <After />
@@ -1892,7 +1881,7 @@ function LiveWall() {
  * The source is a black-and-white image; each pixel is lit with a probability equal to its brightness, so
  * light and shade become denser and sparser grain. Seeded, so it is the same picture on every visit.
  */
-function StippleArt({ src = "/hero/wallpaper.webp", small }: { src?: string; small?: boolean }) {
+function StippleArt() {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -1915,8 +1904,7 @@ function StippleArt({ src = "/hero/wallpaper.webp", small }: { src?: string; sma
         seed = (seed * 1664525 + 1013904223) >>> 0;
         // a scene dissolves into the plain blue below it instead of ending on a line
         const row = Math.floor(at / 4 / W) / H;
-        const fade =
-          1 - Math.min(1, Math.max(0, (row - (small ? 0.62 : 0.3)) / (small ? 0.34 : 0.2))) ** 1.6;
+        const fade = 1 - Math.min(1, Math.max(0, (row - 0.3) / 0.2)) ** 1.6;
         const light =
           ((0.299 * data[at] + 0.587 * data[at + 1] + 0.114 * data[at + 2]) / 255) * fade;
         // a little stray grain everywhere, as on a printed plate
@@ -1928,22 +1916,14 @@ function StippleArt({ src = "/hero/wallpaper.webp", small }: { src?: string; sma
       }
       context.putImageData(image, 0, 0);
       canvas.dataset.ready = "";
-      if (!small && canvas.parentElement) grainTile(canvas.parentElement, seed);
+      if (canvas.parentElement) grainTile(canvas.parentElement, seed);
     };
-    source.src = src;
+    source.src = "/hero/wallpaper.webp";
     return () => {
       alive = false;
     };
-  }, [src, small]);
-  return (
-    <canvas
-      ref={ref}
-      className={small ? "vh-mini-wall" : "vh-stipple"}
-      width={small ? 1120 : 1680}
-      height={small ? 700 : 1040}
-      aria-hidden="true"
-    />
-  );
+  }, []);
+  return <canvas ref={ref} className="vh-stipple" width={1680} height={1040} aria-hidden="true" />;
 }
 
 /** The page's ground: the wallpaper's white grain spilling out of the screen onto the dark page, thick at the
@@ -2014,8 +1994,7 @@ function PageGrain() {
   return <canvas ref={ref} className="vh-grain" aria-hidden="true" />;
 }
 
-/** Apps on the Mac it can work in: what you would say, and what comes of it. It drives them the way a person
-    does, so there is nothing to connect. Anything that cannot be undone waits for a yes. */
+/** Sample requests and dictated phrases for the apps in the Dock. */
 const REACH: { id: ReachId; hue: string }[] = [
   { id: "mail", hue: "#3b9bff" },
   { id: "messages", hue: "#30d158" },
@@ -2024,11 +2003,11 @@ const REACH: { id: ReachId; hue: string }[] = [
   { id: "notes", hue: "#ffd60a" },
   { id: "safari", hue: "#5ac8fa" },
   { id: "finder", hue: "#4aa8ff" },
-  { id: "terminal", hue: "#d97757" },
+  { id: "video", hue: "#9253ea" },
   { id: "any", hue: "#a8a8b3" },
 ];
 
-/** The eight apps, drawn in the plain shapes of a Dock icon. */
+/** Illustrative Dock icons. */
 function AppIcon({ id }: { id: ReachId }) {
   const tile = (fill: string) => <rect width="64" height="64" rx="14.5" fill={fill} />;
   switch (id) {
@@ -2209,36 +2188,25 @@ function AppIcon({ id }: { id: ReachId }) {
           )}
         </svg>
       );
-    default:
+    case "video":
       return (
         <svg viewBox="0 0 64 64" aria-hidden="true">
-          {tile("#1d1d20")}
-          <rect
-            x="1"
-            y="1"
-            width="62"
-            height="62"
-            rx="13.500"
-            fill="none"
-            stroke="#fff"
-            strokeOpacity="0.16"
-            strokeWidth="2"
-          />
+          <defs>
+            <linearGradient id="vh-ic-video" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#b18aff" />
+              <stop offset="1" stopColor="#6922da" />
+            </linearGradient>
+          </defs>
+          {tile("url(#vh-ic-video)")}
           <path
-            d="m16 23 10 8.500-10 8.500"
-            fill="none"
-            stroke="#fff"
-            strokeWidth="3.600"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            fill="#fff"
+            fillRule="evenodd"
+            d="M12 27H52V46Q52 51 47 51H17Q12 51 12 46ZM28 32V46L40 39Z"
           />
-          <path
-            d="M31 42h15"
-            stroke="#fff"
-            strokeOpacity="0.7"
-            strokeWidth="3.600"
-            strokeLinecap="round"
-          />
+          <g transform="rotate(-10 12 24)" fill="#fff">
+            <path d="M12 24V19Q12 15 16 15H52V24Z" />
+            <path d="M21 15L16 24M32 15L27 24M43 15L38 24" stroke="#9559eb" strokeWidth="3" />
+          </g>
         </svg>
       );
   }
@@ -2247,7 +2215,8 @@ function AppIcon({ id }: { id: ReachId }) {
 /** One sentence at a time, each for a different app: it is heard by the capsule, the app's icon rises out of the
     Dock, and what came of it is shown. Pointing at an icon asks for that app's sentence. */
 function Reach() {
-  const [active, setActive] = useState(0);
+  const [assistant, setAssistant] = useState(true);
+  const [active, setActive] = useState(() => REACH.findIndex((app) => app.id === "calendar"));
   const [turn, setTurn] = useState(0);
   const [held, setHeld] = useState(false);
   const [seen, setSeen] = useState(false);
@@ -2276,14 +2245,16 @@ function Reach() {
     setTurn((t) => t + 1);
   };
   const lang = useContext(LangContext);
-  const apps = COPY[lang].reach.apps;
+  const { reach, assistantDemo, dictation } = COPY[lang];
+  const apps = reach.apps;
+  const phrase = assistant ? "ask" : "say";
   const item = { ...REACH[active], ...apps[REACH[active].id] };
   // English is heard word by word; Chinese and Japanese, which have no spaces, phrase by phrase
   const words =
     lang === "en" || typeof Intl.Segmenter !== "function"
-      ? item.say.split(" ")
+      ? item[phrase].split(" ")
       : Array.from(
-          new Intl.Segmenter(lang, { granularity: "word" }).segment(item.say),
+          new Intl.Segmenter(lang, { granularity: "word" }).segment(item[phrase]),
           (part) => part.segment,
         );
   return (
@@ -2293,7 +2264,20 @@ function Reach() {
       data-live={seen || undefined}
       style={{ "--hue": item.hue, "--words": words.length } as CSSProperties}
     >
-      <div className="vh-say-stage" key={turn} aria-live="off">
+      <div className="vh-say-modes">
+        {[false, true].map((task) => (
+          <button
+            type="button"
+            key={String(task)}
+            aria-pressed={task === assistant}
+            onClick={() => setAssistant(task)}
+          >
+            {task ? assistantDemo : dictation}
+          </button>
+        ))}
+      </div>
+      <p className="vh-after-line">{assistant ? reach.taskLine : reach.line}</p>
+      <div className="vh-say-stage" key={`${assistant}-${turn}`} aria-live="off">
         <p className="vh-say-line">
           {words.map((word, n) => (
             <span key={n} style={{ "--n": n } as CSSProperties}>
@@ -2313,7 +2297,7 @@ function Reach() {
         <p className="vh-say-done">
           <i />
           <b>{item.name}</b>
-          <span>{item.field}</span>
+          <span>{assistant ? item.result : item.field}</span>
         </p>
       </div>
       <ul className="vh-dock" onMouseLeave={() => setHeld(false)}>
@@ -2327,7 +2311,7 @@ function Reach() {
           >
             <button
               type="button"
-              aria-label={`${apps[app.id].name}: “${apps[app.id].say}”`}
+              aria-label={`${apps[app.id].name}: “${apps[app.id][phrase]}”`}
               aria-pressed={n === active}
               onMouseEnter={() => pick(n)}
               onFocus={() => pick(n)}
@@ -2361,7 +2345,6 @@ function Closing() {
     since.current = performance.now();
     setSent(false);
     setDown(true);
-    window.dispatchEvent(new CustomEvent("vh-cue", { detail: "start" }));
   }, []);
   // a quick tap still shows the capsule for a moment
   const release = useCallback(() => {
@@ -2370,7 +2353,6 @@ function Closing() {
       () => {
         setDown(false);
         setSent(true);
-        window.dispatchEvent(new CustomEvent("vh-cue", { detail: "done" }));
       },
       Math.max(0, 1600 - (performance.now() - since.current)),
     );
@@ -2422,7 +2404,7 @@ function Closing() {
         </span>
         <button
           type="button"
-          aria-label={copy.hint.once}
+          aria-label={copy.tap}
           aria-pressed={down}
           onPointerDown={press}
           onPointerUp={release}
@@ -2438,10 +2420,14 @@ function Closing() {
           <span>option</span>
         </button>
       </div>
-      <h2 aria-label={copy.h1}>
-        {Array.from(copy.h1).map((letter, n) => (
-          <span key={n} aria-hidden="true" style={{ "--n": n } as CSSProperties}>
-            {letter}
+      <h2 className="vh-h1" lang="en" aria-label={headline.join(" ")}>
+        {headline.map((line, index) => (
+          <span key={line} aria-hidden="true">
+            {Array.from(line).map((letter, n) => (
+              <i key={n} style={{ "--n": n + (index ? headline[0].length : 0) } as CSSProperties}>
+                {letter}
+              </i>
+            ))}
           </span>
         ))}
       </h2>
@@ -2474,7 +2460,6 @@ function Download({ glass }: { glass?: boolean }) {
       </a>
       <p className="vh-get-note">
         <span className="is-idle">
-          {/* one short line: two benefits (free, offline dictation), then what it needs */}
           <span className="vh-get-marks">
             <b>
               <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -2489,6 +2474,12 @@ function Download({ glass }: { glass?: boolean }) {
               </svg>
               {copy.get.safe}
             </b>
+            <b title={copy.get.agentHint}>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M2 7v2m3-5v8m3-10v12m3-9v6m3-4v2" />
+              </svg>
+              {copy.get.assistant}
+            </b>
           </span>
           <i className="vh-get-gap" />
           <span>
@@ -2502,640 +2493,28 @@ function Download({ glass }: { glass?: boolean }) {
   );
 }
 
-/** After the desktop: the connectors, one line on privacy, and the closing call. */
-function After() {
-  const copy = useCopy();
-  const trust = privacyCopy[useContext(LangContext)];
+// The content after the desktop does not need to re-render for each scrubbed frame.
+const After = memo(function After() {
+  const lang = useContext(LangContext);
+  const copy = COPY[lang];
   return (
     <div className="vh-after">
       <section className="vh-reach" id="apps">
         <h2>{copy.reach.title}</h2>
-        <p className="vh-after-line">{copy.reach.line}</p>
         <Reach />
+        <p className="vh-reach-note">
+          {copy.get.agentHint} {copy.reach.disclosure}
+        </p>
       </section>
 
-      <section className="vh-trust">
-        <h2>{trust.title}</h2>
-        <div className="vh-trust-grid">
-          <article className="vh-trust-card">
-            {/* a Mac with the voice inside it */}
-            <div className="vh-trust-art" aria-hidden="true">
-              <div className="vh-trust-mac">
-                <div className="vh-trust-screen">
-                  <span className="vh-trust-bars">
-                    {[0.3, 0.55, 0.9, 0.5, 1, 0.65, 0.4, 0.8, 0.35].map((h, i) => (
-                      <i key={i} style={{ "--h": h, "--i": i } as CSSProperties} />
-                    ))}
-                  </span>
-                </div>
-                <div className="vh-trust-base" />
-              </div>
-            </div>
-            <h3>{trust.local.title}</h3>
-            <p>{trust.local.line}</p>
-          </article>
-          <article className="vh-trust-card">
-            {/* the keyboard shortcut for cancelling dictation */}
-            <div className="vh-trust-art" aria-hidden="true">
-              <div className="vh-trust-confirm">
-                <span>{copy.listening}</span>
-                <b className="is-yes">Esc</b>
-              </div>
-            </div>
-            <h3>{trust.control.title}</h3>
-            <p>{trust.control.line}</p>
-          </article>
-        </div>
-        <a className="vh-trust-link" href="/privacy">
-          {trust.link}
-        </a>
-      </section>
+      <Highlights lang={lang} freeLabel={copy.get.free} />
 
       <Closing />
 
-      <SiteFoot lang={useContext(LangContext)} how="#how" onHow={goHow} />
+      <SiteFoot lang={lang} how="#how" onHow={goHow} />
     </div>
   );
-}
-
-/** What is said in each lesson, and what comes of it. Neither repeats a task from the loop above the fold. */
-const TYPE_SAID: Word[] = [
-  um("um,"),
-  w("so"),
-  um("like,"),
-  w("yesterday"),
-  w("I"),
-  w("shipped"),
-  w("the"),
-  um("uh, the"),
-  w("onboarding"),
-  w("fix,"),
-  um("and, um,"),
-  w("today"),
-  w("I'm"),
-  um("you know,"),
-  w("on"),
-  w("the"),
-  um("pricing page, no wait, the"),
-  w("checkout"),
-  w("page,"),
-  um("uh,"),
-  w("and"),
-  w("no"),
-  w("blockers"),
-  um("I think"),
-];
-const TYPE_LINES = [
-  "Shipped the onboarding fix yesterday",
-  "On the checkout page today",
-  "No blockers",
-];
-const TASK_SAID: Word[] = "Add up this week's signups and draft a reply to Maya"
-  .split(" ")
-  .map((text) => w(text));
-/** The two things that one sentence asks for. `at` and `tick` are seconds after the sentence ends. */
-const TASK_STEPS = [
-  { done: "Total added", app: "Numbers", at: 0.75, tick: 2.3 },
-  { done: "Reply drafted", app: "Messages", at: 2.3, tick: 3.6 },
-];
-const TASK_TABLE = [
-  ["Mon", "164"],
-  ["Tue", "201"],
-  ["Wed", "187"],
-  ["Thu", "232"],
-  ["Fri", "250"],
-];
-const PAGE_SAID: Word[] = "Reply yes, and put it on my calendar".split(" ").map((text) => w(text));
-/** What it is, in a title each. The row stays under the panel for as long as the visitor is inside the screen. */
-const PERKS = ["free", "fast", "lock"] as const;
-/** Seconds: when the first word is heard, and how long each word takes. */
-const SAY_AT = 1.1;
-/** Dictation is heard word by word; a task is one short line, there almost at once. */
-const SAY_STEP = { type: 0.05, task: 0.06, page: 0.11 };
-
-/** How long a lesson's sentence takes, and when the round ends (seconds from its start). */
-function lessonTiming(kind: "type" | "task" | "page") {
-  const said = kind === "page" ? PAGE_SAID : kind === "task" ? TASK_SAID : TYPE_SAID;
-  const step = SAY_STEP[kind];
-  const stop = SAY_AT + said.length * step + 0.45;
-  return { said, step, stop, end: stop + (kind === "type" ? 5.6 : kind === "task" ? 7.6 : 8.4) };
-}
-
-/** The small Mac's pointer: the hero's own, flown the same way. It leaves the island on an arc, runs down the
-    table as the rows fill, carries the sheet across to the chat, presses, and goes home. Each stop is measured
-    from the element it is for. Times are seconds after the sentence ends. */
-function MiniAgent({
-  stop,
-  plan = "task",
-  onTap,
-}: {
-  stop: number;
-  plan?: "task" | "see";
-  onTap?: () => void;
-}) {
-  const agentRef = useRef<HTMLDivElement>(null);
-  const arrowRef = useRef<HTMLSpanElement>(null);
-  const swarmRef = useRef<HTMLDivElement>(null);
-  const [on, setOn] = useState(false);
-  const [tap, setTap] = useState(0);
-  useEffect(() => {
-    const agent = agentRef.current;
-    const mini = agent?.parentElement;
-    if (!agent || !mini) return;
-    let alive = true;
-    let frame = 0;
-    const timers: number[] = [];
-    const home = { x: mini.clientWidth / 2, y: 34 };
-    const at = { ...home };
-    const put = (x: number, y: number, lean = 0) => {
-      at.x = x;
-      at.y = y;
-      agent.style.translate = `${x.toFixed(1)}px ${y.toFixed(1)}px`;
-      if (arrowRef.current) arrowRef.current.style.rotate = `${lean.toFixed(1)}deg`;
-    };
-    put(home.x, home.y);
-    const wait = (ms: number) =>
-      new Promise<void>((done) => timers.push(window.setTimeout(done, ms)));
-    const run = (ms: number, onFrame: (p: number) => void) =>
-      new Promise<void>((done) => {
-        const from = performance.now();
-        const tick = (now: number) => {
-          if (!alive) return;
-          const p = Math.min((now - from) / ms, 1);
-          onFrame(p);
-          if (p < 1) requestAnimationFrame(tick);
-          else done();
-        };
-        requestAnimationFrame(tick);
-      });
-    // where an element rests inside the screen, whatever it is doing on the way in
-    const spot = (selector: string, fx: number, fy: number) => {
-      const target = mini.querySelector<HTMLElement>(selector);
-      if (!target) return { ...home };
-      let x = target.offsetWidth * fx;
-      let y = target.offsetHeight * fy;
-      for (
-        let node: HTMLElement | null = target;
-        node && node !== mini;
-        node = node.offsetParent as HTMLElement | null
-      ) {
-        x += node.offsetLeft;
-        y += node.offsetTop;
-      }
-      return { x, y };
-    };
-    let side = 1;
-    const fly = (to: { x: number; y: number }) => {
-      const from = { ...at };
-      const dx = to.x - from.x;
-      const dy = to.y - from.y;
-      const far = Math.hypot(dx, dy) || 1;
-      side = -side;
-      const bow = Math.min(far * 0.3, 70) * side;
-      const cx = from.x + dx / 2 + (-dy / far) * bow;
-      const cy = from.y + dy / 2 + (dx / far) * bow;
-      return run(Math.min(460 + far * 1.3, 900), (p) => {
-        const e = p < 0.5 ? 4 * p * p * p : 1 - (-2 * p + 2) ** 3 / 2;
-        const u = 1 - e;
-        const hx = 2 * u * (cx - from.x) + 2 * e * (to.x - cx);
-        const hy = 2 * u * (cy - from.y) + 2 * e * (to.y - cy);
-        let turn = (Math.atan2(hy, hx) * 180) / Math.PI + 135;
-        turn = ((turn + 540) % 360) - 180;
-        put(
-          u * u * from.x + 2 * u * e * cx + e * e * to.x,
-          u * u * from.y + 2 * u * e * cy + e * e * to.y,
-          turn * Math.sin(Math.PI * p) ** 0.7,
-        );
-      });
-    };
-    const slide = (to: { x: number; y: number }, ms: number) => {
-      const from = { ...at };
-      return run(ms, (p) => put(from.x + (to.x - from.x) * p, from.y + (to.y - from.y) * p));
-    };
-    // the trailing lights, as in the hero
-    const dots = Array.from(swarmRef.current?.children ?? []) as HTMLElement[];
-    const trail = dots.map(() => ({ ...at }));
-    const chase = (now: number) => {
-      let lead = at;
-      trail.forEach((dot, n) => {
-        const orbit = 5 + n * 1.8;
-        const turn = now / (260 + n * 70) + n * 1.9;
-        const goal = {
-          x: lead.x + 10 + Math.cos(turn) * orbit,
-          y: lead.y + 12 + Math.sin(turn * 1.3) * orbit,
-        };
-        const pull = 0.2 - n * 0.028;
-        dot.x += (goal.x - dot.x) * pull;
-        dot.y += (goal.y - dot.y) * pull;
-        dots[n].style.translate = `${dot.x.toFixed(1)}px ${dot.y.toFixed(1)}px`;
-        lead = dot;
-      });
-      frame = requestAnimationFrame(chase);
-    };
-    frame = requestAnimationFrame(chase);
-    void (async () => {
-      if (plan === "see") {
-        // it only comes out to press what it was allowed to press
-        await wait(stop * 1000 + 4300);
-        if (!alive) return;
-        setOn(true);
-        await fly({ x: mini.clientWidth / 2 + 59, y: 79 });
-        if (!alive) return;
-        setTap(1);
-        await wait(140);
-        onTap?.();
-        await wait(520);
-        await fly(home);
-        if (alive) setOn(false);
-        return;
-      }
-      await wait(stop * 1000 + 700);
-      if (!alive) return;
-      setOn(true);
-      await fly(spot(".is-table .vh-mini-tr:nth-child(3)", 0.86, 0.5));
-      await slide(spot(".is-table .vh-mini-tr.is-total", 0.86, 0.5), 620);
-      await wait(120);
-      if (!alive) return;
-      await fly(spot(".is-chat .vh-mini-draft", 0.3, 0.5));
-      if (!alive) return;
-      setTap(1);
-      await wait(420);
-      await fly(home);
-      if (alive) setOn(false);
-    })();
-    return () => {
-      alive = false;
-      cancelAnimationFrame(frame);
-      timers.forEach((timer) => window.clearTimeout(timer));
-    };
-  }, [stop, plan, onTap]);
-  return (
-    <>
-      <div className="vh-swarm" ref={swarmRef} data-on={on || undefined}>
-        <i />
-        <i />
-        <i />
-        <i />
-        <i />
-      </div>
-      <div className="vh-agent" ref={agentRef} data-on={on || undefined}>
-        {tap > 0 && <i className="vh-agent-ring" />}
-        <span className="vh-agent-in">
-          <span className="vh-agent-arrow" ref={arrowRef}>
-            <svg key={tap} viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M5 3.2 19.4 11a1 1 0 0 1-.1 1.8l-5.6 2-2.4 5.5a1 1 0 0 1-1.9-.2Z" />
-            </svg>
-          </span>
-          <b>OpenHoot</b>
-        </span>
-      </div>
-    </>
-  );
-}
-
-/** One gesture, taught: the key is pressed, the capsule listens to a rough sentence, and the result lands in the
-    example above it. It plays as one timed CSS sequence and starts over every few seconds. */
-type LessonKind = Exclude<Scene, "auto" | "out">;
-/** The width a lesson's stage is drawn at inside a card. */
-/** What dictation is, in three marks: free, fast, private. Under the lesson panel for as long as the visitor
-    is inside the screen; under the first card where the page simply scrolls. The marks move on hover. */
-function Perks({ on }: { on: boolean }) {
-  const words = useCopy();
-  return (
-    <ul className="vh-perks" data-on={on || undefined}>
-      {PERKS.map((icon) => (
-        <li key={icon} data-icon={icon}>
-          <svg viewBox="0 0 48 48" aria-hidden="true">
-            {icon === "free" ? (
-              // forever: one line that never ends
-              <path
-                className="is-loop"
-                pathLength={100}
-                d="M24 24c-3.600-5-6.800-7.500-10.500-7.500a7.500 7.500 0 0 0 0 15c3.700 0 6.900-2.500 10.500-7.500s6.800-7.500 10.500-7.500a7.500 7.500 0 0 1 0 15c-3.700 0-6.900-2.500-10.500-7.500z"
-              />
-            ) : icon === "fast" ? (
-              <path className="is-bolt" d="M27 5 11 27h11l-2 16 17-23H25.500z" />
-            ) : (
-              <>
-                <path className="is-shackle" d="M16 21v-6a8 8 0 0 1 16 0v6" />
-                <rect className="is-body" x="9.500" y="21" width="29" height="21" rx="5" />
-                <circle className="is-hole" cx="24" cy="31.500" r="2.600" />
-              </>
-            )}
-          </svg>
-          <b>{words.perks[icon]}</b>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-const LESSON_STAGE_W = 440;
-const LESSON_STAGE_H = 452;
-
-/** A lesson as a card in the page, for phones: it plays while it is on screen and rests when it is not. */
-function LessonCard({ kind }: { kind: LessonKind }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [seen, setSeen] = useState(false);
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    const observer = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), {
-      threshold: 0.35,
-    });
-    observer.observe(node);
-    // the stage is drawn at one size and scaled to the card's width, so it looks the same on every phone
-    const fit = () => {
-      const panel = node.querySelector<HTMLElement>(".vh-lesson-panel");
-      if (!panel) return;
-      const style = getComputedStyle(panel);
-      const room =
-        panel.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      // a wide, short window (a phone on its side) sets copy and stage side by side, and the stage follows the height
-      const wide = window.innerWidth > 720;
-      const z = wide ? (window.innerHeight - NAV_H - 40) / LESSON_STAGE_H : room / LESSON_STAGE_W;
-      node.style.setProperty("--z", Math.min(Math.max(z, 0.5), 1).toFixed(4));
-    };
-    fit();
-    const sizes = new ResizeObserver(fit);
-    sizes.observe(node);
-    window.addEventListener("resize", fit);
-    return () => {
-      window.removeEventListener("resize", fit);
-      observer.disconnect();
-      sizes.disconnect();
-    };
-  }, []);
-  return (
-    <div ref={ref}>
-      <Lesson scene={seen ? kind : "auto"} card={kind} />
-    </div>
-  );
-}
-
-function Lesson({ scene, card }: { scene: Scene; card?: LessonKind }) {
-  const [round, setRound] = useState(0);
-  const [shown, setShown] = useState<LessonKind>(card ?? "type");
-  /** The round in which the reply was sent, so the next round starts unsent. */
-  const [sentIn, setSentIn] = useState(-1);
-  const roundRef = useRef(0);
-  roundRef.current = round;
-  const markSent = useCallback(() => setSentIn(roundRef.current), []);
-  useEffect(() => {
-    if (scene === "auto" || scene === "out") return;
-    setShown(scene);
-    setRound((n) => n + 1);
-    const timer = window.setInterval(() => setRound((n) => n + 1), lessonTiming(scene).end * 1000);
-    return () => window.clearInterval(timer);
-  }, [scene]);
-  const page = shown === "page";
-  const task = shown !== "type";
-  const { said, step, stop, end } = lessonTiming(shown);
-  const words = useCopy();
-  const copy = words.lessons[page ? "page" : task ? "task" : "type"];
-  const voice = (
-    <>
-      <p className="vh-lesson-said">
-        {said.map((word, n) => (
-          <span
-            key={n}
-            className={word.filler ? "is-filler" : undefined}
-            style={{ "--n": n } as CSSProperties}
-          >
-            {word.text}{" "}
-          </span>
-        ))}
-      </p>
-
-      <div className="vh-lesson-bar">
-        <i className="vh-lesson-x" />
-        <span className="vh-lesson-wave">
-          {Array.from({ length: 11 }, (_, n) => (
-            <i key={n} style={{ "--n": n } as CSSProperties} />
-          ))}
-        </span>
-        <i className="vh-lesson-ok" />
-      </div>
-    </>
-  );
-  return (
-    <section
-      className="vh-lesson"
-      data-card={card}
-      data-on={card || (scene !== "auto" && scene !== "out") || undefined}
-      aria-hidden={card ? undefined : scene === "auto" || scene === "out"}
-    >
-      <div className="vh-lesson-panel">
-        <div className="vh-lesson-copy">
-          <p className="vh-lesson-step">
-            <i data-on={shown === "type" || undefined} />
-            <i data-on={shown === "task" || undefined} />
-            <i data-on={page || undefined} />
-            {copy.step}
-          </p>
-          <h2>{copy.title}</h2>
-          <p>{copy.text}</p>
-        </div>
-
-        <div
-          className="vh-lesson-stage"
-          key={`${shown}-${round}`}
-          data-task={task || undefined}
-          data-see={page || undefined}
-          style={
-            {
-              "--stop": `${stop.toFixed(2)}s`,
-              "--step": `${step}s`,
-              "--end": `${end.toFixed(2)}s`,
-            } as CSSProperties
-          }
-        >
-          {page ? (
-            <div className="vh-mini is-see" data-sent={sentIn === round || undefined}>
-              <StippleArt src="/hero/wallpaper-desk.webp" small />
-              <i className="vh-mini-glow" />
-              <i className="vh-mini-ring" />
-              <p className="vh-mini-menu">
-                <AppleGlyph />
-                <b>Mail</b>
-                <span>File</span>
-                <span>Edit</span>
-                <span>View</span>
-                <em>Tue 9:41</em>
-              </p>
-              <div className="vh-mini-island">
-                <div className="vh-mini-island-in">
-                  <p className="vh-mini-head">
-                    <OpenHootIcon size={18} />
-                    <span className="is-busy">Send this reply to Sam?</span>
-                    <span className="is-done">Sent · Added to Calendar</span>
-                  </p>
-                  <p className="vh-see-quote">“Yes, see you Friday at 7!”</p>
-                  <p className="vh-see-ask">
-                    <span>Cancel</span>
-                    <b className="vh-see-go">Send</b>
-                  </p>
-                </div>
-              </div>
-              {/* what is already on the screen when the visitor speaks */}
-              <div className="vh-see-win">
-                <p className="vh-mini-bar">
-                  <i />
-                  <i />
-                  <i />
-                  <span>Inbox</span>
-                </p>
-                <p className="vh-see-from">
-                  <i>S</i>
-                  <b>Sam Rivera</b>
-                  <span>Dinner?</span>
-                </p>
-                <p className="vh-see-body">
-                  Are you free for dinner <mark>Friday at 7</mark>? I booked a table at{" "}
-                  <mark>Nopa</mark>.
-                </p>
-                <p className="vh-see-reply">
-                  <span>Yes, see you Friday at 7!</span>
-                  <em>Reply to Sam</em>
-                </p>
-                {/* it reads the window: a frame, and a light that passes down it */}
-                <i className="vh-see-scan" />
-                <b className="vh-see-tag">Reading this window</b>
-              </div>
-              <MiniAgent stop={stop} plan="see" onTap={markSent} />
-              {voice}
-            </div>
-          ) : task ? (
-            <div className="vh-mini">
-              <StippleArt src="/hero/wallpaper-desk.webp" small />
-              {/* the edge lights up while it has the Mac */}
-              <i className="vh-mini-glow" />
-              <i className="vh-mini-ring" />
-              <p className="vh-mini-pill">
-                <i />
-                OpenHoot is using your Mac
-              </p>
-              <p className="vh-mini-menu">
-                <AppleGlyph />
-                <b className="vh-mini-app">
-                  <i>Finder</i>
-                  <i>Numbers</i>
-                  <i>Messages</i>
-                </b>
-                <span>File</span>
-                <span>Edit</span>
-                <span>View</span>
-                <em>Tue 9:41</em>
-              </p>
-              <div className="vh-mini-island">
-                <div className="vh-mini-island-in">
-                  <p className="vh-mini-head">
-                    <OpenHootIcon size={18} />
-                    <span className="is-busy">Working on it</span>
-                    <span className="is-done">2 things done</span>
-                  </p>
-                  {TASK_STEPS.map((item) => (
-                    <p
-                      className="vh-mini-job"
-                      key={item.app}
-                      style={{ "--at": `${item.at}s`, "--tick": `${item.tick}s` } as CSSProperties}
-                    >
-                      <i />
-                      <b>{item.done}</b>
-                      <span>{item.app}</span>
-                    </p>
-                  ))}
-                </div>
-              </div>
-              <div className="vh-mini-win is-table">
-                <p className="vh-mini-bar">
-                  <i />
-                  <i />
-                  <i />
-                  <span>Signups this week</span>
-                </p>
-                <p className="vh-mini-tr is-head">
-                  <span />
-                  <span>Day</span>
-                  <span>Signups</span>
-                </p>
-                {TASK_TABLE.map(([day, count], n) => (
-                  <p className="vh-mini-tr" key={day} style={{ "--n": n } as CSSProperties}>
-                    <span>{n + 1}</span>
-                    <span>{day}</span>
-                    <span>{count}</span>
-                  </p>
-                ))}
-                <p
-                  className="vh-mini-tr is-total"
-                  style={{ "--n": TASK_TABLE.length } as CSSProperties}
-                >
-                  <span>{TASK_TABLE.length + 1}</span>
-                  <span>Total</span>
-                  <span>1,034</span>
-                </p>
-              </div>
-              <div className="vh-mini-win is-chat">
-                <p className="vh-mini-bar">
-                  <i />
-                  <i />
-                  <i />
-                  <span>Maya</span>
-                </p>
-                <p className="vh-mini-bubble">How were signups this week?</p>
-                <p className="vh-mini-draft">
-                  <span>1,034 signups this week. Friday was the best day, with 250.</span>
-                  <i />
-                </p>
-              </div>
-              <MiniAgent stop={stop} />
-              {voice}
-            </div>
-          ) : (
-            <div className="vh-lesson-field">
-              <p className="vh-lesson-field-bar">
-                <i />
-                <i />
-                <i />
-                <span>Standup update</span>
-              </p>
-              <div className="vh-lesson-field-body">
-                <p className="vh-lesson-ghost">
-                  <i className="vh-caret" />
-                  Type, or tap ⌥ and talk
-                </p>
-                <ul>
-                  {TYPE_LINES.map((line, n) => (
-                    <li key={line} style={{ "--n": n } as CSSProperties}>
-                      {line}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-
-          {!task && (
-            <>
-              {voice}
-              <div className="vh-lesson-row">
-                <div className="vh-lesson-key">
-                  <b>⌥</b>
-                  <span>option</span>
-                </div>
-                <p className="vh-lesson-hint">
-                  <b>{words.hint.once}</b>
-                  <span>{words.hint.onceThen}</span>
-                </p>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-      {card ? null : <Perks on={scene !== "auto" && scene !== "out"} />}
-    </section>
-  );
-}
+});
 
 function ResultCard({ result }: { result?: Result }) {
   const last = useRef<Result | undefined>(result);
@@ -3195,8 +2574,8 @@ function ResultCard({ result }: { result?: Result }) {
               <path d="M12 4.2c-4.7 0-8.5 3.1-8.5 7 0 2.2 1.2 4.1 3.1 5.4-.2 1-.7 2-1.6 2.9 1.7-.1 3.2-.7 4.3-1.6.9.2 1.8.3 2.7.3 4.7 0 8.5-3.1 8.5-7s-3.8-7-8.5-7Z" />
             </svg>
           ) : (
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M6.5 5.5v9m0-9a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Zm0 9a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm7-1.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm0 0V9.2a2.4 2.4 0 0 0-2.4-2.4H9.4m0 0 1.8-1.8M9.4 6.8l1.8 1.8" />
+            <svg className="vh-isl-msg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 5v14l11-7Z" />
             </svg>
           )}
         </i>

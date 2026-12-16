@@ -6,56 +6,65 @@ const require = createRequire(import.meta.url);
 const { latestMacBuild } = require("../../packages/website/lib/mac-download.ts");
 const originalBase = process.env.OPENHOOT_DOWNLOAD_BASE_URL;
 const preview = "https://updates-dev.openhoot.ai";
-const path = "/macos/arm64/openhoot-macos-arm64-123-abcdef012345.zip";
+const path = "/macos/arm64/openhoot-macos-arm64.dmg";
+const headers = {
+  "content-type": "application/x-apple-diskimage",
+  "content-length": "1000",
+  "last-modified": "Mon, 01 Jun 2026 10:05:00 GMT",
+};
 
 afterEach(() => {
   if (originalBase === undefined) delete process.env.OPENHOOT_DOWNLOAD_BASE_URL;
   else process.env.OPENHOOT_DOWNLOAD_BASE_URL = originalBase;
 });
 
-function mockFeed(t, base) {
-  let archive;
-  t.mock.method(globalThis, "fetch", async (source) => {
-    assert.equal(source, `${base}/macos/arm64/appcast.xml`);
-    return new Response(`<enclosure url="${archive}"/>`);
-  });
-  return (url) => {
-    archive = url;
-    return latestMacBuild();
-  };
-}
-
-test("preview downloads require a ZIP in the configured openhoot.ai directory", async (t) => {
+test("direct downloads check the fixed Apple silicon preview DMG without reading the update feed", async (t) => {
   delete process.env.OPENHOOT_DOWNLOAD_BASE_URL;
-  const buildFrom = mockFeed(t, preview);
-  assert.equal((await buildFrom(preview + path)).url, preview + path);
-  for (const url of [
-    "https://old.example.org" + path,
-    preview + ".example.org" + path,
-    "https://updates.openhoot.ai" + path,
-    preview + path.replace("arm64", "x64"),
-    preview + "/macos/arm64/../other.zip",
-    preview + path + ".dmg",
-  ]) {
-    await assert.rejects(buildFrom(url), /no archive/);
-  }
+  const request = t.mock.method(globalThis, "fetch", async (source, options) => {
+    assert.equal(source, preview + path);
+    assert.equal(options.method, "HEAD");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.cache, "no-store");
+    assert.ok(options.signal instanceof AbortSignal);
+    return new Response(null, { headers });
+  });
+  assert.equal((await latestMacBuild()).url, preview + path);
+  assert.equal(request.mock.callCount(), 1);
 });
 
-test("custom feeds keep their own ZIP filenames and reject links outside their directory", async (t) => {
+test("the configured installer stays available when the optional version is stale or missing", async (t) => {
   const base = "https://downloads.example.org/preview";
   process.env.OPENHOOT_DOWNLOAD_BASE_URL = base + "/";
-  const buildFrom = mockFeed(t, base);
-  const directory = base + "/macos/arm64/";
-  for (const name of ["OpenHoot+Preview.zip", "OpenHoot%20Preview.zip"]) {
-    assert.equal((await buildFrom(directory + name)).url, directory + name);
-  }
-  for (const url of [
-    preview + path,
-    directory + "nested/file.zip",
-    directory + "..%2Ffile.zip",
-    directory + "other?file.zip",
-    directory + "other#file.zip",
+  let modified = "Mon, 01 Jun 2026 10:06:00 GMT";
+  t.mock.method(globalThis, "fetch", async (source) => {
+    if (source === base + path) return new Response(null, { headers });
+    assert.equal(source, base + "/macos/arm64/appcast.xml");
+    if (!modified) throw new Error("offline");
+    return new Response(
+      '<sparkle:shortVersionString>2026.6.3</sparkle:shortVersionString><enclosure url="https://example.org/app.zip"/>',
+      { headers: { "last-modified": modified } },
+    );
+  });
+  const page = () => latestMacBuild({ includeVersion: true });
+  assert.deepEqual(await page(), { url: base + path, version: "2026.6.3" });
+  modified = "Mon, 01 Jun 2026 10:04:00 GMT";
+  assert.equal((await page()).version, undefined);
+  modified = "";
+  assert.deepEqual(await page(), { url: base + path, version: undefined });
+});
+
+test("missing, redirected, empty or invalid installers never fall back to a ZIP", async (t) => {
+  delete process.env.OPENHOOT_DOWNLOAD_BASE_URL;
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (response of [
+    new Response(null, { status: 404 }),
+    Response.redirect(preview + "/update.zip"),
+    new Response(null, { headers: { ...headers, "content-length": "0" } }),
+    new Response(null, { headers: { "content-type": "application/zip" } }),
+    new Response(null, { headers: { "content-type": "text/html" } }),
+    new Response(null),
   ]) {
-    await assert.rejects(buildFrom(url), /no archive/);
+    await assert.rejects(latestMacBuild(), /Mac installer|Invalid Mac disk image/);
   }
 });

@@ -17,18 +17,32 @@ const website = fileURLToPath(new URL("../../packages/website/", import.meta.url
 let server;
 let origin;
 let output = "";
-let archiveUrl;
-const feed = createHttpServer((request, response) => {
-  if (request.url !== "/macos/arm64/appcast.xml" || !archiveUrl) {
-    response.writeHead(404).end();
+const installerPath = "/macos/arm64/openhoot-macos-arm64.dmg";
+let installerAvailable = true;
+const distribution = createHttpServer((request, response) => {
+  if (request.url === "/macos/arm64/appcast.xml") {
+    response.writeHead(200, { "last-modified": "Mon, 01 Jun 2026 10:06:00 GMT" });
+    response.end(
+      '<sparkle:shortVersionString>2026.6.3</sparkle:shortVersionString><enclosure url="https://example.org/update.zip"/>',
+    );
     return;
   }
-  response.end(`<enclosure url="${archiveUrl}"/>`);
+  if (request.method === "HEAD" && request.url === installerPath && installerAvailable) {
+    response
+      .writeHead(200, {
+        "content-type": "application/x-apple-diskimage",
+        "content-length": "1000",
+        "last-modified": "Mon, 01 Jun 2026 10:05:00 GMT",
+      })
+      .end();
+    return;
+  }
+  response.writeHead(404).end();
 });
 
 before(async () => {
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
+  distribution.listen(0, "127.0.0.1");
+  await once(distribution, "listening");
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
@@ -51,7 +65,7 @@ before(async () => {
         ...process.env,
         NODE_ENV: "production",
         NEXT_TELEMETRY_DISABLED: "1",
-        OPENHOOT_DOWNLOAD_BASE_URL: `http://127.0.0.1:${feed.address().port}`,
+        OPENHOOT_DOWNLOAD_BASE_URL: `http://127.0.0.1:${distribution.address().port}`,
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -77,7 +91,7 @@ before(async () => {
 });
 
 after(async () => {
-  feed.close();
+  distribution.close();
   if (!server || server.exitCode !== null) return;
   const exited = once(server, "exit");
   server.kill("SIGTERM");
@@ -87,34 +101,37 @@ after(async () => {
   clearTimeout(killTimer);
 });
 
-test("installation instructions use the offered ZIP filename and the installed app name", async () => {
-  for (const [file, label] of [
-    ["openhoot-macos-arm64-123-abcdef012345.zip", "openhoot-macos-arm64-123-abcdef012345.zip"],
-    ["Custom%20Build+1.zip", "Custom Build+1.zip"],
-    ["100%ready.zip", "100%ready.zip"],
-  ]) {
-    archiveUrl = `http://127.0.0.1:${feed.address().port}/macos/arm64/${file}`;
-    const response = await fetch(origin + "/download");
-    assert.equal(response.status, 200);
-    const html = (await response.text()).split("</main>")[0];
-    assert.ok(html.includes(`href="${archiveUrl}"`));
-    assert.ok(html.includes(`Open ${label} in Downloads. Drag OpenHoot.app to Applications.`));
-    assert.match(html, /Download the recommended model or choose another under “Show more”/);
-    assert.doesNotMatch(html, /import a local file/i);
-  }
+test("the installation guide and direct route offer the same DMG", async () => {
+  const url = `http://127.0.0.1:${distribution.address().port}${installerPath}`;
+  const response = await fetch(origin + "/download");
+  assert.equal(response.status, 200);
+  const html = (await response.text()).split("</main>")[0];
+  assert.ok(html.includes(`href="${url}"`));
+  assert.match(
+    html,
+    /Open openhoot-macos-arm64\.dmg in Downloads\. Drag OpenHoot\.app to Applications\./,
+  );
+  assert.match(html, /2026\.6\.3/);
+  assert.match(html, /Screen &amp; System Audio Recording for Voice Assistant/);
+  assert.match(html, /Download the recommended model or choose another under “Show more”/);
+  assert.doesNotMatch(html, /import a local file|\.zip|extracted app/i);
   const direct = await fetch(origin + "/download/mac", { redirect: "manual" });
   assert.equal(direct.status, 302);
-  assert.equal(direct.headers.get("location"), archiveUrl);
-  archiveUrl = `http://127.0.0.1:${feed.address().port}/macos/arm64/other-macos-arm64-123-abcdef012345.zip`;
-  const previous = (await (await fetch(origin + "/download")).text()).split("</main>")[0];
-  assert.ok(previous.includes(`href="${archiveUrl}"`));
-  assert.match(previous, /Drag the extracted app to Applications/);
-  assert.doesNotMatch(previous, /OpenHoot\.app/);
-  archiveUrl = undefined;
-  assert.equal((await fetch(origin + "/download/mac", { redirect: "manual" })).status, 503);
+  assert.equal(direct.headers.get("location"), url);
+});
+
+test("a missing DMG offers retry and no archive even with a live ZIP feed", async (t) => {
+  installerAvailable = false;
+  t.after(() => {
+    installerAvailable = true;
+  });
+  const direct = await fetch(origin + "/download/mac", { redirect: "manual" });
+  assert.equal(direct.status, 503);
+  assert.equal(direct.headers.get("location"), null);
   const unavailable = await (await fetch(origin + "/download")).text();
   assert.match(unavailable, /data-state="failed"/);
-  assert.doesNotMatch(unavailable, /100%ready\.zip/);
+  assert.match(unavailable, /class="vp-again" href="\/download"/);
+  assert.doesNotMatch(unavailable, /openhoot-macos-arm64\.dmg|\.zip|2026\.6\.3/);
 });
 
 test("the built collector skips local traffic without setting cookies or returning data", async () => {
@@ -180,37 +197,87 @@ test("the site serves the OpenHoot icon, browser and home screen icons, and shar
   }
 });
 
-test("the homepage distinguishes offline dictation from the scripted Voice Assistant demo", async () => {
+test("the homepage introduces dictation and Voice Assistant with a video editing demo", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
   const html = await response.text();
   assert.match(html, /<link rel="canonical" href="https:\/\/openhoot\.ai\/?"/);
   assert.match(html, /property="og:url" content="https:\/\/openhoot\.ai\/?"/);
   assert.match(html, /property="og:image" content="https:\/\/openhoot\.ai\/opengraph-image/);
+  const intro = "Dictation and Voice Assistant for Mac. Free forever and open source.";
+  assert.ok(html.includes(`<p class="vh-sub">${intro}</p>`));
+  assert.ok(html.includes(`name="description" content="${intro}`));
+  assert.ok(html.includes(`property="og:description" content="${intro}`));
   assert.match(
     html,
-    /name="description" content="OpenHoot turns speech into text offline on your Mac[^"]*Voice Assistant/,
+    /property="og:description" content="[^"]+Voice Assistant with Codex or Claude Code/,
   );
+  for (const meta of [
+    'property="og:title"',
+    'property="og:image:alt"',
+    'name="twitter:title"',
+    'name="twitter:image:alt"',
+  ]) {
+    assert.ok(
+      html.includes(`${meta} content="OpenHoot — Between Thinking and Doing, Just Speak."`),
+    );
+  }
+  assert.doesNotMatch(html, /vh-demo-note|Scripted demo|vh-terminal|Draft PR opened/);
+  assert.match(html, /class="vh-get-marks".*?Free.*?Offline dictation.*?Voice Assistant/);
   assert.match(
     html,
-    /property="og:description" content="OpenHoot [^"]*Voice Assistant with Codex or Claude Code/,
+    /class="vh-editor-film".*?data-clip="coast".*?data-clip="city".*?data-clip="peaks"/,
   );
+  assert.match(html, /class="vh-editor-command".*?Cut the city shot and play it back/);
   assert.match(
     html,
-    /<kbd>right ⌥<\/kbd>.*?to dictate offline.*?Double-tap to start Voice Assistant/,
+    /class="vh-say-modes".*?aria-pressed="false">Dictation.*?aria-pressed="true">Voice Assistant demo/,
   );
-  assert.match(html, /class="vh-demo-note">Scripted demo\./);
+  assert.match(html, /aria-label="Video Editor: “Cut the city shot and play it back\.”"/);
+  for (const name of ["coast", "city", "peaks"]) {
+    const shot = await fetch(origin + "/hero/" + name + ".svg");
+    assert.equal(shot.status, 200);
+    assert.match(shot.headers.get("content-type"), /image\/svg\+xml/);
+  }
   assert.match(
     html,
-    /role="img" aria-label="[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*email[^"]*"/i,
+    /role="img" aria-label="[^"]*simulation[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*email[^"]*video[^"]*"/i,
   );
-  assert.match(html, /<title>OpenHoot — Say it\. See it typed\.<\/title>/);
+  assert.match(html, /<title>OpenHoot — Between Thinking and Doing, Just Speak\.<\/title>/);
   assert.match(html, /property="og:site_name" content="OpenHoot"/);
   assert.match(html, /Voice Assistant requires Codex or Claude Code on your Mac/);
   assert.doesNotMatch(
     html,
     /(?:voice|spoken|OpenHoot) tasks?\b|dictation only|design review moved/i,
   );
+});
+
+test("the public navigation links to the source repository and the Mac download", async () => {
+  for (const page of ["/", "/download", "/privacy", "/terms"]) {
+    const html = await (await fetch(origin + page)).text();
+    const nav = html.match(/<nav [^>]*aria-label="Main".*?<\/nav>/s)?.[0];
+    assert.ok(nav, page);
+    assert.ok(nav.includes('href="https://github.com/etoilee-ai/openhoot"'), page);
+    assert.ok(nav.includes('href="/download"'), page);
+  }
+});
+
+test("the homepage reuses a single desktop and shows the four product highlights", async () => {
+  const html = await (await fetch(origin)).text();
+  assert.equal(html.match(/class="vh-desk"/g)?.length, 1);
+  assert.match(html, /class="vh-windows".*?vh-mail.*?vh-calendar.*?vh-messages.*?vh-editor/);
+  assert.doesNotMatch(html, /vh-lesson|vh-perks|vh-mini-wall|vh-trust-card/);
+  const highlights = html.split('class="vh-highlights-grid"')[1]?.split("</section>")[0];
+  assert.ok(highlights);
+  assert.deepEqual(
+    [...highlights.matchAll(/<h3>([^<]+)<\/h3>/g)].map((match) => match[1]),
+    ["Fast dictation", "Open source", "Free to use", "Offline and private"],
+  );
+  assert.ok(highlights.includes('href="https://github.com/etoilee-ai/openhoot"'));
+  assert.match(highlights, /MIT license/);
+  assert.match(highlights, /Agent services may cost extra/);
+  assert.match(highlights, /your Mac transcribes speech offline/);
+  assert.match(highlights, /href="\/privacy"/);
 });
 
 test("the legal pages distinguish offline dictation, optional agents and earlier services", async () => {

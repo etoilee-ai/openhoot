@@ -9,7 +9,7 @@ import { siteFontClass } from "../../lib/site-fonts";
 export const metadata: Metadata = {
   title: "Download OpenHoot for Mac",
   description:
-    "Download OpenHoot for Mac and set it up in three steps. Free. macOS 15 or later, Apple silicon.",
+    "Download the OpenHoot DMG for Mac and set it up in three steps. Free. macOS 15 or later, Apple silicon.",
   alternates: { canonical: "/download" },
 };
 export const dynamic = "force-dynamic";
@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 export default async function DownloadPage() {
   let build: MacBuild | null = null;
   try {
-    build = await latestMacBuild();
+    build = await latestMacBuild({ includeVersion: true });
   } catch (reason) {
     console.error("download: no build to offer", reason);
   }

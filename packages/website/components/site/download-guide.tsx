@@ -14,11 +14,11 @@ type Copy = {
   retry: string;
   facts: { version: string; os: string; chip: string; free: string };
   steps: [
-    { title: string; line: (archive?: string) => string },
+    { title: string; line: (file?: string) => string },
     { title: string; line: string },
     { title: string; line: string },
   ];
-  toggles: [string, string];
+  toggles: [string, string, string];
 };
 const COPY: Record<Lang, Copy> = {
   en: {
@@ -26,99 +26,76 @@ const COPY: Record<Lang, Copy> = {
     sub: "Three small steps and you are talking to your Mac.",
     again: "Download again",
     failedTitle: "The download isn't available right now.",
-    failed:
-      "Our update server did not answer. Nothing is wrong on your side; please try again in a few minutes.",
+    failed: "We couldn’t verify that the DMG is available. Please try again in a few minutes.",
     retry: "Try again",
     facts: { version: "Version", os: "macOS 15 or later", chip: "Apple silicon", free: "Free" },
     steps: [
       {
         title: "Move it to Applications",
-        line: (archive) =>
-          archive
-            ? `Open ${archive} in Downloads. Drag OpenHoot.app to Applications.`
-            : "Open the ZIP in Downloads. Drag the extracted app to Applications.",
+        line: (file = "the DMG") => `Open ${file} in Downloads. Drag OpenHoot.app to Applications.`,
       },
       {
-        title: "Allow two things",
-        line: "Microphone, to hear you. Accessibility, to type at your cursor. macOS asks once.",
+        title: "Allow three permissions",
+        line: "Allow Microphone and Accessibility for dictation, then Screen & System Audio Recording for Voice Assistant.",
       },
       {
         title: "Pick a speech model, then talk",
         line: "Download the recommended model or choose another under “Show more”. Tap right ⌥ and speak.",
       },
     ],
-    toggles: ["Microphone", "Accessibility"],
+    toggles: ["Microphone", "Accessibility", "Screen Recording"],
   },
   zh: {
     h1: "下载已经开始",
     sub: "再走三小步，就可以对着 Mac 说话了。",
     again: "重新下载",
     failedTitle: "暂时无法下载",
-    failed: "我们的更新服务器没有响应，不是你这边的问题，请过几分钟再试。",
+    failed: "暂时无法确认 DMG 安装包是否可用，请稍后再试。",
     retry: "再试一次",
     facts: { version: "版本", os: "macOS 15 或更高版本", chip: "Apple 芯片", free: "免费" },
     steps: [
       {
         title: "拖进“应用程序”",
-        line: (archive) =>
-          archive
-            ? `在“下载”文件夹里解压 ${archive}，把 OpenHoot.app 拖进“应用程序”。`
-            : "在“下载”文件夹里解压 ZIP 文件，把解压后的应用拖进“应用程序”。",
+        line: (file = "DMG 安装包") =>
+          `在“下载”文件夹中双击 ${file}，把 OpenHoot.app 拖进“应用程序”。`,
       },
       {
-        title: "允许两项权限",
-        line: "麦克风，用来听你说话；辅助功能，用来把字打到光标处。macOS 只问一次。",
+        title: "允许三项权限",
+        line: "为听写开启麦克风和辅助功能，再为语音助手开启屏幕与系统音频录制权限。",
       },
       {
         title: "选一个语音模型，然后开口",
         line: "下载推荐模型，或在「显示更多」里选择其他模型。轻按右 ⌥，说点什么。",
       },
     ],
-    toggles: ["麦克风", "辅助功能"],
+    toggles: ["麦克风", "辅助功能", "屏幕录制"],
   },
   ja: {
     h1: "ダウンロードを開始しました",
     sub: "あと 3 ステップで、Mac に話しかけられます。",
     again: "もう一度ダウンロード",
     failedTitle: "現在ダウンロードできません",
-    failed:
-      "アップデートサーバーから応答がありません。お使いの環境の問題ではありません。数分後にもう一度お試しください。",
+    failed: "DMG ファイルを確認できませんでした。しばらくしてからもう一度お試しください。",
     retry: "もう一度試す",
     facts: { version: "バージョン", os: "macOS 15 以降", chip: "Apple シリコン", free: "無料" },
     steps: [
       {
         title: "「アプリケーション」に移動",
-        line: (archive) =>
-          archive
-            ? `「ダウンロード」で ${archive} を開き、OpenHoot.app を「アプリケーション」にドラッグします。`
-            : "「ダウンロード」で ZIP ファイルを開き、展開したアプリを「アプリケーション」にドラッグします。",
+        line: (file = "DMG ファイル") =>
+          `「ダウンロード」で ${file} を開き、OpenHoot.app を「アプリケーション」にドラッグします。`,
       },
       {
-        title: "2 つの許可",
-        line: "マイクは声を聞くため、アクセシビリティはカーソル位置に入力するため。macOS が一度だけ確認します。",
+        title: "3 つの権限を許可",
+        line: "音声入力にはマイクとアクセシビリティを、音声アシスタントには画面収録とシステムオーディオ録音を許可します。",
       },
       {
         title: "音声モデルを選んで、話す",
         line: "おすすめのモデルをダウンロードするか、「Show more」で別のモデルを選びます。右 ⌥ を押して話してください。",
       },
     ],
-    toggles: ["マイク", "アクセシビリティ"],
+    toggles: ["マイク", "アクセシビリティ", "画面収録"],
   },
 };
-
-function archiveName(url?: string) {
-  if (!url) return;
-  const name = url.slice(url.lastIndexOf("/") + 1);
-  // A feed can still point to a package from a different app. Only name a known app in the instructions.
-  if (/^[a-z0-9]+-macos-arm64-\d+-[0-9a-f]{12}\.zip$/.test(name) && !name.startsWith("openhoot-"))
-    return;
-  try {
-    return decodeURIComponent(name);
-  } catch {
-    // A custom feed can use a literal percent sign in its filename.
-    return name;
-  }
-}
 
 /** The download page: the newest build starts downloading once the page is open, and three steps show what
     to do with it. Without a build to offer, the page says so instead of pretending. */
@@ -185,6 +162,7 @@ export function DownloadGuide({ url, version }: { url?: string; version?: string
             {url ? copy.again : copy.retry}
           </a>
           <ul className="vp-facts">
+            <li>DMG</li>
             {version && (
               <li>
                 {copy.facts.version} {version}
@@ -204,7 +182,7 @@ export function DownloadGuide({ url, version }: { url?: string; version?: string
             </div>
             <span className="vp-num">{String(n + 1).padStart(2, "0")}</span>
             <h3>{step.title}</h3>
-            <p>{typeof step.line === "string" ? step.line : step.line(archiveName(url))}</p>
+            <p>{typeof step.line === "string" ? step.line : step.line(url?.split("/").at(-1))}</p>
           </li>
         ))}
       </ol>

@@ -20,9 +20,9 @@ Run [scripts/lib/swift.sh](../../scripts/lib/swift.sh) from the repository root.
 
 ### Brand artwork
 
-Edit the white tile in [icon.svg](../../assets/brand/svg/icon.svg). For the [transparent mark](../../assets/brand/svg/mark.svg), remove the outer white path and use `viewBox="92 92 840 840"` to trim the margin. Keep the owl and waveform identical. The website builds [static routes](../../packages/website/app/brand/) from these SVG files. The Mac build copies both into the app so it can run away from the checkout.
+The [transparent owl](../../assets/brand/svg/mark.svg) and [dark tile](../../assets/brand/svg/icon.svg) share a single path. Keep its geometry identical in both files. The eyes and beak are transparent cutouts. The Mac sidebar uses the dark owl, while the website and diagnostics display it in white. The website builds [static routes](../../packages/website/app/brand/) from these SVG files. The Mac build copies both into the app so it can run away from the checkout.
 
-For the [Mac icons](../../assets/brand/), export the full 1024 × 1024 tile on opaque white and let Icon Composer apply the system mask. Keep the red Preview badge on the [preview and development icon](../../assets/brand/AppIcon-Preview.icns) only. The [package check](../../tests/OpenHootPackageSmoke/main.swift) compares the bundled artwork with the shared files.
+For the [Mac icons](../../assets/brand/), export the 1024 × 1024 tile with square corners on opaque `#0c0b10`. Apply the macOS mask in Icon Composer and preserve the standard Mac icon margins. Keep the red Preview badge on the [preview and development icon](../../assets/brand/AppIcon-Preview.icns) only. The [package check](../../tests/OpenHootPackageSmoke/main.swift) compares the bundled artwork with the shared files.
 
 ## One dictation
 
