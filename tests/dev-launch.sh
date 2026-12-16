@@ -59,6 +59,9 @@ cat > "$fixture/bin/open" <<'SH'
 #!/bin/bash
 printf '%s\n' "$@" > "$OPENHOOT_DEV_TEST_ARGS"
 printf '%s\n' open >> "$OPENHOOT_DEV_TEST_STEPS"
+for arg do
+  case "$arg" in OPENHOOT_DEV_CONSOLE=*) printf stopped > "${arg#*=}.exit" ;; esac
+done
 SH
 chmod +x "$fixture/bin/open" "$fixture/bin/codesign"
 

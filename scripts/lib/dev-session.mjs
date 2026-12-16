@@ -2,7 +2,7 @@
 // socket, so even a killed launcher disconnects only the app it started.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 
 const args = process.argv.slice(2);
@@ -32,7 +32,7 @@ setInterval(() => {
 
 async function launch() {
   let relaunch = false;
-  let appRunning = false;
+  let outcome;
   const server = createServer((client) => {
     clients.add(client);
     client.on("close", () => clients.delete(client));
@@ -49,8 +49,6 @@ async function launch() {
           relaunch = true;
           continue;
         }
-        if (line.includes(" [app] INFO app.launched")) appRunning = true;
-        if (line.includes(" [app] INFO app.stopped")) appRunning = false;
         console.log(line);
       }
     });
@@ -74,17 +72,23 @@ async function launch() {
       process.exitCode = code ?? 1;
       stop();
     }
+    // open -W only reports launch errors. Read the app's own result after it exits,
+    // independently of the best-effort diagnostic stream.
+    if (!stopping && existsSync(path + ".exit")) outcome = readFileSync(path + ".exit", "utf8");
   } finally {
     // Wait for the last helper log and any reopen request before replacing this session.
     await new Promise((resolve) => server.close(resolve));
     rmSync(directory, { recursive: true, force: true });
   }
-  // open -W reports a successful launch even when the app is subsequently killed.
-  if (appRunning && !stopping && !relaunch) {
-    console.error("[dev] OpenHoot Dev exited without a shutdown event (app.stopped).");
-    process.exitCode = 1;
-  }
-  return relaunch && !stopping;
+  if (stopping || outcome === "duplicate") return false;
+  if (outcome === "stopped") return relaunch;
+  console.error(
+    outcome === "startup-failed"
+      ? "[dev] OpenHoot Dev could not start."
+      : "[dev] OpenHoot Dev exited without confirming a clean shutdown.",
+  );
+  process.exitCode = 1;
+  return false;
 }
 
 if (!stopping && args[0] === "--build") {

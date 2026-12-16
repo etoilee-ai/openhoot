@@ -499,6 +499,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             .appStopped, ["uptime_ms": .int(Int(Date().timeIntervalSince(launchedAt) * 1000))])
         sentinel.end()
         runtimeLog.flush()
+        DesktopLaunch.devConsole?.reportExit(.stopped)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

@@ -91,6 +91,18 @@ final class DevConsoleTests: XCTestCase {
         log.record(.helperExited)
         log.flush()
         XCTAssertEqual(log.status["eventsWritten"] as? Int, 2)
+        console.reportExit(.stopped)
+        let exitFile = home.appendingPathComponent("dev socket.exit")
+        XCTAssertEqual(try String(contentsOf: exitFile, encoding: .utf8), "stopped")
+    }
+
+    func testStartupResultIsIndependentOfLogsAndCannotBeOverwritten() throws {
+        let (console, peer) = try connect()
+        let exitFile = home.appendingPathComponent("dev socket.exit")
+        console.reportExit(.startupFailed)
+        console.reportExit(.stopped)
+        XCTAssertEqual(try String(contentsOf: exitFile, encoding: .utf8), "startup-failed")
+        XCTAssertEqual(output(peer), "")
     }
 
     func testRejectsInvalidSocketPaths() {

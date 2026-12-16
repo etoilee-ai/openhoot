@@ -5,12 +5,14 @@ import Synchronization
 /// Each process connects to the development launcher independently. Only the app watches for its exit.
 package final class DevConsole: Sendable {
     private let connection: FileHandle
+    private let exitFile: URL
     private let partialLine = Mutex(false)
 
     package init(path: String) throws {
         var address = sockaddr_un()
         guard path.hasPrefix("/"), !path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
         guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else { throw POSIXError(.ENAMETOOLONG) }
+        exitFile = URL(fileURLWithPath: path + ".exit")
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
@@ -38,6 +40,17 @@ package final class DevConsole: Sendable {
 
     package func requestRelaunch() throws {
         try write("relaunch")
+    }
+
+    package enum Exit: String {
+        case stopped, duplicate
+        case startupFailed = "startup-failed"
+    }
+
+    /// The app writes once in the launcher's private directory. A full log socket cannot
+    /// drop this result. The launcher treats a missing or incomplete result as a failure.
+    package func reportExit(_ result: Exit) {
+        try? Data(result.rawValue.utf8).write(to: exitFile, options: .withoutOverwriting)
     }
 
     func record(

@@ -12,7 +12,9 @@ The Mac app and helper each write a local log. Use it to identify the failing pr
 
 During [local development](../../../BUILD.md#daily-development), the app and its bundled helper each connect to a private Unix socket created by the [launcher](../../../scripts/lib/dev-session.mjs). [DevConsole](../../../packages/core/src/OpenHootTelemetry/DevConsole.swift) mirrors new events with their time, process, severity, registered error code and selected numeric or Boolean attributes. It skips identifiers, request content and stack frames. A slow terminal can miss events without blocking local logging.
 
-The app quits when the launcher disconnects, including after a forced exit. The helper follows its existing parent pipe so it can finish shutdown even after an app crash. The launcher handles permission-related reopens after the previous app exits. Opening the bundle directly or running a distributed build does not start a terminal session.
+The app quits when the launcher disconnects, including after a forced exit. The helper follows its existing parent pipe so it can finish shutdown even after an app crash. Opening the bundle directly or running a distributed build does not start a terminal session.
+
+The app writes its exit result beside the socket in the private launch directory. The launcher reads it after the app exits and removes the directory. A normal quit or a handoff to an existing instance succeeds even if terminal logs were dropped. A startup failure or a missing result fails the command unless the user stopped the session. Permission-related reopens require a clean shutdown.
 
 ## Local retention
 

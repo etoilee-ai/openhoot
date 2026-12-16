@@ -87,9 +87,12 @@ exit "$code"
       assert.equal(await read(/ started$/), `${name} started`);
       return socket;
     }
-    return { path, connect };
+    function reportExit(outcome) {
+      writeFileSync(path + ".exit", outcome, { flag: "wx" });
+    }
+    return { path, connect, reportExit };
   }
-  return { runner, closed, read, session };
+  return { runner, closed, read, session, errors: () => errors };
 }
 
 for (const signal of ["SIGINT", "SIGHUP", "SIGTERM"]) {
@@ -120,13 +123,55 @@ test("relaunch replaces the socket and keeps streaming", { timeout: 5000 }, asyn
   const first = await session();
   const app = await first.connect("app");
   app.end("relaunch\n");
+  first.reportExit("stopped");
   runner.stdin.write("0\n");
   const next = await session();
   assert.notEqual(first.path, next.path);
   assert.ok(!existsSync(dirname(first.path)));
   (await next.connect("replacement")).end();
+  next.reportExit("stopped");
   runner.stdin.end("0\n");
   assert.deepEqual(await closed, [0, null]);
+});
+
+test("a clean quit succeeds even if the final log is dropped", { timeout: 5000 }, async (t) => {
+  const { runner, closed, session } = launch(t);
+  const { connect, reportExit } = await session();
+  (await connect("app")).end("12:00:00.000Z [app] INFO app.launched\n");
+  reportExit("stopped");
+  runner.stdin.end("0\n");
+  assert.deepEqual(await closed, [0, null]);
+});
+
+test("a duplicate instance exits successfully without logs", { timeout: 5000 }, async (t) => {
+  const { runner, closed, session } = launch(t);
+  (await session()).reportExit("duplicate");
+  runner.stdin.end("0\n");
+  assert.deepEqual(await closed, [0, null]);
+});
+
+test("startup failure before logging overrides open -W success", { timeout: 5000 }, async (t) => {
+  const { runner, closed, session, errors } = launch(t);
+  (await session()).reportExit("startup-failed");
+  runner.stdin.end("0\n");
+  assert.deepEqual(await closed, [1, null]);
+  assert.match(errors(), /could not start/);
+});
+
+test("a crash before connecting fails even without logs", { timeout: 5000 }, async (t) => {
+  const { runner, closed, session } = launch(t);
+  await session();
+  runner.stdin.end("0\n");
+  assert.deepEqual(await closed, [1, null]);
+});
+
+test("a crash after requesting a reopen does not relaunch", { timeout: 5000 }, async (t) => {
+  const { runner, closed, session, errors } = launch(t);
+  const { connect } = await session();
+  (await connect("app")).end("relaunch\n12:00:00.000Z [app] INFO app.stopped\n");
+  runner.stdin.end("0\n");
+  assert.deepEqual(await closed, [1, null]);
+  assert.match(errors(), /without confirming a clean shutdown/);
 });
 
 test(

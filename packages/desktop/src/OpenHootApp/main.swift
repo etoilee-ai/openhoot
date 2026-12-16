@@ -51,13 +51,17 @@ do {
 let instance: AppInstance
 do {
     try DesktopLaunch.prepareEnvironment()
-    guard let claimed = try AppInstance.claim() else { exit(0) }
+    guard let claimed = try AppInstance.claim() else {
+        DesktopLaunch.devConsole?.reportExit(.duplicate)
+        exit(0)
+    }
     instance = claimed
 } catch {
     let alert = NSAlert()
     alert.messageText = "OpenHoot could not start"
     alert.informativeText = error.localizedDescription
     alert.runModal()
+    DesktopLaunch.devConsole?.reportExit(.startupFailed)
     exit(1)
 }
 let controller = AppController()

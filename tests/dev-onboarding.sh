@@ -40,7 +40,11 @@ case "${0##*/}" in
     if [ "$1" = domains ]; then
       echo "ai.adastralab.openhoot, ${DOMAINS-ai.adastralab.openhoot.dev}, other.app"
     else echo "defaults $*" >> "$EVENTS"; fi ;;
-  open) echo "open $1 ${!#}" >> "$EVENTS" ;;
+  open)
+    echo "open $1 ${!#}" >> "$EVENTS"
+    for arg do
+      case "$arg" in OPENHOOT_DEV_CONSOLE=*) printf stopped > "${arg#*=}.exit" ;; esac
+    done ;;
 esac
 SH
 chmod +x "$work/bin/stub"
