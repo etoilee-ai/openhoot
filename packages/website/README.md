@@ -21,7 +21,7 @@ Open the address printed by Next.js, usually `http://localhost:3000`. For a prod
 | [app/download](app/download/) and [lib/mac-download.ts](lib/mac-download.ts) | Download page and direct download route |
 | [app/layout.tsx](app/layout.tsx), [shared artwork](../../assets/brand/svg/) and [lib/site-fonts.ts](lib/site-fonts.ts) | Metadata, document language, brand mark and self-hosted fonts |
 
-[public/brand](public/brand/) links to the shared [brand artwork](../../assets/brand/). The site header and README use the transparent mark. The download guide and browser tab use the white tile. Next.js renders the tile into the [Apple touch icon](app/apple-icon.tsx) and [share card](app/opengraph-image.tsx).
+At build time, [the brand routes](app/brand/) serve the shared [brand artwork](../../assets/brand/) as static SVGs at `/brand/mark.svg` and `/brand/icon.svg`. The site header and README use the transparent mark. The download guide and browser tab use the white tile. Next.js renders the tile into the [Apple touch icon](app/apple-icon.tsx) and [share card](app/opengraph-image.tsx).
 
 ## Statistics
 
@@ -47,7 +47,7 @@ Cloudflare R2 serves previews at `updates-dev.openhoot.ai` and stable downloads 
 as its preview feed. If you set `OPENHOOT_DOWNLOAD_BASE_URL`, use that base for both the feed
 and its archives.
 
-Set **Root Directory** to `packages/website`. Include files outside the root directory during the build so the links in `public/brand` can reach [the shared artwork](../../assets/brand/svg/). The [project configuration](vercel.json) specifies the remaining settings.
+Set **Root Directory** to `packages/website`. Include files outside the root directory during the build so Next.js can read [the shared artwork](../../assets/brand/svg/). The [project configuration](vercel.json) specifies the remaining settings.
 
 | Setting | Value |
 | --- | --- |

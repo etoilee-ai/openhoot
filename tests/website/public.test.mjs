@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -159,6 +160,8 @@ test("the site serves the OpenHoot icon, browser and home screen icons, and shar
     assert.equal(icon.status, 200);
     assert.match(icon.headers.get("content-type"), /^image\/svg\+xml/);
     const svg = await icon.text();
+    const source = new URL(`../../assets/brand/svg/${file}.svg`, import.meta.url);
+    assert.equal(svg, await readFile(source, "utf8"));
     assert.match(svg, /<svg\b[^>]*viewBox=/);
     assert.doesNotMatch(svg, /<image\b|data:image\//);
   }

@@ -20,7 +20,7 @@ Run [scripts/lib/swift.sh](../../scripts/lib/swift.sh) from the repository root.
 
 ### Brand artwork
 
-Edit the white tile in [icon.svg](../../assets/brand/svg/icon.svg). For the [transparent mark](../../assets/brand/svg/mark.svg), remove the outer white path and use `viewBox="92 92 840 840"` to trim the margin. Keep the owl and waveform identical. The website and Swift package link to the same SVG files. The Mac build copies both into the app so it can run away from the checkout.
+Edit the white tile in [icon.svg](../../assets/brand/svg/icon.svg). For the [transparent mark](../../assets/brand/svg/mark.svg), remove the outer white path and use `viewBox="92 92 840 840"` to trim the margin. Keep the owl and waveform identical. The website builds [static routes](../../packages/website/app/brand/) from these SVG files. The Mac build copies both into the app so it can run away from the checkout.
 
 For the [Mac icons](../../assets/brand/), export the full 1024 × 1024 tile on opaque white and let Icon Composer apply the system mask. Keep the red Preview badge on the [preview and development icon](../../assets/brand/AppIcon-Preview.icns) only. The [package check](../../tests/OpenHootPackageSmoke/main.swift) compares the bundled artwork with the shared files.
 
