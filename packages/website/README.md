@@ -21,7 +21,7 @@ Open the address printed by Next.js, usually `http://localhost:3000`. For a prod
 | [app/download](app/download/) and [lib/mac-download.ts](lib/mac-download.ts) | Download page and direct download route |
 | [app/layout.tsx](app/layout.tsx), [shared artwork](../../assets/brand/svg/) and [lib/site-fonts.ts](lib/site-fonts.ts) | Metadata, document language, brand mark and self-hosted fonts |
 
-At build time, [the brand routes](app/brand/) serve the shared [brand artwork](../../assets/brand/) as static SVGs at `/brand/mark.svg` and `/brand/icon.svg`. The site header and README use the transparent mark. The download guide and browser tab use the white tile. Next.js renders the tile into the [Apple touch icon](app/apple-icon.tsx) and [share card](app/opengraph-image.tsx).
+At build time, [the brand routes](app/brand/) serve the shared [brand artwork](../../assets/brand/) as static SVGs at `/brand/mark.svg` and `/brand/icon.svg`. The site displays the transparent owl in white against dark backgrounds. The download guide, browser tab and README use the dark tile. Next.js renders the tile into the [Apple touch icon](app/apple-icon.tsx) and [share card](app/opengraph-image.tsx).
 
 ## Statistics
 

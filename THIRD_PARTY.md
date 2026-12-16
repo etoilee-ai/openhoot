@@ -56,6 +56,6 @@ The [two wallpapers](packages/website/public/hero/) and [OpenHoot owl](assets/br
 
 ### Mac icons
 
-The default icons may be published with the source and distributed with builds of the app that use them. [Stable builds](assets/brand/AppIcon-Stable.icns) use a winking blue-violet owl with a white waveform and an orange beak. [Preview and development builds](assets/brand/AppIcon-Preview.icns) add a red Preview badge.
+The default icons may be published with the source and distributed with builds of the app that use them. [Stable builds](assets/brand/AppIcon-Stable.icns) use a white owl on a near-black background. [Preview and development builds](assets/brand/AppIcon-Preview.icns) add a red Preview badge.
 
 Including these assets does not imply that OpenHoot published or endorsed a build. For original attribution or separate use in another product or brand, [contact the maintainers](mailto:contact@openhoot.ai) to confirm the applicable rights.
