@@ -1,0 +1,131 @@
+.vh-highlights {
+  width: min(1120px, 100%);
+  margin: 0 auto;
+  padding-top: clamp(76px, 9vw, 124px);
+  text-align: center;
+}
+
+.vh-highlights-grid {
+  --mint: #adf1d7;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: clamp(32px, 4vw, 52px);
+
+  article {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    border-radius: 22px;
+    padding: 22px clamp(16px, 1.8vw, 24px) 20px;
+    background:
+      radial-gradient(ellipse 70% 48% at 50% 18%, #adf1d710, transparent),
+      linear-gradient(#ffffff0d, #ffffff06);
+    box-shadow:
+      inset 0 1px #ffffff12,
+      inset 0 0 0 1px #ffffff0e;
+  }
+
+  svg {
+    width: 144px;
+    max-width: 100%;
+    height: auto;
+    color: var(--mint);
+    filter: drop-shadow(0 9px 7px #0006);
+  }
+
+  .vh-symbol {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    filter: drop-shadow(0 0 5px #adf1d747);
+  }
+
+  h3 {
+    margin: 16px 0 8px;
+    font-size: 20px;
+    line-height: 1.35;
+    font-weight: 600;
+  }
+
+  p {
+    max-width: 32ch;
+    color: #ffffffad;
+    font-size: 15px;
+    line-height: 1.65;
+    text-wrap: pretty;
+    padding-bottom: 12px;
+  }
+
+  a {
+    margin-top: auto;
+    padding: 4px;
+    font-size: 14px;
+    color: var(--mint);
+    &:hover {
+      text-decoration: underline;
+      text-underline-offset: 4px;
+    }
+    &:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+  }
+
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    svg,
+    .vh-lid,
+    .vh-gauge {
+      transition: transform 420ms var(--vh-out);
+    }
+    .vh-gauge {
+      transform-origin: 72px 52px;
+    }
+    article:is(:hover, :focus-within) {
+      svg {
+        transform: translateY(-3px);
+      }
+      .vh-lid {
+        transform: translateY(-6px);
+      }
+      .vh-gauge {
+        transform: rotate(25deg);
+      }
+    }
+  }
+
+  @media (max-width: 960px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 560px) {
+    grid-template-columns: 1fr;
+    article {
+      display: grid;
+      grid-template-columns: min(30%, 112px) 1fr;
+      align-content: center;
+      column-gap: 14px;
+      padding: 18px 16px 18px 8px;
+      text-align: left;
+    }
+    svg {
+      grid-row: 1 / 4;
+    }
+    h3 {
+      font-size: 18px;
+      margin: 0 0 5px;
+    }
+    p {
+      font-size: 14px;
+      padding: 0;
+      max-width: none;
+    }
+    a {
+      margin: 5px 0 0 -4px;
+      justify-self: start;
+    }
+  }
+}

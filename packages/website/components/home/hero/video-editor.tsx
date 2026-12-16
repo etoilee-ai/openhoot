@@ -1,4 +1,4 @@
-import { type Ref, useImperativeHandle, useState } from "react";
+import { type CSSProperties, type Ref, useImperativeHandle, useState } from "react";
 
 export type EditPhase = "original" | "selected" | "cut" | "playing" | "done";
 export type VideoPlayback = { seek: (progress: number) => void };
@@ -21,11 +21,15 @@ export function VideoEditor({
   open,
   phase,
   command,
+  playback,
+  removed,
 }: {
   ref: Ref<VideoPlayback>;
   open: boolean;
   phase: EditPhase;
   command: string;
+  playback?: number;
+  removed?: number;
 }) {
   const [frame, setFrame] = useState(0);
   useImperativeHandle(
@@ -39,7 +43,14 @@ export function VideoEditor({
   const trimmed = phase !== "original" && !selected;
   const playing = phase === "playing";
   const duration = (trimmed ? 2 : 3) * clipFrames;
-  const position = selected ? clipFrames * 1.5 : phase === "done" ? duration : playing ? frame : 0;
+  const current = playback === undefined ? frame : Math.round(playback * duration);
+  const position = selected
+    ? clipFrames * 1.5
+    : phase === "done"
+      ? duration
+      : playing
+        ? current
+        : 0;
   const shot = selected ? "City" : position >= clipFrames ? "Peaks" : "Coast";
   const progress = (position - (shot === "Peaks" ? clipFrames : 0)) / clipFrames;
   const zoom = selected ? 1 : shot === "Peaks" ? 1.1 - progress * 0.1 : 1 + progress * 0.1;
@@ -50,6 +61,7 @@ export function VideoEditor({
         className="vh-win vh-editor"
         data-open={open || undefined}
         data-phase={phase}
+        style={removed === undefined ? undefined : ({ "--removed": removed } as CSSProperties)}
         data-cut={trimmed || undefined}
       >
         <div className="vh-editor-bar">

@@ -229,6 +229,24 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
   );
 });
 
+test("the homepage reuses a single desktop and shows the four product highlights", async () => {
+  const html = await (await fetch(origin)).text();
+  assert.equal(html.match(/class="vh-desk"/g)?.length, 1);
+  assert.match(html, /class="vh-windows".*?vh-mail.*?vh-calendar.*?vh-messages.*?vh-editor/);
+  assert.doesNotMatch(html, /vh-lesson|vh-perks|vh-mini-wall|vh-trust-card/);
+  const highlights = html.split('class="vh-highlights-grid"')[1]?.split("</section>")[0];
+  assert.ok(highlights);
+  assert.deepEqual(
+    [...highlights.matchAll(/<h3>([^<]+)<\/h3>/g)].map((match) => match[1]),
+    ["Fast dictation", "Open source", "Free to use", "Offline and private"],
+  );
+  assert.ok(highlights.includes('href="https://github.com/etoilee-ai/openhoot"'));
+  assert.match(highlights, /MIT license/);
+  assert.match(highlights, /Agent services may cost extra/);
+  assert.match(highlights, /your Mac transcribes speech offline/);
+  assert.match(highlights, /href="\/privacy"/);
+});
+
 test("the legal pages distinguish offline dictation, optional agents and earlier services", async () => {
   const text = async (path) => {
     const html = await (await fetch(origin + path)).text();
