@@ -238,8 +238,15 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     try require(
         try Data(contentsOf: bundle.url(forResource: "AppIcon", withExtension: "icns")!)
             == Data(contentsOf: icon), "App icon does not match the release channel")
-    for file in ["icon.svg", "mark.svg"] {
-        let packaged = app.appendingPathComponent("Contents/Resources/OpenHootConfiguration.bundle/\(file)")
+    let resources = app.appendingPathComponent("Contents/Resources/OpenHootConfiguration.bundle")
+    guard let configuration = Bundle(url: resources) else {
+        throw TestFailure("Installed configuration bundle missing")
+    }
+    for name in ["icon", "mark"] {
+        let file = "\(name).svg"
+        guard let packaged = configuration.url(forResource: name, withExtension: "svg") else {
+            throw TestFailure("Bundled artwork missing \(file)")
+        }
         try require(
             try Data(contentsOf: packaged) == Data(contentsOf: root.appendingPathComponent("assets/brand/svg/\(file)")),
             "Bundled artwork does not match \(file)")
@@ -313,9 +320,7 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     for (original, moved) in hidden.reversed() { try files.moveItem(at: moved, to: original) }
     hidden.removeAll()
     // Losing the installed page must not serve the checkout's copy, even with build resources available.
-    let resources = app.appendingPathComponent(
-        "Contents/Resources/OpenHootConfiguration.bundle")
-    guard let page = Bundle(url: resources)?.url(forResource: "debug", withExtension: "html") else {
+    guard let page = configuration.url(forResource: "debug", withExtension: "html") else {
         throw TestFailure("Installed debug page missing")
     }
     try files.removeItem(at: page)
@@ -330,8 +335,7 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
             == "Native debug page resource is missing or unreadable",
         "Missing debug page diagnostic")
     missingPage.stop(waitingUpTo: 8)
-    try files.removeItem(
-        at: app.appendingPathComponent("Contents/Resources/OpenHootConfiguration.bundle"))
+    try files.removeItem(at: resources)
     let failure = try run(
         core.path, [], environment: environment, directory: scratch, timeout: 5, expected: 1)
     try require(
