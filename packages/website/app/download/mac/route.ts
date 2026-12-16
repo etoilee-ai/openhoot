@@ -4,8 +4,7 @@ import { latestMacBuild } from "../../../lib/mac-download";
 
 export const dynamic = "force-dynamic";
 
-/** A plain link to the newest Mac build: redirects straight to the archive. The page at /download does not go
-    through here; it reads the same feed on the server and starts the archive itself. */
+/** Redirect to the same checked DMG used by the download page. */
 export async function GET(request: Request) {
   try {
     const response = NextResponse.redirect((await latestMacBuild()).url, 302);

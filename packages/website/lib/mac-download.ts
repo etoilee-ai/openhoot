@@ -1,29 +1,49 @@
-/** Public distribution feed for Apple silicon preview downloads. */
 const PREVIEW_BASE = "https://updates-dev.openhoot.ai";
-/** How long the feed may take before the download page gives up and says so, instead of hanging. */
-const FEED_TIMEOUT_MS = 5000;
+const TIMEOUT_MS = 5000;
 
 export type MacBuild = { url: string; version?: string };
 
-/** The newest signed, notarized Mac build named by the update feed. Throws when the feed cannot be read or
-    names no archive on the update host itself, or does not answer within FEED_TIMEOUT_MS. */
-export async function latestMacBuild(): Promise<MacBuild> {
-  const base = (process.env.OPENHOOT_DOWNLOAD_BASE_URL ?? PREVIEW_BASE).replace(/\/+$/, "");
-  const directory = `${base}/macos/arm64/`;
-  const response = await fetch(`${directory}appcast.xml`, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(FEED_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`update feed answered ${response.status}`);
-  const feed = await response.text();
-  const url = feed.match(/<enclosure\s[^>]*\burl="([^"]+)"/)?.[1];
-  // Match a direct ZIP link without restricting valid filename characters on custom feeds.
+/** The release job replaces the fixed DMG before publishing the Sparkle feed.
+ * Hide the version during that gap or when its freshness cannot be established. */
+async function versionLabel(directory: string, options: RequestInit) {
+  const feed = await fetch(`${directory}appcast.xml`, options);
+  if (!feed.ok) return;
+  const xml = await feed.text();
+  const version = xml.match(
+    /<sparkle:shortVersionString>(\d+\.\d+\.\d+)<\/sparkle:shortVersionString>/,
+  )?.[1];
+  return { version, modified: Date.parse(feed.headers.get("last-modified") ?? "") };
+}
+
+/** Check the Apple silicon installer without transferring the image through the website.
+ * The Sparkle feed can supply a display version only. Its archive links are for in-app updates. */
+export async function latestMacBuild({ includeVersion = false } = {}): Promise<MacBuild> {
+  const base = new URL(process.env.OPENHOOT_DOWNLOAD_BASE_URL ?? PREVIEW_BASE);
   if (
-    !url?.startsWith(directory) ||
-    !url.endsWith(".zip") ||
-    /[/\\?#]|%2f|%5c/i.test(url.slice(directory.length))
+    !["https:", "http:"].includes(base.protocol) ||
+    base.username ||
+    base.password ||
+    base.search ||
+    base.hash
   )
-    throw new Error("update feed names no archive");
-  const version = feed.match(/sparkle:shortVersionString(?:="|>)([0-9][0-9A-Za-z.-]*)/)?.[1];
+    throw new Error("Invalid download base URL");
+  const directory = `${base.href.replace(/\/+$/, "")}/macos/arm64/`;
+  const url = `${directory}openhoot-macos-arm64.dmg`;
+  const options = {
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  } as const;
+  const [response, label] = await Promise.all([
+    fetch(url, { ...options, method: "HEAD" }),
+    includeVersion ? versionLabel(directory, options).catch(() => undefined) : undefined,
+  ]);
+  if (response.status !== 200) throw new Error(`Mac installer answered ${response.status}`);
+  const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const length = response.headers.get("content-length");
+  if (type !== "application/x-apple-diskimage" || (length !== null && !(Number(length) > 0)))
+    throw new Error("Invalid Mac disk image response");
+  const modified = Date.parse(response.headers.get("last-modified") ?? "");
+  const version = label && label.modified >= modified ? label.version : undefined;
   return { url, version };
 }

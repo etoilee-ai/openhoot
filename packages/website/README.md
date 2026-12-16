@@ -1,6 +1,6 @@
 # @openhoot/website
 
-The [OpenHoot homepage](../../docs/design/homepage.md) uses scripted examples to show offline dictation and [Voice Assistant](../../docs/guides/usage.md#voice-assistant) with Codex or Claude Code on Mac. The download page and `/download/mac` read the public Apple silicon preview feed. You can [build and run OpenHoot](../../BUILD.md) without running this Next.js site.
+The [OpenHoot homepage](../../docs/design/homepage.md) uses scripted examples to show offline dictation and [Voice Assistant](../../docs/guides/usage.md#voice-assistant) with Codex or Claude Code on Mac. The download page and `/download/mac` offer the Apple silicon preview DMG. You can [build and run OpenHoot](../../BUILD.md) without running this Next.js site.
 
 ## Local development
 
@@ -43,9 +43,12 @@ Serve [OpenHoot](https://openhoot.ai) at the root domain. Redirect `www.openhoot
 `openhoot.ai` with HTTP 308, preserving the path and query string.
 
 Cloudflare R2 serves previews at `updates-dev.openhoot.ai` and stable downloads at
-`updates.openhoot.ai`. The website accepts an Apple silicon ZIP only from the same directory
-as its preview feed. If you set `OPENHOOT_DOWNLOAD_BASE_URL`, use that base for both the feed
-and its archives.
+`updates.openhoot.ai`. The website checks `/macos/arm64/openhoot-macos-arm64.dmg` on the preview
+host with a `HEAD` request. The host must serve the image directly with the
+`application/x-apple-diskimage` media type. Set `OPENHOOT_DOWNLOAD_BASE_URL` to use another base.
+The download page shows the version from the adjacent `appcast.xml` only when the feed's
+`Last-Modified` date is at least as recent as the DMG's. Sparkle continues to use the ZIP and
+delta files for in-app updates.
 
 Set **Root Directory** to `packages/website`. Include files outside the root directory during the build so Next.js can read [the shared artwork](../../assets/brand/svg/). The [project configuration](vercel.json) specifies the remaining settings.
 

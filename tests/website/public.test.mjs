@@ -17,18 +17,32 @@ const website = fileURLToPath(new URL("../../packages/website/", import.meta.url
 let server;
 let origin;
 let output = "";
-let archiveUrl;
-const feed = createHttpServer((request, response) => {
-  if (request.url !== "/macos/arm64/appcast.xml" || !archiveUrl) {
-    response.writeHead(404).end();
+const installerPath = "/macos/arm64/openhoot-macos-arm64.dmg";
+let installerAvailable = true;
+const distribution = createHttpServer((request, response) => {
+  if (request.url === "/macos/arm64/appcast.xml") {
+    response.writeHead(200, { "last-modified": "Mon, 01 Jun 2026 10:06:00 GMT" });
+    response.end(
+      '<sparkle:shortVersionString>2026.6.3</sparkle:shortVersionString><enclosure url="https://example.org/update.zip"/>',
+    );
     return;
   }
-  response.end(`<enclosure url="${archiveUrl}"/>`);
+  if (request.method === "HEAD" && request.url === installerPath && installerAvailable) {
+    response
+      .writeHead(200, {
+        "content-type": "application/x-apple-diskimage",
+        "content-length": "1000",
+        "last-modified": "Mon, 01 Jun 2026 10:05:00 GMT",
+      })
+      .end();
+    return;
+  }
+  response.writeHead(404).end();
 });
 
 before(async () => {
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
+  distribution.listen(0, "127.0.0.1");
+  await once(distribution, "listening");
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
@@ -51,7 +65,7 @@ before(async () => {
         ...process.env,
         NODE_ENV: "production",
         NEXT_TELEMETRY_DISABLED: "1",
-        OPENHOOT_DOWNLOAD_BASE_URL: `http://127.0.0.1:${feed.address().port}`,
+        OPENHOOT_DOWNLOAD_BASE_URL: `http://127.0.0.1:${distribution.address().port}`,
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -77,7 +91,7 @@ before(async () => {
 });
 
 after(async () => {
-  feed.close();
+  distribution.close();
   if (!server || server.exitCode !== null) return;
   const exited = once(server, "exit");
   server.kill("SIGTERM");
@@ -87,34 +101,37 @@ after(async () => {
   clearTimeout(killTimer);
 });
 
-test("installation instructions use the offered ZIP filename and the installed app name", async () => {
-  for (const [file, label] of [
-    ["openhoot-macos-arm64-123-abcdef012345.zip", "openhoot-macos-arm64-123-abcdef012345.zip"],
-    ["Custom%20Build+1.zip", "Custom Build+1.zip"],
-    ["100%ready.zip", "100%ready.zip"],
-  ]) {
-    archiveUrl = `http://127.0.0.1:${feed.address().port}/macos/arm64/${file}`;
-    const response = await fetch(origin + "/download");
-    assert.equal(response.status, 200);
-    const html = (await response.text()).split("</main>")[0];
-    assert.ok(html.includes(`href="${archiveUrl}"`));
-    assert.ok(html.includes(`Open ${label} in Downloads. Drag OpenHoot.app to Applications.`));
-    assert.match(html, /Download the recommended model or choose another under “Show more”/);
-    assert.doesNotMatch(html, /import a local file/i);
-  }
+test("the installation guide and direct route offer the same DMG", async () => {
+  const url = `http://127.0.0.1:${distribution.address().port}${installerPath}`;
+  const response = await fetch(origin + "/download");
+  assert.equal(response.status, 200);
+  const html = (await response.text()).split("</main>")[0];
+  assert.ok(html.includes(`href="${url}"`));
+  assert.match(
+    html,
+    /Open openhoot-macos-arm64\.dmg in Downloads\. Drag OpenHoot\.app to Applications\./,
+  );
+  assert.match(html, /2026\.6\.3/);
+  assert.match(html, /Screen &amp; System Audio Recording for Voice Assistant/);
+  assert.match(html, /Download the recommended model or choose another under “Show more”/);
+  assert.doesNotMatch(html, /import a local file|\.zip|extracted app/i);
   const direct = await fetch(origin + "/download/mac", { redirect: "manual" });
   assert.equal(direct.status, 302);
-  assert.equal(direct.headers.get("location"), archiveUrl);
-  archiveUrl = `http://127.0.0.1:${feed.address().port}/macos/arm64/other-macos-arm64-123-abcdef012345.zip`;
-  const previous = (await (await fetch(origin + "/download")).text()).split("</main>")[0];
-  assert.ok(previous.includes(`href="${archiveUrl}"`));
-  assert.match(previous, /Drag the extracted app to Applications/);
-  assert.doesNotMatch(previous, /OpenHoot\.app/);
-  archiveUrl = undefined;
-  assert.equal((await fetch(origin + "/download/mac", { redirect: "manual" })).status, 503);
+  assert.equal(direct.headers.get("location"), url);
+});
+
+test("a missing DMG offers retry and no archive even with a live ZIP feed", async (t) => {
+  installerAvailable = false;
+  t.after(() => {
+    installerAvailable = true;
+  });
+  const direct = await fetch(origin + "/download/mac", { redirect: "manual" });
+  assert.equal(direct.status, 503);
+  assert.equal(direct.headers.get("location"), null);
   const unavailable = await (await fetch(origin + "/download")).text();
   assert.match(unavailable, /data-state="failed"/);
-  assert.doesNotMatch(unavailable, /100%ready\.zip/);
+  assert.match(unavailable, /class="vp-again" href="\/download"/);
+  assert.doesNotMatch(unavailable, /openhoot-macos-arm64\.dmg|\.zip|2026\.6\.3/);
 });
 
 test("the built collector skips local traffic without setting cookies or returning data", async () => {

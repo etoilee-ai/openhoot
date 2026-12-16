@@ -704,7 +704,7 @@
     translate: 9px 0;
   }
 }
-/* 2: the two switches macOS asks for */
+/* Permission switches shown during setup. */
 .vp-toggles {
   display: grid;
   width: min(210px, 100%);
@@ -749,9 +749,13 @@
       animation: vp-knob 4200ms var(--vh-out) infinite;
     }
   }
-  span + span i,
-  span + span i::after {
+  span:nth-child(2) i,
+  span:nth-child(2) i::after {
     animation-delay: 500ms;
+  }
+  span:nth-child(3) i,
+  span:nth-child(3) i::after {
+    animation-delay: 1000ms;
   }
 }
 @keyframes vp-switch {
