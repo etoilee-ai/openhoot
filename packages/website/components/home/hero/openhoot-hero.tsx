@@ -2,7 +2,6 @@
 
 import {
   type CSSProperties,
-  type ReactNode,
   createContext,
   memo,
   useCallback,
@@ -13,7 +12,7 @@ import {
   useState,
 } from "react";
 import { Highlights } from "./highlights";
-import { headline } from "../../../lib/home/copy";
+import { headline, subtitle } from "../../../lib/home/copy";
 import { VideoEditor, type EditPhase, type VideoPlayback } from "./video-editor";
 import { OpenHootIcon } from "../../site/openhoot-icon";
 import {
@@ -266,7 +265,6 @@ type ReachId =
   "mail" | "messages" | "calendar" | "reminders" | "notes" | "safari" | "finder" | "video" | "any";
 type Copy = {
   nav: NavCopy;
-  sub: (key: ReactNode) => ReactNode;
   get: {
     button: string;
     free: string;
@@ -296,11 +294,6 @@ type Copy = {
 const COPY: Record<Lang, Copy> = {
   en: {
     nav: NAV_COPY.en,
-    sub: (key) => (
-      <>
-        Tap {key} to dictate offline. <span>Double-tap to give Voice Assistant a task.</span>
-      </>
-    ),
     demoDescription:
       "This simulation shows Voice Assistant sending a message to Priya and adding a meeting to the calendar, a dictated email reply, then Voice Assistant cutting the city shot from a video and playing the edit.",
     stillDescription:
@@ -392,11 +385,6 @@ const COPY: Record<Lang, Copy> = {
   },
   zh: {
     nav: NAV_COPY.zh,
-    sub: (key) => (
-      <>
-        按一下 {key} 离线听写，<span>连按两下让语音助手执行任务。</span>
-      </>
-    ),
     demoDescription:
       "动画模拟语音助手给 Priya 发消息并把会议添加到日历、听写邮件回复，以及让语音助手剪掉视频中的城市镜头并回放成片。",
     stillDescription: "听写的邮件回复写着，合同没问题，明天早上签字。",
@@ -491,12 +479,6 @@ const COPY: Record<Lang, Copy> = {
   },
   ja: {
     nav: NAV_COPY.ja,
-    sub: (key) => (
-      <>
-        {key} を1回押すとオフライン音声入力、
-        <span>2回で音声アシスタントに作業を依頼。</span>
-      </>
-    ),
     demoDescription:
       "音声アシスタントが Priya にメッセージを送り、カレンダーに会議を追加するデモです。次にメールの返信を音声入力し、最後に音声アシスタントが動画から街のシーンをカットして再生します。",
     stillDescription:
@@ -1393,9 +1375,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
             <h1 className="vh-h1" lang="en">
               {headline[0]} <span>{headline[1]}</span>
             </h1>
-            <p className="vh-sub">
-              {copy.sub(<kbd>{lang === "en" ? "right ⌥" : lang === "zh" ? "右侧 ⌥" : "右 ⌥"}</kbd>)}
-            </p>
+            <p className="vh-sub">{subtitle[lang]}</p>
             <Download glass />
           </div>
 
@@ -2678,7 +2658,7 @@ const After = memo(function After() {
         </p>
       </section>
 
-      <Highlights lang={lang} />
+      <Highlights lang={lang} freeLabel={copy.get.free} />
 
       <Closing />
 

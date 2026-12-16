@@ -1,8 +1,11 @@
-import type { Lang } from "../../site/site-shell";
+import type { CSSProperties } from "react";
+import { OpenHootIcon } from "../../site/openhoot-icon";
+import { OPENHOOT_REPOSITORY_URL, type Lang } from "../../site/site-shell";
 
 const copy = {
   en: {
     title: "Why OpenHoot?",
+    listening: "Dictating…",
     speed: "Fast dictation",
     speedLine: "Tap right Option and speak. Your words go straight to the cursor.",
     source: "Open source",
@@ -16,6 +19,7 @@ const copy = {
   },
   zh: {
     title: "为什么选择 OpenHoot",
+    listening: "正在听写…",
     speed: "速度快",
     speedLine: "按一下右侧 Option 键开始听写，说完就能在光标处看到文字。",
     source: "开源",
@@ -29,6 +33,7 @@ const copy = {
   },
   ja: {
     title: "OpenHoot が選ばれる理由",
+    listening: "音声入力中…",
     speed: "すばやく入力",
     speedLine: "右の Option キーを押して話すと、カーソルの位置に文字が入ります。",
     source: "オープンソース",
@@ -42,120 +47,82 @@ const copy = {
   },
 };
 
-const drawings = {
-  speed: (
-    <>
-      <circle cx="72" cy="51" r="39" />
-      <circle cx="72" cy="51" r="34" fill="#141819" stroke="#0a0d0e" strokeWidth="2" />
-      <path
-        d="M49 70a30 30 0 1 1 46 0"
-        stroke="#849293"
-        strokeWidth="4"
-        pathLength="96"
-        strokeDasharray="1 3"
-      />
-      <path d="M51 62a24 24 0 0 1 38-28" fill="none" stroke="currentColor" strokeWidth="3" />
-      <g className="vh-gauge">
-        <path d="M67 54 95 31 75 57Z" fill="currentColor" stroke="none" />
-        <circle cx="72" cy="52" r="5.5" />
-        <circle cx="72" cy="52" r="2" fill="currentColor" stroke="none" />
-      </g>
-      <path d="M63 73h18" stroke="#646e6f" strokeWidth="3" strokeLinecap="round" />
-    </>
-  ),
-  source: (
-    <>
-      <rect x="39" y="18" width="78" height="56" rx="9" transform="rotate(9 78 46)" />
-      <rect x="27" y="26" width="82" height="58" rx="9" />
-      <path d="M28 42h80" stroke="#111517" />
-      <path d="M37 34h.1m6 0h.1m6 0h.1" stroke="#dee7e5" strokeWidth="3" strokeLinecap="round" />
-      <g className="vh-symbol">
-        <path d="m56 55-9 8 9 8m24-16 9 8-9 8m-9-19-6 22" />
-      </g>
-    </>
-  ),
-  free: (
-    <>
-      <rect x="40" y="45" width="64" height="41" rx="6" />
-      <path d="M41 50h62v6H41z" fill="#080b0d" stroke="none" opacity=".6" />
-      <path d="M66 52h12v34H66z" fill="currentColor" stroke="none" opacity=".8" />
-      <g className="vh-lid">
-        <g className="vh-symbol">
-          <path d="M72 35c-19 0-25-6-20-14s17 0 20 14c3-14 15-22 20-14s-1 14-20 14Z" />
-        </g>
-        <rect x="35" y="35" width="74" height="17" rx="4" />
-        <path d="M65 35h14v17H65z" fill="currentColor" stroke="none" />
-      </g>
-    </>
-  ),
-  local: (
-    <>
-      <path d="M72 11c11 8 22 12 34 14v20c0 22-15 37-34 45-19-8-34-23-34-45V25c12-2 23-6 34-14Z" />
-      <path
-        d="M72 18q14 9 28 12v15q0 25-28 38-28-13-28-38V30q14-3 28-12Z"
-        fill="#171c1d"
-        stroke="#545d5e"
-      />
-      <g className="vh-symbol">
-        <path d="M63 47v-6a9 9 0 0 1 18 0v6" />
-      </g>
-      <rect x="57" y="45" width="30" height="22" rx="5" fill="currentColor" stroke="none" />
-      <path d="M72 54v5" stroke="#183832" strokeWidth="4" strokeLinecap="round" />
-    </>
-  ),
-};
-
-function Illustration({ name }: { name: keyof typeof drawings }) {
+function SourceWindow() {
   return (
-    <svg
-      viewBox="0 0 144 100"
-      aria-hidden="true"
-      fill={`url(#${name}-face)`}
-      stroke={`url(#${name}-rim)`}
-    >
-      <defs>
-        <linearGradient id={`${name}-face`} x2=".25" y2="1">
-          <stop stopColor="#646c6c" />
-          <stop offset=".44" stopColor="#34393c" />
-          <stop offset="1" stopColor="#181b1e" />
-        </linearGradient>
-        <linearGradient id={`${name}-rim`} x2=".6" y2="1">
-          <stop stopColor="#e8f6f3" />
-          <stop offset=".5" stopColor="#555c60" />
-          <stop offset="1" stopColor="#858e8c" />
-        </linearGradient>
-      </defs>
-      {drawings[name]}
-    </svg>
+    <div className="vh-source-window">
+      <div className="vh-source-title">openhoot</div>
+      <div className="vh-source-history">
+        <svg width="114" height="44" viewBox="0 0 114 44" fill="none">
+          <g strokeWidth="2.5">
+            <path d="M8 11H106" stroke="#dedee2" />
+            <path d="M29 11C41 11 34 33 48 33H67C81 33 74 11 86 11" stroke="#8caeff" />
+          </g>
+          <g fill="#8caeff">
+            <circle cx="48" cy="33" r="4" />
+            <circle cx="67" cy="33" r="4" />
+          </g>
+          <g fill="white">
+            {[8, 29, 57, 86, 106].map((x) => (
+              <circle key={x} cx={x} cy="11" r="4" />
+            ))}
+          </g>
+        </svg>
+        <span>main</span>
+      </div>
+    </div>
   );
 }
 
-export function Highlights({ lang }: { lang: Lang }) {
+export function Highlights({ lang, freeLabel }: { lang: Lang; freeLabel: string }) {
   const t = copy[lang];
   return (
     <section className="vh-highlights" aria-labelledby="vh-highlights-title">
       <h2 id="vh-highlights-title">{t.title}</h2>
       <div className="vh-highlights-grid">
         <article>
-          <Illustration name="speed" />
+          <div className="vh-highlight-art" aria-hidden="true">
+            <div className="vh-trust-confirm">
+              <span>{t.listening}</span>
+              <b>Esc</b>
+            </div>
+          </div>
           <h3>{t.speed}</h3>
           <p>{t.speedLine}</p>
         </article>
         <article>
-          <Illustration name="source" />
+          <div className="vh-highlight-art" aria-hidden="true">
+            <SourceWindow />
+          </div>
           <h3>{t.source}</h3>
           <p>{t.sourceLine}</p>
-          <a href="https://github.com/etoilee-ai/openhoot">
+          <a href={OPENHOOT_REPOSITORY_URL}>
             {t.repo} <span aria-hidden="true">↗</span>
           </a>
         </article>
         <article>
-          <Illustration name="free" />
+          <div className="vh-highlight-art" aria-hidden="true">
+            <div className="vh-app-row">
+              <OpenHootIcon size={46} tile />
+              <span>OpenHoot</span>
+              <b>{freeLabel}</b>
+            </div>
+          </div>
           <h3>{t.free}</h3>
           <p>{t.freeLine}</p>
         </article>
         <article>
-          <Illustration name="local" />
+          <div className="vh-highlight-art" aria-hidden="true">
+            <div className="vh-trust-mac">
+              <div className="vh-trust-screen">
+                <span className="vh-trust-bars">
+                  {[0.3, 0.55, 0.9, 0.5, 1, 0.65, 0.4, 0.8, 0.35].map((h, i) => (
+                    <i key={i} style={{ "--h": h, "--i": i } as CSSProperties} />
+                  ))}
+                </span>
+              </div>
+              <div className="vh-trust-base" />
+            </div>
+          </div>
           <h3>{t.local}</h3>
           <p>{t.localLine}</p>
           <a href="/privacy">

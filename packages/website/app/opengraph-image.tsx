@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
 import { openHootIconUri } from "../lib/brand-mark";
-import { headline as lines, title } from "../lib/home/copy";
+import { headline as lines, subtitle, title } from "../lib/home/copy";
 import { pixelHeadlineLine } from "../lib/home/pixel-headline";
 
 export const alt = title;
@@ -54,9 +54,7 @@ export default async function OpenGraphImage() {
       >
         <img {...lead} alt="" />
         <img {...closing} alt="" />
-        <div style={{ fontSize: 30, color: "rgba(255, 255, 255, 0.64)" }}>
-          Offline dictation and Voice Assistant for Mac.
-        </div>
+        <div style={{ fontSize: 27, color: "rgba(255, 255, 255, 0.64)" }}>{subtitle.en}</div>
       </div>
     </div>,
     {

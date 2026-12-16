@@ -215,9 +215,9 @@ html:has(.vh) {
   position: relative;
   width: var(--vh-deskw);
   height: 50px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   // At the top of the page the mark and the button stand free at the demo's edges; only the links sit in a pill.
   padding: 0;
@@ -247,11 +247,8 @@ html:has(.vh) {
   }
 }
 .vh-links {
-  position: absolute;
-  left: 50%;
   display: flex;
   gap: 2px;
-  transform: translateX(-50%);
   padding: 4px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
@@ -317,17 +314,21 @@ html:has(.vh) {
     outline-offset: 3px;
   }
 }
-@media (max-width: 720px) {
+@media (max-width: 780px) {
   .vh-links a:nth-child(n + 2) {
     display: none;
   }
 }
-@media (max-width: 520px) {
+@media (max-width: 580px) {
+  .vh-nav {
+    grid-template-columns: 1fr auto;
+  }
   .vh-links {
     display: none;
   }
 }
 .vh-brand {
+  justify-self: start;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -423,20 +424,7 @@ html:has(.vh) {
   font-size: clamp(15px, 1.3vw, 17px);
   line-height: 1.6;
   color: rgba(255, 255, 255, 0.58);
-
-  kbd {
-    display: inline-block;
-    margin: 0 2px;
-    padding: 3px 7px 4px;
-    border-radius: 6px;
-    font: 500 0.82em/1 var(--vh-ui);
-    color: rgba(255, 255, 255, 0.9);
-    background: rgba(255, 255, 255, 0.09);
-    box-shadow:
-      inset 0 0 0 1px rgba(255, 255, 255, 0.12),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.35);
-    vertical-align: 0.06em;
-  }
+  text-wrap: balance;
 }
 .vh-cta {
   position: relative;
@@ -3658,51 +3646,64 @@ html:has(.vh) {
   }
 }
 
-/* ---------- languages ---------- */
+/* ---------- navigation actions ---------- */
 
-/* The language menu: a quiet button beside Download, a small sheet under it. */
 .vh .vh-nav-end {
+  justify-self: end;
   display: flex;
   align-items: center;
   gap: 6px;
 }
+.vh .vh-nav-github,
+.vh .vh-lang > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.7);
+  cursor: pointer;
+  transition:
+    color 160ms ease,
+    background 160ms ease;
+
+  &:hover,
+  &[aria-expanded="true"] {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.08);
+  }
+  &:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
+}
+.vh .vh-nav-github {
+  text-decoration: none;
+  color: #fff;
+}
+@media (max-width: 860px) {
+  .vh .vh-nav-github {
+    padding: 0 8px;
+    span {
+      display: none;
+    }
+  }
+}
 .vh .vh-lang {
   position: relative;
 
-  > button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 34px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 8px;
-    background: none;
-    font: inherit;
-    font-size: 13.5px;
-    font-weight: 500;
-    color: rgba(255, 255, 255, 0.7);
-    cursor: pointer;
-    transition:
-      color 160ms ease,
-      background 160ms ease;
-
-    svg {
-      width: 16px;
-      height: 16px;
-      fill: none;
-      stroke: currentColor;
-      stroke-width: 1.4;
-    }
-    &:hover,
-    &[aria-expanded="true"] {
-      color: #fff;
-      background: rgba(255, 255, 255, 0.08);
-    }
-    &:focus-visible {
-      outline: 2px solid #fff;
-      outline-offset: 2px;
-    }
+  > button svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
   }
   ul {
     position: absolute;
@@ -4241,10 +4242,20 @@ html:has(.vh) {
     padding-inline: 11px;
     font-size: 13px;
   }
-  // The Japanese download label needs more room. Keep the globe and its accessible name.
-  .vh[data-lang="ja"] .vh-lang > button {
+}
+@media (max-width: 460px) {
+  // Leave room for GitHub and Download. Keep the globe and its accessible name.
+  .vh .vh-lang > button {
     font-size: 0;
     gap: 0;
+  }
+  .vh .vh-lang ul {
+    right: -40px;
+  }
+}
+@media (max-width: 400px) {
+  .vh[data-lang="ja"] .vh-nav .vh-wordmark {
+    display: none;
   }
 }
 @media (max-width: 360px) {
@@ -4269,6 +4280,9 @@ html:has(.vh) {
   white-space: nowrap;
 }
 @media (max-width: 340px) {
+  .vh .vh-nav .vh-wordmark {
+    display: none;
+  }
   .vh .vh-copy .vh-sub {
     font-size: 13.5px;
     letter-spacing: 0;
@@ -4348,20 +4362,6 @@ html:has(.vh) {
   .vh-screen[data-driven] .vh-takeover,
   .vh-screen[data-driven] .vh-takeover::before {
     animation: none;
-  }
-}
-
-/* ---------- the line under the headline reads as one line where there is room ---------- */
-
-.vh .vh-copy .vh-sub {
-  text-wrap: balance;
-  span {
-    display: inline-block;
-  }
-}
-@media (max-width: 620px) {
-  .vh .vh-copy .vh-sub span {
-    display: block;
   }
 }
 

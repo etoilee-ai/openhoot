@@ -3,6 +3,8 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { OpenHootIcon } from "./openhoot-icon";
 
+export const OPENHOOT_REPOSITORY_URL = "https://github.com/etoilee-ai/openhoot";
+
 /** The public site's languages. Legal text and what happens inside the demo screens stay English. */
 export type Lang = "en" | "zh" | "ja";
 export const LANGS: { id: Lang; short: string; name: string }[] = [
@@ -35,16 +37,23 @@ export const NAV_COPY: Record<Lang, NavCopy> = {
   },
 };
 
-/** The language chosen last time is kept on this device and shared by every public page. */
+function preferredSiteLang(): Lang {
+  try {
+    const saved = window.localStorage.getItem("vh-lang");
+    if (saved === "en" || saved === "zh" || saved === "ja") return saved;
+  } catch {
+    // Storage may be disabled. The browser preference still applies.
+  }
+  const locale = navigator.languages?.[0] || navigator.language || "en";
+  const primary = locale.split("-")[0].toLowerCase();
+  return primary === "zh" || primary === "ja" ? primary : "en";
+}
+
+/** All public pages follow the browser language until the visitor chooses one. */
 export function useSiteLang(): [Lang, (next: Lang) => void] {
   const [lang, setLang] = useState<Lang>("en");
   useEffect(() => {
-    try {
-      const kept = window.localStorage.getItem("vh-lang");
-      if (kept === "zh" || kept === "ja") setLang(kept);
-    } catch {
-      // storage can be closed to the page; English it is
-    }
+    setLang(preferredSiteLang());
   }, []);
   useEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-Hans" : lang;
@@ -166,6 +175,12 @@ export function SiteNav({
               ))}
             </ul>
           </div>
+          <a className="vh-nav-github" href={OPENHOOT_REPOSITORY_URL} aria-label="GitHub">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.11.82-.26.82-.58l-.02-2.24c-3.34.73-4.04-1.42-4.04-1.42-.54-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.21.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.17 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.65.24 2.87.12 3.17.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.82 1.11.82 2.23l-.01 3.3c0 .32.22.7.82.58A12 12 0 0 0 12 .3Z" />
+            </svg>
+            <span>GitHub</span>
+          </a>
           <a className="vh-nav-cta" href="/download">
             <AppleGlyph />
             {copy.download}

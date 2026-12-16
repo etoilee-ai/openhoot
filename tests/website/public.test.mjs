@@ -187,18 +187,24 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
   assert.match(html, /<link rel="canonical" href="https:\/\/openhoot\.ai\/?"/);
   assert.match(html, /property="og:url" content="https:\/\/openhoot\.ai\/?"/);
   assert.match(html, /property="og:image" content="https:\/\/openhoot\.ai\/opengraph-image/);
+  const intro = "Dictation and Voice Assistant for Mac. Free forever and open source.";
+  assert.ok(html.includes(`<p class="vh-sub">${intro}</p>`));
+  assert.ok(html.includes(`name="description" content="${intro}`));
+  assert.ok(html.includes(`property="og:description" content="${intro}`));
   assert.match(
     html,
-    /name="description" content="OpenHoot turns speech into text offline on your Mac[^"]*Voice Assistant/,
+    /property="og:description" content="[^"]+Voice Assistant with Codex or Claude Code/,
   );
-  assert.match(
-    html,
-    /property="og:description" content="OpenHoot [^"]*Voice Assistant with Codex or Claude Code/,
-  );
-  assert.match(
-    html,
-    /<kbd>right ⌥<\/kbd>.*?to dictate offline.*?Double-tap to give Voice Assistant a task/,
-  );
+  for (const meta of [
+    'property="og:title"',
+    'property="og:image:alt"',
+    'name="twitter:title"',
+    'name="twitter:image:alt"',
+  ]) {
+    assert.ok(
+      html.includes(`${meta} content="OpenHoot — Between Thinking and Doing, Just Speak."`),
+    );
+  }
   assert.doesNotMatch(html, /vh-demo-note|Scripted demo|vh-terminal|Draft PR opened/);
   assert.match(html, /class="vh-get-marks".*?Free.*?Offline dictation.*?Voice Assistant/);
   assert.match(
@@ -227,6 +233,16 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
     html,
     /(?:voice|spoken|OpenHoot) tasks?\b|dictation only|design review moved/i,
   );
+});
+
+test("the public navigation links to the source repository and the Mac download", async () => {
+  for (const page of ["/", "/download", "/privacy", "/terms"]) {
+    const html = await (await fetch(origin + page)).text();
+    const nav = html.match(/<nav [^>]*aria-label="Main".*?<\/nav>/s)?.[0];
+    assert.ok(nav, page);
+    assert.ok(nav.includes('href="https://github.com/etoilee-ai/openhoot"'), page);
+    assert.ok(nav.includes('href="/download"'), page);
+  }
 });
 
 test("the homepage reuses a single desktop and shows the four product highlights", async () => {

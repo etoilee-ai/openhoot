@@ -1,7 +1,11 @@
 export const headline = ["Between Thinking and Doing,", "Just Speak."];
 export const title = `OpenHoot — ${headline.join(" ")}`;
-export const description =
-  "OpenHoot turns speech into text offline on your Mac. Double-tap right Option to use Voice Assistant with Codex or Claude Code.";
+export const subtitle = {
+  en: "Dictation and Voice Assistant for Mac. Free forever and open source.",
+  zh: "永久免费、开源的语音输入与语音助手。",
+  ja: "ずっと無料で使える、オープンソースの音声入力と音声アシスタント。",
+};
+export const description = `${subtitle.en} Dictate offline or use Voice Assistant with Codex or Claude Code.`;
 
 // The homepage and privacy introduction describe the same Mac build.
 export const privacyCopy = {
