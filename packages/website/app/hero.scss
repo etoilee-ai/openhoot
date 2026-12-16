@@ -976,6 +976,30 @@ html:has(.vh) {
   font-size: 12.5px;
   font-weight: 600;
 }
+.vh-isl-demo {
+  display: none;
+}
+// Phones crop the menu bar. Use the app's place in the centered island for the demo label.
+@media (max-width: 720px) {
+  .vh-menu-l > span,
+  .vh-isl-demo + .vh-isl-l {
+    display: none;
+  }
+  .vh-isl-demo {
+    display: block;
+    font-size: 23px;
+  }
+  .vh-island[data-state="idle"]:has(.vh-isl-demo) {
+    width: 324px;
+
+    .vh-isl-demo {
+      margin: auto;
+    }
+    .vh-isl-r {
+      display: none;
+    }
+  }
+}
 .vh-isl-l,
 .vh-isl-r {
   display: flex;

@@ -611,6 +611,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
   const replay = position === null ? null : replayAt(position);
   const replaying = replay !== null;
   const win = replay?.win ?? autoWin;
+  const demoLabel = win === "video" || win === "duo" ? copy.assistantDemo : null;
   const app = replay ? (replay.slot ? APP_NAME.calendar : APP_NAME[replay.win]) : autoApp;
   const island = replay?.island ?? autoIsland;
   const sent = replay?.sent ?? autoSent;
@@ -1252,7 +1253,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                     <div className="vh-menu-l">
                       <AppleGlyph />
                       <b>{app}</b>
-                      {(win === "video" || win === "duo") && <span>{copy.assistantDemo}</span>}
+                      {demoLabel && <span>{demoLabel}</span>}
                     </div>
                     <div className="vh-menu-r">
                       <OpenHootIcon size={20} />
@@ -1269,6 +1270,7 @@ export function OpenHootHero({ fontClass = "" }: { fontClass?: string }) {
                   >
                     <div className="vh-isl-in">
                       <div className="vh-isl-row">
+                        {demoLabel && <span className="vh-isl-demo">{demoLabel}</span>}
                         <div className="vh-isl-l">
                           <span className="vh-isl-bars">
                             <i />
