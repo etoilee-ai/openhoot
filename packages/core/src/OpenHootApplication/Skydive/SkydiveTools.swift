@@ -19,6 +19,14 @@ struct SkydiveTools: Sendable {
     /// Give the planner the actual argument contract without echoing rejected values back into context.
     func rejection(_ name: String, data: Data) -> String {
         let message = "Not executed. Invalid arguments for " + name + "."
+        if name == "desktop_batch", let catalog {
+            guard let input = try? nativeInput(name, data: data) else {
+                return message + " Use the latest preview ID at the top level for image coordinates."
+            }
+            if let issue = catalog.batchRejection(input.arguments) {
+                return message + " " + String(issue.prefix(640))
+            }
+        }
         let schemas = plannerDefinitions
         guard let entries = try? JSONSerialization.jsonObject(with: schemas) as? [[String: Any]],
             let function = entries.compactMap({ $0["function"] as? [String: Any] })
@@ -35,23 +43,22 @@ struct SkydiveTools: Sendable {
     }
 
     func parse(_ name: String, data: Data) throws -> SkydiveAction {
-        if let catalog, name.hasPrefix("desktop_") {
-            var arguments = data
-            var frameID: String?
-            if previewCoordinates, SkydiveActionPreview.pixelTools.contains(name), data.count <= 16_384,
-                var fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let value = fields.removeValue(forKey: "frame_id")
-            {
-                guard let id = value as? String, SkydiveActionPreview.validID(id) else { throw Invalid.arguments }
-                frameID = id
-                arguments = try JSONSerialization.data(
-                    withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
-            }
-            guard let wire = catalog.wireArguments(name, arguments: arguments) else { throw Invalid.arguments }
-            var action = SkydiveAction(target: name, arguments: wire)
-            action.frameID = frameID
-            return action
-        }
-        throw Invalid.tool
+        guard let catalog, name.hasPrefix("desktop_") else { throw Invalid.tool }
+        let input = try nativeInput(name, data: data)
+        guard let wire = catalog.wireArguments(name, arguments: input.arguments) else { throw Invalid.arguments }
+        var action = SkydiveAction(target: name, arguments: wire)
+        action.frameID = input.frameID
+        return action
+    }
+
+    private func nativeInput(_ name: String, data: Data) throws -> (arguments: Data, frameID: String?) {
+        guard previewCoordinates, SkydiveActionPreview.pixelTools.contains(name), data.count <= 16_384,
+            var fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let value = fields.removeValue(forKey: "frame_id")
+        else { return (data, nil) }
+        guard let id = value as? String, SkydiveActionPreview.validID(id) else { throw Invalid.arguments }
+        let arguments = try JSONSerialization.data(
+            withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
+        return (arguments, id)
     }
 }

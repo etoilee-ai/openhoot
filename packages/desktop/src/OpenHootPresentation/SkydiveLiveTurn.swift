@@ -12,10 +12,17 @@ package final class SkydiveLiveTurn {
     private var activities: [UUID: (row: UUID, start: ContinuousClock.Instant)] = [:]
     package private(set) var activeNativeTool: String?
 
-    package func observedApp(_ app: String) {
+    package func observedApp(_ app: String, preparedControls: Bool = false) {
         let id = chat.begin("desktop_context")
         chat.end(id, status: app, state: .observed, activity: .observation, milliseconds: nil)
         lastStep = id
+        if preparedControls {
+            let read = chat.begin("desktop_snapshot")
+            chat.end(
+                read, status: L10n.text("已预读", "Prefetched"), state: .observed,
+                activity: .observation, milliseconds: nil)
+            lastStep = read
+        }
     }
 
     @discardableResult

@@ -48,7 +48,18 @@ final class SkydiveCodexIntentTests: XCTestCase {
         XCTAssertEqual(entry["web_search_tool_type"] as? String, "text_and_image")
         XCTAssertEqual(entry["use_responses_lite"] as? Bool, false)
         XCTAssertEqual(entry["experimental_supported_tools"] as? [String], [])
-        XCTAssertEqual(entry["supports_search_tool"] as? Bool, false)
+        XCTAssertEqual(entry["supports_search_tool"] as? Bool, true)
+        var policy = SkydiveCodexPolicy(configTools: .dedicated, servers: [])
+        XCTAssertFalse(policy.supportsDeferredTools)
+        policy.modelCatalog = profile
+        XCTAssertTrue(policy.supportsDeferredTools)
+        for flag in [false, 1, "true", NSNull()] as [Any] {
+            var older = entry
+            older["supports_search_tool"] = flag is NSNull ? nil : flag
+            let data = try JSONSerialization.data(withJSONObject: ["models": [older]])
+            policy.modelCatalog = try SkydiveCodexPolicy.isolatedCatalog(data, model: "sample")
+            XCTAssertFalse(policy.supportsDeferredTools)
+        }
         XCTAssertThrowsError(try SkydiveCodexPolicy.isolatedCatalog(data, model: "missing"))
         XCTAssertThrowsError(try SkydiveCodexPolicy.isolatedCatalog(data, model: "other"))
     }
@@ -190,6 +201,61 @@ final class SkydiveCodexIntentTests: XCTestCase {
         }
     }
 
+    func testDeferredToolsKeepTheirNativeSchemaAndRequireTheirExactNamespace() throws {
+        typealias Object = [String: Any]
+        let direct = [
+            "desktop_snapshot", "desktop_click", "desktop_screenshot", "desktop_batch", "desktop_drag",
+            "desktop_find", "desktop_type", "desktop_press", "desktop_launch", "desktop_mouse_click",
+        ]
+        let extras = [
+            "desktop_version", "desktop_skills_get", "desktop_permissions", "desktop_trace_show",
+            "desktop_cursor_overlay_enable", "desktop_list_notifications", "desktop_status",
+            "desktop_get", "desktop_wait", "desktop_expand", "desktop_clipboard_set", "desktop_future_tool",
+        ]
+        func catalog(_ names: [String]) throws -> Data {
+            let tools = names.map { name -> Object in
+                let fields = ["app": ["type": "string"]]
+                return [
+                    "name": name, "description": name,
+                    "inputSchema": ["type": "object", "properties": fields] as Object,
+                ]
+            }
+            let data = try JSONSerialization.data(withJSONObject: tools)
+            let registry = try SkydiveTools(catalog: data)
+            return registry.plannerDefinitions
+        }
+        let all = try catalog(direct + extras)
+        let eager = try SkydiveNativeTools(all)
+        XCTAssertEqual(eager.definitions.compactMap { $0["name"] as? String }, direct + extras)
+        let small = try SkydiveNativeTools(catalog(["desktop_version"]), deferred: true)
+        XCTAssertTrue(small.registered(["tool": "desktop_version"]))
+
+        var bridge = try SkydiveNativeTools(all, deferred: true)
+        XCTAssertEqual(bridge.definitions.dropLast().compactMap { $0["name"] as? String }, direct)
+        let group = try XCTUnwrap(bridge.definitions.last)
+        XCTAssertEqual(group["type"] as? String, "namespace")
+        let namespace = try XCTUnwrap(group["name"] as? String)
+        let deferred = try XCTUnwrap(group["tools"] as? [Object])
+        XCTAssertEqual(deferred.compactMap { $0["name"] as? String }, extras)
+        for (var expected, actual) in zip(eager.definitions.suffix(extras.count), deferred) {
+            expected["deferLoading"] = true
+            XCTAssertEqual(expected as NSDictionary, actual as NSDictionary)
+        }
+        XCTAssertTrue(bridge.registered(["tool": "desktop_snapshot", "namespace": NSNull()]))
+        XCTAssertFalse(bridge.registered(["tool": "desktop_snapshot", "namespace": namespace]))
+        XCTAssertFalse(bridge.registered(["tool": "desktop_version"]))
+        XCTAssertFalse(bridge.registered(["tool": "desktop_version", "namespace": "other"]))
+        XCTAssertFalse(bridge.registered(["tool": "desktop_unknown", "namespace": namespace]))
+        let request: Object = [
+            "threadId": "main", "turnId": "turn", "callId": "one", "tool": "desktop_list_notifications",
+            "namespace": namespace, "arguments": ["app": "Example"],
+        ]
+        try bridge.receive(["id": 5, "params": request], thread: "main", turn: "turn")
+        let call = try XCTUnwrap(bridge.waiting)
+        XCTAssertEqual(call.name, "desktop_list_notifications")
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: call.arguments), ["app": "Example"])
+    }
+
     func testSkydiveAppliesFullAccessWithoutApprovalToTheThreadAndTurn() async throws {
         let tools = try SkydiveTools(catalog: catalog)
         let input = "打开示例\n" + String(repeating: "观察数据 ", count: 800) + "end of input"
@@ -274,6 +340,51 @@ final class SkydiveCodexIntentTests: XCTestCase {
             XCTAssertEqual(body["success"] as? Bool, true)
             XCTAssertEqual(
                 body["contentItems"] as? [[String: String]], [["type": "inputText", "text": "Observed \(app)"]])
+        }
+    }
+
+    func testDynamicBatchCarriesTypedGuardsAndAFinalReadInOneRequest() throws {
+        typealias Object = [String: Any]
+        let schema = Data(
+            """
+            [{"name":"desktop_batch","description":"batch","inputSchema":{"type":"object","properties":{
+             "commands_json":{"type":"string"},"stop_on_error":{"type":"boolean"},
+             "timeout_ms":{"type":"integer","default":60000}},"required":["commands_json"]}},
+             {"name":"desktop_mouse_click","description":"click","inputSchema":{"type":"object","properties":{
+             "xy":{"type":"string"},"count":{"type":"integer"},"modifiers":{"type":"array","items":{"type":"string"}}}}},
+             {"name":"desktop_wait","description":"wait","inputSchema":{"type":"object","properties":{
+             "text":{"type":"string"},"timeout":{"type":"integer"}}}},
+             {"name":"desktop_find","description":"find","inputSchema":{"type":"object","properties":{
+             "count":{"type":"boolean"},"role":{"type":"string"}}}}]
+            """.utf8)
+        let tools = try SkydiveTools(catalog: schema)
+        var bridge = try SkydiveNativeTools(tools.plannerDefinitions)
+        let batch = try XCTUnwrap(bridge.definitions.first { $0["name"] as? String == "desktop_batch" })
+        let input = try XCTUnwrap(batch["inputSchema"] as? Object)
+        let fields = try XCTUnwrap(input["properties"] as? [String: Object])
+        XCTAssertEqual(fields["timeout_ms"]?["default"] as? Int, 38_000)
+        let step = try XCTUnwrap(fields["commands_json"]?["items"] as? Object)
+        XCTAssertEqual(step["type"] as? String, "array")
+        let steps: [[Any]] = [
+            ["mouse-click", ["xy": "8,13", "count": 1, "after": ["text": "Ready"]] as Object],
+            ["find", ["role": "button", "count": false] as Object],
+        ]
+        let request: Object = [
+            "threadId": "test", "turnId": "run0", "callId": "one", "tool": "desktop_batch",
+            "arguments": ["commands_json": steps],
+        ]
+        try bridge.receive(["id": 1, "params": request], thread: "test", turn: "run0")
+        let call = try XCTUnwrap(bridge.waiting)
+        let wire = try XCTUnwrap(tools.parse(call.name, data: call.arguments).arguments)
+        let encoded = try XCTUnwrap(try jsonObject(wire)["commands_json"] as? String)
+        let native = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [Object])
+        XCTAssertEqual(native.compactMap { $0["command"] as? String }, ["mouse-click", "wait", "find"])
+        _ = try bridge.resume(token: call.token, name: call.name, value: "Controls", failed: false, workspace: nil)
+        XCTAssertNil(bridge.waiting)
+        for bad in [["count": true] as Object, ["modifiers": [1]]] {
+            let invalid: [[Any]] = [["mouse-click", bad]]
+            let data = try JSONSerialization.data(withJSONObject: ["commands_json": invalid])
+            XCTAssertThrowsError(try tools.parse("desktop_batch", data: data))
         }
     }
 

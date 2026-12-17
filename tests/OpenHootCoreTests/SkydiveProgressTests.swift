@@ -11,6 +11,25 @@ final class SkydiveProgressTests: XCTestCase {
         target: "desktop_click", arguments: Data(#"{"ref_id":"@s2:e8"}"#.utf8))
     private let snapshot = SkydiveAction(target: "desktop_snapshot")
 
+    func testInlineFeedbackUsesOnlyCurrentControlsAndSkipsExistingChecks() throws {
+        var evidence = SkydiveEvidence()
+        let scope = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
+        _ = evidence.record(snapshot, result: .verified("@s1:e7 button Expand"), context: scope)
+        let dispatched = SkydiveOutcome.delivered("Input dispatched")
+        XCTAssertTrue(evidence.needsControlRead(click, result: dispatched, on: scope.id))
+        XCTAssertFalse(evidence.needsControlRead(click, result: dispatched, on: UUID()))
+        XCTAssertFalse(evidence.needsControlRead(next, result: dispatched, on: scope.id))
+        XCTAssertFalse(evidence.needsControlRead(click, result: .uncertain("Lost reply"), on: scope.id))
+        XCTAssertFalse(evidence.needsControlRead(click, result: .verified("Checked"), on: scope.id))
+        for last in ["click", "snapshot", "find", "wait"] {
+            let step = #"{"command":"click","args":{"ref_id":"@s1:e7"}}"#
+            let wire = last == "click" ? "[\(step)]" : #"[\#(step),{"command":"\#(last)"}]"#
+            let batch = SkydiveAction(
+                target: "desktop_batch", arguments: try JSONEncoder().encode(["commands_json": wire]))
+            XCTAssertEqual(evidence.needsControlRead(batch, result: dispatched, on: scope.id), last == "click")
+        }
+    }
+
     func testOnlyNewResultEvidenceCanSettleAReviewAndNoReviewCanReleaseAnUncertainWrite() {
         var progress = SkydiveProgress()
         let gap = SkydiveObservation.Assessment(
@@ -165,6 +184,34 @@ final class SkydiveProgressTests: XCTestCase {
         XCTAssertEqual(progress.receiptCount, count)
         XCTAssertFalse(progress.recordPreview(3, canReview: true))
         XCTAssertEqual(progress.receiptCount, count + 1)
+    }
+
+    func testCompletedPreviewCanRevealAPartialBatchWithoutProvingCompletionOrReplayingIt() {
+        var progress = SkydiveProgress()
+        let batch = SkydiveAction(target: "desktop_batch")
+        let scope = SkydiveScreenContext(id: UUID(), app: "Demo", focus: "group")
+        XCTAssertNil(progress.refusal(batch))
+        _ = progress.record(batch, result: .delivered(#"{"status":"partial"}"#), context: scope, inputFocus: scope.id)
+        _ = progress.recordPreview(1, canReview: false)
+        XCTAssertNotNil(progress.refusal(click))
+        _ = progress.recordPreview(2, canReview: true)
+        XCTAssertNil(progress.takeInspectionFocus())
+        XCTAssertTrue(progress.needsResultCheck)
+        XCTAssertNotNil(progress.refusal(batch))
+        XCTAssertNil(progress.refusal(click))
+    }
+
+    func testInspectionRequiresTheOriginalFocusAndNoInterveningNativeTool() {
+        var progress = SkydiveProgress()
+        let scope = SkydiveScreenContext(id: UUID(), app: "Demo", focus: "group")
+        _ = progress.record(click, result: .delivered("ok"), context: scope, inputFocus: UUID())
+        XCTAssertNil(progress.takeInspectionFocus())
+        _ = progress.record(click, result: .delivered("ok"), context: scope, inputFocus: scope.id)
+        progress.recordNative(nil)
+        XCTAssertNil(progress.takeInspectionFocus())
+        _ = progress.record(click, result: .delivered("ok"), context: scope, inputFocus: scope.id)
+        XCTAssertEqual(progress.takeInspectionFocus(), scope.id)
+        XCTAssertNil(progress.takeInspectionFocus())
     }
 
     func testDistinctInputsCanFollowKnownDeliveryButNotAnIncompleteBatch() {

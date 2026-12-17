@@ -2,30 +2,41 @@ import Foundation
 
 /// Build the planner definitions and validation rules from the same native tools/list response.
 package struct SkydiveMCPCatalog: Sendable {
+    private typealias Object = [String: Any]
     package enum Problem: Error { case invalid }
     package let nativeDefinitions: Data
     private struct Schema: Sendable {
         struct Field: Sendable {
             let type: String?
             let choices: [String]?
+            let stringItems: Bool
         }
         let required: Set<String>
         let fields: [String: Field]
     }
     private let parameters: [String: Schema]
-    private let batchCommands: Set<String>
+    private let batchCommands: [String: [String]]
     private let conditions: SkydiveBatchConditions?
     private let snapshotBounds: Bool
     private let supportsPaths: Bool
 
     package func contains(_ name: String) -> Bool { parameters[name] != nil }
 
-    /// Keep constraints, defaults and platform-specific parameter help. Only
-    /// shorten known boilerplate in the planner's copy of the native catalog.
-    private static func plannerSchema(_ schema: [String: Any]) -> [String: Any] {
+    // MCP takes typed JSON in headed mode. The CLI's shell quoting rules don't apply.
+    private static func plannerHelp(_ text: String) -> String {
+        let content = text.prefix(
+            upTo: text.range(of: "; write a negative value with = (--")?.lowerBound ?? text.endIndex)
+        return content.replacingOccurrences(of: " (requires --headed)", with: "")
+            .replacingOccurrences(of: "; requires --headed", with: "")
+    }
+
+    /// Keep the complete schema for each tool. Explain identical common fields
+    /// once in the catalog, retaining distinct meanings and per-action warnings.
+    private static func plannerSchema(_ schema: Object, explained: inout [String: Set<String>]) -> Object {
         guard var properties = schema["properties"] as? [String: [String: Any]] else { return schema }
         for (key, field) in properties {
-            switch (key, field["description"] as? String) {
+            guard let text = field["description"] as? String else { continue }
+            switch (key, text) {
             case ("ref_id", "Qualified ref from snapshot (@<snapshot_id>:eN)"):
                 properties[key]?["description"] = "Observed @snapshot:eN"
             case (
@@ -35,6 +46,13 @@ package struct SkydiveMCPCatalog: Sendable {
                 properties[key]?["description"] = "Ref/actionability wait. Terminal errors return immediately."
             case ("window_id", "Scope to a single window ID (from list-windows)"):
                 properties[key]?["description"] = "ID from list-windows"
+            default: properties[key]?["description"] = plannerHelp(text)
+            }
+            switch key {
+            case "ref_id", "timeout_ms", "app", "window_id", "xy", "modifiers", "button", "name", "combo":
+                if !explained[key, default: []].insert(text).inserted {
+                    properties[key]?.removeValue(forKey: "description")
+                }
             default: break
             }
         }
@@ -55,6 +73,46 @@ package struct SkydiveMCPCatalog: Sendable {
         return command
     }
 
+    /// One source of truth for compact step signatures and decoding. Positional
+    /// arguments are strings only. All other fields keep their native names and types.
+    private static func batchSignatures(_ entries: [Object]) -> [String: [String]] {
+        var signatures = [String: [String]]()
+        for entry in entries {
+            guard let command = batchCommand(entry), let schema = entry["inputSchema"] as? Object,
+                let properties = schema["properties"] as? [String: Object]
+            else { continue }
+            let required = schema["required"] as? [String] ?? []
+            var keys = required.allSatisfy { properties[$0]?["type"] as? String == "string" } ? required : []
+            // Native editors may allow omitted content. A positional edit must
+            // always carry its literal payload, including an explicit empty string.
+            if keys == ["ref_id"] {
+                let payloads = ["text", "value"].filter { properties[$0]?["type"] as? String == "string" }
+                if payloads.count == 1 { keys += payloads }
+            }
+            signatures[command] = keys
+        }
+        return signatures
+    }
+
+    private static func batchSteps(_ commands: [String: [String]], conditions: SkydiveBatchConditions?) -> Object {
+        let signatures = Dictionary(grouping: commands.keys, by: { commands[$0] ?? [] })
+            .map { keys, names in
+                names.sorted().joined(separator: "|") + (keys.isEmpty ? "" : "(" + keys.joined(separator: ",") + ")")
+            }.sorted().joined(separator: " ")
+        let step: Object = [
+            "type": "array", "minItems": 1,
+            "items": ["anyOf": [["type": "string"], ["type": "object", "additionalProperties": true]] as [Object]],
+        ]
+        let format = """
+            Each step is [command, ...strings] in signature order, or [command, {native fields}] for any \
+            desktop tool options. Omit empty arguments. \(signatures)
+            """
+        return [
+            "type": "array", "minItems": 1, "maxItems": 64, "items": step,
+            "description": format + (conditions?.help ?? ""),
+        ]
+    }
+
     package init(_ data: Data, screenshots: Bool = true, previewCoordinates: Bool = false) throws {
         guard data.count <= 512 * 1024,
             let entries = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
@@ -62,7 +120,8 @@ package struct SkydiveMCPCatalog: Sendable {
         else { throw Problem.invalid }
         var native = [[String: Any]]()
         var schemas = [String: Schema]()
-        let commands = Set(entries.compactMap(Self.batchCommand))
+        var explained = [String: Set<String>]()
+        let commands = Self.batchSignatures(entries)
         batchCommands = commands
         conditions = SkydiveBatchConditions(entries: entries)
         snapshotBounds = entries.contains { entry in
@@ -87,16 +146,18 @@ package struct SkydiveMCPCatalog: Sendable {
             else { throw Problem.invalid }
             if !screenshots, name == "desktop_screenshot" { continue }
             var hostSchema = schema
-            let prefix =
-                "agent-desktop " + name.dropFirst("desktop_".count).replacingOccurrences(of: "_", with: "-") + ": "
-            var hostDescription =
-                description.hasPrefix(prefix) ? String(description.dropFirst(prefix.count)) : description
+            var hostDescription = Self.plannerHelp(description)
+            if let prefix = hostDescription.prefixMatch(of: #/^agent-desktop ([a-z0-9- ]+): /#),
+                "desktop_" + prefix.1.replacing(/[- ]/, with: "_") == name
+            {
+                hostDescription.removeSubrange(prefix.range)
+            }
             if name == "desktop_launch", properties["app"]?["type"] as? String == "string" {
                 var adapted = properties
                 adapted["app"]?["description"] =
-                    "Application name or bundle ID. For the machine’s configured default, a bare URL scheme ending in a colon or a MIME type resolves to the registered application. No resource is opened."
+                    "Name, bundle ID, or a bare URL scheme ending in a colon or MIME type for the system default. Opens no resource."
                 hostSchema["properties"] = adapted
-                hostDescription = "Launch an app by name, bundle ID or system default association. " + hostDescription
+                hostDescription = "Launch or activate an application. With cdp, verify the DevTools endpoint."
             }
             if name == "desktop_drag", supportsPaths {
                 var adapted = properties
@@ -119,54 +180,39 @@ package struct SkydiveMCPCatalog: Sendable {
                 }
                 hostSchema["properties"] = adapted
             }
-            if name == "desktop_batch", let original = properties["commands_json"],
-                original["type"] as? String == "string", !commands.isEmpty
-            {
+            if name == "desktop_batch", properties["commands_json"]?["type"] as? String == "string", !commands.isEmpty {
                 hostDescription = """
-                    Execute known operations in order in one round trip. Non-atomic. Each entry uses the command's \
-                    native arguments. Stop at dependencies that require a new decision. Per-entry receipts distinguish \
-                    delivery, failure and skipped work. A successful final snapshot or find can return fresh controls.
+                    Run known steps sequentially, non-atomically. Finish with snapshot or find for fresh controls. \
+                    Use only observed refs. Stop before new decisions or uncertain effects. Max 64 steps, 16 KiB encoded.
                     """
-                var step: [String: Any] = [
-                    "command": ["type": "string", "enum": commands.sorted()] as [String: Any],
-                    "args": ["type": "object", "additionalProperties": true] as [String: Any],
-                ]
-                if let conditions {
-                    step["before"] = conditions.schema(after: false)
-                    step["after"] = conditions.schema(after: true)
-                    hostDescription += """
-                         Conditions run locally as wait entries, each counting toward 64 entries. They require \
-                        stop_on_error. Keep uncertain effects and irreversible decisions separate.
-                        """
-                }
-                let entry: [String: Any] = [
-                    "type": "object", "additionalProperties": false, "required": ["command"],
-                    "properties": step,
-                ]
-                let array: [String: Any] = ["type": "array", "minItems": 1, "maxItems": 64, "items": entry]
                 var adapted = properties
-                adapted["commands_json"] = ["anyOf": [array, original]]
+                adapted["commands_json"] = Self.batchSteps(commands, conditions: conditions)
                 adapted["stop_on_error"]?["default"] = true
+                adapted["timeout_ms"]?["default"] = 38_000
+                adapted["timeout_ms"]?["maximum"] = 38_000
                 hostSchema["properties"] = adapted
             }
             if screenshots, previewCoordinates, SkydiveActionPreview.pixelTools.contains(name),
                 var adapted = hostSchema["properties"] as? [String: Any], adapted["frame_id"] == nil
             {
-                adapted["frame_id"] = [
-                    "type": "string",
-                    "description":
-                        "Latest preview ID for image pixel coordinates (origin top left) in xy, from_xy, to_xy or paths across this pointer operation or batch. Without it, coordinates are screen points.",
-                ]
+                let help =
+                    name == "desktop_batch"
+                    ? "Latest preview ID for pixel coordinates, top level only. Only mouse-click/mouse-move with xy and drag with from_xy/to_xy. Bounded checks and one final snapshot/find may follow all pointers. No paths or refs."
+                    : "Latest preview ID for image pixel coordinates (origin top left) in xy, from_xy, to_xy or paths. Without it, coordinates are screen points."
+                adapted["frame_id"] = ["type": "string", "pattern": "^[0-9a-f]{12}$", "description": help]
                 hostSchema["properties"] = adapted
             }
             let function: [String: Any] = [
-                "name": name, "description": hostDescription, "parameters": Self.plannerSchema(hostSchema),
+                "name": name, "description": hostDescription,
+                "parameters": Self.plannerSchema(hostSchema, explained: &explained),
             ]
             native.append(["type": "function", "function": function])
             schemas[name] = Schema(
                 required: Set(required),
                 fields: properties.mapValues {
-                    .init(type: $0["type"] as? String, choices: $0["enum"] as? [String])
+                    .init(
+                        type: $0["type"] as? String, choices: $0["enum"] as? [String],
+                        stringItems: ($0["items"] as? Object)?["type"] as? String == "string")
                 })
         }
         parameters = schemas
@@ -174,51 +220,134 @@ package struct SkydiveMCPCatalog: Sendable {
             withJSONObject: native, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
-    /// Keep the MCP contract intact, including the byte limit after JSON escaping.
     package func wireArguments(_ name: String, arguments: Data) -> Data? {
-        var wire = arguments
-        if name == "desktop_batch", arguments.count <= 16_384,
-            var fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
-        {
-            let raw = fields["commands_json"]
-            var entries: [[String: Any]]
-            if let steps = raw as? [[String: Any]] {
-                entries = steps
-            } else if let string = raw as? String,
-                let steps = try? JSONSerialization.jsonObject(with: Data(string.utf8)) as? [[String: Any]]
-            {
-                entries = steps
-            } else {
-                return nil
+        if name == "desktop_batch" { return try? batchWire(arguments, native: false) }
+        return acceptsAction(name, arguments: arguments) ? arguments : nil
+    }
+
+    private struct InvalidBatch: Error {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+    }
+
+    /// Reuse the exact validation path. Only catalog field names and step indices
+    /// are included in diagnostics, never arbitrary keys or rejected values.
+    package func batchRejection(_ arguments: Data) -> String? {
+        do {
+            _ = try batchWire(arguments, native: false)
+            return nil
+        } catch {
+            return (error as? InvalidBatch)?.reason
+        }
+    }
+
+    /// Only the planner uses compact steps. Expand them before applying exactly
+    /// the same command, argument, condition and size checks as native steps.
+    private func expand(_ parts: [Any], index: Int) throws -> Object {
+        let path = "commands_json[\(index)]"
+        guard let name = parts.first as? String, let keys = batchCommands[name] else {
+            throw InvalidBatch("\(path) must start with a listed command.")
+        }
+        var step: Object = ["command": name]
+        if parts.count == 2, var options = parts[1] as? Object {
+            step["before"] = options.removeValue(forKey: "before")
+            step["after"] = options.removeValue(forKey: "after")
+            step["args"] = options
+        } else if parts.count > 1 {
+            guard parts.count == keys.count + 1, let strings = parts as? [String] else {
+                throw InvalidBatch(
+                    "\(path) requires \(keys.joined(separator: ", ")) as strings or one native argument object.")
             }
-            var changed = !(raw is String)
-            if entries.contains(where: { $0["before"] != nil || $0["after"] != nil }) {
-                guard let expanded = conditions?.expand(entries) else { return nil }
+            var fields: Object = [:]
+            for (key, value) in zip(keys, strings.dropFirst()) { fields[key] = value }
+            step["args"] = fields
+        }
+        return step
+    }
+
+    /// Check the original steps before expansion so indices match the model's
+    /// proposal. At the MCP boundary only the encoded, native form is accepted.
+    private func batchWire(_ arguments: Data, native: Bool) throws -> Data {
+        let size = InvalidBatch("Maximum 16 KiB including JSON escaping.")
+        guard arguments.count <= 16_384 else { throw size }
+        guard var fields = try JSONSerialization.jsonObject(with: arguments) as? Object else {
+            throw InvalidBatch("Expected an object with commands_json.")
+        }
+        let raw = fields["commands_json"]
+        let steps: [Object]
+        if !native, let compact = raw as? [[Any]], compact.count <= 64 {
+            steps = try compact.enumerated().map { try expand($0.element, index: $0.offset) }
+        } else if !native, let array = raw as? [Object] {
+            steps = array
+        } else if let string = raw as? String,
+            let array = try? JSONSerialization.jsonObject(with: Data(string.utf8)) as? [Object]
+        {
+            steps = array
+        } else {
+            throw InvalidBatch(
+                "commands_json requires 1 to 64 steps, each [command, ...strings] or [command, {native fields}].")
+        }
+        let count = InvalidBatch("Expected 1 to 64 entries including each before/after check.")
+        guard (1...64).contains(steps.count) else { throw count }
+        var entries = [Object]()
+        var changed = !(raw is String)
+        for (index, var step) in steps.enumerated() {
+            let path = "commands_json[\(index)]"
+            let before = native ? nil : step.removeValue(forKey: "before")
+            let after = native ? nil : step.removeValue(forKey: "after")
+            guard Set(step.keys).isSubset(of: ["command", "args"]) else {
+                throw InvalidBatch("\(path) takes command and args. Put native fields inside args.")
+            }
+            guard let command = step["command"] as? String, batchCommands[command] != nil else {
+                throw InvalidBatch("\(path).command requires a listed hyphenated name without desktop_.")
+            }
+            guard var values = (step["args"] ?? Object()) as? Object,
+                !values.keys.contains(where: { $0.contains("screenshot") || $0.contains("trace") })
+            else { throw InvalidBatch("\(path).args requires a native object without capture or trace fields.") }
+            if !native, snapshotBounds, index == steps.count - 1, after == nil, command == "snapshot",
+                values["include_bounds"] == nil
+            {
+                values["include_bounds"] = true
+                step["args"] = values
+                changed = true
+            }
+            let name = "desktop_" + command.replacingOccurrences(of: "-", with: "_")
+            if let issue = argumentIssue(name, fields: values) {
+                throw InvalidBatch("\(path).args (\(command)): \(issue)")
+            }
+            if before != nil || after != nil {
                 if let flag = fields["stop_on_error"] {
                     guard let value = flag as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID(), value.boolValue
-                    else { return nil }
+                    else { throw InvalidBatch("\(path) conditions require stop_on_error=true.") }
                 }
                 fields["stop_on_error"] = true
-                entries = expanded
                 changed = true
             }
-            if snapshotBounds, let last = entries.indices.last, entries[last]["command"] as? String == "snapshot",
-                var args = (entries[last]["args"] ?? [:]) as? [String: Any], args["include_bounds"] == nil
-            {
-                args["include_bounds"] = true
-                entries[last]["args"] = args
-                changed = true
-            }
-            if !changed { return acceptsAction(name, arguments: arguments) ? arguments : nil }
-            let options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
-            guard let data = try? JSONSerialization.data(withJSONObject: entries, options: options) else { return nil }
-            fields["commands_json"] = String(decoding: data, as: UTF8.self)
-            guard let encoded = try? JSONSerialization.data(withJSONObject: fields, options: options) else {
-                return nil
-            }
-            wire = encoded
+            if let before { entries.append(try wait(before, path: path, after: false)) }
+            entries.append(step)
+            if let after { entries.append(try wait(after, path: path, after: true)) }
+            guard entries.count <= 64 else { throw count }
         }
-        return acceptsAction(name, arguments: wire) ? wire : nil
+        let options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
+        if changed {
+            let data = try JSONSerialization.data(withJSONObject: entries, options: options)
+            fields["commands_json"] = String(decoding: data, as: UTF8.self)
+        }
+        if let issue = argumentIssue("desktop_batch", fields: fields) { throw InvalidBatch(issue) }
+        guard changed else { return arguments }
+        let wire = try JSONSerialization.data(withJSONObject: fields, options: options)
+        guard wire.count <= 16_384 else { throw size }
+        return wire
+    }
+
+    private func wait(_ input: Any, path: String, after: Bool) throws -> Object {
+        let field = path + (after ? ".after" : ".before")
+        guard let conditions else { throw InvalidBatch("\(field) is unavailable for this catalog.") }
+        guard let values = conditions.condition(input, after: after) else {
+            throw InvalidBatch("\(field) requires one supported condition, compatible fields and timeout 1–5000 ms.")
+        }
+        if let issue = argumentIssue("desktop_wait", fields: values) { throw InvalidBatch("\(field): \(issue)") }
+        return ["command": "wait", "args": values]
     }
 
     /// Only a top-level host call may use a gesture extension. Never forward
@@ -233,44 +362,44 @@ package struct SkydiveMCPCatalog: Sendable {
     }
 
     package func accepts(_ name: String, arguments: Data) -> Bool {
-        guard arguments.count <= 16_384,
-            let args = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
+        if name == "desktop_batch" { return (try? batchWire(arguments, native: true)) != nil }
+        guard arguments.count <= 16_384, let args = try? JSONSerialization.jsonObject(with: arguments) as? Object
         else { return false }
-        return accepts(name, fields: args)
+        return argumentIssue(name, fields: args) == nil
     }
 
-    private func accepts(_ name: String, fields args: [String: Any]) -> Bool {
-        guard let schema = parameters[name], schema.required.isSubset(of: args.keys) else { return false }
-        if name == "desktop_batch" {
-            guard let raw = args["commands_json"] as? String,
-                let steps = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]],
-                (1...64).contains(steps.count)
-            else { return false }
-            for step in steps {
-                guard Set(step.keys).isSubset(of: ["command", "args"]), let item = step["command"] as? String,
-                    batchCommands.contains(item),
-                    let values = (step["args"] ?? [String: Any]()) as? [String: Any],
-                    !values.keys.contains(where: { $0.contains("screenshot") || $0.contains("trace") }),
-                    accepts("desktop_" + item.replacingOccurrences(of: "-", with: "_"), fields: values)
-                else { return false }
-            }
+    private func argumentIssue(_ name: String, fields args: Object) -> String? {
+        guard let schema = parameters[name] else { return "Unavailable command." }
+        if !schema.required.isSubset(of: args.keys) {
+            return "Missing " + schema.required.subtracting(args.keys).sorted().joined(separator: ", ") + "."
         }
         for (key, value) in args {
-            guard let property = schema.fields[key] else { return false }
-            if let values = property.choices, !values.contains(value as? String ?? "") { return false }
-            switch property.type {
-            case "string": guard let text = value as? String, !text.utf8.contains(0) else { return false }
-            case "boolean":
-                guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }
-            case "integer", "number":
-                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                    property.type != "integer" || value is Int
-                else { return false }
-            case "array": guard value is [Any] else { return false }
-            case "object": guard value is [String: Any] else { return false }
-            default: return false
+            guard let field = schema.fields[key] else {
+                return "Unexpected field. Allowed: " + schema.fields.keys.sorted().prefix(24).joined(separator: ", ")
             }
+            if let values = field.choices, !values.contains(value as? String ?? "") {
+                return "\(key) requires a listed choice."
+            }
+            let valid: Bool
+            switch field.type {
+            case "string": valid = (value as? String)?.utf8.contains(0) == false
+            case "boolean": valid = CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
+            case "integer", "number":
+                valid =
+                    value is NSNumber && CFGetTypeID(value as CFTypeRef) != CFBooleanGetTypeID()
+                    && (field.type != "integer" || value is Int)
+            case "array":
+                if field.stringItems {
+                    guard let items = value as? [String], items.allSatisfy({ !$0.utf8.contains(0) }) else {
+                        return "\(key) requires an array of strings."
+                    }
+                }
+                valid = value is [Any]
+            case "object": valid = value is Object
+            default: valid = false
+            }
+            if !valid { return "\(key) requires type \(field.type ?? "unknown")." }
         }
-        return true
+        return nil
     }
 }

@@ -66,6 +66,8 @@ package enum SkydiveRequest: Codable, Sendable {
     case vision(UUID, screenshots: Bool)
     /// Transient front-window observations. A nil value invalidates the previous surface.
     case context(UUID, epoch: UInt64, value: SkydiveScreenContext?)
+    /// A read-only snapshot reserved for a possible next command. Never a tool completion.
+    case preparedControls(UUID, epoch: UInt64, command: UUID, text: String)
     case audio(UUID, epoch: UInt64, pcm: Data)
     /// Replace a stalled recognizer without cancelling or replaying a desktop turn.
     case restartSpeech(UUID, epoch: UInt64)
@@ -132,6 +134,8 @@ package enum SkydiveEvent: Codable, Sendable {
     case listening(UUID, epoch: UInt64)
     case audioProgress(UUID, epoch: UInt64)
     case began(UUID, epoch: UInt64, command: UUID)
+    /// Only a later began with the same command can activate the reserved references.
+    case prepareControls(UUID, epoch: UInt64, command: UUID, focus: UUID)
     case transcribing(UUID, epoch: UInt64, text: String)
     /// One finalized utterance, independent of the command queue and model acknowledgements.
     case transcribed(UUID, epoch: UInt64, text: String)
@@ -245,8 +249,10 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     /// Optional preview pixel space. Consumed by the desktop before it calls MCP.
     package var frameID: String?
     package let arguments: Data?
-    /// A continuation may type only into the surface that received the input verb.
+    /// Bind a continuation or a post-input observation to its original focus.
     package let focusID: UUID?
+    /// Optional inline feedback has a shorter AX deadline than a requested inspection.
+    package static let receiptSnapshot = Data(#"{"timeout_ms":450}"#.utf8)
     /// Issued by the session, never by a model. The desktop binds it to one focused window.
     package let continuousID: UUID?
     package static let readOnlyTools: Set<String> = [

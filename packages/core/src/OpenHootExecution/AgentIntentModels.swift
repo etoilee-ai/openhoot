@@ -256,9 +256,9 @@ package final class AgentIntentModels {
 
     /// Use the existing listening turn only. A transport failure is ambiguous, so the caller
     /// may queue a separate turn only on an explicit rejection or when there was no target.
-    package func steerSkydive(_ text: String) async throws -> Bool {
+    package func steerSkydive(_ text: String, context: String? = nil) async throws -> Bool {
         guard !closed, let client = skydive.client else { return false }
-        return try await client.steerSkydive(text)
+        return try await client.steerSkydive(text, context: context)
     }
 
     /// Observation can borrow an already warm process, but can never create or replace a main thread.

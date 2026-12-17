@@ -35,8 +35,9 @@ final class SkydivePointerTargets {
         pending = nil
     }
 
-    func reset() {
+    func reset(restoring targets: [String: CGPoint] = [:]) {
         clearObservation()
+        points = targets
         windows.removeAll()
         inFlight = false
         destination = nil

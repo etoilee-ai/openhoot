@@ -307,7 +307,7 @@ package final class SkydiveLiveObserver {
         let id = contextID
         guard monitor != nil, visual, !Task.isCancelled, let focus, !focus.secure, focus.pid == window.pid,
             let anchor = focus.anchor, let area = await SkydiveWorkspaceImage.area(in: window, anchor: anchor),
-            id == contextID, let frame = await frames.feedback(after: .now, requireUpdate: true),
+            id == contextID, let frame = await frames.feedback(after: .now, for: .screenshot),
             id == contextID, frame.pid == window.pid, frame.windowID == window.id, frame.bounds == window.bounds,
             frame.capturedAt > contextSince,
             let image = await encodeRead(frame, area: area),
@@ -325,8 +325,22 @@ package final class SkydiveLiveObserver {
     ) async -> SkydiveActionPreview? {
         guard monitor != nil, visual, !Task.isCancelled else { return nil }
         let candidate: SkydiveLiveFrames.Frame?
+        var located: SkydiveWorkspaceImage.Area?
+        let initialFocus = contextID
         if let returnedAt, let since, returnedAt >= since {
-            candidate = await frames.feedback(after: returnedAt)
+            // Locate the original document while the stream collects the next
+            // frame. This work counts against the same one-frame wait budget.
+            candidate = await frames.feedback(after: returnedAt, for: .action) { window in
+                guard let origin else { return true }
+                guard window == origin.area.window, let focus, !focus.secure, let anchor = focus.anchor,
+                    window.pid == focus.pid, AXIsProcessTrusted(), window == SkydiveLiveFrames.front()
+                else { return false }
+                located = await SkydiveWorkspaceImage.area(in: window, anchor: anchor)
+                return located == nil || located == origin.area
+            }
+            // A click can move focus within a document. Only a new focus
+            // warrants locating the area again with the new AX anchor.
+            if origin != nil, initialFocus == contextID, located == nil { return nil }
         } else {
             candidate = frames.latest()
         }
@@ -334,7 +348,8 @@ package final class SkydiveLiveObserver {
         guard let frame = candidate, let focus, !focus.secure, let anchor = focus.anchor,
             frame.pid == focus.pid, origin == nil || origin?.title == focus.title,
             frame.capturedAt > (origin == nil ? max(contextSince, since ?? contextSince) : since ?? contextSince),
-            let preview = await receiptPreview(frame, anchor: anchor, since: since, origin: origin),
+            let preview = await receiptPreview(
+                frame, anchor: anchor, since: since, origin: origin, located: initialFocus == id ? located : nil),
             contextID == id, !Task.isCancelled, valid(frame)
         else { return nil }
         let bounds = preview.bounds
@@ -348,7 +363,7 @@ package final class SkydiveLiveObserver {
 
     private func receiptPreview(
         _ frame: SkydiveLiveFrames.Frame, anchor: SkydiveFocusContext.Anchor, since: ContinuousClock.Instant?,
-        origin: PreviewOrigin?
+        origin: PreviewOrigin?, located: SkydiveWorkspaceImage.Area?
     ) async -> SkydiveWorkspaceImage.Preview? {
         // Never use a speculative frame to verify a write. A plain snapshot
         // may consume it only after a fresh AX and live-frame identity check.
@@ -361,7 +376,15 @@ package final class SkydiveLiveObserver {
             clearPreparation()
             return prepared.preview
         }
-        return await SkydiveWorkspaceImage.crop(frame, anchor: anchor, matching: origin?.area)
+        let window = SkydiveLiveFrames.Window(pid: frame.pid, id: frame.windowID, bounds: frame.bounds)
+        guard !Task.isCancelled, AXIsProcessTrusted(), window == SkydiveLiveFrames.front() else { return nil }
+        let document = if let located { located } else { await SkydiveWorkspaceImage.area(in: window, anchor: anchor) }
+        guard let document, document.window == window, origin == nil || origin?.area == document,
+            let result = await SkydiveWorkspaceImage.encode(frame, bounds: document.bounds),
+            await SkydiveWorkspaceImage.area(in: window, anchor: anchor) == document,
+            !Task.isCancelled, window == SkydiveLiveFrames.front()
+        else { return nil }
+        return result
     }
 
     private func snapshot() -> SkydiveScreenContext? {

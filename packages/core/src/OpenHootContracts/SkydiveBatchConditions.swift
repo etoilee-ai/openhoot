@@ -25,45 +25,17 @@ struct SkydiveBatchConditions: Sendable {
         self.fields = fields.compactMapValues { $0["type"] as? String }
     }
 
-    func schema(after: Bool) -> Object {
-        let keys = Self.modes + ["predicate", "action", "value", "window_id", "app", "timeout"]
-        var options: [String: Object] = fields.filter { keys.contains($0.key) && (after || $0.key != "event") }
-            .mapValues { ["type": $0] }
-        options["timeout"] = ["type": "integer", "minimum": 1, "maximum": 5000, "default": 800]
-        options["predicate"]?["enum"] = Self.predicates
-        options["action"]?["enum"] = ["click", "type", "set-value", "clear"]
-        options["event"]?["enum"] = Self.events
-        options["surface"]?["enum"] = ["popover", "sheet", "alert", "menu", "any"]
-        let timing = after ? "after" : "before"
-        let event = after ? " An event checks a change during this operation. Focus events refer to windows." : ""
-        return [
-            "type": "object", "properties": options, "additionalProperties": false,
-            "description": """
-            Optional native condition \(timing) this step. Use one of element (observed ref with optional predicate), \
-            text, window title or surface. A failed check stops remaining steps. Timeout in ms.\(event)
-            """,
-        ]
+    var help: String {
+        let modes = Self.modes.filter { fields[$0] != nil }.joined(separator: "|")
+        var text =
+            " Named fields can include before/after guards. Each adds one wait requiring stop_on_error. "
+            + "Use one of \(modes) and optional timeout 1–5000 ms."
+        if fields["predicate"] != nil { text += " Element predicates: " + Self.predicates.joined(separator: "|") + "." }
+        if fields["event"] != nil { text += " Events (after only): " + Self.events.joined(separator: "|") + "." }
+        return text
     }
 
-    func expand(_ steps: [Object]) -> [Object]? {
-        var output = [Object]()
-        for var step in steps {
-            if let before = step.removeValue(forKey: "before") {
-                guard let wait = condition(before, after: false) else { return nil }
-                output.append(wait)
-            }
-            let after = step.removeValue(forKey: "after")
-            output.append(step)
-            if let after {
-                guard let wait = condition(after, after: true) else { return nil }
-                output.append(wait)
-            }
-            guard output.count <= 64 else { return nil }
-        }
-        return output
-    }
-
-    private func condition(_ input: Any, after: Bool) -> Object? {
+    func condition(_ input: Any, after: Bool) -> Object? {
         guard var args = input as? Object else { return nil }
         let modes = Self.modes.filter { args[$0] != nil }
         guard modes.count == 1, let mode = modes.first, let name = args[mode] as? String,
@@ -98,6 +70,6 @@ struct SkydiveBatchConditions: Sendable {
             args["timeout"] = 800
         }
         // All native field types and availability are checked again on both sides.
-        return ["command": "wait", "args": args]
+        return args
     }
 }

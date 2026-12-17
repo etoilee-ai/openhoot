@@ -51,9 +51,15 @@ struct SkydiveBatchConditionsTests {
             ],
             ["command": "snapshot"],
         ]
+        let compact = Data(
+            #"""
+            {"commands_json":[["click",{"ref_id":"@abc:e1","before":{"element":"@abc:e1","predicate":"enabled"},
+             "after":{"event":"window-opened","timeout":1250}}],["snapshot"]]}
+            """#.utf8)
         for string in [true, false] {
             let input = try encode(proposal, string: string)
             let data = try #require(catalog.wireArguments("desktop_batch", arguments: input))
+            #expect(catalog.wireArguments("desktop_batch", arguments: compact) == data)
             #expect(catalog.accepts("desktop_batch", arguments: data))
             #expect(catalog.wireArguments("desktop_batch", arguments: data) == data)
             let body = try #require(JSONSerialization.jsonObject(with: data) as? Object)
@@ -89,6 +95,10 @@ struct SkydiveBatchConditionsTests {
         for bad in invalid {
             let proposal = try encode([["command": "click", "before": bad]])
             #expect(catalog.wireArguments("desktop_batch", arguments: proposal) == nil)
+            let compact = try JSONSerialization.data(withJSONObject: [
+                "commands_json": [["click", ["before": bad]] as [Any]]
+            ])
+            #expect(catalog.wireArguments("desktop_batch", arguments: compact) == nil)
         }
         let oversized = try encode(Array(repeating: step, count: 33))
         #expect(catalog.wireArguments("desktop_batch", arguments: oversized) == nil)
@@ -96,6 +106,25 @@ struct SkydiveBatchConditionsTests {
         let input = try encode([step])
         #expect(old.wireArguments("desktop_batch", arguments: input) == nil)
         #expect(!String(decoding: old.nativeDefinitions, as: UTF8.self).contains(#""before""#))
+    }
+
+    @Test func rejectionPointsToTheSubmittedStepEvenAfterEarlierWaits() throws {
+        let catalog = try catalog()
+        let guarded: Object = [
+            "command": "click", "before": ["text": "Ready"], "after": ["event": "window-opened"],
+        ]
+        for (step, path) in [
+            (["command": "click", "args": ["ref_id": 1]] as Object, "args"),
+            (["command": "click", "before": ["event": "window-opened"]], "before"),
+            (["command": "click", "after": ["text": "Ready", "timeout": 0] as Object], "after"),
+        ] {
+            let data = try encode([guarded, step])
+            #expect(catalog.wireArguments("desktop_batch", arguments: data) == nil)
+            #expect(catalog.batchRejection(data)?.contains("commands_json[1].\(path)") == true)
+        }
+        let encoded = try encode([guarded], string: true)
+        #expect(!catalog.accepts("desktop_batch", arguments: encoded))
+        #expect(catalog.batchRejection(encoded) == nil)
     }
 
     @Test func changingTheConditionTimeoutCannotReplayAWrite() throws {

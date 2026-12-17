@@ -59,6 +59,39 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertThrowsError(try tools.parse("desktop_example", data: Data("{}".utf8)))
     }
 
+    func testSharedCatalogHelpPreservesEverySignatureAndDistinctWarnings() throws {
+        typealias Object = [String: Any]
+        let names = ["desktop_click", "desktop_double_click", "desktop_find"]
+        let entries: [Object] = names.map { name in
+            let help = name == "desktop_find" ? "Traversal deadline" : "Ref wait"
+            let properties: [String: Object] = [
+                "timeout_ms": ["type": "integer", "default": 800, "description": help],
+                "force": ["type": "boolean", "description": "Overrides a safety check"],
+            ]
+            return [
+                "name": name,
+                "description": "agent-desktop " + name.dropFirst(8).replacingOccurrences(of: "_", with: " ")
+                    + ": Native operation",
+                "inputSchema": ["type": "object", "properties": properties, "required": ["timeout_ms"]] as Object,
+            ]
+        }
+        let tools = try SkydiveTools(catalog: JSONSerialization.data(withJSONObject: entries))
+        let definitions = try SkydiveNativeTools(tools.plannerDefinitions).definitions
+        XCTAssertEqual(definitions.compactMap { $0["name"] as? String }, names)
+        var help = [String]()
+        for tool in definitions {
+            XCTAssertEqual(tool["description"] as? String, "Native operation")
+            let schema = try XCTUnwrap(tool["inputSchema"] as? Object)
+            XCTAssertEqual(schema["required"] as? [String], ["timeout_ms"])
+            let properties = try XCTUnwrap(schema["properties"] as? [String: Object])
+            XCTAssertEqual(properties["timeout_ms"]?["type"] as? String, "integer")
+            XCTAssertEqual(properties["timeout_ms"]?["default"] as? Int, 800)
+            XCTAssertEqual(properties["force"]?["description"] as? String, "Overrides a safety check")
+            if let text = properties["timeout_ms"]?["description"] as? String { help.append(text) }
+        }
+        XCTAssertEqual(help, ["Ref wait", "Traversal deadline"])
+    }
+
     private func batchTools(previewCoordinates: Bool = false) throws -> SkydiveTools {
         let names = [
             "desktop_batch", "desktop_version", "desktop_mouse_move", "desktop_screenshot", "desktop_session_start",
@@ -139,12 +172,13 @@ final class SkydiveContractTests: XCTestCase {
             let properties = try XCTUnwrap(parameters["properties"] as? [String: Object])
             return try XCTUnwrap(properties["commands_json"])
         }
-        let shapes = try XCTUnwrap(try parameter(tools.plannerDefinitions)["anyOf"] as? [Object])
-        XCTAssertEqual(shapes.compactMap { $0["type"] as? String }, ["array", "string"])
-        let entry = try XCTUnwrap(shapes.first?["items"] as? Object)
-        let fields = try XCTUnwrap(entry["properties"] as? [String: Object])
-        XCTAssertEqual(fields["command"]?["enum"] as? [String], ["mouse-move", "version"])
-        XCTAssertEqual(fields["args"]?["type"] as? String, "object")
+        let commands = try parameter(tools.plannerDefinitions)
+        XCTAssertEqual(commands["type"] as? String, "array")
+        let entry = try XCTUnwrap(commands["items"] as? Object)
+        XCTAssertEqual(entry["type"] as? String, "array")
+        let help = try XCTUnwrap(commands["description"] as? String)
+        XCTAssertTrue(help.contains("mouse-move(xy)") && help.contains("version"))
+        XCTAssertFalse(help.contains("screenshot") || help.contains("permissions") || help.contains("session"))
 
         let steps = #"[{"command":"version"},{"command":"mouse-move","args":{"xy":"7,11"}}]"#
         let input = Data(#"{"commands_json":\#(steps),"stop_on_error":true}"#.utf8)
@@ -159,17 +193,75 @@ final class SkydiveContractTests: XCTestCase {
             try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? NSArray,
             try JSONSerialization.jsonObject(with: Data(steps.utf8)) as? NSArray)
         XCTAssertEqual(try tools.parse("desktop_batch", data: wire).arguments, wire)
+        let compact = Data(#"{"commands_json":[["version"],["mouse-move","7,11"]],"stop_on_error":true}"#.utf8)
+        XCTAssertLessThan(compact.count, input.count)
+        XCTAssertEqual(try tools.parse("desktop_batch", data: compact).arguments, wire)
+        XCTAssertFalse(try XCTUnwrap(tools.catalog).accepts("desktop_batch", arguments: compact))
+    }
+
+    func testCompactStepsUseCatalogFieldsAndCannotBypassNativeValidation() throws {
+        let catalog = Data(
+            #"""
+            [{"name":"desktop_batch","description":"batch","inputSchema":{"type":"object","properties":{
+                "commands_json":{"type":"string"}},"required":["commands_json"]}},
+             {"name":"desktop_type","description":"edit","inputSchema":{"type":"object","properties":{
+                "ref_id":{"type":"string"},"text":{"type":"string"}},"required":["ref_id"]}},
+             {"name":"desktop_select","description":"select","inputSchema":{"type":"object","properties":{
+                "value":{"type":"string"},"ref_id":{"type":"string"}},"required":["ref_id","value"]}}]
+            """#.utf8)
+        let tools = try SkydiveTools(catalog: catalog)
+        let steps = Data(#"{"commands_json":[["type","@a:e1","💬\n\"literal\""],["select","@a:e2",""] ]}"#.utf8)
+        let native = Data(
+            #"""
+            {"commands_json":[{"command":"type","args":{"ref_id":"@a:e1","text":"💬\n\"literal\""}},
+              {"command":"select","args":{"ref_id":"@a:e2","value":""}}]}
+            """#.utf8)
+        XCTAssertEqual(
+            try tools.parse("desktop_batch", data: steps).arguments,
+            try tools.parse("desktop_batch", data: native).arguments)
+        for invalid in [
+            #"["type","@a:e1"]"#, #"["type","@a:e1",true]"#, #"["type",{"ref_id":"@a:e1"},"more"]"#,
+            #"["select","@a:e1",{}]"#, #"["type",{"ref_id":"@a:e1","other":"private"}]"#,
+            #"["screenshot"]"#, #"["unknown"]"#, #"["batch"]"#, #"[]"#,
+        ] {
+            let input = Data(#"{"commands_json":[\#(invalid)]}"#.utf8)
+            XCTAssertThrowsError(try tools.parse("desktop_batch", data: input))
+            XCTAssertFalse(tools.rejection("desktop_batch", data: input).contains("private"))
+        }
+    }
+
+    func testBatchDiagnosticsUseOnlyKnownFieldsAndOriginalIndices() throws {
+        let tools = try batchTools(previewCoordinates: true)
+        for (invalid, expected) in [
+            (#"{"command":"mouse-move","args":{"xy":123}}"#, "xy requires type string"),
+            (#"{"command":"mouse-move","args":{"private":"secret"}}"#, "Missing xy"),
+            (#"{"command":"mouse-move","args":{"xy":"1,2","private":"secret"}}"#, "Allowed: xy"),
+            (#"{"command":"desktop_mouse_move"}"#, "without desktop_"),
+            (#"{"command":"mouse-move","xy":"secret"}"#, "inside args"),
+        ] {
+            let steps = #"[{"command":"version"},\#(invalid)]"#
+            let string = try JSONSerialization.data(withJSONObject: ["commands_json": steps])
+            let array = Data(#"{"commands_json":\#(steps),"frame_id":"ab0011223344"}"#.utf8)
+            for data in [array, string] {
+                XCTAssertThrowsError(try tools.parse("desktop_batch", data: data))
+                let error = tools.rejection("desktop_batch", data: data)
+                XCTAssertTrue(error.contains("commands_json[1]") && error.contains(expected), error)
+                XCTAssertFalse(error.contains("private") || error.contains("secret") || error.contains("ab0011223344"))
+            }
+        }
     }
 
     func testBatchRejectsInvalidStepsInBothRepresentations() throws {
         let tools = try batchTools()
-        for value in [
+        let invalidSteps: [String] = [
             "[]", #"[{"command":"batch"}]"#, #"[{"command":"screenshot"}]"#, #"[{"command":"unknown"}]"#,
             #"[{"command":"session-start"}]"#, #"[{"command":"version","session":"other"}]"#,
             #"[{"command":"mouse-move","args":{"xy":false}}]"#, #"[{"command":"mouse-move"}]"#,
             #"[{"command":"version","args":{"screenshots":true}}]"#,
             "[" + Array(repeating: #"{"command":"version"}"#, count: 65).joined(separator: ",") + "]",
-        ] {
+            "[" + Array(repeating: #"["version"]"#, count: 65).joined(separator: ",") + "]",
+        ]
+        for value in invalidSteps {
             let structured = Data(#"{"commands_json":\#(value)}"#.utf8)
             let string = try JSONSerialization.data(withJSONObject: ["commands_json": value])
             XCTAssertThrowsError(try tools.parse("desktop_batch", data: structured))
@@ -179,6 +271,9 @@ final class SkydiveContractTests: XCTestCase {
         let data = Data(#"{"commands_json":[{"command":"mouse-move","args":{"xy":"\#(escaped)"}}]}"#.utf8)
         XCTAssertLessThan(data.count, 16_384)
         XCTAssertThrowsError(try tools.parse("desktop_batch", data: data))
+        let compact = Data(#"{"commands_json":[["mouse-move","\#(escaped)"]]}"#.utf8)
+        XCTAssertLessThan(compact.count, 16_384)
+        XCTAssertThrowsError(try tools.parse("desktop_batch", data: compact))
     }
 
     func testReasoningEffortDefaultsToLowAndRejectsUnsupportedValues() throws {

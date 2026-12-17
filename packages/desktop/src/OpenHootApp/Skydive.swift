@@ -27,16 +27,16 @@ final class SkydiveRuntime {
     let pointer = SkydivePointerOverlay()
     var discovery: Task<Void, Never>?
 
-    func revoke() {
+    func revoke(adopting command: UUID? = nil) {
         screenshotRequested = false
-        command = nil
+        self.command = nil
         action?.cancel()
         action = nil
         seen.removeAll()
         live = nil
         server.client.willCall = nil
         server.client.onPointer = nil
-        server.resetTurn()
+        server.resetTurn(adopting: command)
     }
 }
 
@@ -428,6 +428,18 @@ extension AppController {
             if !text.isEmpty { runtime.audioMonitor.receivedSpeechEvent() }
             runtime.server.live.preview(text)
             state.transcribing(text)
+        case .prepareControls(let id, let epoch, let command, let focus)
+        where id == runtime.session && epoch == runtime.epoch && state.usesCodexObserver && runtime.command == nil:
+            // Keep speculative reads out of the active tool slot. A new turn retires
+            // the result without cancelling the shared MCP transport.
+            Task { [weak self] in
+                guard let self, runtime.session == id, runtime.epoch == epoch, runtime.command == nil,
+                    state.usesCodexObserver,
+                    let text = await runtime.server.prepareControls(command: command, focus: focus),
+                    runtime.session == id, runtime.epoch == epoch, runtime.command == nil, state.usesCodexObserver
+                else { return }
+                client.send(.skydive(.preparedControls(id, epoch: epoch, command: command, text: text)))
+            }
         case .transcribed(let id, let epoch, let text) where id == runtime.session && epoch == runtime.epoch:
             runtime.audioMonitor.receivedSpeechEvent()
             state.transcribed(text)
@@ -437,7 +449,7 @@ extension AppController {
         case .began(let id, let epoch, let command) where id == runtime.session && epoch == runtime.epoch:
             if runtime.command != nil { state.interrupt(.superseded) }
             if state.restoringSpeech { skydiveAudioResumed(id, epoch: epoch) }
-            runtime.revoke()
+            runtime.revoke(adopting: state.usesCodexObserver ? command : nil)
             state.resetStatus()
             runtime.command = command
             state.chat.commandID = command
@@ -445,7 +457,9 @@ extension AppController {
             state.phase = .understanding
         case .recognized(let id, let command, let text) where id == runtime.session && command == runtime.command:
             state.associateSpeech(text)
-            if let context = runtime.server.live.current { runtime.live?.observedApp(context.app) }
+            if let context = runtime.server.live.current {
+                runtime.live?.observedApp(context.app, preparedControls: runtime.server.adoptedPreparedControls)
+            }
         case .inference(let id, let command, let model) where id == runtime.session && command == runtime.command:
             state.showInference(model)
             runtime.live?.begin(model)

@@ -50,4 +50,22 @@ struct SkydivePerceptionTests {
         state.update(nil)
         #expect(state.prompt("Next") == "Next")
     }
+
+    @Test func longSpeechOnlyRefreshesExpiredControlsWhenNewWordsMatch() throws {
+        let state = SkydivePerception()
+        state.update(view(["Next"], ["button"]))
+        state.prepare("Please")
+        let first = try #require(state.reserveSnapshot())
+        state.receiveSnapshot("@a:e1 button Next", for: first.command)
+        state.prepare("Please press", at: first.expires)
+        #expect(state.reserveSnapshot() == nil)
+        state.prepare("Please press Next", at: first.expires)
+        let fresh = try #require(state.reserveSnapshot())
+        #expect(fresh.command != first.command)
+        state.receiveSnapshot("@a:e1 button Next", for: first.command)
+        state.receiveSnapshot("@b:e2 button Next", for: fresh.command)
+        state.prepare("Please press Next", at: fresh.expires)
+        #expect(state.reserveSnapshot() == nil)
+        #expect(state.takeSnapshot(for: "Press Next")?.text == "@b:e2 button Next")
+    }
 }

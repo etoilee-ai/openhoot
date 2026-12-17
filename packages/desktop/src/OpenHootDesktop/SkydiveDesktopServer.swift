@@ -9,8 +9,11 @@ package final class SkydiveDesktopServer {
     private var descriptors: Data?
     private var catalog: SkydiveMCPCatalog?
     private var observed: SkydiveMCPControls?
+    package var adoptedPreparedControls: Bool { observed?.reservation != nil }
+    private var preparing = false
+    private var prepared: SkydiveMCPControls?
     private var observationFocus: UUID?
-    private var focusRecoveryWindow: SkydiveLiveFrames.Window?
+    private var inspectionWindow: SkydiveLiveFrames.Window?
     private var targetRevision = UUID()
     private var controlPoints: SkydiveObservedPoints?
     private struct LastInput {
@@ -74,7 +77,7 @@ package final class SkydiveDesktopServer {
 
     private func invalidateScreenshotPoints() {
         targetRevision = UUID()
-        focusRecoveryWindow = nil
+        inspectionWindow = nil
         target = nil
         observationFocus = nil
         capture.invalidatePoints()
@@ -99,11 +102,43 @@ package final class SkydiveDesktopServer {
         return data
     }
 
-    package func resetTurn() {
-        client.resetPointerTargets()
+    /// A speech draft may read only the original foreground window. Never replace
+    /// active refs, wait for the read at an endpoint or cancel the shared client.
+    package func prepareControls(command: UUID, focus: UUID) async -> String? {
+        guard !preparing, let surface = live.current, surface.id == focus, surface.focus != nil,
+            !surface.controls.isEmpty, let window = SkydiveLiveFrames.front(),
+            let arguments = try? JSONSerialization.data(withJSONObject: [
+                "window_id": "w-\(window.id)", "timeout_ms": 450, "include_bounds": true,
+            ]), catalog?.accepts("desktop_snapshot", arguments: arguments) == true
+        else { return nil }
+        preparing = true
+        defer { preparing = false }
+        prepared = nil
+        let revision = targetRevision
+        let reservation = SkydiveMCPControls.Reservation(command: command, focus: focus)
+        guard await live.matches(focus), revision == targetRevision, SkydiveLiveFrames.isFront(window),
+            let bytes = try? await client.call("desktop_snapshot", arguments: arguments),
+            revision == targetRevision, live.current == surface
+        else { return nil }
+        let result = await Task.detached(priority: .userInitiated) {
+            try? SkydiveMCPControls(
+                bytes, command: "snapshot", pid: window.pid, frontWindow: window, reservation: reservation)
+        }.value
+        guard let result, result.targets?.window == window, !result.labels.isEmpty,
+            case .verified(let text) = result.outcome, text.utf8.count <= 16 * 1024,
+            await live.matches(focus), revision == targetRevision, live.current == surface,
+            reservation.matches(command, focus: focus), SkydiveLiveFrames.isFront(window)
+        else { return nil }
+        prepared = result
+        return text
+    }
+
+    package func resetTurn(adopting command: UUID? = nil) {
+        let candidate = prepared
+        prepared = nil
         targetRevision = UUID()
         observationFocus = nil
-        focusRecoveryWindow = nil
+        inspectionWindow = nil
         lastInput = nil
         observed = nil
         controlPoints = nil
@@ -111,6 +146,14 @@ package final class SkydiveDesktopServer {
         target = nil
         returnedAt = nil
         capture.resetTurn()
+        if let command, let candidate, candidate.reservation?.matches(command, focus: live.current?.id) == true,
+            let window = candidate.targets?.window, SkydiveLiveFrames.isFront(window)
+        {
+            observed = candidate
+            controlPoints = candidate.targets
+            observationFocus = candidate.reservation?.focus
+        }
+        client.resetPointerTargets(observed?.pointerTargets ?? [:])
     }
 
     package func close() {
@@ -172,8 +215,8 @@ package final class SkydiveDesktopServer {
         guard !Task.isCancelled, isCurrent() else { return .blocked(L10n.text("已取消", "Cancelled.")) }
         returnedAt = nil
         let name = action.target
-        let recovery = focusRecoveryWindow
-        focusRecoveryWindow = nil
+        let recovery = inspectionWindow
+        inspectionWindow = nil
         let observing = name == "desktop_find" || name == "desktop_snapshot"
         let previous = observed
         // A new observation supersedes the old target even when the new read times out or fails.
@@ -193,13 +236,13 @@ package final class SkydiveDesktopServer {
         guard let input = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             var fields = Self.checked(name, fields: input)
         else { return invalid }
-        // A focus receipt can request one follow-up observation. Bind it to
-        // the exact original window, even when another window has the same title.
+        // Bind the follow-up read to the exact original window, even when another window has its title.
         let boundRead = action.focusID != nil && name == "desktop_snapshot"
         if boundRead {
-            guard let recovery, fields.isEmpty, live.current?.id == action.focusID,
+            guard let recovery, fields.isEmpty || data == SkydiveAction.receiptSnapshot,
+                live.current?.id == action.focusID,
                 SkydiveLiveFrames.isFront(recovery)
-            else { return .blocked("Foreground changed or unavailable after focus.") }
+            else { return .blocked("Foreground changed or unavailable.") }
             fields["window_id"] = "w-\(recovery.id)"
         }
         if name == "desktop_snapshot" || name == "desktop_screenshot" { target = nil }
@@ -307,6 +350,9 @@ package final class SkydiveDesktopServer {
         let referenced = references.all
         guard referenced.allSatisfy({ previous?.labels[$0] != nil && pid != nil && pid == previous?.pid }) else {
             // No MCP call has been sent. A fresh observation can safely replace the target.
+            if fields["ref_id"] != nil, let window = previous?.targets?.window ?? recovery, window.pid == pid {
+                inspectionWindow = window
+            }
             return .retryableObservation(MCPRefusal.staleRef.rawValue + " " + MCPRefusal.staleRef.message)
         }
         if let previous, !previous.nonTextControls.isDisjoint(with: references.typing) {
@@ -328,20 +374,29 @@ package final class SkydiveDesktopServer {
         let source = live.current?.id
         let sameScope = source != nil && source == observationFocus
         var focusedEditor = false
-        if let previous, let editor = previous.focusedEditor, references.typing.contains(editor),
-            observationFocus != nil
+        let typing = previous?.focusedEditor.map { references.typing.contains($0) } == true
+        if let previous,
+            (typing && observationFocus != nil)
+                || (previous.reservation != nil && (!referenced.isEmpty || !read && activation == nil))
         {
             guard let source, sameScope, await live.matches(source), source == observationFocus,
                 previous.targets?.fresh(in: SkydiveLiveFrames.front()) == true, !Task.isCancelled
-            else { return .retryableObservation("Focus changed. No text was sent.") }
+            else { return .retryableObservation("Focus or window changed. No input delivered.") }
             let role = live.current?.focus?.split(separator: " ").first
             focusedEditor =
-                name == "desktop_type" && action.continuousID == nil && action.focusID == nil
+                typing && name == "desktop_type" && action.continuousID == nil && action.focusID == nil
                 && (role == "text_field" || role == "search_field")
         }
-        let inputWindow =
-            !read && source != nil && !referenced.isEmpty && name != "desktop_batch"
-            ? previous?.targets?.window ?? SkydiveLiveFrames.front() : nil
+        // Reuse the window already measured for this input whenever possible.
+        // Never derive the scope of a follow-up from the window open *after* dispatch.
+        let inputWindow: SkydiveLiveFrames.Window?
+        if read || local || source == nil || activation != nil {
+            inputWindow = nil
+        } else if !referenced.isEmpty, let window = previous?.targets?.window {
+            inputWindow = window
+        } else {
+            inputWindow = pathWindow ?? baseline?.before.window ?? SkydiveLiveFrames.front()
+        }
         var consumed: UUID?
         func recordInput(_ outcome: SkydiveOutcome) -> SkydiveOutcome {
             if consumed == targetRevision, isCurrent(), !Task.isCancelled {
@@ -383,7 +438,7 @@ package final class SkydiveDesktopServer {
                 observed = nil
             }
             if let paths, let window = pathWindow {
-                return await perform(paths, in: window, baseline: baseline)
+                return recordInput(await perform(paths, in: window, baseline: baseline))
             }
             let bytes = try await client.call(name, arguments: args, focusedEditor: focusedEditor)
             returnedAt = .now
@@ -446,7 +501,7 @@ package final class SkydiveDesktopServer {
                 }.value
                 guard let observation = reply.observation, let front, !Task.isCancelled, isCurrent(),
                     consumed == targetRevision, returnedAt == receiptTime
-                else { return reply.receipt }
+                else { return recordInput(reply.receipt) }
                 // A final native snapshot can reveal a newly focused field. Confirm
                 // it under the current focus lease, never the one before the batch.
                 var snapshotFocus: UUID?
@@ -506,8 +561,16 @@ package final class SkydiveDesktopServer {
         window: SkydiveLiveFrames.Window?, emptyEditor: UUID?
     ) {
         if case .focusOnly = outcome {
-            focusRecoveryWindow = window
+            inspectionWindow = window
             return
+        }
+        if let window, window.pid == pid {
+            switch outcome {
+            case .delivered: inspectionWindow = window
+            case .retryableObservation:
+                if fields["ref_id"] != nil { inspectionWindow = window }
+            default: break
+            }
         }
         guard let pid, name == "desktop_type" || name == "desktop_set_value",
             let text = (fields["text"] ?? fields["value"]) as? String, !text.isEmpty
@@ -517,7 +580,7 @@ package final class SkydiveDesktopServer {
             lastInput = LastInput(pid: pid, text: text, window: window)
         case .partialInput, .uncertain:
             guard name == "desktop_type", let window, window.pid == pid else { return }
-            focusRecoveryWindow = window
+            inspectionWindow = window
             guard fields["interval_ms"] == nil, text.rangeOfCharacter(from: .controlCharacters) == nil else { return }
             let pending = emptyEditor == live.current?.id ? emptyEditor : nil
             if case .uncertain = outcome, pending == nil { return }
@@ -701,11 +764,23 @@ package final class SkydiveDesktopServer {
 
 /// A new result owns exactly the references shown to the model. Never combine two snapshots.
 struct SkydiveMCPControls: Sendable {
+    struct Reservation: Sendable {
+        let command: UUID
+        let focus: UUID
+        let created = ContinuousClock.now
+
+        func matches(_ command: UUID, focus: UUID?, now: ContinuousClock.Instant = .now) -> Bool {
+            self.command == command && self.focus == focus && now < created + .seconds(2)
+        }
+    }
+
     private enum Priority: Int, CaseIterable {
         case focused, selected, editorInsideFocus, insideFocus, editor, other
     }
 
     let pid: pid_t?
+    let reservation: Reservation?
+    private(set) var pointerTargets = [String: CGPoint]()
     let outcome: SkydiveOutcome
     private(set) var targets: SkydiveObservedPoints?
     private(set) var samples: SkydiveLayout.Samples?
@@ -741,9 +816,10 @@ struct SkydiveMCPControls: Sendable {
 
     init(
         _ bytes: Data, command: String, pid: pid_t?, single: Bool = false, expectedInput: String? = nil,
-        frontWindow: SkydiveLiveFrames.Window? = nil
+        frontWindow: SkydiveLiveFrames.Window? = nil, reservation: Reservation? = nil
     ) throws {
         self.pid = pid
+        self.reservation = reservation
         let observation: SkydiveObservation
         do {
             observation = try SkydiveObservation.decode(bytes, command: command, allowLimitedFind: true)
@@ -798,7 +874,9 @@ struct SkydiveMCPControls: Sendable {
         var repeatedLabels = Set<String>()
         var groups = [[Item]](repeating: [], count: Priority.allCases.count)
         let source = frontWindow.flatMap { observation.window?.id == "w-\($0.id)" && $0.pid == pid ? $0 : nil }
-        var layout = source.map { SkydiveLayout(window: $0) }
+        // Drafts expose only revocable references. Keep their positions local for
+        // pointer animation, even if focus changes before the first command.
+        var layout = reservation == nil ? source.map { SkydiveLayout(window: $0) } : nil
         var editorCount = 0
         var partial = observation.truncated == true
         while let (node, insideFocus, container) = stack.popLast() {
@@ -861,7 +939,6 @@ struct SkydiveMCPControls: Sendable {
             }
             header += "\n"
         }
-        var points = [CGPoint]()
         samples = layout?.samples
         let regions = layout?.summary ?? ""
         if !regions.isEmpty { header += regions + "\n" }
@@ -898,11 +975,9 @@ struct SkydiveMCPControls: Sendable {
                 }
             }
             var xy = ""
-            if let source, let point = node.screenPoint(in: source), let x = Int32(exactly: point.x),
-                let y = Int32(exactly: point.y)
-            {
+            let point = source.flatMap { node.screenPoint(in: $0) }
+            if reservation == nil, let point, let x = Int32(exactly: point.x), let y = Int32(exactly: point.y) {
                 xy = " [xy \(x),\(y)]"
-                points.append(point)
             }
             let line = "\(ref) \(node.role) \(label)\(scope)\(suffix)\(hints)\(readback)\(xy)"
             guard lines.count < 60, line.count + 1 <= remaining else {
@@ -918,8 +993,9 @@ struct SkydiveMCPControls: Sendable {
                 nonTextControls.insert(ref)
             }
             labels[ref] = label
+            pointerTargets[ref] = point
             if editorCount == 1, node.hasAny(["focused"]), ["textfield", "textarea", "combobox"].contains(node.role),
-                let source, node.screenPoint(in: source) != nil
+                point != nil
             {
                 focusedEditor = ref
                 if let value = node.value {
@@ -939,7 +1015,7 @@ struct SkydiveMCPControls: Sendable {
         }
         // The snapshot can identify a new front window even when none of its
         // exposed controls supplied an exact click center.
-        if let source { targets = SkydiveObservedPoints(window: source, points: points) }
+        if let source { targets = SkydiveObservedPoints(window: source, points: Array(pointerTargets.values)) }
         if partial { lines.append(notice) }
         outcome = .verified(header + lines.joined(separator: "\n"))
     }

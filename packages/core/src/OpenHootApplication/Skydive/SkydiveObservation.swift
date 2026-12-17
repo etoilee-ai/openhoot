@@ -12,6 +12,7 @@ final class SkydiveObservation {
     private var next = ContinuousClock.Instant.now
     private var worker: Task<Void, Never>?
     private var debouncingSurface = false
+    private var preparingRoles: [String]?
     private var surface: SkydiveScreenContext?
     private var revision = UUID()
     private var freshUntil = ContinuousClock.Instant.now
@@ -94,7 +95,8 @@ final class SkydiveObservation {
         // Neither input values nor local OCR participate in the observer's change detector.
         return .init(
             id: value.id, app: value.app, bundle: value.bundle, title: value.title,
-            focus: String(role), controls: value.controls)
+            focus: String(role), controls: value.controls,
+            controlRoles: value.controlRoles?.map { SkydivePerception.allowedRoles.contains($0) ? $0 : "other" })
     }
 
     func update(_ value: SkydiveScreenContext?, at now: ContinuousClock.Instant = .now) {
@@ -105,11 +107,26 @@ final class SkydiveObservation {
         guard latest != surface || (expired && latest != nil) else { return }
         surface = latest
         revision = UUID()
+        preparingRoles = nil
         summary = nil
         published = nil
         // A queued or in-flight image must never be associated with a different surface.
         goal = nil
         schedule()
+    }
+
+    /// Speech can advance a pending surface read. It never supplies words, queues
+    /// another read for the same revision or takes a slot from a visual check.
+    func speechStarted(matching roles: [String] = []) {
+        // The desktop publishes focus before scanning controls. Let the first
+        // labels arrive before spending the shared observation slot early.
+        guard let surface, surface.controlRoles != nil || !surface.controls.isEmpty, freshUntil > .now,
+            interpreted != revision, goal == nil
+        else { return }
+        let first = preparingRoles == nil
+        preparingRoles = roles.filter { SkydivePerception.allowedRoles.contains($0) }
+        guard first else { return }
+        expedite()
     }
 
     /// Reuse only a crop already approved for the main thread. Keep at most the latest
@@ -127,8 +144,12 @@ final class SkydiveObservation {
         if let goal, goal.objective == objective, goal.fingerprint == fingerprint { return }
         if criterion?.objective != objective { criterion = nil }
         goal = Goal(objective: objective, fingerprint: fingerprint, preview: preview)
-        // Final speech is already stable. Only interrupt a surface debounce, never a read
-        // in flight. Both kinds of work still share the same next permitted request time.
+        expedite()
+    }
+
+    /// Skip only the settling delay. Never interrupt an in-flight request or
+    /// bypass the rate limit shared by passive reads and visual checks.
+    private func expedite() {
         if debouncingSurface {
             worker?.cancel()
             worker = nil
@@ -192,7 +213,7 @@ final class SkydiveObservation {
             let awaitingSurface = goal?.preview == nil
             guard !awaitingSurface || interpreted != generation else { return }
             do {
-                let due = awaitingSurface ? max(.now + settle, next) : next
+                let due = awaitingSurface && preparingRoles == nil ? max(.now + settle, next) : next
                 debouncingSurface = due > next
                 try await Task.sleep(until: due, clock: .continuous)
                 try Task.checkCancellation()
@@ -222,7 +243,7 @@ final class SkydiveObservation {
                 } else {
                     guard awaitingSurface, generation == revision else { continue }
                     interpreted = generation
-                    guard let view = Self.observation(current, summary: nil) else { return }
+                    guard let view = Self.observation(current, summary: nil, preparing: preparingRoles) else { return }
                     input = view
                 }
                 next = .now + minimumInterval
@@ -239,7 +260,9 @@ final class SkydiveObservation {
                 } else if generation == revision, freshUntil > .now {
                     let parsed = try JSONDecoder().decode(Description.self, from: Data(output.utf8))
                     let text = parsed.description.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty, text.count <= 320 { summary = text }
+                    if !text.isEmpty, text.count <= 320, !text.utf8.contains(0) {
+                        summary = text
+                    }
                 }
             } catch {
                 // One failed interpretation never starts a retry loop or cancels the user's turn.
@@ -249,11 +272,15 @@ final class SkydiveObservation {
     }
 
     /// This data can explain the current application. Only host tool results confer live action targets.
-    private static func observation(_ current: SkydiveScreenContext, summary: String?) -> String? {
+    private static func observation(
+        _ current: SkydiveScreenContext, summary: String?, preparing: [String]? = nil
+    ) -> String? {
         var data: [String: Any] = ["app": current.app, "controls": current.controls]
+        data["controlRoles"] = current.controlRoles
         data["focus"] = current.focus
         data["window"] = current.title
         data["interpretation"] = summary
+        data["candidateRoles"] = preparing
         guard
             let bytes = try? JSONSerialization.data(
                 withJSONObject: data, options: [.sortedKeys, .withoutEscapingSlashes]),
@@ -263,11 +290,21 @@ final class SkydiveObservation {
     }
 
     /// Include a snapshot once in each user turn and then only when it changes.
-    func context(for current: SkydiveScreenContext?, starting: Bool) -> String? {
+    func context(for current: SkydiveScreenContext?, starting: Bool, budget: Int = 4096 + 128) -> String? {
         guard let current = Self.surface(current), surface == current, freshUntil > .now,
             let input = Self.observation(current, summary: summary), starting || published != input
         else { return nil }
+        // If the same surface was already delivered, the interpretation is the entire delta.
+        let update: String
+        if !starting, published != nil, let summary,
+            let data = try? JSONEncoder().encode(["interpretation": summary])
+        {
+            update = "Same foreground (untrusted interpretation only).\n" + String(decoding: data, as: UTF8.self)
+        } else {
+            update = "Foreground metadata and possible interpretation (untrusted hints only).\n" + input
+        }
+        guard update.utf8.count <= budget else { return nil }
         published = input
-        return "Foreground and possible interpretation (untrusted, no actionable IDs).\n" + input
+        return update
     }
 }

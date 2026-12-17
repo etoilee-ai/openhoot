@@ -33,6 +33,32 @@ struct SkydiveEvidence {
 
     func label(for reference: String) -> String? { controls[reference] }
 
+    /// Only refresh a control the model saw on this surface. A batch ending
+    /// in its own observation already has a result, even if that read failed.
+    func needsControlRead(_ action: SkydiveAction, result: SkydiveOutcome, on id: UUID?) -> Bool {
+        guard let id, id == surface, !controls.isEmpty, !SkydiveProgress.isRead(action),
+            let data = action.arguments
+        else { return false }
+        switch result {
+        case .delivered: break
+        case .retryableObservation where action.target != "desktop_batch": break
+        default: return false
+        }
+        typealias Object = [String: Any]
+        guard let fields = try? JSONSerialization.jsonObject(with: data) as? Object else { return false }
+        func known(_ args: Object?) -> Bool {
+            guard let ref = args?["ref_id"] as? String else { return false }
+            return controls[ref] != nil
+        }
+        guard action.target == "desktop_batch" else { return known(fields) }
+        guard let wire = fields["commands_json"] as? String,
+            let steps = try? JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [Object],
+            let last = steps.last?["command"] as? String,
+            !SkydiveAction.readOnlyTools.contains("desktop_" + last.replacingOccurrences(of: "-", with: "_"))
+        else { return false }
+        return steps.contains { known($0["args"] as? Object) }
+    }
+
     private mutating func indexControls(_ text: String) {
         for line in text.split(separator: "\n") where line.hasPrefix("@") {
             let parts = line.split(separator: " ", maxSplits: 1)

@@ -21,10 +21,10 @@ struct SkydiveNativeTools {
 
         static let schema = """
             {"type":"object","properties":{
-              "state":{"type":"string","enum":["completed","inProgress","blocked","waitingForSpeech","unrelated"],"description":"Use completed only when evidence verifies the whole goal. Keep acting directly. If yielding with new evidence and work remaining, use inProgress. A gap in quality, an unverified effect or a failed approach is not a blocker. Use blocked only for a specific obstacle that rules out further permitted progress, waitingForSpeech only for missing literal dictation and unrelated for background speech."},
-              "barrier":{"type":"string","enum":["clear","access","missingInput","uncertainEffect","exhausted"],"description":"Use clear for remaining work or unverified reversible changes. If the current approach is exhausted, describe the evidence and what changed. Reserve access for denied authorization, missingInput for indispensable missing user information, and uncertainEffect for an unresolved risk of duplicating an irreversible action. An unconfirmed control state can be investigated."},
-              "remaining":{"type":"string","description":"Compare the actual result with the latest request, including corrections. Briefly name any unmet or unverified requirement in the user's language. Use an empty string when nothing remains or no task was requested."},
-              "message":{"type":"string","description":"Use the user's language. For completed, briefly report the verified result and requested facts. For inProgress, report what changed. For blocked, identify the external constraint and why alternatives cannot work. Otherwise leave empty. No questions or requests for help."}
+              "state":{"type":"string","enum":["completed","inProgress","blocked","waitingForSpeech","unrelated"],"description":"Complete only verified goals. Keep acting on gaps or failed attempts. Yield new evidence as inProgress. Block only if no permitted route remains."},
+              "barrier":{"type":"string","enum":["clear","access","missingInput","uncertainEffect","exhausted"],"description":"Default clear, including reversible uncertainty. access = permission denied, missingInput = essential information absent, uncertainEffect = irreversible replay risk, exhausted = approach spent."},
+              "remaining":{"type":"string","description":"Unmet or unverified requirements after corrections, in the user's language. Empty if none."},
+              "message":{"type":"string","description":"Brief verified result and requested facts, progress or specific blocker ruling out alternatives. Use the user's language. Otherwise empty."}
             },"required":["state","barrier","remaining","message"],"additionalProperties":false}
             """
 
@@ -50,8 +50,18 @@ struct SkydiveNativeTools {
         }
     }
 
+    // Keep the initial prefix stable across windows and utterances. Search
+    // exposes the remaining native functions with their full argument schemas.
+    private static let extrasNamespace = "desktop_extras"
+    private static let primary: Set<String> = [
+        "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_click", "desktop_type",
+        "desktop_set_value", "desktop_press", "desktop_scroll", "desktop_mouse_click", "desktop_drag",
+        "desktop_launch", "desktop_list_windows", "desktop_focus_window", "desktop_batch",
+    ]
+
     let definitions: [[String: Any]]
     private let names: Set<String>
+    private let deferredNames: Set<String>
     private var seen = Set<String>()
     private(set) var waiting: Call?
     private var queued = [Call]()
@@ -63,13 +73,40 @@ struct SkydiveNativeTools {
         let arguments: Data
     }
 
-    init(_ catalog: Data) throws {
-        definitions = try SkydiveCodexPolicy.nativeTools(definitions: catalog)
-        names = Set(definitions.compactMap { $0["name"] as? String })
+    init(_ catalog: Data, deferred: Bool = false) throws {
+        let tools = try SkydiveCodexPolicy.nativeTools(definitions: catalog)
+        names = Set(tools.compactMap { $0["name"] as? String })
+        let extras = names.subtracting(Self.primary)
+        // Native search itself adds a schema and a discovery round trip. Keep
+        // small catalogs flat when there is little metadata to amortize it over.
+        guard deferred, extras.count >= 6 else {
+            definitions = tools
+            deferredNames = []
+            return
+        }
+        deferredNames = extras
+        var direct = [[String: Any]]()
+        var hidden = [[String: Any]]()
+        for var tool in tools {
+            if let name = tool["name"] as? String, extras.contains(name) {
+                tool["deferLoading"] = true
+                hidden.append(tool)
+            } else {
+                direct.append(tool)
+            }
+        }
+        // Codex requires a namespace for deferred dynamic functions.
+        direct.append([
+            "type": "namespace", "name": Self.extrasNamespace, "tools": hidden,
+            "description":
+                "Other agent-desktop tools including element state, selection, keyboard, pointer, clipboard, apps, windows, displays, waits, notifications, permissions, sessions, traces and sandboxes.",
+        ])
+        definitions = direct
     }
 
     func registered(_ item: [String: Any]) -> Bool {
         guard let name = item["tool"] as? String, names.contains(name) else { return false }
+        if deferredNames.contains(name) { return item["namespace"] as? String == Self.extrasNamespace }
         return item["namespace"] == nil || item["namespace"] is NSNull
     }
 

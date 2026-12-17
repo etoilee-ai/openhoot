@@ -150,6 +150,15 @@ struct SkydiveLiveChatTests {
         #expect(chat.entries.allSatisfy { $0.diagnostic == nil && !$0.text.contains("private") })
     }
 
+    @Test func onlyAdoptedControlsShowAPrefetchedRead() {
+        let chat = SkydiveLiveChat()
+        let live = SkydiveLiveTurn(chat: chat)
+        live.observedApp("Example", preparedControls: true)
+        #expect(chat.entries.map(\.text) == ["desktop_context", "desktop_snapshot"])
+        #expect(chat.entries.last?.status == L10n.text("已预读", "Prefetched"))
+        #expect(SkydiveConversationSteps(steps: chat.entries).state == .observed)
+    }
+
     @Test func onlyAttestedReadbackReconcilesTheCurrentTypingRow() {
         let chat = SkydiveLiveChat()
         let live = SkydiveLiveTurn(chat: chat)

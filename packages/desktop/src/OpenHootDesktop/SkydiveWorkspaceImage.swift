@@ -25,21 +25,6 @@ enum SkydiveWorkspaceImage {
         return encoded
     }
 
-    static func crop(
-        _ frame: SkydiveLiveFrames.Frame, anchor: SkydiveFocusContext.Anchor, matching expected: Area? = nil
-    ) async
-        -> Preview?
-    {
-        let window = Window(pid: frame.pid, id: frame.windowID, bounds: frame.bounds)
-        guard !Task.isCancelled, AXIsProcessTrusted(), window == SkydiveLiveFrames.front(),
-            let area = await area(in: window, anchor: anchor), expected == nil || expected == area,
-            let result = await encode(frame, bounds: area.bounds),
-            await Self.area(in: window, anchor: anchor) == area,
-            !Task.isCancelled, window == SkydiveLiveFrames.front()
-        else { return nil }
-        return result
-    }
-
     // Keep immutable AX identities local. Identical rectangles in separate tabs
     // must never authorize each other's pixels.
     struct Area: @unchecked Sendable, Equatable {

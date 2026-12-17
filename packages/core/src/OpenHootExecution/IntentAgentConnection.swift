@@ -62,6 +62,7 @@ final class IntentAgentConnection {
     private var observingNow = false
     private var supportsLowEffort = true
     private var nativeTools: SkydiveNativeTools?
+    private var deferDesktopTools = false
     var reportActivity: SkydiveCodexReporter?
     var reportPreview: SkydivePreviewHandler?
     private var activity = SkydiveCodexActivityTracker()
@@ -93,6 +94,7 @@ final class IntentAgentConnection {
             command.append("app-server")
             if let skydive {
                 self.skydive = true
+                deferDesktopTools = skydive.supportsDeferredTools
                 command += skydive.arguments
             }
         case .claude:
@@ -371,22 +373,28 @@ final class IntentAgentConnection {
     {
         guard skydive, canReuse else { throw SkydiveCodexIssue.connection }
         try await startup?.value
-        if planning == nil { nativeTools = try SkydiveNativeTools(definitions) }
+        if planning == nil { nativeTools = try SkydiveNativeTools(definitions, deferred: deferDesktopTools) }
         _ = try await codexThread(options: options, instructions: instructions, deadline: nil)
     }
 
     /// Pin the speech to the turn we saw before sending. Even if the turn completes
     /// while the acknowledgement is in flight, never replay accepted speech.
-    func steerSkydive(_ text: String) async throws -> Bool {
+    func steerSkydive(_ text: String, context: String? = nil) async throws -> Bool {
         try Task.checkCancellation()
         guard skydive, canReuse, let planning, let turn = turns[planning.id], !turn.cancelled,
             pending[turn.key] != nil || nativeTools?.waiting != nil,
             let expected = turn.state.turnID, !expected.isEmpty, !planning.finished.contains(expected)
         else { return false }
         try SkydiveCodexPolicy.validateRequest(text)
-        let params: [String: Any] = [
+        var params: [String: Any] = [
             "threadId": planning.id, "expectedTurnId": expected, "input": [["type": "text", "text": text]],
         ]
+        // A standalone steer preempts inference. Only an actual speech correction can
+        // steer. Keep the latest surface in its own untrusted context slot.
+        params["additionalContext"] =
+            context.map {
+                ["skydive": ["kind": "untrusted", "name": "Foreground", "value": $0]]
+            } ?? [:]
         nextID += 1
         let id = nextID
         let response = try await exchange(["method": "turn/steer", "id": id, "params": params], key: String(id))
@@ -518,6 +526,8 @@ final class IntentAgentConnection {
         ]
         if skydive {
             turn["approvalPolicy"] = "never"
+            // Clear any context slot retained from a correction in the previous turn.
+            turn["additionalContext"] = [String: String]()
             turn["approvalsReviewer"] = "user"
             turn["sandboxPolicy"] = ["type": "dangerFullAccess"]
             if reportPreview != nil { turn["summary"] = "auto" }

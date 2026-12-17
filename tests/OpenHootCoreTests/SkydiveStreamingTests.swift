@@ -160,7 +160,7 @@ final class SkydiveStreamingTests: XCTestCase {
         let deadline = ContinuousClock.now + .milliseconds(750)
         while previews.isEmpty, .now < deadline { try await Task.sleep(for: .milliseconds(1)) }
         XCTAssertEqual(try XCTUnwrap(previews.first), "Working")
-        let result = await Task { try await client.steerSkydive("Keep going") }.result
+        let result = await Task { try await client.steerSkydive("Keep going", context: "Changed controls") }.result
         let answer = try await pending.value
         XCTAssertEqual(answer, final)
         XCTAssertEqual(previews, ["Working", "Working now"])
@@ -183,6 +183,9 @@ final class SkydiveStreamingTests: XCTestCase {
         XCTAssertEqual(params["threadId"] as? String, "session")
         XCTAssertEqual(params["expectedTurnId"] as? String, "live")
         XCTAssertEqual(params["input"] as? [[String: String]], [["type": "text", "text": "Keep going"]])
+        let context = try XCTUnwrap(params["additionalContext"] as? [String: [String: String]])
+        XCTAssertEqual(context["skydive"]?["kind"], "untrusted")
+        XCTAssertEqual(context["skydive"]?["value"], "Changed controls")
         return result
     }
 }

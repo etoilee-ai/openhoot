@@ -1,8 +1,8 @@
 import Foundation
 import OpenHootContracts
 
-/// Prepare local hints from speech and AX changes. Only role names, counts and the
-/// foreground app leave this path. A hint is neither an element reference nor a write grant.
+/// Label matches are hints only. Actionable references must come from a separate
+/// host snapshot and can be claimed by just one finalized utterance.
 @MainActor
 final class SkydivePerception {
     private var last: (value: SkydiveScreenContext, expires: ContinuousClock.Instant)?
@@ -10,7 +10,16 @@ final class SkydivePerception {
     private var published: SkydiveScreenContext?
     private var roles = [String: Int]()
     private var labels = [(String, String)]()
-    private static let allowed: Set<String> = [
+    struct Snapshot {
+        let command = UUID()
+        let surface: SkydiveScreenContext
+        let expires = ContinuousClock.now + .seconds(2)
+        fileprivate(set) var text: String?
+    }
+    private var snapshot: Snapshot?
+    private var requestedSnapshot = false
+    var candidateRoles: [String] { prepared?.roles ?? [] }
+    static let allowedRoles: Set<String> = [
         "button", "tab", "checkbox", "radio", "slider", "menu_item", "search_field", "text_field",
     ]
     var current: SkydiveScreenContext? {
@@ -23,12 +32,13 @@ final class SkydivePerception {
         last = value.map { ($0, now + .seconds(2)) }
         guard refresh else { return }
         prepared = nil
+        snapshot = nil
         labels.removeAll(keepingCapacity: true)
         roles.removeAll(keepingCapacity: true)
         guard let value, value.focus?.isEmpty == false, let kinds = value.controlRoles,
             kinds.count == value.controls.count, kinds.count <= 10
         else { return }
-        for (name, kind) in zip(value.controls, kinds) where Self.allowed.contains(kind) {
+        for (name, kind) in zip(value.controls, kinds) where Self.allowedRoles.contains(kind) {
             roles[kind, default: 0] += 1
             let folded = Self.normalize(name)
             if folded.count >= 2 { labels.append((folded, kind)) }
@@ -40,12 +50,49 @@ final class SkydivePerception {
             .filter { $0.isLetter || $0.isNumber }
     }
 
-    func prepare(_ draft: String) {
-        guard current != nil, !labels.isEmpty, !draft.isEmpty else { return }
+    func prepare(_ draft: String, at now: ContinuousClock.Instant = .now) {
+        if draft.isEmpty {
+            snapshot = nil
+            requestedSnapshot = false
+        }
+        guard current != nil, !labels.isEmpty, !draft.isEmpty else {
+            prepared = nil
+            return
+        }
         let words = Self.normalize(draft)
         if prepared?.request != words.hashValue {
             prepared = (words.hashValue, matches(words))
+            // A longer utterance can outlive a successful read. Only new words
+            // naming a nearby control can refresh it, never a timer or heartbeat.
+            if let snapshot, snapshot.text != nil, snapshot.expires <= now, !candidateRoles.isEmpty {
+                self.snapshot = nil
+                requestedSnapshot = false
+            }
         }
+    }
+
+    func reserveSnapshot() -> Snapshot? {
+        guard !requestedSnapshot, prepared != nil, let surface = current else { return nil }
+        requestedSnapshot = true
+        let reservation = Snapshot(surface: surface)
+        snapshot = reservation
+        return reservation
+    }
+
+    func receiveSnapshot(_ text: String, for command: UUID) {
+        guard let pending = snapshot, pending.command == command, pending.text == nil,
+            pending.expires > .now, pending.surface == current, text.utf8.count <= 16 * 1024,
+            text.split(separator: "\n").contains(where: { $0.hasPrefix("@") })
+        else { return }
+        snapshot?.text = text
+    }
+
+    func takeSnapshot(for request: String) -> Snapshot? {
+        defer { snapshot = nil }
+        guard let snapshot, snapshot.text != nil, snapshot.expires > .now, snapshot.surface == current,
+            !consumeMatches(for: request).isEmpty
+        else { return nil }
+        return snapshot
     }
 
     private func matches(_ words: String) -> [String] {

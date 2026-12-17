@@ -127,14 +127,24 @@ package final class SkydiveLiveFrames {
         return output?.latest()
     }
 
-    /// Only opt-in visual receipts wait, and only within one capture period.
-    func feedback(after receipt: ContinuousClock.Instant, requireUpdate: Bool = false) async -> Frame? {
-        guard let output, monitor != nil, !Task.isCancelled else { return nil }
-        await output.waitForSample(after: receipt)
+    enum Feedback: Sendable {
+        case action, screenshot
+    }
+
+    /// An explicit read needs a stream update. An action can still return a
+    /// labelled mid-action frame if the next complete image misses the deadline.
+    func feedback(
+        after receipt: ContinuousClock.Instant, for purpose: Feedback,
+        validate: (Window) async -> Bool = { _ in true }
+    ) async -> Frame? {
+        guard let output, monitor != nil, !output.closed, !Task.isCancelled,
+            await validate(output.window), self.output === output, !Task.isCancelled
+        else { return nil }
+        await output.waitForSample(after: receipt, for: purpose)
         guard self.output === output, !Task.isCancelled else { return nil }
         refresh()
         guard self.output === output, capture != nil else { return nil }
-        return output.latest(updatedAfter: requireUpdate ? receipt : nil)
+        return output.latest(updatedAfter: purpose == .screenshot ? receipt : nil)
     }
 
     private static var frontPID: pid_t? {
@@ -253,7 +263,12 @@ package final class SkydiveLiveFrames {
             var closed = false
             var frame: Frame?
             var updated = ContinuousClock.Instant.now
-            var waiter: (after: ContinuousClock.Instant, signal: AsyncStream<Void>.Continuation)?
+            var waiter: (after: ContinuousClock.Instant, purpose: Feedback, signal: AsyncStream<Void>.Continuation)?
+
+            func ready(after receipt: ContinuousClock.Instant, for purpose: Feedback) -> Bool {
+                guard let frame else { return false }
+                return (purpose == .action ? frame.capturedAt : updated) > receipt
+            }
         }
         private let state = Mutex(State())
 
@@ -268,17 +283,17 @@ package final class SkydiveLiveFrames {
             signal?.finish()
         }
 
-        /// An idle sample also resolves the wait, without relabeling old pixels.
-        /// Time spent decoding the MCP reply counts against the same deadline.
-        func waitForSample(after receipt: ContinuousClock.Instant) async {
+        /// Idle confirms a static screenshot, but never ends an action's chance
+        /// to get new pixels. The budget starts when the tool returned.
+        func waitForSample(after receipt: ContinuousClock.Instant, for purpose: Feedback) async {
             let deadline = receipt + .milliseconds(100)
             guard !Task.isCancelled, .now < deadline else { return }
             let (events, signal) = AsyncStream<Void>.makeStream()
             let registered = state.withLock { value in
-                guard !value.closed, value.updated <= receipt, value.waiter == nil else {
+                guard !value.closed, value.waiter == nil, !value.ready(after: receipt, for: purpose) else {
                     return false
                 }
-                value.waiter = (receipt, signal)
+                value.waiter = (receipt, purpose, signal)
                 return true
             }
             guard registered else { return }
@@ -335,7 +350,9 @@ package final class SkydiveLiveFrames {
         func receive(status: SCFrameStatus?, pixels: CVPixelBuffer?, now: ContinuousClock.Instant = .now) {
             defer {
                 let signal = state.withLock { value -> AsyncStream<Void>.Continuation? in
-                    guard let waiter = value.waiter, now > waiter.after else { return nil }
+                    guard let waiter = value.waiter, now > waiter.after,
+                        value.ready(after: waiter.after, for: waiter.purpose) || (value.frame == nil && status != .idle)
+                    else { return nil }
                     return waiter.signal
                 }
                 signal?.finish()

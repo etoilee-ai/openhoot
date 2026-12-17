@@ -721,6 +721,7 @@ struct SkydiveControlTests {
         }
         #expect(!session.usesCodexVision && !session.usesLiveWindow && !window.isVisible)
         let observer = try #require(accessibilityNode("skydive.codex.observer", in: host))
+        #expect(displays(L10n.text("在本机预读控件", "reads controls locally"), in: host))
         #expect(displays(L10n.text("辅助功能文本", "Accessibility text"), in: host))
         #expect(displays(L10n.text("主模型收到的同一张工作区裁剪图", "same cropped workspace preview as the main model"), in: host))
         #expect(

@@ -26,6 +26,7 @@ final class SkydiveSpeechReplayTests: XCTestCase {
         var result = false
         var transcript = ""
         var interimUpdates = 0
+        var firstDraft: ContinuousClock.Instant?
         var recognized: [String] = []
         var endpoint: ContinuousClock.Instant?
         var plannerInput = ""
@@ -36,7 +37,10 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             case .listening: ready = true
             case .stopped: stopped = true
             case .transcribing(_, _, let text) where !text.isEmpty:
-                if endpoint == nil { interimUpdates += 1 }
+                if endpoint == nil {
+                    if firstDraft == nil { firstDraft = .now }
+                    interimUpdates += 1
+                }
             case .recognized(_, _, let text): recognized.append(text)
             case .result: result = true
             case .perform(let id, let turn, let call, let action):
@@ -51,6 +55,7 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             result = false
             transcript = ""
             interimUpdates = 0
+            firstDraft = nil
             recognized = []
             endpoint = nil
             calls = []
@@ -130,7 +135,7 @@ final class SkydiveSpeechReplayTests: XCTestCase {
         }
         var matches = 0
         var timings = [Double]()
-        var liveCount = 0
+        var draftLeads = [Double]()
         for clip in clips {
             probe.reset()
             let start = clock.now
@@ -147,12 +152,15 @@ final class SkydiveSpeechReplayTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(20))
             }
             let finalMS = probe.endpoint.map { ($0 - lastVoice) / .milliseconds(1) } ?? -1
+            // No interim text means no opportunity to overlap a read with recognition.
+            let lead = probe.firstDraft.flatMap { start in probe.endpoint.map { ($0 - start) / .milliseconds(1) } }
+            draftLeads.append(lead ?? 0)
             let first = probe.calls.first
             let actionMS = first.map { ($0.1 - lastVoice) / .milliseconds(1) } ?? -1
             print(
                 "Skydive speech prompt=\(clip.phrase) asr=\(probe.transcript) endpoint_ms=\(finalMS) "
-                    + "simulated_tool_ms=\(actionMS) interim_updates=\(probe.interimUpdates)")
-            if probe.interimUpdates > 0 { liveCount += 1 }
+                    + "simulated_tool_ms=\(actionMS) interim_updates=\(probe.interimUpdates) draft_lead_ms=\(lead ?? 0)"
+            )
             let recognized = probe.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
             if normalized(recognized) == normalized(clip.phrase) { matches += 1 }
             XCTAssertFalse(recognized.isEmpty)
@@ -168,7 +176,10 @@ final class SkydiveSpeechReplayTests: XCTestCase {
                 break
             }
         }
-        XCTAssertGreaterThan(liveCount, 0, "No speech preview reached live chat before the endpoint")
+        XCTAssertTrue(draftLeads.contains { $0 > 0 }, "No speech preview reached live chat before the endpoint")
+        if !draftLeads.isEmpty {
+            print("Skydive speech draft_lead p50_ms=\(draftLeads.sorted()[draftLeads.count / 2])")
+        }
         print("Skydive speech normalized_exact_matches=\(matches) total=\(clips.count)")
         let sorted = timings.sorted()
         if !sorted.isEmpty {

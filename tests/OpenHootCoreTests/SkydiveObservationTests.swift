@@ -72,6 +72,40 @@ final class SkydiveObservationTests: XCTestCase {
         try await until { observer.context(for: updated, starting: true)?.contains("Reply 2") == true }
     }
 
+    func testSpeechAdvancesOnlyTheLatestPendingSurfaceAndKeepsTheSharedRateLimit() async throws {
+        var inputs = [String]()
+        var times = [ContinuousClock.Instant]()
+        let interval = Duration.milliseconds(60)
+        let observer = SkydiveObservation(settle: .seconds(10), minimumInterval: interval) { input, preview in
+            XCTAssertNil(preview)
+            inputs.append(input)
+            times.append(.now)
+            return #"{"description":"Ready"}"#
+        }
+        defer { observer.reset() }
+        let id = UUID()
+        func surface(_ name: String) -> SkydiveScreenContext {
+            .init(
+                id: id, app: "Demo", focus: "group private", controls: [name, "Options"],
+                controlRoles: ["text_field", "private-role"])
+        }
+        observer.update(surface("Old"))
+        try await Task.sleep(for: .milliseconds(5))
+        observer.update(surface("Current"))
+        observer.speechStarted()
+        observer.speechStarted()
+        try await until(timeout: 0.5) { inputs.count == 1 }
+        XCTAssertTrue(inputs[0].contains("Current"))
+        XCTAssertTrue(inputs[0].contains(#""controlRoles":["text_field","other"]"#))
+        XCTAssertFalse(inputs[0].contains("private"))
+        observer.speechStarted()
+        observer.update(surface("New"))
+        observer.speechStarted()
+        try await until(timeout: 0.5) { inputs.count == 2 }
+        XCTAssertTrue(inputs[1].contains("New"))
+        XCTAssertGreaterThanOrEqual(times[1] - times[0], interval - .milliseconds(1))
+    }
+
     func testFinalizedGoalDoesNotWaitForTheSurfaceToSettle() async throws {
         var inputs = [String]()
         let observer = SkydiveObservation(settle: .seconds(10)) { input, _ in

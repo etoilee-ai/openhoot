@@ -175,17 +175,23 @@ struct SkydiveLiveFramesTests {
         try fill(pixels, with: 52)
         let receipt = ContinuousClock.now
         output.receive(status: .complete, pixels: pixels, now: receipt - .milliseconds(20))
-        let sample = Task { await output.waitForSample(after: receipt) }
+        // An idle signal may already have arrived while decoding the receipt.
+        output.receive(status: .idle, pixels: nil, now: receipt + .milliseconds(1))
+        let sample = Task {
+            await output.waitForSample(after: receipt, for: .action)
+            return output.latest()?.capturedAt
+        }
+        await Task.yield()
+        output.receive(status: .idle, pixels: nil, now: receipt + .milliseconds(2))
         await Task.yield()
         let next = receipt + .milliseconds(3)
         output.receive(status: .complete, pixels: pixels, now: next)
-        await sample.value
-        #expect(output.latest(now: next)?.capturedAt == next)
+        #expect(await sample.value == next)
         output.receive(status: .idle, pixels: nil, now: next + .milliseconds(1))
-        await output.waitForSample(after: next)
+        await output.waitForSample(after: next, for: .screenshot)
         #expect(output.latest()?.capturedAt == next)
         output.close()
-        await output.waitForSample(after: .now)
+        await output.waitForSample(after: .now, for: .action)
         #expect(output.latest() == nil)
     }
 

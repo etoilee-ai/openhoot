@@ -54,6 +54,42 @@ struct SkydiveAccessibilityTests {
         #expect(result.labels == ["@abc:e7": "Next"])
     }
 
+    @MainActor @Test func speechPreparationBindsOneCommandAndRestoresOnlyVisiblePointerTargets() throws {
+        let command = UUID()
+        let focus = UUID()
+        let reservation = SkydiveMCPControls.Reservation(command: command, focus: focus)
+        #expect(reservation.matches(command, focus: focus, now: reservation.created + .milliseconds(1999)))
+        #expect(!reservation.matches(command, focus: focus, now: reservation.created + .seconds(2)))
+        #expect(!reservation.matches(UUID(), focus: focus))
+        #expect(!reservation.matches(command, focus: UUID()))
+        #expect(!reservation.matches(command, focus: nil))
+
+        let front = SkydiveLiveFrames.Window(pid: 17, id: 23, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let data = Data(
+            """
+            {"command":"snapshot","ok":true,"data":{"window":{"id":"w-23"},"snapshot_id":"abc","complete":true,
+            "tree":{"role":"window","children":[
+              {"role":"button","ref_id":"@abc:e1","name":"Next","bounds":{"x":40,"y":80,"width":20,"height":20}},
+              {"role":"button","ref_id":"@abc:e2","states":["hidden"],"bounds":{"x":10,"y":10,"width":20,"height":20}}
+            ]}}}
+            """.utf8)
+        let controls = try SkydiveMCPControls(
+            data, command: "snapshot", pid: 17, frontWindow: front, reservation: reservation)
+        #expect(controls.targets?.window == front)
+        #expect(controls.outcome == .verified("Window w-23\n@abc:e1 button Next"))
+        #expect(controls.pointerTargets == ["@abc:e1": CGPoint(x: 50, y: 90)])
+        let pointer = SkydivePointerTargets()
+        var position: CGPoint?
+        pointer.onPointer = { position = $0.point }
+        let click = Data(#"{"ref_id":"@abc:e1"}"#.utf8)
+        pointer.reset(restoring: controls.pointerTargets)
+        pointer.begin("desktop_click", arguments: click)
+        #expect(position == CGPoint(x: 50, y: 90))
+        pointer.reset()
+        pointer.begin("desktop_click", arguments: click)
+        #expect(position == nil)
+    }
+
     @Test func controlCoordinatesRequireTheSameFrontWindowAndScreenSpace() throws {
         let data = Data(
             #"{"command":"snapshot","ok":true,"data":{"window":{"id":"w-33"},"snapshot_id":"abc","complete":true,"tree":{"role":"window","children":[{"role":"button","name":"Next","ref_id":"@abc:e7","bounds":{"x":-91,"y":8,"width":20,"height":40}},{"role":"button","name":"Back","ref_id":"@abc:e9","bounds_space":"window","bounds":{"x":11,"y":8,"width":20,"height":40}}]}}}"#

@@ -212,8 +212,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             observer,
             description: L10n.text(
-                "另一个只读 Codex 会话以低强度分析辅助功能文本，包括应用、窗口、焦点及附近控件名称。只有共享预览时，它才会收到转写完成的指令和主模型收到的同一张工作区裁剪图。它不会额外截图或接收音频，会额外消耗 Codex 额度。",
-                "A second read-only Codex thread uses Low to analyze Accessibility text about the app, window, focus and nearby controls. Only when a preview is shared can it receive the finalized command and the same cropped workspace preview as the main model. It takes no extra screenshots, receives no audio and uses extra Codex quota."
+                "说话时在本机预读控件，指令定稿并匹配后将控件列表交给主模型。另一个只读 Codex 会话分析应用、窗口、焦点和附近控件的辅助功能文本。只有共享预览时，它才会收到转写完成的指令和主模型收到的同一张工作区裁剪图。它不会额外截图或接收音频，会额外消耗 Codex 额度。",
+                "Skydive reads controls locally as you speak and shares the list with the main model when your final command matches. A second read-only Codex thread analyzes Accessibility text for the app, window, focus and nearby controls. Only when a preview is shared can it receive the finalized command and the same cropped workspace preview as the main model. It takes no extra screenshots, receives no audio and uses extra Codex quota."
             )
         ) {
             Toggle(

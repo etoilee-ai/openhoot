@@ -58,8 +58,8 @@ package final class SkydiveMCPClient {
         return worker.parent == server && worker.path == cli.path
     }
 
-    func resetPointerTargets() {
-        pointer.reset()
+    func resetPointerTargets(_ points: [String: CGPoint] = [:]) {
+        pointer.reset(restoring: points)
     }
 
     init(
