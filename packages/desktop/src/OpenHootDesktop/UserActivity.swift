@@ -28,8 +28,9 @@ package enum UserActivity {
     /// wait before it acts in front (owner 2026-12-03). The pointer moving counts here: a click
     /// OpenHoot posts lands wherever the pointer is pulled to.
     private static let using: [CGEventType] = [
-        .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved,
-        .leftMouseDragged, .rightMouseDragged, .scrollWheel,
+        .keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved,
+        .leftMouseUp, .rightMouseUp, .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+        .scrollWheel,
     ]
 
     /// OpenHoot's last keys and clicks, in seconds ago: posted from `start` to `end`, when the person
@@ -50,12 +51,26 @@ package enum UserActivity {
     /// the person's.
     @MainActor
     package static func secondsIdle(own: OwnInput?) -> TimeInterval {
+        // An unmoving drag or held shortcut is still in use. Session-level
+        // events posted by OpenHoot do not update the physical device state.
+        guard !CGEventSource.buttonState(.hidSystemState, button: .left),
+            !CGEventSource.buttonState(.hidSystemState, button: .right),
+            !CGEventSource.buttonState(.hidSystemState, button: .center),
+            CGEventSource.flagsState(.hidSystemState).intersection([
+                .maskCommand, .maskControl, .maskAlternate, .maskShift,
+            ]).isEmpty
+        else { return 0 }
         let last =
             using.map {
                 CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
             }
             .min() ?? .infinity
-        return personIdle(sinceInput: last, own: own)
+        let idle = personIdle(sinceInput: last, own: own)
+        // A physical event during our own post must never be hidden by its grace period.
+        guard idle > last else { return idle }
+        return using.reduce(idle) {
+            min($0, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $1))
+        }
     }
 
     /// The system keeps only the latest input. Input from when OpenHoot began posting until a quarter

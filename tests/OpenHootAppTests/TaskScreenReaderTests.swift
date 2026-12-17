@@ -227,6 +227,134 @@ struct TaskScreenReaderTests {
         }
     }
 
+    @Test func chromeDecorationsCanIdentifyOneExactPageWithoutBroadeningOtherMatches() {
+        let frame = CGRect(x: 10, y: 12, width: 1000, height: 800)
+        let decorated = "Board - High memory usage - 1.1 GB - Google Chrome (Incognito)"
+        let windows = [(frame, "Other" as String?), (frame, "Board" as String?)]
+        func match(_ title: String, extra: String? = nil, chrome: Bool = true) -> Int? {
+            let candidates = windows + (extra.map { [(frame, $0 as String?)] } ?? [])
+            return WindowPictures.closest(
+                candidates, to: frame, title: title,
+                requireUniqueMatch: true, chrome: chrome)
+        }
+        #expect(match(decorated) == 1)
+        #expect(match("Board - Google Chrome") == 1)
+        #expect(match(decorated, chrome: false) == nil)
+        #expect(match(decorated, extra: "Board") == nil)
+        #expect(match(decorated, extra: decorated) == nil)
+        #expect(match("Board - Private - Google Chrome") == nil)
+        #expect(match("Board - Browser") == nil)
+        #expect(match("Board game - Google Chrome") == nil)
+        let app = RunningApp(pid: 1, name: "Chrome", bundleID: "com.google.Chrome")
+        #expect(
+            WindowPictures.sameTitle(
+                decorated, "Board - High memory usage - 987 MB - Google Chrome (Incognito)", in: app))
+        #expect(!WindowPictures.sameTitle(decorated, "Other - Google Chrome", in: app))
+    }
+
+    @Test func chromeProfileLabelsMustResolveToOneExactWindow() {
+        let frame = CGRect(x: 10, y: 12, width: 1000, height: 800)
+        let title = "Board - High memory usage - 1.2 GB - Google Chrome - Team A"
+        func match(_ title: String, extra: String? = nil, chrome: Bool = true) -> Int? {
+            var windows: [(CGRect, String?)] = [(frame.offsetBy(dx: 150, dy: 0), "Board"), (frame, "Board")]
+            if let extra { windows.append((frame, extra)) }
+            return WindowPictures.closest(
+                windows, to: frame, title: title, requireUniqueMatch: true, chrome: chrome)
+        }
+        #expect(match(title) == 1)
+        #expect(match("Board - Google Chrome - Team A") == 1)
+        #expect(match("Board - Memory usage - 1,1 GB - Google Chrome - Team A") == 1)
+        #expect(match(title, chrome: false) == nil)
+        #expect(match(title, extra: "Board") == nil)
+        #expect(match(title, extra: title) == nil)
+        #expect(match("Board game - Google Chrome - Team A") == nil)
+        #expect(match("Board - Google Chrome - Team A - Extra") == nil)
+        #expect(match("Board - Google Chrome - ") == nil)
+        #expect(match("Board - Google Chrome - A\nB") == nil)
+        #expect(match("Board - Google Chrome - Team A - Google Chrome - Team B") == nil)
+    }
+
+    @Test func chromeProfileChangesInvalidateTheBoundView() {
+        let app = RunningApp(pid: 1, name: "Chrome", bundleID: "com.google.Chrome")
+        let title = "Board - High memory usage - 1.2 GB - Google Chrome - Team A"
+        #expect(WindowPictures.sameTitle(title, "Board - Memory usage - 987 MB - Google Chrome - Team A", in: app))
+        #expect(WindowPictures.sameTitle(title, "Board - Google Chrome - Team A", in: app))
+        #expect(!WindowPictures.sameTitle(title, "Board - Google Chrome - Team B", in: app))
+        #expect(!WindowPictures.sameTitle(title, "Board - Google Chrome", in: app))
+        #expect(!WindowPictures.sameTitle(title, "Board - Google Chrome (Incognito)", in: app))
+        #expect(!WindowPictures.sameTitle(title, "Other - Google Chrome - Team A", in: app))
+    }
+
+    @Test func onlyAnUnmatchedWindowCanRequestAReadOnlyRetry() {
+        let frame = CGRect(x: 10, y: 12, width: 1000, height: 800)
+        func retry(_ names: [String], title: String? = "Board - Google Chrome - Team A") -> Bool {
+            do {
+                _ = try WindowPictures.resolve(
+                    names.map { (frame, $0) }, to: frame, title: title, requireUniqueMatch: true, chrome: true)
+                return false
+            } catch {
+                return (error as? WindowPictureFailure)?.mayRetrySelection == true
+            }
+        }
+        #expect(retry([]))
+        #expect(retry(["Loading"]))
+        #expect(!retry(["Board"]))
+        #expect(!retry(["Board", "Board"]))
+        #expect(!retry(["Other", "Loading"]))
+        #expect(!retry(["Board"], title: nil))
+        #expect(!WindowPictureFailure.notAllowed.mayRetrySelection)
+        #expect(!WindowPictureFailure.unverifiedWindow.mayRetrySelection)
+    }
+
+    @Test func anImageRetryRequiresTheOriginalChromeWindowAndDocument() throws {
+        let frame = CGRect(x: 10, y: 12, width: 1000, height: 800)
+        let title = "Board - Google Chrome - Work"
+        func target(
+            _ name: String, id: CGWindowID? = 11, pid: pid_t = 21,
+            document: String? = "https://example.org/game", offset: CGFloat = 0
+        ) -> WindowPictures.ChromeWindow? {
+            WindowPictures.ChromeWindow(
+                app: RunningApp(pid: pid, name: "Chrome", bundleID: "com.google.Chrome"),
+                id: id, title: name, frame: frame.offsetBy(dx: offset, dy: 0), document: document)
+        }
+        let original = try #require(target(title))
+        #expect(target("Board - High memory usage - 1.2 GB - Google Chrome - Work") == original)
+        #expect(target("Board - Google Chrome - Home") != original)
+        #expect(target("Other - Google Chrome - Work") != original)
+        #expect(target(title, id: 12) != original)
+        #expect(target(title, pid: 22) != original)
+        #expect(target(title, offset: 1) != original)
+        #expect(target(title, document: "https://example.org/other") != original)
+        #expect(target(title, id: nil) == nil)
+        #expect(target(title, document: nil) == nil)
+        #expect(target(title, document: "") == nil)
+    }
+
+    @Test func liveChromeSamplesTolerateBadgeChangesOnlyWithinTheSameProfile() async {
+        for changeProfile in [false, true] {
+            var captured = false
+            var sent = false
+            await TaskScreenReader.deliver(
+                from: origin(), live: true, active: { true }, retry: { false },
+                read: { _ in
+                    var screen = context.screen
+                    screen.bundleID = "com.google.Chrome"
+                    let profile = captured && changeProfile ? "Home" : "Work"
+                    let extra = captured ? " - Memory usage - 929 MB" : ""
+                    screen.window = "Board\(extra) - Google Chrome - \(profile)"
+                    return .init(screen: screen, pid: context.pid, frame: context.frame)
+                },
+                picture: { _ in
+                    captured = true
+                    return Data([1])
+                },
+                mayRecord: { true },
+                send: { _, image in sent = image == Data([1]) })
+            #expect(captured)
+            #expect(sent == !changeProfile)
+        }
+    }
+
     @Test func screenPicturesRequireOneWindowWithTheSameTitleAndFrame() {
         let frame = CGRect(x: 20, y: 100, width: 720, height: 640)
         let near = frame.offsetBy(dx: 1, dy: 1)

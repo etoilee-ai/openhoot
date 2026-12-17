@@ -38,6 +38,7 @@ package struct VoiceResponse: Codable, Sendable, Equatable {
         case listen(card: UUID, captureID: String)
         case stopListening(card: UUID)
         case progress(String)
+        case waitingForIdle(Bool)
         case plan([VoicePlanStep])
         case authorize(request: UUID, tool: String, connection: UUID, draft: Int?)
         case cancelled

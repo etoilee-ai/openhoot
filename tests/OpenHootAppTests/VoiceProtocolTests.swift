@@ -28,10 +28,11 @@ final class VoiceProtocolTests: XCTestCase {
                 .words(role: "user", text: "Please inspect"),
                 .screen(text: "Window", pictures: [Data([0, 1])]),
                 .result(call: "c", text: "Observed", pictures: [.init(data: Data([5, 6]), mimeType: "image/png")]),
-            ], draft: nil, canNavigate: false)
+            ], draft: nil, canNavigate: false, browserID: "org.example.DefaultBrowser")
         let body = try request.body(model: XCTUnwrap(models.first))
         let raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(raw["model"] as? String, "fast")
+        XCTAssertTrue(try XCTUnwrap(raw["instructions"] as? String).contains("org.example.DefaultBrowser"))
         XCTAssertEqual(raw["stream"] as? Bool, true)
         XCTAssertEqual(raw["store"] as? Bool, false)
         XCTAssertEqual(raw["parallel_tool_calls"] as? Bool, false)
@@ -40,7 +41,7 @@ final class VoiceProtocolTests: XCTestCase {
         let expected: Set<String> = [
             "observe", "find_elements", "inspect", "open", "act", "type_text", "press_key",
             "read_content", "write_content", "wait_for", "preview_commands", "computer_commands",
-            "gesture", "confirm", "voice_reply", "session_plan", "ask",
+            "gesture", "confirm", "voice_reply", "session_plan", "ask", "computer_actions", "steer", "visit_homepage",
         ]
         let tools = try XCTUnwrap(raw["tools"] as? [[String: Any]])
         XCTAssertEqual(tools.count, expected.count)
@@ -51,6 +52,10 @@ final class VoiceProtocolTests: XCTestCase {
             XCTAssertEqual(parameters["type"] as? String, "object")
             let fields = try XCTUnwrap(parameters["properties"] as? [String: Any])
             XCTAssertNil(fields["draft"])
+            if tool["name"] as? String == "steer" {
+                XCTAssertEqual(Set(fields.keys), ["direction", "region"])
+                XCTAssertEqual(parameters["required"] as? [String], ["direction", "region"])
+            }
         }
         let items = try XCTUnwrap(raw["input"] as? [[String: Any]])
         XCTAssertEqual(items.count, 3)
@@ -70,6 +75,35 @@ final class VoiceProtocolTests: XCTestCase {
                 XCTAssertEqual(fields["action"]?["enum"] as? [String], ["scroll_to"])
             }
         }
+    }
+
+    func testConnectionFailuresStayDistinctAndRejectUnsafeRetries() {
+        XCTAssertEqual(VoiceServiceError.failure(URLError(.secureConnectionFailed)), .secureConnection)
+        XCTAssertEqual(VoiceServiceError.failure(URLError(.notConnectedToInternet)), .network)
+        XCTAssertEqual(VoiceServiceError.failure(URLError(.timedOut)), .timeout)
+        XCTAssertEqual(VoiceServiceError.failure(URLError(.networkConnectionLost), receiving: true), .stream)
+        XCTAssertEqual(VoiceServiceError.failure(CocoaError(.fileReadCorruptFile)), .requestFailed)
+        XCTAssertEqual(VoiceServiceError.status(502), .unavailable)
+        XCTAssertEqual(VoiceServiceError.status(504), .timeout)
+        XCTAssertTrue(VoiceConnection.canReconnect(URLError(.secureConnectionFailed), unsent: true))
+        XCTAssertFalse(VoiceConnection.canReconnect(URLError(.secureConnectionFailed), unsent: false))
+        XCTAssertFalse(VoiceConnection.canReconnect(URLError(.networkConnectionLost), unsent: false))
+        XCTAssertFalse(VoiceConnection.canReconnect(URLError(.serverCertificateUntrusted), unsent: true))
+        XCTAssertFalse(VoiceConnection.canReconnect(URLError(.cancelled), unsent: true))
+    }
+
+    func testNoMetricsNeverReplaysAPost() async {
+        var calls = 0
+        do {
+            try await VoiceConnection.connect { _ -> Void in
+                calls += 1
+                throw URLError(.secureConnectionFailed)
+            }
+            XCTFail("Expected handshake failure")
+        } catch {
+            XCTAssertEqual(error as? VoiceServiceError, .secureConnection)
+        }
+        XCTAssertEqual(calls, 1)
     }
 
     func testOnlyOneCompleteFunctionIsAdmitted() throws {
@@ -143,7 +177,11 @@ private final class SyntheticResponses: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "text/event-stream")
         // This protocol intercepts every request in a private session. Tokens are test case names.
         let key = request.value(forHTTPHeaderField: "Authorization")
-        let status = key == "Bearer service" ? 503 : 200
+        if key == "Bearer handshake" {
+            client.urlProtocol(self, didFailWithError: URLError(.secureConnectionFailed))
+            return
+        }
+        let status = key == "Bearer service" || key == "Bearer gateway" ? 503 : 200
         let fields = key == "Bearer absent" ? [:] : ["Content-Type": "text/plain; charset=UTF-8"]
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields)!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -165,6 +203,7 @@ private final class SyntheticResponses: URLProtocol, @unchecked Sendable {
 
                 """#
         case "Bearer html": body = "<html>Connection error</html>\n"
+        case "Bearer gateway": body = "Service unavailable"
         case "Bearer service": body = #"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#
         case "Bearer truncated": body = "data: {\"type\":\"response.created\"}\n\n"
         case "Bearer limit":
@@ -210,6 +249,7 @@ extension VoiceProtocolTests {
             XCTAssertFalse(shown.contains { $0.contains("private") })
         }
         for (key, expected) in [
+            ("handshake", VoiceServiceError.secureConnection), ("gateway", .unavailable),
             ("truncated", VoiceServiceError.stream), ("html", .format), ("service", .unavailable), ("limit", .limit),
         ] {
             let session = ChatGPTPlan.Session(client: "sample", token: key, model: model)

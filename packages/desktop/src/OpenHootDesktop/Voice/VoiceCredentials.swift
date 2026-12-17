@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 
 /// A connection belongs to the client ID issued to this installation and the verified subject.
 /// An account with the same email can still belong to a different workspace.
@@ -53,6 +54,9 @@ struct VoiceRegistration: Codable, Sendable {
 }
 
 struct ChatGPTModel: Codable, Sendable {
+    static let terra = "gpt-6.1-terra"
+    var isTerra: Bool { slug == Self.terra }
+
     private enum CodingKeys: String, CodingKey {
         case slug, visibility
         case displayName = "display_name"
@@ -147,7 +151,53 @@ struct VoiceKeychain: Sendable {
     }
 }
 
-private final class NoVoiceRedirects: NSObject, URLSessionTaskDelegate {
+/// One delegate per attempt. Do not retry a POST merely because there was no response.
+/// Missing transaction metrics, any HTTP send or a redirect all rule out another attempt.
+final class VoiceConnection: NSObject, URLSessionTaskDelegate {
+    private let unsent = Mutex(false)
+
+    nonisolated func urlSession(
+        _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics
+    ) {
+        let transactions = metrics.transactionMetrics
+        let untouched =
+            metrics.redirectCount == 0 && !transactions.isEmpty && task.countOfBytesSent == 0
+            && transactions.allSatisfy {
+                $0.requestStartDate == nil && $0.countOfRequestHeaderBytesSent == 0
+                    && $0.countOfRequestBodyBytesSent == 0 && $0.responseStartDate == nil && $0.response == nil
+            }
+        unsent.withLock { $0 = untouched }
+    }
+
+    static func canReconnect(_ error: URLError, unsent: Bool) -> Bool {
+        guard unsent else { return false }
+        switch error.code {
+        case .secureConnectionFailed, .networkConnectionLost, .cannotConnectToHost: return true
+        default: return false
+        }
+    }
+
+    /// Retry the connection once with the same URLSession, proxy and trust policy.
+    /// Stream consumption and native tool dispatch are outside this function.
+    static func connect<T>(_ start: (VoiceConnection) async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let first = VoiceConnection()
+        do {
+            return try await start(first)
+        } catch let error as URLError {
+            try Task.checkCancellation()
+            guard canReconnect(error, unsent: first.unsent.withLock({ $0 })) else {
+                throw VoiceServiceError.failure(error)
+            }
+            try await Task.sleep(for: .milliseconds(120))
+            try Task.checkCancellation()
+            do { return try await start(VoiceConnection()) } catch {
+                try Task.checkCancellation()
+                throw VoiceServiceError.failure(error)
+            }
+        }
+    }
+
     nonisolated func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
@@ -163,7 +213,7 @@ enum VoiceHTTP {
         options.requestCachePolicy = .reloadIgnoringLocalCacheData
         options.timeoutIntervalForRequest = 40
         options.timeoutIntervalForResource = 150
-        return URLSession(configuration: options, delegate: NoVoiceRedirects(), delegateQueue: nil)
+        return URLSession(configuration: options, delegate: VoiceConnection(), delegateQueue: nil)
     }()
 
     static func request(_ url: URL, token: String? = nil, form: [String: String]? = nil) -> URLRequest {
@@ -179,10 +229,12 @@ enum VoiceHTTP {
     }
 
     static func fetch(_ request: URLRequest) async throws -> Data {
-        let (data, raw) = try await session.data(for: request)
+        let (data, raw) = try await VoiceConnection.connect { delegate in
+            try await session.data(for: request, delegate: delegate)
+        }
         try Task.checkCancellation()
         guard let reply = raw as? HTTPURLResponse, data.count <= 4 * 1024 * 1024 else {
-            throw VoiceServiceError.network
+            throw VoiceServiceError.format
         }
         guard (200..<300).contains(reply.statusCode) else {
             if reply.statusCode == 400,

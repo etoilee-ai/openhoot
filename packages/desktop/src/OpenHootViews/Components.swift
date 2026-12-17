@@ -204,6 +204,8 @@ package struct TaskRing: View {
         var status: TaskSnapshot.Status
         /// Older tasks can carry a dispatch phase, drawn as a dashed segment.
         var remote: RemotePhase? = nil
+        var failureTone: Tone = .failed
+        var tone: Tone { status == .failed ? failureTone : Palette.tone(status) }
     }
 
     package enum Reaction: Equatable { case arrived, done, failed }
@@ -227,7 +229,7 @@ package struct TaskRing: View {
     // Plain values, so not tied to the main actor that a View's members default to.
     /// The arcs for tasks in dispatch order: the last `capacity` of them.
     package nonisolated static func latest(
-        _ tasks: [TaskSnapshot], presentations: [String: ResultPage.Status] = [:]
+        _ tasks: [TaskSnapshot], presentations: [String: ResultPage.Status] = [:], voiceTaskID: String? = nil
     ) -> [Segment] {
         let segments = tasks.map { task -> Segment in
             let status: TaskSnapshot.Status
@@ -240,7 +242,9 @@ package struct TaskRing: View {
             } else {
                 status = task.status
             }
-            return Segment(id: task.id, status: status, remote: RemotePhase(task))
+            return Segment(
+                id: task.id, status: status, remote: RemotePhase(task),
+                failureTone: task.islandFailureTone(voiceTaskID: voiceTaskID))
         }
         return Array(segments.suffix(capacity))
     }
@@ -262,11 +266,10 @@ package struct TaskRing: View {
         guard !old.isEmpty, !new.isEmpty else { return nil }
         // The first ring arrives with its wing; a task joining or leaving the ring later pops.
         if old.map(\.id) != new.map(\.id) { return .arrived }
-        switch zip(old, new).first(where: { $0.status == .running && $1.status != .running })?.1
-            .status
-        {
+        let ended = zip(old, new).first(where: { $0.status == .running && $1.status != .running })?.1
+        switch ended?.status {
         case .done: return .done
-        case .failed: return .failed
+        case .failed where ended?.failureTone == .failed: return .failed
         default: return nil
         }
     }
@@ -278,7 +281,7 @@ package struct TaskRing: View {
             && (segments.contains { $0.status == .running && $0.remote == nil } || flash != nil)
         TimelineView(.animation(paused: !animated)) { context in
             let drawing = RingDrawing(
-                statuses: statuses, remotes: segments.map(\.remote), size: size, lineWidth: lineWidth,
+                segments: segments, size: size, lineWidth: lineWidth,
                 animated: !reduceMotion,
                 flash: flash, date: context.date)
             Canvas { graphics, canvas in
@@ -347,8 +350,7 @@ private struct RingDrawing {
     package static let flashDuration = 0.6
     package static let halo: CGFloat = 6
 
-    package var statuses: [TaskSnapshot.Status]
-    package var remotes: [RemotePhase?]
+    package var segments: [TaskRing.Segment]
     package var size: CGFloat
     package var lineWidth: CGFloat
     package var animated: Bool
@@ -357,7 +359,7 @@ private struct RingDrawing {
 
     package func draw(in graphics: inout GraphicsContext, center: CGPoint) {
         let radius = size / 2 - lineWidth / 2 - 0.5
-        let count = statuses.count
+        let count = segments.count
         guard count > 0 else { return }
         let span = 360 / Double(count)
         // Round caps reach past each end, so the gap includes them plus a visible space. With many tasks
@@ -379,11 +381,12 @@ private struct RingDrawing {
                 style: StrokeStyle(lineWidth: lineWidth, lineCap: dash.isEmpty ? cap : .butt, dash: dash))
         }
 
-        for (index, status) in statuses.enumerated() {
+        for (index, segment) in segments.enumerated() {
+            let status = segment.status
             let start = -90 + Double(index) * span + gap / 2
             let sweep = span - gap
-            let color = Palette.color(Palette.tone(status))
-            if index < remotes.count, let remote = remotes[index] {
+            let color = Palette.color(segment.tone)
+            if let remote = segment.remote {
                 let dashed: Color =
                     switch remote {
                     case .sending: Palette.color(.running).opacity(0.4)

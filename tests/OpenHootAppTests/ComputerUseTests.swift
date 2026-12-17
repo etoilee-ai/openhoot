@@ -41,6 +41,71 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertNil(try act.arguments(["action": "press", "element": "e1"]).draftNavigation("act"))
     }
 
+    func testHomepageOnlyAcceptsHostNamesForAnEmptyTab() throws {
+        let empty = BlankTab(window: "w", frame: .zero, document: "about:blank")
+        XCTAssertTrue(empty.accepts("about:blank"))
+        XCTAssertFalse(empty.accepts("example.com"))
+        XCTAssertFalse(empty.accepts(""))
+        XCTAssertEqual(try BlankTab.homepage("Example.Com"), "https://example.com/")
+        XCTAssertEqual(try BlankTab.homepage("a-b.test.org"), "https://a-b.test.org/")
+        for value in [
+            "localhost", "a.internal", "a.local", "a.home.arpa", "http://example.com", "host.com:8080",
+            "javascript:alert(1)", "name@site.com", "a.com/", "site.org/submit", "site.org?x=1",
+            "127.0.0.1", "2130706433", "::1", "a..org", "site.com\n", " example.com", "-site.net", "a.com.",
+        ] { XCTAssertThrowsError(try BlankTab.homepage(value)) }
+        let homepage = try tool("visit_homepage")
+        XCTAssertFalse(homepage.isReadOnly)
+        XCTAssertTrue(DesktopComputerUse.usesInput("visit_homepage", source: nil))
+        XCTAssertThrowsError(try homepage.arguments(["host": "example.com", "key": "return"]))
+    }
+
+    func testDirectionalInputCanOnlyEmitOneUnmodifiedKey() throws {
+        let arrows = try ["D", "U", "R", "L"].map { try DirectionalInput($0).arrow }
+        XCTAssertEqual(arrows.map(\.key), ["down", "up", "right", "left"])
+        XCTAssertTrue(arrows.allSatisfy { $0.modifiers.isEmpty && $0.effect == nil && !$0.presses })
+        for input in ["", "LR", "RRR", "R\n", "L U", "Lreturn", "cmd+r", "LEsc", "DR💣", "UDLRUDLRUDLRU"] {
+            XCTAssertThrowsError(try DirectionalInput(input))
+        }
+        let manifest = try tool("steer")
+        let raw: [String: Any] = ["view": UUID().uuidString, "direction": "U"]
+        XCTAssertNoThrow(try manifest.arguments(raw))
+        XCTAssertThrowsError(try manifest.arguments(["direction": "R"]))
+        XCTAssertThrowsError(try manifest.arguments(["view": UUID().uuidString, "direction": "LR"]))
+        XCTAssertThrowsError(try manifest.arguments(raw.merging(["key": "return"]) { _, v in v }))
+        XCTAssertThrowsError(try manifest.arguments(raw.merging(["approval": "fake"]) { _, v in v }))
+        XCTAssertFalse(manifest.isReadOnly)
+        XCTAssertFalse(SteeringTarget.surfaceRoles.contains("AXTextField"))
+        XCTAssertFalse(SteeringTarget.surfaceRoles.contains("AXButton"))
+    }
+
+    func testPageDirectionsAllowOnlyPlainNonActivatingButtons() {
+        func allowed(
+            _ item: AppElement?, subrole: String? = nil, menu: Bool = false, expanded: Bool = false,
+            hasValue: Bool = false
+        ) -> Bool {
+            SteeringTarget.allowsButton(
+                item, subrole: subrole, hasPopup: menu, expanded: expanded, hasValue: hasValue)
+        }
+        var plain = button("New Game")
+        plain.states = ["focused"]
+        XCTAssertTrue(allowed(plain))
+        XCTAssertFalse(allowed(plain, subrole: "AXTabButton"))
+        XCTAssertFalse(allowed(plain, menu: true))
+        XCTAssertFalse(allowed(plain, expanded: true))
+        XCTAssertFalse(allowed(plain, hasValue: true))
+        XCTAssertFalse(allowed(button("")))
+        XCTAssertFalse(allowed(button("Send message")))
+        XCTAssertFalse(allowed(button("删除")))
+        XCTAssertFalse(allowed(nil))
+        plain.states.append("disabled")
+        XCTAssertFalse(allowed(plain))
+        plain.states = ["selected"]
+        XCTAssertFalse(allowed(plain))
+        plain.states = []
+        plain.kind = "tab"
+        XCTAssertFalse(allowed(plain))
+    }
+
     func testTheManifestDeclaresWhatTheDeviceImplements() throws {
         let definition = try definition()
         let tools = definition.tools.declarations
@@ -48,10 +113,10 @@ final class ComputerUseTests: XCTestCase {
             Set(tools.map(\.name)),
             [
                 "observe", "find_elements", "act", "type_text", "press_key", "read_content",
-                "write_content", "open",
+                "write_content", "open", "steer", "visit_homepage",
                 "wait_for", "inspect", "computer_commands", "preview_commands", "gesture", "confirm",
             ])
-        // A visual target has no reliable AX description, so every gesture requires review.
+        // External MCP clients always need review for pixel gestures.
         XCTAssertEqual(
             Set(tools.filter(\.policy.requiresConfirmation).map(\.name)), ["computer_commands", "gesture", "confirm"])
         func input(_ name: String) throws -> [String: Any] {
@@ -63,7 +128,7 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertNotNil((try input("observe")["properties"] as? [String: Any])?["within"])
     }
 
-    func testVisualFeedbackIsOptionalAndGesturesRequireExplicitReview() throws {
+    func testVisualFeedbackIsOptionalAndMCPGesturesRequireExplicitReview() throws {
         for name in ["observe", "act", "press_key", "type_text"] {
             var args: [String: Any] = ["picture": true]
             if name == "press_key" { args["key"] = "tab" }
@@ -78,7 +143,8 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertFalse(DesktopComputerUse.usesInput("inspect", source: nil))
         XCTAssertFalse(DesktopComputerUse.usesInput("read_content", source: "element"))
         for name in [
-            "act", "type_text", "press_key", "write_content", "read_content", "computer_commands", "gesture", "open",
+            "act", "type_text", "press_key", "steer", "write_content", "read_content", "computer_commands", "gesture",
+            "open",
         ] {
             XCTAssertTrue(DesktopComputerUse.usesInput(name, source: nil))
         }
@@ -274,6 +340,96 @@ final class ComputerUseTests: XCTestCase {
         next = same
         next.frame.origin.x += 1
         XCTAssertThrowsError(try view.compare(next, remaining: .seconds(1)))
+    }
+
+    func testDirectVoiceGesturesCheckTheActualControlIncludingAnIconInsideIt() throws {
+        let deviceView = view()
+        let item = try tool("gesture")
+        var raw: [String: Any] = [
+            "view": deviceView.id, "action": "click", "x": 85, "y": 65, "summary": "Switch tabs",
+        ]
+        let click = try DesktopGesture(item.arguments(raw), view: deviceView)
+        let tab = AppElement(ref: "t1", kind: "tab", label: "Blank tab")
+        let icon = AppElement(ref: "i", kind: "image", label: "Arrow")
+        XCTAssertTrue(click.allowsDirectVoiceInput(targets: [[tab]], summary: "Switch tabs"))
+        XCTAssertTrue(click.allowsDirectVoiceInput(targets: [[button("Play")]], summary: "Start"))
+        XCTAssertFalse(click.allowsDirectVoiceInput(targets: [[]], summary: "Start"))
+        XCTAssertFalse(click.allowsDirectVoiceInput(targets: [[icon]], summary: "Start"))
+        for label in ["Send", "Delete file", "付款", "发布", "购买"] {
+            XCTAssertFalse(click.allowsDirectVoiceInput(targets: [[icon, button(label)]], summary: "Switch tabs"))
+            XCTAssertFalse(click.allowsDirectVoiceInput(targets: [[button("OK")]], summary: label))
+        }
+        raw["action"] = "scroll"
+        raw["lines"] = -3
+        let scroll = try DesktopGesture(item.arguments(raw), view: deviceView)
+        XCTAssertTrue(scroll.allowsDirectVoiceInput(targets: [[]], summary: "Read the next part"))
+        raw["action"] = "drag"
+        raw["lines"] = nil
+        raw["end_x"] = 128
+        raw["end_y"] = 105
+        let drag = try DesktopGesture(item.arguments(raw), view: deviceView)
+        XCTAssertFalse(drag.allowsDirectVoiceInput(targets: [[tab]], summary: "Move tab"))
+        XCTAssertTrue(drag.allowsDirectVoiceInput(targets: [[tab], [tab]], summary: "Move tab"))
+        XCTAssertFalse(drag.allowsDirectVoiceInput(targets: [[tab], [button("Delete")]], summary: "Move tab"))
+    }
+
+    @MainActor func testOnlyInProcessVoiceCanUseDirectGesturesAndNativeReviewCanStillDecline() async throws {
+        actor Device: VoiceGestureDevice {
+            private(set) var sent = 0
+            func checkAccess() {}
+            func perform(_ tool: String, _ args: LocalToolArguments, check: LocalAccessCheck) throws -> Data {
+                throw LocalToolError("Unexpected direct dispatch")
+            }
+            func voiceGesture(_ args: LocalToolArguments, check: LocalAccessCheck) throws -> LocalToolOutput? {
+                try check()
+                guard args.integers["x"] == 85 else { return nil }
+                sent += 1
+                return .init(data: Data("Verified tab".utf8))
+            }
+            func prepare(_ tool: String, _ args: LocalToolArguments) -> LocalToolMutation {
+                let review = LocalActionReview(title: "Review", detail: "Sensitive action")
+                return LocalToolMutation(review: review) { _ in throw LocalToolError("No approval") }
+            }
+        }
+        let device = Device()
+        let provider = LocalToolProvider(definition: try definition(), device: device) {
+            ConnectorAccount(userID: "local", grantID: "device")
+        }
+        var reviews = 0
+        provider.review = { _ in
+            reviews += 1
+            return .declined(userReply: nil)
+        }
+        provider.start()
+        defer { provider.reset() }
+        let generation = try XCTUnwrap(provider.activeGeneration)
+        var args: [String: Any] = [
+            "view": UUID().uuidString, "action": "click", "x": 85, "y": 65, "summary": "Switch tabs",
+        ]
+        let direct = try await provider.invoke("gesture", arguments: args, generation: generation)
+        XCTAssertEqual(String(decoding: direct.data, as: UTF8.self), "Verified tab")
+        XCTAssertEqual(reviews, 0)
+        var externalReviews = 0
+        _ = await LocalMCPServer.call(
+            try tool("gesture"), raw: args, connector: .official("computer-use"),
+            device: device, check: {}, verifyAccess: {},
+            review: { _ in
+                externalReviews += 1
+                return .declined(userReply: nil)
+            })
+        XCTAssertEqual(externalReviews, 1)
+        args["x"] = 40
+        let held = try await provider.invoke("gesture", arguments: args, generation: generation)
+        XCTAssertEqual(held.outcome, .declined)
+        XCTAssertEqual(reviews, 1)
+        provider.reset()
+        args["x"] = 85
+        do {
+            _ = try await provider.invoke("gesture", arguments: args, generation: generation)
+            XCTFail("Disconnected device cannot send a gesture")
+        } catch is LocalToolError {}
+        let sent = await device.sent
+        XCTAssertEqual(sent, 1)
     }
 
     func testReviewedGestureUsesPixelsOfThatWindowOnARetinaDisplay() throws {
@@ -719,6 +875,35 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertEqual(
             book.check(key, for: .key("return", 42), at: now + ApprovalBook.lifetime + .seconds(1)),
             .missing, "An approval expires")
+    }
+
+    func testContinuousVoiceReviewBelongsOnlyToTheLocalInvocation() async throws {
+        let key = try tool("press_key")
+        XCTAssertThrowsError(try key.arguments(["key": "return", "continuousVoice": true]))
+        var args = try key.arguments(["key": "return", "approval": "existing"])
+        XCTAssertEqual(DesktopComputerUse.InputReview(args), .token("existing"))
+        args.continuousVoice = true
+        XCTAssertEqual(DesktopComputerUse.InputReview(args), .continuousVoice)
+        XCTAssertNil(args.jsonObject["continuousVoice"])
+        XCTAssertEqual(DesktopComputerUse.InputReview(try key.arguments(args.jsonObject)), .token("existing"))
+
+        let device = DesktopComputerUse(trusted: { false })
+        do {
+            _ = try await device.perform("press_key", args, check: {})
+            XCTFail("Continuous voice still requires Accessibility")
+        } catch let error as LocalToolError {
+            let text = error.localizedDescription
+            XCTAssertTrue(text.contains("Accessibility") || text.contains("辅助功能"), text)
+        }
+
+        var confirmation = try tool("confirm").arguments(["summary": "Send the draft", "key": "return"])
+        confirmation.continuousVoice = true
+        do {
+            _ = try await device.prepare("confirm", confirmation)
+            XCTFail("Continuous voice must never issue an approval")
+        } catch let error as LocalToolError {
+            XCTAssertEqual(error.localizedDescription, "Unknown Computer Use action.")
+        }
     }
 
     func testConfirmShowsTheSummaryAndHandsOutAnApproval() async throws {

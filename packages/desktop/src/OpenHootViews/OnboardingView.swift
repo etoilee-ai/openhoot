@@ -337,23 +337,12 @@ struct OnboardingView: View {
         } else {
             let width = min(size.width - 44, 544)
             let height = OnboardingDemo.height(.openHootTask, in: CGSize(width: width, height: size.height - 56))
-            OnboardingDemo(
-                kind: .openHootTask, key: demoKey, doubleTap: binding.isDoubleTap,
-                confirmationDelay: hotkey.shortcuts.trigger(for: binding.physical) == .sharedTaskSingle
-                    ? ShortcutTiming.doubleTap : 0
-            )
-            .frame(width: width, height: height)
+            OnboardingDemo(kind: .openHootTask, key: shortcut, doubleTap: binding.isDoubleTap)
+                .frame(width: width, height: height)
         }
     }
 
     private var keyHighlighted: Bool { !hotkey.recording && (flow.shortcutDown || keyLit) }
-
-    /// The shortcut in the demo: the side and the symbol, without the key's
-    /// name (「右 ⌥」).
-    private var demoKey: String {
-        shortcut.replacingOccurrences(
-            of: #" (Option|Command|Control|Shift|fn|Fn)$"#, with: "", options: .regularExpression)
-    }
 
     private var purpose: ShortcutPurpose { flow.practice == .openHootTask ? .openHootTask : .openHootInput }
     private var binding: CaptureShortcut { hotkey.shortcuts[purpose] }

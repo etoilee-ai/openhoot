@@ -5,7 +5,8 @@ import Security
 
 enum VoiceServiceError: Error, Equatable, LocalizedError {
     case signIn, cancelled, callback, identity, storage, scope, models, limit, network, stream, rejected, expired
-    case disconnected, incomplete, uncertain, noAction, steps, unsupported, revoke
+    case secureConnection, timeout, requestFailed, terraUnavailable
+    case disconnected, incomplete, uncertain, noAction, contextTooLong, unsupported, revoke
     case format, invalidCall, unavailable, ineligible, capability, truncated, declined
 
     var errorDescription: String? {
@@ -16,19 +17,29 @@ enum VoiceServiceError: Error, Equatable, LocalizedError {
         case .identity: L10n.text("无法验证 ChatGPT 账户。请重新登录。", "Could not verify the ChatGPT account. Sign in again.")
         case .storage: L10n.text("无法访问本机的 OpenHoot 钥匙串项目。", "Cannot access the OpenHoot Keychain item on this Mac.")
         case .scope: L10n.text("请在 ChatGPT 登录时允许使用订阅额度。", "Allow ChatGPT plan usage during sign-in.")
+        case .terraUnavailable:
+            L10n.text("当前订阅未提供 GPT-6.1 Terra，请在 AI 订阅中刷新。", "GPT-6.1 Terra is unavailable. Refresh AI Subscription.")
         case .models:
             L10n.text("未找到可用模型，请在 AI 订阅中重试。", "No models available. Try again in AI subscription.")
         case .limit: L10n.text("已达用量限制。请在 ChatGPT 用量设置中查看。", "Usage limit reached. Check ChatGPT usage settings.")
+        case .secureConnection:
+            L10n.text(
+                "无法与 ChatGPT 建立安全连接，请检查网络或代理。",
+                "Cannot establish a secure connection to ChatGPT. Check your network or proxy.")
+        case .timeout:
+            L10n.text("等待 ChatGPT 响应超时。", "ChatGPT took too long to respond.")
+        case .requestFailed:
+            L10n.text("语音任务未能完成，请检查当前进度。", "Voice task could not finish. Check the current progress.")
         case .network: L10n.text("无法连接 ChatGPT，请检查网络。", "Cannot connect to ChatGPT. Check your connection.")
         case .stream: L10n.text("连接在模型回复结束前断开，请检查操作结果。", "The stream ended early. Check the last action.")
         case .format: L10n.text("未收到有效的模型回复，请检查网络或代理。", "No valid model response. Check your network or proxy.")
-        case .invalidCall: L10n.text("模型返回了无效的操作指令，已暂停。", "Paused after an invalid tool call.")
+        case .invalidCall: L10n.text("模型返回了无效的操作指令。", "The model returned an invalid action.")
         case .unavailable: L10n.text("ChatGPT 服务暂时不可用，请稍后再试。", "ChatGPT is temporarily unavailable. Try again later.")
         case .ineligible:
             L10n.text("当前 ChatGPT 账户或工作区不支持此订阅用法。", "This ChatGPT account or workspace cannot use the plan here.")
         case .capability:
             L10n.text("当前 ChatGPT 订阅不支持请求中的部分功能。", "Your ChatGPT plan does not support part of this request.")
-        case .truncated: L10n.text("模型未完成回复，已暂停操作。", "The model did not finish. Actions paused.")
+        case .truncated: L10n.text("模型返回的指令不完整。", "The model returned an incomplete instruction.")
         case .declined: L10n.text("已取消这一步。", "This step was cancelled.")
         case .rejected:
             L10n.text("模型未接受此请求，请检查订阅权限。", "The model rejected this request. Check your plan access.")
@@ -37,10 +48,29 @@ enum VoiceServiceError: Error, Equatable, LocalizedError {
         case .incomplete: L10n.text("操作没有全部完成，请检查当前窗口。", "Some actions did not finish. Check the current window.")
         case .uncertain: L10n.text("操作结果不确定，请先检查窗口，避免重复操作。", "Outcome uncertain. Check the window before retrying.")
         case .noAction: L10n.text("没有收到电脑操作结果，请检查目标窗口。", "No Mac action was confirmed. Check the target window.")
-        case .steps: L10n.text("操作已暂停，请确认下一步。", "Paused. Confirm the next step.")
+        case .contextTooLong: L10n.text("当前输入超出了模型的上下文容量。", "The current input exceeds the model context window.")
         case .unsupported: L10n.text("模型返回了不支持的操作。", "The model returned an unsupported action.")
         case .revoke:
             L10n.text("已在本机退出。请在 ChatGPT 设置里确认应用已断开。", "Signed out locally. Check app access in ChatGPT settings.")
+        }
+    }
+
+    /// Never present raw transport details or attribute an arbitrary local failure to the network.
+    static func failure(_ error: Error, receiving: Bool = false) -> Self {
+        if let known = error as? Self { return known }
+        guard let url = error as? URLError else { return .requestFailed }
+        if receiving { return .stream }
+        switch url.code {
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+            .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+            .clientCertificateRequired:
+            return .secureConnection
+        case .timedOut: return .timeout
+        case .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .networkConnectionLost,
+            .cannotConnectToHost, .dataNotAllowed:
+            return .network
+        case .badServerResponse, .cannotDecodeContentData, .cannotParseResponse: return .format
+        default: return .requestFailed
         }
     }
 
@@ -49,7 +79,8 @@ enum VoiceServiceError: Error, Equatable, LocalizedError {
         case 401: .expired
         case 403: .scope
         case 429: .limit
-        case 500...599: .network
+        case 408, 504: .timeout
+        case 500...599: .unavailable
         default: .rejected
         }
     }

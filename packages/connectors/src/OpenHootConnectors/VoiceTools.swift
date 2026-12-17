@@ -9,10 +9,11 @@ extension ConnectorLibrary {
     nonisolated package static var voiceTools: [LocalConnectorTool] { ComputerUse.definition.tools.declarations }
 
     package func callVoiceTool(
-        _ name: String, arguments: [String: Any], connection: UUID
+        _ name: String, arguments: [String: Any], connection: UUID, continuous: Bool = false
     ) async throws -> LocalToolOutput {
         guard let computerUse else { throw LocalToolError("Computer Use unavailable.") }
-        return try await computerUse.invoke(name, arguments: arguments, generation: connection)
+        return try await computerUse.invoke(
+            name, arguments: arguments, generation: connection, continuousVoice: continuous)
     }
 
     package func dismissVoiceReview() { computerUse?.dismiss?() }

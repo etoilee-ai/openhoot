@@ -185,8 +185,10 @@ package struct ShortcutGesture {
         case upgradeToOpenHootTask
         /// The press that started what listens is held: it ends when released.
         case hold
-        /// End what listens: dictation types its words, a spoken task's request is judged.
+        /// Finish dictation or release the hold on the opening task press.
         case finish
+        /// A separate press ends the entire voice session, including any work in progress.
+        case endVoiceSession
         /// The press that started what listens is part of something else: drop it silently.
         case discard
     }
@@ -271,7 +273,7 @@ package struct ShortcutGesture {
             case .ends? where alone:
                 roles.removeAll()
                 endedBy = trigger
-                return .finish
+                return listening == .openHootTask ? .endVoiceSession : .finish
             case .trailingEnd? where alone: endedBy = trigger
             case .possibleSingleTask? where long && alone:
                 // Release beat the hold poll. Start a latched task so it has time to listen.

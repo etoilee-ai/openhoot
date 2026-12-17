@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 import XCTest
 
 @testable import OpenHootDesktop
@@ -164,27 +165,64 @@ final class ChatGPTLoginTests: XCTestCase {
             inputModalities: nil)
         let registration = Registration(
             client: "example", account: .init(subject: "example", email: nil),
-            credential: try .init(tokens(scopes)), selected: model.slug, models: [model])
-        var saved = VoiceProfiles(profiles: [registration], selected: registration.client)
+            credential: try .init(tokens(scopes)), selected: model.slug,
+            models: [
+                model,
+                .init(
+                    slug: ChatGPTModel.terra, displayName: "Terra", visibility: "list", supportedReasoningLevels: nil,
+                    inputModalities: ["image", "text"]),
+            ])
+        let initial = VoiceProfiles(profiles: [registration], selected: registration.client)
+        var saved = initial
         let server = VoiceAuthTransport()
+        let reads = Mutex(0)
         let plan = ChatGPTPlan(
-            load: { saved }, save: { saved = $0 },
+            load: {
+                reads.withLock { $0 += 1 }
+                return initial
+            }, save: { saved = $0 },
             browser: { _ in
                 XCTFail("Unexpected browser")
                 throw VoiceServiceError.callback
             }, fetch: { try await server.send($0) })
+        plan.prepareAtLaunch()
+        XCTAssertTrue(plan.busy)
         plan.restore()
+        XCTAssertFalse(plan.ready)
+        let startup = ContinuousClock.now + .milliseconds(350)
+        while plan.busy && ContinuousClock.now < startup { await Task.yield() }
         XCTAssertTrue(plan.ready)
         let atLaunch = await server.requests
         XCTAssertTrue(atLaunch.isEmpty)
+        plan.prepareForVoice()
+        let deadline = ContinuousClock.now + .milliseconds(350)
+        while await server.requests.isEmpty, ContinuousClock.now < deadline { await Task.yield() }
+        let prepared = await server.requests
+        XCTAssertEqual(prepared, ["/api/accounts/oauth/token"])
         async let one = plan.session()
         async let two = plan.session()
         let sessions = try await [one, two]
         XCTAssertEqual(sessions.map(\.token), ["new", "new"])
         XCTAssertEqual(saved.active?.credential?.refresh, "after")
+        // Starting another conversation in the same app should reuse the
+        // refreshed session without asking the Keychain for the original item.
+        plan.closeVoice()
+        plan.restore()
+        let next = try await plan.session()
+        XCTAssertEqual(next.token, "new")
+        let voice = try await plan.session(forVoice: true)
+        XCTAssertEqual(voice.model.slug, ChatGPTModel.terra)
+        XCTAssertEqual(next.model.slug, model.slug)
+        XCTAssertEqual(saved.active?.selected, model.slug)
+        XCTAssertEqual(reads.withLock { $0 }, 1)
+        plan.prepareForVoice()
         plan.refresh()
         while plan.busy { await Task.yield() }
         XCTAssertEqual(plan.currentName, "Example")
+        do {
+            _ = try await plan.session(forVoice: true)
+            XCTFail("A different catalog model cannot silently replace Terra.")
+        } catch { XCTAssertEqual(error as? VoiceServiceError, .terraUnavailable) }
         plan.signOut()
         while plan.busy { await Task.yield() }
         let urls = await server.requests

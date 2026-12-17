@@ -108,6 +108,40 @@
         }
       },
       {
+        "name": "visit_homepage",
+        "display": {"title": "Visit a homepage", "detail": "Enter a site in the current blank Chrome tab."},
+        "description": "Visit a known website in a blank or new Google Chrome tab already in front. Provide only a bare public DNS hostname. Uses the verified address bar and returns the new page. Paths, query strings, credentials, ports, internal addresses, executable schemes and nonblank tabs are unsupported.",
+        "requiresConfirmation": false,
+        "readOnly": false,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "host": {"type": "string", "description": "The website hostname alone, without scheme, slash or search terms.", "minLength": 4, "maxLength": 253}
+          },
+          "required": ["host"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "steer",
+        "display": {"title": "Use arrow keys", "detail": "Steer the focused web surface with the arrow keys."},
+        "description": "Choose exactly one unmodified arrow from the latest picture of an interactive web surface. The next input requires a new observation and a separate decision. Stops on user input or a change of window, focus or document.",
+        "requiresConfirmation": false,
+        "readOnly": false,
+        "destructive": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "view": {"type": "string", "description": "The most recent full foreground view ID.", "minLength": 36, "maxLength": 36},
+            "region": {"type": "string", "description": "Full interactive surface in the latest image, excluding unrelated animations. Format left,top,right,bottom with each edge normalized to 0–1000 from top left. Minimum span 80 each axis. Only on the first move after inspection.", "minLength": 7, "maxLength": 22},
+            "direction": {"type": "string", "description": "Exactly one key. L is left, R right, U up, D down.", "enum": ["L", "R", "U", "D"], "minLength": 1, "maxLength": 1}
+          },
+          "required": ["view", "direction"],
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "read_content",
         "display": {"title": "Read content", "detail": "Read the selection, the clipboard or an element's value."},
         "description": "Read the selected content of an app, the clipboard, or one element's value. The selection is read through Accessibility, or else copied with Command-C in the app brought to the front, with the clipboard put back afterwards; it comes as plain text and, when the app provides it, HTML. Changes nothing in the app.",
@@ -154,7 +188,8 @@
         "inputSchema": {
           "type": "object",
           "properties": {
-            "target": {"type": "string", "description": "An app name, bundle ID or absolute local file path.", "minLength": 1, "maxLength": 4096}
+            "target": {"type": "string", "description": "An app name, bundle ID or absolute local file path.", "minLength": 1, "maxLength": 4096},
+            "picture": {"type": "boolean", "description": "Include the verified foreground app's picture and view ID if available after opening."}
           },
           "required": ["target"],
           "additionalProperties": false
@@ -250,6 +285,7 @@
             "y": {"type": "integer", "minimum": 0, "maximum": 1599, "description": "Starting image pixel row."},
             "end_x": {"type": "integer", "minimum": 0, "maximum": 1599, "description": "Ending image pixel column for drag."},
             "end_y": {"type": "integer", "minimum": 0, "maximum": 1599, "description": "Ending image pixel row for drag."},
+            "path": {"type": "string", "minLength": 3, "maxLength": 639, "description": "Optional drag only. Give 1 to 64 intermediate image pixels as X,Y pairs separated by spaces. The stroke starts at x,y and finishes at end_x,end_y. Omit for a straight drag."},
             "lines": {"type": "integer", "minimum": -12, "maximum": 12, "description": "Scroll lines. Positive for up and negative for down."},
             "summary": {"type": "string", "minLength": 1, "maxLength": 300, "description": "Describe the intended target and effect to the person."}
           },

@@ -2,6 +2,18 @@ import Carbon.HIToolbox
 import CoreGraphics
 import OpenHootConnectorContracts
 
+/// Escape sent to an application must not end the voice session that sent it.
+/// A real Escape from the keyboard or any other process still stops immediately.
+package enum ComputerUseKeyOrigin {
+    static let marker = Int64.random(in: 1...Int64.max)
+
+    package static func isOwnEscape(_ event: CGEvent?) -> Bool {
+        guard let event, event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_Escape) else { return false }
+        return event.getIntegerValueField(.eventSourceUserData) == marker
+            && event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
+    }
+}
+
 /// One key with its modifiers, as `press_key` names it: `return`, `cmd+a`, `shift+tab`.
 struct KeyChord: Equatable, Sendable {
     let key: String
@@ -72,12 +84,17 @@ struct KeyChord: Equatable, Sendable {
 
     /// Posts the key to whichever app is in front, or only to the app `pid`, which may be in the
     /// background.
+    /// Keep generated shortcuts downstream of the HID input monitored for interruption.
     func post(to pid: pid_t? = nil) {
         let source = CGEventSource(stateID: .combinedSessionState)
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
-            event?.flags = flags
-            if let pid { event?.postToPid(pid) } else { event?.post(tap: .cghidEventTap) }
+            // Do not leave a synthetic modifier held after the shortcut.
+            event?.flags = down ? flags : CGEventSource.flagsState(.hidSystemState)
+            if code == kVK_Escape {
+                event?.setIntegerValueField(.eventSourceUserData, value: ComputerUseKeyOrigin.marker)
+            }
+            if let pid { event?.postToPid(pid) } else { event?.post(tap: .cgSessionEventTap) }
         }
     }
 

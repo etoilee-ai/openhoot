@@ -79,9 +79,6 @@ extension AppController {
             if capturing && dictating {
                 add(L10n.text("说完了，交给 OpenHoot", "Done, hand it to OpenHoot"), #selector(menuToggleCapture))
             } else if !voice.lost && !hasActiveDictation {
-                if !voice.muted {
-                    add(L10n.text("说完了，交给 OpenHoot", "Done, hand it to OpenHoot"), #selector(finishVoiceCapture))
-                }
                 add(voice.muted ? L10n.text("恢复聆听", "Unmute") : L10n.text("静音", "Mute"), #selector(toggleVoiceMute))
             }
             add(L10n.text("结束语音会话", "End voice session"), #selector(endVoiceFromMenu))

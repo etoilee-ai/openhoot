@@ -3,6 +3,14 @@ import Observation
 import OpenHootContracts
 import OpenHootInterface
 
+extension TaskSnapshot {
+    /// Keep failed turns identifiable in history and accessibility output.
+    /// Only their island colour changes, including after the microphone closes.
+    package func islandFailureTone(voiceTaskID: String?) -> Tone {
+        isVoiceConversation || id == voiceTaskID ? .running : .failed
+    }
+}
+
 /// Derives the visible rows, size and hit regions from presentation state.
 extension ActivityOverlayModel {
 
@@ -21,11 +29,11 @@ extension ActivityOverlayModel {
     package var listening: Bool {
         capturing && core.voiceSession == nil && core.isCapturing && core.wakeID != nil && localProblem == nil
     }
-    /// Listening shows in the capsule at the bottom of the screen, never on the island
-    /// (owner 2026-12-02): the island keeps its height while the person speaks.
+    /// A live voice session switches its icon in place, even while a card is open.
     package var rowHeight: CGFloat { geometry.rowHeight }
-    /// Only a physical notch needs its own row above a message or card.
-    package var headerHeight: CGFloat { geometry.hasNotch ? rowHeight : 0 }
+    package var headerHeight: CGFloat {
+        geometry.hasNotch || (voiceActive && (confirmingConnectorAction || showsDetail)) ? rowHeight : 0
+    }
     /// The tasks page: those still on the island and those the core archived. A task is archived before it
     /// leaves the island, so the live copy wins until `tasks.cleared` arrives.
     package var allTasks: [TaskSnapshot] {
@@ -76,7 +84,9 @@ extension ActivityOverlayModel {
     /// a result still being prepared, and for `ringRetention` a task that ended. A parked (`waiting`)
     /// task is only listed when the island opens (owner 2026-12-01).
     package var ringTasks: [TaskSnapshot] {
-        islandTasks.filter { task in
+        guard !voiceActive else { return [] }
+        return islandTasks.filter { task in
+            guard !task.isVoiceConversation, task.id != core.voiceSession?.taskID else { return false }
             switch task.status {
             case .running, .asking, .proposed: return true
             case .waiting: return false
@@ -114,24 +124,48 @@ extension ActivityOverlayModel {
     }
     /// A task ring or presence icon is visible when the island is closed.
     package var busy: Bool { !ringTasks.isEmpty || presence != nil }
-    package var showsDetail: Bool { detailOpen && !islandTasks.isEmpty }
-    private var toastVisible: Bool { toast?.row != nil }
+    /// A pause for local input stays in the compact line, even when the pointer
+    /// rests on the island. Reviews, questions and actionable notices still win.
+    package var showsInputWait: Bool {
+        guard computerUse == .waiting, !confirmingConnectorAction, !connectorReviewFolded,
+            questionOnShow == nil, answeredQuestion == nil, toastAction == nil,
+            hint == nil, problem == nil, launch == nil, !menuOpen
+        else { return false }
+        if case .cue(let cue, _) = toast { return cue != .asking && cue != .waiting }
+        return toast == nil
+    }
+    package var showsDetail: Bool { !showsInputWait && detailOpen && !islandTasks.isEmpty }
+    /// An interruption is a transient line. Hover still opens its full explanation.
+    package var voiceFailureLine: String? {
+        guard case .cue(.failed, let shown) = toast, shown.count == 1, let item = shown.first,
+            item.id == core.voiceSession?.taskID || item.isVoiceConversation,
+            let text = item.summaryText(), !text.isEmpty
+        else { return nil }
+        return text
+    }
+    private var toastVisible: Bool { voiceFailureLine == nil && toast?.row != nil }
+    private var canShowTaskDetail: Bool {
+        !islandTasks.isEmpty && !(voiceActive && overviewTask?.status == .running)
+    }
     private var hasHoverContent: Bool {
-        connectorReviewFolded || problem != nil || !islandTasks.isEmpty
+        connectorReviewFolded || problem != nil || canShowTaskDetail
     }
     package var open: Bool {
-        confirmingConnectorAction || showsDetail || toastVisible || menuOpen || hint != nil
-            || launch != nil || (pointerInside && (geometry.hasNotch || hasHoverContent))
+        if showsInputWait { return false }
+        return confirmingConnectorAction || showsDetail || toastVisible || menuOpen || hint != nil
+            || launch != nil || (pointerInside && ((geometry.hasNotch && !voiceActive) || hasHoverContent))
     }
     package var showsIsland: Bool { geometry.hasNotch || open || busy || showsGlance }
     package var showsRows: Bool { open && !showsDetail }
-    /// Closed, the island keeps one short line under the notch while a wake listens or a task is in
-    /// progress; anything that opens the island tells more and takes its place.
+    /// The closed island shares one compact line. A live voice task uses it
+    /// only for the current utterance or a warning, never task progress.
     package var showsGlance: Bool {
-        (glance != nil || presenceLine != nil) && !open
+        !open
+            && (voiceCaption != nil || voiceFailureLine != nil
+                || (!voiceActive && (glance != nil || presenceLine != nil)))
     }
     /// A click on the open island shows the detail sheet, also while a toast has the rows.
-    var opensDetail: Bool { pointerInside && !showsDetail && !islandTasks.isEmpty }
+    var opensDetail: Bool { pointerInside && !showsInputWait && !showsDetail && canShowTaskDetail }
     var runsProblemAction: Bool {
         pointerInside && !showsDetail && problemAction != nil && localProblem != nil
     }
@@ -157,12 +191,11 @@ extension ActivityOverlayModel {
         sheetHeight = height
     }
 
-    /// The sheet's height once it has measured what it shows now. Until then the island opens as
-    /// tall as the sheet can be: the last task's height could cut off this one's result and its
-    /// buttons, as a long result opened right after a short one did (2026-12-04).
+    /// The panel hosts the full canvas independently of the visible outline.
+    /// Voice replies expand from the header directly to their measured height.
     private var detailHeight: CGFloat {
-        sheetMeasuredFor == sheetContent
-            ? min(sheetHeight, NotchGeometry.sheet) : NotchGeometry.sheet
+        if sheetMeasuredFor == sheetContent { return min(sheetHeight, NotchGeometry.sheet) }
+        return voiceActive && voiceDetail != nil ? 0 : NotchGeometry.sheet
     }
 
     package var layout: ActivityOverlayLayout {
@@ -176,14 +209,14 @@ extension ActivityOverlayModel {
                 ? NotchGeometry.firstLine + (lines - 1) * NotchGeometry.nextLine
                 : glanced ? NotchGeometry.glanceLine : 0
         let openRadius: CGFloat = detail ? 24 : lines > 1 ? 20 : 18
-        // Listening does not widen it: speaking shows in the capsule at the bottom (owner 2026-12-02).
+        // Reserve the same space for the eyes, thinking dots and waveform throughout a voice turn.
         let width: CGFloat
         if detail {
             width = geometry.detailWidth
         } else if open {
             width = geometry.hoverWidth
         } else if !geometry.hasNotch && busy && !glanced {
-            width = presence != nil && !ringTasks.isEmpty ? 76 : 48
+            width = voiceActive ? 60 : presence != nil && !ringTasks.isEmpty ? 76 : 48
         } else {
             width = busy ? geometry.compactWidth : geometry.notchWidth
         }
@@ -198,7 +231,7 @@ extension ActivityOverlayModel {
                 shadow: open ? 0.45 : glanced ? 0.3 : 0)
         }
         return ActivityOverlayLayout(
-            width: width, height: open ? extra : rowHeight, bottomRadius: open ? openRadius : 16,
+            width: width, height: open ? headerHeight + extra : rowHeight, bottomRadius: open ? openRadius : 16,
             topRadius: open ? openRadius : 16, shoulder: 0, shadow: 0.28)
     }
 
@@ -255,10 +288,22 @@ extension ActivityOverlayModel {
         islandTasks.first { $0.id == detailTaskID } ?? overviewTask
     }
 
+    /// Announcements still use the original failure cue. Mixed groups retain
+    /// the ordinary warning for the other tasks.
+    private func islandRow(_ row: RowContent, for tasks: [TaskSnapshot]) -> RowContent {
+        guard case .finished(.failed, let chip, let text) = row, !tasks.isEmpty,
+            tasks.allSatisfy({ $0.islandFailureTone(voiceTaskID: core.voiceSession?.taskID) == .running })
+        else { return row }
+        return .finished(tone: .running, chip: chip, text: text)
+    }
+
     /// A toast, a hint, a problem or the launch has the island to itself; otherwise the overview is
     /// the latest sentence while capturing and the latest task while there is one.
     package var rows: [RowContent] {
-        if let row = toast?.row { return [row] }
+        if let row = toast?.row {
+            if case .cue(.failed, let shown) = toast { return [islandRow(row, for: shown)] }
+            return [row]
+        }
         if let hint { return [.hint(hint)] }
         if let problem {
             return [.problem(problem, action: localProblem == nil ? nil : problemAction?.label)]
@@ -269,8 +314,7 @@ extension ActivityOverlayModel {
         case .ready?: return [.launch(startHint, ready: true)]
         case nil: break
         }
-        // What is being said shows nowhere on the island: speaking belongs to the capsule at the
-        // bottom of the screen (owner 2026-12-02).
+        // Live speech has its own caption. Keep drafts out of the task overview.
         var rows: [RowContent] = []
         if let task = overviewTask {
             if task.status == .running, task.id == core.voiceSession?.taskID {
@@ -280,13 +324,13 @@ extension ActivityOverlayModel {
                 rows.append(
                     .running(title: task.progressLine() ?? task.title, startedAt: task.startedAt))
             } else {
-                rows.append(Self.overviewRow(task))
+                rows.append(islandRow(Self.overviewRow(task), for: [task]))
             }
         }
         return rows.isEmpty ? [.quiet(startHint)] : rows
     }
 
     package var showsChevron: Bool {
-        toast?.row == nil && hint == nil && problem == nil && launch == nil && !islandTasks.isEmpty
+        !voiceActive && toast?.row == nil && hint == nil && problem == nil && launch == nil && !islandTasks.isEmpty
     }
 }

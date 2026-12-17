@@ -198,7 +198,7 @@ struct PracticeShortcut {
         guard let use = gesture.use(press, listening: listening, trigger: trigger) else { return nil }
         if flow.listening {
             switch use {
-            case .finish: return practice
+            case .finish, .endVoiceSession: return practice
             case .discard, .upgradeToOpenHootTask: flow.stopPractice()
             default: break
             }

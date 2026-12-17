@@ -31,7 +31,7 @@ Keep your fork branch up to date with `main`. For a Mac change, automatic Checks
 
 ## Run focused checks
 
-Run commands from the repository root. Use the [Swift wrapper](scripts/lib/swift.sh) to prepare native dependencies and keep build products in `output/`.
+Run commands from the repository root. Use the [Swift wrapper](scripts/lib/swift.sh) to prepare native dependencies and keep build products in `output/`. Run `bash tests/voice/check.sh` for the [headless voice checks](tests/voice/README.md).
 
 | Change | Local checks |
 | --- | --- |

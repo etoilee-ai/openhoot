@@ -21,10 +21,11 @@ extension AppController {
         // visible card must not invalidate its ticket. Folding or replacing the card,
         // a pending steer, a menu or any other speech still interrupts the write.
         let hold = voiceHarness.cards.requiresInputHold(in: snapshot, visible: owner ? visibleReview : nil)
-        computerUsePresence.voiceInput(blocked || hold, preparing: draft)
+        let launch = !blocked && owner && hold && visibleReview == nil ? live?.speakingLaunchRevision : nil
+        computerUsePresence.voiceInput(blocked || hold, preparing: draft, launchRevision: launch)
     }
 
-    /// The capsule shows dictation and spoken requests. Only spoken tasks also appear on the island.
+    /// Dictation keeps the bottom bar. Voice tasks use the island.
     private func setCapturing(_ on: Bool) {
         capturing = on
         updateDesktopControl()
@@ -63,10 +64,7 @@ extension AppController {
     func toggleCapture(trigger: ActivityOverlayModel.CaptureTrigger, origin: CaptureOrigin? = nil) {
         guard !mainWindow.showsOnboarding else { return }
         if capturing && dictating { return finishDictation() }
-        if voice.open {
-            if voice.lost { return endVoice() }
-            return voice.muted ? resumeVoiceCapture(origin: origin) : finishVoiceCapture()
-        }
+        if voice.open { return endVoice() }
         if model.core.voiceSession != nil { return }
         clearCaptureProblem()
         refreshProblem()
@@ -129,6 +127,10 @@ extension AppController {
         let plan = ChatGPTPlan.shared
         plan.restore()
         guard !plan.ready else { return false }
+        if plan.busy {
+            model.inform(AppText("正在连接 ChatGPT", "Connecting to ChatGPT"))
+            return true
+        }
         let action = ActivityOverlayModel.IslandAction(label: AppText("AI 订阅", "AI subscription")) {
             [weak self] in
             self?.endLaunch(ready: false)
@@ -271,8 +273,7 @@ extension AppController {
         }
     }
 
-    /// The island's eyes come and go with the capsule of the spoken task that read the screen, and Esc
-    /// with the capsule.
+    /// Escape remains active for the lifetime of a capture or open voice conversation.
     func followCapsule() {
         withObservationTracking {
             _ = dictation.visible
@@ -280,7 +281,6 @@ extension AppController {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                // Esc means something only while the capsule is up.
                 if !self.dictation.visible, !self.voice.open { self.removeEscapeMonitor() }
                 self.followCapsule()
             }

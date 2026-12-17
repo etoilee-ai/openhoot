@@ -23,10 +23,12 @@ package final class LocalSpeech {
         polisher = LocalPolishProvider(library: library)
     }
 
-    package func stream() throws -> any TranscriptionStream {
+    package func stream(anticipateVoicePause: Bool = false) throws -> any TranscriptionStream {
         let selection = try selected()
         guard let model = selection.model else { throw CoreFailure(Self.problem(ModelSelectionError(language: nil))) }
-        return LocalSpeechStream(model: model, useMetal: selection.gpuAccelerationEnabled, provider: provider)
+        return LocalSpeechStream(
+            model: model, useMetal: selection.gpuAccelerationEnabled, provider: provider,
+            anticipateVoicePause: anticipateVoicePause)
     }
 
     package func shutdown() async {
@@ -90,6 +92,7 @@ final class LocalSpeechStream: TranscriptionStream {
     private var model: LocalSpeechModel
     private let fallback: LocalTranscriptionProvider.Fallback?
     private let dictationSpeed: LiveTextSpeed?
+    private let anticipateVoicePause: Bool
     private let systemAudio: Bool
     private let useMetal: Bool
     private let provider: LocalTranscriptionProvider
@@ -106,9 +109,10 @@ final class LocalSpeechStream: TranscriptionStream {
     init(
         model: LocalSpeechModel, useMetal: Bool, provider: LocalTranscriptionProvider,
         dictationSpeed: LiveTextSpeed? = nil, systemAudio: Bool = false,
-        fallback: LocalTranscriptionProvider.Fallback? = nil
+        fallback: LocalTranscriptionProvider.Fallback? = nil, anticipateVoicePause: Bool = false
     ) {
         self.fallback = fallback
+        self.anticipateVoicePause = anticipateVoicePause
         self.dictationSpeed = dictationSpeed
         self.systemAudio = systemAudio
         self.model = model
@@ -135,7 +139,7 @@ final class LocalSpeechStream: TranscriptionStream {
                 } else {
                     id = try await provider.start(
                         model: model, useMetal: useMetal, minimumPauseMS: minimumPauseMS,
-                        voiceSession: speechChanged != nil)
+                        voiceSession: speechChanged != nil, anticipateVoicePause: anticipateVoicePause)
                 }
                 session = id
                 try Task.checkCancellation()
@@ -213,16 +217,22 @@ final class LocalSpeechStream: TranscriptionStream {
         onFailure(problem)
     }
 
-    private func deliver(_ events: [LiveSegmentEvent], through audioMS: Double? = nil) {
-        guard !events.isEmpty else { return }
-        let tokens = events.map { event in
+    nonisolated static func packet(_ events: [LiveSegmentEvent], through audioMS: Double?) -> [SpeechToken] {
+        events.map { event in
             if let audioMS, case .partial(let start, let text) = event {
                 return SpeechToken(text: text, isFinal: false, startMS: Double(start) / 16, endMS: audioMS)
             }
             return Self.token(event)
         }
+    }
+
+    private func deliver(_ events: [LiveSegmentEvent], through audioMS: Double? = nil) {
+        guard !events.isEmpty else { return }
+        let tokens = Self.packet(events, through: audioMS)
         if tokens.contains(where: { $0.isFinal && !$0.isEndpoint && !$0.text.isEmpty }) { hasConfirmedText = true }
-        guard dictationSpeed != nil else {
+        // Let the voice scheduler suppress stale drafts coalesced with a final
+        // endpoint. Splitting one packet can race a speculative model request.
+        guard dictationSpeed != nil || speechChanged != nil else {
             for token in tokens { onTokens([token]) }
             return
         }

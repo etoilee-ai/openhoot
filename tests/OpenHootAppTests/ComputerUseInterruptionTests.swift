@@ -11,6 +11,17 @@ struct ComputerUseInterruptionTests {
         element: AppElement(ref: "e1", kind: "button", label: "Save"), pid: 42,
         center: CGPoint(x: 50, y: 10), secure: false, actions: [])
 
+    @Test func onlyOwnTaggedEscapeIsExcludedFromTheVoiceStopMonitor() throws {
+        let escape = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true))
+        #expect(!ComputerUseKeyOrigin.isOwnEscape(escape))
+        escape.setIntegerValueField(.eventSourceUserData, value: ComputerUseKeyOrigin.marker)
+        escape.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
+        #expect(ComputerUseKeyOrigin.isOwnEscape(escape))
+        escape.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+        #expect(!ComputerUseKeyOrigin.isOwnEscape(escape))
+        #expect(!ComputerUseKeyOrigin.isOwnEscape(nil))
+    }
+
     @Test func postedClicksAndPointerMovesDoNotInterruptTheBatch() throws {
         let before = ActInput { _, _ in 0 }
         let after = ActInput { state, type in
@@ -40,6 +51,43 @@ struct ComputerUseInterruptionTests {
         #expect(try c.ticket() == nextSample)
     }
 
+    @Test func confirmedLaunchOnlyAllowsItsOwnRevisionUnderSpeechHold() throws {
+        let c = ComputerUseControl()
+        #expect(throws: ActInterruption.guidance) { try c.ticket(launchRevision: 7) }
+        #expect(c.hold(true, launchRevision: 7))
+        let launch = try c.ticket(launchRevision: 7)
+        try c.check(launch, launchRevision: 7)
+        #expect(throws: ActInterruption.guidance) { try c.ticket() }
+        #expect(throws: ActInterruption.guidance) { try c.ticket(preview: true) }
+        #expect(throws: ActInterruption.guidance) { try c.ticket(draft: 7) }
+        #expect(throws: ActInterruption.guidance) { try c.ticket(launchRevision: 8) }
+        #expect(throws: ActInterruption.guidance) { try c.ticket(draft: 7, launchRevision: 7) }
+        #expect(throws: ActInterruption.guidance) { try c.ticket(preview: true, launchRevision: 7) }
+        #expect(!c.hold(true, launchRevision: 7))
+        try c.check(launch, launchRevision: 7)
+        #expect(c.hold(true, preparing: 7, launchRevision: 7))
+        #expect(throws: ActInterruption.guidance) { try c.ticket(launchRevision: 7) }
+        #expect(throws: ActInterruption.guidance) { try c.check(launch, draft: 7) }
+    }
+
+    @Test func launchTicketsRetireOnChangeRevocationAndRelease() throws {
+        let c = ComputerUseControl()
+        #expect(c.hold(true, launchRevision: 1))
+        let initial = try c.ticket(launchRevision: 1)
+        #expect(c.hold(true, launchRevision: 2))
+        #expect(throws: ActInterruption.guidance) { try c.check(initial, launchRevision: 1) }
+        #expect(throws: ActInterruption.guidance) { try c.check(initial, launchRevision: 2) }
+        let second = try c.ticket(launchRevision: 2)
+        c.invalidate()
+        #expect(throws: ActInterruption.guidance) { try c.ticket(launchRevision: 2) }
+        #expect(c.hold(true, launchRevision: 2))
+        #expect(throws: ActInterruption.guidance) { try c.check(second, launchRevision: 2) }
+        let third = try c.ticket(launchRevision: 2)
+        #expect(c.hold(false))
+        #expect(throws: ActInterruption.guidance) { try c.check(third, launchRevision: 2) }
+        #expect(throws: ActInterruption.guidance) { try c.check(third) }
+    }
+
     @Test func newVoiceInputFencesOldWorkEvenWhenTheCorrectionIsAlreadyOver() throws {
         let control = ComputerUseControl()
         let initial = try control.ticket()
@@ -63,6 +111,19 @@ struct ComputerUseInterruptionTests {
         #expect(click.midX == 450 && click.midY == 250)
         canvas.actions = ["AXPress"]
         #expect(canvas.pointerFrame(for: "press") == canvas.frame)
+    }
+
+    @Test func pointerMotionAloneDoesNotCancelFocusCheckedInput() throws {
+        let before = ActInput { _, _ in 0 }
+        let movement = ActInput { _, type in type == .mouseMoved ? 1 : 0 }
+        try before.check(current: movement, requireStillPointer: false)
+        #expect(throws: ActInterruption.takeover) { try before.check(current: movement) }
+        for event in [CGEventType.leftMouseDown, .keyDown, .scrollWheel, .leftMouseDragged] {
+            let active = ActInput { _, type in type == event ? 1 : 0 }
+            #expect(throws: ActInterruption.takeover) {
+                try before.check(current: active, requireStillPointer: false)
+            }
+        }
     }
 
     @Test func physicalInputSinceTheFirstStepInvalidatesTheRest() {
@@ -101,7 +162,7 @@ struct ComputerUseInterruptionTests {
         let skipped = ActInterruption.takeover.progress(done: done, total: 3)
         #expect(skipped.hasPrefix("1. Focused e1.\n"))
         #expect(skipped.contains("1 of 3 steps completed, 2 skipped"))
-        #expect(skipped.contains("person took over"))
+        #expect(skipped.contains("Input changed"))
         let submitted = ActInterruption.valueSubmitted.progress(done: done, total: 3)
         #expect(submitted.contains("1 of 3 steps completed, 1 skipped"))
         #expect(submitted.contains("submitted"))

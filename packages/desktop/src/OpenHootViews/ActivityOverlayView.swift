@@ -96,29 +96,35 @@ package struct ActivityOverlayView: View {
             shape.fill(.black)
                 .shadow(color: .black.opacity(drawn.shadow), radius: 12, y: 4)
             VStack(spacing: 0) {
-                // On an unobstructed display, the text fits between the indicators. A detail sheet
-                // or confirmation uses the whole pill, starting at its top edge.
-                if notched || !(model.showsDetail || model.confirmingConnectorAction) {
-                    IslandStatusRow(model: model)
-                        .frame(
-                            width: drawn.width,
-                            height: !notched && model.showsRows ? model.layout.height : model.rowHeight)
+                // Voice keeps its indicator above a card even on a display without a notch.
+                if model.headerHeight > 0 || !(model.showsDetail || model.confirmingConnectorAction) {
+                    IslandStatusRow(
+                        model: model, meter: meter,
+                        reply: model.voiceActive && actions.review?.content.reply != nil && !actions.collapsed
+                            ? actions.replyState : .unavailable
+                    )
+                    .frame(
+                        width: drawn.width,
+                        height: model.headerHeight == 0 && model.showsRows ? model.layout.height : model.rowHeight)
                 }
                 // Text is laid out at the width its state settles at, never at the width of the moment:
                 // a line that rewraps on every frame of the spring flickers.
                 // A review folded away by hand leaves the island to the tasks until pointed at.
                 if let review = actions.review, !actions.collapsed {
+                    let voiceCard = model.voiceActive && review.content.reply != nil
+                    let limit = voiceCard ? NotchGeometry.sheet : review.content.height
                     review.content.view
                         .frame(width: model.geometry.detailWidth)
                         .onGeometryChange(for: CGFloat.self) {
                             $0.size.height
                         } action: { height in
-                            guard review.content.reply?.card.kind == .question,
+                            guard
+                                voiceCard || review.content.reply?.card.kind == .question,
                                 actions.review?.id == review.id, !actions.collapsed, height > 0
                             else { return }
-                            model.connectorReviewHeight = min(height, review.content.height)
+                            model.connectorReviewHeight = min(ceil(height), limit)
                         }
-                        .frame(height: review.content.height, alignment: .top)
+                        .frame(minHeight: voiceCard ? nil : limit, maxHeight: limit, alignment: .top)
                         .onAppear { actions.appeared(review.id) }
                         .onDisappear { actions.disappeared(review.id) }
                         .id(review.id)
@@ -144,7 +150,8 @@ package struct ActivityOverlayView: View {
         .accessibilityHidden(!model.showsIsland)
         .environment(\.colorScheme, .dark)
         .environment(\.locale, language.locale)
-        .environment(\.replyMeter, meter)
+        .environment(\.voiceSessionCard, model.voiceActive)
+        .environment(\.replyMeter, model.voiceActive ? nil : meter)
         .id(language)
         .padding(.top, model.geometry.topInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -157,22 +164,62 @@ package struct ActivityOverlayView: View {
 /// Presence and task status share the top row. Only a hardware notch needs the centre kept clear.
 private struct IslandStatusRow: View {
     package let model: ActivityOverlayModel
+    let meter: LevelMeter
+
+    let reply: SpokenReplyState
+
+    // A review uses its own speech stream, but shares the same header.
+    private var indicator: ActivityOverlayModel.VoiceIndicator? {
+        guard let state = model.voiceIndicator else { return nil }
+        if state == .listening { return state }
+        switch reply {
+        case .hearing: return .listening
+        default: return state
+        }
+    }
+
+    private var caption: String? {
+        if case .hearing(let text, let tentative) = reply { return text + tentative }
+        return model.voiceCaption
+    }
 
     @State private var ringSegments: [TaskRing.Segment] = []
     /// Keeps drawing the last icon while its wing fades out.
     @State private var presence: Presence?
 
     package var body: some View {
-        let segments = TaskRing.latest(model.ringTasks, presentations: model.resultPhases)
-        let shown = model.open ? nil : model.presence
+        let segments =
+            model.voiceActive
+            ? []
+            : TaskRing.latest(
+                model.ringTasks, presentations: model.resultPhases, voiceTaskID: model.core.voiceSession?.taskID)
+        let shown = model.open && !model.voiceActive ? nil : model.presence
         let notched = model.geometry.hasNotch
         HStack(spacing: notched ? 0 : 6) {
             if notched || shown != nil {
-                PresenceIcon(presence: shown ?? presence)
-                    .modifier(Wing(visible: shown != nil, anchor: .trailing))
-                    .fixedSize()
+                Group {
+                    switch indicator {
+                    case .listening:
+                        Waveform(meter: meter, active: true, weak: false, listening: true)
+                            .scaleEffect(0.8)
+                            .frame(width: 34, height: 20)
+                            .accessibilityIdentifier("island.voiceWaveform")
+                    case .thinking:
+                        ThinkingDots()
+                    case .watching:
+                        PresenceIcon(presence: .screen)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(L10n.text("正在看", "Watching"))
+                            .accessibilityIdentifier("island.voiceWatching")
+                    case nil:
+                        PresenceIcon(presence: shown ?? presence).accessibilityHidden(true)
+                    }
+                }
+                .frame(width: model.voiceActive ? 34 : nil)
+                .modifier(Wing(visible: shown != nil, anchor: .trailing))
+                .fixedSize()
             }
-            if notched {
+            if model.headerHeight > 0 {
                 Spacer(minLength: 0)
             } else if model.showsRows {
                 Rows(model: model)
@@ -180,10 +227,21 @@ private struct IslandStatusRow: View {
                 GlanceLine(model: model)
             }
             // Keeps drawing the last ring while its wing fades out.
-            if notched || !segments.isEmpty {
+            if !model.voiceActive && (notched || !segments.isEmpty) {
                 TaskRing(segments: segments.isEmpty ? ringSegments : segments)
                     .modifier(Wing(visible: !segments.isEmpty, anchor: .leading))
                     .fixedSize()
+            }
+        }
+        .overlay(alignment: .trailing) {
+            // A previous answer may still be expanded when the next request
+            // begins. Fit its caption beside the camera without moving the card.
+            if model.open, model.headerHeight > 0, let caption {
+                let room =
+                    notched
+                    ? (model.layout.width - model.geometry.notchWidth) / 2 - 21
+                    : model.layout.width - 2 * NotchGeometry.wing
+                VoiceCaption(text: caption).frame(maxWidth: max(0, room))
             }
         }
         .padding(.horizontal, 13)
@@ -206,6 +264,21 @@ private struct IslandStatusRow: View {
             do { try await Task.sleep(for: .seconds(0.2)) } catch { return }
             presence = nil
         }
+    }
+}
+
+/// Three dots pulse in sequence until the first usable model output.
+private struct ThinkingDots: View {
+    @ReduceMotion private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion)) { timeline in
+            VoiceThinkingDots(time: timeline.date.timeIntervalSinceReferenceDate, reduceMotion: reduceMotion)
+        }
+        .frame(width: 22, height: 20)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.text("思考中", "Thinking"))
+        .accessibilityIdentifier("island.voiceThinking")
     }
 }
 
@@ -236,30 +309,62 @@ private struct PresenceIcon: View {
             }
         }
         .frame(width: 22, height: 20)
-        .accessibilityHidden(true)
     }
 
     private var eyes: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { timeline in
-            let time = timeline.date.timeIntervalSinceReferenceDate
-            // A blink every few seconds, and the eyes drift a little to either side.
-            let phase = time.truncatingRemainder(dividingBy: 3.4)
-            let blink = reduceMotion || phase > 0.18 ? 1 : 1 - 0.85 * sin(.pi * phase / 0.18)
-            let look = reduceMotion ? 0 : 1.5 * sin(2 * .pi * time / 5)
-            HStack(spacing: 3.2) {
-                ForEach(0..<2, id: \.self) { _ in
-                    Ellipse()
-                        .fill(
-                            LinearGradient(
-                                colors: [OpenHootTint.start, OpenHootTint.end], startPoint: .top,
-                                endPoint: .bottom)
-                        )
-                        .frame(width: 6.4, height: 10.4)
-                        .scaleEffect(x: 1, y: blink)
-                }
-            }
-            .offset(x: look)
+            VoiceEyes(time: timeline.date.timeIntervalSinceReferenceDate, reduceMotion: reduceMotion)
         }
+    }
+}
+
+/// Drawing these from a supplied time keeps onboarding and the live island in sync.
+struct VoiceThinkingDots: View {
+    let time: TimeInterval
+    var reduceMotion = false
+
+    var body: some View {
+        let cycle = time / 1.15
+        HStack(spacing: 3.25) {
+            ForEach(0..<3, id: \.self) { index in
+                let wave = cos(2 * .pi * (cycle - Double(index) * 0.18))
+                let lift = reduceMotion ? 0 : 0.5 + 0.5 * wave
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [OpenHootTint.start, OpenHootTint.end],
+                            startPoint: .top, endPoint: .bottom)
+                    )
+                    .frame(width: 5, height: 5)
+                    .offset(y: 1 - 3 * lift)
+                    .opacity(reduceMotion ? 1 : 0.68 + 0.32 * lift)
+            }
+        }
+    }
+}
+
+struct VoiceEyes: View {
+    let time: TimeInterval
+    var reduceMotion = false
+
+    var body: some View {
+        // A blink every few seconds, and the eyes drift a little to either side.
+        let phase = time.truncatingRemainder(dividingBy: 3.4)
+        let blink = reduceMotion || phase > 0.18 ? 1 : 1 - 0.85 * sin(.pi * phase / 0.18)
+        let look = reduceMotion ? 0 : 1.5 * sin(2 * .pi * time / 5)
+        HStack(spacing: 3.2) {
+            ForEach(0..<2, id: \.self) { _ in
+                Ellipse()
+                    .fill(
+                        LinearGradient(
+                            colors: [OpenHootTint.start, OpenHootTint.end], startPoint: .top,
+                            endPoint: .bottom)
+                    )
+                    .frame(width: 6.4, height: 10.4)
+                    .scaleEffect(x: 1, y: blink)
+            }
+        }
+        .offset(x: look)
     }
 }
 
@@ -308,10 +413,23 @@ package struct Reveal: ViewModifier {
     }
 }
 
-/// The closed island's line under the notch: what the task in progress is doing, or what OpenHoot looks
-/// at or does on this Mac. A spoken task's request never shows here; its capsule turns while it is
-/// handled (owner 2026-12-05). Lines only fade, never slide, so a new progress line does not pull
-/// the eye; the model holds each long enough to read.
+/// Display the newest words immediately, including corrections. Do not keep a
+/// previous utterance around for a crossfade or announce each decoder update.
+private struct VoiceCaption: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text.components(separatedBy: .newlines).joined(separator: " "))
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Palette.text)
+            .lineLimit(1)
+            .truncationMode(.head)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("island.voiceCaption")
+    }
+}
+
+/// The compact line under the notch or beside the waveform on an external display.
 private struct GlanceLine: View {
     package let model: ActivityOverlayModel
 
@@ -319,12 +437,14 @@ private struct GlanceLine: View {
         case progress(String)
         /// What OpenHoot looks at or does on this Mac, beside the icon in the left wing.
         case presence(String)
+        case attention(String)
 
         /// What a change fades between.
         var identity: String {
             switch self {
             case .progress(let text): "progress:\(text)"
             case .presence(let text): "presence:\(text)"
+            case .attention(let text): "attention:\(text)"
             }
         }
     }
@@ -337,14 +457,32 @@ private struct GlanceLine: View {
         removal: .opacity.animation(.easeIn(duration: 0.1)))
 
     package var body: some View {
+        if model.showsGlance, let caption = model.voiceCaption {
+            VoiceCaption(text: caption)
+                .padding(.horizontal, model.geometry.hasNotch ? 16 : 0)
+                .frame(maxWidth: .infinity, alignment: model.geometry.hasNotch ? .center : .leading)
+                .frame(height: NotchGeometry.glanceLine)
+        } else {
+            status
+        }
+    }
+
+    private var status: some View {
         let visible = model.showsGlance
         let progress = model.glance.map { Line.progress($0.line()) }
-        let current =
-            (model.core.voiceSession != nil ? progress : nil)
-            ?? model.presenceLine.map { Line.presence($0) } ?? progress
+        let current: Line? =
+            if model.showsInputWait, let line = model.presenceLine {
+                .attention(line)
+            } else {
+                model.voiceFailureLine.map { Line.attention($0) }
+                    ?? (model.core.voiceSession != nil ? progress : nil)
+                    ?? model.presenceLine.map { Line.presence($0) } ?? progress
+            }
         let shown = visible ? current : retained
-        ZStack {
+        return ZStack {
             switch shown {
+            case .attention(let text)?:
+                Text(text).lineLimit(1).foregroundStyle(Palette.running)
             case .progress(let text)?, .presence(let text)?:
                 Text(text).lineLimit(1).truncationMode(.tail)
                     .id(shown?.identity)
@@ -378,7 +516,7 @@ private struct GlanceLine: View {
             {
                 switch shown {
                 case .progress(let text)?: L10n.text("正在进行：\(text)", "In progress: \(text)")
-                case .presence(let text)?: text
+                case .presence(let text)?, .attention(let text)?: text
                 case nil: ""
                 }
             }()

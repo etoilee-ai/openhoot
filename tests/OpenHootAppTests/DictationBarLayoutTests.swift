@@ -71,18 +71,25 @@ struct DictationBarLayoutTests {
             width: CGFloat(lastX - x + 1) / scale, height: CGFloat(lastY - y + 1) / scale)
     }
 
-    @Test func voiceListeningLabelFitsWithOptionalCaptionAndLeavesDictationAlone() throws {
-        let regular = try bounds(render("", enabled: false))
-        let idle = try bounds(render("", enabled: false, preview: "voice-island-listening", voice: true))
-        let speaking = try bounds(
-            render(
-                String(repeating: "next ", count: 40), enabled: true,
-                preview: "voice-island-caption", voice: true))
-        #expect(idle.width > regular.width)
-        #expect(idle.height == regular.height)
-        #expect(speaking.width > idle.width)
-        #expect(speaking.width <= DictationBarController.maximumWidth + 1)
-        #expect(speaking.height == regular.height)
+    @Test func voiceTaskNeverDrawsTheBottomBarEvenWithLiveCaptionsEnabled() throws {
+        for captions in [false, true] {
+            let image = try render("A spoken task", enabled: captions, voice: true)
+            let drawsBar = (0..<image.pixelsWide).contains { isDark(image, x: $0, y: image.pixelsHigh / 2) }
+            #expect(!drawsBar)
+        }
+        let capture = DictationModel()
+        capture.begin()
+        #expect(capture.showsBar)
+        capture.begin(.task)
+        #expect(capture.visible && !capture.showsBar)
+        capture.handling()
+        #expect(!capture.showsBar)
+        capture.begin(.input)
+        #expect(capture.showsBar)
+        capture.finishing()
+        #expect(capture.showsBar)
+        capture.hide()
+        #expect(!capture.showsBar)
     }
 
     @Test func anUnconfirmedPasteShowsTheWarningEvenWithLiveTextOff() throws {

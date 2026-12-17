@@ -142,7 +142,8 @@ struct OpenHootMicrophoneSmoke {
         }
         let listening: ShortcutGesture.Listening = doubleTap ? .openHootTask : .openHootInput
         _ = shortcut.use(.down(second: false), listening: listening, trigger: .shared)
-        guard shortcut.use(.up(long: false, alone: true), listening: listening, trigger: .shared) == .finish
+        let stop: ShortcutGesture.Use = doubleTap ? .endVoiceSession : .finish
+        guard shortcut.use(.up(long: false, alone: true), listening: listening, trigger: .shared) == stop
         else { throw Failure("The final press did not finish capture.") }
         sounds.play(.end)
         return try delivery.verify(requiredFrames)

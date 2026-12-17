@@ -5,6 +5,18 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
+/// The voice session already displays speech and transcription in the island header.
+private struct VoiceSessionCardKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var voiceSessionCard: Bool {
+        get { self[VoiceSessionCardKey.self] }
+        set { self[VoiceSessionCardKey.self] = newValue }
+    }
+}
+
 extension ConnectorActionQueue {
     /// Clarifications use the same single visible card as native reviews. Its only
     /// successful result is text. Even a choice named "Confirm" cannot approve a tool.
@@ -41,11 +53,9 @@ extension ConnectorActionQueue {
     }
 }
 
-/// What OpenHoot Computer Use is about to do that cannot be taken back, asked on the island. Like a
-/// task's question it is a card waiting for the person's reply: by voice, a click or the keyboard
-/// (owner 2026-12-03/04). Answered, it says how for a moment before it closes. No title line: the
-/// action itself comes first, the collapse button beside it (owner 2026-12-06).
+/// Keep the action details and the two explicit choices available throughout a voice session.
 struct LocalActionConfirmationView: View {
+    @Environment(\.voiceSessionCard) private var voiceSessionCard
     let action: LocalActionReview
     let voice: () -> SpokenReplyState
     let answered: () -> ConnectorActionQueue.Answer?
@@ -59,20 +69,29 @@ struct LocalActionConfirmationView: View {
         let cancel = L10n.text("取消这一步", "Cancel step")
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
-                ScrollView {
-                    Text(verbatim: action.detail).font(.connectorBody).fixedSize(
-                        horizontal: false, vertical: true
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 11)
-                    .padding(.vertical, 9)
+                let detail = Text(verbatim: action.detail)
+                    .font(.connectorBody)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("task.confirmation.detail")
+                if voiceSessionCard {
+                    ViewThatFits(in: .vertical) {
+                        detail
+                        ScrollView { detail }
+                    }
+                    .padding(.top, 5)
+                } else {
+                    ScrollView {
+                        detail.padding(.horizontal, 11).padding(.vertical, 9)
+                    }
+                    .accessibilityRepresentation {
+                        Text(verbatim: action.detail)
+                            .accessibilityIdentifier("task.confirmation.detail")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                    CollapseButton(action: collapse)
                 }
-                .accessibilityRepresentation {
-                    Text(verbatim: action.detail)
-                        .accessibilityIdentifier("task.confirmation.detail")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
-                CollapseButton(action: collapse)
             }
             HStack {
                 Spacer(minLength: 0)
@@ -87,17 +106,19 @@ struct LocalActionConfirmationView: View {
                 }
             }
             .padding(.top, 11)
-            ReplyStrip(
-                state: ReplyListening(voice()),
-                hint: L10n.text("可以确认、取消这一步，或直接补充说明", "Confirm, cancel this step, or say how to proceed"),
-                answered: answered.map { answer in
-                    ReplyAnswer(
-                        heard: answer.heard,
-                        choice: answer.confirmed.map { $0 ? action.confirmTitle : cancel })
-                },
-                again: listenAgain
-            )
-            .padding(.top, 12)
+            if !voiceSessionCard {
+                ReplyStrip(
+                    state: ReplyListening(voice()),
+                    hint: L10n.text("可以确认、取消这一步，或直接补充说明", "Confirm, cancel this step, or say how to proceed"),
+                    answered: answered.map { answer in
+                        ReplyAnswer(
+                            heard: answer.heard,
+                            choice: answer.confirmed.map { $0 ? action.confirmTitle : cancel })
+                    },
+                    again: listenAgain
+                )
+                .padding(.top, 12)
+            }
         }
         .foregroundStyle(Palette.text).preferredColorScheme(.dark)
         .padding(EdgeInsets(top: 6, leading: 20, bottom: 15, trailing: 20))
@@ -123,9 +144,9 @@ struct CollapseButton: View {
     }
 }
 
-/// A question belongs to the current voice turn, with the familiar choices and
-/// listening strip. A free-form answer can change the request at any time.
+/// A free-form answer can change the request even when the card offers choices.
 private struct VoiceQuestionView: View {
+    @Environment(\.voiceSessionCard) private var voiceSessionCard
     let card: ReviewSpeechCard
     let state: () -> SpokenReplyState
     let answer: () -> ConnectorActionQueue.Answer?
@@ -150,22 +171,26 @@ private struct VoiceQuestionView: View {
                     question
                     ScrollView(.vertical, showsIndicators: false) { question }
                 }
-                CollapseButton(action: collapse)
+                if !voiceSessionCard { CollapseButton(action: collapse) }
             }
-            SheetView.answers(card.options, chosen: chosen.flatMap { card.options.firstIndex(of: $0) }, cancel: cancel)
-            {
-                choose(card.options[$0])
+            if !voiceSessionCard || !card.options.isEmpty {
+                SheetView.answers(
+                    card.options, chosen: chosen.flatMap { card.options.firstIndex(of: $0) },
+                    cancel: voiceSessionCard ? nil : cancel
+                ) { choose(card.options[$0]) }
+                .disabled(result != nil)
             }
-            .disabled(result != nil)
-            ReplyStrip(
-                state: ReplyListening(state()),
-                hint: L10n.text("直接说出你的回答", "Say your answer"),
-                idle: L10n.text("恢复语音后可以直接回答", "Resume voice to answer aloud"),
-                answered: result.map {
-                    ReplyAnswer(heard: $0.heard, choice: chosen ?? L10n.text("已取消", "Cancelled"))
-                }, again: {}
-            )
-            .padding(.top, 12)
+            if !voiceSessionCard {
+                ReplyStrip(
+                    state: ReplyListening(state()),
+                    hint: L10n.text("直接说出你的回答", "Say your answer"),
+                    idle: L10n.text("恢复语音后可以直接回答", "Resume voice to answer aloud"),
+                    answered: result.map {
+                        ReplyAnswer(heard: $0.heard, choice: chosen ?? L10n.text("已取消", "Cancelled"))
+                    }, again: {}
+                )
+                .padding(.top, 12)
+            }
         }
         .foregroundStyle(Palette.text).preferredColorScheme(.dark)
         .padding(EdgeInsets(top: 6, leading: 20, bottom: 15, trailing: 20))

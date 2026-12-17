@@ -647,12 +647,39 @@ final class OnboardingViewTests: XCTestCase {
         try await waitForLayout(in: host) { state.setupCardOpen }
     }
 
+    func testFlightWindowsShareOnePlayheadAndKeepThePointerOnTheActiveWindow() {
+        XCTAssertEqual(FlightSequence(0).promptOpacity, 1)
+        XCTAssertEqual(FlightSequence(FlightSequence.duration).time, 0)
+        for app in FlightSequence.Window.allCases {
+            let interval = app.action
+            let frame = FlightSequence((interval.lowerBound + interval.upperBound) / 2)
+            let pose = frame.placement(app)
+            XCTAssertEqual(pose.progress, 0.5, accuracy: 0.001)
+            XCTAssertEqual(frame.promptOpacity, 0)
+            XCTAssertEqual(frame.cursorOpacity, 1)
+            XCTAssertLessThanOrEqual(abs(frame.cursor.x - pose.center.x), 180 * pose.scale)
+            XCTAssertLessThanOrEqual(abs(frame.cursor.y - pose.center.y), 120 * pose.scale)
+            XCTAssertGreaterThan(pose.scale, frame.placement(app == .studio ? .video : .studio).scale)
+        }
+    }
+
+    func testFlightPointerStaysInsideTheIllustrationAcrossWindowChanges() {
+        for sample in 0..<Int(FlightSequence.duration * 60) {
+            let frame = FlightSequence(Double(sample) / 60)
+            if frame.cursorOpacity > 0 {
+                let cursor = CGRect(origin: frame.cursor, size: CGSize(width: 26, height: 32))
+                XCTAssertTrue(CGRect(origin: .zero, size: FlightSequence.size).contains(cursor))
+                XCTAssertEqual(frame.promptOpacity, 0)
+            }
+        }
+    }
+
     func testEachScriptedDemoFitsTheAvailableHeight() throws {
         let size = CGSize(width: 440, height: 418)
-        for (index, segment) in ([nil] + OnboardingDemo.Segment.allCases.map(Optional.some)).enumerated() {
-            let kind: OnboardingDemo.Kind = segment == nil ? .openHootInput : .openHootTask
+        for (index, time) in [nil, 1.0, FlightSequence.still, 12.85].enumerated() {
+            let kind: OnboardingDemo.Kind = time == nil ? .openHootInput : .openHootTask
             XCTAssertLessThanOrEqual(OnboardingDemo.height(kind, in: size), size.height + 0.01)
-            let demo = OnboardingDemo(kind: kind, key: "⌥", time: segment == .sheet ? 12.5 : 5.45, segment: segment)
+            let demo = OnboardingDemo(kind: kind, key: "⌥", time: time ?? 5.45)
             let host = NSHostingView(rootView: demo.frame(width: size.width, height: size.height))
             host.frame.size = size
             host.layoutSubtreeIfNeeded()

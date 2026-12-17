@@ -34,22 +34,21 @@ extension AppController {
         case .hold:
             // Held, a spoken task listens through its pauses until the shortcut is released.
             holdOpenHootTask()
-        case .finish:
-            if voiceHeld { return releaseVoiceHold() }
-            // A release can also arrive while microphone authorization or startup is pending.
-            if press == .up(long: true, alone: true),
-                holdOnTaskStart == true
-            {
-                holdOnTaskStart = false
-                return
-            }
-            guard capturing else { return cancelPendingCapture() }
-            if dictating {
-                finishDictation()
-            } else if voice.open {
-                finishVoiceCapture()
+        case .endVoiceSession:
+            if voice.open {
+                endVoice()
             } else {
-                toggleCapture(trigger: .shortcut)
+                // The tap can beat microphone authorization. Retire its callback too.
+                cancelPendingCapture()
+            }
+        case .finish:
+            if dictating {
+                guard capturing else { return cancelPendingCapture() }
+                finishDictation()
+            } else if voiceHeld {
+                releaseVoiceHold()
+            } else if holdOnTaskStart == true {
+                holdOnTaskStart = false
             }
         case .discard:
             // The press was part of something else, a symbol typed with ⌥ or an ⌥-click.
@@ -303,14 +302,16 @@ extension AppController {
     func installEscapeMonitor() {
         if voice.open, voiceLocalEscape == nil {
             voiceLocalEscape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard event.keyCode == UInt16(kVK_Escape), let self, self.voice.open else { return event }
+                guard event.keyCode == UInt16(kVK_Escape), !ComputerUseKeyOrigin.isOwnEscape(event.cgEvent),
+                    let self, self.voice.open
+                else { return event }
                 self.cancelCurrentCapture()
                 return nil
             }
         }
         guard escapeMonitor == nil else { return }
         escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == UInt16(kVK_Escape) else { return }
+            guard event.keyCode == UInt16(kVK_Escape), !ComputerUseKeyOrigin.isOwnEscape(event.cgEvent) else { return }
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.cancelCurrentCapture()

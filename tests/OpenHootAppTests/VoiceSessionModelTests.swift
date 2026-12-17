@@ -36,7 +36,7 @@ struct VoiceSessionModelTests {
         #expect(press(release) == nil)
         #expect(!voice.allowsDictation(alongside: state))
         #expect(press(first) == nil)
-        #expect(press(release) == .finish)
+        #expect(press(release) == .endVoiceSession)
         hasCapture = false
         voice.mute()
         #expect(!voice.allowsDictation(alongside: state))
@@ -120,23 +120,23 @@ struct VoiceSessionModelTests {
         let model = VoiceSessionModel()
         let capsule = DictationModel()
         model.beginCapture(in: capsule)
-        #expect(!capsule.voiceListening)
+        #expect(!(model.ready && !model.muted))
         var state = VoiceSessionState(id: try #require(model.id), captureID: model.captureID)
         // A stale blanket permission request cannot open a prompt or trigger a decision.
         state.controlRequest = .init(id: UUID(), tool: "open")
         #expect(model.accept(state))
-        #expect(capsule.voiceListening)
+        #expect(model.ready && !model.muted)
         model.mute()
-        #expect(!capsule.voiceListening)
+        #expect(!(model.ready && !model.muted))
         #expect(!model.accept(state))
         model.beginCapture(in: capsule)
         #expect(!model.accept(state))
-        #expect(!capsule.voiceListening)
+        #expect(!(model.ready && !model.muted))
         state.captureID = model.captureID
         #expect(model.accept(state))
-        #expect(capsule.voiceListening)
+        #expect(model.ready && !model.muted)
         model.close()
-        #expect(!capsule.voiceListening)
+        #expect(!(model.ready && !model.muted))
     }
 
     @Test func aRepeatedNoticeDoesNotDuplicateTheIslandMessage() throws {

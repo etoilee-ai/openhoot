@@ -33,7 +33,7 @@ package final class VoicePlan {
         guard !closed, accepting, input == inputRevision else { return .superseded }
         if applied.contains(updateID) { return .duplicate }
         guard version == base else { return .conflict }
-        guard (1...256).contains(updateID.utf8.count), applied.count < 4096, next.count <= 32,
+        guard (1...256).contains(updateID.utf8.count),
             next.filter({ $0.status == .inProgress }).count <= 1,
             next.allSatisfy({ !$0.step.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.step.count <= 240 }
             )

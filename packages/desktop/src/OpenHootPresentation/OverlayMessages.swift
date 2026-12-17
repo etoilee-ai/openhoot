@@ -8,8 +8,7 @@ extension ActivityOverlayModel {
 
     // MARK: Presence
 
-    /// Whether a spoken task that read the front window has its capsule up: the eyes beside the notch
-    /// come and go with the capsule.
+    /// Whether the screen reader has a live observation.
     package func watchScreen(_ watching: Bool) {
         guard watching != watchingScreen else { return }
         watchingScreen = watching
@@ -31,8 +30,7 @@ extension ActivityOverlayModel {
         return task.resultMode == .pending ? .preparing : nil
     }
 
-    /// Only model output belongs in the voice progress line. The user's words already
-    /// appear in the recording capsule. Fall back to the current model-authored plan.
+    /// Keep model output available in the expanded sheet. Exclude speech drafts.
     package func voiceProgress(_ task: TaskSnapshot) -> String? {
         guard let live = core.voiceSession, task.id == live.taskID, task.status == .running else { return nil }
         if let line = task.progressLine(), !line.isEmpty { return line }
@@ -212,7 +210,8 @@ extension ActivityOverlayModel {
         }
         settleQuestion()
         if let task = listed.first, task.id == core.voiceSession?.taskID, task.status == .running {
-            updateVoiceSheet(task)
+            // Only a deliberate hover opens the progress sheet.
+            clearVoiceBanners(for: task.id)
         }
         refreshGlance()
         scheduleRingRefresh()
@@ -229,21 +228,6 @@ extension ActivityOverlayModel {
             id == nil || told.tasks.contains(where: { $0.id == id })
         {
             showNext()
-        }
-    }
-
-    private func updateVoiceSheet(_ task: TaskSnapshot) {
-        clearVoiceBanners(for: task.id)
-        let turn = TaskResultID(task)
-        guard voiceProgressShown != turn, voiceProgress(task) != nil,
-            !confirmingConnectorAction, !connectorReviewFolded, toastAction == nil,
-            problem == nil, hint == nil, !menuOpen
-        else { return }
-        voiceProgressShown = turn
-        if !showsDetail || detailTaskID != task.id {
-            detailPinned = false
-            showDetail(task.id)
-            detailOpen = true
         }
     }
 
@@ -271,7 +255,6 @@ extension ActivityOverlayModel {
         let startingVoice = state.voiceSession != nil && core.voiceSession?.id != state.voiceSession?.id
         core = state
         if startingVoice {
-            voiceProgressShown = nil
             clearVoiceBanners()
             detailPinned = false
         }

@@ -150,14 +150,15 @@ package actor LocalTranscriptionProvider {
     /// `minimumPauseMS` is the shortest silence that ends an utterance in this session.
     package func start(
         model: LocalSpeechModel, useMetal: Bool, partials: Bool = true, minimumPauseMS: Int = 0,
-        dictationSpeed: LiveTextSpeed? = nil, voiceSession: Bool = false
+        dictationSpeed: LiveTextSpeed? = nil, voiceSession: Bool = false, anticipateVoicePause: Bool = false
     ) async throws -> UUID {
         let ready = try await verified(.init(model, useGPU: useMetal))
         return try open(ready) { recognizer in
             if dictationSpeed == .finalOnly { return FinalOnlyTranscriber(model: model, recognizer: recognizer) }
             return try AudioStreamTranscriber(
                 model: model, recognizer: recognizer, offlinePartials: partials,
-                minimumPauseMS: minimumPauseMS, dictationSpeed: dictationSpeed, voiceSession: voiceSession)
+                minimumPauseMS: minimumPauseMS, dictationSpeed: dictationSpeed, voiceSession: voiceSession,
+                anticipateVoicePause: anticipateVoicePause)
         }
     }
 

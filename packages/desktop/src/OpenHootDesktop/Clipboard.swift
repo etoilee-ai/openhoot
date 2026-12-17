@@ -106,8 +106,11 @@ enum Clipboard {
         for down in [true, false] {
             let event = CGEvent(
                 keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: down)
-            event?.flags = .maskCommand
-            event?.post(tap: .cghidEventTap)
+            // A synthetic Command on key-up latches in the combined session.
+            // Preserve physical modifiers, as KeyChord.post does for shortcuts.
+            event?.flags = down ? .maskCommand : CGEventSource.flagsState(.hidSystemState)
+            // Keep copy and paste on the same session path as KeyChord.
+            event?.post(tap: .cgSessionEventTap)
         }
     }
 }

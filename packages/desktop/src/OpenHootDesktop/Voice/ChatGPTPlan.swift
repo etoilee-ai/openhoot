@@ -4,7 +4,7 @@ import OpenHootInterface
 
 /// Only this desktop adapter owns network credentials. The view gets labels and model IDs.
 @MainActor @Observable
-package final class ChatGPTPlan {
+package final class ChatGPTPlan: Sendable {
     package static let shared = ChatGPTPlan()
     struct Session: Sendable {
         let client: String
@@ -12,9 +12,11 @@ package final class ChatGPTPlan {
         let model: ChatGPTModel
     }
 
+    @ObservationIgnored let voiceSockets = VoiceSockets()
+    @ObservationIgnored var warming: Task<Void, Never>?
     @ObservationIgnored private var profiles = VoiceProfiles()
     @ObservationIgnored private var loaded = false
-    @ObservationIgnored private let load: () throws -> VoiceProfiles
+    @ObservationIgnored private let load: @Sendable () throws -> VoiceProfiles
     @ObservationIgnored private let save: (VoiceProfiles) throws -> Void
     @ObservationIgnored private let browser: (ChatGPTLogin) async throws -> ChatGPTLogin.Grant
     @ObservationIgnored private let fetch: @Sendable (URLRequest) async throws -> Data
@@ -31,7 +33,7 @@ package final class ChatGPTPlan {
     private(set) var currentName: String?
 
     init(
-        load: @escaping () throws -> VoiceProfiles = { try VoiceKeychain().load() },
+        load: @escaping @Sendable () throws -> VoiceProfiles = { try VoiceKeychain().load() },
         save: @escaping (VoiceProfiles) throws -> Void = { try VoiceKeychain().save($0) },
         browser: @escaping (ChatGPTLogin) async throws -> ChatGPTLogin.Grant = {
             try await ChatGPTBrowser(login: $0).signIn()
@@ -44,11 +46,30 @@ package final class ChatGPTPlan {
         self.fetch = fetch
     }
 
+    /// Keychain may need a macOS prompt after the app was re-signed. Allow the
+    /// helper, hotkeys and offline dictation to start while the user decides.
+    package func prepareAtLaunch() {
+        guard !loaded, !busy else { return }
+        busy = true
+        let read = load
+        operation = Task { [self] in
+            let result = await Task.detached(priority: .userInitiated) { Result { try read() } }.value
+            restore(result)
+            busy = false
+            operation = nil
+        }
+    }
+
     package func restore() {
-        guard !loaded else { return }
+        guard !loaded, !busy else { return }
+        restore(Result { try load() })
+    }
+
+    private func restore(_ result: Result<VoiceProfiles, Error>) {
         do {
-            profiles = try load()
+            profiles = try result.get()
             loaded = true
+            notice = nil
             publish()
         } catch { notice = VoiceServiceError.storage.localizedDescription }
     }
@@ -82,7 +103,7 @@ package final class ChatGPTPlan {
             }
             do { try await body() } catch {
                 notice =
-                    (Task.isCancelled ? VoiceServiceError.cancelled : (error as? VoiceServiceError ?? .network))
+                    (Task.isCancelled ? VoiceServiceError.cancelled : VoiceServiceError.failure(error))
                     .localizedDescription
             }
         }
@@ -181,6 +202,30 @@ package final class ChatGPTPlan {
         return result
     }
 
+    func prepareConnection() {
+        guard ready, !busy, let active = profiles.active, let credential = active.credential,
+            credential.expires.timeIntervalSinceNow > 90,
+            let model = active.models.first(where: \.isTerra)
+        else { return }
+        voiceSockets.prepare(.init(client: active.client, token: credential.access, model: model))
+    }
+
+    /// Only an explicit voice start can overlap a due token rotation with local speech.
+    /// The first draft and the confirmed input share the same renewal. No inference,
+    /// model discovery or window content is needed to prepare the connection.
+    package func prepareForVoice() {
+        guard ready, !busy, let active = profiles.active,
+            let credential = active.credential, credential.expires.timeIntervalSinceNow <= 90
+        else { return }
+        let version = generation
+        warming?.cancel()
+        warming = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.generation == version, !self.busy else { return }
+            guard (try? await self.access()) != nil, !Task.isCancelled, self.generation == version else { return }
+            self.prepareConnection()
+        }
+    }
+
     /// One refresh per profile. A superseded model stream does not cancel token rotation.
     private func access() async throws -> String {
         guard let item = profiles.active, let credential = item.credential, connected else {
@@ -212,18 +257,24 @@ package final class ChatGPTPlan {
         }
     }
 
-    func session() async throws -> Session {
+    /// The voice runtime must not inherit a previously selected model. Leave
+    /// the person's account selection intact for other clients.
+    func session(forVoice: Bool = false) async throws -> Session {
         let version = generation
         let token = try await access()
         try Task.checkCancellation()
-        guard version == generation, let active = profiles.active, active.credential?.access == token,
-            let model = active.models.first(where: { $0.slug == active.selected })
-        else { throw VoiceServiceError.models }
+        guard version == generation, let active = profiles.active, active.credential?.access == token
+        else { throw VoiceServiceError.expired }
+        let selected = forVoice ? ChatGPTModel.terra : active.selected
+        guard let model = active.models.first(where: { $0.slug == selected }) else {
+            throw forVoice ? VoiceServiceError.terraUnavailable : VoiceServiceError.models
+        }
         return Session(client: active.client, token: token, model: model)
     }
 
     func expired(_ client: String) {
         guard var active = profiles.active, active.client == client else { return }
+        closeVoice()
         active.credential = nil
         var next = profiles
         next.update(active)
@@ -236,6 +287,7 @@ package final class ChatGPTPlan {
     }
 
     private func invalidateSession() {
+        closeVoice()
         generation = UUID()
         renewal?.cancel()
         renewal = nil

@@ -113,6 +113,45 @@ struct ComputerUsePresenceTests {
         #expect(presence.activity == .looking(app: "Safari"))
     }
 
+    @Test func voiceInputSkipsTheFloatingPointerAndRestoresItForOtherTasks() async throws {
+        let pointer = Pointer()
+        let presence = presence(Person(), pointer)
+        presence.tasksRunning(true)
+        presence.setVoiceSessionActive(true)
+        presence.act(in: "Browser")
+        await presence.approach(CGRect(x: 100, y: 100, width: 80, height: 20))
+        presence.click(at: CGPoint(x: 140, y: 110))
+        presence.settled()
+        #expect(presence.activity == .acting(app: "Browser"))
+        try await eventually { presence.activity == nil }
+        #expect(presence.activity == nil)
+        #expect(pointer.calls.isEmpty)
+        presence.tasksRunning(false)
+        #expect(pointer.calls.isEmpty)
+        presence.setVoiceSessionActive(false)
+        await presence.approach(CGRect(x: 100, y: 100, width: 80, height: 20))
+        presence.click(at: CGPoint(x: 140, y: 110))
+        #expect(pointer.calls == ["approach", "click"])
+    }
+
+    @Test func voiceReadReleasesSameAppActionAndSessionEndRetiresPendingIcons() async throws {
+        let presence = presence(Person(), Pointer())
+        presence.setVoiceSessionActive(true)
+        presence.act(in: "Notes")
+        presence.settled()
+        presence.look(in: "Notes")
+        #expect(presence.activity == .acting(app: "Notes"))
+        try await eventually { presence.activity == .looking(app: "Notes") }
+        #expect(presence.activity == .looking(app: "Notes"))
+        presence.act(in: "Notes")
+        presence.settled()
+        presence.setVoiceSessionActive(false)
+        #expect(presence.activity == nil)
+        presence.act(in: "Editor")
+        presence.look(in: "Editor")
+        #expect(presence.activity == .acting(app: "Editor"))
+    }
+
     @Test func thePointerLeavesAndTheLineEndsWhenNoTaskRuns() async {
         let pointer = Pointer()
         let presence = presence(Person(), pointer)
@@ -197,8 +236,8 @@ struct ComputerUsePresenceTests {
         #expect(Presence.acting(app: "备忘录").line(in: .chinese) == "正在操作「备忘录」")
         model.setComputerUse(.waiting)
         #expect(model.presence == .waiting)
-        #expect(Presence.waiting.line(in: .chinese) == "你在用电脑，停手后继续")
-        #expect(Presence.waiting.line(in: .english) == "Waiting until you stop using the computer")
+        #expect(Presence.waiting.line(in: .chinese) == "等待你操作完，随后自动继续")
+        #expect(Presence.waiting.line(in: .english) == "Waiting for you to finish")
         model.setComputerUse(nil)
         #expect(model.presence == .screen)
     }

@@ -72,6 +72,9 @@ package struct LocalConnectorTool: Codable, Equatable, Sendable {
 }
 
 package struct LocalToolArguments: Sendable {
+    /// Set after schema validation by the in-process voice caller. This is
+    /// never an input field or part of the JSON representation.
+    package var continuousVoice = false
     package fileprivate(set) var strings: [String: String] = [:]
     package fileprivate(set) var integers: [String: Int] = [:]
     package fileprivate(set) var numbers: [String: Double] = [:]
@@ -107,10 +110,17 @@ package struct LocalToolError: LocalizedError, Sendable {
     package init(_ description: String) { errorDescription = description }
 }
 
+/// Local input invalidated the target. The voice session can wait and re-observe it.
+package protocol LocalInputInterruption: Error {
+    var userInput: Bool { get }
+}
+
 /// The native app may have performed the write before its reply was lost.
-package struct LocalToolOutcomeUnknown: LocalizedError, Sendable {
+package struct LocalToolOutcomeUnknown: LocalizedError, Sendable, LocalInputInterruption {
     package let errorDescription: String?
-    package init(_ detail: String) {
+    package let userInput: Bool
+    package init(_ detail: String, userInput: Bool = false) {
+        self.userInput = userInput
         errorDescription = "Could not verify the change. Check the destination before retrying. " + detail
     }
 }
@@ -182,6 +192,12 @@ package protocol LocalToolDevice: Sendable {
     func prepare(_ tool: String, _ arguments: LocalToolArguments) async throws -> LocalToolMutation
 }
 
+/// This path belongs to a locally started voice conversation. A nil result means
+/// the native device requires review and has performed no action.
+package protocol VoiceGestureDevice: LocalToolDevice {
+    func voiceGesture(_ arguments: LocalToolArguments, check: LocalAccessCheck) async throws -> LocalToolOutput?
+}
+
 extension LocalToolDevice {
     package func output(_ tool: String, _ arguments: LocalToolArguments, check: LocalAccessCheck)
         async throws -> LocalToolOutput
@@ -197,7 +213,11 @@ package struct LocalToolOutput: Sendable {
     package let pictures: [LocalToolPicture]
 
     /// A partial operation or a reply on a confirmation card is never proof of completion.
-    package enum Outcome: Sendable { case returned, interrupted, reply, declined }
+    package enum Outcome: Sendable {
+        case returned, interrupted, userInput, reply, declined
+        /// The verified surface changed before input. This result only supplies a new picture.
+        case refreshed
+    }
     package let outcome: Outcome
 
     package init(data: Data, pictures: [LocalToolPicture] = [], outcome: Outcome = .returned) {
@@ -211,8 +231,31 @@ package struct LocalToolPicture: Equatable, Sendable {
     package let data: Data
     package let mimeType: String
 
-    package init(data: Data, mimeType: String) {
+    /// A local, single-use binding for in-process input. Never reconstruct it
+    /// from text that may have come from a web page or from the model.
+    package struct View: Sendable, Equatable {
+        package let id: String
+        package let app: String
+
+        package let window: UInt32?
+
+        /// The local capture compared the scene immediately before and after one input.
+        /// This is not inferred from model text or serialized to a remote connector.
+        package let changed: Bool?
+
+        package init(id: String, app: String, window: UInt32? = nil, changed: Bool? = nil) {
+            self.id = id
+            self.app = app
+            self.window = window
+            self.changed = changed
+        }
+    }
+
+    package let view: View?
+
+    package init(data: Data, mimeType: String, view: View? = nil) {
         self.data = data
         self.mimeType = mimeType
+        self.view = view
     }
 }

@@ -18,6 +18,8 @@ package final class VoiceCardListener {
     }
 
     private let model: any VoiceModel
+    private let modelWait: VoiceModelWait
+    private var finishWait: VoiceModelWait.Finish?
     private let send: (VoiceResponse) -> Void
     private var expected: (VoiceTurnAddress, ReviewSpeechCard.Kind)?
     private var binding: Binding?
@@ -26,8 +28,9 @@ package final class VoiceCardListener {
     package var onState: ((UUID, SpokenReplyState) -> Void)?
     package var onDecision: ((UUID, ReviewSpeechDecision, String) -> Void)?
 
-    init(model: any VoiceModel, send: @escaping (VoiceResponse) -> Void) {
+    init(model: any VoiceModel, send: @escaping (VoiceResponse) -> Void, modelWait: VoiceModelWait) {
         self.model = model
+        self.modelWait = modelWait
         self.send = send
     }
 
@@ -42,6 +45,8 @@ package final class VoiceCardListener {
     }
 
     private func detach() {
+        finishWait?()
+        finishWait = nil
         judging?.cancel()
         judging = nil
         timer?.cancel()
@@ -123,6 +128,7 @@ package final class VoiceCardListener {
                 let input = try ReplyJudgePolicy.message(b.card, heard: text)
                 let request = VoiceModelRequest(
                     input: [.words(role: "user", text: input)], draft: nil, canNavigate: false, judge: policy.prompt)
+                self?.finishWait = self?.modelWait.begin()
                 let reply = try await model.respond(request) { _ in }
                 decision =
                     reply.name == policy.prompt.name
@@ -139,6 +145,8 @@ package final class VoiceCardListener {
         guard binding?.token == b.token,
             binding?.consumed == true
         else { return }
+        finishWait?()
+        finishWait = nil
         timer?.cancel()
         timer = nil
         judging?.cancel()

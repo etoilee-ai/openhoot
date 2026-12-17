@@ -6,10 +6,9 @@ import OpenHootContracts
 import OpenHootInterface
 
 /// OpenHoot Computer Use can operate apps through Accessibility and see a
-/// picture of what it reads when OpenHoot may record the screen. Pressing what looks like send, delete
-/// or pay, by `act` or with Return or Space, and Return in a multi-line field, need an approval from
-/// `confirm` for that element or key; this device checks it, so the rule does not depend on the
-/// agent following its instructions.
+/// picture of what it reads when OpenHoot may record the screen. Sensitive presses
+/// require a single-use approval unless the local Dev voice caller explicitly
+/// selects continuous input for this invocation.
 actor DesktopComputerUse: LocalToolDevice {
     let elements = AppElements()
     var latestView: DesktopView?
@@ -73,25 +72,55 @@ actor DesktopComputerUse: LocalToolDevice {
         // Serialize a whole write, including verification, across all task relays.
         let exclusive = Self.usesInput(tool, source: args.strings["source"])
         let preview = tool == "preview_commands"
-        let draft = try args.draftNavigation(tool)
-        let ticket = exclusive ? try control.ticket(preview: preview, draft: draft) : nil
+        let draft =
+            try args.draftNavigation(tool)
+            ?? (["open", "visit_homepage"].contains(tool) ? VoiceInputFence.draftApp : nil)
+        let launchRevision = VoiceInputFence.confirmedLaunch
+        if launchRevision != nil {
+            guard tool == "open", draft == nil, args.jsonObject.count == 1,
+                let target = args.strings["target"], VoiceHarness.safeDraftTarget(target),
+                target != Bundle.main.bundleIdentifier, !IsSecureEventInputEnabled()
+            else { throw ActInterruption.guidance }
+        }
+        let ticket =
+            exclusive ? try control.ticket(preview: preview, draft: draft, launchRevision: launchRevision) : nil
         let input = exclusive ? ActInput() : nil
+        let fence = exclusive ? VoiceInputFence.current : nil
+        // A moving pointer makes a prepared click stale. It cannot redirect an app
+        // activation or a focus-checked keystroke. Still wait for idle before posting.
+        // A potentially sensitive voice key still needs the pointer guard even
+        // when this invocation carries no approval token.
+        let voiceKey: KeyChord? =
+            if args.continuousVoice, tool == "press_key" { try KeyChord(args.text("key")) } else { nil }
+        let requireStillPointer =
+            args.strings["approval"] != nil || voiceKey?.presses == true || voiceKey?.effect != nil
+            || (tool != "open" && tool != "press_key" && tool != "type_text" && tool != "steer")
         if exclusive { await beginWrite() }
         defer { if exclusive { endWrite() } }
         let control = self.control
         let permission = trusted
         let required = permissionRequired
-        @Sendable func current() throws {
+        @Sendable func authorized() throws {
             try Task.checkCancellation()
             try check()
             if let ticket {
-                try control.check(ticket, preview: preview, draft: draft)
-                try input?.check()
+                try control.check(ticket, preview: preview, draft: draft, launchRevision: launchRevision)
+                if launchRevision != nil, IsSecureEventInputEnabled() { throw ActInterruption.guidance }
                 guard permission() else { throw required }
             }
         }
+        @Sendable func current() throws {
+            try authorized()
+            try fence?.input.check(requireStillPointer: false)
+            try input?.check(requireStillPointer: requireStillPointer)
+        }
         try current()
-        if let ticket { synchronizeApprovals(ticket) }
+        if let ticket {
+            try await fence?.begin(tool, args: args, ticket: ticket, elements: elements)
+            synchronizeApprovals(ticket)
+        }
+        // Resolve this exact single-use view before retiring the previous snapshot.
+        let steering = tool == "steer" ? try currentView(args.text("view")) : nil
         if exclusive && tool != "preview_commands" {
             control.discardSample()
             clearCommandStream()
@@ -99,7 +128,12 @@ actor DesktopComputerUse: LocalToolDevice {
             viewRequested = nil
         }
         do {
-            let output = try await run(tool, args, check: current)
+            let output: LocalToolOutput
+            if let steering {
+                output = try await steer(steering, args: args, check: current, feedbackAccess: authorized)
+            } else {
+                output = try await run(tool, args, check: current, feedbackAccess: authorized)
+            }
             await presence?.settled()
             return output
         } catch {
@@ -131,11 +165,20 @@ actor DesktopComputerUse: LocalToolDevice {
         approvals = ApprovalBook()
     }
 
-    private func run(_ tool: String, _ args: LocalToolArguments, check: LocalAccessCheck)
-        async throws -> LocalToolOutput
-    {
+    private func run(
+        _ tool: String, _ args: LocalToolArguments, check: LocalAccessCheck, feedbackAccess: LocalAccessCheck
+    ) async throws -> LocalToolOutput {
         if tool == "preview_commands" { return try await previewCommands(args, check: check) }
-        if tool == "observe" { return try await observe(args, check: check) }
+        if tool == "visit_homepage" {
+            return try await visitHomepage(args, check: check, access: feedbackAccess)
+        }
+        if tool == "observe" {
+            if VoiceControlReceipt.current != nil {
+                let app = try await RunningApps.resolve(args.strings["app"])
+                return try await inspect(app, result: "", check: check)
+            }
+            return try await observe(args, check: check)
+        }
         if tool == "inspect" {
             let app = try await RunningApps.resolve(args.strings["app"])
             await presence?.look(in: app.name)
@@ -148,11 +191,19 @@ actor DesktopComputerUse: LocalToolDevice {
             }
             return try await inspect(app, result: "", check: check)
         }
-        let feedback = args.flags["picture"] == true
+        let wantsPicture = args.flags["picture"] == true
+        if tool == "open" {
+            // The outgoing window belongs to the application returned by LaunchServices.
+            // Never attach the window that happened to be in front before the open.
+            let (message, front) = try await open(args, check: check)
+            await VoiceInputFence.current?.opened(front, elements: elements)
+            guard wantsPicture else { return LocalToolOutput(data: Data(message.utf8)) }
+            return await feedback(after: message, in: front, access: feedbackAccess)
+        }
         let expected: RunningApp?
-        if feedback, tool == "act", let first = try ActStep.list(args).first {
+        if wantsPicture, tool == "act", let first = try ActStep.list(args).first {
             expected = try await RunningApps.app(pid: try await elements.run { try $0.pid(of: first.element) })
-        } else if feedback {
+        } else if wantsPicture {
             expected = try await RunningApps.resolve(args.strings["app"])
         } else {
             expected = nil
@@ -166,29 +217,63 @@ actor DesktopComputerUse: LocalToolDevice {
             case "press_key": try await press(args, app: expected, check: check)
             case "read_content": try await read(args, check: check)
             case "write_content": try await write(args, check: check)
-            case "open": try await open(args, check: check)
             case "wait_for": try await wait(args)
             default: throw LocalToolError("Unknown Computer Use tool.")
             }
-        if let expected {
-            do {
-                try check()
-                let observed = try await inspect(expected, result: result + "\n", check: check)
-                return .init(data: observed.data, pictures: observed.pictures, outcome: outcome)
-            } catch {
-                // The action might already have completed. Never turn a missing picture into a retry.
-                return LocalToolOutput(
-                    data: Data((result + "\nNo follow-up picture. " + error.localizedDescription).utf8),
-                    outcome: outcome)
-            }
+        if let expected, outcome == .returned {
+            return await feedback(after: result, in: expected, access: feedbackAccess)
         }
         return LocalToolOutput(data: Data(result.utf8), outcome: outcome)
+    }
+
+    /// The write has already finished. Its own keystroke or paste falls between the
+    /// write's initial input sample and this read. Keep the original access ticket,
+    /// but compare input only across the observation. No write uses this new sample.
+    func feedback(
+        after result: String, in app: RunningApp, liveSample: Bool = false,
+        stroke: DesktopView? = nil, access: LocalAccessCheck
+    ) async -> LocalToolOutput {
+        let baseline = ActInput()
+        @Sendable func verify() throws {
+            try access()
+            try baseline.check(requireStillPointer: false)
+        }
+        do {
+            try verify()
+            // A stroke keeps the coordinate space and capture method of its source.
+            // Mixing a scaled motion frame with a full still makes the next exact
+            // pixel check fail even on a stationary canvas.
+            if stroke != nil { try await Task.sleep(for: .milliseconds(65)) }
+            let observation = try await inspect(
+                app, result: result + "\n", liveSample: stroke?.liveSample ?? liveSample,
+                settling: stroke == nil, check: verify)
+            try verify()
+            if let stroke {
+                guard let current = latestView, current.id == observation.pictures.first?.view?.id,
+                    current.app.pid == stroke.app.pid, current.window == stroke.window,
+                    current.frame == stroke.frame, current.browser == stroke.browser,
+                    current.width == stroke.width, current.height == stroke.height
+                else { throw DesktopView.stale }
+            }
+            return observation
+        } catch {
+            // Do not turn an optional image failure into a failed write or an instruction to retry it.
+            if (error as? ActInterruption)?.userInput == true {
+                return .init(data: Data((result + "\nInput changed during verification.").utf8), outcome: .userInput)
+            }
+            let interrupted = error is ActInterruption || error is CancellationError
+            let note =
+                interrupted
+                ? "Input changed during verification. Pause and check the result before proceeding."
+                : "No follow-up picture. Observe the app if necessary. Do not repeat the submitted action."
+            return .init(data: Data((result + "\n" + note).utf8), outcome: interrupted ? .interrupted : .returned)
+        }
     }
 
     func prepare(_ tool: String, _ args: LocalToolArguments) async throws -> LocalToolMutation {
         if tool == "computer_commands" { return try await prepareCommands(args) }
         if tool == "gesture" { return try await prepareGesture(args) }
-        guard tool == "confirm" else { throw LocalToolError("Unknown Computer Use action.") }
+        guard tool == "confirm", !args.continuousVoice else { throw LocalToolError("Unknown Computer Use action.") }
         let ticket = try control.ticket()
         let summary = try args.text("summary")
         let (scope, pressed) = try await approvalScope(args)
@@ -239,11 +324,23 @@ actor DesktopComputerUse: LocalToolDevice {
             """
     }
 
-    /// Refuses the action unless `approval` lets it through; `spend` uses the approval up and
-    /// returns it, to put back if the action is not done after all.
+    /// Carried with the exact command, including through asynchronous batch preparation.
+    /// Continuous voice never issues, consumes or restores a user's approval.
+    enum InputReview: Sendable, Equatable {
+        case token(String?)
+        case continuousVoice
+
+        init(_ args: LocalToolArguments) {
+            self = args.continuousVoice ? .continuousVoice : .token(args.strings["approval"])
+        }
+    }
+
+    /// An ordinary invocation must present an approval for this exact target.
+    /// Spend it just before input and restore it only if no input was sent.
     @discardableResult private func require(
-        _ approval: String?, for scope: ApprovalScope, _ action: String, spend: Bool = false
+        _ review: InputReview, for scope: ApprovalScope, _ action: String, spend: Bool = false
     ) throws -> ApprovalBook.Approval? {
+        guard case .token(let approval) = review else { return nil }
         let given: String
         switch approvals.check(approval, for: scope, at: .now) {
         case .valid:
@@ -359,12 +456,13 @@ actor DesktopComputerUse: LocalToolDevice {
                 try check()
                 let requested = within == nil && front ? beginView() : nil
                 let picture = try await WindowPictures.take(
-                    pid: app.pid, frame: frame, title: seen.windowTitle, part: seen.withinFrame)
+                    pid: app.pid, frame: frame, title: seen.windowTitle, part: seen.withinFrame,
+                    requireUniqueMatch: front && app.bundleID == "com.google.Chrome")
                 guard !IsSecureEventInputEnabled(), AXIsProcessTrusted(), picture.frame == frame,
                     try await elements.run({ !$0.focus(pid: app.pid).secure })
                 else { throw WindowPictureFailure.partHidden }
                 try check()
-                pictures.append(LocalToolPicture(data: picture.jpeg, mimeType: "image/jpeg"))
+                var binding: LocalToolPicture.View?
                 lines.append(
                     "Picture: \(shown) as it looks now, \(picture.width)×\(picture.height), "
                         + "is the image part of this result; pass it on as an image, not as text. "
@@ -374,7 +472,9 @@ actor DesktopComputerUse: LocalToolDevice {
                 {
                     lines.append(
                         remember(picture, app: app, title: seen.windowTitle, ticket: ticket, requested: requested))
+                    if viewRequested == requested { binding = latestView?.binding }
                 }
+                pictures.append(LocalToolPicture(data: picture.jpeg, mimeType: "image/jpeg", view: binding))
             } catch {
                 lines.append("Picture: none. " + error.localizedDescription)
             }
@@ -467,8 +567,13 @@ actor DesktopComputerUse: LocalToolDevice {
         async throws -> String
     {
         let steps = try ActStep.list(args)
-        let first = try await elements.run { try $0.target(steps[0].element) }
+        let voice = VoiceControlReceipt.current != nil
+        guard !voice || steps.count == 1 else { throw DesktopView.stale }
+        let first = try await elements.run {
+            try voice ? $0.voiceTarget(steps[0].element) : $0.target(steps[0].element)
+        }
         let app = try await RunningApps.app(pid: first.pid)
+        try await VoiceInputFence.current?.checkDestination(app)
         if args.integers["draft"] != nil {
             // A draft cannot activate a different app, synthesize a click or move
             // keyboard focus. Unlike normal act, there is no fallback path.
@@ -481,20 +586,30 @@ actor DesktopComputerUse: LocalToolDevice {
             return "Requested that the foreground element scroll into view. Observe before continuing."
         }
         await presence?.act(in: app.name)
+        var review = InputReview(args)
+        if voice {
+            guard !Self.irreversible(first.element) else { throw DesktopView.stale }
+            let receipt = try await act(steps[0], in: app, first: first, review: &review, voice: true, check: check)
+            VoiceDiagnostics.record(receipt.clicked ? "ax_fallback_click" : "ax_action", tool: steps[0].action)
+            return "Control input submitted. Verify the resulting state."
+        }
         let before = try? await elements.run { try $0.state(pid: app.pid, appName: app.name) }
-        var approval = args.strings["approval"]
         var done: [String] = []
         var clicked = false
         for (index, step) in steps.enumerated() {
             do {
                 try check()
                 let outcome = try await act(
-                    step, in: app, first: index == 0 ? first : nil, approval: &approval, check: check)
+                    step, in: app, first: index == 0 ? first : nil, review: &review, check: check)
                 done.append(steps.count == 1 ? outcome.message : "\(index + 1). " + outcome.message)
                 clicked = clicked || outcome.clicked
                 try check()
             } catch let interruption as ActInterruption {
                 let progress = interruption.progress(done: done, total: steps.count)
+                if interruption.userInput {
+                    outcome = .userInput
+                    return progress
+                }
                 guard !done.isEmpty else { throw LocalToolError(progress) }
                 outcome = .interrupted
                 return progress
@@ -516,6 +631,7 @@ actor DesktopComputerUse: LocalToolDevice {
         let last = steps[steps.count - 1]
         let change = await settle(
             app, from: before, follow: clicked, quick: ["focus", "scroll_to", "set_value"].contains(last.action))
+        await VoiceInputFence.current?.finish(app, elements: elements, change: change)
         let verdict: String? =
             switch last.action {
             case "set_value" where steps.count == 1: "Verified: it reads back the new value."
@@ -539,7 +655,8 @@ actor DesktopComputerUse: LocalToolDevice {
     /// One step of `act`. An irreversible press spends the approval, so a later one in the same call
     /// stops there.
     func act(
-        _ step: ActStep, in app: RunningApp, first: ElementTarget?, approval: inout String?, check: LocalAccessCheck
+        _ step: ActStep, in app: RunningApp, first: ElementTarget?, review: inout InputReview, voice: Bool = false,
+        check: LocalAccessCheck
     ) async throws -> (message: String, clicked: Bool) {
         let target: ElementTarget
         if let first {
@@ -558,8 +675,8 @@ actor DesktopComputerUse: LocalToolDevice {
         var spent: ApprovalBook.Approval?
         if step.action == "press" || step.action == "select", Self.irreversible(target.element) {
             spent = try require(
-                approval, for: .element(ref), "Pressing " + target.element.line, spend: true)
-            approval = nil
+                review, for: .element(ref), "Pressing " + target.element.line, spend: true)
+            if spent != nil { review = .token(nil) }
         }
         let expiry = spent?.expiry
         @Sendable func beforeAction() throws {
@@ -573,13 +690,17 @@ actor DesktopComputerUse: LocalToolDevice {
         do {
             try beforeAction()
             let outcome = try await elements.run {
-                try $0.perform(target, action: step.action, value: step.value, check: beforeAction)
+                try $0.perform(target, action: step.action, value: step.value, voice: voice, check: beforeAction)
             }
             switch outcome {
             case .done(let done): return (done, false)
             case .click(let middle): point = middle
             }
-            try await foreground(app, check: beforeAction)
+            if voice {
+                guard await RunningApps.isFrontmost(app.pid) else { throw DesktopView.stale }
+            } else {
+                try await foreground(app, check: beforeAction)
+            }
             try beforeAction()
             let hit = try await covering(point, target: target)
             guard let hit, hit.pid == app.pid else {
@@ -592,7 +713,7 @@ actor DesktopComputerUse: LocalToolDevice {
         } catch {
             // Up to the click nothing was done: pressing and selecting fail only when the app
             // refused or never got the action. So the approval stays for another try.
-            if let spent { approvals.restore(spent) }
+            if let spent, !(error is LocalToolOutcomeUnknown) { approvals.restore(spent) }
             throw error
         }
         return ("Clicked the middle of \(target.element.line), which has no press action.", true)
@@ -630,11 +751,15 @@ actor DesktopComputerUse: LocalToolDevice {
             await approachTyping(in: app)
             approached = field.ref
             let before = try? await elements.run { try $0.state(pid: app.pid, appName: app.name) }
+            try await VoiceInputFence.current?.verify(app, elements: elements)
             let typed = try await elements.run {
                 try $0.insert(text, pid: app.pid, expected: field.ref, check: check)
             }
             if case .inserted(let exact) = typed {
                 let change = await settle(app, from: before, follow: false, quick: exact)
+                if exact {
+                    await VoiceInputFence.current?.finish(app, elements: elements, change: change, typed: text)
+                }
                 let front = await RunningApps.isFrontmost(app.pid)
                 return [
                     "Typed \(text.count) characters into \(field.line)"
@@ -678,7 +803,9 @@ actor DesktopComputerUse: LocalToolDevice {
         try await elements.run {
             try $0.checkFocus(pid: app.pid, expected: expected)
         }
+        try await VoiceInputFence.current?.verify(app, elements: elements)
         let pasted = try await MainActor.run { [presence] in
+            try VoiceInputFence.current?.checkDestination(app)
             guard RunningApps.isFrontmost(app.pid), !IsSecureEventInputEnabled() else {
                 throw LocalToolError("The destination changed. Observe the window before pasting.")
             }
@@ -692,6 +819,7 @@ actor DesktopComputerUse: LocalToolDevice {
         // The clipboard returns to the person before the next tool can borrow it.
         try await Task.sleep(
             until: pasted + Clipboard.restoreDelay + .milliseconds(100), clock: .continuous)
+        await VoiceInputFence.current?.finish(app, elements: elements, change: change, typed: text)
         return change
     }
 
@@ -700,10 +828,10 @@ actor DesktopComputerUse: LocalToolDevice {
     {
         let chord = try KeyChord(args.text("key"))
         let app = if let expected { expected } else { try await RunningApps.resolve(args.strings["app"]) }
-        return try await press(chord, app: app, requiring: nil, approval: args.strings["approval"], check: check)
+        return try await press(chord, app: app, requiring: nil, review: InputReview(args), check: check)
     }
 
-    func press(_ chord: KeyChord, app: RunningApp, requiring ref: String?, approval: String?, check: LocalAccessCheck)
+    func press(_ chord: KeyChord, app: RunningApp, requiring ref: String?, review: InputReview, check: LocalAccessCheck)
         async throws -> String
     {
         await presence?.act(in: app.name)
@@ -722,18 +850,18 @@ actor DesktopComputerUse: LocalToolDevice {
         // A refused key leaves the app where it is.
         let scope = ApprovalScope.key(chord.name, app.pid)
         var reason = try await approvalReason()
-        if let reason { try require(approval, for: scope, reason) }
+        if let reason { try require(review, for: scope, reason) }
         // Keys without Command, Option or Control reach a background app's focused window; its menu
         // shortcuts do not, so those keys need the app in front.
         var background = false
-        if chord.reachesBackground, !(await RunningApps.isFrontmost(app.pid)) {
+        if VoiceInputFence.current == nil, chord.reachesBackground, !(await RunningApps.isFrontmost(app.pid)) {
             background = try await elements.run { $0.holdsFocus(pid: app.pid) }
         }
         if !background {
             try await foreground(app, check: check)
             // Bringing the working window forward can move the focus the key lands on.
             if reason == nil, let late = try await approvalReason() {
-                try require(approval, for: scope, late)
+                try require(review, for: scope, late)
                 reason = late
             }
         }
@@ -747,10 +875,12 @@ actor DesktopComputerUse: LocalToolDevice {
             throw LocalToolError("The key target changed. Observe the app before pressing the key.")
         }
         try await elements.run { try $0.checkFocus(pid: app.pid, expected: target) }
+        try await VoiceInputFence.current?.verify(app, elements: elements)
         try check()
-        let spent = try reason.flatMap { try require(approval, for: scope, $0, spend: true) }
+        let spent = try reason.flatMap { try require(review, for: scope, $0, spend: true) }
         do {
             try await MainActor.run { [background, presence] in
+                try VoiceInputFence.current?.checkDestination(app)
                 guard background || RunningApps.isFrontmost(app.pid), !IsSecureEventInputEnabled() else {
                     throw LocalToolError("The app is no longer in front. The key was not pressed.")
                 }
@@ -765,6 +895,7 @@ actor DesktopComputerUse: LocalToolDevice {
         }
         let change = await settle(
             app, from: before, follow: true, quick: Self.navigationKeys.contains(chord.key))
+        await VoiceInputFence.current?.finish(app, elements: elements, change: change, key: chord)
         var verdict = Self.verdict(change, retry: "Pressing it again may repeat it")
         if background, change.compared, !change.changed {
             verdict +=
@@ -813,8 +944,9 @@ actor DesktopComputerUse: LocalToolDevice {
         ].joined(separator: "\n")
     }
 
-    private func open(_ args: LocalToolArguments, check: LocalAccessCheck) async throws -> String {
+    private func open(_ args: LocalToolArguments, check: LocalAccessCheck) async throws -> (String, RunningApp) {
         let target = try args.text("target").trimmingCharacters(in: .whitespacesAndNewlines)
+        let exact = VoiceInputFence.confirmedLaunch != nil
         try check()
         let expected: RunningApp
         // Opening brings an app forward, so it waits for the person as keys and clicks do; the
@@ -831,13 +963,13 @@ actor DesktopComputerUse: LocalToolDevice {
             let file = URL(fileURLWithPath: path)
             try await comingForward(Self.opener(of: file) ?? file.lastPathComponent)
             expected = try await RunningApps.open(file, check: check)
-        } else if let running = try? await RunningApps.resolve(target) {
+        } else if let running = try? await RunningApps.resolve(target), !exact || running.bundleID == target {
             try await comingForward(running.name)
             try await bringToFront(running, check: check)
             expected = running
         } else {
             try await comingForward(target)
-            expected = try await RunningApps.launch(target, check: check)
+            expected = try await RunningApps.launch(target, exactBundleID: exact, check: check)
         }
         // The system's completion handler identifies the actual application. A frontmost app
         // can be ready immediately. A slow launch must not be reported against the old window.
@@ -845,7 +977,9 @@ actor DesktopComputerUse: LocalToolDevice {
             _ = try await waitInFront(expected, for: .milliseconds(800), check: check)
         }
         try check()
-        guard let front = try? await RunningApps.resolve(nil), expected.pid == front.pid else {
+        guard let front = try? await RunningApps.resolve(nil), expected.pid == front.pid,
+            !exact || front.bundleID == target
+        else {
             throw LocalToolOutcomeUnknown(
                 "The open request was sent but its window is not in front. Inspect before retrying.")
         }
@@ -853,8 +987,10 @@ actor DesktopComputerUse: LocalToolDevice {
             $0.follow(pid: front.pid)
             return $0.windowTitle(pid: front.pid)
         }
-        return "Opened \(target). In front: \(front.label)"
+        let message =
+            "Opened \(target). In front: \(front.label)"
             + (title.map { ", window " + AppElement.quote($0, limit: 200) } ?? "") + "."
+        return (message, front)
     }
 
     /// The app a local file opens in, as the island names it.
@@ -919,6 +1055,10 @@ actor DesktopComputerUse: LocalToolDevice {
     /// mouse alone. It stays in front afterwards (owner 2026-12-04).
     private func foreground(_ app: RunningApp, check: LocalAccessCheck) async throws {
         try await presence?.waitForPerson(in: app.name, check: check)
+        if let fence = VoiceInputFence.current {
+            try await fence.checkDestination(app)
+            return
+        }
         try await bringToFront(app, check: check)
     }
 
@@ -1005,7 +1145,8 @@ actor DesktopComputerUse: LocalToolDevice {
         try? await Task.sleep(for: ActionPacing.firstRead(quick: quick))
         let start = ContinuousClock.now
         func read() async -> WindowState? {
-            try? await elements.run {
+            guard !Task.isCancelled else { return nil }
+            return try? await elements.run {
                 try $0.state(pid: app.pid, appName: app.name, after: before, follow: follow)
             }
         }
@@ -1056,13 +1197,13 @@ actor DesktopComputerUse: LocalToolDevice {
                 mouseButton: .left)
             // A modifier the person holds must not turn the click into a ⌘- or ⌥-click.
             event?.flags = []
-            event?.post(tap: .cghidEventTap)
+            event?.post(tap: .cgSessionEventTap)
         }
         if let pointer {
             CGEvent(
                 mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: pointer,
                 mouseButton: .left)?
-                .post(tap: .cghidEventTap)
+                .post(tap: .cgSessionEventTap)
         }
         presence?.click(at: point)
     }
@@ -1199,6 +1340,19 @@ struct RunningApp: Sendable {
 enum RunningApps {
     private static var ownPID: pid_t { ProcessInfo.processInfo.processIdentifier }
 
+    /// Ask Launch Services for the current HTTPS handler without opening a page.
+    static var defaultBrowserID: String? {
+        guard let scheme = URL(string: "https://example.invalid/"),
+            let app = NSWorkspace.shared.urlForApplication(toOpen: scheme),
+            let id = Bundle(url: app)?.bundleIdentifier, !id.isEmpty, id.utf8.count <= 255,
+            id.utf8.allSatisfy({
+                (65...90).contains($0) || (97...122).contains($0)
+                    || (48...57).contains($0) || $0 == 45 || $0 == 46
+            })
+        else { return nil }
+        return id
+    }
+
     private static func regular() -> [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && $0.processIdentifier != ownPID && !$0.isTerminated
@@ -1216,6 +1370,13 @@ enum RunningApps {
     static func resolve(_ query: String?) throws -> RunningApp {
         guard let query else { return try frontmost() }
         let apps = regular().map(running)
+        if let front = NSWorkspace.shared.frontmostApplication,
+            let exact = apps.first(where: {
+                $0.pid == front.processIdentifier && $0.matches(query)
+            })
+        {
+            return exact
+        }
         if let exact = apps.first(where: { $0.matches(query) }) { return exact }
         let partial = apps.filter {
             $0.name.localizedCaseInsensitiveContains(query)
@@ -1277,7 +1438,8 @@ enum RunningApps {
     }
 
     /// Starts an app that is not running, by bundle ID or by name in the usual Applications folders.
-    static func launch(_ query: String, check: LocalAccessCheck) async throws -> RunningApp {
+    static func launch(_ query: String, exactBundleID: Bool = false, check: LocalAccessCheck) async throws -> RunningApp
+    {
         let workspace = NSWorkspace.shared
         let folders = [
             "/Applications", "/Applications/Utilities", "/System/Applications",
@@ -1288,7 +1450,9 @@ enum RunningApps {
             URL(fileURLWithPath: $0).appendingPathComponent(query + ".app")
         }
         .first { FileManager.default.fileExists(atPath: $0.path) }
-        guard let url = workspace.urlForApplication(withBundleIdentifier: query) ?? byName else {
+        guard let url = workspace.urlForApplication(withBundleIdentifier: query) ?? (exactBundleID ? nil : byName),
+            !exactBundleID || Bundle(url: url)?.bundleIdentifier == query
+        else {
             throw LocalToolError(
                 "No app named \(query) was found. Use its bundle ID or the name of its .app."
             )
@@ -1309,16 +1473,25 @@ enum RunningApps {
 /// the window needs the Screen Recording permission too, and is not taken while a password field
 /// has the focus.
 package enum TaskScreenReader {
+    /// Local only. Two windows of one app can share a title and show different content.
+    package struct SampleWindow: Equatable, Sendable {
+        let pid: pid_t
+        let id: CGWindowID
+        let frame: CGRect
+    }
+
     struct Read: Sendable {
         let screen: TaskScreen
         let pid: pid_t
         let frame: CGRect?
+
+        var app: RunningApp { RunningApp(pid: pid, name: screen.app, bundleID: screen.bundleID) }
     }
 
     @MainActor
     package static func send(
         from origin: CaptureOrigin, live: Bool = false, presence: ComputerUsePresence? = nil,
-        active: () -> Bool, send: (TaskScreen, Data?) -> Void
+        onWindow: (SampleWindow) -> Void = { _ in }, active: () -> Bool, send: (TaskScreen, Data?) -> Void
     ) async {
         guard let pid = origin.pid, pid > 0, pid != getpid() else { return }
         func allowed() -> Bool {
@@ -1327,6 +1500,7 @@ package enum TaskScreenReader {
         }
         guard allowed(), let app = try? RunningApps.resolve(nil), app.pid == pid else { return }
         let ticket = live ? presence?.control.sampleTicket : nil
+        var window: SampleWindow?
         var sample: DesktopView?
         await deliver(
             from: origin, live: live, active: allowed,
@@ -1351,17 +1525,20 @@ package enum TaskScreenReader {
             picture: { context in
                 let start = ContinuousClock.now
                 let input = ActInput()
-                guard let image = await picture(of: context, live: live) else { return nil }
+                guard let (image, browser) = await picture(of: context, live: live) else { return nil }
+                window = SampleWindow(pid: pid, id: image.windowID, frame: image.frame)
                 if let ticket, input == ActInput() {
                     sample = DesktopView(
                         picture: image, app: app, title: context.screen.window, ticket: ticket,
                         captured: start, liveSample: true)
+                    sample?.browser = browser
                 }
                 return image.jpeg
             },
             mayRecord: { WindowPictures.allowed },
             send: { screen, image in
                 var screen = screen
+                if let window, image != nil { onWindow(window) }
                 if let sample, image != nil, presence?.control.offer(sample) == true {
                     screen.liveView = .init(id: sample.id, width: sample.width, height: sample.height)
                 }
@@ -1400,7 +1577,9 @@ package enum TaskScreenReader {
             guard mayRecord() else { return send(context.screen, nil) }
             guard let image = await picture(context), await verified(), mayRecord(),
                 let current = await read(field), current.pid == pid, current.frame == context.frame,
-                current.screen.window == context.screen.window, await verified(), mayRecord()
+                current.screen.bundleID == context.screen.bundleID,
+                WindowPictures.sameTitle(current.screen.window, context.screen.window, in: context.app),
+                await verified(), mayRecord()
             else { return }
             send(current.screen, image)
             return
@@ -1442,22 +1621,31 @@ package enum TaskScreenReader {
         return result
     }
 
-    private static func picture(of read: Read, live: Bool) async -> WindowPicture? {
+    private static func picture(of read: Read, live: Bool) async -> (WindowPicture, WindowPictures.ChromeWindow?)? {
         guard let frame = read.frame, WindowPictures.allowed else { return nil }
         let reader = AppElements()
-        func sameWindow() async -> Bool {
+        let bind = live && read.app.bundleID == "com.google.Chrome"
+        // Bind the tab on both sides of the existing window capture. Its address
+        // stays on the device and is never used as a model-supplied target.
+        func window() async -> (title: String?, frame: CGRect, document: String?)? {
             guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-                let current = try? await reader.run({ try $0.visualWindow(pid: read.pid, appName: read.screen.app) }),
-                current.frame == frame, current.title == read.screen.window, await RunningApps.isFrontmost(read.pid)
-            else { return false }
-            return !Task.isCancelled && !IsSecureEventInputEnabled()
+                let current = try? await reader.run({
+                    try $0.visualWindow(pid: read.pid, appName: read.screen.app, includeDocument: bind)
+                }),
+                current.frame == frame, WindowPictures.sameTitle(current.title, read.screen.window, in: read.app),
+                await RunningApps.isFrontmost(read.pid), !Task.isCancelled, !IsSecureEventInputEnabled()
+            else { return nil }
+            return current
         }
-        guard await sameWindow(),
+        guard let before = await window(),
             let picture = try? await WindowPictures.take(
                 pid: read.pid, frame: frame, title: read.screen.window, requireUniqueMatch: true,
                 liveSample: live),
-            picture.frame == frame, await sameWindow(), WindowPictures.allowed
+            picture.frame == frame, let after = await window(), before.document == after.document,
+            WindowPictures.allowed
         else { return nil }
-        return picture
+        let browser = WindowPictures.ChromeWindow(
+            app: read.app, id: picture.windowID, title: after.title, frame: frame, document: after.document)
+        return (picture, browser)
     }
 }

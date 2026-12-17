@@ -9,6 +9,21 @@ import Testing
 
 @Suite @MainActor
 struct VoicePlanTests {
+    @Test func longPlansAndRepeatedUpdatesKeepTheSameRevisionAndRejectReplays() {
+        let plan = VoicePlan()
+        plan.advance(to: 1)
+        for index in 0..<4100 {
+            guard plan.replace([], base: index, input: 1, updateID: "id-\(index)") == .accepted else {
+                Issue.record("Plan unexpectedly stopped accepting changes")
+                return
+            }
+        }
+        let list = Array(repeating: VoicePlanStep(step: "Read", status: .pending), count: 65)
+        #expect(plan.replace(list, base: 4100, input: 1, updateID: "more") == .accepted)
+        #expect(plan.steps == list)
+        #expect(plan.replace([], base: 4101, input: 1, updateID: "id-0") == .duplicate)
+    }
+
     @Test func revisionsRejectStaleEditsAndReplaysDoNotRunTwice() {
         let plan = VoicePlan()
         var published = 0

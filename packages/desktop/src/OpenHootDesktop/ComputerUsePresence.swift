@@ -41,6 +41,8 @@ package final class ComputerUsePresence {
 
     /// How long the island keeps telling what Computer Use did after its last call.
     package static let lineHold: Duration = .seconds(4)
+    /// Keep even a one-frame key press visible. A slower action has no extra hold.
+    private static let voiceActionMinimum: Duration = .milliseconds(120)
     /// How long the OpenHoot pointer stays where it last acted.
     package static let pointerHold: Duration = .seconds(3)
     /// How long the person must have left the keyboard and mouse alone before OpenHoot acts in front.
@@ -50,9 +52,11 @@ package final class ComputerUsePresence {
 
     package var onActivity: (@MainActor (Activity?) -> Void)?
     nonisolated let control = ComputerUseControl()
+    let video = VoiceWindowVideo()
 
-    package func voiceInput(_ active: Bool, preparing: Int? = nil) {
-        guard control.hold(active, preparing: preparing) else { return }
+    package func voiceInput(_ active: Bool, preparing: Int? = nil, launchRevision: Int? = nil) {
+        if active { video.reset() }
+        guard control.hold(active, preparing: preparing, launchRevision: launchRevision) else { return }
         if active { pointer?.draw([]) }
         if case .waiting = activity { return }
         pointer?.pause(active && preparing == nil)
@@ -63,14 +67,24 @@ package final class ComputerUsePresence {
     }
 
     package func invalidateActions() {
+        video.reset()
         control.invalidate()
         pointer?.draw([])
     }
     package var pointer: (any ComputerUsePointing)?
     package private(set) var activity: Activity? {
-        didSet { if activity != oldValue { onActivity?(activity) } }
+        didSet {
+            if voiceSessionActive, case .acting = activity {
+                voiceActionUntil = .now + Self.voiceActionMinimum
+            } else {
+                voiceActionUntil = nil
+            }
+            if activity != oldValue { onActivity?(activity) }
+        }
     }
 
+    private var voiceSessionActive = false
+    private var voiceActionUntil: ContinuousClock.Instant?
     private var lineTimer: Task<Void, Never>?
     private var pointerTimer: Task<Void, Never>?
     private var pointerShown = false
@@ -91,9 +105,38 @@ package final class ComputerUsePresence {
 
     // MARK: Calls from Computer Use
 
+    /// A voice session owns the island through mute and resume. Never carry a
+    /// previously held caption or a delayed icon change across that boundary.
+    package func setVoiceSessionActive(_ active: Bool) {
+        guard active != voiceSessionActive else { return }
+        voiceSessionActive = active
+        if active {
+            pointerTimer?.cancel()
+            pointerLeaves()
+        }
+        lineTimer?.cancel()
+        lineTimer = nil
+        activity = nil
+    }
+
+    /// Delay only the visual transition, never the tool or the next observation.
+    /// A new action cancels this transition before its own icon is shown.
+    private func leaveVoiceAction(for next: Activity?) {
+        guard let deadline = voiceActionUntil, deadline > .now else {
+            activity = next
+            return
+        }
+        lineTimer = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.activity = next
+        }
+    }
+
     /// A tool reads an app.
     package func look(in app: String) {
         lineTimer?.cancel()
+        if voiceSessionActive { return leaveVoiceAction(for: .looking(app: app)) }
         // Reading between two actions in the same app keeps telling of the work.
         if case .acting(app) = activity { return }
         activity = .looking(app: app)
@@ -107,7 +150,7 @@ package final class ComputerUsePresence {
 
     /// The OpenHoot pointer flies to what is about to change, unless the target is not on screen.
     package func approach(_ target: CGRect?) async {
-        guard let target, !target.isEmpty, let pointer else { return }
+        guard !voiceSessionActive, let target, !target.isEmpty, let pointer else { return }
         pointerTimer?.cancel()
         pointerShown = true
         await pointer.approach(target)
@@ -118,7 +161,7 @@ package final class ComputerUsePresence {
 
     /// OpenHoot just clicked at `point`, after `postingInput`.
     package func click(at point: CGPoint) {
-        pointer?.click(at: point)
+        if !voiceSessionActive { pointer?.click(at: point) }
         postedInput()
     }
 
@@ -143,10 +186,14 @@ package final class ComputerUsePresence {
     /// A tool call ended: the island keeps its line and the pointer stays a moment longer.
     package func settled() {
         lineTimer?.cancel()
-        lineTimer = Task { [weak self] in
-            try? await Task.sleep(for: Self.lineHold)
-            guard !Task.isCancelled else { return }
-            self?.activity = nil
+        if voiceSessionActive {
+            leaveVoiceAction(for: nil)
+        } else {
+            lineTimer = Task { [weak self] in
+                try? await Task.sleep(for: Self.lineHold)
+                guard !Task.isCancelled else { return }
+                self?.activity = nil
+            }
         }
         guard pointerShown else { return }
         pointerTimer?.cancel()
@@ -168,13 +215,14 @@ package final class ComputerUsePresence {
     }
 
     /// Returns once the person has left the keyboard and mouse alone for `quiet` seconds, so OpenHoot's
-    /// keys and clicks in front never mix with theirs. Gives up after `patience`.
-    package func waitForPerson(in app: String, check: LocalAccessCheck) async throws {
+    /// keys and clicks in front never mix with theirs. A voice turn can wait until
+    /// idle because it has its own cancellation and connection checks.
+    package func waitForPerson(in app: String, untilIdle: Bool = false, check: LocalAccessCheck) async throws {
         let start = ContinuousClock.now
         var waited = false
         defer {
             if waited {
-                if case .waiting = activity { activity = .acting(app: app) }
+                if case .waiting = activity { activity = untilIdle ? nil : .acting(app: app) }
                 if !control.held { pointer?.pause(false) }
             }
         }
@@ -188,7 +236,7 @@ package final class ComputerUsePresence {
                 pointer?.pause(true)
             }
             try check()
-            if Self.seconds(start.duration(to: .now)) >= Self.patience {
+            if !untilIdle && Self.seconds(start.duration(to: .now)) >= Self.patience {
                 throw LocalToolError(
                     "The person kept using the keyboard or mouse for \(Int(Self.patience)) seconds, "
                         + "so nothing was done in front of them. Try again later, or do it without "
@@ -208,7 +256,7 @@ package final class ComputerUsePresence {
         self.running = running
         guard !running else { return }
         lineTimer?.cancel()
-        activity = nil
+        if voiceSessionActive { leaveVoiceAction(for: nil) } else { activity = nil }
         pointerTimer?.cancel()
         pointerLeaves()
     }

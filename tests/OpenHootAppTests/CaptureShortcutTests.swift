@@ -496,7 +496,7 @@ struct DoublePressTests {
             #expect(gesture.use(.held, listening: listening, trigger: .shared) == nil)
             #expect(
                 gesture.use(.up(long: true, alone: true), listening: listening, trigger: .shared)
-                    == .finish)
+                    == (listening == .openHootTask ? .endVoiceSession : .finish))
             // Part of something else (⌥-click): it ends nothing.
             #expect(
                 gesture.use(.down(second: false), listening: listening, trigger: .shared) == nil)
@@ -507,12 +507,30 @@ struct DoublePressTests {
         }
     }
 
+    @Test func aThirdTapEndsTheSessionEvenIfItFollowsTheOpeningDoubleTapImmediately() {
+        var capture = ShortcutCapture<Int>()
+        func press(_ event: ShortcutPress, recording: Bool = true, dictating: Bool = false) -> ShortcutGesture.Use? {
+            capture.use(event, hasCapture: recording, dictating: dictating, trigger: .shared, current: { 1 })?.0
+        }
+        let up = ShortcutPress.up(long: false, alone: true)
+        #expect(press(.down(second: false), recording: false) == .startOpenHootInput)
+        #expect(press(up, dictating: true) == nil)
+        #expect(press(.down(second: true), dictating: true) == .upgradeToOpenHootTask)
+        #expect(press(up) == nil)
+        #expect(press(.down(second: true)) == nil)
+        #expect(press(up) == .endVoiceSession)
+        capture.cancelPending()
+        #expect(press(.down(second: true), recording: false) == nil)
+        #expect(press(up, recording: false) == nil)
+        #expect(press(.down(second: false), recording: false) == .startOpenHootInput)
+    }
+
     @Test func theRestOfADoublePressThatEndedSomethingStartsNothing() {
         var gesture = ShortcutGesture()
         _ = gesture.use(.down(second: false), listening: .openHootTask, trigger: .shared)
         #expect(
             gesture.use(.up(long: false, alone: true), listening: .openHootTask, trigger: .shared)
-                == .finish)
+                == .endVoiceSession)
         #expect(gesture.use(.down(second: true), listening: nil, trigger: .shared) == nil)
         #expect(
             gesture.use(.up(long: false, alone: true), listening: nil, trigger: .shared) == nil)
@@ -756,7 +774,7 @@ struct IndependentShortcutTests {
                 listening = .openHootTask
                 startup = Task { @MainActor in listening == .openHootTask }
             }
-            if action == .finish { listening = nil }
+            if action == .endVoiceSession { listening = nil }
         }
         let time = ProcessInfo.processInfo.systemUptime + 1
         monitor.sampleFunctionKey([], at: time, secondsSinceKeyDown: .infinity)
@@ -766,7 +784,7 @@ struct IndependentShortcutTests {
         #expect(await startup?.value == true)
         monitor.sampleFunctionKey(.function, at: time + 1, secondsSinceKeyDown: .infinity)
         monitor.sampleFunctionKey([], at: time + 1.1, secondsSinceKeyDown: .infinity)
-        #expect(actions == [.startOpenHootTask, .finish])
+        #expect(actions == [.startOpenHootTask, .endVoiceSession])
 
         var polled = ShortcutGesture()
         _ = polled.use(.down(second: false), listening: nil, trigger: .sharedTaskSingle)

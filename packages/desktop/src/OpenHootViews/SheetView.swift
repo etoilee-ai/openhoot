@@ -37,26 +37,22 @@ package struct SheetView: View {
                     model.sheetMeasured(measure.height, for: measure.content)
                 }
         }
-        .frame(height: NotchGeometry.sheet, alignment: .top)
+        .frame(
+            minHeight: model.voiceDetail == nil ? NotchGeometry.sheet : nil,
+            maxHeight: NotchGeometry.sheet, alignment: .top
+        )
         .modifier(Reveal(visible: visible, delay: 0.14))
     }
 
-    /// Use the existing reply, collapse and action controls. Neither the transcript
-    /// nor a tab for each previous request belongs above the reply.
+    /// A voice turn only shows its reply. Keep the task controls on the regular task sheet.
     private func voiceReply(_ task: TaskSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                ViewThatFits(in: .vertical) {
-                    voiceText(task).fixedSize(horizontal: false, vertical: true)
-                    ScrollView(.vertical, showsIndicators: false) { voiceText(task) }
-                        .mask(EdgeFade(edges: .vertical, length: 12))
-                }
-                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                .id(TaskResultID(task))
-                CollapseButton { model.closeDetail() }
-            }
-            actions(task)
+        ViewThatFits(in: .vertical) {
+            voiceText(task).fixedSize(horizontal: false, vertical: true)
+            ScrollView(.vertical, showsIndicators: false) { voiceText(task) }
+                .mask(EdgeFade(edges: .vertical, length: 12))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .id(TaskResultID(task))
         .padding(.top, 4)
     }
 
@@ -160,7 +156,10 @@ package struct SheetView: View {
             model.select(task: task.id)
         } label: {
             HStack(spacing: 6) {
-                StatusDot(tone: Palette.tone(task.status))
+                StatusDot(
+                    tone: task.status == .failed
+                        ? task.islandFailureTone(voiceTaskID: model.core.voiceSession?.taskID)
+                        : Palette.tone(task.status))
                 Text(task.title).lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: alone ? nil : 132)
             }
@@ -225,11 +224,12 @@ package struct SheetView: View {
                         .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 }
             case .done, .failed:
+                let warning = Palette.color(task.islandFailureTone(voiceTaskID: model.core.voiceSession?.taskID))
                 if task.status == .failed, let summary = task.summaryText(), !summary.isEmpty {
-                    Text(summary).font(.system(size: 13)).foregroundStyle(Palette.failed)
+                    Text(summary).font(.system(size: 13)).foregroundStyle(warning)
                 }
                 if let error = task.resultErrorText() {
-                    Text(error).font(.system(size: 12)).foregroundStyle(Palette.failed)
+                    Text(error).font(.system(size: 12)).foregroundStyle(warning)
                 }
                 // The executor's whole answer is the text result, whichever presentation is chosen.
                 if task.resultMode == .pending {

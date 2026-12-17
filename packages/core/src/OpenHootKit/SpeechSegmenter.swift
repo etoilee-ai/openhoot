@@ -16,7 +16,7 @@ struct SpeechSegmenter {
     private var candidateStart: Int?
     private var utteranceStart: Int?
     private var windowStart = 0
-    private var lastSpeech = 0
+    private(set) var lastSpeech = 0
     private var voicedSamples = 0
     private var lastBoundary = 0
     private var analyzed = 0
@@ -35,6 +35,13 @@ struct SpeechSegmenter {
     var active: Range<Int>? {
         guard utteranceStart != nil, lastSpeech > windowStart else { return nil }
         return windowStart..<analyzed
+    }
+
+    /// Speculation may run early, but it cannot move the real VAD boundary.
+    /// Use the same short-phrase protection and explicit floor as accept().
+    var voiceEndpoint: Int? {
+        guard voiceSession, let start = utteranceStart else { return nil }
+        return lastSpeech + requiredSilenceSamples(segmentLength: analyzed - start)
     }
 
     /// Keep holding older actions during a hesitation, but avoid paying for a

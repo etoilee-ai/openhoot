@@ -157,7 +157,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             })
         resultWindows.prepareTransitions()
         let screen = NSScreen.main ?? NSScreen.screens[0]
-        model = ActivityOverlayModel(geometry: .of(screen, forcePill: forcePill))
+        model = ActivityOverlayModel(geometry: .of(screen, forcePill: forcePill), voice: voice)
         usageSharing.onChange = { [weak self] listener in
             self?.openHootInputTally.onUsage = listener
             self?.speechModels.onUsage = listener

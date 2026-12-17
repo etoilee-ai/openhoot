@@ -40,7 +40,7 @@ extension DesktopComputerUse {
         let batch: Int
         let steps: [DesktopCommands.Command]
         let targets: [String: ElementTarget]
-        let approval: String?
+        let review: InputReview
     }
 
     func clearCommandStream() {
@@ -86,7 +86,7 @@ extension DesktopComputerUse {
         return .init(data: Data("Preview only. No app input. Next batch \(stream.nextBatch).".utf8))
     }
 
-    /// This is only called through the connector's explicit confirmation policy.
+    /// Use the same preflight for reviewed batches and continuous voice.
     /// Preflight is read-only, including for an inline batch with no earlier preview.
     func prepareCommands(_ args: LocalToolArguments) async throws -> LocalToolMutation {
         let (view, previous, batch) = try stream(args)
@@ -112,7 +112,7 @@ extension DesktopComputerUse {
         try control.check(view.ticket)
         guard latestView?.id == view.id, (commandStream?.nextBatch ?? 1) == batch else { throw DesktopView.stale }
         let prepared = ReviewedCommands(
-            view: view, batch: batch, steps: steps, targets: targets, approval: args.strings["approval"])
+            view: view, batch: batch, steps: steps, targets: targets, review: InputReview(args))
         let review = LocalActionReview(
             title: L10n.text("确认窗口操作", "Review window actions"), sections: sections,
             confirmTitle: L10n.text("执行以上步骤", "Run these steps"))
@@ -162,7 +162,7 @@ extension DesktopComputerUse {
     private func perform(_ batch: ReviewedCommands, check: LocalAccessCheck) async throws -> LocalToolOutput {
         let view = batch.view
         var outcomes: [String] = []
-        var approval = batch.approval
+        var review = batch.review
         var writeAttempted = false
         for (index, command) in batch.steps.enumerated() {
             do {
@@ -183,10 +183,10 @@ extension DesktopComputerUse {
                 if command.isWrite { writeAttempted = true }
                 switch command.action {
                 case .element(let step):
-                    let result = try await act(step, in: view.app, first: target, approval: &approval, check: check)
+                    let result = try await act(step, in: view.app, first: target, review: &review, check: check)
                     detail = result.message
                 case .key(let ref, let chord):
-                    detail = try await press(chord, app: view.app, requiring: ref, approval: approval, check: check)
+                    detail = try await press(chord, app: view.app, requiring: ref, review: review, check: check)
                 case .type(let ref, let text):
                     detail = try await type(text, app: view.app, requiring: ref, check: check)
                 case .move(let point):
@@ -218,10 +218,12 @@ extension DesktopComputerUse {
                 if outcomes.count == index { outcomes.append("\(command.id) interrupted · \(cause)") }
                 outcomes += batch.steps.dropFirst(index + 1).map { "\($0.id) skipped" }
                 let explanation = outcomes.joined(separator: "\n") + "\n" + error.localizedDescription
+                let input = (error as? any LocalInputInterruption)?.userInput == true
                 if writeAttempted || error is LocalToolOutcomeUnknown || (error as? ActInterruption) == .valueSubmitted
                 {
-                    throw LocalToolOutcomeUnknown(explanation)
+                    throw LocalToolOutcomeUnknown(explanation, userInput: input)
                 }
+                if input { throw error }
                 throw LocalToolError(explanation)
             }
         }

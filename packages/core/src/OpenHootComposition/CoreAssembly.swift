@@ -68,7 +68,7 @@ package enum CoreAssembly {
         let engine = try CoreEngine(
             config: config, detector: detector, makeDetector: { detector.sibling() },
             executor: runner,
-            streamFactory: { _ in try localSpeech.stream() },
+            streamFactory: { _ in try localSpeech.stream(anticipateVoicePause: true) },
             shutdownModels: {
                 await intentModels.shutdown()
                 await localSpeech.shutdown()

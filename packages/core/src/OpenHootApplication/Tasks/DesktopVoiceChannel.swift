@@ -90,16 +90,20 @@ final class DesktopVoiceChannel: VoiceExecuting {
             acknowledged = true
             delivery?.resume(returning: .accepted)
             delivery = nil
-            deadline(.seconds(180))
+            // Once the owner acknowledges confirmed work, elapsed time conveys
+            // nothing about completion. The owner handles transport failures.
+            timer?.cancel()
+            timer = nil
+            if preview { deadline(.seconds(180)) }
             ready()
             return
         }
         guard acknowledged, address.revision == tools.plan.inputRevision else { return }
         switch message.event {
         case .received, .listen, .stopListening, .cancelled: break
+        case .waitingForIdle: break
         case .progress(let line):
             if !preview, !line.isEmpty { progress?(TaskProgress(String(line.prefix(500)))) }
-            deadline(.seconds(180))
         case .plan(let steps):
             guard !preview else { return }
             tools.plan.replace(steps, base: tools.plan.version, input: address.revision, updateID: UUID().uuidString)
@@ -126,7 +130,7 @@ final class DesktopVoiceChannel: VoiceExecuting {
         timer?.cancel()
         timer = Task { [weak self] in
             do { try await Task.sleep(for: interval) } catch { return }
-            guard let self, let address = self.address else { return }
+            guard !Task.isCancelled, let self, let address = self.address else { return }
             self.send(.init(address, .stop))
             self.finish(.failed, text: "OpenHoot did not receive a complete reply. Check the app before trying again.")
         }

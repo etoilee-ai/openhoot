@@ -1,10 +1,12 @@
 import Foundation
+import Observation
 import OpenHootContracts
 import OpenHootInterface
 
-/// Adapts the live session to the existing task capsule and island. A remote snapshot
+/// Adapts the live session to the island. A remote snapshot
 /// cannot start capture, replace the current microphone or approve a tool request.
 @MainActor
+@Observable
 package final class VoiceSessionModel {
     package private(set) var id: String?
     package private(set) var captureID: String?
@@ -23,8 +25,18 @@ package final class VoiceSessionModel {
         return muted && ready && live?.id == id && live?.muted == true
     }
 
-    private weak var capsule: DictationModel?
-    package var onNotice: (@MainActor (AppText) -> Void)?
+    @ObservationIgnored private weak var capsule: DictationModel?
+    @ObservationIgnored package var onNotice: (@MainActor (AppText) -> Void)?
+
+    private var microphone: DictationModel? {
+        guard let capsule, capsule.kind == .task, capsule.id == captureID else { return nil }
+        return capsule
+    }
+
+    var liveCaption: String? {
+        guard ready, speaking, !lost, state?.replyCardID == nil else { return nil }
+        return microphone?.liveCaption
+    }
 
     package init() {}
 
@@ -37,7 +49,7 @@ package final class VoiceSessionModel {
     }
 
     package func mute() {
-        if let capsule, capsule.kind == .task, capsule.id == captureID { capsule.hide() }
+        microphone?.hide()
         capsule = nil
         captureID = nil
         sharing = false
@@ -56,11 +68,13 @@ package final class VoiceSessionModel {
         else { return false }
         let previous = state
         state = value
+        // One capture spans many utterances. Speech activity can resume before
+        // the recognizer has a fresh hypothesis for the next one.
+        if previous?.speaking == true, !value.speaking || previous?.replyCardID != value.replyCardID {
+            microphone?.clearTaskDraft()
+        }
         if let notice = value.notice, previous?.notice != notice || previous?.revision != value.revision {
             onNotice?(Self.message(notice))
-        }
-        if let capsule, capsule.kind == .task, capsule.id == captureID {
-            capsule.voiceListening = !value.muted && !lost
         }
         return true
     }

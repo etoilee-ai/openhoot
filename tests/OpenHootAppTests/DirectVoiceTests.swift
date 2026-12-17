@@ -17,18 +17,36 @@ private final class VoiceBench: VoiceModel, VoiceComputer {
     var voiceGeneration: UUID? = UUID()
     var events: [VoiceCompletion] = []
     var outcome: LocalToolOutput.Outcome = .returned
+    var refreshes: Set<Int> = []
+    var interruptions: Set<Int> = []
+    var rejections: Set<Int> = []
+    var unknown: Set<Int> = []
+    var onUnknown: (() -> Void)?
+    var oversized: Set<Int> = []
+    let continuous: Bool
+    var pictures: [LocalToolPicture] = []
     var holdModel = false
+    var holdPredictionAt: Int?
     var holdTool = false
     var outgoing: CheckedContinuation<Void, Never>?
     var inTool: CheckedContinuation<Void, Never>?
     let turn = UUID()
+    let presence: ComputerUsePresence?
+    let browser: VoiceBrowserWindow.Monitor?
 
     lazy var harness = VoiceHarness(
         model: self, computer: self,
         send: { [weak self] in self?.handle($0) },
-        invalidate: { [weak self] in self?.invalidated += 1 })
+        invalidate: { [weak self] in self?.invalidated += 1 }, presence: presence, browser: browser,
+        continuous: continuous)
 
-    init() { harness.begin("live") }
+    init(presence: ComputerUsePresence? = nil, browser: VoiceBrowserWindow.Monitor? = nil, continuous: Bool = false) {
+        self.continuous = continuous
+        self.browser = browser
+        self.presence = presence
+        harness.begin("live")
+    }
+
     func address(_ revision: Int) -> VoiceTurnAddress {
         .init(session: "live", turn: turn, revision: revision)
     }
@@ -43,15 +61,17 @@ private final class VoiceBench: VoiceModel, VoiceComputer {
 
     func open() { enqueue("open", #"{"target":"Calculator"}"#) }
     func done() { enqueue("voice_reply", #"{"kind":"performed","text":"Opened"}"#) }
+    func blocked() { enqueue("voice_reply", #"{"kind":"blocked","text":"No evidence"}"#) }
     func answer() { enqueue("voice_reply", #"{"kind":"answer","text":"Hello"}"#) }
 
     func respond(
         _ request: VoiceModelRequest, progress: @escaping @MainActor @Sendable (String) -> Void
     ) async throws -> VoiceCompletion {
         requests.append(request)
+        if oversized.contains(requests.count) { throw VoiceServiceError.contextTooLong }
         guard !events.isEmpty else { throw VoiceServiceError.stream }
         let event = events.removeFirst()
-        if holdModel {
+        if holdModel || requests.count == holdPredictionAt {
             holdModel = false
             await withCheckedContinuation { outgoing = $0 }
         }
@@ -59,14 +79,25 @@ private final class VoiceBench: VoiceModel, VoiceComputer {
         return event
     }
 
-    func callVoiceTool(_ name: String, arguments: [String: Any], connection: UUID) async throws -> LocalToolOutput {
+    func callVoiceTool(_ name: String, arguments: [String: Any], connection: UUID, continuous: Bool = false)
+        async throws -> LocalToolOutput
+    {
         XCTAssertEqual(connection, voiceGeneration)
         calls.append((name, arguments))
         if holdTool {
             holdTool = false
             await withCheckedContinuation { inTool = $0 }
         }
-        return LocalToolOutput(data: Data("Native result".utf8), outcome: outcome)
+        if unknown.contains(calls.count) {
+            onUnknown?()
+            throw LocalToolOutcomeUnknown("Partial change")
+        }
+        if rejections.contains(calls.count) { throw LocalToolError("Unavailable control") }
+        if interruptions.contains(calls.count) { return .init(data: Data(), outcome: .interrupted) }
+        let feedback = pictures.isEmpty ? [] : [pictures.removeFirst()]
+        return LocalToolOutput(
+            data: Data("Native result".utf8), pictures: feedback,
+            outcome: refreshes.contains(calls.count) ? .refreshed : outcome)
     }
 
     func dismissVoiceReview() { dismissed += 1 }
@@ -113,6 +144,106 @@ private final class VoiceBench: VoiceModel, VoiceComputer {
 
 @MainActor
 final class DirectVoiceTests: XCTestCase {
+    func testBlankTabWaitsWithoutInspectingOrClickingAnotherTabThenResumes() async {
+        let blank = VoiceBrowserWindow(pid: 12, id: 31, document: "about:blank")
+        let other = VoiceBrowserWindow(pid: 12, id: 31, document: "https://example.com/")
+        var observations = [blank, other]
+        let bench = VoiceBench(
+            browser: .init(
+                read: { observations.isEmpty ? blank : observations.removeFirst() },
+                exists: { $0 == blank }))
+        bench.enqueue("visit_homepage", #"{"host":"example.com"}"#)
+        bench.done()
+        bench.input(1)
+        await bench.wait { bench.replies.last?.event == .waitingForIdle(true) }
+        XCTAssertTrue(bench.calls.isEmpty)
+        XCTAssertEqual(bench.requests.count, 1)
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.map(\.0), ["visit_homepage"])
+        XCTAssertTrue(bench.replies.contains { $0.event == .waitingForIdle(false) })
+    }
+
+    func testPersistentTabChangeRetiresNavigationWithoutReadingTheOtherPage() async {
+        let blank = VoiceBrowserWindow(pid: 12, id: 31, document: "about:blank")
+        let other = VoiceBrowserWindow(pid: blank.pid, id: blank.id, document: "https://example.com/other")
+        var initial = true
+        let bench = VoiceBench(
+            browser: .init(
+                read: {
+                    defer { initial = false }
+                    return initial ? blank : other
+                }, exists: { $0 == blank }), continuous: true)
+        bench.enqueue("visit_homepage", #"{"host":"example.com"}"#, id: "visit")
+        bench.enqueue("inspect")
+        bench.blocked()
+        bench.input(1)
+        await bench.expect(1, .failed("No evidence"))
+        XCTAssertTrue(bench.calls.isEmpty)
+        XCTAssertEqual(bench.requests.count, 3)
+        XCTAssertTrue(bench.replies.contains { $0.event == .waitingForIdle(false) })
+        guard case .result(_, let status, let observations) = bench.requests.last?.input.last else {
+            return XCTFail("Expected a scoped read failure")
+        }
+        XCTAssertTrue(status.contains("Repeating inspect"))
+        XCTAssertFalse(status.contains(other.document))
+        XCTAssertTrue(observations.isEmpty)
+        guard case .result(let call, let note, let images) = bench.requests.dropFirst().first?.input.last else {
+            return XCTFail("Expected the model to receive the unissued navigation receipt")
+        }
+        XCTAssertEqual(call, "visit")
+        XCTAssertTrue(note.contains("not issued"))
+        XCTAssertTrue(images.isEmpty)
+        XCTAssertFalse(note.contains(other.document))
+    }
+
+    func testSpeechStartingDuringTabCheckBlocksTheWriteUntilSettled() async {
+        let blank = VoiceBrowserWindow(pid: 12, id: 31, document: "about:blank")
+        var reads = 0
+        var delayed: CheckedContinuation<Void, Never>?
+        let bench = VoiceBench(
+            browser: .init(
+                read: {
+                    reads += 1
+                    if reads == 2 { await withCheckedContinuation { delayed = $0 } }
+                    return blank
+                }, exists: { _ in true }))
+        bench.enqueue("visit_homepage", #"{"host":"example.com"}"#)
+        bench.done()
+        bench.input(1)
+        await bench.wait { delayed != nil }
+        var state = VoiceSessionState(id: "live", captureID: "a")
+        state.speaking = true
+        bench.harness.update(state)
+        delayed?.resume()
+        for _ in 0..<8 { await Task.yield() }
+        XCTAssertTrue(bench.calls.isEmpty)
+        state.speaking = false
+        bench.harness.update(state)
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.map(\.0), ["visit_homepage"])
+    }
+
+    func testCorrectionCancelsWaitForTheOriginalBlankWindow() async {
+        let blank = VoiceBrowserWindow(pid: 12, id: 31, document: "about:blank")
+        var initial = true
+        let bench = VoiceBench(
+            browser: .init(
+                read: {
+                    if initial {
+                        initial = false
+                        return blank
+                    }
+                    return VoiceBrowserWindow(pid: 12, id: 32, document: "about:blank")
+                }, exists: { _ in true }))
+        bench.enqueue("visit_homepage", #"{"host":"example.com"}"#)
+        bench.input(1)
+        await bench.wait { bench.replies.last?.event == .waitingForIdle(true) }
+        bench.answer()
+        bench.input(2, "Never mind. Just say hello.")
+        await bench.expect(2, .completed("Hello"))
+        XCTAssertTrue(bench.calls.isEmpty)
+    }
+
     func testModelControlsTerminalAndOnlyNativeToolCanProduceEvidence() async {
         let bench = VoiceBench()
         bench.enqueue("session_plan", #"{"steps":[{"step":"Open","status":"inProgress"}]}"#)
@@ -122,6 +253,7 @@ final class DirectVoiceTests: XCTestCase {
         bench.input(1)
         await bench.expect(1, .completed("Opened"))
         XCTAssertEqual(bench.calls.map(\.0), ["observe", "open"])
+        XCTAssertEqual(bench.calls.last?.1["picture"] as? Bool, true)
         XCTAssertEqual(bench.authorizationCount, 0)
         XCTAssertTrue(bench.replies.contains { $0.event == .progress("Checking") })
         XCTAssertTrue(bench.replies.contains { $0.event == .plan([.init(step: "Open", status: .inProgress)]) })
@@ -145,12 +277,535 @@ final class DirectVoiceTests: XCTestCase {
         XCTAssertEqual(bench.requests.dropLast().last?.input.count, 1)
     }
 
+    func testChangingForegroundContinuesOneTurnWithoutReplayingOldPicturesOrLosingSpeech() async {
+        let bench = VoiceBench()
+        let views = (0...60).map { _ in UUID().uuidString }
+        bench.enqueue("inspect")
+        for (index, id) in views.enumerated() {
+            bench.pictures.append(
+                .init(
+                    data: Data([UInt8(index)]), mimeType: "image/jpeg",
+                    view: .init(id: id, app: "Browser", window: 23)))
+            if index == 1 {
+                bench.enqueue("steer", #"{"direction":"U","region":"200,100,700,900"}"#)
+            } else if index > 1 {
+                bench.enqueue("steer", #"{"direction":"U"}"#)
+            }
+        }
+        bench.done()
+        bench.input(1, "Keep moving")
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.count, 61)
+        XCTAssertEqual(bench.calls.dropFirst().compactMap { $0.1["view"] as? String }, Array(views.dropLast()))
+        XCTAssertEqual(bench.requests.compactMap(\.chain).reduce(into: Set<UUID>()) { $0.insert($1) }.count, 1)
+        XCTAssertLessThanOrEqual(bench.requests.last?.input.count ?? 1000, 6)
+        XCTAssertEqual(bench.requests.last?.surface?.view?.id, views.last)
+        XCTAssertTrue(bench.replies.contains { $0.event == .progress("") })
+        bench.answer()
+        bench.input(2, "Where are we?")
+        await bench.expect(2, .completed("Hello"))
+        XCTAssertTrue(
+            bench.requests.last?.input.contains { item in
+                if case .words("user", "Keep moving") = item { return true }
+                return false
+            } == true)
+    }
+
+    private func steppingBench() -> VoiceBench {
+        let bench = VoiceBench()
+        bench.holdPredictionAt = 3
+        bench.pictures = (0..<6).map {
+            .init(
+                data: Data([UInt8($0)]), mimeType: "image/jpeg",
+                view: .init(id: UUID().uuidString, app: "Browser", window: 23))
+        }
+        bench.enqueue("inspect")
+        bench.enqueue("steer", #"{"direction":"R","region":"200,100,700,900"}"#)
+        return bench
+    }
+
+    func testOnlyOneArrowPerDecisionAndNoWritesWhileWaitingForVision() async {
+        let bench = steppingBench()
+        let ids = bench.pictures.compactMap { $0.view?.id }
+        bench.enqueue("steer", #"{"direction":"D"}"#)
+        bench.done()
+        bench.input(1, "Keep moving")
+        await bench.wait { bench.outgoing != nil }
+        XCTAssertEqual(bench.requests.count, 3)
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "steer"])
+        XCTAssertEqual(bench.calls.compactMap { $0.1["direction"] as? String }, ["R"])
+        XCTAssertEqual(bench.calls.last?.1["region"] as? String, "200,100,700,900")
+        XCTAssertEqual(bench.requests[2].surface?.view?.id, ids[1])
+        XCTAssertEqual(bench.requests[2].step?.last, "R")
+        bench.outgoing?.resume()
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "steer", "steer"])
+        XCTAssertNil(bench.calls.last?.1["region"])
+        XCTAssertEqual(bench.calls.compactMap { $0.1["view"] as? String }, Array(ids.prefix(2)))
+        XCTAssertEqual(bench.requests.last?.surface?.view?.id, ids[2])
+    }
+
+    func testChangedSurfaceOnlyProvidesAFreshPictureAndNeverReplaysTheOldChoice() async {
+        let bench = steppingBench()
+        let ids = bench.pictures.compactMap { $0.view?.id }
+        bench.refreshes = [2, 3, 4]
+        for direction in ["D", "U", "L"] {
+            bench.enqueue("steer", #"{"direction":"\#(direction)","region":"200,100,700,900"}"#)
+        }
+        bench.done()
+        bench.input(1, "Keep moving")
+        await bench.wait { bench.outgoing != nil }
+        XCTAssertEqual(bench.requests.last?.surface?.view?.id, ids[1])
+        XCTAssertNil(bench.requests.last?.step)
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "steer"])
+        bench.outgoing?.resume()
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.compactMap { $0.1["direction"] as? String }, ["R", "D", "U", "L"])
+        XCTAssertEqual(bench.calls.compactMap { $0.1["view"] as? String }, Array(ids.prefix(4)))
+        XCTAssertEqual(Set(bench.requests.compactMap(\.chain)).count, 1)
+        XCTAssertEqual(bench.requests.last?.step?.last, "L")
+    }
+
+    func testARefreshCannotProveAnOperationOrTransferControlToAnotherWindow() async {
+        let bench = steppingBench()
+        bench.refreshes = [2]
+        bench.done()
+        bench.done()
+        bench.blocked()
+        bench.input(1)
+        await bench.wait { bench.outgoing != nil }
+        bench.outgoing?.resume()
+        await bench.expect(1, .failed("No evidence"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "steer"])
+
+        let other = steppingBench()
+        other.refreshes = [2]
+        other.pictures[1] = .init(
+            data: Data([5]), mimeType: "image/jpeg", view: .init(id: UUID().uuidString, app: "Browser", window: 29))
+        other.input(1)
+        await other.expect(1, .failed(VoiceServiceError.invalidCall.localizedDescription))
+        XCTAssertEqual(other.requests.count, 2)
+    }
+
+    func testStepCannotOpenAnotherAppOrPassAnUnverifiedTarget() async {
+        for name in ["open", "inspect", "computer_actions"] {
+            let bench = steppingBench()
+            bench.enqueue(name, #"{"app":"Another"}"#)
+            bench.input(1, "Keep moving")
+            await bench.wait { bench.outgoing != nil }
+            bench.outgoing?.resume()
+            await bench.expect(1, .failed(VoiceServiceError.invalidCall.localizedDescription))
+            XCTAssertEqual(bench.calls.map(\.0), ["inspect", "steer"])
+        }
+    }
+
+    func testCorrectionRetiresTheOutstandingDecisionBeforeAnyNewInput() async {
+        let bench = steppingBench()
+        bench.enqueue("steer", #"{"direction":"U"}"#)
+        bench.answer()
+        bench.input(1)
+        await bench.wait { bench.outgoing != nil }
+        bench.input(2, "Stop moving")
+        bench.outgoing?.resume()
+        await bench.expect(2, .completed("Hello"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "steer"])
+        XCTAssertNil(bench.requests.last?.step)
+        XCTAssertFalse(bench.replies.contains { $0.address.revision == 1 && $0.event == .completed("Hello") })
+    }
+
+    func testOldSequencesAndRepeatedOrUnboundKeysCannotAuthorizeMotion() async {
+        for raw in [
+            #"{"directions":"RLU","cycle":true}"#, #"{"direction":"R","cycle":true}"#, #"{"direction":"RR"}"#,
+            #"{"direction":"D","view":"other","region":"0,0,1000,1000"}"#,
+            #"{"direction":"D","region":"300,400,400,300"}"#, #"{"direction":"L"}"#,
+            #"{"direction":"R","cycle":true,"region":"0,0,1000,1000"}"#,
+        ] {
+            let bench = VoiceBench()
+            bench.pictures = [
+                .init(
+                    data: Data([1]), mimeType: "image/jpeg",
+                    view: .init(id: UUID().uuidString, app: "Browser", window: 12))
+            ]
+            bench.enqueue("inspect")
+            bench.enqueue("steer", raw)
+            bench.enqueue("voice_reply", #"{"kind":"blocked","text":"No key"}"#)
+            bench.input(1)
+            await bench.expect(1, .failed("No key"))
+            XCTAssertEqual(bench.calls.map(\.0), ["inspect"])
+        }
+    }
+
+    func testNoVisibleChangeExcludesTheSameDirectionEvenIfJpegBytesDiffer() async {
+        let bench = VoiceBench()
+        bench.enqueue("inspect")
+        bench.pictures = (1...2).map { i in
+            .init(
+                data: Data([UInt8(i)]), mimeType: "image/jpeg",
+                view: .init(id: UUID().uuidString, app: "Browser", window: 12, changed: false))
+        }
+        bench.enqueue("steer", #"{"direction":"L","region":"200,100,700,900"}"#)
+        bench.enqueue("steer", #"{"direction":"L"}"#)
+        bench.enqueue("voice_reply", #"{"kind":"blocked","text":"No movement"}"#)
+        bench.input(1, "Keep moving")
+        await bench.expect(1, .failed("No movement"))
+        XCTAssertEqual(bench.requests[2].step?.available, ["R", "U", "D"])
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "steer"])
+    }
+
+    func testRecurringScenesNeverEndTheTaskByCount() async {
+        let bench = VoiceBench()
+        bench.enqueue("inspect")
+        for index in 0...96 {
+            bench.pictures.append(
+                .init(
+                    data: Data([UInt8(index % 2)]), mimeType: "image/jpeg",
+                    view: .init(id: UUID().uuidString, app: "Browser", window: 12)))
+            guard index < 96 else { break }
+            bench.enqueue(
+                "steer", index == 0 ? #"{"direction":"L","region":"200,100,700,900"}"# : #"{"direction":"L"}"#)
+        }
+        bench.done()
+        bench.input(1, "Keep moving")
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.count, 97)
+        XCTAssertEqual(Set(bench.calls.compactMap { $0.1["view"] as? String }).count, 96)
+    }
+
+    func testConfirmedVoiceKeepsOneTurnAcrossLongMixedWorkAndStaleGestures() async {
+        let bench = VoiceBench(continuous: true)
+        let views = (0...128).map { _ in UUID().uuidString }
+        bench.pictures = views.enumerated().map { index, id in
+            .init(data: Data([UInt8(index)]), mimeType: "image/jpeg", view: .init(id: id, app: "Browser", window: 23))
+        }
+        bench.refreshes = [2, 4, 6, 32, 64, 96, 128]
+        let steps = Array(repeating: #"{"step":"Read","status":"pending"}"#, count: 48).joined(separator: ",")
+        bench.enqueue("session_plan", #"{"steps":[\#(steps)]}"#)
+        bench.enqueue("inspect")
+        for (index, id) in views.dropLast().enumerated() {
+            if index.isMultiple(of: 2) || bench.refreshes.contains(index + 1) {
+                bench.enqueue("gesture", #"{"view":"\#(id)","action":"click","x":45,"y":60,"summary":"Synthetic"}"#)
+            } else {
+                bench.enqueue("inspect")
+            }
+        }
+        bench.done()
+        let goal = "Work on the current window"
+        bench.input(1, goal)
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.count, 129)
+        XCTAssertTrue(bench.requests.allSatisfy(\.continuous))
+        XCTAssertTrue(bench.replies.allSatisfy { $0.address == bench.address(1) })
+        XCTAssertTrue(
+            bench.replies.contains {
+                if case .plan(let p) = $0.event { return p.count == 48 }
+                return false
+            })
+        XCTAssertEqual(bench.requests.compactMap { $0.surface?.view?.id }, views)
+        XCTAssertTrue(
+            bench.requests.allSatisfy { request in
+                guard case .words("user", let text) = request.input.first, text == goal else { return false }
+                return request.input.count < 25
+            })
+        XCTAssertGreaterThan(Set(bench.requests.compactMap(\.chain)).count, 1)
+    }
+
+    func testConsecutiveRejectionsAndInterruptionsCanStillFinishWithoutReplaying() async {
+        let bench = VoiceBench(continuous: true)
+        bench.rejections = [1, 2, 3]
+        for id in 1...3 { bench.enqueue("act", #"{"element":"e\#(id)","action":"press"}"#) }
+        bench.interruptions = [4, 6, 8, 10]
+        for _ in 0..<4 {
+            bench.open()
+            bench.enqueue("observe")
+        }
+        bench.open()
+        bench.done()
+        bench.input(1)
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.compactMap { $0.1["element"] as? String }, ["e1", "e2", "e3"])
+        XCTAssertEqual(
+            bench.calls.dropFirst(3).map(\.0),
+            Array(repeating: ["open", "observe"], count: 4).flatMap { $0 } + ["open"])
+    }
+
+    func testRepeatedRejectedGestureOnUnchangedSurfaceUsesAQuestionAndFreshEvidence() async {
+        let bench = VoiceBench(continuous: true)
+        var questions = 0
+        bench.harness.ask = { card in
+            XCTAssertEqual(card.kind, .question)
+            XCTAssertTrue(card.freeAnswer)
+            XCTAssertFalse(card.needsDecision)
+            questions += 1
+            return "Use the other control"
+        }
+        // The synthetic app cannot be re-inspected by a real window lookup.
+        // Each explicit inspection gives the same image with a different view ID.
+        for x in [36, 38, 140] {
+            let id = UUID().uuidString
+            bench.pictures.append(
+                .init(
+                    data: Data([1, 2]), mimeType: "image/jpeg",
+                    view: .init(id: id, app: "org.example.synthetic-window", window: 42)))
+            bench.enqueue("inspect")
+            bench.enqueue(
+                "gesture",
+                #"{"view":"\#(id)","action":"click","x":\#(x),"y":28,"summary":"Choose the control"}"#)
+        }
+        bench.rejections = [2, 4]
+        bench.done()
+        bench.input(1)
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(questions, 1)
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "gesture", "inspect", "gesture", "inspect", "gesture"])
+        guard let request = bench.requests.dropFirst(2).first, case .result(_, let guidance, _) = request.input.last,
+            let revised = bench.requests.dropFirst(4).first, case .words("user", let words) = revised.input.last
+        else { return XCTFail("Expected a recovery receipt and the user's correction") }
+        XCTAssertTrue(guidance.contains("Do not repeat this gesture"))
+        XCTAssertEqual(words, "Use the other control")
+        XCTAssertNil(revised.surface)
+    }
+
+    func testNewPixelsTargetsAndSuccessfulGesturesBreakTheRejectionSequence() async {
+        let bench = VoiceBench(continuous: true)
+        bench.harness.ask = { _ in
+            XCTFail("A changed picture, target or successful input must allow another attempt")
+            return nil
+        }
+        for (index, x) in [36, 36, 88, 88, 88, 88].enumerated() {
+            let id = UUID().uuidString
+            bench.pictures.append(
+                .init(
+                    data: Data([index == 0 ? 1 : 2]), mimeType: "image/jpeg",
+                    view: .init(id: id, app: "org.example.synthetic-window", window: 42)))
+            if index != 4 { bench.enqueue("inspect") }
+            bench.enqueue(
+                "gesture",
+                #"{"view":"\#(id)","action":"click","x":\#(x),"y":28,"summary":"Choose the control"}"#)
+        }
+        // After the third rejection the fourth gesture succeeds and returns
+        // the next fresh view directly. The fifth is a new isolated failure.
+        bench.rejections = [2, 4, 6, 9]
+        bench.done()
+        bench.input(1)
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.compactMap { $0.1["x"] as? Int }, [36, 36, 88, 88, 88, 88])
+    }
+
+    func testStopRetiresAPendingDecisionAfterManyRounds() async {
+        let bench = VoiceBench(continuous: true)
+        for _ in 0..<64 { bench.enqueue("inspect") }
+        bench.holdPredictionAt = 65
+        bench.open()
+        bench.input(1)
+        await bench.wait { bench.outgoing != nil }
+        bench.harness.receive(.init(bench.address(1), .stop))
+        bench.outgoing?.resume()
+        bench.answer()
+        bench.input(2, "How are you?")
+        await bench.expect(2, .completed("Hello"))
+        XCTAssertEqual(bench.calls.map(\.0), Array(repeating: "inspect", count: 64))
+        XCTAssertFalse(bench.replies.contains { $0.address.revision == 1 && $0.event == .completed("Opened") })
+    }
+
+    private let canvas = VoiceBrowserWindow(pid: 7, id: 42, document: "https://example.com/canvas")
+
+    private func canvasPicture(_ id: String, window: UInt32 = 42, bytes: [UInt8] = [1]) -> LocalToolPicture {
+        .init(data: Data(bytes), mimeType: "image/jpeg", view: .init(id: id, app: "com.google.Chrome", window: window))
+    }
+
+    private func drag(_ bench: VoiceBench, _ view: String, from x: Int) {
+        bench.enqueue(
+            "gesture",
+            #"{"view":"\#(view)","action":"drag","x":\#(x),"y":80,"end_x":130,"end_y":100,"summary":"Stroke"}"#)
+    }
+
+    func testPartialDragUsesTheUpdatedCanvasAndDoesNotReplayTheStroke() async {
+        let target = canvas
+        let bench = VoiceBench(browser: .init(read: { target }, exists: { _ in true }), continuous: true)
+        let before = UUID().uuidString
+        let after = UUID().uuidString
+        bench.pictures = [canvasPicture(before), canvasPicture(after, bytes: [2]), canvasPicture(UUID().uuidString)]
+        bench.unknown = [2]
+        bench.enqueue("inspect")
+        drag(bench, before, from: 15)
+        drag(bench, after, from: 84)
+        bench.done()
+        bench.input(1, "Draw on this canvas")
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "gesture", "inspect", "gesture"])
+        XCTAssertEqual(bench.calls.compactMap { $0.1["x"] as? Int }, [15, 84])
+        XCTAssertEqual(bench.calls.compactMap { $0.1["view"] as? String }, [before, after])
+        XCTAssertEqual(bench.invalidated, 1)
+        XCTAssertEqual(bench.requests.count, 4)
+        guard let request = bench.requests.dropFirst(2).first, case .result(_, let note, _) = request.input.last else {
+            return XCTFail("Expected a fresh receipt for the interrupted drag")
+        }
+        XCTAssertEqual(request.surface?.view?.id, after)
+        XCTAssertTrue(note.contains("Do not replay"))
+        XCTAssertNotEqual(request.chain, bench.requests.first?.chain)
+        XCTAssertTrue(bench.replies.allSatisfy { $0.address == bench.address(1) })
+    }
+
+    func testUnusableDragEvidenceNeverReachesTheNextDecisionOrReleasesOldCoordinates() async {
+        let target = canvas
+        let before = UUID().uuidString
+        let after = UUID().uuidString
+        for bad in [canvasPicture(before), canvasPicture(after, window: 41), canvasPicture(after, bytes: [])] {
+            let bench = VoiceBench(browser: .init(read: { target }, exists: { _ in true }), continuous: true)
+            bench.pictures = [canvasPicture(before), bad, canvasPicture(after)]
+            bench.unknown = [2]
+            bench.enqueue("inspect")
+            drag(bench, before, from: 15)
+            drag(bench, before, from: 15)
+            bench.blocked()
+            bench.input(1)
+            await bench.expect(1, .failed("No evidence"))
+            XCTAssertEqual(bench.calls.map(\.0), ["inspect", "gesture", "inspect", "inspect"])
+            XCTAssertEqual(bench.requests.dropFirst(2).first?.surface?.view?.id, after)
+        }
+    }
+
+    func testDragWaitsForOriginalDocumentAndStopsWithoutReadingAnotherTab() async {
+        let target = canvas
+        let other = VoiceBrowserWindow(pid: target.pid, id: target.id, document: "https://example.com/other")
+        var current = target
+        let bench = VoiceBench(browser: .init(read: { current }, exists: { _ in true }), continuous: true)
+        let before = UUID().uuidString
+        bench.pictures = [canvasPicture(before)]
+        bench.onUnknown = { current = other }
+        bench.unknown = [2]
+        bench.enqueue("inspect")
+        drag(bench, before, from: 15)
+        bench.input(1)
+        await bench.wait { bench.replies.last?.event == .waitingForIdle(true) }
+        bench.harness.receive(.init(bench.address(1), .stop))
+        current = target
+        bench.answer()
+        bench.input(2, "Say hello")
+        await bench.expect(2, .completed("Hello"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "gesture"])
+        XCTAssertEqual(bench.requests.count, 3)
+    }
+
+    func testDragRechecksLocallyAfterMissingPictureAndDoesNotClaimSuccess() async {
+        let target = canvas
+        let bench = VoiceBench(browser: .init(read: { target }, exists: { _ in true }), continuous: true)
+        let before = UUID().uuidString
+        bench.pictures = [canvasPicture(before), canvasPicture(UUID().uuidString)]
+        bench.unknown = [2]
+        bench.rejections = [3]
+        bench.enqueue("inspect")
+        drag(bench, before, from: 15)
+        bench.done()
+        bench.blocked()
+        bench.input(1)
+        await bench.expect(1, .failed("No evidence"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "gesture", "inspect", "inspect"])
+        XCTAssertEqual(bench.requests.count, 4)
+    }
+
+    func testChangedCanvasKeepsIssuedInputsWithoutTheRejectedDragOrOldCoordinates() async {
+        let target = canvas
+        let bench = VoiceBench(browser: .init(read: { target }, exists: { _ in true }), continuous: true)
+        let first = UUID().uuidString
+        let second = UUID().uuidString
+        let moved = UUID().uuidString
+        bench.pictures = [canvasPicture(first), canvasPicture(second), canvasPicture(moved)]
+        bench.refreshes = [3]
+        bench.enqueue("inspect")
+        bench.enqueue("act", #"{"element":"e1","action":"press"}"#)
+        drag(bench, second, from: 15)
+        bench.blocked()
+        bench.input(1)
+        await bench.expect(1, .failed("No evidence"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "act", "gesture"])
+        guard let request = bench.requests.last, case .result(_, let note, _) = request.input.last else {
+            return XCTFail("Expected refreshed picture and prior input receipt")
+        }
+        XCTAssertEqual(request.surface?.view?.id, moved)
+        XCTAssertTrue(request.independentFrame)
+        XCTAssertTrue(note.contains("click (AX press)"))
+        XCTAssertFalse(note.contains("drag"))
+        XCTAssertFalse(note.contains(second))
+    }
+
+    func testTwoFailedDragReadsReturnToModelWithoutReplayingOrReleasingWrites() async {
+        let target = canvas
+        let bench = VoiceBench(browser: .init(read: { target }, exists: { _ in true }), continuous: true)
+        let before = UUID().uuidString
+        bench.pictures = [canvasPicture(before)]
+        bench.unknown = [2]
+        bench.rejections = [3, 4]
+        bench.enqueue("inspect")
+        drag(bench, before, from: 15)
+        drag(bench, before, from: 15)
+        bench.open()  // Even an action without coordinates must wait for evidence.
+        bench.blocked()
+        bench.input(1)
+        await bench.expect(1, .failed("No evidence"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect", "gesture", "inspect", "inspect"])
+        XCTAssertEqual(bench.requests.count, 5)
+        guard let request = bench.requests.dropFirst(2).first,
+            case .result(_, let note, let images) = request.input.last
+        else { return XCTFail("Expected the model to receive an unverified stroke receipt") }
+        XCTAssertTrue(note.contains("Do not replay"))
+        XCTAssertTrue(images.isEmpty)
+        XCTAssertNil(request.surface)
+        XCTAssertNotEqual(request.chain, bench.requests.first?.chain)
+    }
+
+    func testOtherUnknownWritesAreNeverRetriedAsDrags() async {
+        let bench = VoiceBench(continuous: true)
+        bench.unknown = [1]
+        bench.open()
+        bench.input(1)
+        await bench.expect(1, .failed(VoiceServiceError.uncertain.localizedDescription))
+        XCTAssertEqual(bench.calls.map(\.0), ["open"])
+        XCTAssertEqual(bench.requests.count, 1)
+    }
+
+    func testOversizedResponseChainRebuildsWithoutRepostingTheAction() async {
+        let bench = VoiceBench()
+        bench.oversized = [4]
+        bench.enqueue("observe")
+        bench.enqueue("inspect")
+        bench.open()
+        bench.done()
+        bench.input(1)
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.map(\.0), ["observe", "inspect", "open"])
+        XCTAssertNotEqual(bench.requests.first?.chain, bench.requests.last?.chain)
+        XCTAssertLessThan(bench.requests.last?.input.count ?? 99, 4)
+    }
+
+    func testSteeringCannotSupplyItsOwnViewOrUseAStalePicture() async {
+        let bench = VoiceBench()
+        bench.enqueue("steer", #"{"direction":"U"}"#)
+        bench.enqueue("inspect")
+        bench.pictures = [
+            .init(
+                data: Data([0]), mimeType: "image/jpeg",
+                view: .init(id: UUID().uuidString, app: "Browser", window: 23))
+        ]
+        bench.enqueue("steer", #"{"direction":"L","view":"00000000-0000-0000-0000-000000000001"}"#)
+        bench.enqueue("steer", #"{"direction":"D"}"#)
+        bench.enqueue("voice_reply", #"{"kind":"blocked","text":"No target"}"#)
+        bench.input(1)
+        await bench.expect(1, .failed("No target"))
+        XCTAssertEqual(bench.calls.map(\.0), ["inspect"])
+        bench.enqueue("steer", #"{"direction":"L"}"#)
+        bench.input(2, draft: true, utterance: 3)
+        await bench.wait { bench.events.isEmpty }
+        XCTAssertEqual(bench.calls.count, 1)
+    }
+
     func testCompletionDoesNotCarryAcrossUserInstructionsOrRelyOnWords() async {
         let bench = VoiceBench()
         bench.done()
         bench.done()
+        bench.blocked()
         bench.input(1)
-        await bench.expect(1, .failed(VoiceServiceError.noAction.localizedDescription))
+        await bench.expect(1, .failed("No evidence"))
         XCTAssertEqual(bench.calls.count, 0)
         bench.answer()
         bench.input(2, "How does this work?")
@@ -162,8 +817,9 @@ final class DirectVoiceTests: XCTestCase {
         await bench.expect(3, .completed("Opened"))
         bench.done()
         bench.done()
+        bench.blocked()
         bench.input(4, "Open a different app")
-        await bench.expect(4, .failed(VoiceServiceError.noAction.localizedDescription))
+        await bench.expect(4, .failed("No evidence"))
     }
 
     func testStaleResponseCannotOperateOrEmitProgressAfterSteerOrStop() async {
@@ -174,8 +830,12 @@ final class DirectVoiceTests: XCTestCase {
         bench.input(1)
         await bench.wait { bench.outgoing != nil }
         bench.input(2, "Just tell me")
-        bench.outgoing?.resume()
+        // The old model ignores cancellation. The correction must finish
+        // without waiting for it, unlike a native input that has already posted.
         await bench.expect(2, .completed("Hello"))
+        XCTAssertEqual(bench.requests.count, 2)
+        bench.outgoing?.resume()
+        await Task.yield()
         XCTAssertEqual(bench.replies.filter { $0.address.revision == 1 }.map(\.event), [.received])
         XCTAssertTrue(bench.calls.isEmpty)
         bench.outgoing = nil
@@ -224,6 +884,69 @@ final class DirectVoiceTests: XCTestCase {
         XCTAssertEqual(bench.calls.count, 1)
     }
 
+    @MainActor private final class Person {
+        var idle = ComputerUsePresence.quiet
+    }
+
+    func testUserInputWaitsThenReobservesAndResumesTheSameTurn() async {
+        let person = Person()
+        let presence = ComputerUsePresence(idle: { _ in person.idle })
+        let bench = VoiceBench(presence: presence)
+        bench.holdTool = true
+        bench.open()
+        bench.open()  // A premature retry must not reach the computer.
+        bench.enqueue("observe")
+        bench.open()
+        bench.done()
+        bench.input(1)
+        await bench.wait { bench.inTool != nil }
+        person.idle = 0
+        bench.outcome = .userInput
+        bench.inTool?.resume()
+        await bench.wait {
+            if case .waiting = presence.activity { return true }
+            return false
+        }
+        XCTAssertEqual(bench.replies.last?.event, .waitingForIdle(true))
+        XCTAssertEqual(bench.requests.count, 1)
+        XCTAssertEqual(bench.calls.map(\.0), ["open"])
+        XCTAssertFalse(
+            bench.replies.contains {
+                switch $0.event {
+                case .failed, .completed, .cancelled: return true
+                default: return false
+                }
+            })
+        bench.outcome = .returned
+        person.idle = ComputerUsePresence.quiet
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.map(\.0), ["open", "observe", "open"])
+        XCTAssertTrue(bench.replies.allSatisfy { $0.address == bench.address(1) })
+        XCTAssertTrue(bench.replies.contains { $0.event == .waitingForIdle(false) })
+        XCTAssertNil(presence.activity)
+    }
+
+    func testStoppingWhileBusyPreventsThePendingOpenAfterIdle() async {
+        let person = Person()
+        person.idle = 0
+        let presence = ComputerUsePresence(idle: { _ in person.idle })
+        let bench = VoiceBench(presence: presence)
+        bench.open()
+        bench.input(1)
+        await bench.wait {
+            if case .waiting = presence.activity { return true }
+            return false
+        }
+        XCTAssertTrue(bench.calls.isEmpty)
+        bench.harness.receive(.init(bench.address(1), .stop))
+        person.idle = ComputerUsePresence.quiet
+        bench.answer()
+        bench.input(2, "Just tell me")
+        await bench.expect(2, .completed("Hello"))
+        XCTAssertTrue(bench.calls.isEmpty)
+        XCTAssertNil(presence.activity)
+    }
+
     func testInterruptingNativeActionWaitsForRetirementAndRequiresObservation() async {
         let bench = VoiceBench()
         bench.holdTool = true
@@ -254,6 +977,7 @@ final class DirectVoiceTests: XCTestCase {
         await bench.wait { bench.requests.count == 2 }
         XCTAssertEqual(bench.authorizationCount, 0)
         XCTAssertEqual(bench.calls.map(\.0), ["observe"])
+        XCTAssertEqual(bench.calls.first?.1["picture"] as? Bool, false)
         XCTAssertTrue(bench.replies.allSatisfy { $0.event == .received })
         bench.answer()
         bench.input(3, "What is this?", utterance: 1)
@@ -265,21 +989,69 @@ final class DirectVoiceTests: XCTestCase {
             } == true)
     }
 
-    func testInterruptedAndRejectedNativeActionsFailExplicitly() async {
-        for (outcome, event) in [
-            (
-                LocalToolOutput.Outcome.interrupted,
-                VoiceResponse.Event.failed(VoiceServiceError.incomplete.localizedDescription)
-            ),
-            (.declined, .cancelled),
-        ] {
-            let bench = VoiceBench()
-            bench.open()
-            bench.outcome = outcome
-            bench.input(1)
-            await bench.expect(1, event)
-            XCTAssertEqual(bench.requests.count, 1)
-        }
+    func testInterruptedActionRequiresANewObservationBeforeMoreWrites() async {
+        let bench = VoiceBench()
+        bench.open()
+        bench.open()
+        bench.enqueue("observe")
+        bench.open()
+        bench.done()
+        bench.outcome = .interrupted
+        bench.holdModel = true
+        bench.input(1)
+        await bench.wait { bench.outgoing != nil }
+        bench.holdModel = true
+        bench.outgoing?.resume()
+        await bench.wait { bench.requests.count == 2 }
+        bench.outcome = .returned
+        bench.outgoing?.resume()
+        await bench.expect(1, .completed("Opened"))
+        XCTAssertEqual(bench.calls.map(\.0), ["open", "observe", "open"])
+        XCTAssertNotEqual(bench.requests.first?.chain, bench.requests.last?.chain)
+    }
+
+    func testCommandSequenceRespectsNativePolicyAndDoesNotExecuteCancelledOrDraftUpdates() async {
+        let bench = VoiceBench()
+        let pair = #"{"updates":[{"id":"m","type":"move","element":"e1"},{"id":"c","type":"click","element":"e1"}]}"#
+        bench.enqueue("computer_actions", pair)
+        bench.input(1, draft: true, utterance: 1)
+        await bench.wait { bench.requests.count == 1 }
+        bench.enqueue(
+            "computer_actions", #"{"updates":[{"id":"t","type":"text","op":"begin"},{"id":"t","op":"cancelled"}]}"#)
+        bench.enqueue("computer_actions", pair)
+        bench.done()
+        bench.input(2)
+        await bench.expect(2, .completed("Opened"))
+        XCTAssertEqual(bench.calls.map(\.0), ["act"])
+        XCTAssertEqual(bench.calls.first?.1["action"] as? String, "press")
+        XCTAssertEqual(bench.calls.first?.1["element"] as? String, "e1")
+        XCTAssertTrue(
+            bench.requests.last?.input.contains {
+                if case .result(_, let text, _) = $0 { return text.contains("[m,c]") }
+                return false
+            } == true)
+    }
+
+    func testCancelledSequenceCannotClaimSuccessFromAnEarlierOpen() async {
+        let bench = VoiceBench()
+        bench.open()
+        bench.enqueue(
+            "computer_actions", #"{"updates":[{"id":"t","type":"text","op":"begin"},{"id":"t","op":"cancelled"}]}"#)
+        bench.done()
+        bench.done()
+        bench.blocked()
+        bench.input(1)
+        await bench.expect(1, .failed("No evidence"))
+        XCTAssertEqual(bench.calls.map(\.0), ["open"])
+    }
+
+    func testDeclinedAndRejectedNativeActionsFailExplicitly() async {
+        let declined = VoiceBench()
+        declined.open()
+        declined.outcome = .declined
+        declined.input(1)
+        await declined.expect(1, .cancelled)
+        XCTAssertEqual(declined.requests.count, 1)
         let bench = VoiceBench()
         bench.enqueue("shell")
         bench.input(1)
@@ -292,26 +1064,38 @@ final class DirectVoiceTests: XCTestCase {
     }
 }
 
-private actor SyntheticMac: LocalToolDevice {
+private actor SyntheticMac: VoiceGestureDevice {
     var window: String?
     var operations: [String] = []
+    var inputChanged = false
+    func changeInput() { inputChanged = true }
 
     func checkAccess() async throws {}
 
     func perform(_ tool: String, _ arguments: LocalToolArguments, check: LocalAccessCheck) async throws -> Data {
         try check()
+        if inputChanged { throw ActInterruption.takeover }
         operations.append(tool)
         switch tool {
         case "open": window = try arguments.text("target")
         case "observe", "act", "type_text": break
         case "press_key":
-            guard operations.dropLast().last == "approved" else { throw LocalToolError("Approval missing") }
+            guard arguments.continuousVoice || operations.dropLast().last == "approved" else {
+                throw LocalToolError("Approval missing")
+            }
         default: throw LocalToolError("Unexpected operation")
         }
         return Data((window ?? "None").utf8)
     }
 
     func prepare(_ tool: String, _ arguments: LocalToolArguments) async throws -> LocalToolMutation {
+        if tool == "computer_commands", arguments.continuousVoice {
+            return .init(review: .init(title: "Batch", detail: "Synthetic")) { [self] check in
+                try check()
+                await recordBatch()
+                return Data("Synthetic receipt".utf8)
+            }
+        }
         guard tool == "confirm" else { throw LocalToolError("Unknown review") }
         return .init(review: .init(title: "Confirm", detail: "Synthetic")) { [self] check in
             try check()
@@ -321,9 +1105,87 @@ private actor SyntheticMac: LocalToolDevice {
     }
 
     func approve() { operations.append("approved") }
+    func recordBatch() { operations.append("computer_commands") }
+    func voiceGesture(_ args: LocalToolArguments, check: LocalAccessCheck) throws -> LocalToolOutput? {
+        try check()
+        guard args.continuousVoice else { return nil }
+        operations.append("gesture")
+        return LocalToolOutput(data: Data())
+    }
 }
 
 extension DirectVoiceTests {
+    func testNativeInputChangeSurvivesTheConnectorBoundary() async throws {
+        let device = SyntheticMac()
+        let library = ConnectorLibrary(computerUse: device)
+        library.activate()
+        defer { library.setAccount(nil) }
+        let connection = try XCTUnwrap(library.voiceGeneration)
+        await device.changeInput()
+        let output = try await library.callVoiceTool(
+            "open", arguments: ["target": "Calculator"], connection: connection)
+        XCTAssertEqual(output.outcome, .userInput)
+        let operations = await device.operations
+        XCTAssertTrue(operations.isEmpty)
+    }
+
+    func testContinuousVoiceIsLocalToTheDevBundle() {
+        let dev = "ai.adastralab.openhoot.dev"
+        XCTAssertTrue(VoiceHarness.continuousVoice(bundleID: dev, environment: "development"))
+        XCTAssertFalse(VoiceHarness.continuousVoice(bundleID: dev, environment: "production"))
+        XCTAssertFalse(VoiceHarness.continuousVoice(bundleID: "ai.adastralab.openhoot", environment: "development"))
+        XCTAssertFalse(VoiceHarness.continuousVoice(bundleID: nil, environment: nil))
+    }
+
+    func testContinuousVoiceExecutesWithoutCreatingAReviewOrApproval() async throws {
+        let device = SyntheticMac()
+        let library = ConnectorLibrary(computerUse: device)
+        library.activate()
+        defer { library.setAccount(nil) }
+        let computer = try XCTUnwrap(library.computerUse)
+        var reviews = 0
+        computer.review = { _ in
+            reviews += 1
+            return .declined(userReply: nil)
+        }
+        let model = VoiceBench()
+        var events = [VoiceResponse.Event]()
+        let live = VoiceHarness(
+            model: model, computer: library, send: { events.append($0.event) }, invalidate: {}, continuous: true)
+        defer { live.end() }
+        live.begin("live")
+        var questions = 0
+        live.ask = { card in
+            XCTAssertEqual(card.kind, .question)
+            questions += 1
+            return "First"
+        }
+        model.enqueue("ask", #"{"question":"Which window?"}"#)
+        model.enqueue("act", #"{"element":"e1","action":"press"}"#)
+        model.enqueue("press_key", #"{"key":"return"}"#)
+        let id = UUID().uuidString
+        model.enqueue("gesture", #"{"view":"\#(id)","action":"click","x":45,"y":60,"summary":"Synthetic"}"#)
+        model.enqueue("computer_commands", #"{"view":"\#(id)","batch":1,"updates":"[]"}"#)
+        model.done()
+        live.receive(.init(model.address(1), .input(text: "Use the sample controls", draft: false, utterance: nil)))
+        await model.wait { events.last == .completed("Opened") }
+        XCTAssertEqual(questions, 1)
+        XCTAssertTrue(model.requests.allSatisfy(\.continuous))
+        XCTAssertEqual(reviews, 0)
+        let operations = await device.operations
+        XCTAssertEqual(operations, ["act", "press_key", "gesture", "computer_commands"])
+        let generation = try XCTUnwrap(library.voiceGeneration)
+        let confirm = ["summary": "Synthetic check", "key": "return"]
+        do {
+            _ = try await library.callVoiceTool("confirm", arguments: confirm, connection: generation, continuous: true)
+            XCTFail("A direct invocation must not mint an approval")
+        } catch is LocalToolError {}
+        XCTAssertEqual(reviews, 0)
+        let normal = try await library.callVoiceTool("confirm", arguments: confirm, connection: generation)
+        XCTAssertEqual(normal.outcome, .declined)
+        XCTAssertEqual(reviews, 1)
+    }
+
     func testNativeReviewOnlyAfterOrdinaryNavigationAndTyping() async throws {
         let device = SyntheticMac()
         let library = ConnectorLibrary(computerUse: device)

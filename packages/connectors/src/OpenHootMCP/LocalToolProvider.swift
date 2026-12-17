@@ -91,7 +91,7 @@ package final class LocalToolProvider {
             verifyAccess: { try await self.device.checkAccess() }, review: review)
     }
 
-    /// In-process calls use the same declarations, argument checks, review sheet and device
+    /// In-process calls use the same declarations, argument checks and device
     /// as local MCP. No agent process, bearer token or loopback HTTP round trip is involved.
     package var activeGeneration: UUID? {
         // In-app control has its own owner lifetime. It does not wait for the loopback
@@ -101,7 +101,7 @@ package final class LocalToolProvider {
     }
 
     package func invoke(
-        _ name: String, arguments: [String: Any], generation current: UUID
+        _ name: String, arguments: [String: Any], generation current: UUID, continuousVoice: Bool = false
     ) async throws -> LocalToolOutput {
         guard current == activeGeneration, let tool = definition.tools.declarations.first(where: { $0.name == name })
         else { throw LocalToolError("Computer Use unavailable.") }
@@ -109,11 +109,53 @@ package final class LocalToolProvider {
             try Task.checkCancellation()
             guard generation.withLock({ $0 == current }) else { throw LocalToolError("Computer Use disconnected.") }
         }
+        // Only the in-process voice caller can select this mode. The HTTP
+        // endpoint and the shared review callback never observe it.
+        if continuousVoice {
+            guard id == .official("computer-use"), name != "confirm",
+                arguments["approval"] == nil, arguments["draft"] == nil,
+                !tool.policy.requiresConfirmation || name == "gesture" || name == "computer_commands"
+            else { throw LocalToolError("Unsupported direct voice command.") }
+            if ["act", "press_key", "gesture", "computer_commands"].contains(name) {
+                var args = try tool.arguments(arguments)
+                args.continuousVoice = true
+                try check()
+                try await device.checkAccess()
+                try check()
+                let result: LocalToolOutput
+                switch name {
+                case "gesture":
+                    guard let device = device as? any VoiceGestureDevice,
+                        let gesture = try await device.voiceGesture(args, check: check)
+                    else { throw LocalToolError("Cannot verify the gesture target.") }
+                    result = gesture
+                case "computer_commands":
+                    let batch = try await device.prepare(name, args)
+                    try check()
+                    result = try await batch.reviewedOutput(check)
+                default:
+                    result = try await device.output(name, args, check: check)
+                }
+                try check()
+                return result
+            }
+        }
+        // A routine gesture can also qualify for direct input in a reviewed session.
+        if name == "gesture", id == .official("computer-use"), let device = device as? any VoiceGestureDevice {
+            let args = try tool.arguments(arguments)
+            try check()
+            try await device.checkAccess()
+            try check()
+            if let result = try await device.voiceGesture(args, check: check) {
+                try check()
+                return result
+            }
+        }
         let result = await LocalMCPServer.call(
             tool, raw: arguments, connector: id, device: device, check: check,
             verifyAccess: { try await self.device.checkAccess() }, review: review)
         try check()
-        if result.isError {
+        if result.isError && result.outcome != .userInput {
             let detail = String(decoding: result.data, as: UTF8.self)
             if result.receipt != nil { throw LocalToolOutcomeUnknown(detail) }
             throw LocalToolError(detail)

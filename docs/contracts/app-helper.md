@@ -43,7 +43,7 @@ Only an app-hosted helper accepts Voice Assistant sessions. The desktop owns the
 | App → helper | `voice.session.mute`, `voice.session.end` | Drop the microphone capture or end the entire conversation. |
 | App → helper | `voice.session.hold` | Group speech boundaries. |
 | Helper → owner | `voice.session.request` | Deliver a provisional or confirmed input, a card reply or a stop. |
-| Owner → helper | `voice.session.response` | Acknowledge a revision and report progress, a checklist, a visible card binding or a result. |
+| Owner → helper | `voice.session.response` | Acknowledge a revision and report progress, a checklist, a visible card binding or a result. For the current confirmed revision, `waitingForIdle` reports when the desktop yields or resumes. Acknowledged confirmed work has no helper completion deadline. Cancellation and disconnect still apply. |
 | App → helper | `voice.session.text` | Send text to the same conversation, including while muted. |
 | App → helper | `voice.session.control` | Compatibility response for earlier clients. Current voice sessions use native action reviews. |
 | Helper → app | `state`, `dictation`, `task` | Session state, the owning app's local draft and the conversation's task card. |
@@ -118,7 +118,7 @@ While a voice session is muted, its owner can start an ordinary dictation with `
 
 The desktop sends 16 kHz mono PCM16 in 20 ms packets for voice sessions. Ordinary dictation and reply listeners keep their 100 ms packets. At the end of a successful capture, confirmed tokens can be handed off even when the recognizer closes without an endpoint marker. Unconfirmed tokens never become authoritative.
 
-With a streaming recognizer, stable prefixes can reach the desktop before an endpoint. Each revision supersedes the previous draft. Only a confirmed utterance creates or updates the task. The helper can reserve the task ID earlier.
+With a streaming recognizer, stable prefixes can reach the desktop before an endpoint. A conflicting stable prefix supersedes the previous draft. During a confirmed turn, only final words steer the worker. Speech holds writes except for an eligible initial app launch in Dev. Its local ticket is restricted to the exact bundle identifier on the current revision and cannot be used for navigation, keys or pointer input. An empty endpoint or mute releases that hold. Only a confirmed utterance creates or updates the task. The helper can reserve the task ID earlier.
 
 Both directions carry a `voice` object with `address` containing `session` (the live ID), `turn` (a UUID) and `revision` (the monotonically increasing input number). The owner and the exact address must match. Use the Codable [wire types](../../packages/core/src/OpenHootContracts/VoiceRequest.swift) for the associated values.
 
@@ -126,17 +126,17 @@ Both directions carry a `voice` object with `address` containing `session` (the 
 | --- | --- | --- |
 | Helper to app | `command.input` | `text`, `draft` and optional `utterance`. A draft and its settled replacement share the utterance number. Input may steer an existing turn. |
 | App to helper | `event.received` | Accept delivery before returning any other event. The helper can now dispatch the next queued revision. This receipt does not confirm an action. |
-| App to helper | `event.progress`, `event.plan` | A short progress line or up to 32 ordered steps with at most one in progress. |
+| App to helper | `event.progress`, `event.plan` | A short progress line or an ordered checklist with at most one step in progress. Empty progress messages leave the visible text unchanged. |
 | App to helper | `event.listen` | Bind a fresh `card` UUID and the current `captureID` to a received, settled input. The helper ignores a request during an utterance or pending steer. |
 | App to helper | `event.stopListening` | Detach the matching card and discard a partial answer. |
 | Helper to app | `command.reply` | Return one confirmed `text` to the owning desktop with its `card` token and `captureID`. A reply does not increment the input revision. |
 | App to helper | `event.cancelled` | Stop the current turn after a cancelled question or refused action. The voice session stays open. |
 | App to helper | `event.completed`, `event.failed` | Final result or failure text. Provisional input cannot produce a successful task. |
-| Helper to app | `command.stop` | Retire the addressed work, including a pending review. Missing delivery or completion times out without replay. |
+| Helper to app | `command.stop` | Retire the addressed work, including a pending review. Missing delivery receipts and abandoned drafts time out without replay. |
 
 OAuth tokens, tool arguments and automatic screen images stay out of these messages. A desktop session is recorded with executor `openhoot`. A card from a closed session cannot reopen a CLI thread.
 
-`state.voiceSession` carries `id`, optional `captureID` (absent when muted), optional `taskID`, input `revision`, `pending`, `speaking`, `working`, optional `notice` and optional `receivedTextID`. The last field acknowledges local receipt. Desktop delivery can still be pending, rejected or uncertain. The optional `preparingRevision` identifies the current accepted draft eligible for observation and restricted navigation. An unsent or retired revision carries no such authority. A model-authored `plan` with `planRevision` belongs to the matching input revision. Each entry has `step` and `status`. No plan entry starts a separate executor.
+`state.voiceSession` carries `id`, optional `captureID` (absent when muted), optional `taskID`, input `revision`, `pending`, `speaking`, `working`, optional `notice` and optional `receivedTextID`. The last field acknowledges local receipt. Desktop delivery can still be pending, rejected or uncertain. The optional `preparingRevision` identifies the current accepted draft eligible for observation and restricted preparation, including app activation and blank-tab navigation in Dev. An unsent or retired revision carries no such authority. A model-authored `plan` with `planRevision` belongs to the matching input revision. Each entry has `step` and `status`. No plan entry starts a separate executor.
 
 The optional `replyCardID` acknowledges the listening window for one visible question or native review. While bound, `dictation` still carries the owner's partial transcript. A final answer can only reach the matching card and microphone in this turn. Speech for the card leaves its suspended review intact. A hidden card, ordinary steering or a changed capture invalidates that route.
 

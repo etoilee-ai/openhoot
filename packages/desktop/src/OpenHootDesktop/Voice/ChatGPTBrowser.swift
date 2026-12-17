@@ -27,7 +27,7 @@ final class ChatGPTBrowser {
         }
     }
 
-    func signIn() async throws -> ChatGPTLogin.Grant {
+    func signIn(timeout: Duration = .seconds(240)) async throws -> ChatGPTLogin.Grant {
         try Task.checkCancellation()
         guard listener == nil else { throw VoiceServiceError.callback }
         let options = NWParameters.tcp
@@ -38,7 +38,7 @@ final class ChatGPTBrowser {
             try await withCheckedThrowingContinuation { callback in
                 completion = callback
                 timer = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(240)) } catch { return }
+                    do { try await Task.sleep(for: timeout) } catch { return }
                     self?.finish(.failure(VoiceServiceError.callback))
                 }
                 server.newConnectionHandler = { [weak self] connection in

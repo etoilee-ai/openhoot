@@ -44,8 +44,8 @@ extension ShortcutPurpose {
         case .openHootTask:
             return (
                 L10n.text(
-                    "试着说「帮我查一下明天的日程」",
-                    "Try “Check tomorrow’s schedule”"),
+                    "开启后持续聆听，再按一下结束语音任务",
+                    "Keeps listening until you tap again to end the session"),
                 false
             )
         }

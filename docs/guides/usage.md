@@ -49,12 +49,12 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 
 1. Install a [speech model](#speech-models). In **Settings → AI models → AI subscription**, choose **Connect** next to **ChatGPT**. Authorize OpenHoot in the browser and allow ChatGPT plan usage. This sign-in is separate from coding agents on your Mac.
 2. Check that **ChatGPT** shows **In use**. OpenHoot keeps the current model if it remains available, otherwise it chooses the first eligible model returned for the account.
-3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” The listening capsule shows the waveform. Turn on **Show live text** to see the words as you speak. A pause submits the instruction. Hold the second press to group speech across pauses.
+3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” The island shows the waveform and the latest words as the local speech model transcribes them. A pause submits the instruction. Hold the second press to group speech across pauses.
 4. Read the result on the island or in the task card. Say “Make it a winter hike” without pressing the shortcut again. The same conversation continues.
 
-**The microphone stays on after each answer.** In the OpenHoot menu, **Done, hand it to OpenHoot** finishes the current utterance and closes the microphone. **Mute** discards unfinished speech and stops automatic window samples. Previously submitted work can continue. Use **Unmute** to speak again. **End voice session** or **Esc** outside dictation closes the microphone, drops pending input, stops remaining work and releases Mac control. Opening history never resumes listening.
+**The microphone stays on after each answer.** With the default shortcuts, tap **right ⌥ Option** once while Voice Assistant listens to end the entire session. This closes the microphone, discards pending input, stops remaining work and releases Mac control. You can also choose **End voice session** in the OpenHoot menu or press **Esc** outside dictation. Opening history never resumes listening.
 
-With the default shortcuts, tap **right ⌥ Option** once while Voice Assistant listens to finish speaking and close its microphone. While the session is muted, tap or hold to dictate at the cursor. Pressing **Esc** during dictation cancels only that dictation. Double-tap to continue the same voice task.
+**Mute** pauses listening, discards unfinished speech and stops automatic window samples. Previously submitted work can continue. Use **Unmute** to speak again. While muted, you can tap or hold the shortcut to dictate at the cursor. Pressing **Esc** during dictation cancels only that dictation.
 
 Review plan usage in [ChatGPT settings](https://chatgpt.com/settings/usage). **Sign out** next to **ChatGPT** ends voice work and signs out of OpenHoot. If the connection fails, choose **Retry**. Local agents cannot take over voice requests. Dictation remains available offline.
 
@@ -68,13 +68,13 @@ Use **Cancel task** on an active card to stop work and keep the conversation if 
 
 With Computer Use connected and appropriate macOS permissions, OpenHoot can include the foreground app, selection and recent pictures from the same window. A screen indicator appears when a window is being read. OpenHoot can inspect a window, wait briefly for a change, identify controls or preview a point on the screen. Avoid showing secrets.
 
-During a voice session, ordinary clicks, typing and opening apps do not need an extra approval. The island shows one conversation. Progress and answers appear in the same place. Earlier tasks stay available in **Tasks**.
+During a voice session, ordinary clicks, typing and opening apps do not need an extra approval. The island shows one conversation. A waveform and the current transcript appear while you speak. An eye indicates observation, and the action icon indicates computer input. Ordinary dictation uses the bottom capsule. Earlier tasks stay available in **Tasks**.
 
-When the island asks a question, choose an option or speak your answer. **Listening** means the current microphone is ready. The card shows your words as you speak. You can change the request in your own words. Answering a question never approves an action.
+When the island asks a question, choose an option or speak your answer. **Listening** on the question or confirmation card means it is ready for your reply. The card shows your words as you speak. You can change the request in your own words. Answering a question never approves an action.
 
-The island asks before sensitive actions such as sending or deleting, coordinate gestures and command sequences. Check the target and each step. Confirm the exact action or cancel it. You can also explain a change without approving the action. While muted, use the buttons or resume voice to speak.
+In a voice session, scrolling and ordinary clicks on identifiable controls such as browser tabs work directly. The island asks before sensitive actions such as sending or deleting, gestures on unidentified targets and command sequences. Check the target and each step. Confirm the exact action or cancel it. You can also explain a change without approving the action. While muted, use the buttons or resume voice to speak.
 
-While you speak, OpenHoot can bring an observed control into view after the session has already used the connected Mac. Clicking, typing and changing apps wait for confirmed input. Taking over the mouse or keyboard can interrupt pending actions. Anything already sent to an app can still take effect. Muting leaves submitted work active.
+While you speak, OpenHoot can bring an observed control into view after the session has already used the connected Mac. A clear request to open an app can launch it early. Clicking and typing wait for confirmed input. When the latest speech frame still matches the target, OpenHoot can use it for the first gesture. If the frame has expired or the target is uncertain, OpenHoot checks the window again. Taking over the mouse or keyboard can interrupt pending actions. Anything already sent to an app can still take effect. Muting leaves submitted work active.
 
 **What the model receives.** Speech recognition runs locally. During a voice session OpenHoot can send stable drafts, confirmed text, permitted window observations, selections, screenshots and Computer Use results directly to OpenAI. The model receives no live audio or video stream. One instruction can use several requests against your ChatGPT plan. Ordinary dictation and polish stay offline. Use **End voice session** to stop sharing and release control.
 

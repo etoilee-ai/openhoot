@@ -3,12 +3,8 @@ import Observation
 import OpenHootContracts
 import OpenHootInterface
 
-/// The capsule at the bottom of the screen where speaking shows as a waveform: white for
-/// dictation, flowing blue to purple for a spoken task (owner 2026-12-02).
-/// A card on the island that listens for a reply shows that
-/// itself, without the capsule (owner 2026-12-04). After speaking it turns until what was said is
-/// handled: dictation's text typed, a spoken task's text typed or its agent task on the island
-/// (owner 2026-12-05). While it listens, it can also show the current draft beside the waveform.
+/// Shared capture identity and transcript state. Only dictation and onboarding practice
+/// use the bottom bar. A live voice task presents its microphone state on the island.
 @MainActor
 @Observable
 package final class DictationModel {
@@ -44,8 +40,6 @@ package final class DictationModel {
     /// How long the result says what happened to the text before the capsule leaves.
     package static let resultDuration: TimeInterval = 2
 
-    /// Set only after the helper acknowledges this local voice capture.
-    package internal(set) var voiceListening = false
     package private(set) var kind = Kind.input
     package private(set) var phase = Phase.hidden
     package private(set) var text = ""
@@ -67,6 +61,7 @@ package final class DictationModel {
     }
 
     package var visible: Bool { phase != .hidden }
+    package var showsBar: Bool { visible && (kind == .input || practice) }
 
     /// The confirmed words followed by the current provisional text.
     package var said: String { text + unconfirmed }
@@ -81,7 +76,6 @@ package final class DictationModel {
     package func begin(_ kind: Kind = .input, practice: Bool = false, at now: Date = Date()) {
         hideTimer?.cancel()
         hideTimer = nil
-        voiceListening = false
         self.kind = kind
         self.practice = practice
         id = UUID().uuidString
@@ -124,10 +118,16 @@ package final class DictationModel {
     /// separately from dictation delivery.
     package func heardTaskDraft(_ value: DictationTranscript) {
         guard kind == .task, phase == .listening || phase == .finishing, !practice, value.id == id,
-            !value.ended, !value.polishing, !value.failed
+            !value.ended, !value.polishing, !value.failed, !value.incomplete
         else { return }
         text = value.text
         unconfirmed = value.unconfirmed
+    }
+
+    func clearTaskDraft() {
+        guard kind == .task else { return }
+        text = ""
+        unconfirmed = ""
     }
 
     package func finishing(at now: Date = Date()) {
@@ -167,7 +167,6 @@ package final class DictationModel {
     package func hide() {
         hideTimer?.cancel()
         hideTimer = nil
-        voiceListening = false
         phase = .hidden
     }
 

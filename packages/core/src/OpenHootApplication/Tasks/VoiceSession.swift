@@ -177,17 +177,35 @@ final class VoiceSession {
 
     func hear(_ tokens: [SpeechToken]) {
         guard !closed, !state.muted else { return }
-        for token in tokens {
+        // A recognizer can flush a partial and its endpoint in one packet. There is
+        // no preparation time left for that partial, so send only the final words.
+        let lastEndpoint = tokens.lastIndex(where: \.isEndpoint) ?? -1
+        for (index, token) in tokens.enumerated() {
             if let commit = capture.accept(token) {
                 settle(commit)
             } else {
                 withdrawChangedDraft()
-                if replyAddress == nil, !token.isFinal, let stable = capture.preview(through: token.endMS) {
+                if index > lastEndpoint, !token.isFinal, canProject,
+                    let stable = capture.preview(
+                        through: token.endMS, cadence: runner is DesktopVoiceChannel ? .desktop : .standard)
+                {
                     project(stable)
                 }
             }
         }
         showDraft()
+    }
+
+    private var canProject: Bool {
+        guard replyAddress == nil else { return false }
+        // The desktop replaces its single worker on every revision. Speaking already
+        // holds native writes. Preserve committed work until there are final words,
+        // so an empty endpoint or mute can simply release that hold.
+        guard runner is DesktopVoiceChannel else { return true }
+        // While the turn is still provisional, deliver growing stable prefixes
+        // under the same utterance ID. The next prefix updates this turn and
+        // only its latest acknowledged revision can prepare native input.
+        return execution == nil || reserved != nil
     }
 
     func hold(_ held: Bool) {
@@ -202,6 +220,7 @@ final class VoiceSession {
     private func withdrawChangedDraft() {
         guard let id = draftID, state.revision > withdrawnThrough, !capture.extendsProjection else { return }
         withdrawnThrough = state.revision
+        capture.withdrawProjection()
         discardQueuedDraft(id)
         publish()
     }
@@ -217,7 +236,6 @@ final class VoiceSession {
     func type(_ text: String, requestID: UUID) {
         guard !closed, !requests.contains(requestID) else { return }
         state.receivedTextID = requestID
-        guard requests.count < 4096 else { return warn(.queueFull) }
         requests.insert(requestID)
         submit(.words(text))
     }
@@ -282,6 +300,12 @@ final class VoiceSession {
         guard queue.count < 16 else {
             if case .settled = stage { stopTurn() }
             return warn(.queueFull)
+        }
+        if stage == .message, let id = draftID {
+            // A typed instruction supersedes an open preparation. Its later empty
+            // microphone endpoint must not stop the accepted text.
+            discardQueuedDraft(id)
+            draftID = nil
         }
         if !stage.isPreview { undelivered = false }
         state.notice = nil

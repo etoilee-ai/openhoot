@@ -6,7 +6,18 @@ import OpenHootPageRendering
 import OpenHootPresentation
 import SwiftUI
 
-package final class ActivityOverlayPanel: NSPanel {
+package final class ActivityOverlayPanel: NSPanel, GestureIslandPanel {
+    weak var overlay: ActivityOverlayModel?
+
+    // The borderless window reserves space for the largest expanded sheet. Only
+    // its top strip is occupied when collapsed, including any live transcript.
+    package var gestureOccupiedHeight: CGFloat? {
+        guard let overlay, !reviewing, !overlay.open, !overlay.confirmingConnectorAction,
+            !overlay.menuOpen, !isKeyWindow
+        else { return nil }
+        return overlay.geometry.topInset + overlay.layout.height + 8
+    }
+
     var reviewing = false
     private var interactedWithDraft = false
     var containsDraft: ((CGPoint) -> Bool)?
@@ -69,6 +80,7 @@ package final class ActivityOverlayController {
         panel = ActivityOverlayPanel(
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
             defer: false)
+        panel.overlay = model
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -100,7 +112,11 @@ package final class ActivityOverlayController {
             let shown = self.actions.collapsed ? nil : self.actions.review
             self.panel.resetDraftFocus()
             self.panel.reviewing = shown != nil
-            self.model.connectorReviewHeight = shown?.content.height
+            // Mount at the header before the first measurement, without
+            // flashing a full-height card for a one-line clarification.
+            self.model.connectorReviewHeight = shown.map { review in
+                self.model.voiceActive && review.content.reply != nil ? 0 : review.content.height
+            }
             self.model.connectorReviewFolded = self.actions.review != nil && self.actions.collapsed
             self.trackPointer()
         }

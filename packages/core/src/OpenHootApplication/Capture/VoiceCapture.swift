@@ -20,22 +20,28 @@ struct VoiceCapture {
     private var frames: [VoiceInput.Frame] = []
     private var sequence = 0
     private var projection = SpeechProjection()
+    private var latestPartial: Double?
     private var ignoring = false
 
     mutating func discardUtterance() {
         ignoring = speaking
         confirmed = ""
         draft = ""
+        latestPartial = nil
         overflow = false
         projection = SpeechProjection()
     }
 
-    mutating func preview(through endMS: Double?) -> String? {
-        guard let endMS, !held, !ignoring, !overflow, !draft.isEmpty,
+    mutating func preview(through endMS: Double?, cadence: SpeechProjection.Cadence) -> String? {
+        guard let endMS, latestPartial == endMS, !held, !ignoring, !overflow, !draft.isEmpty,
             confirmed.utf8.count + draft.utf8.count <= AppMessage.maximumSteerBytes
         else { return nil }
-        return projection.observe(confirmed + draft, through: endMS)
+        return projection.observe(confirmed + draft, through: endMS, cadence: cadence)
     }
+
+    /// After an incompatible hypothesis, even a return to the former text
+    /// requires two fresh observations. The unconfirmed text stays visible.
+    mutating func withdrawProjection() { projection = SpeechProjection() }
 
     var extendsProjection: Bool {
         !held && !ignoring && !overflow && !draft.isEmpty && projection.matches(confirmed + draft)
@@ -67,9 +73,14 @@ struct VoiceCapture {
         }
         if token.isEndpoint {
             active = false
+            latestPartial = nil
             draft = ""
             atEndpoint = true
             return held ? nil : commit()
+        }
+        if !token.isFinal, let end = token.endMS {
+            guard end.isFinite, end >= 0, end > (latestPartial ?? -1) else { return nil }
+            latestPartial = end
         }
         if atEndpoint && !confirmed.isEmpty && !overflow { confirmed += "\n" }
         atEndpoint = false

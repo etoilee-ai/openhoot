@@ -82,15 +82,27 @@ package final class ActivityOverlayModel {
     package var glanceHold = 4.0
     @ObservationIgnored var glanceSince: ContinuousClock.Instant?
     @ObservationIgnored var glanceTimer: Task<Void, Never>?
-    /// A spoken task read the front window and its capsule is up: two eyes beside the notch for as
-    /// long as the capsule is, with no words under them.
+    /// The local owner keeps the indicator visible from activation through follow-ups.
+    /// A remote snapshot alone cannot turn the local meter on.
+    private let voice: VoiceSessionModel?
+    package var voiceActive: Bool { voice?.open == true }
+    package enum VoiceIndicator { case watching, thinking, listening }
+    package var voiceThinking = false
+    package var voiceIndicator: VoiceIndicator? {
+        guard let voice, voice.open else { return nil }
+        if voice.ready && !voice.lost && voice.speaking { return .listening }
+        return voiceThinking && !voice.lost ? .thinking : .watching
+    }
+    package var showsVoiceWaveform: Bool { voiceIndicator == .listening }
+    package var voiceCaption: String? { voice?.liveCaption }
     var watchingScreen = false
-    /// What Computer Use is doing on this Mac, as the App reports it.
+    /// Non-voice Computer Use keeps its own presence icons and captions.
     var computerUse: Presence?
-    /// Computer Use at work tells more than the eyes about the screen read when the request began.
-    package var presence: Presence? { computerUse ?? (watchingScreen ? .screen : nil) }
-    /// The line under the notch for `presence`: only Computer Use at work has one.
-    package var presenceLine: String? { computerUse?.line() }
+    package var presence: Presence? {
+        if voiceActive { return .screen }
+        return computerUse ?? (watchingScreen ? .screen : nil)
+    }
+    package var presenceLine: String? { voiceActive ? nil : computerUse?.line() }
     package internal(set) var capturing = false
     /// Home and its action must agree even when another connection owns the audio.
     package enum CaptureControl { case start, stopLocal, stopAttached, stopping }
@@ -256,8 +268,6 @@ package final class ActivityOverlayModel {
     @ObservationIgnored var requested: Set<String> = []
     /// Whether the island was listening at the last state change, to resume the queue when it stops.
     @ObservationIgnored var wasListening = false
-    /// Once collapsed by the user, another delta of the same reply must not reopen the sheet.
-    @ObservationIgnored var voiceProgressShown: TaskResultID?
     /// The result the island opened by itself; it closes with its turn unless the pointer is on it.
     @ObservationIgnored var resultOnShow: String?
     @ObservationIgnored var queue: [Pending] = []
@@ -269,8 +279,9 @@ package final class ActivityOverlayModel {
     @ObservationIgnored var lineHover = TaskLineHover()
     @ObservationIgnored var detailSettleTimer: Task<Void, Never>?
 
-    package init(geometry: NotchGeometry) {
+    package init(geometry: NotchGeometry, voice: VoiceSessionModel? = nil) {
         self.geometry = geometry
+        self.voice = voice
     }
     /// The time `ringTasks` is judged at; it moves when an ended task's retention runs out.
     var ringClock = Date()
@@ -364,9 +375,7 @@ package enum Presence: Equatable {
         case .acting(let app):
             L10n.text("正在操作「\(app)」", "Working in \(app)", language: language)
         case .waiting:
-            L10n.text(
-                "你在用电脑，停手后继续", "Waiting until you stop using the computer",
-                language: language)
+            L10n.text("等待你操作完，随后自动继续", "Waiting for you to finish", language: language)
         }
     }
 }

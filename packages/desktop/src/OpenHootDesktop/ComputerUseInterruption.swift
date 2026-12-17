@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import OpenHootConnectorContracts
 import Synchronization
 
 /// Checked from the AX serial executor and the main actor. Starting and finishing a
@@ -9,15 +10,18 @@ final class ComputerUseControl: Sendable {
         var epoch: UInt64 = 0
         var held = false
         var draft: Int?
+        var launchRevision: Int?
         var previewEpoch: UInt64 = 1 << 63
         var sample: DesktopView?
     }
     private let state = Mutex(State())
 
-    @discardableResult func hold(_ active: Bool, preparing: Int? = nil) -> Bool {
+    @discardableResult func hold(_ active: Bool, preparing: Int? = nil, launchRevision: Int? = nil) -> Bool {
         state.withLock {
             let draft = active ? preparing : nil
-            guard active != $0.held || draft != $0.draft else { return false }
+            let launch = active && draft == nil ? launchRevision : nil
+            guard active != $0.held || draft != $0.draft || launch != $0.launchRevision else { return false }
+            $0.launchRevision = launch
             // A draft ticket cannot become an ordinary input ticket when listening
             // ends. Updating a draft leaves the final sample's release ticket intact.
             $0.draft = draft
@@ -35,6 +39,7 @@ final class ComputerUseControl: Sendable {
         state.withLock {
             $0.sample = nil
             $0.draft = nil
+            $0.launchRevision = nil
             $0.previewEpoch &+= 1
             $0.epoch &+= 1
         }
@@ -54,6 +59,15 @@ final class ComputerUseControl: Sendable {
         }
     }
 
+    /// Describe the current sample without consuming it. Only the native
+    /// executor can claim it, once, after checking the current input epoch.
+    func releasedSample(_ id: String) -> DesktopView? {
+        state.withLock {
+            guard !$0.held, let sample = $0.sample, $0.epoch == sample.ticket, sample.id == id else { return nil }
+            return sample
+        }
+    }
+
     func takeSample(_ id: String) -> DesktopView? {
         state.withLock {
             guard !$0.held, let sample = $0.sample, $0.epoch == sample.ticket, sample.id == id else { return nil }
@@ -66,8 +80,16 @@ final class ComputerUseControl: Sendable {
 
     var held: Bool { state.withLock { $0.held } }
 
-    func ticket(preview: Bool = false, draft: Int? = nil) throws -> UInt64 {
+    func ticket(preview: Bool = false, draft: Int? = nil, launchRevision: Int? = nil) throws -> UInt64 {
         try state.withLock {
+            // A confirmed request can activate one app during follow-up speech.
+            // It never grants draft navigation, a command preview or ordinary input.
+            if let launchRevision {
+                guard launchRevision > 0, !preview, draft == nil, $0.held,
+                    $0.draft == nil, $0.launchRevision == launchRevision
+                else { throw ActInterruption.guidance }
+                return $0.previewEpoch
+            }
             if let draft {
                 guard $0.held, $0.draft == draft else { throw ActInterruption.guidance }
                 return $0.previewEpoch
@@ -78,8 +100,9 @@ final class ComputerUseControl: Sendable {
         }
     }
 
-    func check(_ ticket: UInt64, preview: Bool = false, draft: Int? = nil) throws {
-        guard try self.ticket(preview: preview, draft: draft) == ticket else { throw ActInterruption.guidance }
+    func check(_ ticket: UInt64, preview: Bool = false, draft: Int? = nil, launchRevision: Int? = nil) throws {
+        guard try self.ticket(preview: preview, draft: draft, launchRevision: launchRevision) == ticket
+        else { throw ActInterruption.guidance }
     }
 }
 
@@ -87,6 +110,7 @@ final class ComputerUseControl: Sendable {
 /// the combined session counts that also include OpenHoot's posted clicks and pointer moves.
 struct ActInput: Equatable, Sendable {
     private let counts: [UInt32]
+    private let pointerMotion: UInt32
 
     init(
         count: (CGEventSourceStateID, CGEventType) -> UInt32 = {
@@ -94,33 +118,38 @@ struct ActInput: Equatable, Sendable {
         }
     ) {
         let types: [CGEventType] = [
-            .keyDown, .keyUp, .flagsChanged, .scrollWheel, .mouseMoved,
+            .keyDown, .keyUp, .flagsChanged, .scrollWheel,
             .leftMouseDown, .leftMouseUp, .leftMouseDragged,
             .rightMouseDown, .rightMouseUp, .rightMouseDragged,
             .otherMouseDown, .otherMouseUp, .otherMouseDragged,
         ]
         counts = types.map { count(.hidSystemState, $0) }
+        pointerMotion = count(.hidSystemState, .mouseMoved)
     }
 
-    func check(current: ActInput = ActInput()) throws {
-        guard self == current else { throw ActInterruption.takeover }
+    func check(current: ActInput = ActInput(), requireStillPointer: Bool = true) throws {
+        guard counts == current.counts, !requireStillPointer || pointerMotion == current.pointerMotion else {
+            throw ActInterruption.takeover
+        }
     }
 }
 
-enum ActInterruption: LocalizedError, Equatable {
+enum ActInterruption: LocalizedError, Equatable, LocalInputInterruption {
     case takeover
     case guidance
     case valueSubmitted
     case changed(String)
+
+    var userInput: Bool { self == .takeover || self == .valueSubmitted }
 
     var errorDescription: String? {
         switch self {
         case .guidance:
             "Voice input or task control changed. Wait for the new instruction and observe again before acting."
         case .takeover:
-            "The person took over. Wait for their instructions before acting again."
+            "Input changed. Check the current window before acting."
         case .valueSubmitted:
-            "The person took over after the next value was submitted. It may have changed. Wait for their instructions."
+            "Input changed after the next value was submitted. Check the result before acting."
         case .changed(let ref):
             "\(ref) changed while preparing the action. Call observe again before acting."
         }

@@ -107,7 +107,7 @@ OpenHoot transcribes your speech locally. Voice Assistant uses [Sign in with Cha
 2. Double-tap <kbd>Right ⌥ Option</kbd> and ask for the [hiking checklist](#how-it-works). Pause to submit, or hold the second press until you finish.
 3. Say **“It might rain”** to update the same task. You can check progress or cancel in **Tasks**.
 
-**The microphone stays on after an answer.** Choose **Mute** in the OpenHoot menu to pause listening. Choose **End voice session** or press **Esc** to stop remaining work and release control.
+**The microphone stays on after an answer.** Tap right ⌥ Option once while listening to end the conversation, stop work and release Mac control. You can also press **Esc** or choose **End voice session**. To pause only the microphone, choose **Mute** in the OpenHoot menu.
 
 ## Privacy
 

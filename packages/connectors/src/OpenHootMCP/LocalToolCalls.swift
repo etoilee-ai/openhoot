@@ -74,8 +74,11 @@ extension LocalMCPServer {
         } catch {
             // Preparation and withdrawal of a review do not dispatch an action. A later corrected
             // call must not inherit a failure receipt for a write that never happened.
-            return .error(
-                error.localizedDescription, receipt: error is LocalToolOutcomeUnknown ? receipt(.unconfirmed) : nil)
+            let input = (error as? any LocalInputInterruption)?.userInput == true
+            return .init(
+                data: Data(error.localizedDescription.utf8), isError: true,
+                receipt: error is LocalToolOutcomeUnknown ? receipt(.unconfirmed) : nil,
+                outcome: input ? .userInput : .returned)
         }
     }
 }

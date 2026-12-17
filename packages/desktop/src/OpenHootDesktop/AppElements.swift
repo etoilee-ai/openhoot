@@ -275,6 +275,8 @@ final class AppElements: @unchecked Sendable {
     private var refs: [ElementKey: String] = [:]
     private var order: [String] = []
     private var next = 1
+    /// Voice references are scoped to one observation, outside the reusable Computer Use cache.
+    var voiceBindings: [String: VoiceAXBinding] = [:]
     private var exposed: Set<pid_t> = []
     private var enhanced: Set<pid_t> = []
     /// When the complete tree of an app that was just asked for it is ready for actions.
@@ -294,6 +296,7 @@ final class AppElements: @unchecked Sendable {
         pid: pid_t, appName: String, limit: Int, within: String? = nil,
         deadline: Duration = .milliseconds(2_500)
     ) throws -> AppObservation {
+        try Task.checkCancellation()
         let app = AXUIElementCreateApplication(pid)
         let window: AXUIElement
         let roots: [AXUIElement]
@@ -309,12 +312,13 @@ final class AppElements: @unchecked Sendable {
                 try self.element(element, kAXWindowAttribute)
                 ?? workingWindow(app, pid: pid, name: appName)
             part = describe(element)
-            partFrame = visibleFrame(of: element)
+            partFrame = try visibleFrame(of: element)
             // The agent asked for this part, so what is scrolled out of view inside it counts too.
             roots = children(element, max: 2_000)
             clip = nil
         } else {
             window = try focusedWindow(app, name: appName)
+            try Task.checkCancellation()
             roots = children(window, max: 2_000)
             clip = node(window)?.frame ?? .infinite
         }
@@ -333,7 +337,7 @@ final class AppElements: @unchecked Sendable {
                 }
             }
         }
-        let read = collect(
+        let read = try collect(
             roots, clip: clip, pid: pid, limit: limit, visits: 6_000, deadline: deadline)
         observation.elements = read.elements
         observation.truncated = read.truncated
@@ -347,7 +351,9 @@ final class AppElements: @unchecked Sendable {
     func state(pid: pid_t, appName: String, after before: WindowState? = nil, follow: Bool = false)
         throws -> WindowState
     {
+        try Task.checkCancellation()
         ready(pid)
+        try Task.checkCancellation()
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
         let key = element(app, kAXFocusedWindowAttribute)
@@ -355,7 +361,7 @@ final class AppElements: @unchecked Sendable {
         if let key, follow || (before != nil && keyRef != before?.keyWindow) { windows[pid] = key }
         let window = try workingWindow(app, pid: pid, name: appName)
         let frame = node(window)
-        let read = collect(
+        let read = try collect(
             children(window, max: 2_000), clip: frame?.frame ?? .infinite, pid: pid, limit: 200,
             visits: 3_000,
             deadline: .milliseconds(600))
@@ -384,7 +390,7 @@ final class AppElements: @unchecked Sendable {
     private func collect(
         _ roots: [AXUIElement], clip: CGRect?, pid: pid_t, limit: Int, visits: Int,
         deadline: Duration
-    ) -> (elements: [AppElement], truncated: Bool, address: String?, page: String?) {
+    ) throws -> (elements: [AppElement], truncated: Bool, address: String?, page: String?) {
         let start = ContinuousClock.now
         var listed: [AppElement] = []
         var truncated = false
@@ -393,6 +399,8 @@ final class AppElements: @unchecked Sendable {
         var visited = 0
         var pending = roots.reversed().map { (element: $0, clip: clip) }
         while let (element, clip) = pending.popLast() {
+            // When confirmed speech supersedes a draft, stop its scan so the next turn can use the queue.
+            try Task.checkCancellation()
             if listed.count >= limit || visited >= visits || start.duration(to: .now) > deadline {
                 truncated = true
                 break
@@ -434,6 +442,7 @@ final class AppElements: @unchecked Sendable {
                     (element: $0, clip: inner)
                 })
         }
+        try Task.checkCancellation()
         return (listed, truncated, address, page)
     }
 
@@ -443,6 +452,7 @@ final class AppElements: @unchecked Sendable {
     ) throws
         -> (matches: [AppElement], complete: Bool)
     {
+        try Task.checkCancellation()
         let app = AXUIElementCreateApplication(pid)
         var matches: [AppElement] = []
         var complete = true
@@ -455,10 +465,12 @@ final class AppElements: @unchecked Sendable {
         }
         if kind != "menu_item" {
             let window = try workingWindow(app, pid: pid, name: appName)
+            try Task.checkCancellation()
             let start = ContinuousClock.now
             var visited = 0
             var pending = Array(children(window, max: 2_000).reversed())
             while let element = pending.popLast() {
+                try Task.checkCancellation()
                 if matches.count >= max { break }
                 if visited >= 10_000 || start.duration(to: .now) > .seconds(3) {
                     complete = false
@@ -480,27 +492,31 @@ final class AppElements: @unchecked Sendable {
         {
             // The Apple menu belongs to the system, not the app.
             for item in children(bar, max: 40).dropFirst() where matches.count < max {
+                try Task.checkCancellation()
                 guard let title = string(item, kAXTitleAttribute) else { continue }
-                menuItems(under: item, path: title, depth: 0) { shown in
+                try menuItems(under: item, path: title, depth: 0) { shown in
                     if matches.count < max, matching(shown) { matches.append(shown) }
                 }
             }
         }
+        try Task.checkCancellation()
         return (matches, complete)
     }
 
     private func menuItems(
         under element: AXUIElement, path: String, depth: Int, visit: (AppElement) -> Void
-    ) {
+    ) throws {
         guard depth < 4 else { return }
+        try Task.checkCancellation()
         for menu in children(element, max: 4) where string(menu, kAXRoleAttribute) == kAXMenuRole {
             for item in children(menu, max: 200) {
+                try Task.checkCancellation()
                 guard let node = node(item), let title = node.title else { continue }
                 var shown = AppElement(
                     ref: ref(for: item), kind: "menu_item", label: title, menu: path)
                 if node.enabled == false { shown.states.append("disabled") }
                 visit(shown)
-                menuItems(under: item, path: path + " › " + title, depth: depth + 1, visit: visit)
+                try menuItems(under: item, path: path + " › " + title, depth: depth + 1, visit: visit)
             }
         }
     }
@@ -530,25 +546,231 @@ final class AppElements: @unchecked Sendable {
         return (string(window, kAXTitleAttribute), node(window)?.frame)
     }
 
-    func visualWindow(pid: pid_t, appName: String) throws -> (title: String?, frame: CGRect) {
+    func visualWindow(pid: pid_t, appName: String, includeDocument: Bool = false) throws
+        -> (title: String?, frame: CGRect, document: String?)
+    {
+        try Task.checkCancellation()
         let app = AXUIElementCreateApplication(pid)
         let window = try focusedWindow(app, name: appName)
+        try Task.checkCancellation()
         guard pid != ownPID, !focus(pid: pid).secure, let frame = node(window)?.frame, !frame.isEmpty else {
             throw DesktopView.stale
         }
-        return (string(window, kAXTitleAttribute), frame)
+        // Read both fields in the existing title round trip. The document
+        // stays local to a foreground Chrome image check.
+        if includeDocument, let fields = values(window, [kAXTitleAttribute, kAXDocumentAttribute]) {
+            let title = fields[0] as? String
+            let document = fields[1] as? String ?? (fields[1] as? URL)?.absoluteString
+            return (title?.isEmpty == false ? title : nil, frame, document)
+        }
+        return (string(window, kAXTitleAttribute), frame, nil)
     }
 
-    func checkGesture(_ gesture: DesktopGesture, pid: pid_t) throws {
+    /// Read only the currently focused browser window. Never fall back to a
+    /// different window when the person switches apps during a model request.
+    func browserWindow(_ app: RunningApp) throws -> (CGRect, String) {
+        let owner = AXUIElementCreateApplication(app.pid)
+        AXUIElementSetMessagingTimeout(owner, Self.messagingTimeout)
+        expose(owner, wait: false)
+        guard let window = element(owner, kAXFocusedWindowAttribute),
+            string(window, kAXSubroleAttribute) == kAXStandardWindowSubrole,
+            let frame = node(window)?.frame, !frame.isEmpty, let address = document(window)
+        else { throw DesktopView.stale }
+        return (frame, address)
+    }
+
+    /// The real browser window owns AXDocument. Page text and the tab's
+    /// user-controlled title cannot establish that this tab is empty.
+    func blankTab(_ app: RunningApp) throws -> BlankTab {
+        guard app.bundleID == "com.google.Chrome" else { throw BlankTab.unavailable }
+        let owner = AXUIElementCreateApplication(app.pid)
+        AXUIElementSetMessagingTimeout(owner, Self.messagingTimeout)
+        expose(owner)
+        guard let window = element(owner, kAXFocusedWindowAttribute),
+            string(window, kAXSubroleAttribute) == kAXStandardWindowSubrole,
+            let address = document(window), BlankTab.empty.contains(address),
+            let frame = node(window)?.frame, !frame.isEmpty
+        else { throw BlankTab.unavailable }
+        return BlankTab(window: ref(for: window), frame: frame, document: address)
+    }
+
+    /// Only an editable native toolbar field in this exact blank tab can accept
+    /// the hostname. A page's text field or a search suggestion cannot qualify.
+    private func addressField(_ app: RunningApp, tab: BlankTab) throws -> AXUIElement {
+        guard try blankTab(app) == tab,
+            let field = element(AXUIElementCreateApplication(app.pid), kAXFocusedUIElementAttribute),
+            let window = element(field, kAXWindowAttribute), owner(of: window) == app.pid,
+            owner(of: field) == app.pid,
+            string(field, kAXRoleAttribute) == kAXTextFieldRole,
+            string(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+            field.isAttributeSettable(kAXValueAttribute)
+        else { throw BlankTab.unavailable }
+        // Full-screen Chrome can put the omnibox in a separate toolbar
+        // surface. Its native AX parent chain must still terminate at this
+        // exact document window. A web page or sibling window cannot qualify.
+        let separate = ref(for: window) != tab.window
+        var toolbar = false
+        var ancestor = field
+        for _ in 0..<16 {
+            guard let next = element(ancestor, kAXParentAttribute), owner(of: next) == app.pid,
+                let role = string(next, kAXRoleAttribute), role != "AXWebArea"
+            else { break }
+            if role == kAXToolbarRole {
+                if !separate { return field }
+                toolbar = true
+            }
+            if role == kAXWindowRole {
+                guard toolbar, ref(for: next) == tab.window, bool(next, "AXFullScreen") == true,
+                    let frame = node(field)?.frame, let bar = node(window)?.frame,
+                    bar.contains(frame), frame.maxY <= tab.frame.minY,
+                    bar.minX == tab.frame.minX, bar.width == tab.frame.width
+                else { break }
+                return field
+            }
+            ancestor = next
+        }
+        throw BlankTab.unavailable
+    }
+
+    func setAddress(
+        _ address: String, app: RunningApp, tab: BlankTab, check: LocalAccessCheck
+    ) throws -> String {
+        let field = try addressField(app, tab: tab)
+        guard let before = string(field, kAXValueAttribute), tab.accepts(before) else { throw BlankTab.unavailable }
+        try check()
+        try set(field, kAXValueAttribute, address as CFString, name: "Address bar")
+        return ref(for: field)
+    }
+
+    func verifyAddress(_ address: String, app: RunningApp, tab: BlankTab, field id: String, key: KeyChord) throws {
+        let field = try addressField(app, tab: tab)
+        let focus = focus(of: field)
+        guard ref(for: field) == id, string(field, kAXValueAttribute) == address,
+            !focus.secure, focus.element?.kind == "text_field",
+            DesktopComputerUse.keyNeedsApproval(
+                key, focused: focus.element, multiline: focus.multiline, defaultButton: defaultButton(pid: app.pid)
+            ) == nil
+        else { throw BlankTab.unavailable }
+    }
+
+    func pageArrived(_ app: RunningApp, tab: BlankTab) throws -> Bool {
+        let window = try focusedWindow(AXUIElementCreateApplication(app.pid), name: app.name)
+        guard ref(for: window) == tab.window, node(window)?.frame == tab.frame else { throw DesktopView.stale }
+        guard let address = document(window), !BlankTab.empty.contains(address),
+            let url = URL(string: address), ["https", "http"].contains(url.scheme),
+            let title = string(window, kAXTitleAttribute)
+        else { return false }
+        let page = WindowPictures.chromePage(title)
+        return !page.isEmpty && page != address && page != url.host && !BlankTab.empty.contains(page)
+    }
+
+    /// A plain web push button can hold focus without consuming directions.
+    /// Only accept one under neutral containers, never a menu, toolbar or dialog.
+    func steeringTarget(_ view: DesktopView) throws -> SteeringTarget {
+        try Task.checkCancellation()
+        let app = AXUIElementCreateApplication(view.app.pid)
+        // A main window fallback cannot prove where a key will go.
+        AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
+        expose(app)
+        guard let window = element(app, kAXFocusedWindowAttribute),
+            bool(window, kAXModalAttribute) != true,
+            view.app.pid != ownPID, node(window)?.frame == view.frame,
+            WindowPictures.sameTitle(string(window, kAXTitleAttribute), view.title, in: view.app),
+            let focused = element(app, kAXFocusedUIElementAttribute),
+            let parent = element(focused, kAXWindowAttribute), CFEqual(window, parent),
+            let role = string(focused, kAXRoleAttribute),
+            SteeringTarget.surfaceRoles.contains(role) || role == kAXButtonRole
+        else { throw DesktopView.stale }
+        let state = focus(of: focused)
+        guard !state.secure, !state.editable else { throw DesktopView.stale }
+        if role == kAXButtonRole {
+            let value = attribute(focused, kAXValueAttribute)
+            guard
+                SteeringTarget.allowsButton(
+                    state.element, subrole: string(focused, kAXSubroleAttribute),
+                    hasPopup: bool(focused, "AXHasPopup") != false,
+                    expanded: bool(focused, kAXExpandedAttribute) == true,
+                    hasValue: value != nil && (value as? String) != "")
+            else { throw DesktopView.stale }
+        }
+        var surface = focused
+        for depth in 0..<12 {
+            let container = string(surface, kAXRoleAttribute)
+            if container == "AXWebArea" {
+                guard let address = url(surface, kAXURLAttribute), let scheme = URL(string: address)?.scheme,
+                    ["http", "https"].contains(scheme)
+                else { throw DesktopView.stale }
+                return .init(
+                    window: ref(for: window), focus: ref(for: focused),
+                    document: ref(for: surface), address: address)
+            }
+            if role == kAXButtonRole, depth > 0, !SteeringTarget.surfaceRoles.contains(container ?? "") {
+                throw DesktopView.stale
+            }
+            guard let next = element(surface, kAXParentAttribute) else { break }
+            surface = next
+        }
+        throw DesktopView.stale
+    }
+
+    /// Wheel events belong to the containing pane. Labels and counters in a
+    /// feed can change between hits even when the same pane is under the pointer.
+    /// Keep the native identity local and fall back to the normal hit path if
+    /// the app does not expose a scrolling ancestor.
+    private func scrollSurface(from hit: AXUIElement, window: AXUIElement, pid: pid_t) throws -> AppElement? {
+        var candidate = hit
+        for _ in 0..<24 {
+            guard !CFEqual(candidate, window),
+                let fields = values(candidate, [kAXRoleAttribute, kAXSubroleAttribute, kAXParentAttribute]),
+                let role = fields[0] as? String
+            else { break }
+            guard (fields[1] as? String) != kAXSecureTextFieldSubrole else { throw DesktopView.stale }
+            if role == "AXScrollArea" || role == "AXWebArea" {
+                return AppElement(ref: ref(for: candidate), kind: AppElement.kind(role: role, subrole: nil))
+            }
+            guard let next = Self.element(fields[2]), owner(of: next) == pid else { break }
+            candidate = next
+        }
+        return nil
+    }
+
+    func checkGesture(_ gesture: DesktopGesture, pid: pid_t, resolveTargets: Bool = false) throws -> [[AppElement]] {
         let app = AXUIElementCreateApplication(pid)
         let window = try focusedWindow(app, name: "")
+        if resolveTargets {
+            guard let focused = element(app, kAXFocusedWindowAttribute), CFEqual(focused, window),
+                bool(window, kAXModalAttribute) != true
+            else { throw DesktopView.stale }
+        }
         let system = AXUIElementCreateSystemWide()
-        for point in gesture.endpoints {
+        return try gesture.endpoints.map { point in
             var hit: AXUIElement?
             guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
                 let hit, owner(of: hit) == pid, string(hit, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
                 CFEqual(hit, window) || element(hit, kAXWindowAttribute).map({ CFEqual($0, window) }) == true
             else { throw DesktopView.stale }
+            guard resolveTargets else { return [] }
+            if case .scroll = gesture.kind, let pane = try scrollSurface(from: hit, window: window, pid: pid) {
+                return [pane]
+            }
+            // The hit may be the icon or caption inside a destructive button.
+            // Bind the actual control too. A model-supplied label cannot clear it.
+            var current = hit
+            var targets: [AppElement] = []
+            for _ in 0..<12 {
+                guard !CFEqual(current, window), let role = string(current, kAXRoleAttribute),
+                    role != "AXWebArea"
+                else { break }
+                guard string(current, kAXSubroleAttribute) != kAXSecureTextFieldSubrole
+                else { throw DesktopView.stale }
+                if let item = describe(current) {
+                    targets.append(item)
+                    if AppElement.controls.contains(item.kind) { break }
+                }
+                guard let next = element(current, kAXParentAttribute), owner(of: next) == pid else { break }
+                current = next
+            }
+            return targets
         }
     }
 
@@ -622,6 +844,7 @@ final class AppElements: @unchecked Sendable {
     }
 
     func target(_ ref: String) throws -> ElementTarget {
+        if voiceBindings[ref] != nil { return try voiceTarget(ref) }
         let element = try resolve(ref)
         let pid = owner(of: element)
         guard pid != ownPID else { throw LocalToolError("OpenHoot's own windows cannot be used.") }
@@ -641,9 +864,24 @@ final class AppElements: @unchecked Sendable {
 
     /// The app an element reference belongs to.
     func pid(of ref: String) throws -> pid_t {
+        if voiceBindings[ref] != nil { return try voiceTarget(ref).pid }
         let pid = owner(of: try resolve(ref))
         guard pid != ownPID else { throw LocalToolError("OpenHoot's own windows cannot be used.") }
         return pid
+    }
+
+    /// Compare actual field contents locally. The display label is shortened
+    /// and trimmed, so it cannot establish what a follow-up key would submit.
+    func inputState(pid: pid_t, expected: String) throws -> (value: String?, selection: NSRange?) {
+        let app = AXUIElementCreateApplication(pid)
+        guard let field = element(app, kAXFocusedUIElementAttribute), owner(of: field) == pid,
+            ref(for: field) == expected, TextInsertion.inspect(field).privacy == .standard
+        else { throw ActInterruption.changed("Focus") }
+        let selection = selectedRange(field).map { NSRange(location: $0.location, length: $0.length) }
+        guard let value = attribute(field, kAXValueAttribute) as? String, value.utf8.count <= 65_536 else {
+            return (nil, selection)
+        }
+        return (value, selection)
     }
 
     /// The text of one element: a text area's visible part or start, otherwise its value.
@@ -683,20 +921,43 @@ final class AppElements: @unchecked Sendable {
     }
 
     func perform(
-        _ expected: ElementTarget, action: String, value: String?, check: LocalAccessCheck
+        _ expected: ElementTarget, action: String, value: String?, voice: Bool = false, check: LocalAccessCheck
     ) throws -> ElementOutcome {
         try check()
-        ready(expected.pid)
-        try check()
         let ref = expected.element.ref
-        let current = try target(ref)
+        let voice = voice || voiceBindings[ref] != nil
+        if voice {
+            guard ["press", "select", "focus"].contains(action), value == nil else { throw DesktopView.stale }
+        } else {
+            ready(expected.pid)
+        }
+        try check()
+        let current = voice ? try voiceTarget(ref) : try target(ref)
         try expected.validate(current)
-        let element = try resolve(ref)
+        let element: AXUIElement
+        if voice {
+            guard let binding = voiceBindings[ref], expected.element == current.element,
+                expected.frame == current.frame, expected.actions == current.actions
+            else { throw ActInterruption.changed(ref) }
+            element = binding.control.element
+        } else {
+            element = try resolve(ref)
+        }
         let name = current.element.line
         let actions = current.actions
-        func run(_ action: String) throws {
+        func beforeWrite() throws {
             try check()
+            // A dispatched operation consumes its observation, even if the reply never arrives.
+            if voice {
+                guard !IsSecureEventInputEnabled() else { throw DesktopView.stale }
+                voiceBindings.removeAll()
+                AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+            }
+        }
+        func run(_ action: String) throws {
+            try beforeWrite()
             let status = AXUIElementPerformAction(element, action as CFString)
+            if voice { try VoiceAXBinding.checkReply(status) }
             // Electron and web content often finish the action yet report cannotComplete.
             guard status == .success || status == .cannotComplete else {
                 throw LocalToolError(
@@ -720,8 +981,8 @@ final class AppElements: @unchecked Sendable {
             try expected.validate(current, clickAt: point)
             return .click(point)
         case "focus":
-            try check()
-            try set(element, kAXFocusedAttribute, kCFBooleanTrue, name: name)
+            try beforeWrite()
+            try set(element, kAXFocusedAttribute, kCFBooleanTrue, name: name, voice: voice)
             return .done("Focused \(name).")
         case "set_value":
             guard let value else { throw LocalToolError("Give value for set_value.") }
@@ -759,19 +1020,20 @@ final class AppElements: @unchecked Sendable {
             return .done("Set \(name) to " + AppElement.quote(value, limit: 300) + ".")
         case "select":
             var settable: DarwinBoolean = false
-            if AXUIElementIsAttributeSettable(element, kAXSelectedAttribute as CFString, &settable)
-                == .success,
-                settable.boolValue
-            {
-                try check()
-                try set(element, kAXSelectedAttribute, kCFBooleanTrue, name: name)
+            let status = AXUIElementIsAttributeSettable(element, kAXSelectedAttribute as CFString, &settable)
+            if voice, status != .success, status != .attributeUnsupported, status != .notImplemented {
+                throw ActInterruption.changed(ref)
+            }
+            if status == .success, settable.boolValue {
+                try beforeWrite()
+                try set(element, kAXSelectedAttribute, kCFBooleanTrue, name: name, voice: voice)
                 return .done("Selected \(name).")
             }
             if actions.contains("AXPick") {
                 try run("AXPick")
                 return .done("Selected \(name).")
             }
-            return try perform(expected, action: "press", value: nil, check: check)
+            return try perform(expected, action: "press", value: nil, voice: voice, check: check)
         case "show_menu":
             try run(kAXShowMenuAction)
             return .done(
@@ -859,6 +1121,12 @@ final class AppElements: @unchecked Sendable {
     /// learns what covers it otherwise. OpenHoot's own elements are not described.
     func covering(_ point: CGPoint, target expected: ElementTarget) throws -> (pid: pid_t, element: AppElement?)? {
         let ref = expected.element.ref
+        if voiceBindings[ref] != nil {
+            let current = try voiceTarget(ref)
+            try expected.validate(current, clickAt: point)
+            voiceBindings.removeAll()
+            return (current.pid, current.element)
+        }
         try expected.validate(target(ref), clickAt: point)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, Self.messagingTimeout)
@@ -956,7 +1224,7 @@ final class AppElements: @unchecked Sendable {
             == .success
     }
 
-    private func owner(of element: AXUIElement) -> pid_t {
+    func owner(of element: AXUIElement) -> pid_t {
         var pid: pid_t = 0
         AXUIElementGetPid(element, &pid)
         return pid
@@ -964,10 +1232,11 @@ final class AppElements: @unchecked Sendable {
 
     /// The part of the element in view: its frame cut to the scroll and web areas around it, so a
     /// picture of it shows none of what lies over or beside their viewports.
-    private func visibleFrame(of element: AXUIElement) -> CGRect? {
+    private func visibleFrame(of element: AXUIElement) throws -> CGRect? {
         guard var frame = node(element)?.frame else { return nil }
         var current = element
         for _ in 0..<64 {
+            try Task.checkCancellation()
             guard let parent = self.element(current, kAXParentAttribute),
                 let around = node(parent), around.role != kAXWindowRole
             else { break }
@@ -1039,11 +1308,16 @@ final class AppElements: @unchecked Sendable {
         return element
     }
 
+    func freshRef() -> String {
+        let ref = "e\(next)"
+        next += 1
+        return ref
+    }
+
     private func ref(for element: AXUIElement) -> String {
         let key = ElementKey(element: element)
         if let ref = refs[key] { return ref }
-        let ref = "e\(next)"
-        next += 1
+        let ref = freshRef()
         refs[key] = ref
         elements[ref] = element
         order.append(ref)
@@ -1190,8 +1464,10 @@ final class AppElements: @unchecked Sendable {
 
     /// Several attributes in one request. An attribute the element lacks comes back as an error value,
     /// which the typed readers skip.
-    private func values(_ element: AXUIElement, _ names: [String]) -> [AnyObject]? {
-        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+    func values(_ element: AXUIElement, _ names: [String], timeout: Float = AppElements.messagingTimeout)
+        -> [AnyObject]?
+    {
+        AXUIElementSetMessagingTimeout(element, timeout)
         var values: CFArray?
         guard
             AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
@@ -1201,7 +1477,7 @@ final class AppElements: @unchecked Sendable {
         return values
     }
 
-    private func children(_ element: AXUIElement, max: Int) -> [AXUIElement] {
+    func children(_ element: AXUIElement, max: Int) -> [AXUIElement] {
         var children: CFArray?
         guard
             AXUIElementCopyAttributeValues(
@@ -1259,11 +1535,12 @@ final class AppElements: @unchecked Sendable {
         return URL(string: document).flatMap { $0.isFileURL ? $0.path : nil } ?? document
     }
 
-    private func set(_ element: AXUIElement, _ name: String, _ value: CFTypeRef, name label: String)
-        throws
-    {
+    private func set(
+        _ element: AXUIElement, _ name: String, _ value: CFTypeRef, name label: String, voice: Bool = false
+    ) throws {
         AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
         let status = AXUIElementSetAttributeValue(element, name as CFString, value)
+        if voice { try VoiceAXBinding.checkReply(status) }
         guard status == .success || status == .cannotComplete else {
             throw LocalToolError(
                 "\(label) cannot be changed that way (\(ScreenError(status).name)). Nothing was done. Focus it and use type_text instead."
@@ -1311,11 +1588,11 @@ final class AppElements: @unchecked Sendable {
         return (value as? NSNumber)?.doubleValue
     }
 
-    private static func element(_ value: CFTypeRef) -> AXUIElement? {
+    static func element(_ value: CFTypeRef) -> AXUIElement? {
         CFGetTypeID(value) == AXUIElementGetTypeID() ? (value as! AXUIElement) : nil
     }
 
-    private static func frame(position: AnyObject, size: AnyObject) -> CGRect? {
+    static func frame(position: AnyObject, size: AnyObject) -> CGRect? {
         guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
         else { return nil }
         var origin = CGPoint.zero
@@ -1328,7 +1605,7 @@ final class AppElements: @unchecked Sendable {
 }
 
 /// Accessibility elements compare by identity in their app, not by the Swift reference.
-private struct ElementKey: Hashable {
+struct ElementKey: Hashable {
     let element: AXUIElement
 
     static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }

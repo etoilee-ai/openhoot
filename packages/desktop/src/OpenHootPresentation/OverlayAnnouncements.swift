@@ -150,7 +150,8 @@ extension ActivityOverlayModel {
         if let row = nextToast.row { announce(row) }
         // A result opens its detail by itself, for long enough to read (owner 2026-12-01).
         if case .cue(let cue, let shown) = nextToast, cue == .done || cue == .failed,
-            let result = shown.first, !pointerInside, !confirmingConnectorAction,
+            let result = shown.first, !showsInputWait, voiceFailureLine == nil, !pointerInside,
+            !confirmingConnectorAction,
             questionOnShow == nil, islandTasks.contains(where: { $0.id == result.id })
         {
             resultOnShow = result.id

@@ -49,7 +49,7 @@ package final class DictationBarController {
     /// Shows and hides the window with the bar.
     private func follow() {
         withObservationTracking {
-            _ = model.visible
+            _ = model.showsBar
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.update()
@@ -59,7 +59,7 @@ package final class DictationBarController {
     }
 
     private func update() {
-        guard model.visible else {
+        guard model.showsBar else {
             panel.orderOut(nil)
             return
         }
@@ -92,8 +92,12 @@ struct DictationBarView: View {
     private static let muted = Color.white.opacity(0.55)
 
     var body: some View {
+        if model.showsBar { bar }
+    }
+
+    private var bar: some View {
         let caption = showsLiveText ? model.liveCaption : nil
-        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+        return TimelineView(.periodic(from: .now, by: 0.5)) { context in
             content(at: context.date, caption: caption)
                 .padding(.horizontal, 14)
                 .frame(
@@ -123,12 +127,6 @@ struct DictationBarView: View {
                 Waveform(
                     meter: meter, active: true, weak: model.quiet(at: now),
                     listening: model.kind != .input)
-                if model.voiceListening {
-                    Text(L10n.text("正在听", "Listening"))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.85))
-                        .fixedSize()
-                }
                 if let caption {
                     CapsuleTranscript(text: caption)
                         .transition(.asymmetric(insertion: .opacity, removal: .identity))

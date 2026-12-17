@@ -9,11 +9,11 @@ import Testing
 /// The detail sheet opened from the island while tasks keep arriving (#76).
 @Suite @MainActor
 struct ActivityOverlayDetailTests {
-    private func model() -> ActivityOverlayModel {
+    private func model(voice: VoiceSessionModel? = nil) -> ActivityOverlayModel {
         ActivityOverlayModel(
             geometry: NotchGeometry(
                 hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6, centerX: 720,
-                topY: 900, screenWidth: 1440))
+                topY: 900, screenWidth: 1440), voice: voice)
     }
 
     private func task(_ id: String, seq: Int, _ status: TaskSnapshot.Status = .running)
@@ -54,6 +54,23 @@ struct ActivityOverlayDetailTests {
             return [(node.accessibilityLabel?() ?? node.accessibilityTitle?() ?? "", frame)]
         }
         return (node.accessibilityChildren?() ?? []).flatMap { buttons(in: $0 as AnyObject) }
+    }
+
+    @Test func onlyTheCollapsedIslandCanExposeTransparentSpaceToTheGestureExecutor() throws {
+        let overlay = model()
+        let panel = ActivityOverlayPanel(
+            contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        panel.overlay = overlay
+        let strip = try #require(panel.gestureOccupiedHeight)
+        #expect(strip >= overlay.geometry.topInset + overlay.layout.height)
+        #expect(strip < overlay.geometry.canvasSize.height)
+        panel.reviewing = true
+        #expect(panel.gestureOccupiedHeight == nil)
+        panel.reviewing = false
+        overlay.menuOpen = true
+        #expect(panel.gestureOccupiedHeight == nil)
     }
 
     @Test func externalDisplayDrawsChromeStatusBetweenTheEyesAndTaskRing() throws {
@@ -360,6 +377,105 @@ extension ActivityOverlayDetailTests {
         return item
     }
 
+    @Test(arguments: [true, false])
+    func liveVoiceUsesOneStableIndicatorThroughActionsAndCorrections(notched: Bool) throws {
+        let session = VoiceSessionModel()
+        let capture = DictationModel()
+        let model = model(voice: session)
+        model.geometry.hasNotch = notched
+        session.beginCapture(in: capture)
+        let initial = model.layout
+        #expect(model.showsIsland && model.presence == .screen && !model.showsVoiceWaveform)
+        #expect(!capture.showsBar && !model.showsGlance)
+        var live = VoiceSessionState(id: try #require(session.id), captureID: session.captureID)
+        live.taskID = "v"
+        live.working = true
+        var state = CoreState.initial
+        state.capture = .on
+        state.voiceSession = live
+        #expect(session.accept(live))
+        model.apply(.state(state))
+        var active = voice()
+        active.progress = "Checking the current page"
+        model.apply(.task(active))
+        model.setComputerUse(.looking(app: "Chrome"))
+        #expect(model.presence == .screen && model.presenceLine == nil && !model.showsGlance)
+        #expect(model.layout == initial)
+        model.setComputerUse(.acting(app: "Browser"))
+        model.pointer(inside: true)
+        #expect(!model.open && !model.showsDetail && !model.showsChevron)
+        #expect(model.presence == .screen && model.voiceIndicator == .watching)
+        #expect(model.presenceLine == nil && !model.showsGlance && model.ringTasks.isEmpty)
+        model.voiceThinking = true
+        #expect(model.voiceIndicator == .thinking && model.layout == initial)
+        live.speaking = true
+        #expect(session.accept(live))
+        #expect(model.showsVoiceWaveform && model.layout == initial)
+        live.speaking = false
+        #expect(session.accept(live))
+        #expect(model.voiceIndicator == .thinking)
+        model.voiceThinking = false
+        #expect(model.voiceIndicator == .watching)
+        model.setComputerUse(nil)
+        model.watchScreen(false)
+        #expect(model.presence == .screen && !model.showsVoiceWaveform && model.layout == initial)
+        live.speaking = true
+        #expect(session.accept(live))
+        session.mute()
+        capture.begin(.input)
+        #expect(!model.showsVoiceWaveform && capture.showsBar)
+        session.beginCapture(in: capture)
+        #expect(!session.accept(live))
+        #expect(!model.showsVoiceWaveform && !capture.showsBar)
+        session.close()
+        #expect(model.presence == nil && !model.voiceActive)
+    }
+
+    @Test(arguments: [true, false])
+    func voiceCaptionTracksOnlyTheCurrentUtterance(notched: Bool) throws {
+        let session = VoiceSessionModel()
+        let capture = DictationModel()
+        let model = model(voice: session)
+        model.geometry.hasNotch = notched
+        session.beginCapture(in: capture)
+        let mic = try #require(session.captureID)
+        var live = VoiceSessionState(id: try #require(session.id), captureID: mic)
+        live.speaking = true
+        model.setComputerUse(.acting(app: "Browser"))
+        let compact = model.layout
+
+        capture.heardTaskDraft(.init(text: "Draw a ", unconfirmed: "circle", id: mic))
+        #expect(model.voiceCaption == nil)
+        #expect(session.accept(live))
+        #expect(model.voiceCaption == "Draw a circle")
+        #expect(model.showsGlance && !model.open && model.showsVoiceWaveform && !capture.showsBar)
+        #expect(model.layout.width == model.geometry.compactWidth)
+        #expect(model.layout.height == compact.height + (notched ? NotchGeometry.glanceLine : 0))
+        let below = CGPoint(
+            x: model.geometry.centerX, y: model.geometry.topY - model.geometry.topInset - model.rowHeight - 4)
+        #expect(!model.contains(below))
+        let captionLayout = model.layout
+        capture.heardTaskDraft(.init(text: "Draw a ", unconfirmed: "square", id: mic))
+        capture.heardTaskDraft(.init(text: "Stale", id: "old"))
+        #expect(model.voiceCaption == "Draw a square" && model.layout == captionLayout)
+        let (window, view) = host(model)
+        defer { window.orderOut(nil) }
+        #expect(accessibilityNode("island.voiceWaveform", in: view) != nil)
+        #expect(accessibilityNode("island.voiceCaption", in: view) != nil)
+
+        live.speaking = false
+        #expect(session.accept(live))
+        #expect(model.voiceCaption == nil && !model.showsGlance && model.layout == compact)
+        #expect(!model.showsVoiceWaveform && model.presence == .screen)
+        live.speaking = true
+        #expect(session.accept(live))
+        #expect(model.showsVoiceWaveform && model.voiceCaption == nil)
+        capture.heardTaskDraft(.init(text: "", unconfirmed: "Change it", id: mic))
+        #expect(model.voiceCaption == "Change it")
+        session.close()
+        #expect(model.voiceCaption == nil && !model.showsVoiceWaveform)
+    }
+
     @Test func voiceIslandKeepsOldRecordsInTasksWithoutTabsOrQueuedDispatches() throws {
         let model = model()
         model.setConnected(true)
@@ -386,18 +502,16 @@ extension ActivityOverlayDetailTests {
         #expect(model.islandTasks.map(\.id) == ["v"])
         turn.progress = "Looking"
         model.apply(.task(turn))
-        #expect(model.showsDetail && model.voiceDetail?.id == turn.id)
+        #expect(!model.showsDetail && model.showsGlance)
         turn.progress = "Looking in Calendar for the next free hour."
         model.apply(.task(turn))
         #expect(model.glance?.text == turn.progress)
+        #expect(!model.open && model.showsGlance)
         let (window, host) = host(model)
         defer { window.orderOut(nil) }
-        let labels = buttons(in: host).map(\.label)
-        #expect(!labels.contains(turn.title))
-        #expect(labels.contains("取消任务") || labels.contains("Cancel task"))
-        #expect(model.sheetHeight < NotchGeometry.sheet / 2)
+        #expect(!model.showsDetail && !model.showsRows)
+        #expect(!buttons(in: host).map(\.label).contains(turn.title))
         try renderPreview("voice-island-progress", in: host)
-        model.closeDetail()
         turn.progress = "Found two slots."
         model.apply(.task(turn))
         #expect(!model.showsDetail)
@@ -414,7 +528,7 @@ extension ActivityOverlayDetailTests {
         #expect(model.toast == nil && model.queue.isEmpty && model.resultOnShow == nil)
         next.progress = "Checking the afternoon."
         model.apply(.task(next))
-        #expect(model.showsDetail && model.voiceDetail?.revision == 2)
+        #expect(!model.showsDetail && model.showsGlance)
         #expect(model.glance?.text == next.progress)
         let second = voice(revision: 2, reply: "You are free at 3 PM.")
         model.apply(.task(second))
@@ -429,6 +543,27 @@ extension ActivityOverlayDetailTests {
         #expect(model.allTasks.count == 3)
     }
 
+    @Test func waitingForInputStaysCompactOnHoverAndYieldsToReview() {
+        let model = model()
+        var state = CoreState.initial
+        state.voiceSession = .init(id: "room", captureID: "mic")
+        state.voiceSession?.taskID = "v"
+        model.apply(.state(state))
+        var turn = voice()
+        turn.progress = "Opening the next page"
+        model.apply(.task(turn))
+        model.setComputerUse(.waiting)
+        open(model)
+        #expect(model.showsInputWait && model.showsGlance && !model.showsDetail)
+        #expect(model.layout.height == model.rowHeight)
+        model.connectorReviewHeight = 150
+        #expect(!model.showsInputWait && model.confirmingConnectorAction && model.open)
+        model.connectorReviewHeight = nil
+        #expect(model.showsInputWait)
+        model.setComputerUse(.acting(app: "Browser"))
+        #expect(!model.showsInputWait && model.glance?.text == turn.progress)
+    }
+
     @Test func voiceCancellationRetiresProgressWithoutHidingTheNextReply() {
         let model = model()
         var state = CoreState.initial
@@ -438,7 +573,7 @@ extension ActivityOverlayDetailTests {
         var turn = voice()
         turn.progress = "Preparing the draft."
         model.apply(.task(turn))
-        #expect(model.showsDetail)
+        #expect(!model.showsDetail && model.showsGlance)
         model.connectorReviewHeight = 150
         turn.status = .cancelled
         model.apply(.task(turn))
@@ -449,7 +584,44 @@ extension ActivityOverlayDetailTests {
         var next = voice(revision: 2)
         next.progress = "Looking for a different draft."
         model.apply(.task(next))
-        #expect(model.showsDetail && model.glance?.text == next.progress)
+        #expect(!model.showsDetail && model.glance?.text == next.progress)
+        next.status = .failed
+        next.summary = "The window changed."
+        model.apply(.task(next))
+        model.apply(.cue(.failed, taskId: next.id))
+        #expect(!model.showsDetail && model.showsGlance && model.voiceFailureLine == next.summary)
+    }
+
+    @Test func voiceFailureUsesAmberWithoutChangingTheOutcomeOrOtherTasks() throws {
+        let overlay = model()
+        var state = CoreState.initial
+        state.voiceSession = .init(id: "room", captureID: "mic")
+        state.voiceSession?.taskID = "v"
+        overlay.apply(.state(state))
+        var turn = voice()
+        let before = TaskRing.latest([turn])
+        turn.status = .failed
+        turn.summary = "The original window is unavailable."
+        overlay.apply(.task(turn))
+        overlay.apply(.cue(.failed, taskId: turn.id))
+        #expect(overlay.voiceFailureLine == turn.summary)
+        #expect(overlay.islandTasks.first?.status == .failed)
+        guard case .finished(let tone, _, let text) = overlay.rows.first else {
+            Issue.record("Expected the voice outcome in the island row")
+            return
+        }
+        #expect(tone == .running && text == turn.summary)
+        let after = TaskRing.latest([turn])
+        #expect(after.first?.status == .failed && after.first?.tone == .running)
+        #expect(TaskRing.reaction(from: before, to: after) == nil)
+
+        let other = task("another", seq: 30, .failed)
+        #expect(other.islandFailureTone(voiceTaskID: "v") == .failed)
+        turn.session = nil
+        let mixed = TaskRing.latest([turn, other], voiceTaskID: "v")
+        #expect(mixed.map(\.tone) == [.running, .failed])
+        #expect(mixed.map(\.status) == [.failed, .failed])
+        #expect(TaskRing.latest([turn]).first?.tone == .failed)
     }
 
     @Test func voiceReplyAppearsAsSoonAsTheAnsweredReviewYieldsTheIsland() {
@@ -469,6 +641,44 @@ extension ActivityOverlayDetailTests {
         #expect(model.resultOnShow == task.id)
     }
 
+    @Test func liveVoiceSheetGrowsToItsLimitAndShrinksAgainInTheSameSession() throws {
+        let session = VoiceSessionModel()
+        let capture = DictationModel()
+        let overlay = model(voice: session)
+        session.beginCapture(in: capture)
+        var live = VoiceSessionState(id: try #require(session.id), captureID: session.captureID)
+        live.taskID = "v"
+        #expect(session.accept(live))
+        var state = CoreState.initial
+        state.capture = .on
+        state.voiceSession = live
+        overlay.apply(.state(state))
+        let canvas = overlay.geometry.canvasSize
+        let host = NSHostingView(
+            rootView: ActivityOverlayView(model: overlay, meter: LevelMeter())
+                .frame(width: canvas.width, height: canvas.height, alignment: .top))
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: canvas), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.orderOut(nil) }
+
+        func show(_ revision: Int, paragraphs: Int) -> CGFloat {
+            let text = Array(repeating: "Ready.", count: paragraphs).joined(separator: "\n\n")
+            overlay.apply(.task(voice(revision: revision, reply: text)))
+            overlay.apply(.cue(.done, taskId: "v"))
+            host.layoutSubtreeIfNeeded()
+            return overlay.layout.height - overlay.headerHeight
+        }
+        let short = show(1, paragraphs: 1)
+        let medium = show(2, paragraphs: 3)
+        let long = show(3, paragraphs: 24)
+        let last = show(4, paragraphs: 1)
+        #expect(short > 0 && short < medium)
+        #expect(medium < long && long == NotchGeometry.sheet)
+        #expect(last == short)
+    }
+
     @Test func voiceReplyRetainsTheFirstLineAndNeverShowsTaskTabs() throws {
         let model = model()
         var answer = voice(reply: "Your draft is ready.")
@@ -482,13 +692,20 @@ extension ActivityOverlayDetailTests {
         let labels = buttons(in: view).map(\.label)
         #expect(!labels.contains(answer.title))
         #expect(!labels.contains("任务 old"))
+        #expect(labels.isEmpty)
         #expect(model.sheetHeight < NotchGeometry.sheet)
         try renderPreview("voice-island-result", in: view)
     }
 
     @Test(arguments: [false, true])
     func voiceCardShowsListeningAndTheCurrentReplyWhileTheSameCaptureStaysOpen(confirmation: Bool) async throws {
-        let model = model()
+        let session = VoiceSessionModel()
+        let capture = DictationModel()
+        session.beginCapture(in: capture)
+        var live = VoiceSessionState(id: try #require(session.id), captureID: session.captureID)
+        #expect(session.accept(live))
+        let model = model(voice: session)
+        model.geometry.hasNotch = confirmation
         let queue = ConnectorActionQueue()
         let call = Task { () -> String? in
             if confirmation {
@@ -511,6 +728,8 @@ extension ActivityOverlayDetailTests {
         queue.appeared(card.id)
         queue.replyState = .listening
         model.connectorReviewHeight = card.content.height
+        #expect(model.headerHeight == model.rowHeight)
+        #expect(model.layout.height == model.rowHeight + card.content.height)
         let view = ActivityOverlayView(model: model, meter: LevelMeter(), actions: queue)
             .frame(width: model.layout.width, height: model.geometry.topInset + model.layout.height)
             .environment(\.accessibilityEnabled, true)
@@ -521,14 +740,26 @@ extension ActivityOverlayDetailTests {
         window.contentView = host
         defer { window.orderOut(nil) }
         host.layoutSubtreeIfNeeded()
-        if !confirmation { #expect((model.connectorReviewHeight ?? NotchGeometry.sheet) < 150) }
+        #expect((model.connectorReviewHeight ?? NotchGeometry.sheet) < 150)
+        #expect(accessibilityNode("island.collapse", in: host) == nil)
+        #expect(accessibilityNode("island.voiceWatching", in: host) != nil)
         #expect(buttons(in: host).map(\.label).contains(confirmation ? "Send" : "Website"))
-        #expect(accessibilityNode("island.spokenReply", in: host) != nil)
+        #expect(accessibilityNode("island.spokenReply", in: host) == nil)
+        #expect(accessibilityNode("island.voiceWaveform", in: host) == nil)
         try renderPreview(confirmation ? "voice-island-confirm" : "voice-island-ask", in: host)
         let tail = confirmation ? "shorter draft" : "desktop project"
+        live.replyCardID = UUID()
+        live.speaking = true
+        #expect(session.accept(live))
+        capture.heardTaskDraft(.init(text: "Use the ", unconfirmed: tail, id: session.captureID))
+        #expect(model.voiceCaption == nil)
         queue.replyState = .hearing("Use the ", tentative: tail)
-        try await Task.sleep(for: .milliseconds(30))
-        host.layoutSubtreeIfNeeded()
+        try await waitForLayout(in: host, timeout: .milliseconds(400)) {
+            accessibilityNode("island.voiceWaveform", in: host) != nil
+        }
+        #expect(accessibilityNode("island.spokenReply", in: host) == nil)
+        #expect(accessibilityNode("island.voiceCaption", in: host) != nil)
+        #expect(!capture.showsBar)
         try renderPreview(confirmation ? "voice-island-confirm-hearing" : "voice-island-hearing", in: host)
         queue.handle(confirmation ? .answer : .confirm, heard: "Use the " + tail, for: card.id)
         let result = await call.value
