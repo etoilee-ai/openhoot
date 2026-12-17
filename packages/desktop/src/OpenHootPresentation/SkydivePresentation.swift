@@ -81,7 +81,7 @@ package final class SkydivePresentation {
     package private(set) var enabled = false
     package private(set) var codexSelection = SkydiveCodexSelection()
     package var reasoningEffort: SkydiveReasoningEffort { codexSelection.effort }
-    package private(set) var usesCodexObserver = false
+    package private(set) var usesCodexObserver = true
     package private(set) var codexVisionEnabled = true
     package var usesCodexVision: Bool { screenshotsEnabled && codexVisionEnabled }
     package private(set) var liveWindowEnabled = true
@@ -276,7 +276,7 @@ package final class SkydivePresentation {
             effort: defaults.string(forKey: AppPreferences.skydiveCodexEffortKey)
                 .flatMap(SkydiveReasoningEffort.init(rawValue:)) ?? .low,
             fast: defaults.object(forKey: AppPreferences.skydiveCodexFastKey) as? Bool)
-        usesCodexObserver = defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) as? Bool ?? false
+        usesCodexObserver = defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) as? Bool ?? true
         codexVisionEnabled = AppPreferences.skydiveCodexPreviewsEnabled(in: defaults)
         liveWindowEnabled = defaults.object(forKey: AppPreferences.skydiveLiveWindowKey) as? Bool ?? true
         screenshotsEnabled = AppPreferences.skydiveScreenshotsEnabled(in: defaults)

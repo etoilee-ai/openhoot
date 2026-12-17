@@ -106,7 +106,8 @@ struct SkydiveControlTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = SkydivePresentation()
         state.load(from: defaults)
-        #expect(!state.enabled && !state.active && !state.usesCodexObserver)
+        #expect(!state.enabled && !state.active && state.usesCodexObserver)
+        #expect(defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) == nil)
         #expect(state.reasoningEffort == .low && defaults.object(forKey: AppPreferences.skydiveCodexEffortKey) == nil)
         #expect(state.screenshotsEnabled && state.usesLiveWindow && state.usesCodexVision)
         #expect(defaults.object(forKey: AppPreferences.skydiveCodexPreviewKey) == nil)
@@ -203,7 +204,7 @@ struct SkydiveControlTests {
             }
             #expect(start == id && run == id)
             #expect(data == catalog && tools == catalog)
-            #expect(capture == screenshots && previews == screenshots && !observer)
+            #expect(capture == screenshots && previews == screenshots && observer)
             #expect(prepareCapture == capture && preparePreviews == previews)
             #expect(preparedEffort == .low && effort == preparedEffort)
         }
@@ -221,7 +222,6 @@ struct SkydiveControlTests {
         session.setReasoningEffort(.medium)
         #expect(checks == 0 && session.reasoningEffort == .medium)
         session.setEnabled(true)
-        session.setCodexObserverEnabled(true)
         session.codexReady = false
         session.codexIssue = .model
         #expect(session.codexProblem.english.contains("Medium"))
@@ -256,7 +256,7 @@ struct SkydiveControlTests {
         check(.high)
     }
 
-    @Test func parallelObservationIsOptInAndIndependentOfScreenshots() throws {
+    @Test func parallelObservationDefaultsOnAndPreservesOptOutIndependentlyOfScreenshots() throws {
         let suite = "openhoot.skydive.observer.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -275,7 +275,7 @@ struct SkydiveControlTests {
             #expect(observer == expected)
             #expect(previews == sharing)
         }
-        check(false, sharing: true)
+        check(true, sharing: true)
         session.setScreenshotsEnabled(false)
         session.setLiveWindowEnabled(false)
         var previousValues = [Bool]()
@@ -284,19 +284,17 @@ struct SkydiveControlTests {
             previousValues.append(session.usesCodexObserver)
             session.phase = .off
         }
-        session.phase = .listening
-        session.setCodexObserverEnabled(true)
-        #expect(!session.active && previousValues == [false])
-        session.load(from: defaults)
         check(true, sharing: false)
         session.phase = .listening
         session.setCodexObserverEnabled(true)
-        #expect(session.active && previousValues == [false])
+        #expect(session.active && previousValues.isEmpty)
         session.setCodexObserverEnabled(false)
-        #expect(!session.active && previousValues == [false, true])
+        #expect(!session.active && previousValues == [true])
         session.load(from: defaults)
         check(false, sharing: false)
+        session.phase = .listening
         session.setCodexObserverEnabled(true)
+        #expect(!session.active && previousValues == [true, false])
         session.load(from: defaults)
         check(true, sharing: false)
         session.setScreenshotsEnabled(true)
@@ -347,7 +345,7 @@ struct SkydiveControlTests {
             }
             #expect(session.usesCodexVision == expected)
             #expect(previews == expected)
-            #expect(!observer)
+            #expect(observer)
         }
         session.setEnabled(true)
         check(true)
@@ -730,10 +728,10 @@ struct SkydiveControlTests {
                 L10n.text("只有共享预览时，它才会收到转写完成的指令", "Only when a preview is shared can it receive the finalized command"),
                 in: host))
         #expect(displays(L10n.text("不会额外截图或接收音频", "no extra screenshots, receives no audio"), in: host))
-        #expect(!session.usesCodexObserver)
+        #expect(session.usesCodexObserver)
         try #require(observer.accessibilityPerformPress?() == true)
-        try await waitForLayout(in: host) { session.usesCodexObserver }
-        #expect(session.usesCodexObserver && !session.usesCodexVision)
+        try await waitForLayout(in: host) { !session.usesCodexObserver }
+        #expect(!session.usesCodexVision)
     }
 
     @Test func screenshotControlsUpdateLiveAndKeepPreviewSharingOff() async throws {

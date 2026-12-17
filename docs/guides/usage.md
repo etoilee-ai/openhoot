@@ -101,7 +101,7 @@ During listening, Skydive can remember which tools found controls or preceded ch
 
 Skydive removes temporary images. Request a new PNG path explicitly to keep a screenshot. Skydive never saves a video.
 
-**Parallel observation** starts off. It uses extra Codex quota for a second read-only conversation with the selected model. It uses **Low** effort when available and your selected effort otherwise. This conversation can analyze Accessibility text, including the app name, window title, focus and up to ten nearby control labels. Titles and labels can contain personal information. While listening, it can analyze interface changes even before you speak.
+**Parallel observation** is on by default. It uses extra Codex quota for a second read-only conversation with the selected model. It uses **Low** effort when available and your selected effort otherwise. This conversation can analyze Accessibility text, including the app name, window title, focus and up to ten nearby control labels. Titles and labels can contain personal information. While listening, it can analyze interface changes even before you speak.
 
 When previews are enabled, the observer can compare the finalized request with the same verified workspace crop the main conversation receives. With sharing off it uses Accessibility text alone. It cannot control the Mac, take extra screenshots or receive audio. The main conversation keeps working during review. If the observer identifies a visible discrepancy or missing evidence, Skydive can check the result and continue in the same conversation.
 

@@ -65,7 +65,7 @@ On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing
 
 Under **Screenshots & vision**, **Allow screenshots**, **Live window context** and **Send screenshot previews to Codex** start on. Skydive respects previous opt-outs. Screen capture requires macOS Screen Recording permission. Codex can receive cropped images of the front document while handling a command. With previews off, Codex can still receive text and positions.
 
-**Parallel observation** starts off. A second read-only Codex conversation can analyze the app name, window title and nearby controls. With preview sharing enabled it can compare the finalized request with the same verified crop the main conversation receives. It takes no extra screenshots, receives no audio and uses additional Codex quota.
+**Parallel observation** is on by default. A second read-only Codex conversation can analyze the app name, window title and nearby controls. With preview sharing enabled it can compare the finalized request with the same verified crop the main conversation receives. It takes no extra screenshots, receives no audio and uses additional Codex quota.
 
 1. On **Try Dictation**, allow **Microphone** and **Accessibility**.
 2. On **Voice Assistant**, skip screen recording or allow **Screen & System Audio Recording** to use Voice Assistant. Choose **Reopen to apply** if prompted.
