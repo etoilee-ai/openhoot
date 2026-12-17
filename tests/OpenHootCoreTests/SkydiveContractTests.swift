@@ -1,0 +1,300 @@
+import Foundation
+import OpenHootContracts
+import XCTest
+
+@testable import OpenHootApplication
+@testable import OpenHootExecution
+
+final class SkydiveContractTests: XCTestCase {
+    func testImageFramesRespectTransportLimitAndRejectGapsOrLengthChanges() throws {
+        let bytes = Data(repeating: 255, count: SkydiveRequest.screenshotChunkBytes)
+        let frame = AppMessage.skydive(
+            .screenshotPart(
+                UUID(), command: UUID(), call: UUID(),
+                offset: 0, total: bytes.count, bytes: bytes, evidence: "sample"))
+        XCTAssertLessThan(frame.json.utf8.count, 1024 * 1024)
+        let decoded = try JSONDecoder().decode(AppMessage.self, from: Data(frame.json.utf8))
+        guard case .skydive(.screenshotPart(_, _, _, _, _, let part, let evidence, let workspace)) = decoded else {
+            return XCTFail("Missing image frame")
+        }
+        XCTAssertEqual(part, bytes)
+        XCTAssertEqual(evidence, "sample")
+        XCTAssertNil(workspace)
+        var preview = SkydiveScreenshotTransfer()
+        XCTAssertEqual(preview.append(bytes, offset: 0, total: bytes.count + 1, workspace: true), .incomplete)
+        XCTAssertEqual(
+            preview.append(Data([2]), offset: bytes.count, total: bytes.count + 1, workspace: false), .invalid)
+        var transfer = SkydiveScreenshotTransfer()
+        XCTAssertEqual(transfer.append(Data(), offset: 0, total: 0), .invalid)
+        XCTAssertEqual(transfer.append(bytes, offset: 0, total: SkydiveRequest.maximumScreenshotBytes + 1), .invalid)
+        XCTAssertEqual(transfer.append(bytes, offset: 0, total: bytes.count + 1), .incomplete)
+        XCTAssertEqual(transfer.append(bytes, offset: 0, total: bytes.count + 1), .invalid)
+        XCTAssertEqual(transfer.append(Data([2, 3]), offset: bytes.count, total: bytes.count + 2), .invalid)
+        XCTAssertEqual(transfer.append(Data([1]), offset: bytes.count + 1, total: bytes.count + 1), .invalid)
+    }
+
+    func testCatalogContainsOnlyNativeDesktopTools() throws {
+        let catalog = Data(
+            #"[{"name":"desktop_find","description":"Find","inputSchema":{"type":"object","properties":{}}}]"#.utf8)
+        let tools = try SkydiveTools(catalog: catalog)
+        let schemas = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: tools.plannerDefinitions) as? [[String: Any]])
+        let names = schemas.compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+        XCTAssertEqual(names, ["desktop_find"])
+        for name in [
+            "command", "shell", "list_dir", "read_file", "find_file", "codex",
+            "open_app", "list_apps", "search", "message", "type_text", "inspect", "press",
+        ] {
+            XCTAssertThrowsError(try tools.parse(name, data: Data(#"{"target":"Sample"}"#.utf8)))
+        }
+    }
+
+    func testPlannerGetsNativeSchemasAndConstraints() throws {
+        let catalog = Data(
+            #"[{"name":"desktop_example","description":"Native description","inputSchema":{"type":"object","properties":{"count":{"type":"integer","description":"Native units","default":2}},"required":["count"]}}]"#
+                .utf8)
+        let tools = try SkydiveTools(catalog: catalog)
+        XCTAssertTrue(String(decoding: tools.plannerDefinitions, as: UTF8.self).contains("Native units"))
+        XCTAssertTrue(String(decoding: tools.plannerDefinitions, as: UTF8.self).contains(#""required":["count"]"#))
+        XCTAssertThrowsError(try tools.parse("desktop_example", data: Data("{}".utf8)))
+    }
+
+    private func batchTools(previewCoordinates: Bool = false) throws -> SkydiveTools {
+        let names = [
+            "desktop_batch", "desktop_version", "desktop_mouse_move", "desktop_screenshot", "desktop_session_start",
+            "desktop_trace_show", "desktop_permissions", "desktop_sandbox_exec", "desktop_cursor_overlay_enable",
+            "desktop_skills_get",
+        ]
+        let entries: [[String: Any]] = names.map { name in
+            var schema: [String: Any] = ["type": "object", "properties": [String: Any]()]
+            if name == "desktop_batch" {
+                schema["properties"] = ["commands_json": ["type": "string"], "stop_on_error": ["type": "boolean"]]
+                schema["required"] = ["commands_json"]
+            } else if name == "desktop_mouse_move" {
+                schema["properties"] = ["xy": ["type": "string"]]
+                schema["required"] = ["xy"]
+            }
+            return ["name": name, "description": name, "inputSchema": schema]
+        }
+        return try SkydiveTools(
+            catalog: JSONSerialization.data(withJSONObject: entries), previewCoordinates: previewCoordinates)
+    }
+
+    func testFrameIDsStayOutsideNativeMCPAndRequireSharedPreviews() throws {
+        let plain = try batchTools()
+        let shared = try batchTools(previewCoordinates: true)
+        XCTAssertFalse(String(decoding: plain.plannerDefinitions, as: UTF8.self).contains("frame_id"))
+        XCTAssertTrue(String(decoding: shared.plannerDefinitions, as: UTF8.self).contains("frame_id"))
+        let input = Data(
+            #"{"frame_id":"ab0011223344","commands_json":[{"command":"mouse-move","args":{"xy":"70,30"}}]}"#.utf8)
+        XCTAssertThrowsError(try plain.parse("desktop_batch", data: input))
+        let action = try shared.parse("desktop_batch", data: input)
+        XCTAssertEqual(action.frameID, "ab0011223344")
+        let wire = try XCTUnwrap(action.arguments)
+        XCTAssertFalse(String(decoding: wire, as: UTF8.self).contains("frame_id"))
+        XCTAssertTrue(try XCTUnwrap(shared.catalog).accepts("desktop_batch", arguments: wire))
+        let invalid = Data(#"{"xy":"70,30","frame_id":"old"}"#.utf8)
+        XCTAssertThrowsError(try shared.parse("desktop_mouse_move", data: invalid))
+    }
+
+    func testContinuousDragIsValidatedOnBothSidesAndNeverForwardedAsNativeArguments() throws {
+        let catalog = Data(
+            #"""
+            [{"name":"desktop_drag","description":"drag","inputSchema":{"type":"object","properties":{
+            "from_xy":{"type":"string"},"to_xy":{"type":"string"},"duration":{"type":"integer"}}}},
+            {"name":"desktop_batch","description":"batch","inputSchema":{"type":"object","properties":{
+            "commands_json":{"type":"string"}}}}]
+            """#.utf8)
+        let tools = try SkydiveTools(catalog: catalog, previewCoordinates: true)
+        let mcp = try XCTUnwrap(tools.catalog)
+        let payload = Data(
+            #"{"paths":[[[3,5],[7,4],[20,11]],[[15,8],[18,11]]],"frame_id":"ee1234561234","duration":120}"#.utf8)
+        let parsed = try tools.parse("desktop_drag", data: payload)
+        XCTAssertEqual(parsed.frameID, "ee1234561234")
+        let arguments = try XCTUnwrap(parsed.arguments)
+        XCTAssertTrue(mcp.acceptsAction("desktop_drag", arguments: arguments))
+        XCTAssertFalse(mcp.accepts("desktop_drag", arguments: arguments))
+        XCTAssertTrue(mcp.accepts("desktop_drag", arguments: Data(#"{"from_xy":"3,5","to_xy":"7,4"}"#.utf8)))
+        XCTAssertThrowsError(
+            try tools.parse(
+                "desktop_batch",
+                data: Data(#"{"commands_json":[{"command":"drag","args":{"paths":[[[3,5],[7,4]]]}}]}"#.utf8)))
+        for bad in [
+            #"{"paths":[]}"#, #"{"paths":[[[1,2]]]}"#, #"{"paths":[[[1,2],[0,false]]]}"#,
+            #"{"paths":[[[1,2],[0,1,2]]]}"#, #"{"paths":[[[1,2],[0,1]]],"from_xy":"4,5"}"#,
+            #"{"paths":[[[1,2],[0,1]]],"duration":-10}"#,
+        ] {
+            XCTAssertThrowsError(try tools.parse("desktop_drag", data: Data(bad.utf8)))
+        }
+    }
+
+    func testNativeBatchSchemaAndWireFormat() throws {
+        typealias Object = [String: Any]
+        let tools = try batchTools()
+        func parameter(_ data: Data) throws -> Object {
+            let definitions = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [Object])
+            let functions = definitions.compactMap { $0["function"] as? Object }
+            let batch = try XCTUnwrap(functions.first { $0["name"] as? String == "desktop_batch" })
+            let parameters = try XCTUnwrap(batch["parameters"] as? Object)
+            let properties = try XCTUnwrap(parameters["properties"] as? [String: Object])
+            return try XCTUnwrap(properties["commands_json"])
+        }
+        let shapes = try XCTUnwrap(try parameter(tools.plannerDefinitions)["anyOf"] as? [Object])
+        XCTAssertEqual(shapes.compactMap { $0["type"] as? String }, ["array", "string"])
+        let entry = try XCTUnwrap(shapes.first?["items"] as? Object)
+        let fields = try XCTUnwrap(entry["properties"] as? [String: Object])
+        XCTAssertEqual(fields["command"]?["enum"] as? [String], ["mouse-move", "version"])
+        XCTAssertEqual(fields["args"]?["type"] as? String, "object")
+
+        let steps = #"[{"command":"version"},{"command":"mouse-move","args":{"xy":"7,11"}}]"#
+        let input = Data(#"{"commands_json":\#(steps),"stop_on_error":true}"#.utf8)
+        let action = try tools.parse("desktop_batch", data: input)
+        let wire = try XCTUnwrap(action.arguments)
+        XCTAssertEqual(action.target, "desktop_batch")
+        XCTAssertTrue(try XCTUnwrap(tools.catalog).accepts("desktop_batch", arguments: wire))
+        let outer = try XCTUnwrap(try JSONSerialization.jsonObject(with: wire) as? Object)
+        XCTAssertEqual(outer["stop_on_error"] as? Bool, true)
+        let raw = try XCTUnwrap(outer["commands_json"] as? String)
+        XCTAssertEqual(
+            try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? NSArray,
+            try JSONSerialization.jsonObject(with: Data(steps.utf8)) as? NSArray)
+        XCTAssertEqual(try tools.parse("desktop_batch", data: wire).arguments, wire)
+    }
+
+    func testBatchRejectsInvalidStepsInBothRepresentations() throws {
+        let tools = try batchTools()
+        for value in [
+            "[]", #"[{"command":"batch"}]"#, #"[{"command":"screenshot"}]"#, #"[{"command":"unknown"}]"#,
+            #"[{"command":"session-start"}]"#, #"[{"command":"version","session":"other"}]"#,
+            #"[{"command":"mouse-move","args":{"xy":false}}]"#, #"[{"command":"mouse-move"}]"#,
+            #"[{"command":"version","args":{"screenshots":true}}]"#,
+            "[" + Array(repeating: #"{"command":"version"}"#, count: 65).joined(separator: ",") + "]",
+        ] {
+            let structured = Data(#"{"commands_json":\#(value)}"#.utf8)
+            let string = try JSONSerialization.data(withJSONObject: ["commands_json": value])
+            XCTAssertThrowsError(try tools.parse("desktop_batch", data: structured))
+            XCTAssertThrowsError(try tools.parse("desktop_batch", data: string))
+        }
+        let escaped = String(repeating: #"\\"#, count: 5000)
+        let data = Data(#"{"commands_json":[{"command":"mouse-move","args":{"xy":"\#(escaped)"}}]}"#.utf8)
+        XCTAssertLessThan(data.count, 16_384)
+        XCTAssertThrowsError(try tools.parse("desktop_batch", data: data))
+    }
+
+    func testReasoningEffortDefaultsToLowAndRejectsUnsupportedValues() throws {
+        let id = UUID()
+        let decoder = JSONDecoder()
+        let prepare = try JSONEncoder().encode(SkydiveRequest.prepare(id))
+        let start = try JSONEncoder().encode(SkydiveRequest.start(id))
+        guard
+            case .prepare(_, _, false, false, .low, nil, nil) = try decoder.decode(SkydiveRequest.self, from: prepare),
+            case .start(_, _, false, false, false, .low, nil, nil) = try decoder.decode(
+                SkydiveRequest.self, from: start)
+        else { return XCTFail("Default effort must be low, without any implicit screenshot sharing.") }
+        let unknown = Data(#"{"prepare":{"_0":"\#(id)","effort":"unknown"}}"#.utf8)
+        XCTAssertThrowsError(try decoder.decode(SkydiveRequest.self, from: unknown))
+        XCTAssertEqual(SkydiveReasoningEffort.allCases.map(\.rawValue), ["low", "medium", "high", "xhigh"])
+    }
+
+    func testOldLocalOnlyRequestsCannotStartACodexSession() {
+        let id = UUID()
+        let decoder = JSONDecoder()
+        for wire in [
+            #"{"prepare":{"_0":"\#(id)","codex":false}}"#,
+            #"{"start":{"_0":"\#(id)","codex":false,"chinese":true,"visionLimit":256}}"#,
+            #"{"vision":{"_0":"\#(id)","limit":256}}"#,
+        ] {
+            XCTAssertThrowsError(try decoder.decode(SkydiveRequest.self, from: Data(wire.utf8)))
+        }
+    }
+
+    func testDesktopActionsRejectLegacyKindsAndNonMCPNames() throws {
+        let decoder = JSONDecoder()
+        for payload in [
+            #"{"kind":"command","target":"desktop_click"}"#,
+            #"{"kind":null,"target":"desktop_click"}"#,
+            #"{"target":"command"}"#,
+            #"{"target":"desktop_click --app"}"#,
+        ] {
+            XCTAssertThrowsError(try decoder.decode(SkydiveAction.self, from: Data(payload.utf8))) {
+                XCTAssertTrue($0 is DecodingError)
+            }
+        }
+        var action = SkydiveAction(
+            target: "desktop_mouse_click", arguments: Data(#"{"xy":"80,101"}"#.utf8), focusID: UUID())
+        action.frameID = "ab0011223344"
+        action.prefersWorkspace = true
+        let encoded = try JSONEncoder().encode(action)
+        XCTAssertEqual(try decoder.decode(SkydiveAction.self, from: encoded), action)
+    }
+
+    func testSkydiveWireIsClosedAndRoundTripsBothWays() throws {
+        let session = UUID()
+        let turn = UUID()
+        let call = UUID()
+        let requests: [SkydiveRequest] = [
+            .prepare(session), .start(session),
+            .prepare(session, effort: .high, model: "another-model", fast: false),
+            .start(session, screenshots: true, codexVision: true, codexObserver: true, effort: .xhigh),
+            .vision(session, screenshots: true), .vision(session, screenshots: false),
+            .context(session, epoch: 0, value: .init(id: turn, app: "Example", focus: "textfield", controls: ["File"])),
+            .audio(session, epoch: 0, pcm: Data([1, 4, 7, 8])), .cancel(session, epoch: 1),
+            .restartSpeech(session, epoch: 1),
+            .reply(session, command: turn, call: call, result: .verified("Notes")),
+            .reply(session, command: turn, call: call, result: .focusOnly("Focus requested")),
+            .reply(session, command: turn, call: call, result: .partialInput(confirmed: 3, requested: 5)),
+            .reply(session, command: turn, call: call, result: .inputObserved("@abc:e2 textfield")),
+            .reply(session, command: turn, call: call, result: .delivered("Dispatched")),
+            .reply(session, command: turn, call: call, result: .retryableObservation("No match")),
+            .stop(session), .release,
+        ]
+        let events: [SkydiveEvent] = [
+            .codexIssue(session, issue: .installation), .waitingForSpeech(session, command: turn),
+            .waitingForSpeech(session, command: turn, message: true),
+            .prepared(session, ready: true), .listening(session, epoch: 0),
+            .audioProgress(session, epoch: 0), .transcribing(session, epoch: 0, text: "Draft"),
+            .transcribed(session, epoch: 0, text: "Final"), .speechMissed(session, epoch: 0),
+            .thinking(session, command: turn, text: "Reviewing visible changes"),
+            .began(session, epoch: 0, command: turn), .busy(session, epoch: 0),
+            .perform(session, command: turn, call: call, action: .init(target: "desktop_snapshot")),
+            .perform(
+                session, command: turn, call: call,
+                action: .init(target: "desktop_snapshot", continuousID: UUID())),
+            .result(session, command: turn, text: "Finished"), .stopped(session, reason: .codex),
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        for request in requests {
+            let wire = try encoder.encode(AppMessage.skydive(request))
+            XCTAssertEqual(try encoder.encode(JSONDecoder().decode(AppMessage.self, from: wire)), wire)
+        }
+        for event in events {
+            let wire = try encoder.encode(CoreMessage.skydive(event))
+            XCTAssertEqual(try encoder.encode(JSONDecoder().decode(CoreMessage.self, from: wire)), wire)
+        }
+    }
+
+    func testCodexOverridesAreLimitedToExplicitServerNames() throws {
+        let servers = Data(#"[{"name":"sample-agent","enabled":true}]"#.utf8)
+        XCTAssertEqual(try SkydiveCodexPolicy.disabledServers(servers), ["mcp_servers.sample-agent.enabled=false"])
+        XCTAssertThrowsError(try SkydiveCodexPolicy.disabledServers(Data(#"[{"name":"ignore.enabled=true"}]"#.utf8)))
+        var config = isolatedSkydiveConfiguration()
+        config["mcp_servers"] = ["example": ["enabled": false]]
+        XCTAssertNoThrow(try SkydiveCodexPolicy.validate(config))
+        for (name, enabled) in [("computer_use", true), ("browser_use", true), ("skip_host_skill_discovery", false)] {
+            var changed = config
+            var features = try XCTUnwrap(config["features"] as? [String: Bool])
+            features[name] = enabled
+            changed["features"] = features
+            XCTAssertThrowsError(try SkydiveCodexPolicy.validate(changed))
+        }
+        var skillsOn = config
+        skillsOn["skills"] = ["include_instructions": true]
+        XCTAssertThrowsError(try SkydiveCodexPolicy.validate(skillsOn))
+        config["mcp_servers"] = ["sample": ["enabled": true]]
+        XCTAssertThrowsError(try SkydiveCodexPolicy.validate(config))
+        config["mcp_servers"] = [:]
+        config["features"] = ["shell_tool": true]
+        XCTAssertThrowsError(try SkydiveCodexPolicy.validate(config))
+    }
+}

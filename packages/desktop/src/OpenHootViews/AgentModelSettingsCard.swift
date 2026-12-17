@@ -103,6 +103,8 @@ struct AgentModelPickerRow: View {
     let catalog: IntentModels.Catalog
     let refresh: () -> Void
     let select: (IntentModelOption) -> Void
+    var allowsDefault = true
+    var identifier = "agentModel.model"
 
     private var selectedName: String? {
         current == "default" ? agent.defaultModelTitle : catalog.choices.first { $0.id == current }?.name
@@ -121,13 +123,14 @@ struct AgentModelPickerRow: View {
                 MainMenuButton(title: selectedName ?? current) { modelChoices }
                     .accessibilityLabel(L10n.text("模型", "Model"))
                     .accessibilityValue(selectedName ?? current)
-                    .accessibilityIdentifier("agentModel.model")
+                    .accessibilityIdentifier(identifier)
+                    .disabled(!allowsDefault && catalog.choices.isEmpty)
             }
         }
     }
 
     var modelChoices: some View {
-        ForEach(catalog.selectableModels) { choice in
+        ForEach(allowsDefault ? catalog.selectableModels : catalog.choices) { choice in
             Toggle(
                 menuTitle(for: choice),
                 isOn: Binding(

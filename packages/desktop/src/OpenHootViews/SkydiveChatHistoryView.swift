@@ -1,0 +1,227 @@
+import OpenHootContracts
+import OpenHootInterface
+import OpenHootPresentation
+import SwiftUI
+
+struct SkydiveChatHistoryRow: View {
+    let history: SkydiveChatHistory
+    @State private var showing = false
+
+    var body: some View {
+        SettingsLinkRow(L10n.text("对话历史", "Chat history"), description: description) {
+            history.refresh()
+            showing = true
+        }
+        .accessibilityIdentifier("skydive.history.open")
+        .sheet(isPresented: $showing) { SkydiveChatHistoryView(history: history) }
+    }
+
+    private var description: String {
+        if let error = history.error { return error }
+        return history.savingEnabled
+            ? L10n.text(
+                "在本机查看每次监听的语音转写、回复和工具步骤。",
+                "Review transcripts, replies and tool steps saved on this Mac for each listening session.")
+            : L10n.text("已关闭保存。仍可查看本机已有的对话。", "Saving is off. You can still browse chats saved on this Mac.")
+    }
+}
+
+struct SkydiveChatHistoryView: View {
+    private typealias Filter = SkydiveChatHistory.Cases.Filter
+    let history: SkydiveChatHistory
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var filter = Filter.all
+    @State private var selection: UUID?
+
+    var body: some View {
+        let matches = history.matching(query, filter: filter)
+        let selected = matches.first { $0.id == selection } ?? matches.first
+        VStack(spacing: 0) {
+            HStack {
+                Text(L10n.text("对话历史", "Chat history")).font(.headline)
+                if history.loading { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(L10n.text("完成", "Done")) { dismiss() }
+                    .buttonStyle(MainButtonStyle()).keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            if let error = history.error {
+                HStack {
+                    Text(verbatim: error).lineLimit(2).help(error)
+                        .font(.callout).foregroundStyle(MainTheme.danger)
+                    Spacer()
+                    Button(L10n.text("重试", "Retry")) { history.refresh() }
+                        .buttonStyle(MainButtonStyle()).disabled(history.loading)
+                }
+                .padding(.horizontal, 20).padding(.bottom, 12)
+            }
+            Divider()
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    searchField
+                    casePicker
+                    List(matches, selection: Binding(get: { selected?.id }, set: { selection = $0 })) { record in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(verbatim: title(record)).lineLimit(2).fontWeight(.medium)
+                            Text(record.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 5).tag(record.id)
+                    }
+                    .listStyle(.sidebar).scrollContentBackground(.hidden)
+                    .accessibilityLabel(L10n.text("监听记录", "Listening sessions"))
+                }
+                .frame(width: 218).background(MainTheme.side)
+                Divider()
+                if let selected {
+                    SavedConversation(history: history, record: selected).id(selected.id)
+                } else {
+                    empty
+                }
+            }
+            .frame(maxHeight: .infinity)
+            Divider()
+            let save = L10n.text("保存新对话", "Save new chats")
+            SettingsControlRow(
+                save,
+                description: L10n.text(
+                    "仅在本机保存文字和工具步骤，不保存音频或截图。关闭后保留已有记录。",
+                    "OpenHoot saves chat history locally, without audio or screenshots. Turning this off keeps saved chats."
+                )
+            ) {
+                Toggle(
+                    save,
+                    isOn: Binding(get: { history.savingEnabled }, set: { value in history.setSavingEnabled(value) })
+                )
+                .labelsHidden().toggleStyle(MainSwitchStyle())
+                .accessibilityIdentifier("skydive.history.save")
+            }
+        }
+        .frame(width: 760, height: 510)
+        .background(MainTheme.panel).foregroundStyle(MainTheme.text)
+        .environment(\.colorScheme, .light)
+    }
+
+    private var casePicker: some View {
+        let issues = history.cases
+        let tools = issues.steps.keys.sorted {
+            let a = issues.steps[$0]?.count ?? 0
+            let b = issues.steps[$1]?.count ?? 0
+            return a == b ? $0 < $1 : a > b
+        }
+        return Picker(L10n.text("筛选对话", "Filter chats"), selection: $filter) {
+            Text(L10n.text("全部对话", "All chats")).tag(Filter.all)
+            let count = issues.incomplete.count
+            Text(L10n.text("有未完成任务 (\(count))", "Incomplete tasks (\(count))")).tag(Filter.incomplete)
+            if !tools.isEmpty {
+                Section(L10n.text("含异常步骤的对话", "Chats with step issues")) {
+                    ForEach(tools, id: \.self) { tool in
+                        Text(verbatim: "\(tool) (\(issues.steps[tool]?.count ?? 0))").tag(Filter.step(tool))
+                    }
+                }
+            }
+        }
+        .pickerStyle(.menu).labelsHidden().padding(.horizontal, 12).padding(.bottom, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L10n.text("筛选对话", "Filter chats"))
+        .accessibilityIdentifier("skydive.history.filter")
+        .onChange(of: tools) { _, names in
+            if case .step(let name) = filter, !names.contains(name) { filter = .all }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").foregroundStyle(MainTheme.muted).accessibilityHidden(true)
+            TextField(L10n.text("搜索对话或工具", "Search chats or tools"), text: $query)
+                .textFieldStyle(.plain).accessibilityIdentifier("skydive.history.search")
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain).accessibilityLabel(L10n.text("清除搜索", "Clear search"))
+            }
+        }
+        .padding(8).background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(MainTheme.line))
+        .padding(12)
+    }
+
+    private func title(_ record: SkydiveChatRecord) -> String {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty, let match = record.entries.first(where: { $0.text.localizedStandardContains(term) }) {
+            return match.text
+        }
+        return record.entries.first { $0.kind == "user" }?.text ?? record.entries.first?.text ?? record.model
+    }
+
+    @ViewBuilder private var empty: some View {
+        if !history.loading {
+            if history.error != nil && history.records.isEmpty {
+                ContentUnavailableView(
+                    L10n.text("无法读取对话历史", "Couldn’t load chat history"), systemImage: "exclamationmark.triangle")
+            } else if history.records.isEmpty {
+                ContentUnavailableView(
+                    L10n.text("暂无已保存的对话", "No saved chats"), systemImage: "bubble.left.and.bubble.right"
+                )
+                .accessibilityIdentifier("skydive.history.empty")
+            } else {
+                ContentUnavailableView(L10n.text("未找到相关对话", "No matching chats"), systemImage: "magnifyingglass")
+            }
+        } else {
+            Spacer()
+        }
+    }
+}
+
+private struct SavedConversation: View {
+    let history: SkydiveChatHistory
+    let record: SkydiveChatRecord
+    @State private var confirmingDeletion = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.startedAt.formatted(date: .abbreviated, time: .standard))
+                        .fontWeight(.semibold).monospacedDigit()
+                    Text(verbatim: modelTitle).font(.caption).foregroundStyle(MainTheme.muted)
+                }
+                Spacer()
+                Button {
+                    confirmingDeletion = true
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.plain).foregroundStyle(MainTheme.muted)
+                .help(L10n.text("删除这次对话", "Delete this chat"))
+                .accessibilityLabel(L10n.text("删除这次对话", "Delete this chat"))
+                .accessibilityIdentifier("skydive.history.delete")
+            }
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            Divider()
+            ScrollView {
+                SkydiveConversationRows(entries: history.entries(for: record))
+                    .padding(.horizontal, 10).font(.system(size: 14))
+            }
+            .accessibilityLabel(L10n.text("已保存的对话", "Saved chat"))
+        }
+        .alert(L10n.text("删除这次对话？", "Delete this chat?"), isPresented: $confirmingDeletion) {
+            Button(L10n.text("取消", "Cancel"), role: .cancel) {}
+            Button(L10n.text("删除", "Delete"), role: .destructive) { history.delete(record.id) }
+        } message: {
+            Text(
+                L10n.text(
+                    "本机保存的这次对话和工具步骤将永久删除。", "This chat and its tool steps will be permanently deleted from this Mac."))
+        }
+    }
+
+    private var modelTitle: String {
+        let model = SkydiveCodexSelection(model: record.model).title
+        let effort = SkydiveReasoningEffort(rawValue: record.effort)?.title.text ?? record.effort
+        return [model, effort, record.fast ? "Fast" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+}

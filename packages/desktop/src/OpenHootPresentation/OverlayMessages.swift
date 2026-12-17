@@ -147,7 +147,7 @@ extension ActivityOverlayModel {
                 archivedTasks.append(task)
             }
         // Dictation has its own bar at the bottom of the screen and never reaches the island.
-        case .page, .taskSessionOpened, .reviewSpeechResult,
+        case .skydive, .page, .taskSessionOpened, .reviewSpeechResult,
             .reviewSpeechDecision, .reviewSpeechPartial,
             .dictation:
             break

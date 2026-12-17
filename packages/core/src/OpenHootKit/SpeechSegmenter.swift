@@ -10,6 +10,7 @@ struct SpeechSegmenter {
     /// The shortest silence that ends an utterance, whatever its length.
     private let minimumPause: Int
     private let dictation: Bool
+    private let skydive: Bool
     private let preRoll = AudioClip.sampleRate * 450 / 1000
     private let onset = AudioClip.sampleRate * 64 / 1000
     private var candidateStart: Int?
@@ -20,12 +21,18 @@ struct SpeechSegmenter {
     private var lastBoundary = 0
     private var analyzed = 0
 
-    init(frameSamples: Int, maxSamples: Int, minimumPauseMS: Int = 0, dictation: Bool = false) {
+    init(
+        frameSamples: Int, maxSamples: Int, minimumPauseMS: Int = 0, dictation: Bool = false,
+        skydive: Bool = false
+    ) {
         self.frameSamples = frameSamples
         self.maxSamples = min(maxSamples, 25 * AudioClip.sampleRate)
         minimumPause = AudioClip.sampleRate * minimumPauseMS / 1_000
         self.dictation = dictation
+        self.skydive = skydive
     }
+
+    var hearingSpeech: Bool { utteranceStart != nil || candidateStart != nil }
 
     var active: Range<Int>? {
         guard utteranceStart != nil, lastSpeech > windowStart else { return nil }
@@ -82,7 +89,8 @@ struct SpeechSegmenter {
         guard let start = utteranceStart else { return [] }
         var events: [Event] = []
         if let active { events.append(.window(active)) }
-        events.append(.utteranceEnded(start..<analyzed))
+        // Keep the actual last voiced sample for command latency measurements.
+        events.append(.utteranceEnded(start..<(skydive ? lastSpeech : analyzed)))
         lastBoundary = analyzed
         utteranceStart = nil
         candidateStart = nil
@@ -90,6 +98,7 @@ struct SpeechSegmenter {
     }
 
     private func requiredSilenceSamples(segmentLength: Int) -> Int {
+        if skydive { return max(minimumPause, AudioClip.sampleRate * 96 / 1_000) }
         // Count voiced frames so a hesitation cannot age a short phrase out of its longer grace period.
         if voicedSamples < AudioClip.sampleRate * 3 / 2 {
             return max(minimumPause, AudioClip.sampleRate * 1_100 / 1_000)

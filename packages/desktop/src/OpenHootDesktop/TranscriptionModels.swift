@@ -61,6 +61,8 @@ package final class TranscriptionModels {
     private var failure: ModelRequest?
     package var failedID: String? { failure?.id }
     package private(set) var error: String?
+    package private(set) var skydiveSpeechError: String?
+    @ObservationIgnored private var skydiveSpeechJob = false
     // An installation receipt identifies a file, but does not verify its checksum.
     private var verificationRevision = 0
     private var speechCheck: (id: String, token: UUID)?
@@ -310,6 +312,23 @@ package final class TranscriptionModels {
 
     private func isUsable(_ model: LocalSpeechModel) -> Bool {
         isInstalled(model) && rejections[model.id] == nil
+    }
+
+    package var skydiveSpeechAvailable: Bool {
+        let model = LocalSpeechModel.skydiveTranscription
+        return busyID != model.id && isUsable(model)
+    }
+
+    /// Share the installed weights, but never activate a dictation model or take over its setup queue.
+    package func prepareSkydiveSpeech(_ model: LocalSpeechModel = .skydiveTranscription, installing: Bool) {
+        guard job == nil, model.id == LocalSpeechModel.skydiveTranscription.id else { return }
+        if !installing {
+            reloadInventory()
+            guard isInstalled(model) else { return }
+        }
+        perform(model, operation: installing ? .install : .recheck, skydiveSpeech: true) {
+            try await self.prepareFiles(for: model, installing: installing)
+        }
     }
 
     private var usableRecognizer: LocalSpeechModel? {
@@ -914,6 +933,7 @@ package final class TranscriptionModels {
             verified[model.id] = try VerifiedModelFiles(model, in: library, identities: prepared.identities)
             installed[model.id] = prepared.location
             rejections[model.id] = nil
+            if model.id == LocalSpeechModel.skydiveTranscription.id { skydiveSpeechError = nil }
             clearDisplayedError(for: model.id)
         } catch {
             if let checking, checking != selectionCheckID { throw CancellationError() }
@@ -1033,13 +1053,17 @@ package final class TranscriptionModels {
 
     private func perform(
         _ model: LocalSpeechModel, operation: Operation = .use, retry: RetryAction = .setup,
+        skydiveSpeech: Bool = false,
         then next: (@MainActor () -> Void)? = nil,
         run: @escaping @MainActor () async throws -> Void
     ) {
         guard job == nil else { return }
         busyID = model.id
         received = operation == .install ? 0 : nil
-        if operation != .recheck {
+        skydiveSpeechJob = skydiveSpeech
+        if skydiveSpeech {
+            skydiveSpeechError = nil
+        } else if operation != .recheck {
             error = nil
             failure = nil
         }
@@ -1047,6 +1071,7 @@ package final class TranscriptionModels {
         job = Task {
             var finished = false
             defer {
+                skydiveSpeechJob = false
                 busyID = nil
                 received = nil
                 job = nil
@@ -1066,6 +1091,10 @@ package final class TranscriptionModels {
                 finished = true
             } catch {
                 guard !Task.isCancelled else { return }
+                if skydiveSpeech {
+                    self.skydiveSpeechError = error.localizedDescription
+                    return
+                }
                 if operation == .recheck, self.error != nil, failedID != model.id { return }
                 if operation != .recheck || failedID != model.id {
                     failure = operation == .cleanup ? nil : (model.id, retry)
@@ -1076,7 +1105,7 @@ package final class TranscriptionModels {
     }
 
     package func cancel() {
-        if let busyID {
+        if let busyID, !skydiveSpeechJob {
             // Cancelling the speech check also cancels the polish transfer waiting on that check.
             if received == nil, busyID == dictationRecognizer?.id, let pending = pendingDownload?.id {
                 forgetDownload(pending)

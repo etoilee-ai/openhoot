@@ -136,6 +136,24 @@ final class MicrophoneRecoveryTests: XCTestCase {
         XCTAssertTrue(recovery.requestRetry(for: nextCapture))
     }
 
+    func testSkydiveShortFramesKeepTheSameTwoSecondAndOneSecondSilenceBudgets() {
+        var recovery = MicrophoneRecovery()
+        let silence = Data(count: 640)
+        let signal = Data(repeating: 1, count: 640)
+        XCTAssertTrue(recovery.beginAttempt())
+        let first = recovery.replaceEngine()
+        for _ in 0..<49 { XCTAssertEqual(recovery.delivered(signal, generation: first), .none) }
+        XCTAssertEqual(recovery.attempts, 1)
+        XCTAssertEqual(recovery.delivered(signal, generation: first), .none)
+        XCTAssertEqual(recovery.attempts, 0)
+        for _ in 0..<99 { XCTAssertEqual(recovery.delivered(silence, generation: first), .none) }
+        XCTAssertEqual(recovery.delivered(silence, generation: first), .rebuild)
+        XCTAssertTrue(recovery.beginAttempt(forSilence: true))
+        let replacement = recovery.replaceEngine()
+        for _ in 0..<49 { XCTAssertEqual(recovery.delivered(silence, generation: replacement), .none) }
+        XCTAssertEqual(recovery.delivered(silence, generation: replacement), .fail)
+    }
+
     func testTwoSecondsOfDigitalSilenceRebuildOnceThenOneMoreSecondFails() {
         var recovery = MicrophoneRecovery()
         let first = recovery.replaceEngine()

@@ -123,6 +123,47 @@ final class LocalTranscriptionTests: XCTestCase {
         await provider.shutdown()
     }
 
+    @MainActor
+    func testSkydiveUsesDedicatedASRWithoutChangingTheSelectedSpeechModel() async throws {
+        let speech = LocalSpeech(library: library)
+        let expected = "qwen3-asr-1.7b-gguf-q4_k_m"
+        XCTAssertEqual(try speech.skydiveStream().diagnostics["model"] as? String, expected)
+        XCTAssertNil(try library.selection().model)
+
+        let bytes = Data("weights".utf8)
+        let selected = fixture(bytes, id: "qwen3-asr-0.6b-gguf-q4_k_m")
+        try installSpeechFixture(selected, bytes)
+        try library.save(.init(model: selected, prefersGPUAcceleration: false))
+        let before = try library.selection()
+        await speech.prepareSkydiveSpeech()
+        XCTAssertEqual(try speech.skydiveStream().diagnostics["model"] as? String, expected)
+        XCTAssertEqual(try speech.stream().diagnostics["model"] as? String, selected.id)
+        XCTAssertEqual(try library.selection(), before)
+        await speech.shutdown()
+    }
+
+    func testSkydivePrewarmReusesWeightsAndKeepsDictationResident() async throws {
+        let bytes = Data("weights".utf8)
+        let dictation = fixture(bytes, id: "dictation")
+        let skydive = fixture(bytes, id: LocalSpeechModel.skydiveTranscription.id)
+        try installSpeechFixture(dictation, bytes)
+        try installSpeechFixture(skydive, bytes)
+        let loads = ProviderCalls()
+        let provider = recordingProvider(loads)
+        try await provider.prepare(.init(dictation, useGPU: false))
+        let configuration = LocalModelConfiguration(skydive, useGPU: false)
+        try await provider.prepareOnDemand(configuration)
+        try await provider.prepareOnDemand(configuration)
+        XCTAssertEqual(loads.snapshot, [dictation.id, skydive.id])
+
+        let command = try await provider.start(model: skydive, useMetal: false, skydive: true)
+        await provider.cancel(command)
+        let capture = try await provider.start(model: dictation, useMetal: false, dictationSpeed: .finalOnly)
+        await provider.cancel(capture)
+        XCTAssertEqual(loads.snapshot, [dictation.id, skydive.id])
+        await provider.shutdown()
+    }
+
     func testDictationAndGlobalCapturesReuseTheirOwnWeightsAndPromoteAnInstalledModel() async throws {
         let bytes = Data("weights".utf8)
         let dictation = fixture(bytes, id: "dictation")

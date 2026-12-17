@@ -285,6 +285,7 @@ extension AppController {
         dictation: Bool = false, continuing: CaptureAudioSession? = nil, origin: CaptureOrigin? = nil
     ) {
         guard !mainWindow.showsOnboarding else { return }
+        if model.skydive.active { stopSkydive() }
         if continuing == nil {
             if origin == nil { shortcutGesture.cancelPending() }
             captureOrigin = origin ?? .current()

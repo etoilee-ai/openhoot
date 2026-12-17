@@ -59,7 +59,8 @@ final class TappedMicrophone {
             }
         }
         do {
-            let installedFormat = try Self.installRecordingTap(on: input, block: tap)
+            let installedFormat = try Self.installRecordingTap(
+                on: input, frameDuration: boundary.frameDuration, block: tap)
             tapInstalled = true
             try engine.start()
             installed = (selected, installedFormat)
@@ -84,17 +85,26 @@ final class TappedMicrophone {
 
     @discardableResult
     static func installRecordingTap(
-        on input: AVAudioInputNode, block: @escaping AVAudioNodeTapBlock
+        on input: AVAudioInputNode, frameDuration: AudioFrameDuration = .standard,
+        block: @escaping AVAudioNodeTapBlock
     ) throws -> AVAudioFormat {
         let format = try recordingFormat(for: input)
         // nil retains the stale output format and can fail at engine.start (-10868).
         // Applying the hardware format fixes that mismatch. If hardware changes again,
         // the Objective-C boundary contains AVFAudio's exception so recovery can rebuild.
         var failure: NSError?
-        guard OpenHootInstallMicrophoneTap(input, format, block, &failure) else {
+        let bufferSize = tapBufferSize(for: frameDuration, sampleRate: format.sampleRate)
+        guard OpenHootInstallMicrophoneTap(input, format, bufferSize, block, &failure) else {
             throw failure ?? NSError(domain: "OpenHootAudioTap", code: 1)
         }
         return format
+    }
+
+    /// AVAudioEngine may deliver larger buffers than requested. The PCM framer handles either.
+    static func tapBufferSize(for duration: AudioFrameDuration, sampleRate: Double) -> AVAudioFrameCount {
+        guard duration == .skydive else { return 4_800 }
+        let requested = (sampleRate * Double(duration.rawValue) / 1000).rounded()
+        return AVAudioFrameCount(min(Double(AVAudioFrameCount.max), max(1, requested)))
     }
 
     func stop(reuse: Bool) {

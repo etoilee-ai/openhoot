@@ -41,7 +41,7 @@ for version in 1 2; do
   configure_updates "$APP/Contents/Info.plist" "$ARCH"
   if [ "$version" = 2 ]; then
     strip_release_binaries "$APP"
-    for helper in OpenHootCore OpenHootPolish; do
+    for helper in OpenHootCore OpenHootPolish agent-desktop agent-desktop-macos-helper; do
       codesign --force --sign - --options runtime --timestamp=none "$APP/Contents/MacOS/$helper"
     done
   fi

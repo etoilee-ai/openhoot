@@ -84,7 +84,9 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     let app = relocated.appendingPathComponent("OpenHoot.app")
     let executables = try files.contentsOfDirectory(atPath: app.appendingPathComponent("Contents/MacOS").path)
     try require(
-        executables.sorted() == ["OpenHoot", "OpenHootCore", "OpenHootPolish"],
+        executables.sorted() == [
+            "OpenHoot", "OpenHootCore", "OpenHootPolish", "agent-desktop", "agent-desktop-macos-helper",
+        ],
         "Unexpected executable names in the app")
     let resourceNames = try files.contentsOfDirectory(atPath: app.appendingPathComponent("Contents/Resources").path)
     try require(
@@ -94,6 +96,8 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     let core = app.appendingPathComponent("Contents/MacOS/OpenHootCore")
     let appBinary = app.appendingPathComponent("Contents/MacOS/OpenHoot")
     let polish = app.appendingPathComponent("Contents/MacOS/OpenHootPolish")
+    let agent = app.appendingPathComponent("Contents/MacOS/agent-desktop")
+    let agentHelper = app.appendingPathComponent("Contents/MacOS/agent-desktop-macos-helper")
     let framework = app.appendingPathComponent("Contents/Frameworks/Sparkle.framework")
     let version = framework.appendingPathComponent("Versions/B")
     for directory in [framework, version] {
@@ -105,7 +109,7 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     let updater = version.appendingPathComponent("Updater.app")
     let autoupdate = version.appendingPathComponent("Autoupdate")
     for binary in [
-        appBinary, core, polish, version.appendingPathComponent("Sparkle"), autoupdate,
+        appBinary, core, polish, agent, agentHelper, version.appendingPathComponent("Sparkle"), autoupdate,
         updater.appendingPathComponent("Contents/MacOS/Updater"),
     ] {
         let actual = try run("/usr/bin/lipo", ["-archs", binary.path])
@@ -115,8 +119,13 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     }
     _ = try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
     try signature(app, desktopApp: true)
-    for code in [core, framework, updater, autoupdate] {
+    for code in [core, polish, agent, agentHelper, framework, updater, autoupdate] {
         try signature(code, desktopApp: false)
+    }
+    for binary in [agent, agentHelper] {
+        try require(
+            files.isExecutableFile(atPath: binary.path), "Missing executable bit on \(binary.lastPathComponent)")
+        _ = try run("/usr/bin/codesign", ["--verify", "--strict", binary.path])
     }
     try checkUpdater(app, appBinary: appBinary, arch: arch)
     // Exercise dyld after relocation without opening a window or starting Sparkle.
@@ -174,6 +183,11 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     ]
     for key in ProcessInfo.processInfo.environment.keys { unsetenv(key) }
     for (key, value) in environment { setenv(key, value, 1) }
+    // Only query the relocated CLI version. Running the clipboard helper can affect the user's clipboard.
+    let agentVersion = try run(agent.path, ["--version"])
+    try require(
+        String(decoding: agentVersion, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            == "agent-desktop 1.4.1", "Bundled agent-desktop version mismatch")
     let bundle = try { () throws -> Bundle in
         guard let bundle = Bundle(url: app) else { throw TestFailure("Relocated bundle missing") }
         return bundle

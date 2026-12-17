@@ -1,0 +1,276 @@
+import Darwin
+import Foundation
+
+/// Coordinates are global Quartz points, measured from the top left of the main display.
+package struct SkydivePointerEvent: Sendable {
+    package enum Kind: Sendable { case move, click, typing, scroll, key, working, success, failure, hidden }
+    package let kind: Kind
+    package let point: CGPoint?
+    package let clickCount: Int
+
+    package init(_ kind: Kind, at point: CGPoint? = nil, clickCount: Int = 1) {
+        self.kind = kind
+        self.point = point
+        self.clickCount = kind == .click ? min(3, max(1, clickCount)) : 1
+    }
+}
+
+/// Presentation only. The action still uses its original ref or coordinates and never waits for the overlay.
+@MainActor
+final class SkydivePointerTargets {
+    var onPointer: (@MainActor (SkydivePointerEvent) -> Void)?
+    private(set) var nativePointerVisible = false
+    private var session: String?
+    private var windows = [String: CGRect]()
+    private var points = [String: CGPoint]()
+    private(set) var observation: Task<Void, Never>?
+    private var inFlight = false
+    private var pending: (kind: SkydivePointerEvent.Kind, ref: String, clicks: Int)?
+    private var destination: CGPoint?
+
+    private func clearObservation() {
+        observation?.cancel()
+        observation = nil
+        points.removeAll()
+        pending = nil
+    }
+
+    func reset() {
+        clearObservation()
+        windows.removeAll()
+        inFlight = false
+        destination = nil
+    }
+
+    func close() {
+        reset()
+        session = nil
+        nativePointerVisible = false
+    }
+
+    /// Called when the serialized MCP request starts, after queueing and before writing to stdin.
+    func begin(_ name: String?, arguments: Data) {
+        guard let name, let onPointer, !nativePointerVisible else { return }
+        switch name {
+        case "desktop_snapshot", "desktop_find":
+            clearObservation()
+        case "desktop_list_windows", "desktop_resize_window", "desktop_move_window", "desktop_minimize",
+            "desktop_maximize", "desktop_restore", "desktop_close_app":
+            reset()
+        default: break
+        }
+        inFlight = true
+        let kind: SkydivePointerEvent.Kind
+        switch name {
+        case "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_right_click",
+            "desktop_mouse_down", "desktop_mouse_click", "desktop_select", "desktop_check", "desktop_uncheck",
+            "desktop_toggle", "desktop_expand", "desktop_collapse":
+            kind = .click
+        case "desktop_type", "desktop_set_value", "desktop_clear": kind = .typing
+        case "desktop_press", "desktop_key_down", "desktop_key_up": kind = .key
+        case "desktop_scroll", "desktop_scroll_to", "desktop_mouse_wheel": kind = .scroll
+        case "desktop_hover", "desktop_mouse_move", "desktop_mouse_up", "desktop_focus", "desktop_drag": kind = .move
+        default:
+            onPointer(.init(.working))
+            return
+        }
+        let args = (try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]) ?? [:]
+        let clicks: Int =
+            switch name {
+            case "desktop_double_click": 2
+            case "desktop_triple_click": 3
+            case "desktop_mouse_click": args["count"] as? Int ?? 1
+            default: 1
+            }
+        let ref = args[name == "desktop_drag" ? "from" : "ref_id"] as? String
+        let point: CGPoint?
+        if let ref {
+            point = points[ref]
+            if point == nil, observation != nil { pending = (kind, ref, clicks) }
+        } else if let id = args["window_id"] as? String, let xy = PointerGeometry.xy(args["window_xy"]) {
+            point = PointerGeometry.absolute(xy, in: windows[id])
+        } else if name == "desktop_mouse_wheel" {
+            point = PointerGeometry.point(args)
+        } else {
+            point = PointerGeometry.xy(args[name == "desktop_drag" ? "from_xy" : "xy"])
+        }
+        if name == "desktop_drag" {
+            destination = (args["to"] as? String).flatMap { points[$0] } ?? PointerGeometry.xy(args["to_xy"])
+        }
+        onPointer(.init(kind, at: point, clickCount: clicks))
+    }
+
+    func finish(_ name: String?, result: Data?, home: URL?) {
+        defer {
+            pending = nil
+            inFlight = false
+            destination = nil
+        }
+        guard let name, let result else { return }
+        switch name {
+        case "desktop_session_start", "desktop_cursor_overlay_enable", "desktop_session_end",
+            "desktop_cursor_overlay_disable":
+            guard let data = PointerGeometry.data(result) as? [String: Any] else { return }
+            let id = data["session_id"] as? String
+            if name == "desktop_session_end", session != id { return }
+            reset()
+            session = name == "desktop_session_end" ? nil : id
+            let overlay = data["cursor_overlay"] as? [String: Any]
+            nativePointerVisible = data["rendered"] as? Bool == true && overlay?["enabled"] as? Bool == true
+            if nativePointerVisible { onPointer?(.init(.hidden)) }
+        case "desktop_list_windows" where inFlight:
+            for entry in PointerGeometry.data(result) as? [[String: Any]] ?? [] {
+                guard let id = entry["id"] as? String, entry["visible"] as? Bool != false,
+                    entry["minimized"] as? Bool != true
+                else { continue }
+                windows[id] = PointerGeometry.rect(entry["bounds"])
+            }
+        case "desktop_get" where inFlight:
+            if let data = PointerGeometry.data(result) as? [String: Any], data["live"] as? Bool == true,
+                data["property"] as? String == "bounds", let ref = data["ref"] as? String,
+                let bounds = PointerGeometry.rect(data["value"])
+            {
+                points[ref] = CGPoint(x: bounds.midX, y: bounds.midY)
+            }
+        case "desktop_snapshot", "desktop_find":
+            guard inFlight else { return }
+            // Do not await disk access or tree traversal on the call path, even for a large snapshot.
+            observation = Task.detached(priority: .userInitiated) { [weak self, windows, session] in
+                let geometry = PointerGeometry.points(
+                    result, windows: windows, home: name == "desktop_find" ? home : nil, session: session)
+                await self?.update(geometry)
+            }
+        case "desktop_drag" where inFlight:
+            if let destination { onPointer?(.init(.move, at: destination)) }
+        default: break
+        }
+    }
+
+    private func update(_ geometry: [String: CGPoint]) {
+        guard !Task.isCancelled else { return }
+        points.merge(geometry) { current, _ in current }
+        observation = nil
+        // The action may have started while the lookup was running. Never replay a finished action.
+        if let pending, let point = points[pending.ref] {
+            onPointer?(.init(pending.kind, at: point, clickCount: pending.clicks))
+        }
+    }
+}
+
+enum PointerGeometry {
+    typealias Object = [String: Any]
+
+    static func data(_ result: Data) -> Any? {
+        (try? JSONSerialization.jsonObject(with: result) as? Object)?["data"]
+    }
+
+    static func xy(_ value: Any?) -> CGPoint? {
+        guard let raw = value as? String else { return nil }
+        let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 2, let x = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+            let y = Double(parts[1].trimmingCharacters(in: .whitespaces)), x.isFinite, y.isFinite
+        else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    static func point(_ object: Object) -> CGPoint? {
+        guard let x = object["x"] as? Double, let y = object["y"] as? Double, x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    static func rect(_ value: Any?) -> CGRect? {
+        guard let object = value as? Object, let origin = point(object),
+            let w = object["width"] as? Double, let h = object["height"] as? Double,
+            w > 0, h > 0, (origin.x + w).isFinite, (origin.y + h).isFinite
+        else { return nil }
+        return CGRect(origin: origin, size: CGSize(width: w, height: h))
+    }
+
+    static func absolute(_ local: CGPoint, in frame: CGRect?) -> CGPoint? {
+        guard let frame, local.x >= 0, local.y >= 0, local.x < frame.width, local.y < frame.height else { return nil }
+        return CGPoint(x: frame.minX + local.x, y: frame.minY + local.y)
+    }
+
+    private static func visible(_ node: Object) -> Bool {
+        let role = (node["role"] as? String)?.lowercased() ?? ""
+        let states = node["states"] as? [String] ?? []
+        return !role.contains("secure") && !role.contains("password")
+            && !states.contains { ["secure", "protected", "hidden", "offscreen"].contains($0.lowercased()) }
+    }
+
+    private static func center(_ node: Object, windows: [String: CGRect]) -> CGPoint? {
+        guard let rect = rect(node["bounds"]) else { return nil }
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        switch node["bounds_space"] as? String {
+        case nil, "screen": return center
+        case "window":
+            guard let id = node["source_window_id"] as? String else { return nil }
+            return absolute(center, in: windows[id])
+        default: return nil
+        }
+    }
+
+    static func points(_ result: Data, windows: [String: CGRect], home: URL?, session: String?) -> [String: CGPoint] {
+        guard !Task.isCancelled, let data = data(result) as? Object,
+            data["identity_unproven"] as? Bool != true,
+            let id = data["snapshot_id"] as? String, validID(id)
+        else { return [:] }
+        var points = [String: CGPoint]()
+        var missing = [String: String]()
+        var nodes = data["matches"] as? [Object] ?? []
+        if let root = (data["tree"] ?? data["match"]) as? Object { nodes.append(root) }
+        let prefix = "@\(id):e"
+        while let node = nodes.popLast(), !Task.isCancelled {
+            guard visible(node) else { continue }
+            if let children = node["children"] as? [Object] { nodes.append(contentsOf: children) }
+            guard let ref = node["ref_id"] as? String, ref.hasPrefix(prefix),
+                let index = UInt32(ref.dropFirst(prefix.count)), index > 0,
+                ref == "\(prefix)\(index)"
+            else { continue }
+            if let point = center(node, windows: windows) {
+                points[ref] = point
+            } else if node["bounds"] == nil {
+                missing["@e\(index)"] = ref
+            }
+        }
+        if !missing.isEmpty, let home, !Task.isCancelled,
+            let entries = refMap(home: home, snapshot: id, session: session)
+        {
+            for (key, ref) in missing {
+                guard let entry = entries[key], visible(entry) else { continue }
+                points[ref] = center(entry, windows: windows)
+            }
+        }
+        return points
+    }
+
+    private static func validID(_ id: String) -> Bool {
+        (3...64).contains(id.utf8.count)
+            && id.utf8.allSatisfy {
+                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+            }
+    }
+
+    /// v1.4.1 omits bounds on ref-addressable find matches. Use only that reply's private MCP snapshot.
+    /// Reject links and large files. A missing or changed cache simply leaves the indicator unpositioned.
+    private static func refMap(home: URL, snapshot: String, session: String?) -> [String: Object]? {
+        var path = "snapshots/\(snapshot)/refmap.json"
+        if let session {
+            guard validID(session) else { return nil }
+            path = "sessions/\(session)/" + path
+        }
+        let root = open(home.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard root >= 0 else { return nil }
+        defer { close(root) }
+        let fd = openat(root, path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+            (1...2_097_152).contains(info.st_size),
+            let bytes = try? file.read(upToCount: Int(info.st_size) + 1), bytes.count == info.st_size,
+            let map = try? JSONSerialization.jsonObject(with: bytes) as? Object
+        else { return nil }
+        return map["inner"] as? [String: Object]
+    }
+}

@@ -117,7 +117,9 @@ command_capture() {
       plutil -insert OpenHootEnvironment -string preview "$last/OpenHoot.app/Contents/Info.plist"
       plutil -insert CFBundleIdentifier -string "${BUNDLE_ID_FIXTURE:-ai.adastralab.openhoot}" "$last/OpenHoot.app/Contents/Info.plist"
       printf '\317\372\355\376' > "$last/OpenHoot.app/Contents/MacOS/OpenHoot"
-      for arg in Contents/MacOS/OpenHootCore Contents/MacOS/OpenHootPolish ${EXTRA_EXECUTABLE:-}; do
+      for arg in Contents/MacOS/OpenHootCore Contents/MacOS/OpenHootPolish \
+        Contents/MacOS/agent-desktop Contents/MacOS/agent-desktop-macos-helper ${EXTRA_EXECUTABLE:-}; do
+        [ "$arg" != "${MISSING_EXECUTABLE:-}" ] || continue
         cp "$last/OpenHoot.app/Contents/MacOS/OpenHoot" "$last/OpenHoot.app/$arg"
       done
       if [ -n "${ENV_FILE_FIXTURE:-}" ]; then
@@ -168,11 +170,15 @@ test -f "$WORK/dmg/OpenHoot.app/Contents/MacOS/OpenHoot" || fail 'Missing OpenHo
 grep -n '^codesign --force' "$WORK/flow" | sed -E 's/.* ([^ ]+)$/\1/; s|.*/unpacked/||' > "$WORK/sign-order"
 framework=OpenHoot.app/Contents/Frameworks/Sparkle.framework
 printf '%s\n' "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app" "$framework" \
+  OpenHoot.app/Contents/MacOS/agent-desktop-macos-helper OpenHoot.app/Contents/MacOS/agent-desktop \
   OpenHoot.app/Contents/MacOS/OpenHootPolish OpenHoot.app/Contents/MacOS/OpenHootCore OpenHoot.app \
-  | cmp -s - <(sed -n 1,6p "$WORK/sign-order") || fail 'Nested code signing order'
+  | cmp -s - <(sed -n 1,8p "$WORK/sign-order") || fail 'Nested code signing order'
 rm "$WORK/unpacked/$framework/Versions/B/Autoupdate"
 assert_fails sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets-missing" "$WORK/receipts"
 grep -q 'Missing Sparkle component' "$WORK/failure" || fail 'Missing Sparkle updater accepted'
+rm -rf "$WORK/unpacked"
+MISSING_EXECUTABLE=Contents/MacOS/agent-desktop-macos-helper assert_fails sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets-no-helper" "$WORK/receipts"
+grep -q 'two agent-desktop' "$WORK/failure" || fail 'Missing agent-desktop helper accepted'
 rm -rf "$WORK/unpacked"
 STRIP_FAILURE=true assert_fails sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets-strip" "$WORK/receipts"
 grep -q 'Could not strip' "$WORK/failure" || fail 'Strip failure must stop signing'

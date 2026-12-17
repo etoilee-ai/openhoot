@@ -59,10 +59,16 @@ brew install etoilee-ai/tap/openhoot
 
 ## Dictate your first sentence
 
-On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing [recommended models](#speech-models) from Hugging Face. Setup requires [three permissions](docs/guides/usage.md#permissions) even for dictation alone.
+On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing [recommended models](#speech-models) from Hugging Face. Dictation and everyday [Skydive Beta](docs/guides/usage.md#skydive-beta) commands work without Screen Recording permission.
+
+**Skydive Beta is optional and requires Codex.** It recognizes speech locally with Qwen3-ASR-1.7B Q4_K_M and leaves your dictation settings alone. Choose a Codex model under **Command model**. The default is GPT-6.1 Terra · Fast. Skydive can control apps, run shell commands and search the web without confirmation. **Chat history** saves transcripts, replies and tool steps locally by default. [Review access and reasoning settings](docs/guides/usage.md#skydive-beta) before listening.
+
+Under **Screenshots & vision**, **Allow screenshots**, **Live window context** and **Send screenshot previews to Codex** start on. Skydive respects previous opt-outs. Screen capture requires macOS Screen Recording permission. Codex can receive cropped images of the front document while handling a command. With previews off, Codex can still receive text and positions.
+
+**Parallel observation** starts off. A second read-only Codex conversation can analyze the app name, window title and nearby controls. With preview sharing enabled it can compare the finalized request with the same verified crop the main conversation receives. It takes no extra screenshots, receives no audio and uses additional Codex quota.
 
 1. On **Try Dictation**, allow **Microphone** and **Accessibility**.
-2. On **Voice Assistant**, allow **Screen & System Audio Recording**. Choose **Reopen to apply** if prompted.
+2. On **Voice Assistant**, skip screen recording or allow **Screen & System Audio Recording** to use Voice Assistant. Choose **Reopen to apply** if prompted.
 3. To opt out of [usage sharing](#privacy), clear the checkbox. Choose **Set up later** to dictate without a subscription.
 
 <details>

@@ -17,8 +17,8 @@ package enum PracticeAsk: CaseIterable, Hashable, Sendable {
     case screenRecording
 }
 
-/// First launch practices the two shortcuts before presenting offline setup. Only the current
-/// step survives a relaunch. A microphone session and its permission prompts never resume.
+/// First launch keeps the current step and an explicit choice to skip screen recording.
+/// A microphone session and its permission prompts never resume.
 @MainActor @Observable
 package final class OnboardingFlow {
     package enum Step: Int, CaseIterable, Sendable {
@@ -38,9 +38,11 @@ package final class OnboardingFlow {
     package enum Practice: Sendable { case openHootInput, openHootTask }
 
     package static let stepCount = Step.allCases.count
+    package private(set) var deferredScreenRecording = false
     package private(set) var step = 1 {
         didSet {
             guard oldValue != step else { return }
+            if !isLastStep { deferredScreenRecording = false }
             stopPractice()
             cancelPermissionRequest()
             heardVoice = false
@@ -82,12 +84,24 @@ package final class OnboardingFlow {
 
     package init() {}
 
-    package func resume(at savedStep: Int) {
+    package func resume(at savedStep: Int, deferredScreenRecording: Bool = false) {
         step = min(max(1, savedStep), Self.stepCount)
+        self.deferredScreenRecording = isLastStep && deferredScreenRecording
+    }
+
+    package func skipScreenRecording(granted: Set<PracticeAsk>) {
+        guard practice == .openHootTask, asking == nil else { return }
+        reconcile(granted: granted)
+        guard practice == .openHootTask else { return }
+        deferredScreenRecording = !granted.contains(.screenRecording)
+        next(granted: granted)
     }
 
     private func firstMissingStep(granted: Set<PracticeAsk>) -> Step? {
-        Step.allCases.first { !granted.isSuperset(of: $0.permissions) }
+        Step.allCases.first { step in
+            if step == .openHootTask && deferredScreenRecording { return false }
+            return !granted.isSuperset(of: step.permissions)
+        }
     }
 
     /// A completed practice never substitutes for a grant on this or an earlier page.

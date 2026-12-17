@@ -7,6 +7,67 @@ import XCTest
 
 final class CaptureAudioSessionTests: XCTestCase {
     @MainActor
+    func testSkydiveUsesTwentyMillisecondsWithoutMixingRearmedListeners() async throws {
+        let mic = TestMicrophone()
+        let session = AudioInputCoordinator(mic).capture(frameDuration: .skydive)
+        defer { session.stop() }
+        try session.listen(
+            meter: LevelMeter(), onFrame: { _ in XCTFail("Stale frame") },
+            onFailure: { _ in XCTFail("Unexpected failure") })
+        let boundary = try XCTUnwrap(mic.boundary)
+        XCTAssertEqual(boundary.frameDuration, .skydive)
+        var framer = PCMFramer(frameDuration: boundary.frameDuration)
+        let old = boundary.start
+        let oldFrames = framer.append(
+            .init(bytes: Data(repeating: 0x11, count: 3520), level: 1, sampledAt: old, segmentStart: old))
+        XCTAssertEqual(oldFrames.count, 5)
+        for (i, frame) in oldFrames.enumerated() {
+            XCTAssertEqual(frame.sampledAt, old + CMTime(value: Int64(i * 320), timescale: 16000))
+            XCTAssertEqual(frame.bytes.count, 640)
+            mic.emit(frame)
+        }
+
+        var received = [SampledAudioFrame]()
+        try session.listen(
+            meter: LevelMeter(), onFrame: { received.append($0) }, onFailure: { _ in XCTFail("Unexpected failure") })
+        let fresh = boundary.start
+        // A delayed tap can have already framed audio past the handoff timestamp.
+        mic.emit(
+            SampledAudioFrame(bytes: Data(repeating: 0x11, count: 640), sampledAt: fresh, level: 0, segmentStart: old))
+        let half = Data(repeating: 0x22, count: 320)
+        XCTAssertTrue(framer.append(.init(bytes: half, level: 1, sampledAt: fresh, segmentStart: fresh)).isEmpty)
+        XCTAssertTrue(
+            framer.append(.init(bytes: Data(repeating: 0x11, count: 640), level: 1, sampledAt: old, segmentStart: old))
+                .isEmpty)
+        let frames = framer.append(
+            .init(bytes: half, level: 1, sampledAt: fresh + CMTime(value: 1, timescale: 100), segmentStart: fresh))
+        for frame in frames { mic.emit(frame) }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertEqual(received.map(\.bytes), [Data(repeating: 0x22, count: 640)])
+        XCTAssertEqual(received.first?.sampledAt, fresh)
+        XCTAssertEqual(mic.starts, 1)
+    }
+
+    @MainActor
+    func testOrdinaryCapturePracticeAndIdleRepliesKeepTheirHundredMillisecondFrames() throws {
+        let mic = TestMicrophone()
+        let input = AudioInputCoordinator(mic)
+        func check(_ session: CaptureAudioSession?) throws {
+            let session = try XCTUnwrap(session)
+            defer { session.stop() }
+            try session.listen(meter: LevelMeter(), onFrame: { _ in }, onFailure: { _ in })
+            let boundary = try XCTUnwrap(mic.boundary)
+            XCTAssertEqual(boundary.frameDuration, .standard)
+            XCTAssertEqual(boundary.frameDuration.bytes, 3200)
+        }
+        try check(input.capture())
+        try check(input.practice())
+        try check(input.idleReply())
+    }
+
+    @MainActor
     func testFailedStartReleasesItsClaimAndPreservesTheReasonAndText() throws {
         let failure = AudioSourceError(AudioInputError.disconnected, message: AppText("耳机已断开", "Headset unplugged"))
         let mic = TestMicrophone(firstStartFailure: failure)
@@ -74,7 +135,7 @@ final class CaptureAudioSessionTests: XCTestCase {
         let converter = MicrophonePCMConverter(boundary: boundary)
         var framer = PCMFramer()
         func deliver(_ chunk: MicrophonePCMConverter.Chunk) {
-            for frame in framer.append(chunk) { mic.emit(frame.bytes, sampledAt: frame.sampledAt, level: frame.level) }
+            for frame in framer.append(chunk) { mic.emit(frame) }
         }
         let halfFrame = AVAudioFrameCount(Wire.frameBytes / 4)
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: Wire.format, frameCapacity: halfFrame))
@@ -236,7 +297,11 @@ final class TestMicrophone: AudioSource {
         if let failure { throw failure }
     }
     func emit(_ frame: Data, sampledAt: CMTime = AudioSampleBoundary.now, level: Float = 0) {
-        state.withLock { $0.frame }?(SampledAudioFrame(bytes: frame, sampledAt: sampledAt, level: level))
+        let start = state.withLock { $0.boundary?.start } ?? .zero
+        emit(SampledAudioFrame(bytes: frame, sampledAt: sampledAt, level: level, segmentStart: start))
+    }
+    func emit(_ frame: SampledAudioFrame) {
+        state.withLock { $0.frame }?(frame)
     }
     func fail(_ problem: AudioSourceError) { state.withLock { $0.failure }?(problem) }
     func stop() {

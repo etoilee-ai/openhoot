@@ -8,6 +8,7 @@ final class TestStream: TranscriptionStream {
     var onTokens: ([SpeechToken]) -> Void = { _ in }
     var onFailure: (CaptureProblem) -> Void = { _ in }
     var onReady: () -> Void = {}
+    var onAudioProcessed: (Int) -> Void = { _ in }
     var recognitionTime: Duration?
     var autoReady = true
     var stopFailure: CaptureProblem?

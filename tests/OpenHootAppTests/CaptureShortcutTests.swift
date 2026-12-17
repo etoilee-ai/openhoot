@@ -660,7 +660,7 @@ struct IndependentShortcutTests {
         let name = "openhoot-hardware-fn-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let monitor = HotkeyMonitor(defaults: defaults)
+        let monitor = HotkeyMonitor(defaults: defaults) { (0, false) }
         monitor.start()
         monitor.beginRecording(for: .openHootInput)
         let start = ProcessInfo.processInfo.systemUptime + 1
@@ -689,7 +689,7 @@ struct IndependentShortcutTests {
             let name = "openhoot-double-fn-\(UUID())"
             let defaults = try #require(UserDefaults(suiteName: name))
             defer { defaults.removePersistentDomain(forName: name) }
-            let monitor = HotkeyMonitor(defaults: defaults)
+            let monitor = HotkeyMonitor(defaults: defaults) { (0, false) }
             monitor.start()
             monitor.beginRecording(for: purpose)
             let start = ProcessInfo.processInfo.systemUptime + 1
@@ -743,7 +743,7 @@ struct IndependentShortcutTests {
         defer { defaults.removePersistentDomain(forName: name) }
         let fn = CaptureShortcut.modifierTap(keyCode: FunctionKey.code)
         CaptureShortcuts(openHootInput: fn.doubleTap, openHootTask: fn).save(in: defaults)
-        let monitor = HotkeyMonitor(defaults: defaults)
+        let monitor = HotkeyMonitor(defaults: defaults) { (0, false) }
         monitor.start()
         var actions: [ShortcutGesture.Use] = []
         var gesture = ShortcutGesture()
@@ -797,7 +797,7 @@ struct IndependentShortcutTests {
         let name = "openhoot-double-combo-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let monitor = HotkeyMonitor(defaults: defaults)
+        let monitor = HotkeyMonitor(defaults: defaults) { (0, false) }
         monitor.start()
         monitor.beginRecording(for: .openHootTask)
         for (index, type) in [NSEvent.EventType.keyDown, .keyUp, .keyDown, .keyUp].enumerated() {
@@ -818,7 +818,7 @@ struct IndependentShortcutTests {
         let name = "openhoot-fn-joined-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let monitor = HotkeyMonitor(defaults: defaults)
+        let monitor = HotkeyMonitor(defaults: defaults) { (0, false) }
         try monitor.switchTo(.modifierTap(keyCode: FunctionKey.code), for: .openHootInput)
         monitor.start()
         var events: [ShortcutPress] = []

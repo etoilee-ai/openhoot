@@ -1,0 +1,186 @@
+import Foundation
+import Testing
+
+@testable import OpenHootDesktop
+
+@MainActor
+struct SkydivePointerEventTests {
+    private func reply(_ payload: String) -> Data {
+        Data(#"{"ok":true,"command":"test","data":\#(payload)}"#.utf8)
+    }
+
+    @Test func translatesWindowCoordinatesAndInvalidatesMovedWindows() {
+        let targets = SkydivePointerTargets()
+        var events = [SkydivePointerEvent]()
+        targets.onPointer = { events.append($0) }
+        targets.begin("desktop_list_windows", arguments: Data())
+        targets.finish(
+            "desktop_list_windows",
+            result: reply(
+                """
+                [
+                  {"id":"w-1","visible":true,"bounds":{"x":-420,"y":-30,"width":250,"height":180}},
+                  {"id":"w-2","minimized":true,"bounds":{"x":30,"y":30,"width":100,"height":40}}
+                ]
+                """), home: nil)
+        func click(_ id: String, _ xy: String) -> CGPoint? {
+            targets.begin("desktop_mouse_click", arguments: Data(#"{"window_id":"\#(id)","window_xy":"\#(xy)"}"#.utf8))
+            targets.finish("desktop_mouse_click", result: nil, home: nil)
+            return events.last?.point
+        }
+        #expect(events.last?.kind == .working)
+        #expect(click("w-1", "32.5, 55") == CGPoint(x: -387.5, y: 25))
+        #expect(events.last?.kind == .click)
+        #expect(click("w-1", "250,0") == nil)
+        #expect(click("w-2", "10,10") == nil)
+        #expect(click("w-3", "10,10") == nil)
+        targets.begin("desktop_move_window", arguments: Data())
+        targets.finish("desktop_move_window", result: nil, home: nil)
+        #expect(click("w-1", "32.5,55") == nil)
+    }
+
+    @Test func rendersOnlyGlobalPointsFromValidLatestRefs() async {
+        let targets = SkydivePointerTargets()
+        var events = [SkydivePointerEvent]()
+        targets.onPointer = { events.append($0) }
+        let result = reply(
+            """
+            {"snapshot_id":"test","tree":{"role":"window","children":[
+             {"ref_id":"@test:e1","bounds":{"x":-10,"y":30,"width":10,"height":20}},
+             {"ref_id":"@other:e2","bounds":{"x":9,"y":3,"width":5,"height":6}},
+             {"states":["hidden"],"children":[{"ref_id":"@test:e3","bounds":{"x":9,"y":3,"width":5,"height":6}}]},
+             {"ref_id":"@test:e4","role":"SecureTextField","bounds":{"x":1,"y":2,"width":3,"height":4}}
+            ]}}
+            """)
+        targets.begin("desktop_snapshot", arguments: Data())
+        targets.finish("desktop_snapshot", result: result, home: nil)
+        await targets.observation?.value
+        func click(_ ref: String) -> CGPoint? {
+            targets.begin("desktop_click", arguments: Data(#"{"ref_id":"\#(ref)"}"#.utf8))
+            targets.finish("desktop_click", result: nil, home: nil)
+            return events.last?.point
+        }
+        #expect(click("@test:e1") == CGPoint(x: -5, y: 40))
+        #expect(click("@other:e2") == nil)
+        #expect(click("@test:e3") == nil)
+        #expect(click("@test:e4") == nil)
+        targets.begin("desktop_find", arguments: Data())
+        targets.finish("desktop_find", result: nil, home: nil)
+        #expect(click("@test:e1") == nil)
+        targets.begin("desktop_snapshot", arguments: Data())
+        targets.finish("desktop_snapshot", result: result, home: nil)
+        let stale = targets.observation
+        targets.reset()
+        await stale?.value
+        #expect(click("@test:e1") == nil)
+    }
+
+    @Test func supplementsOnlyReturnedFindRefsWithoutFollowingLinksOrReplayingActions() async throws {
+        let targets = SkydivePointerTargets()
+        var events = [SkydivePointerEvent]()
+        targets.onPointer = { events.append($0) }
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let directory = home.appending(path: "snapshots/observed")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: home) }
+        let data = Data(
+            """
+            {"inner":{"@e1":{"bounds":{"x":-400,"y":2,"width":50,"height":12}},
+                      "@e2":{"bounds":{"x":110,"y":2,"width":50,"height":12}}}}
+            """.utf8)
+        try data.write(to: directory.appending(path: "refmap.json"))
+        try files.createSymbolicLink(at: home.appending(path: "snapshots/linked"), withDestinationURL: directory)
+        func find(_ id: String) {
+            targets.begin("desktop_find", arguments: Data())
+            targets.finish(
+                "desktop_find",
+                result: reply(
+                    """
+                    {"snapshot_id":"\(id)","matches":[{"ref_id":"@\(id):e1"}]}
+                    """), home: home)
+        }
+        find("observed")
+        let args = Data(#"{"ref_id":"@observed:e1"}"#.utf8)
+        targets.begin("desktop_click", arguments: args)
+        #expect(events.last?.point == nil)
+        await targets.observation?.value
+        #expect(events.last?.kind == .click)
+        #expect(events.last?.point == CGPoint(x: -375, y: 8))
+        targets.finish("desktop_click", result: nil, home: nil)
+        targets.begin("desktop_click", arguments: Data(#"{"ref_id":"@observed:e2"}"#.utf8))
+        #expect(events.last?.point == nil)
+        targets.finish("desktop_click", result: nil, home: nil)
+        find("linked")
+        await targets.observation?.value
+        targets.begin("desktop_click", arguments: Data(#"{"ref_id":"@linked:e1"}"#.utf8))
+        #expect(events.last?.point == nil)
+        targets.finish("desktop_click", result: nil, home: nil)
+        find("observed")
+        targets.begin("desktop_click", arguments: args)
+        targets.finish("desktop_click", result: nil, home: nil)
+        let count = events.count
+        await targets.observation?.value
+        #expect(events.count == count)
+    }
+
+    @Test func handlesMouseDragTypingAndKeyStates() {
+        let targets = SkydivePointerTargets()
+        var events = [SkydivePointerEvent]()
+        targets.onPointer = { events.append($0) }
+        func send(_ name: String, _ args: String) {
+            targets.begin(name, arguments: Data(args.utf8))
+            targets.finish(name, result: reply("{}"), home: nil)
+        }
+        send("desktop_mouse_move", #"{"xy":"-25,40"}"#)
+        send("desktop_mouse_wheel", #"{"x":1,"y":2,"dy":10}"#)
+        send("desktop_drag", #"{"from_xy":"0,0","to_xy":"8,8"}"#)
+        send("desktop_type", #"{"text":"local draft"}"#)
+        send("desktop_press", #"{"combo":"Return"}"#)
+        send("desktop_mouse_click", #"{"xy":"nan,1"}"#)
+        #expect(events.map(\.kind) == [.move, .scroll, .move, .move, .typing, .key, .click])
+        #expect(
+            events.compactMap(\.point) == [
+                CGPoint(x: -25, y: 40), CGPoint(x: 1, y: 2), .zero, CGPoint(x: 8, y: 8),
+            ])
+    }
+
+    @Test func oneToolEventCarriesTheRequestedNumberOfVisualTaps() {
+        let targets = SkydivePointerTargets()
+        var clicks = [Int]()
+        targets.onPointer = { clicks.append($0.clickCount) }
+        for name in ["desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_mouse_click"] {
+            targets.begin(name, arguments: Data(#"{"xy":"220,40","count":2}"#.utf8))
+            targets.finish(name, result: reply("{}"), home: nil)
+        }
+        #expect(clicks == [1, 2, 3, 2])
+    }
+
+    @Test func suppressesCustomPointerOnlyWhenNativeOverlayIsRendered() {
+        let targets = SkydivePointerTargets()
+        var events = [SkydivePointerEvent]()
+        targets.onPointer = { events.append($0) }
+        func toggle(_ enabled: Bool, rendered: Bool) {
+            let name = enabled ? "desktop_cursor_overlay_enable" : "desktop_cursor_overlay_disable"
+            targets.begin(name, arguments: Data())
+            targets.finish(
+                name,
+                result: reply(
+                    """
+                    {"session_id":"session","rendered":\(rendered),"cursor_overlay":{"enabled":\(enabled)}}
+                    """), home: nil)
+        }
+        toggle(true, rendered: false)
+        #expect(!targets.nativePointerVisible)
+        toggle(true, rendered: true)
+        targets.reset()
+        #expect(targets.nativePointerVisible)
+        targets.begin("desktop_snapshot", arguments: Data())
+        #expect(events.last?.kind == .hidden)
+        toggle(false, rendered: false)
+        targets.begin("desktop_snapshot", arguments: Data())
+        #expect(events.last?.kind == .working)
+        targets.close()
+        #expect(!targets.nativePointerVisible)
+    }
+}

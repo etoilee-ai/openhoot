@@ -7,7 +7,7 @@ import OpenHootTelemetry
 /// 16 kHz mono s16le, the contract's audio format.
 package enum Wire {
     package static let sampleRate = 16_000.0
-    package static let frameBytes = 3_200  // 100 ms
+    package static let frameBytes = AudioFrameDuration.standard.bytes  // 100 ms
     package static let format = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true)!
 }
@@ -239,7 +239,7 @@ package final class MicrophoneSource: AudioSource, @unchecked Sendable {
         let selected = try AudioInputHardware.snapshot().selectedDevice(uid: deviceUID)
         let generation = recovery.replaceEngine()
         forcedRebuild = false
-        framer = PCMFramer()
+        framer = PCMFramer(frameDuration: sampleBoundary.frameDuration)
         let onChunk: @Sendable (MicrophonePCMConverter.Chunk) -> Void = { [weak self] chunk in
             self?.queue.async { [weak self] in self?.receive(chunk, generation: generation) }
         }
@@ -410,15 +410,17 @@ package final class ToneSource: AudioSource, @unchecked Sendable {
         queue.sync {
             sampleIndex = 0
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now(), repeating: .milliseconds(100))
+            let duration = boundary.frameDuration
+            timer.schedule(deadline: .now(), repeating: .milliseconds(duration.rawValue))
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
+                let segmentStart = boundary.start
                 let sampledAt = AudioSampleBoundary.now
-                let samples = self.nextSamples()
+                let samples = self.nextSamples(count: duration.bytes / 2)
                 let level = samples.withUnsafeBufferPointer { LevelMeter.normalized(rms: LevelMeter.rms($0)) }
                 let bytes = samples.withUnsafeBufferPointer { Data(buffer: $0) }
                 meter.record(bytes, level: level)
-                onFrame(SampledAudioFrame(bytes: bytes, sampledAt: sampledAt, level: level))
+                onFrame(SampledAudioFrame(bytes: bytes, sampledAt: sampledAt, level: level, segmentStart: segmentStart))
             }
             timer.resume()
             self.timer = timer
@@ -432,8 +434,7 @@ package final class ToneSource: AudioSource, @unchecked Sendable {
         }
     }
 
-    private func nextSamples() -> [Int16] {
-        let count = Wire.frameBytes / 2
+    private func nextSamples(count: Int) -> [Int16] {
         let samples = (0..<count).map { offset -> Int16 in
             let time = Double(sampleIndex + offset) / Wire.sampleRate
             let phrase = sin(2 * .pi * 0.22 * time) > -0.3 ? 1.0 : 0

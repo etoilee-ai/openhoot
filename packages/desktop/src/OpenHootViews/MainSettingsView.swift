@@ -18,12 +18,11 @@ package struct MainSettingsView: View {
     package let launchAtLogin: LaunchAtLoginModel
     package let openPage: (SettingsPage) -> Void
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
-    @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
     /// The chosen language; none follows the system, as before the person chooses (owner 2026-12-04).
     @AppStorage(AppPreferences.languageKey) private var chosenLanguage: String?
 
-    private var captureBusy: Bool { model.capturing || model.core.capture != .off }
+    private var captureBusy: Bool { model.skydive.active || model.capturing || model.core.capture != .off }
 
     /// The language in use: the chosen one, else the system's.
     private var language: AppLanguage {
@@ -37,12 +36,7 @@ package struct MainSettingsView: View {
                 SettingsDivider()
                 shortcut(.openHootTask)
                 SettingsDivider()
-                row(L10n.text("麦克风", "Microphone"), description: microphoneDescription) {
-                    MainMenuPicker(
-                        L10n.text("麦克风", "Microphone"), options: microphoneOptions,
-                        selection: $microphoneUID
-                    ).disabled(captureBusy)
-                }
+                MicrophoneSettingsRow(inputDevices: inputDevices, captureBusy: captureBusy)
                 SettingsDivider()
                 let systemAudioTitle = L10n.text("语音输入时录制系统音频", "Include system audio in dictation")
                 row(
@@ -202,6 +196,37 @@ package struct MainSettingsView: View {
         }
     }
 
+    private func buildField(_ chinese: String, _ english: String, _ value: String?) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(L10n.text(chinese, english)).foregroundStyle(MainTheme.muted)
+                .frame(width: 120, alignment: .leading)
+            Text(value ?? L10n.text("不可用", "Unavailable"))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func row<Control: View>(
+        _ title: String, description: String? = nil, warning: Bool = false,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        SettingsControlRow(title, description: description, warning: warning, control: control)
+    }
+}
+
+struct MicrophoneSettingsRow: View {
+    let inputDevices: AudioInputDevices
+    let captureBusy: Bool
+    @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
+
+    var body: some View {
+        SettingsControlRow(L10n.text("麦克风", "Microphone"), description: microphoneDescription) {
+            MainMenuPicker(
+                L10n.text("麦克风", "Microphone"), options: microphoneOptions,
+                selection: $microphoneUID
+            ).disabled(captureBusy)
+        }
+    }
+
     /// "Follow system", every connected input, and the chosen one while it is disconnected.
     private var microphoneOptions: [MainMenuPicker<String>.Option] {
         var options: [MainMenuPicker<String>.Option] = [
@@ -234,37 +259,22 @@ package struct MainSettingsView: View {
         return selection
             + L10n.text("。使用蓝牙耳机麦克风时，播放音质可能下降。", ". Using a Bluetooth headset microphone can reduce playback quality.")
     }
-
-    private func buildField(_ chinese: String, _ english: String, _ value: String?) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(L10n.text(chinese, english)).foregroundStyle(MainTheme.muted)
-                .frame(width: 120, alignment: .leading)
-            Text(value ?? L10n.text("不可用", "Unavailable"))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func row<Control: View>(
-        _ title: String, description: String? = nil, warning: Bool = false,
-        @ViewBuilder control: () -> Control
-    ) -> some View {
-        SettingsControlRow(title, description: description, warning: warning, control: control)
-    }
 }
 
 struct SettingsBreadcrumb: View {
+    var parent: MainSection = .settings
     let title: String
     let back: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            Button(SettingsPage.main.title, action: back).buttonStyle(.plain).foregroundStyle(MainTheme.muted)
+            Button(parent.title, action: back).buttonStyle(.plain).foregroundStyle(MainTheme.muted)
+                .accessibilityIdentifier("breadcrumb.\(parent.rawValue)")
             Image(systemName: "chevron.forward").font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(MainTheme.muted).accessibilityHidden(true)
             Text(title)
         }
         .font(.system(size: 13, weight: .medium))
-        .padding(.bottom, 8)
     }
 }
 

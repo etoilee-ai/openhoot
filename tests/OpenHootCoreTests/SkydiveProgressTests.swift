@@ -1,0 +1,311 @@
+import Foundation
+import OpenHootContracts
+import XCTest
+
+@testable import OpenHootApplication
+
+final class SkydiveProgressTests: XCTestCase {
+    private let click = SkydiveAction(
+        target: "desktop_click", arguments: Data(#"{"ref_id":"@s1:e7"}"#.utf8))
+    private let next = SkydiveAction(
+        target: "desktop_click", arguments: Data(#"{"ref_id":"@s2:e8"}"#.utf8))
+    private let snapshot = SkydiveAction(target: "desktop_snapshot")
+
+    func testOnlyNewResultEvidenceCanSettleAReviewAndNoReviewCanReleaseAnUncertainWrite() {
+        var progress = SkydiveProgress()
+        let gap = SkydiveObservation.Assessment(
+            criterion: "Entry visible", verdict: .unknown, description: "", missingEvidence: "Row not visible")
+        let met = SkydiveObservation.Assessment(
+            criterion: "Entry visible", verdict: .met, description: "Row visible", missingEvidence: "")
+        _ = progress.record(snapshot, result: .verified("@s1:e1 group"), context: nil)
+        _ = progress.recordPreview(123, canReview: true)
+        progress.consider(gap)
+        progress.consider(met)
+        _ = progress.record(snapshot, result: .verified("@s2:e2 group"), context: nil)
+        _ = progress.recordPreview(123, canReview: true)
+        _ = progress.recordPreview(456, canReview: false)
+        XCTAssertTrue(progress.reviewPending)
+        _ = progress.record(snapshot, result: .verified("@s3:e3 row"), context: nil)
+        XCTAssertFalse(progress.needsResultCheck)
+        progress.consider(gap)
+        progress.acceptedCorrection()
+        XCTAssertFalse(progress.reviewPending)
+        _ = progress.record(click, result: .uncertain("Connection lost"), context: nil)
+        progress.consider(met)
+        XCTAssertTrue(progress.readOnly)
+        XCTAssertNotNil(progress.refusal(next))
+    }
+
+    func testRefreshingReferencesCannotReplayAPartialOrReconciledInsertion() throws {
+        let focus = SkydiveScreenContext(id: UUID(), app: "Fixture", focus: "text_field")
+        let first = SkydiveAction(target: "desktop_type", arguments: Data(#"{"ref_id":"@old:e1","text":"abc"}"#.utf8))
+        let fresh = SkydiveAction(target: "desktop_type", arguments: Data(#"{"ref_id":"@new:e8","text":"abc"}"#.utf8))
+        let steps = #"[{"command":"type","args":{"ref_id":"@new:e8","text":"abc"}}]"#
+        let batch = SkydiveAction(
+            target: "desktop_batch", arguments: try JSONEncoder().encode(["commands_json": steps]))
+        for receipt in [SkydiveOutcome.partialInput(confirmed: 1, requested: 3), .uncertain("No receipt")] {
+            var progress = SkydiveProgress()
+            XCTAssertNil(progress.refusal(first, context: focus.id))
+            _ = progress.record(first, result: receipt, context: focus)
+            _ = progress.record(snapshot, result: .verified("@new:e8 textfield"), context: focus)
+            XCTAssertTrue(progress.needsResultCheck)
+            if progress.readOnly {
+                _ = progress.record(snapshot, result: .inputObserved("@new:e8 textfield"), context: focus)
+                XCTAssertFalse(progress.needsResultCheck)
+            }
+            XCTAssertNotNil(progress.refusal(fresh, context: focus.id))
+            XCTAssertNotNil(progress.refusal(batch, context: focus.id))
+            XCTAssertNil(progress.refusal(fresh, context: UUID()))
+        }
+    }
+
+    func testOnlyAnAttestedSnapshotAtTheOriginalFocusCanResolveUncertainTyping() {
+        let type = SkydiveAction(target: "desktop_type", arguments: Data(#"{"ref_id":"@old:e3","text":"abc"}"#.utf8))
+        let original = SkydiveScreenContext(id: UUID(), app: "Fixture", focus: "text_field")
+        let other = SkydiveScreenContext(id: UUID(), app: "Fixture", focus: "text_field")
+        let label = "@new:e1 textfield [value matches last input]"
+        for action in [type, click, SkydiveAction(target: "desktop_batch")] {
+            var progress = SkydiveProgress()
+            XCTAssertNil(progress.refusal(action))
+            _ = progress.record(action, result: .uncertain("Timeout"), context: original)
+            _ = progress.record(snapshot, result: .verified(label), context: original)
+            XCTAssertNotNil(progress.refusal(next))
+            _ = progress.record(snapshot, result: .inputObserved(label), context: other)
+            XCTAssertNotNil(progress.refusal(next))
+            _ = progress.record(.init(target: "desktop_find"), result: .inputObserved(label), context: original)
+            XCTAssertNotNil(progress.refusal(next))
+            _ = progress.record(snapshot, result: .inputObserved(label), context: original)
+            XCTAssertNotNil(progress.refusal(action))
+            XCTAssertEqual(progress.refusal(next) == nil, action == type)
+        }
+    }
+
+    func testReconsiderationRequiresFreshEvidenceToRepeatAndCannotRestoreWriteAccess() {
+        var progress = SkydiveProgress()
+        XCTAssertEqual(progress.nextStage(since: 0), .changeApproach)
+        XCTAssertNil(progress.nextStage(since: 0))
+        progress.rejectedProposal("desktop_click")
+        XCTAssertEqual(progress.nextStage(since: 0), .advance)
+        progress.rejectedProposal("desktop_click")
+        XCTAssertEqual(progress.nextStage(since: 1), .changeApproach)
+        XCTAssertNil(progress.nextStage(since: 1))
+        progress.acceptedCorrection()
+        XCTAssertEqual(progress.nextStage(since: 1), .advance)
+        _ = progress.record(click, result: .uncertain("No acknowledgement"), context: nil)
+        progress.recordNative(123)
+        XCTAssertNil(progress.nextStage(since: 1))
+    }
+
+    func testChangingOnlyReferenceIDsDoesNotCreateProgressOrModifyReplayProtection() throws {
+        for batch in [false, true] {
+            var progress = SkydiveProgress()
+            for (n, name) in ["First", "First", "Second"].enumerated() {
+                let ref = "@s\(n):e8"
+                _ = progress.record(snapshot, result: .verified("\(ref) row \(name)"), context: nil)
+                let arguments =
+                    batch
+                    ? ["commands_json": #"[{"command":"click","args":{"ref_id":"\#(ref)","timeout_ms":\#(n)}}]"#]
+                    : ["ref_id": ref]
+                let action = SkydiveAction(
+                    target: batch ? "desktop_batch" : "desktop_click",
+                    arguments: try JSONEncoder().encode(arguments))
+                XCTAssertNil(progress.refusal(action))
+                _ = progress.record(action, result: .verified("ok"), context: nil)
+                XCTAssertEqual(progress.receiptCount, n < 2 ? 2 : 4)
+                XCTAssertNotNil(progress.refusal(action))
+            }
+        }
+    }
+
+    func testGestureCanRecurAfterAnInterveningInputButNotAfterAReadOrRejectedProposal() {
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(click))
+        _ = progress.record(click, result: .delivered("ok"), context: nil)
+        _ = progress.record(snapshot, result: .verified("controls"), context: nil)
+        XCTAssertNotNil(progress.refusal(click))
+        XCTAssertNil(progress.refusal(next))
+        progress.rejectedBeforeDispatch()
+        XCTAssertNotNil(progress.refusal(click))
+        XCTAssertNil(progress.refusal(next))
+        _ = progress.record(next, result: .verified("ok"), context: nil)
+        XCTAssertNil(progress.refusal(click))
+    }
+
+    func testObservationBatchCanVerifyButCannotSubstituteForAnActionOrRearmARepeatedClick() {
+        var progress = SkydiveProgress()
+        let batch = SkydiveAction(target: "desktop_batch", arguments: Data("{}".utf8))
+        let observation = #"{"status":"no_write","controls":"@s1:e8 row Draft [selected]"}"#
+        XCTAssertNil(progress.refusal(batch))
+        _ = progress.record(batch, result: .verified(observation), context: nil)
+        XCTAssertFalse(progress.acted)
+        XCTAssertTrue(progress.evidence.summary.contains("No action executed"))
+        XCTAssertTrue(progress.evidence.summary.contains("Draft"))
+        XCTAssertNil(progress.refusal(click))
+        _ = progress.record(click, result: .delivered("ok"), context: nil)
+        XCTAssertTrue(progress.needsResultCheck)
+        XCTAssertNil(progress.refusal(batch))
+        _ = progress.record(batch, result: .verified(#"{"status":"no_write"}"#), context: nil)
+        XCTAssertTrue(progress.needsResultCheck)
+        XCTAssertNil(progress.refusal(batch))
+        _ = progress.record(batch, result: .verified(observation), context: nil)
+        XCTAssertFalse(progress.needsResultCheck)
+        XCTAssertNotNil(progress.refusal(click))
+    }
+
+    func testAFrameFromAnOngoingActionCannotCompleteItOrCountAsNewState() {
+        var progress = SkydiveProgress()
+        XCTAssertFalse(progress.recordPreview(1, canReview: true))
+        XCTAssertNil(progress.refusal(click))
+        _ = progress.record(click, result: .delivered("ok"), context: nil)
+        let count = progress.receiptCount
+        XCTAssertFalse(progress.recordPreview(2, canReview: false))
+        XCTAssertTrue(progress.needsResultCheck)
+        XCTAssertTrue(progress.recordPreview(1, canReview: true))
+        XCTAssertFalse(progress.needsResultCheck)
+        XCTAssertEqual(progress.receiptCount, count)
+        XCTAssertFalse(progress.recordPreview(3, canReview: true))
+        XCTAssertEqual(progress.receiptCount, count + 1)
+    }
+
+    func testDistinctInputsCanFollowKnownDeliveryButNotAnIncompleteBatch() {
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(click))
+        _ = progress.record(click, result: .delivered("Dispatched"), context: nil)
+        XCTAssertNotNil(progress.refusal(click))
+        XCTAssertNil(progress.refusal(next))
+        let batch = SkydiveAction(target: "desktop_batch")
+        _ = progress.record(batch, result: .delivered(#"{"status":"partial"}"#), context: nil)
+        XCTAssertNotNil(progress.refusal(.init(target: "desktop_mouse_move")))
+        _ = progress.record(snapshot, result: .verified("Fresh controls"), context: nil)
+        XCTAssertTrue(progress.needsResultCheck)
+        XCTAssertFalse(progress.needsObservation)
+        XCTAssertTrue(progress.prompt(for: .advance, context: nil).contains("only partly ran"))
+        XCTAssertFalse(progress.needsResultCheck)
+        XCTAssertNil(progress.refusal(.init(target: "desktop_mouse_move")))
+    }
+
+    func testPartialFocusRequiresUsefulObservationAndNeverAuthorizesReplay() {
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(click))
+        _ = progress.record(click, result: .focusOnly("Focus verification timed out"), context: nil)
+        XCTAssertNotNil(progress.refusal(next))
+
+        let unrelated = SkydiveAction(target: "desktop_version")
+        XCTAssertNil(progress.refusal(unrelated))
+        _ = progress.record(unrelated, result: .verified("1.0"), context: nil)
+        XCTAssertNotNil(progress.refusal(next))
+        let lookup = SkydiveAction(target: "desktop_find")
+        XCTAssertNil(progress.refusal(lookup))
+        _ = progress.record(lookup, result: .retryableObservation("No match"), context: nil)
+        XCTAssertNotNil(progress.refusal(next))
+
+        XCTAssertNil(progress.refusal(snapshot))
+        _ = progress.record(snapshot, result: .verified("@s2:e8 button Details"), context: nil)
+        let sameClick = SkydiveAction(
+            target: "desktop_click", arguments: Data(#"{"timeout_ms":250,"ref_id":"@s1:e7"}"#.utf8))
+        XCTAssertNotNil(progress.refusal(sameClick))
+        XCTAssertNil(progress.refusal(next))
+        XCTAssertEqual(progress.names, ["desktop_click", "desktop_version", "desktop_find", "desktop_snapshot"])
+    }
+
+    func testInputGeometryIsBoundToTheObservedWindowAndNeverBecomesATargetForFollowUp() {
+        var evidence = SkydiveEvidence()
+        let context = SkydiveScreenContext(id: UUID(), app: "Sample")
+        let drag = SkydiveAction(
+            target: "desktop_drag",
+            arguments: Data(#"{"from_xy":"-8,17","to_xy":"31, 28","text":"private"}"#.utf8))
+        _ = evidence.record(drag, result: .delivered("Dispatched"), context: context)
+        let state = evidence.record(snapshot, result: .verified("Current"), context: context)
+        XCTAssertTrue(state.contains("screen (-8,17) to (31,28)"))
+        XCTAssertFalse(state.contains("private"))
+        XCTAssertFalse(evidence.summary.contains("-8,17"))
+        let changed = evidence.record(snapshot, result: .verified("Another"), context: .init(id: UUID(), app: "Sample"))
+        XCTAssertFalse(changed.contains("-8,17"))
+    }
+
+    func testReceiptDistinguishesImagePixelsFromScreenPoints() {
+        var evidence = SkydiveEvidence()
+        var click = SkydiveAction(
+            target: "desktop_mouse_click", arguments: Data(#"{"xy":"84,97"}"#.utf8))
+        click.frameID = "11335577aaee"
+        let state = evidence.record(click, result: .delivered("Dispatched"), context: nil)
+        XCTAssertTrue(state.contains("previous image pixels (84,97)"))
+        XCTAssertFalse(state.contains("screen (84,97)"))
+        XCTAssertFalse(state.contains("11335577aaee"))
+    }
+
+    func testReadOnlyVerificationSurvivesNewEvidence() {
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(click))
+        _ = progress.record(click, result: .uncertain("Lost acknowledgement"), context: nil)
+        XCTAssertTrue(progress.readOnly)
+        XCTAssertNil(progress.refusal(snapshot))
+        _ = progress.record(snapshot, result: .verified("@s2:e8 button Details"), context: nil)
+        XCTAssertNotNil(progress.refusal(next))
+        XCTAssertNil(progress.refusal(.init(target: "desktop_screenshot")))
+        let save = SkydiveAction(
+            target: "desktop_screenshot", arguments: Data(#"{"output_path":"/tmp/sample.png"}"#.utf8))
+        XCTAssertNotNil(progress.refusal(save))
+        XCTAssertTrue(progress.evidence.summary.contains("delivery uncertain"))
+    }
+
+    func testSnapshotChangesCompareLabelsWithinOneSurfaceAndExpireOldTargets() {
+        var evidence = SkydiveEvidence()
+        let original = SkydiveScreenContext(id: UUID(), app: "Demo")
+        let other = SkydiveScreenContext(id: UUID(), app: "Demo")
+        _ = evidence.record(snapshot, result: .verified("@s1:e7 row Sample"), context: original)
+        let unchanged = evidence.record(snapshot, result: .verified("@s2:e4 row Sample"), context: original)
+        XCTAssertTrue(unchanged.contains("Same visible controls"))
+        let changed = evidence.record(
+            snapshot, result: .verified("@s3:e4 row Sample\n@s3:e5 row Draft [selected]"), context: original)
+        XCTAssertTrue(changed.contains("Newly visible: row Draft"))
+        XCTAssertTrue(evidence.summary.contains("Draft"))
+        let fresh = evidence.record(snapshot, result: .verified("@s4:e1 row Other"), context: other)
+        XCTAssertFalse(fresh.contains("Newly visible"))
+        XCTAssertFalse(evidence.summary.contains("Draft"))
+        XCTAssertFalse(fresh.contains("Draft") || fresh.contains("@s3:"))
+    }
+
+    func testNativeHistoryKeepsBatchSelectionWithoutDuplicatingTheControlTree() {
+        var evidence = SkydiveEvidence()
+        let batch = SkydiveAction(target: "desktop_batch")
+        let report =
+            #"{"completed":2,"total":2,"failed":0,"status":"dispatched","controls":"@s2:e8 row June [selected]\n@s2:e9 button Details"}"#
+        _ = evidence.record(batch, result: .delivered(report), context: nil)
+        XCTAssertTrue(evidence.summary.contains("Observed selection: row June"))
+        XCTAssertFalse(evidence.summary.contains("@s2") || evidence.summary.contains("Details"))
+        let update = evidence.record(next, result: .verified("OK"), context: nil)
+        XCTAssertTrue(update.contains("row June"))
+        XCTAssertFalse(update.contains("desktop_batch"))
+        XCTAssertTrue(evidence.summary.contains("desktop_batch"))
+    }
+
+    func testWorkRemainsAvailableForThreeMinutesWithoutExtendingQuestionWindow() {
+        let then = ContinuousClock.Instant.now - .seconds(60)
+        var dialogue = SkydiveDialogue()
+        dialogue.remember(
+            "Inspect the document", reply: "Which section?", app: "Demo", tools: ["desktop_snapshot"],
+            outcome: "Selected introduction", now: then)
+        XCTAssertFalse(dialogue.hasContext)
+        XCTAssertTrue(dialogue.prompt("Continue", now: then + .seconds(179)).contains("Selected introduction"))
+        XCTAssertEqual(dialogue.prompt("Continue", now: then + .seconds(180)), "Continue")
+        let later = then + .seconds(181)
+        dialogue.remember("Check details", reply: "Which item?", app: "Demo", now: later)
+        XCTAssertFalse(dialogue.prompt("Next", now: later).contains("Selected introduction"))
+        XCTAssertEqual(dialogue.prompt("Next", now: later + .seconds(45)), "Next")
+    }
+
+    func testScreenshotEvidenceIsByteBoundedAndCannotBeReplacedInTransit() {
+        var transfer = SkydiveScreenshotTransfer()
+        let bytes = Data(repeating: 0, count: SkydiveRequest.screenshotChunkBytes)
+        let total = bytes.count + 1
+        let limit = String(repeating: "é", count: 4096)
+        XCTAssertEqual(transfer.append(bytes, offset: 0, total: total, evidence: limit + "x"), .invalid)
+        XCTAssertNil(transfer.evidence)
+        XCTAssertEqual(transfer.append(bytes, offset: 0, total: total, evidence: limit), .incomplete)
+        let tail = Data([1])
+        XCTAssertEqual(transfer.append(tail, offset: bytes.count, total: total, evidence: "changed"), .invalid)
+        XCTAssertEqual(transfer.append(tail, offset: bytes.count, total: total), .complete(bytes + tail))
+        XCTAssertEqual(transfer.evidence, limit)
+    }
+}

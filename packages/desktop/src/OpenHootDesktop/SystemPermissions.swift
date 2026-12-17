@@ -64,11 +64,13 @@ package final class SystemPermissions {
     @ObservationIgnored private let screenRecordingInNewLaunch: @Sendable () -> Bool?
     @ObservationIgnored private let readStatuses: @Sendable () -> [PermissionKind: PermissionStatus]
     @ObservationIgnored private let openURL: (URL) -> Bool
+    @ObservationIgnored private let readFullDiskAccess: @Sendable () -> PermissionProbe.DiskAccess
     @ObservationIgnored private let requestMicrophone: @MainActor () async -> Bool
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     package init(
         openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
+        readFullDiskAccess: @escaping @Sendable () -> PermissionProbe.DiskAccess = PermissionProbe.fullDiskAccess,
         screenRecordingInNewLaunch: @escaping @Sendable () -> Bool? = {
             PermissionProbe.screenRecordingInNewLaunch()
         },
@@ -78,6 +80,7 @@ package final class SystemPermissions {
         self.readStatuses = readStatuses
         self.requestMicrophone = requestMicrophone
         self.openURL = openURL
+        self.readFullDiskAccess = readFullDiskAccess
         self.screenRecordingInNewLaunch = screenRecordingInNewLaunch
         for kind in PermissionKind.allCases { statuses[kind] = .notAsked }
         refresh(checkForReopen: false)
@@ -258,6 +261,16 @@ package final class SystemPermissions {
         settingsVisit += 1
         onSettingsOpened?(kind)
         return true
+    }
+
+    /// macOS manages Full Disk Access. Opening its pane tells us nothing about the grant.
+    package func openFullDiskAccessSettings() -> Bool {
+        openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+    }
+
+    /// Only Skydive's visible permissions row requests this. Keep it out of startup and onboarding.
+    package func fullDiskAccess() async -> PermissionProbe.DiskAccess {
+        await Task.detached(priority: .userInitiated, operation: readFullDiskAccess).value
     }
 
     package func refreshAfterDrag() {

@@ -1,0 +1,116 @@
+import Foundation
+import NaturalLanguage
+
+/// Hold an endpoint only when speech still lacks a clause or argument.
+/// Joining fragments never selects an app, tool or action.
+enum SkydiveContinuation {
+    private static let pauses = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,。.!！?？；;：:、…"))
+
+    static func incomplete(_ instruction: String) -> Bool {
+        let text = instruction.trimmingCharacters(in: pauses)
+        guard !text.isEmpty, text.utf8.count <= 4096, !SkydiveUtterance.isNoise(text) else { return false }
+        // A verb in a literal is data, even if it occurs right at the endpoint.
+        if SkydiveUtterance.needsText(text) { return true }
+        if text.contains(
+            #/(?:输入|键入|就说|内容[是为]|(?i:\b(?:type|input|enter +text|say|saying)\b))[\s，,：:。]*[^\s，,：:。]/#)
+        {
+            return false
+        }
+        if text.contains(#/(?:然后|接着|之后|并且|或者|再|→|->|(?i:\b(?:and|then|or|and then|after that)))$/#) {
+            return true
+        }
+        // A new clause may begin with an object or a preposition instead of an action.
+        let tail = text.replacing(
+            #/^.*(?:然后|接着|之后|并且|或者|→|->|(?i:\b(?:and|then|or)\b)|[，,。；;、])\s*(?=(?:请|帮我|打开|启动|点|按|选择|选中|搜索|查找|给|向|把|将|在|用|输入|键入|就说|内容[是为]|(?i:\b(?:please|type|input|say|send|message|click|press|open|search)\b)))/#,
+            with: ""
+        )
+        let clause = SkydiveUtterance.request(tail).replacing(
+            #/^(?:(?:请|麻烦|能不能|可不可以|可以|能否|能|帮我|替我|你|您|先|再|(?i:(?:(?:can|could|would|will) +you|please|help +me(?: +to)?|first)\b))[\s,，、]*)+/#,
+            with: "")
+        if clause.isEmpty || SkydiveUtterance.needsText(clause) { return true }
+        if clause.wholeMatch(
+            of:
+                #/(?i:(?:(?:open|launch|click(?: +on)?|press|select|find|search(?: +for)?|switch(?: +to)?|go +to)(?: +(?:a|an|the))?|message|send +(?:a +)?(?:message|text)(?: +to)?|send +to|(?:in|on|using|to)))/#
+        ) != nil {
+            return true
+        }
+        if clause.contains(#/^(?i:in|on|using|via) +\S/#) {
+            if clause.contains(#/(?i: +(?:open|click|press|select|search|find|type|send|message) +\S)/#) {
+                return false
+            }
+            return lacksPredicate(clause, language: .english)
+        }
+        let phrase = clause.filter { !$0.isWhitespace }
+        if phrase.wholeMatch(
+            of:
+                #/(?:打开|启动|切换到?|切到|唤起|点击|点|按下|按|选择|选中|搜索|搜|查找)(?:一下)?|(?:发(?:送)?(?:一?[个条])?(?:消息|信息)?给|发(?:送)?(?:一?[个条])?(?:消息|信息))|把|将|给|向|在|用|通过/#
+        ) != nil {
+            return true
+        }
+        if phrase.contains(#/^(?:打开|启动|切换到|在|用|通过).+?发(?:送)?(?:一?[个条])?(?:消息|信息)?给$/#) { return true }
+        if phrase.contains(#/^(?:打开|启动|切换到|在|用|通过).+?(?:给|向)/#),
+            !phrase.contains(#/发(?:送)?(?:一?[个条])?(?:消息|信息)?给./#),
+            let start = phrase.lastIndex(where: { $0 == "给" || $0 == "向" })
+        {
+            return unfinishedPhrase(String(phrase[start...]))
+        }
+        guard phrase.contains(#/^(?:把|将|给|向|用|在|通过)/#) else { return false }
+        return unfinishedPhrase(phrase)
+    }
+
+    private static func unfinishedPhrase(_ text: String) -> Bool {
+        if text.contains(#/(?:移动?到|复制到|切换到|保存到|放到|存为|改为|改成|换成|翻译成|发给|发送给|发(?:送)?(?:一?[条个])?)$/#) { return true }
+        if text.contains(#/(?:发(?:送)?(?:一?[条个])?(?:消息|信息)|发给.|(?:移|放|复制|保存)到.|切换到.)/#) { return false }
+        if text.contains(#/^(?:在|用|通过).+(?:里|中|上)(?:搜索|点击|选择|查找|打开)(?:一下)?$/#) { return true }
+        return lacksPredicate(text, language: .simplifiedChinese)
+    }
+
+    /// Only prepositional phrases need the local tagger. A verb inside a Chinese
+    /// relative clause modifies the noun and cannot complete the command.
+    private static func lacksPredicate(_ text: String, language: NLLanguage) -> Bool {
+        let range = text.startIndex..<text.endIndex
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        tagger.string = text
+        tagger.setLanguage(language, range: range)
+        var object = false
+        var predicate = false
+        tagger.enumerateTags(in: range, unit: .word, scheme: .lexicalClass, options: [.omitWhitespace]) { tag, token in
+            guard token.lowerBound != range.lowerBound else { return true }
+            // A relative clause can qualify a noun in a later clause without
+            // erasing an earlier complete action. Missing trailing arguments
+            // and standalone conjunctions have already been handled above.
+            if predicate, tag == .punctuation || tag == .conjunction { return false }
+            if text[token] == "的" {
+                object = false
+                predicate = false
+            } else {
+                if object, tag == .verb, text[token] != "应用" { predicate = true }
+                object = true
+            }
+            return true
+        }
+        return !predicate
+    }
+
+    /// Audio endpoints may repeat a whole command prefix or its last few words.
+    /// Match on words and Han characters, then splice the untouched original strings.
+    static func join(_ prefix: String, _ fragment: String) -> String {
+        let start = prefix.trimmingCharacters(in: pauses)
+        let end = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !start.isEmpty, SkydiveUtterance.isNoise(end) { return prefix }
+        guard !start.isEmpty, !end.isEmpty else { return start + end }
+        let token = #/\p{Han}|[\p{Latin}\p{N}]+|[^\s，,。.!！?？；;：:、…]/#
+        let old = Array(start.matches(of: token).suffix(128))
+        let new = Array(end.matches(of: token).prefix(128))
+        for count in stride(from: min(old.count, new.count), through: 1, by: -1) {
+            let suffix = old.suffix(count)
+            if suffix.elementsEqual(new.prefix(count), by: { $0.output.lowercased() == $1.output.lowercased() }),
+                let first = suffix.first
+            {
+                return start[..<first.range.lowerBound] + end
+            }
+        }
+        let space = start.last?.isASCII == true || end.first?.isASCII == true
+        return start + (space ? " " : "") + end
+    }
+}

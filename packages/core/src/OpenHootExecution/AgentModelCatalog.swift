@@ -40,7 +40,8 @@ enum AgentModelCatalog {
                     .init(
                         id: id, name: row["displayName"] as? String ?? id, efforts: efforts,
                         defaultEffort: row["defaultReasoningEffort"] as? String,
-                        supportsFast: tiers.map { $0.contains("priority") || $0.contains("fast") }))
+                        supportsFast: tiers.map { $0.contains("priority") || $0.contains("fast") },
+                        supportsImages: (row["inputModalities"] as? [String])?.contains("image")))
             }
             if result["nextCursor"] == nil || result["nextCursor"] is NSNull { return (options, defaultModel) }
             guard let next = result["nextCursor"] as? String, !next.isEmpty, cursors.insert(next).inserted else {

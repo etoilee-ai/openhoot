@@ -1,0 +1,307 @@
+import Foundation
+
+/// One native Codex turn can end while its spoken task is still running.
+package enum SkydivePlanResult: Equatable, Sendable {
+    case answer(String)
+    case inProgress(String)
+}
+
+/// The planner finished a valid turn but could not reach the requested state.
+package struct SkydivePlannerBlocked: Error {
+    package let message: String
+    package init(_ message: String) { self.message = message }
+}
+
+/// One immutable choice for preparation, listening and every turn in that session.
+package struct SkydiveCodexSelection: Equatable, Sendable {
+    package static let defaultModel = "gpt-6.1-terra"
+    package let model: String
+    package let effort: SkydiveReasoningEffort
+    package let fast: Bool
+
+    package init(model: String? = nil, effort: SkydiveReasoningEffort = .low, fast: Bool? = nil) {
+        self.model = model ?? Self.defaultModel
+        self.effort = effort
+        self.fast = fast ?? true
+    }
+
+    package var title: String { model == Self.defaultModel ? "GPT-6.1 Terra" : model }
+}
+
+/// Applies to the main Codex thread. Parallel observation prefers low when supported.
+package enum SkydiveReasoningEffort: String, Codable, CaseIterable, Sendable {
+    case low, medium, high, xhigh
+}
+
+/// The WebSocket is authenticated by the parent's private token. These messages are unicast.
+/// An epoch change revokes every outstanding operation while leaving the microphone session alive.
+/// Built-in feedback has an English fallback on the wire. The app localizes it at presentation time.
+package enum SkydiveNotice: String, Sendable {
+    case incompleteScreenshot = "Incomplete screenshot."
+    case unconfirmedFollowUp = "Couldn’t confirm the follow-up. Stopped."
+    case repeatRequest = "Please repeat the full request."
+    case stopped = "Stopped. Still listening."
+    case following = "Following along in this window. Say “stop” to finish."
+    case codexUnavailable = "Codex is unavailable. Check its connection."
+    case failed = "Couldn’t finish the command."
+    case checkingCorrection = "Checking the latest instruction"
+    case checkingResult = "Checking the result against the request"
+    case checkingAction = "Checking what actually ran"
+    case unconfirmedText = "Couldn’t verify the text in the original field. Stopped to avoid typing it twice."
+    case noEvidence = "No new evidence confirmed the requested result."
+    case unconfirmedInput = "Couldn't verify the last input. Stopped without repeating it."
+    case unconfirmedRequirements = "Couldn't verify the latest requirements."
+    case newApproach = "Trying a different approach"
+    case screenshotsOff = "Screenshots are off."
+}
+
+package enum SkydiveRequest: Codable, Sendable {
+    case prepare(
+        UUID, catalog: Data? = nil, screenshots: Bool = false, codexVision: Bool = false,
+        effort: SkydiveReasoningEffort = .low, model: String? = nil, fast: Bool? = nil)
+    case release
+    case start(
+        UUID, catalog: Data? = nil, screenshots: Bool = false, codexVision: Bool = false,
+        codexObserver: Bool = false, effort: SkydiveReasoningEffort = .low, model: String? = nil, fast: Bool? = nil)
+    case vision(UUID, screenshots: Bool)
+    /// Transient front-window observations. A nil value invalidates the previous surface.
+    case context(UUID, epoch: UInt64, value: SkydiveScreenContext?)
+    case audio(UUID, epoch: UInt64, pcm: Data)
+    /// Replace a stalled recognizer without cancelling or replaying a desktop turn.
+    case restartSpeech(UUID, epoch: UInt64)
+    case cancel(UUID, epoch: UInt64)
+    case stop(UUID)
+    case reply(UUID, command: UUID, call: UUID, result: SkydiveOutcome, preview: SkydiveActionPreview? = nil)
+    /// Keep the existing 1 MiB transport limit. Only a pending screenshot call can receive chunks.
+    case screenshotPart(
+        UUID, command: UUID, call: UUID, offset: Int, total: Int, bytes: Data, evidence: String? = nil,
+        workspace: Bool? = nil)
+
+    package static let maximumWorkspaceBytes = 1024 * 1024
+    package static let maximumScreenshotBytes = 16 * 1024 * 1024
+    package static let screenshotChunkBytes = 320 * 1024
+}
+
+package enum SkydiveCodexIssue: String, Error, Sendable, Codable {
+    case installation, signIn, model, isolation, connection
+}
+
+/// Tool lifecycle only. The command, query and output stay inside the Codex thread.
+package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
+    package enum Tool: String, Codable, Sendable {
+        case shell = "Shell"
+        case search = "web_search"
+    }
+    package enum State: String, Codable, Sendable { case started, returned, failed }
+    package let id: UUID
+    package let tool: Tool
+    package let state: State
+
+    package init(id: UUID, tool: Tool, state: State) {
+        self.id = id
+        self.tool = tool
+        self.state = state
+    }
+}
+
+/// Choose history after acquiring the actual planning thread. A warm process
+/// may have exited while the next utterance was being transcribed.
+package typealias SkydivePlanPrompt = @MainActor (_ hasHistory: Bool) throws -> String
+
+/// Only app-server RPCs can request a host operation. Assistant text is never parsed as a tool call.
+package typealias SkydiveHost =
+    @MainActor (_ key: String, _ name: String, _ arguments: Data) async throws -> (
+        text: String, image: Data?, failed: Bool
+    )
+
+/// The process-local signature is for progress detection only. It never reaches the desktop or storage.
+package typealias SkydiveCodexReporter = @MainActor (SkydiveCodexActivity, _ signature: Int?) -> Void
+
+/// Public, ephemeral display updates. Neither variant can dispatch an action.
+package enum SkydiveCodexPreview: Equatable, Sendable {
+    case thinking(String)
+    case reply(String)
+}
+
+package typealias SkydivePreviewHandler = @MainActor (SkydiveCodexPreview) -> Void
+
+package enum SkydiveEvent: Codable, Sendable {
+    case codexActivity(UUID, command: UUID, activity: SkydiveCodexActivity)
+    case codexIssue(UUID, issue: SkydiveCodexIssue?)
+    case prepared(UUID, ready: Bool)
+    case listening(UUID, epoch: UInt64)
+    case audioProgress(UUID, epoch: UInt64)
+    case began(UUID, epoch: UInt64, command: UUID)
+    case transcribing(UUID, epoch: UInt64, text: String)
+    /// One finalized utterance, independent of the command queue and model acknowledgements.
+    case transcribed(UUID, epoch: UInt64, text: String)
+    case speechMissed(UUID, epoch: UInt64)
+    /// Associates accepted speech with a command. Never append this text to the transcript twice.
+    case recognized(UUID, command: UUID, text: String)
+    case inference(UUID, command: UUID, model: String)
+    case thinking(UUID, command: UUID, text: String)
+    case response(UUID, command: UUID, text: String)
+    case busy(UUID, epoch: UInt64)
+    case perform(UUID, command: UUID, call: UUID, action: SkydiveAction)
+    case result(UUID, command: UUID, text: String)
+    case failed(UUID, command: UUID, text: String)
+    case waitingForSpeech(UUID, command: UUID, message: Bool? = nil)
+    package static let continuationSeconds = 12
+    package static let questionSeconds = 45
+    case stopped(UUID, reason: Problem?)
+
+    package enum Problem: String, Codable, Sendable {
+        case busy, speech, codex, unavailable
+    }
+}
+
+package enum SkydiveOutcome: Codable, Sendable, Equatable {
+    case verified(String)
+    case blocked(String)
+    /// No usable observation or a proposal certified as never delivered.
+    /// The planner can reconsider the goal, without replaying a delivered action.
+    case retryableObservation(String)
+    /// The provider confirmed dispatch. The effect is unverified. Never replay it.
+    case delivered(String)
+    /// Only the focus request was dispatched. No physical input started.
+    case focusOnly(String)
+    /// Text echo stopped or the native postcondition failed. Counts are UTF-16 units.
+    /// A missing confirmed count means the editor returned a different value.
+    case partialInput(confirmed: Int?, requested: Int)
+    /// A fresh snapshot verified the requested text in the previously empty, same focused editor.
+    /// The string is the ordinary controls summary, never the editor value.
+    case inputObserved(String)
+    case uncertain(String)
+    case screenshot(Data)
+}
+
+/// A single cropped document frame paired with the operation that observed it.
+package struct SkydiveActionPreview: Codable, Sendable, Equatable {
+    package let png: Data
+    package let context: UUID
+    /// Present only when focus moved inside the same verified document during input.
+    package let inputContext: UUID?
+    package let window: UInt32
+    package let bounds: [Double]
+
+    package let frameID: String?
+    package let pixelBounds: [Int]?
+    /// Relative to the native input receipt. Negative values are mid-action observations.
+    package let captureOffsetMS: Int?
+
+    package init(
+        png: Data, context: UUID, window: UInt32, bounds: [Double],
+        frameID: String? = nil, pixelBounds: [Int]? = nil, captureOffsetMS: Int? = nil, inputContext: UUID? = nil
+    ) {
+        self.inputContext = inputContext
+        self.frameID = frameID
+        self.pixelBounds = pixelBounds
+        self.captureOffsetMS = captureOffsetMS
+        self.png = png
+        self.context = context
+        self.window = window
+        self.bounds = bounds
+    }
+
+    package var valid: Bool {
+        if let frameID {
+            guard Self.validID(frameID), let pixelBounds, pixelBounds.count == 4,
+                pixelBounds.allSatisfy({ (0...1280).contains($0) }),
+                pixelBounds[2] > 0, pixelBounds[3] > 0,
+                pixelBounds[0] + pixelBounds[2] <= 1280, pixelBounds[1] + pixelBounds[3] <= 1280
+            else { return false }
+        } else if pixelBounds != nil {
+            return false
+        }
+        return window != 0 && bounds.count == 4 && bounds.allSatisfy(\.isFinite)
+            && bounds[2] > 0 && bounds[3] > 0 && png.count <= SkydiveRequest.screenshotChunkBytes
+            && png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
+    }
+
+    package static func validID(_ id: String) -> Bool {
+        id.utf8.count == 12 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    package static let pixelTools: Set<String> = [
+        "desktop_mouse_click", "desktop_mouse_move", "desktop_drag", "desktop_batch",
+    ]
+
+    package static let tools: Set<String> = [
+        "desktop_snapshot", "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_drag",
+        "desktop_mouse_click", "desktop_mouse_move", "desktop_mouse_up", "desktop_mouse_wheel", "desktop_scroll",
+        "desktop_batch",
+    ]
+}
+
+/// Native MCP arguments are JSON, never a command-line string.
+package struct SkydiveAction: Codable, Sendable, Equatable {
+    package static func isDesktopTool(_ name: String) -> Bool {
+        name.wholeMatch(of: #/desktop_[a-z0-9_]{1,56}/#) != nil
+    }
+
+    package let target: String
+    /// Only a Codex operation with sharing enabled may request a verified workspace preview.
+    package var prefersWorkspace: Bool?
+    /// Optional preview pixel space. Consumed by the desktop before it calls MCP.
+    package var frameID: String?
+    package let arguments: Data?
+    /// A continuation may type only into the surface that received the input verb.
+    package let focusID: UUID?
+    /// Issued by the session, never by a model. The desktop binds it to one focused window.
+    package let continuousID: UUID?
+    package static let readOnlyTools: Set<String> = [
+        "desktop_snapshot", "desktop_find", "desktop_get", "desktop_is", "desktop_list_apps", "desktop_list_displays",
+        "desktop_list_windows", "desktop_list_surfaces", "desktop_status", "desktop_version", "desktop_skills_list",
+        "desktop_skills_get", "desktop_skills_path", "desktop_wait", "desktop_session_list", "desktop_sandbox_list",
+        "desktop_sandbox_status", "desktop_trace_show",
+    ]
+    package var supportsPreview: Bool {
+        continuousID == nil && SkydiveActionPreview.tools.contains(target)
+    }
+
+    package func acceptsPreview(_ result: SkydiveOutcome) -> Bool {
+        guard supportsPreview else { return false }
+        switch result {
+        case .verified, .delivered: return true
+        default: return false
+        }
+    }
+
+    package static let continuousTools: Set<String> = [
+        "desktop_snapshot", "desktop_get", "desktop_is",
+        "desktop_click", "desktop_type", "desktop_drag", "desktop_scroll_to",
+    ]
+    package init(
+        target: String, arguments: Data? = nil, continuousID: UUID? = nil,
+        focusID: UUID? = nil
+    ) {
+        self.target = target
+        self.arguments = arguments
+        self.focusID = focusID
+        self.continuousID = continuousID
+    }
+
+    /// Codable normally ignores unknown keys. Never reinterpret an old command
+    /// or shortcut as a native operation, even if its target looks like a tool.
+    private enum LegacyKey: CodingKey { case kind }
+
+    package init(from decoder: any Decoder) throws {
+        let legacy = try decoder.container(keyedBy: LegacyKey.self)
+        guard !legacy.contains(.kind) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: legacy, debugDescription: "Legacy Skydive action.")
+        }
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let name = try values.decode(String.self, forKey: .target)
+        guard Self.isDesktopTool(name) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .target, in: values, debugDescription: "Expected an agent-desktop tool.")
+        }
+        target = name
+        arguments = try values.decodeIfPresent(Data.self, forKey: .arguments)
+        continuousID = try values.decodeIfPresent(UUID.self, forKey: .continuousID)
+        focusID = try values.decodeIfPresent(UUID.self, forKey: .focusID)
+        prefersWorkspace = try values.decodeIfPresent(Bool.self, forKey: .prefersWorkspace)
+        frameID = try values.decodeIfPresent(String.self, forKey: .frameID)
+    }
+}

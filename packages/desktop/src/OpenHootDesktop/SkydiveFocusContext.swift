@@ -1,0 +1,255 @@
+import AppKit
+import Carbon.HIToolbox
+
+/// A bounded hint for planning. Editable values are never read.
+@MainActor
+package enum SkydiveFocusContext {
+    // Keep immutable handles on the desktop. CFEqual checks identity without reading
+    // values or modifying the AX messaging timeout on another reader's handles.
+    struct Anchor: @unchecked Sendable, Equatable {
+        let window: AXUIElement
+        let field: AXUIElement
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            CFEqual(lhs.window, rhs.window) && CFEqual(lhs.field, rhs.field)
+        }
+    }
+
+    package struct Info: Sendable, Equatable {
+        package let pid: pid_t
+        package let app: String
+        package let bundle: String?
+        package let title: String?
+        package let focus: String?
+        package let controls: [String]
+        let controlRoles: [String]?
+        package let secure: Bool
+        var anchor: Anchor?
+
+        func sameFocus(as other: Info) -> Bool {
+            pid == other.pid && title == other.title && focus == other.focus
+                && anchor == other.anchor && !secure && !other.secure
+        }
+
+        package init(
+            pid: pid_t, app: String, bundle: String?, title: String? = nil, focus: String? = nil,
+            controls: [String] = [], controlRoles: [String]? = nil, secure: Bool = false
+        ) {
+            self.pid = pid
+            self.app = app
+            self.bundle = bundle
+            self.secure = secure
+            self.title = secure ? nil : Self.brief(title, limit: 96)
+            self.focus = secure ? nil : Self.brief(focus, limit: 72)
+            var labels = [String]()
+            if !secure {
+                for raw in controls {
+                    guard let label = Self.brief(raw), !labels.contains(label) else { continue }
+                    labels.append(label)
+                    if labels.count == 10 { break }
+                }
+            }
+            self.controls = labels
+            self.controlRoles =
+                !secure && labels == controls && controlRoles?.count == labels.count ? controlRoles : nil
+        }
+
+        static func brief(_ raw: String?, limit: Int = 48) -> String? {
+            guard let raw, raw.utf8.count <= 4 * limit else { return nil }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= limit,
+                text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+            else { return nil }
+            return text
+        }
+
+        // Some document windows only expose AXDocument. Use the local filename
+        // without resolving the URL or opening anything on disk.
+        static func windowTitle(_ title: String?, document: String?) -> String? {
+            if let title = brief(title, limit: 96) { return title }
+            guard let document, document.utf8.count <= 2048,
+                let url = URL(string: document), url.isFileURL, (url.host ?? "").isEmpty,
+                url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                !url.hasDirectoryPath, let leaf = brief(url.lastPathComponent, limit: 96),
+                !leaf.hasPrefix("."), !leaf.contains("/"), !leaf.contains("@")
+            else { return nil }
+            return leaf
+        }
+
+        func validated(front: pid_t?, trusted: Bool, secureInput: Bool) -> Self? {
+            guard pid > 0, pid != getpid(), front == pid else { return nil }
+            if trusted && !secureInput { return self }
+            return Self(pid: pid, app: app, bundle: bundle, secure: secure || secureInput)
+        }
+    }
+
+    package static func read(includeNearby: Bool) async -> Info? {
+        guard !Task.isCancelled, let front = NSWorkspace.shared.frontmostApplication, front.isActive,
+            !front.isTerminated, front.processIdentifier != getpid(),
+            let name = front.localizedName ?? front.bundleIdentifier
+        else { return nil }
+        let app = Info(
+            pid: front.processIdentifier, app: name, bundle: front.bundleIdentifier,
+            secure: IsSecureEventInputEnabled())
+        guard !app.secure, AXIsProcessTrusted() else { return app }
+        let reader = Reader(app: app, deadline: .now + .milliseconds(80))
+        let job = Task.detached(priority: .userInitiated) { reader.read(includeNearby: includeNearby) }
+        let result = await withTaskCancellationHandler {
+            await job.value
+        } onCancel: {
+            job.cancel()
+        }
+        guard !Task.isCancelled, front.isActive, !front.isTerminated else { return nil }
+        return result?.validated(
+            front: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            trusted: AXIsProcessTrusted(), secureInput: IsSecureEventInputEnabled())
+    }
+
+    /// Only query names for actionable roles. Text, rows, descriptions of editors
+    /// and accessibility values can contain the user's document or chat history.
+    struct Role {
+        let kind: String
+        let secure: Bool
+        let hidden: Bool
+        init(_ role: String, subrole: String? = nil, protected: Bool = false, hidden: Bool = false) {
+            let tags = (role + " " + (subrole ?? "")).lowercased()
+            secure = protected || tags.contains("secure") || tags.contains("password")
+            self.hidden = hidden
+            kind =
+                subrole == "AXSearchField" || role == "AXSearchField"
+                ? "search_field" : AppElement.kind(role: role, subrole: subrole)
+        }
+
+        var attributes: [String] {
+            guard !secure, !hidden else { return [] }
+            switch kind {
+            case "button", "tab", "checkbox", "radio", "slider", "menu_item":
+                return [kAXTitleAttribute, kAXDescriptionAttribute]
+            case "search_field", "text_field": return [kAXPlaceholderValueAttribute]
+            default: return []
+            }
+        }
+
+        var container: Bool {
+            !secure && !hidden
+                && ["group", "toolbar", "splitgroup", "scrollarea", "region", "navigation"].contains(kind)
+        }
+    }
+
+    /// A process can return a per-attribute AX error for a remote focused
+    /// element while still supporting the single-attribute query.
+    nonisolated static func focusedElement(in application: AXUIElement, batched: AnyObject) -> AXUIElement? {
+        if CFGetTypeID(batched) == AXUIElementGetTypeID() { return (batched as! AXUIElement) }
+        var field: CFTypeRef?
+        guard !Task.isCancelled,
+            AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &field) == .success,
+            let field, CFGetTypeID(field) == AXUIElementGetTypeID()
+        else { return nil }
+        return (field as! AXUIElement)
+    }
+
+    private struct Reader: Sendable {
+        let app: Info
+        let deadline: ContinuousClock.Instant
+
+        /// Each AX call is separately bounded, including the last focus check.
+        func prepare(_ node: AXUIElement) -> Bool {
+            let remaining = (deadline - .now) / .milliseconds(1)
+            guard !Task.isCancelled, remaining >= 1,
+                AXUIElementSetMessagingTimeout(node, Float(min(remaining, 15) / 1000)) == .success
+            else { return false }
+            var owner: pid_t = 0
+            return AXUIElementGetPid(node, &owner) == .success && owner == app.pid
+        }
+
+        func attributes(_ node: AXUIElement, _ names: [String]) -> [AnyObject]? {
+            var values: CFArray?
+            guard !names.isEmpty, prepare(node),
+                AXUIElementCopyMultipleAttributeValues(node, names as CFArray, [], &values) == .success,
+                let values = values as? [AnyObject], values.count == names.count
+            else { return nil }
+            return values
+        }
+
+        func element(_ raw: AnyObject) -> AXUIElement? {
+            guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            return (raw as! AXUIElement)
+        }
+
+        func role(_ node: AXUIElement) -> Role? {
+            guard
+                let values = attributes(
+                    node,
+                    [kAXRoleAttribute, kAXSubroleAttribute, "AXProtectedContent", "AXHidden", kAXEnabledAttribute]),
+                let role = values[0] as? String
+            else { return nil }
+            return Role(
+                role, subrole: values[1] as? String, protected: values[2] as? Bool == true,
+                hidden: values[3] as? Bool == true || values[4] as? Bool == false)
+        }
+
+        func label(_ node: AXUIElement, role: Role) -> String? {
+            guard let fields = attributes(node, role.attributes) else { return nil }
+            return fields.lazy.compactMap { Info.brief($0 as? String) }.first
+        }
+
+        func children(_ node: AXUIElement) -> [AXUIElement] {
+            var children: CFArray?
+            guard prepare(node),
+                AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, 12, &children) == .success,
+                let children = children as? [AnyObject]
+            else { return [] }
+            return children.compactMap(element)
+        }
+
+        func nearbyLabels(window: AXUIElement, focused: AXUIElement) -> [(label: String, role: String)] {
+            var nearby = [(label: String, role: String)]()
+            var queue = [AXUIElement]()
+            if let parent = attributes(focused, [kAXParentAttribute]).flatMap({ element($0[0]) }),
+                !CFEqual(window, parent), role(parent)?.container == true
+            {
+                queue.append(contentsOf: children(parent))
+            }
+            queue.append(contentsOf: children(window))
+            var index = 0
+            while index < min(queue.count, 28), nearby.count < 10, !Task.isCancelled, .now < deadline {
+                let node = queue[index]
+                index += 1
+                guard !CFEqual(node, focused), let semantic = role(node) else { continue }
+                if semantic.container && queue.count < 28 { queue.append(contentsOf: children(node)) }
+                if let text = label(node, role: semantic), !nearby.contains(where: { $0.label == text }) {
+                    nearby.append((text, semantic.kind))
+                }
+            }
+            return nearby
+        }
+
+        func read(includeNearby: Bool) -> Info? {
+            let origin = AXUIElementCreateApplication(app.pid)
+            let keys = [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]
+            guard let start = attributes(origin, keys), let window = element(start[0]),
+                let focused = SkydiveFocusContext.focusedElement(in: origin, batched: start[1]),
+                let kind = role(focused)
+            else { return app }
+            guard !kind.secure else { return app.validated(front: app.pid, trusted: true, secureInput: true) }
+            let metadata = attributes(window, [kAXTitleAttribute, kAXDocumentAttribute])
+            let title = Info.windowTitle(metadata?[0] as? String, document: metadata?[1] as? String)
+            let focus = [kind.kind, label(focused, role: kind)].compactMap { $0 }.joined(separator: " ")
+            // Reserve time for revalidating the window, field and secure-input
+            // state even when the final node exhausts its AX messaging timeout.
+            let scan = Reader(app: app, deadline: deadline - .milliseconds(25))
+            let nearby = includeNearby ? scan.nearbyLabels(window: window, focused: focused) : []
+            guard let end = attributes(origin, keys) else { return app }
+            guard CFEqual(window, end[0]),
+                let current = SkydiveFocusContext.focusedElement(in: origin, batched: end[1]), CFEqual(focused, current)
+            else { return nil }
+            guard let latest = role(focused), .now <= deadline else { return app }
+            var result = Info(
+                pid: app.pid, app: app.app, bundle: app.bundle, title: title,
+                focus: focus, controls: nearby.map(\.label), controlRoles: nearby.map(\.role), secure: latest.secure)
+            if !result.secure {
+                result.anchor = Anchor(window: window, field: focused)
+            }
+            return result
+        }
+    }
+}

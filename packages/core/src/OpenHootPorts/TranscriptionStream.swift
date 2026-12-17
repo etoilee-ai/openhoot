@@ -21,6 +21,8 @@ package protocol TranscriptionStream: AnyObject {
     var onFailure: (CaptureProblem) -> Void { get set }
     /// The local model is ready to process audio.
     var onReady: () -> Void { get set }
+    /// Number of PCM bytes consumed by the recognizer, including silence.
+    var onAudioProcessed: (Int) -> Void { get set }
     var diagnostics: [String: Any] { get }
     /// Set before start to require this much silence after speech for an endpoint.
     func requireEndpointPause(milliseconds: Int)

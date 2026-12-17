@@ -118,6 +118,15 @@ package actor LocalTranscriptionProvider {
         }
     }
 
+    /// Warm a secondary recognizer without changing the resident dictation preference.
+    package func prepareOnDemand(_ configuration: LocalModelConfiguration) async throws {
+        guard !closed else { throw OpenHootKitError.ended }
+        let ready = try await verified(configuration)
+        try Task.checkCancellation()
+        defer { unloadWhenIdle() }
+        _ = try load(configuration, at: ready.directory, files: ready.files, forCapture: false)
+    }
+
     private func load(
         _ configuration: LocalModelConfiguration, at directory: URL, files: [ModelFileIdentity], forCapture: Bool
     ) throws -> any TranscriptionWeights {
@@ -150,14 +159,14 @@ package actor LocalTranscriptionProvider {
     /// `minimumPauseMS` is the shortest silence that ends an utterance in this session.
     package func start(
         model: LocalSpeechModel, useMetal: Bool, partials: Bool = true, minimumPauseMS: Int = 0,
-        dictationSpeed: LiveTextSpeed? = nil
+        dictationSpeed: LiveTextSpeed? = nil, skydive: Bool = false
     ) async throws -> UUID {
         let ready = try await verified(.init(model, useGPU: useMetal))
         return try open(ready) { recognizer in
             if dictationSpeed == .finalOnly { return FinalOnlyTranscriber(model: model, recognizer: recognizer) }
             return try AudioStreamTranscriber(
                 model: model, recognizer: recognizer, offlinePartials: partials,
-                minimumPauseMS: minimumPauseMS, dictationSpeed: dictationSpeed)
+                minimumPauseMS: minimumPauseMS, dictationSpeed: dictationSpeed, skydive: skydive)
         }
     }
 

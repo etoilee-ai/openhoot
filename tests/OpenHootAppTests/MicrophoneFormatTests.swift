@@ -4,8 +4,16 @@ import Testing
 @testable import OpenHootDesktop
 
 struct MicrophoneFormatTests {
-    @Test(arguments: [24_000.0, 44_100.0])
-    func tapRefreshesCachedOutputAfterARouteChange(rate: Double) throws {
+    @Test func onlySkydiveRequestsShorterNativeBuffers() {
+        #expect(Wire.frameBytes == 3200)
+        for (rate, frames) in [(24_000.0, 480), (44_100.0, 882), (48_000.0, 960)] {
+            #expect(TappedMicrophone.tapBufferSize(for: .standard, sampleRate: rate) == 4800)
+            #expect(TappedMicrophone.tapBufferSize(for: .skydive, sampleRate: rate) == AVAudioFrameCount(frames))
+        }
+    }
+
+    @Test(arguments: [24_000.0, 44_100.0], [AudioFrameDuration.standard, .skydive])
+    func tapRefreshesCachedOutputAfterARouteChange(rate: Double, duration: AudioFrameDuration) throws {
         // Manual rendering never opens a physical microphone. Reproduce a format change between
         // availability validation and tap installation, while output still caches the old rate.
         let engine = AVAudioEngine()
@@ -22,7 +30,7 @@ struct MicrophoneFormatTests {
         #expect(input.inputFormat(forBus: 0).sampleRate == rate)
         #expect(input.outputFormat(forBus: 0).sampleRate == 48_000)
 
-        let applied = try TappedMicrophone.installRecordingTap(on: input) { _, _ in }
+        let applied = try TappedMicrophone.installRecordingTap(on: input, frameDuration: duration) { _, _ in }
         defer { input.removeTap(onBus: 0) }
         // Hardware capture requires matching formats; manual rendering alone would allow
         // this mismatch and hide the -10868 failure seen when starting the real device.

@@ -380,6 +380,28 @@ package enum HotkeyError: AppTextError, Equatable {
 /// Distinguishes this app's Carbon hot key from any other: 'VOIC'.
 private let hotKeySignature: OSType = 0x564F_4943
 
+/// A listening toggle has no hold or double-tap gesture. It cannot share the physical
+/// key of a capture shortcut, even when that shortcut requires two presses.
+struct SkydiveShortcut {
+    static let id: UInt32 = 3
+    static let standard = CaptureShortcut.combination(keyCode: UInt16(kVK_Space), modifiers: [.control, .shift])
+    private var down = false
+
+    static func validate(_ candidate: CaptureShortcut, against shortcuts: CaptureShortcuts) throws(HotkeyError) {
+        guard !ShortcutPurpose.allCases.contains(where: { shortcuts[$0].physical == candidate.physical }) else {
+            throw .duplicateBinding
+        }
+        guard case .combination(let code, let modifiers) = candidate, code != kVK_Escape,
+            !modifiers.intersection([.control, .command, .option, .function]).isEmpty
+        else { throw .unsupportedKey }
+    }
+
+    mutating func toggles(pressed: Bool) -> Bool {
+        defer { down = pressed }
+        return pressed && !down
+    }
+}
+
 /// Monitors the independently chosen dictation and spoken task bindings from any app.
 ///
 /// A modifier tap is watched through modifier changes, which reach a global NSEvent monitor without Input
@@ -392,7 +414,16 @@ package final class HotkeyMonitor {
     package private(set) var titles: [ShortcutPurpose: AppText] = [:]
     package private(set) var problems: [ShortcutPurpose: AppText] = [:]
     package private(set) var recordingPurpose: ShortcutPurpose?
-    package var recording: Bool { recordingPurpose != nil }
+    package var recording: Bool { recordingPurpose != nil || recordingSkydive }
+    package private(set) var recordingSkydive = false
+    package private(set) var skydiveShortcut: CaptureShortcut?
+    package private(set) var skydiveProblem: AppText?
+    package private(set) var skydiveNotice: AppText?
+    package private(set) var skydiveTitle: AppText?
+    @ObservationIgnored package var onSkydivePress: (() -> Void)?
+    @ObservationIgnored private var skydiveEnabled = false
+    var enabledSkydiveShortcut: CaptureShortcut? { skydiveEnabled ? skydiveShortcut : nil }
+    @ObservationIgnored private var skydivePress = SkydiveShortcut()
     package private(set) var notice: AppText?
     private var noticePurpose: ShortcutPurpose?
 
@@ -439,10 +470,68 @@ package final class HotkeyMonitor {
     @ObservationIgnored private var resignObserver: NSObjectProtocol?
     @ObservationIgnored private var layoutObserver: NSObjectProtocol?
 
-    package init(defaults: UserDefaults = .standard) {
+    private let modifierInput: () -> (count: UInt64, mouseDown: Bool)
+
+    package convenience init(defaults: UserDefaults = .standard) {
+        self.init(defaults: defaults) { (Self.otherInputCount(), NSEvent.pressedMouseButtons != 0) }
+    }
+
+    init(defaults: UserDefaults, modifierInput: @escaping () -> (count: UInt64, mouseDown: Bool)) {
+        self.modifierInput = modifierInput
         self.defaults = defaults
         shortcuts = CaptureShortcuts.saved(in: defaults)
+        // An empty string is a deliberate clear, while an absent preference offers the default.
+        if let saved = defaults.string(forKey: AppPreferences.skydiveShortcutKey) {
+            skydiveShortcut = CaptureShortcut(storage: saved)
+        } else {
+            skydiveShortcut = SkydiveShortcut.standard
+        }
+        skydiveEnabled = AppPreferences.skydiveEnabled(in: defaults)
         refreshTitles()
+    }
+
+    package func setSkydiveEnabled(_ enabled: Bool) {
+        guard skydiveEnabled != enabled else { return }
+        skydiveEnabled = enabled
+        skydiveNotice = nil
+        if recordingSkydive { endRecording() }
+        guard started, !recording else { return }
+        deactivate()
+        activateSaved()
+    }
+
+    package func clearSkydiveShortcut() {
+        endRecording()
+        skydiveShortcut = nil
+        skydiveTitle = nil
+        defaults.set("", forKey: AppPreferences.skydiveShortcutKey)
+        skydiveNotice = nil
+        skydiveProblem = nil
+        if started {
+            deactivate()
+            activateSaved()
+        }
+    }
+
+    package func resetSkydiveShortcut() {
+        endRecording()
+        setSkydiveShortcut(SkydiveShortcut.standard)
+    }
+
+    private func setSkydiveShortcut(_ candidate: CaptureShortcut) {
+        guard skydiveEnabled else { return }
+        deactivate()
+        do throws(HotkeyError) {
+            try SkydiveShortcut.validate(candidate, against: shortcuts)
+            try activate(candidate, id: SkydiveShortcut.id)
+            skydiveShortcut = candidate
+            skydiveTitle = candidate.title
+            skydiveNotice = nil
+            defaults.set(candidate.storage, forKey: AppPreferences.skydiveShortcutKey)
+        } catch {
+            skydiveNotice = error.message
+        }
+        activateSaved()
     }
 
     package func start() {
@@ -476,6 +565,7 @@ package final class HotkeyMonitor {
     }
 
     private func refreshTitles() {
+        skydiveTitle = skydiveShortcut?.title
         let latest = Dictionary(
             uniqueKeysWithValues: ShortcutPurpose.allCases.map { ($0, shortcuts[$0].title) })
         guard latest != titles else { return }
@@ -485,7 +575,14 @@ package final class HotkeyMonitor {
 
     /// Records the next shortcut pressed in this app and switches to it. The current shortcut is paused
     /// meanwhile, so pressing it is recorded instead of used. Leaving the window cancels.
-    package func beginRecording(for purpose: ShortcutPurpose) {
+    package func beginRecording(for purpose: ShortcutPurpose) { beginRecording(purpose) }
+
+    package func recordSkydiveShortcut() {
+        guard skydiveEnabled else { return }
+        beginRecording(nil)
+    }
+
+    private func beginRecording(_ purpose: ShortcutPurpose?) {
         guard started else { return }
         endRecording()
         deactivate()
@@ -493,6 +590,8 @@ package final class HotkeyMonitor {
         notice = nil
         noticePurpose = nil
         recordingPurpose = purpose
+        recordingSkydive = purpose == nil
+        skydiveNotice = nil
         startWatchingFunctionKey()
         recordingMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) {
             [weak self] event in
@@ -527,13 +626,18 @@ package final class HotkeyMonitor {
         let time = event.timestamp
         switch event.type {
         case .flagsChanged:
-            if code != FunctionKey.code {
+            if !recordingSkydive, code != FunctionKey.code {
                 recordModifier(code, flags: event.modifierFlags, at: time)
             }
         case .keyUp:
             if let key = recordingKey, key.code == code {
                 recordingKey = nil
-                completeRecordedTap(key.shortcut, at: time)
+                if recordingSkydive {
+                    endRecording()
+                    setSkydiveShortcut(key.shortcut)
+                } else {
+                    completeRecordedTap(key.shortcut, at: time)
+                }
             }
         case .keyDown:
             guard !event.isARepeat else { return }
@@ -616,6 +720,7 @@ package final class HotkeyMonitor {
         recordingMonitor = nil
         resignObserver = nil
         recordingPurpose = nil
+        recordingSkydive = false
     }
 
     /// A rejected binding leaves both saved bindings active and unchanged.
@@ -626,6 +731,7 @@ package final class HotkeyMonitor {
         deactivate()
         do throws(HotkeyError) {
             guard candidate != other else { throw .duplicateBinding }
+            if candidate.physical == enabledSkydiveShortcut?.physical { throw .duplicateBinding }
             try activate(candidate, id: purpose == .openHootInput ? 1 : 2)
         } catch {
             deactivate()
@@ -649,6 +755,15 @@ package final class HotkeyMonitor {
             }
             do { try activate(shortcuts[purpose], id: UInt32(index + 1)) } catch {
                 problems[purpose] = error.message
+            }
+        }
+        skydiveProblem = nil
+        if let skydiveShortcut = enabledSkydiveShortcut {
+            do throws(HotkeyError) {
+                try SkydiveShortcut.validate(skydiveShortcut, against: shortcuts)
+                try activate(skydiveShortcut, id: SkydiveShortcut.id)
+            } catch {
+                skydiveProblem = error.message
             }
         }
         if started, presses[FunctionKey.code] != nil { startWatchingFunctionKey() }
@@ -688,6 +803,7 @@ package final class HotkeyMonitor {
         hotKeys = [:]
         combinations = [:]
         heldCombinations = [:]
+        skydivePress = SkydiveShortcut()
         lastModifierDown = -.infinity
         lastCombinationTap = [:]
         singleTaskTimeout?.cancel()
@@ -743,13 +859,15 @@ package final class HotkeyMonitor {
 
     private func hotKeyChanged(id: UInt32, pressed: Bool, at now: TimeInterval) {
         guard let shortcut = combinations[id], case .combination(let code, _) = shortcut else { return }
-        if pressed, heldCombinations[id] == nil {
-            for other in Array(heldCombinations.keys) { joinCombination(other) }
-            for keyCode in Array(presses.keys) where presses[keyCode]?.join() == true {
-                let modifier = CaptureShortcut.modifierTap(keyCode: keyCode)
-                holdChecks.removeValue(forKey: modifier)?.cancel()
-                emit(.joined, for: modifier)
+        if id == SkydiveShortcut.id {
+            if enabledSkydiveShortcut != nil, skydivePress.toggles(pressed: pressed) {
+                joinOtherKeys()
+                onSkydivePress?()
             }
+            return
+        }
+        if pressed, heldCombinations[id] == nil {
+            joinOtherKeys()
             heldCombinations[id] = CombinationPress(at: now)
             let second =
                 lastCombinationTap.removeValue(forKey: id).map { now - $0 <= ShortcutTiming.doubleTap }
@@ -781,6 +899,15 @@ package final class HotkeyMonitor {
             let alone = !press.joined(keyCode: code, releasing: true, lastModifierDown: lastModifierDown, at: now)
             if !long, alone { lastCombinationTap[id] = now }
             emit(.up(long: long, alone: alone), for: shortcut)
+        }
+    }
+
+    private func joinOtherKeys() {
+        for other in Array(heldCombinations.keys) { joinCombination(other) }
+        for keyCode in Array(presses.keys) where presses[keyCode]?.join() == true {
+            let modifier = CaptureShortcut.modifierTap(keyCode: keyCode)
+            holdChecks.removeValue(forKey: modifier)?.cancel()
+            emit(.joined, for: modifier)
         }
     }
 
@@ -834,7 +961,7 @@ package final class HotkeyMonitor {
         if keyCode == FunctionKey.code, functionState != nil {
             guard functionState?.changed(to: modifiers.contains(.function), at: time) == true else { return }
             if recording {
-                recordModifier(keyCode, flags: modifiers, at: time)
+                if !recordingSkydive { recordModifier(keyCode, flags: modifiers, at: time) }
                 return
             }
         }
@@ -846,12 +973,13 @@ package final class HotkeyMonitor {
             downModifiers.remove(keyCode)
         }
         // Send joins before a different modifier's down, independently of dictionary order.
+        guard !presses.isEmpty else { return }
+        let input = modifierInput()
         var changes: [(UInt16, ShortcutPress)] = []
         for watched in Array(presses.keys) {
             if let press = presses[watched]?.modifiersChanged(
                 keyCode: keyCode, modifiers: modifiers, at: time,
-                otherInputs: Self.otherInputCount(),
-                mouseDown: joinedBeforeSample || NSEvent.pressedMouseButtons != 0)
+                otherInputs: input.count, mouseDown: joinedBeforeSample || input.mouseDown)
             {
                 changes.append((watched, press))
             }

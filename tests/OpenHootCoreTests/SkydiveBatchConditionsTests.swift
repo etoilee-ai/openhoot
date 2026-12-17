@@ -1,0 +1,116 @@
+import Foundation
+import OpenHootContracts
+import Testing
+
+@testable import OpenHootApplication
+
+struct SkydiveBatchConditionsTests {
+    typealias Object = [String: Any]
+
+    private func catalog(wait: Bool = true) throws -> SkydiveMCPCatalog {
+        var definitions: [String: [String: String]] = [
+            "desktop_batch": ["commands_json": "string", "stop_on_error": "boolean"],
+            "desktop_click": ["ref_id": "string"],
+            "desktop_snapshot": ["include_bounds": "boolean"],
+        ]
+        if wait {
+            definitions["desktop_wait"] = [
+                "element": "string", "predicate": "string", "text": "string", "app": "string",
+                "timeout": "integer", "event": "string", "value": "string", "window_id": "string", "ms": "integer",
+            ]
+        }
+        let descriptors = definitions.map { name, fields -> Object in
+            [
+                "name": name, "description": name,
+                "inputSchema": [
+                    "type": "object",
+                    "properties": fields.mapValues { ["type": $0] },
+                ] as Object,
+            ]
+        }
+        return try SkydiveMCPCatalog(JSONSerialization.data(withJSONObject: descriptors))
+    }
+
+    private func encode(_ entries: [Object], flag: Any? = nil, string: Bool = false) throws -> Data {
+        var fields: Object = ["commands_json": entries]
+        if string {
+            fields["commands_json"] = String(
+                decoding: try JSONSerialization.data(withJSONObject: entries), as: UTF8.self)
+        }
+        fields["stop_on_error"] = flag
+        return try JSONSerialization.data(withJSONObject: fields)
+    }
+
+    @Test func nativeGuardsAndBoundsInOneCall() throws {
+        let catalog = try catalog()
+        let proposal: [Object] = [
+            [
+                "command": "click", "args": ["ref_id": "@abc:e1"],
+                "before": ["element": "@abc:e1", "predicate": "enabled"],
+                "after": ["event": "window-opened", "timeout": 1250] as Object,
+            ],
+            ["command": "snapshot"],
+        ]
+        for string in [true, false] {
+            let input = try encode(proposal, string: string)
+            let data = try #require(catalog.wireArguments("desktop_batch", arguments: input))
+            #expect(catalog.accepts("desktop_batch", arguments: data))
+            #expect(catalog.wireArguments("desktop_batch", arguments: data) == data)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? Object)
+            #expect(body["stop_on_error"] as? Bool == true)
+            let raw = try #require(body["commands_json"] as? String)
+            let steps = try #require(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [Object])
+            #expect(steps.compactMap { $0["command"] as? String } == ["wait", "click", "wait", "snapshot"])
+            #expect((steps[0]["args"] as? Object)?["timeout"] as? Int == 800)
+            #expect((steps[2]["args"] as? Object)?["timeout"] as? Int == 1250)
+            #expect((steps[3]["args"] as? Object)?["include_bounds"] as? Bool == true)
+            #expect(!raw.contains("before") && !raw.contains("after"))
+        }
+        let snapshot = try encode([["command": "snapshot", "args": ["include_bounds": false]]])
+        let native = try #require(catalog.wireArguments("desktop_batch", arguments: snapshot))
+        let fields = try #require(JSONSerialization.jsonObject(with: native) as? Object)
+        #expect((fields["commands_json"] as? String)?.contains(#""include_bounds":false"#) == true)
+    }
+
+    @Test func unsupportedOrAmbiguousConditionsNeverBecomeUnguardedActions() throws {
+        let catalog = try catalog()
+        let flags: [Any] = [false, 1, "true"]
+        let step: Object = ["command": "click", "before": ["text": "Ready"]]
+        for flag in flags {
+            let input = try encode([step], flag: flag)
+            #expect(catalog.wireArguments("desktop_batch", arguments: input) == nil)
+        }
+        let invalid: [Object] = [
+            [:], ["ms": 1000], ["text": ""], ["text": "Ready", "timeout": true], ["text": "Ready", "timeout": 0],
+            ["text": "Ready", "timeout": 5001], ["element": "@a:e1", "predicate": "value"],
+            ["text": "OK", "element": "@a:e1"], ["event": "focus-changed"], ["text": "Ready", "unsafe": true],
+            ["text": "Ready", "window_id": "w-1", "app": "Example"],
+        ]
+        for bad in invalid {
+            let proposal = try encode([["command": "click", "before": bad]])
+            #expect(catalog.wireArguments("desktop_batch", arguments: proposal) == nil)
+        }
+        let oversized = try encode(Array(repeating: step, count: 33))
+        #expect(catalog.wireArguments("desktop_batch", arguments: oversized) == nil)
+        let old = try self.catalog(wait: false)
+        let input = try encode([step])
+        #expect(old.wireArguments("desktop_batch", arguments: input) == nil)
+        #expect(!String(decoding: old.nativeDefinitions, as: UTF8.self).contains(#""before""#))
+    }
+
+    @Test func changingTheConditionTimeoutCannotReplayAWrite() throws {
+        let catalog = try catalog()
+        var progress = SkydiveProgress()
+        for timeout in [300, 900] {
+            let proposal = try encode([["command": "click", "after": ["text": "Ready", "timeout": timeout] as Object]])
+            let data = try #require(catalog.wireArguments("desktop_batch", arguments: proposal))
+            let action = SkydiveAction(target: "desktop_batch", arguments: data)
+            if timeout == 300 {
+                #expect(progress.refusal(action) == nil)
+                _ = progress.record(action, result: .verified("ok"), context: nil)
+            } else {
+                #expect(progress.refusal(action) != nil)
+            }
+        }
+    }
+}

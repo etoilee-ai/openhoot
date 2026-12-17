@@ -10,6 +10,11 @@ import OpenHootTelemetry
 /// Client-visible updates and capture ownership are serialized on the main actor.
 @MainActor
 package final class CoreEngine {
+    package var skydiveServices: SkydiveServices?
+    var skydive: SkydiveSession?
+    var skydivePreparation: Task<Void, Never>?
+    var skydiveOwner: UUID?
+    var skydiveCleanup: Task<Void, Never>?
     let openHootTasksEnabled: Bool
     let executorSetup: (any ExecutorSetting)?
     let config: Configuration
@@ -203,6 +208,7 @@ package final class CoreEngine {
         value.problems = problems
         if active?.detection.requestHeard == true { value.requestHeard = true }
         if dictationFactory != nil { value.supportsSystemAudioDictation = true }
+        if skydiveServices != nil { value.supportsSkydive = true }
         return value
     }
     func publishState() { broadcast(.state(state)) }
@@ -252,6 +258,8 @@ package final class CoreEngine {
     }
 
     package func disconnect(id: UUID) {
+        if skydive?.owner == id { skydive?.close(nil) }
+        if skydiveOwner == id { releaseSkydive() }
         if speechReview?.owner == id { stopSpeechReview() }
         clients.disconnect(id)
         if pendingStart?.client == id { pendingStart = nil }
@@ -260,6 +268,8 @@ package final class CoreEngine {
 
     package func shutdown() async {
         guard !closing else { return }
+        skydive?.close(nil)
+        skydivePreparation?.cancel()
         stopSpeechReview()
         closing = true
         pendingStart = nil

@@ -34,10 +34,12 @@ final class IntentAgentConnection {
     private var pending: [String: CheckedContinuation<Data, Error>] = [:]
     private var startup: Task<Void, Error>?
     private var claudeCatalog: [IntentModelOption] = []
-    /// Each intent request has its own ephemeral thread on the shared Codex process.
+    /// One active request per thread. Ordinary intent requests use distinct threads.
     private struct CodexTurn {
         let key: String
         var state = CodexTurnState()
+        var preview = SkydiveMessagePreview()
+        var summary = SkydiveSummaryPreview()
         var cancelled = false
     }
     /// A shared CLI may have multiple inferences in flight. Only expire the exchange
@@ -54,6 +56,19 @@ final class IntentAgentConnection {
     private var borrowers = 0
     private var interrupts = 0
     private var retiring = false
+    private var skydive = false
+    private var planning: SkydiveCodexThread?
+    private var observing: SkydiveCodexThread?
+    private var observingNow = false
+    private var supportsLowEffort = true
+    private var nativeTools: SkydiveNativeTools?
+    var reportActivity: SkydiveCodexReporter?
+    var reportPreview: SkydivePreviewHandler?
+    private var activity = SkydiveCodexActivityTracker()
+    private var startingThread = false
+    var desktopHost: SkydiveHost?
+    var planningReady: Bool { planning != nil && canReuse }
+    var hasPlanningHistory: Bool { planning?.finished.isEmpty == false }
     var canReuse: Bool { !retiring && interrupts == 0 && process.running }
 
     init(
@@ -68,7 +83,7 @@ final class IntentAgentConnection {
     }
 
     func start(
-        launch: ExecutorLaunch, environment: [String: String],
+        launch: ExecutorLaunch, environment: [String: String], skydive: SkydiveCodexPolicy? = nil,
         onExit: @escaping () -> Void
     ) throws {
         var environment = environment
@@ -76,6 +91,10 @@ final class IntentAgentConnection {
         switch kind.agent {
         case .codex:
             command.append("app-server")
+            if let skydive {
+                self.skydive = true
+                command += skydive.arguments
+            }
         case .claude:
             environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
             environment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
@@ -99,8 +118,25 @@ final class IntentAgentConnection {
         }
         process.onLine = { [weak self] line in self?.receive(line) }
         let lifetime: Double? = if case .catalog = kind { timeout } else { nil }
-        try process.start(command, launch: launch, cwd: cwd, environment: environment, seconds: lifetime)
+        // Catalog overrides are startup-only. Scope the file to this process,
+        // without changing the user's Codex installation or model cache.
+        let profile = skydive?.modelCatalog.map { _ in cwd.appending(path: UUID().uuidString + ".json") }
+        do {
+            if let profile, let catalog = skydive?.modelCatalog {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.withoutEscapingSlashes]
+                command += [
+                    "-c", "model_catalog_json=" + String(decoding: try encoder.encode(profile.path), as: UTF8.self),
+                ]
+                try catalog.write(to: profile, options: .withoutOverwriting)
+            }
+            try process.start(command, launch: launch, cwd: cwd, environment: environment, seconds: lifetime)
+        } catch {
+            if let profile { try? FileManager.default.removeItem(at: profile) }
+            throw error
+        }
         finished = Task {
+            defer { if let profile { try? FileManager.default.removeItem(at: profile) } }
             // Drain stdout first: a CLI can exit immediately after writing its final reply.
             _ = await process.wait()
             if process.timedOut {
@@ -115,8 +151,9 @@ final class IntentAgentConnection {
             do {
                 switch kind.agent {
                 case .codex:
-                    _ = try await rpc(
-                        "initialize", ["clientInfo": ["name": "openhoot", "title": "OpenHoot", "version": "1"]])
+                    var info: [String: Any] = ["clientInfo": ["name": "openhoot", "title": "OpenHoot", "version": "1"]]
+                    if self.skydive { info["capabilities"] = ["experimentalApi": true] }
+                    _ = try await rpc("initialize", info)
                     try await process.send(["method": "initialized", "params": [:] as [String: String]], trace: false)
                 case .claude:
                     let response = try await exchange(
@@ -216,6 +253,29 @@ final class IntentAgentConnection {
         }
     }
 
+    func checkSkydive(_ selection: SkydiveCodexSelection) async throws {
+        guard skydive else { throw SkydiveCodexIssue.isolation }
+        // Bound the handshake, not the lifetime of a healthy listening session.
+        let timer = scheduleDeadline(.seconds(15)) { [weak self] in
+            self?.failPending(SkydiveCodexIssue.connection)
+            self?.close()
+        }
+        defer { timer.cancel() }
+        try await startup?.value
+        // Avoid account details, token refresh, and a remote account lookup on each step.
+        let account = try await rpc("getAuthStatus", ["includeToken": false, "refreshToken": false])
+        guard let method = account["authMethod"] as? String, !method.isEmpty else {
+            throw account["requiresOpenaiAuth"] as? Bool == true ? SkydiveCodexIssue.signIn : .connection
+        }
+        guard let option = try await codexCatalog().options.first(where: { $0.id == selection.model }),
+            option.efforts?.contains(selection.effort.rawValue) == true, option.supportsImages != false,
+            !selection.fast || option.supportsFast == true
+        else { throw SkydiveCodexIssue.model }
+        supportsLowEffort = option.efforts?.contains("low") == true
+        let response = try await rpc("config/read", ["cwd": cwd.path, "includeLayers": false])
+        do { try SkydiveCodexPolicy.validate(response["config"]) } catch { throw SkydiveCodexIssue.isolation }
+    }
+
     private func codexCatalog(deadline: InferenceDeadline? = nil) async throws
         -> (options: [IntentModelOption], defaultModel: String?)
     {
@@ -257,11 +317,17 @@ final class IntentAgentConnection {
             let remaining = ContinuousClock.now.duration(to: expires)
             guard remaining > .zero else { throw ExecutorProblem.timedOut(.codex, seconds: timeout) }
             let deadline = InferenceDeadline()
-            let timer = scheduleDeadline(remaining) { [weak self] in
-                deadline.expired = true
-                if let key = deadline.key { self?.cancelExchange(key, timedOut: true) }
-            }
-            defer { timer.cancel() }
+            // Detector deadlines do not describe a user-directed desktop task.
+            // Connection setup still has a deadline. Esc, shutdown or process
+            // failure can always interrupt an active native model turn.
+            let timer =
+                skydive
+                ? nil
+                : scheduleDeadline(remaining) { [weak self] in
+                    deadline.expired = true
+                    if let key = deadline.key { self?.cancelExchange(key, timedOut: true) }
+                }
+            defer { timer?.cancel() }
             var attempt = options
             var fallback = CodexModelFallback()
             while true {
@@ -271,6 +337,7 @@ final class IntentAgentConnection {
                         options: attempt, instructions: instructions, schema: schema, messages: messages,
                         deadline: deadline)
                 } catch let rejection as CodexModelFallback.Rejection {
+                    guard !skydive else { throw rejection }
                     guard attempt.model == "default" || attempt.model == rejection.model else { throw rejection }
                     let next = try await fallback.next(after: rejection.model) {
                         try await self.codexCatalog(deadline: deadline)
@@ -298,28 +365,171 @@ final class IntentAgentConnection {
         }
     }
 
-    /// Give each attempt its own ephemeral thread so an echoed input cannot be sent twice on one thread.
+    /// No user input and no turn are sent during warmup.
+    func beginSkydivePlanning(options: IntentModelSettings.Options, instructions: String, definitions: Data)
+        async throws
+    {
+        guard skydive, canReuse else { throw SkydiveCodexIssue.connection }
+        try await startup?.value
+        if planning == nil { nativeTools = try SkydiveNativeTools(definitions) }
+        _ = try await codexThread(options: options, instructions: instructions, deadline: nil)
+    }
+
+    /// Pin the speech to the turn we saw before sending. Even if the turn completes
+    /// while the acknowledgement is in flight, never replay accepted speech.
+    func steerSkydive(_ text: String) async throws -> Bool {
+        try Task.checkCancellation()
+        guard skydive, canReuse, let planning, let turn = turns[planning.id], !turn.cancelled,
+            pending[turn.key] != nil || nativeTools?.waiting != nil,
+            let expected = turn.state.turnID, !expected.isEmpty, !planning.finished.contains(expected)
+        else { return false }
+        try SkydiveCodexPolicy.validateRequest(text)
+        let params: [String: Any] = [
+            "threadId": planning.id, "expectedTurnId": expected, "input": [["type": "text", "text": text]],
+        ]
+        nextID += 1
+        let id = nextID
+        let response = try await exchange(["method": "turn/steer", "id": id, "params": params], key: String(id))
+        // Invalid request (including a stale turn), unknown method or invalid parameters
+        // mean the input was rejected. Internal errors cannot prove non-delivery.
+        if let error = response["error"] as? [String: Any], let code = error["code"] as? Int,
+            [-32600, -32601, -32602].contains(code), response["result"] == nil
+        {
+            return false
+        }
+        guard response["error"] == nil, let result = response["result"] as? [String: Any],
+            result["turnId"] as? String == expected
+        else {
+            throw SkydiveCodexIssue.connection
+        }
+        return true
+    }
+
+    /// Use a distinct ephemeral history in the warm process. No execution environment,
+    /// host tools, web access or delegated authority are needed to interpret a surface.
+    func observeSkydive(_ input: String, preview: Data? = nil) async throws -> String {
+        guard planningReady, let planningThread = planning, !observingNow else { throw SkydiveCodexIssue.connection }
+        let main = planningThread.id
+        try SkydiveCodexPolicy.validateRequest(input)
+        observingNow = true
+        defer { observingNow = false }
+        if observing == nil {
+            var options = planningThread.options
+            if supportsLowEffort { options.effort = "low" }
+            let params = SkydiveObserverPolicy.thread(cwd: cwd, options: options)
+            let opened = try await rpc("thread/start", params, deadline: InferenceDeadline())
+            guard canReuse, planning?.id == main else { throw CancellationError() }
+            observing = try SkydiveObserverPolicy.validate(opened, main: main, options: options)
+        }
+        guard let observer = observing, turns[observer.id] == nil else { throw SkydiveCodexIssue.connection }
+        let id = observer.id
+        let turn = try SkydiveObserverPolicy.turn(thread: id, options: observer.options, input: input, preview: preview)
+        let reply = try await startTurn(
+            id: id, model: observer.options.model, turn: turn, deadline: InferenceDeadline())
+        try Task.checkCancellation()
+        guard observing?.id == id, main == planning?.id else { throw CancellationError() }
+        return reply.text
+    }
+
+    private func codexThread(
+        options: IntentModelSettings.Options, instructions: String, deadline: InferenceDeadline?
+    ) async throws -> (id: String, model: String?) {
+        try Task.checkCancellation()
+        if skydive {
+            guard options.model != "default", IntentModelSettings.validModel(options.model),
+                SkydiveReasoningEffort(rawValue: options.effort) != nil
+            else {
+                throw SkydiveCodexIssue.model
+            }
+            guard canReuse, !startingThread else { throw SkydiveCodexIssue.connection }
+            if let planning {
+                guard planning.options == options else { throw SkydiveCodexIssue.model }
+                guard planning.instructions == instructions else { throw SkydiveCodexIssue.isolation }
+                return (planning.id, options.model)
+            }
+            startingThread = true
+        }
+        defer { if skydive { startingThread = false } }
+        // Inference stays on the CLI's private pipe. OpenHoot never reads account tokens.
+        var thread: [String: Any] = [
+            "ephemeral": true, "cwd": cwd.path, "approvalPolicy": "never",
+            "sandbox": skydive ? "danger-full-access" : "read-only", "baseInstructions": instructions,
+            "config": ["skills.include_instructions": false, "features.shell_tool": false],
+        ]
+        if options.model != "default" { thread["model"] = options.model }
+        if skydive {
+            guard let nativeTools else { throw SkydiveCodexIssue.isolation }
+            thread["dynamicTools"] = nativeTools.definitions
+            // Omit environments on both thread and turn. An empty array disables
+            // the local execution environment required by native Shell.
+            thread["allowProviderModelFallback"] = false
+            thread["useSearchMcp"] = false
+            thread["approvalsReviewer"] = "user"
+            thread["baseInstructions"] =
+                """
+                You operate a shared Mac for a person who is watching the screen. Work within the visible \
+                interface of the application they chose. The interaction itself is part of the request. \
+                Use the application's own controls to do the work and leave the result editable there. \
+                Unless requested, do not substitute scripts, internal APIs or importing a result made elsewhere \
+                for the visible interaction. \
+                Resolve ordinary ambiguity yourself. Where alternatives are equally good, commit to a reasonable \
+                interpretation and make progress. Do not pause to discuss preferences, offer a menu, or request \
+                permission for an already requested step. Only ask if proceeding would risk an unintended \
+                consequential action and neither context nor tools can resolve the missing fact.
+                """
+            thread["developerInstructions"] = instructions
+            thread["serviceTier"] = options.fast ? "fast" : "default"
+            thread["config"] =
+                [
+                    "skills.include_instructions": false, "features.shell_tool": true,
+                    "features.unified_exec": true, "web_search": "live",
+                    "model_reasoning_effort": options.effort,
+                ] as [String: Any]
+        }
+        let opened = try await rpc("thread/start", thread, deadline: deadline)
+        try Task.checkCancellation()
+        if skydive {
+            guard SkydiveCodexThread.matches(opened, options: options)
+            else { throw SkydiveCodexIssue.model }
+            guard opened["approvalPolicy"] as? String == "never",
+                (opened["sandbox"] as? [String: Any])?["type"] as? String == "dangerFullAccess"
+            else { throw SkydiveCodexIssue.isolation }
+        }
+        guard let id = (opened["thread"] as? [String: Any])?["id"] as? String, !id.isEmpty else {
+            throw CoreFailure("Codex did not start an intent session.")
+        }
+        if skydive {
+            guard canReuse else { throw CancellationError() }
+            planning = SkydiveCodexThread(id: id, instructions: instructions, options: options)
+        }
+        return (id, opened["model"] as? String)
+    }
+
     private func codexIntent(
         options: IntentModelSettings.Options, instructions: String,
         schema: (name: String, json: String)?, messages: [String], deadline: InferenceDeadline
     ) async throws -> LocalModelReply {
-        // Inference stays on the CLI's private pipe. OpenHoot never reads account tokens.
-        var thread: [String: Any] = [
-            "ephemeral": true, "cwd": cwd.path, "approvalPolicy": "never",
-            "sandbox": "read-only", "baseInstructions": instructions,
-            "config": ["skills.include_instructions": false, "features.shell_tool": false],
-        ]
-        if options.model != "default" { thread["model"] = options.model }
-        let opened = try await rpc("thread/start", thread, deadline: deadline)
-        guard let id = (opened["thread"] as? [String: Any])?["id"] as? String else {
-            throw CoreFailure("Codex did not start an intent session.")
-        }
+        let (id, model) = try await codexThread(options: options, instructions: instructions, deadline: deadline)
+        let text = messages.joined(separator: "\n")
+        guard turns[id] == nil else { throw CoreFailure("Codex already has an active turn on this thread.") }
         var turn: [String: Any] = [
-            "threadId": id, "input": [["type": "text", "text": messages.joined(separator: "\n")]],
+            "threadId": id, "input": [["type": "text", "text": text]],
             "serviceTier": options.fast ? "fast" : "default",
         ]
+        if skydive {
+            turn["approvalPolicy"] = "never"
+            turn["approvalsReviewer"] = "user"
+            turn["sandboxPolicy"] = ["type": "dangerFullAccess"]
+            if reportPreview != nil { turn["summary"] = "auto" }
+        }
         if let schema { turn["outputSchema"] = try jsonObject(Data(schema.json.utf8)) }
         if options.effort != "default" { turn["effort"] = options.effort }
+        return try await startTurn(id: id, model: model, turn: turn, deadline: deadline)
+    }
+
+    private func startTurn(id: String, model: String?, turn: [String: Any], deadline: InferenceDeadline) async throws
+        -> LocalModelReply
+    {
         nextID += 1
         let request = nextID
         let key = String(request)
@@ -327,15 +537,41 @@ final class IntentAgentConnection {
         active.state.threadID = id
         active.state.start(request: request)
         turns[id] = active
+        return try await awaitTurn(
+            id: id, model: model, frame: ["id": request, "method": "turn/start", "params": turn], key: key,
+            deadline: deadline)
+    }
+
+    private func awaitTurn(
+        id: String, model: String?, frame outgoing: [String: Any], key: String, deadline: InferenceDeadline
+    ) async throws -> LocalModelReply {
         defer {
             // An early cancellation still needs the ID from the pending start response.
             if turns[id]?.cancelled != true { turns[id] = nil }
             answers[id] = nil
             usage[id] = nil
         }
-        // Register the waiter before sending. A fast CLI may finish before its RPC acknowledgement.
-        let frame = try await exchange(
-            ["id": request, "method": "turn/start", "params": turn], key: key, deadline: deadline)
+        // Only service RPCs here. The same server turn chooses all tools and owns their history.
+        var frame = try await exchange(outgoing, key: key, deadline: deadline)
+        while frame["method"] as? String == "item/tool/call" {
+            guard id == planning?.id, let call = nativeTools?.waiting, let desktopHost,
+                turns[id]?.key == key, canReuse
+            else { throw SkydiveCodexIssue.isolation }
+            try Task.checkCancellation()
+            let result = try await desktopHost(call.token, call.name, call.arguments)
+            try Task.checkCancellation()
+            guard canReuse, turns[id]?.key == key,
+                let response = try nativeTools?.resume(
+                    token: call.token, name: call.name, value: result.text, failed: result.failed,
+                    workspace: result.image
+                )
+            else { throw SkydiveCodexIssue.isolation }
+            if nativeTools?.waiting != nil {
+                try await process.send(response, trace: false)
+            } else {
+                frame = try await exchange(response, key: key, deadline: deadline)
+            }
+        }
         let reply = (frame["params"] as? [String: Any])?["turn"] as? [String: Any]
         if let state = turns[id]?.state, !state.beganWork {
             if frame["error"] != nil, let rejected = Self.rejectedModel(frame) {
@@ -350,8 +586,10 @@ final class IntentAgentConnection {
             let answer = answers[id], !answer.isEmpty
         else { throw CoreFailure("Codex did not return a complete intent response.") }
         let tokens = usage[id]
+        if planning?.id == id { planning?.completed(turn: turns[id]?.state.turnID) }
+        if observing?.id == id { observing?.completed(turn: turns[id]?.state.turnID) }
         return LocalModelReply(
-            text: answer, model: opened["model"] as? String, inputTokens: tokens?["inputTokens"],
+            text: answer, model: model, inputTokens: tokens?["inputTokens"],
             outputTokens: tokens?["outputTokens"], cachedInputTokens: tokens?["cachedInputTokens"])
     }
 
@@ -434,6 +672,66 @@ final class IntentAgentConnection {
         switch kind.agent {
         case .codex:
             if let method = frame["method"] as? String {
+                if let observer = observing, let params = frame["params"] as? [String: Any],
+                    params["threadId"] as? String == observer.id
+                {
+                    if method == "thread/closed" {
+                        if let key = turns[observer.id]?.key {
+                            pending.removeValue(forKey: key)?.resume(throwing: SkydiveCodexIssue.connection)
+                        }
+                        observing = nil
+                        return
+                    }
+                    if let request = frame["id"] {
+                        Task {
+                            try? await process.send(
+                                [
+                                    "id": request,
+                                    "error": ["code": -32601, "message": "Observation only"] as [String: Any],
+                                ], trace: false)
+                        }
+                        return
+                    }
+                    if let item = params["turnId"] as? String ?? (params["turn"] as? [String: Any])?["id"] as? String,
+                        observer.finished.contains(item)
+                    {
+                        return
+                    }
+                }
+                if method == "thread/closed", let planning,
+                    (frame["params"] as? [String: Any])?["threadId"] as? String == planning.id
+                {
+                    failPending(SkydiveCodexIssue.connection)
+                    close()
+                    return
+                }
+                if skydive, method == "account/updated",
+                    (frame["params"] as? [String: Any])?["authMode"] is NSNull
+                {
+                    failPending(SkydiveCodexIssue.signIn)
+                    close()
+                    return
+                }
+                if skydive, method == "item/tool/call" {
+                    do {
+                        guard let id = planning?.id, let turn = turns[id], !turn.cancelled,
+                            let turnID = turn.state.turnID, nativeTools != nil,
+                            pending[turn.key] != nil || nativeTools?.waiting != nil
+                        else { throw SkydiveCodexIssue.isolation }
+                        try nativeTools?.receive(frame, thread: id, turn: turnID)
+                        pending.removeValue(forKey: turn.key)?.resume(returning: data)
+                    } catch {
+                        failPending(SkydiveCodexIssue.isolation)
+                        close()
+                    }
+                    return
+                }
+                if skydive, frame["id"] != nil || !allowsPlanningEvent(method, frame["params"]) {
+                    // Fail closed even if a newer CLI offers an internal tool despite the disabled features.
+                    failPending(SkydiveCodexIssue.isolation)
+                    close()
+                    return
+                }
                 if let request = frame["id"] {
                     let thread = (frame["params"] as? [String: Any])?["threadId"] as? String
                     for id in turns.keys where thread == nil || thread == id {
@@ -448,6 +746,12 @@ final class IntentAgentConnection {
                 guard let params = frame["params"] as? [String: Any],
                     let thread = params["threadId"] as? String, let turn = turns[thread]
                 else { return }
+                if let planning,
+                    let id = params["turnId"] as? String ?? (params["turn"] as? [String: Any])?["id"] as? String,
+                    planning.finished.contains(id)
+                {
+                    return
+                }
                 if method == "turn/started" {
                     started(thread: thread, params: params)
                     return
@@ -457,6 +761,23 @@ final class IntentAgentConnection {
                     return
                 }
                 guard turns[thread]?.state.accepts(method, params: params) == true else { return }
+                if let reportPreview, thread == planning?.id, let active = turn.state.turnID,
+                    params["turnId"] as? String == active
+                {
+                    if let summary = turns[thread]?.summary.observe(method, params: params) {
+                        reportPreview(.thinking(summary))
+                    }
+                    if let message = turns[thread]?.preview.observe(method, params: params) {
+                        reportPreview(.reply(message))
+                    }
+                }
+                if skydive, thread == planning?.id, let reportActivity,
+                    params["turnId"] as? String == turns[thread]?.state.turnID,
+                    let event = activity.observe(method, item: params["item"] as? [String: Any])
+                {
+                    reportActivity(
+                        event, SkydiveCodexActivityTracker.signature(event, item: params["item"] as? [String: Any]))
+                }
                 if method == "error", params["willRetry"] as? Bool != true {
                     turns[thread]?.state.rejectedModel = Self.rejectedModel(params)
                 }
@@ -493,6 +814,41 @@ final class IntentAgentConnection {
         if let key { pending.removeValue(forKey: key)?.resume(returning: data) }
     }
 
+    /// Only the native Shell and web search run inside the Skydive thread.
+    /// Validate the entire notification, including other items next to a compaction.
+    private func allowsPlanningEvent(_ method: String, _ value: Any?) -> Bool {
+        guard let params = value as? [String: Any] else { return true }
+        let items: [[String: Any]]
+        let turn = params["turn"] as? [String: Any]
+        switch method {
+        case "item/started", "item/completed":
+            guard let item = params["item"] as? [String: Any] else { return false }
+            items = [item]
+        case "turn/started", "turn/completed":
+            guard let raw = turn?["items"] else { return true }
+            guard let list = raw as? [[String: Any]] else { return false }
+            items = list
+        case "thread/compacted": items = []
+        default: return true
+        }
+        for item in items {
+            switch item["type"] as? String {
+            case "dynamicToolCall": guard nativeTools?.registered(item) == true else { return false }
+            case "commandExecution":
+                guard item["pluginId"] == nil || item["pluginId"] is NSNull,
+                    item["scriptPath"] == nil || item["scriptPath"] is NSNull,
+                    item["source"] == nil
+                        || ["agent", "unifiedExecStartup", "unifiedExecInteraction"].contains(
+                            item["source"] as? String ?? "")
+                else { return false }
+            case "contextCompaction": continue
+            case "userMessage", "agentMessage", "reasoning", "webSearch": continue
+            default: return false
+            }
+        }
+        return true
+    }
+
     private func exchange(_ frame: [String: Any], key: String, deadline: InferenceDeadline? = nil)
         async throws -> [String: Any]
     {
@@ -512,12 +868,17 @@ final class IntentAgentConnection {
             deadline?.key = nil
             timer?.cancel()
         }
+        // The peer may pipeline another host call before the writer runs. It can wake our
+        // waiter, but the matching reply still has to leave the pipe in order.
+        let receipt = skydive && frame["result"] != nil
+        var writer: Task<Void, Never>?
         let data: Data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { waiter in
                 pending[key] = waiter
-                Task {
-                    guard pending[key] != nil else { return }
+                writer = Task {
+                    guard pending[key] != nil || (receipt && canReuse) else { return }
                     do { try await process.send(frame, trace: false) } catch {
+                        if receipt { close() }
                         pending.removeValue(forKey: key)?.resume(throwing: error)
                     }
                 }
@@ -525,6 +886,7 @@ final class IntentAgentConnection {
         } onCancel: {
             Task { @MainActor in self.cancelExchange(key) }
         }
+        if receipt { await writer?.value }
         return try jsonObject(data)
     }
 
@@ -536,6 +898,9 @@ final class IntentAgentConnection {
 
     func close() {
         retiring = true
+        planning = nil
+        observing = nil
+        nativeTools = nil
         startup?.cancel()
         failPending(CancellationError())
         process.stop()

@@ -9,7 +9,7 @@ OpenHoot turns speech into text on your Mac. Dictation and optional polish work 
 The first two steps each have one main button. Each click or shortcut requests one permission. The button changes to **Continue** when all permissions for that step and the previous one are active. If all required permissions are already active, you can continue without another prompt. The permission rows show the current status.
 
 1. On **Try Dictation**, choose **Allow microphone** or press right ⌥ Option, then accept the macOS prompt. The shortcut lights up blue on the keyboard when you press it. Then choose **Open Accessibility settings** and turn on OpenHoot. Return to OpenHoot and choose **Continue**.
-2. On **Voice Assistant**, choose **Open screen recording settings** and turn on OpenHoot under **Screen & System Audio Recording**. If OpenHoot shows **Reopen to apply**, choose it. OpenHoot returns to step 2 and checks access again. Choose **Continue** once all three permissions are active.
+2. On **Voice Assistant**, choose **Skip screen recording · Skydive works without it** to continue with dictation and Skydive. To also use Voice Assistant, choose **Open screen recording settings** and turn on OpenHoot under **Screen & System Audio Recording**. If OpenHoot shows **Reopen to apply**, choose it. OpenHoot returns to step 2 and checks access again. Choose **Continue** once all three permissions are active.
 3. On **Connect your AI subscription**, choose Claude or ChatGPT to connect, or choose **Set up later** to defer only the subscription. You can dictate offline without a subscription.
 
 Shortcut practice is optional. Choose **Change shortcut** to try another key or combination. If access is missing, use the shortcut to request it. After granting all permissions for a step, press the shortcut again to practice. Voice Assistant shows scripted examples. Practice shows your microphone level without taking screenshots, inserting text, saving your words or running a task.
@@ -32,15 +32,82 @@ If the recording switch is on but OpenHoot still asks for access, return to setu
 
 | Permission | Purpose |
 | --- | --- |
-| Microphone | Capture speech for Dictation and Voice Assistant. |
-| Accessibility | Insert text at the cursor and let Voice Assistant control other apps through Computer Use. |
-| Screen & System Audio Recording | Required for Voice Assistant setup and for including audio from other apps. Lets Voice Assistant capture the active window. Reopen OpenHoot if macOS asks. |
+| Microphone | Capture speech for Dictation, Skydive and Voice Assistant. |
+| Accessibility | Insert text at the cursor, expose app names and controls to Skydive, and enable Voice Assistant computer control. |
+| Screen & System Audio Recording | Required for Voice Assistant and for audio from other apps. Skydive uses Screen Recording for screenshots, live window context and local recognition of visible text. Reopen OpenHoot if macOS asks. |
 
 ## Shortcuts
 
 Tap **right ⌥ Option** to start and tap again to finish. If you previously denied microphone access, the shortcut opens the microphone settings directly. You can also hold it while speaking and release to finish. Press **Esc** to cancel.
 
 Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Change either shortcut in **Settings → Capture**. Click the shortcut and press your preferred key or combination. Left and right modifiers are distinct. Avoid shortcuts you use for typing. Press **Esc** to cancel shortcut recording.
+
+## Skydive Beta
+
+Open **Experiment → Skydive Beta** above **Settings**. Under **Local speech recognition**, prepare **Qwen3-ASR 1.7B (Q4_K_M)**. This is the only local model Skydive needs. Your dictation model stays unchanged.
+
+Under **Command model**, use **Model** to choose a model from the local Codex installation. The default is GPT-6.1 Terra. Skydive uses Fast when the selected model advertises it and standard service otherwise. Click **Codex app-server** to check the connection. Every command uses Codex app-server. If Codex is unavailable, Skydive reports the problem and stops. Skydive starts disabled on new setups and after an upgrade from local-only use. Enable it when you are ready to share requests with Codex.
+
+Choose **Reasoning effort** before listening. Switching models keeps the selected effort when supported and otherwise chooses the lowest supported level. Both the main thread and parallel observer use the selected model. The observer prefers Low. **Low** is the default and usually responds fastest. **Medium**, **High** and **Extra high** give Codex more time to reason when supported by your account.
+
+**Codex has full access (YOLO).** It can run unrestricted shell commands, read or change files and search the live web without asking again. Search queries can leave your Mac. Skydive’s preview controls govern images attached to desktop tool results. They do not restrict what a full-access shell can read. macOS permissions still apply.
+
+Codex can receive your request, app and control information, action summaries and tool results. These can include file contents, window labels, recognized text, screen coordinates, sampled colors and regions that changed during an action. Microphone audio and live video stay on your Mac. The **Screenshots & vision** settings below control whether Skydive can attach a cropped image.
+
+Turn on **Enable Skydive Beta**. Listening starts only when you press **⌃⇧Space** or use **Start Listening**. Once you see **Listening**, try “Open the browser” or “Show me the buttons”. You can also combine steps such as “Open Notes, then click the New Note button”. Skydive receives the result of each call before choosing the next one. The pointer animation marks the target. An action can bring another app to the front.
+
+**While listening, desktop actions run immediately.** Skydive can switch apps, click, type, send messages, capture screenshots and export event traces without asking again. macOS permissions still apply. Press **Esc** to cancel the current command and keep listening. Press the shortcut again to stop. Neither can undo work already delivered. Locking the Mac, sleeping or losing the helper connection stops listening.
+
+If you pause mid-command, the island can show **Listening for more…**. Continue within 12 seconds. If a word such as “type” signals missing text, Skydive can wait up to 45 seconds. Keep the intended field focused. Press **Esc** to discard an unfinished request.
+
+You can add details while Codex works. Skydive waits for each phrase to finish before adding it to the active request. If that turn has ended, the next phrase can start another turn. Press **Esc** to stop an action immediately. A spoken correction cannot undo input already delivered.
+
+The island shows your words as you speak. During a command, the top line shows the task or your latest speech. The second line shows the current action, brief tool result, public thinking summary when available, or streaming reply. The final result stays for up to three seconds or until you speak again. The virtual pointer moves to the target and pulses when it clicks.
+
+While listening, live chat fills the panel below the status and stop controls. Each finalized utterance appears immediately, including instructions queued behind a long action. An unconfirmed draft stays visible and does not run. If a command stops, live chat shows the reason. After an interruption, **Restoring speech** stays visible until audio processing resumes. If Skydive detects speech but gets no transcript, it reports the gap and restarts recognition without replaying the audio. Live chat can show the reply as Codex writes it. **Observed only** means Skydive checked the screen or app. **Action taken** means it performed an operation. Check the reply to see whether it verified the outcome. Expand a group to check tool names, outcomes and elapsed times. For **Shell** and **web_search**, chat shows the tool and its status without the command, query or output. Running or failed steps stay expanded by default. Use **Jump to latest** to resume automatic scrolling. **Stop Listening** clears the live conversation and brings back the settings.
+
+**Work continuously in one window.** With the target window in front, start a request with “As I speak” and describe the ongoing edit. Wait for Skydive to confirm the window, then speak the material. Skydive reads the controls again for each update. A window change stops the task. Say “stop” or press **Esc** to return to ordinary commands. Skydive shares the goal, recent speech from this task and current control labels with Codex automatically.
+
+Open **Listening → Chat history** after listening stops. Search by transcript, reply, app, model, tool or status. Filter by **Incomplete tasks** or choose a tool under **Chats with step issues**. Counts refer to matching sessions. A session can include a failed step even when the task later succeeded. Open a session to review its steps and timings. Viewing a session cannot run commands. You can delete a session or turn off **Save new chats** without removing older sessions.
+
+Skydive saves new nonempty conversations locally by default when listening stops. They may include private text. The archive excludes microphone audio, screenshots, raw tool arguments, raw results and reasoning summaries. OpenHoot does not send saved history to Codex. The former **Command history** files and preferences stay untouched.
+
+While listening, expand a group in live chat to see which tools ran and what happened. Skydive uses Model Context Protocol (MCP) to discover and call agent-desktop tools locally. Accessibility-based actions work without Screen Recording permission.
+
+| Service | What it does |
+| --- | --- |
+| **agent-desktop MCP** | Inspect accessible controls, work with apps and windows, navigate, enter text, manage the clipboard and use other available native tools. This build provides 75 tools with screenshots on and 74 with them off. Some actions need Accessibility or physical input support. |
+| **Shell** | Codex can run programs with your macOS permissions. |
+| **web_search** | Codex can send queries to a live search service and use its results. |
+
+Codex can continue an unfinished task across several stages when new tool results show progress. A rejected desktop action can lead to a fresh observation or a different action. Skydive never automatically repeats an input that may have reached the app. For launches, Skydive can resolve exact names, aliases and the default browser.
+
+Codex reuses a temporary conversation while you listen. After a reset, Skydive can supply a brief summary of up to four recent exchanges. The summary lasts for three minutes after a command with tool results or 45 seconds after a reply without tools. You can follow up with the name of an app, the intended contact or the text you want to enter. If speech recognition misses a name, try the spelling shown in the app.
+
+During listening, Skydive can remember which tools found controls or preceded changes in focus. It checks the current screen again before relying on a target. These hints stay in memory for up to five minutes and clear when you cancel or stop listening.
+
+**Sending messages.** Name the app, contact and intended action. The model uses the same desktop tools to locate controls and check the selected conversation in each app. Some apps expose only part of their interface to Accessibility. Skydive looks for more evidence when the target is unclear. If it cannot verify the recipient or content, it reports the obstacle without sending.
+
+**A send request can deliver a message without another prompt.** If the result is uncertain, check the conversation before repeating the request.
+
+**Screenshots & vision**
+
+**Allow screenshots**, **Live window context** and **Send screenshot previews to Codex** start on. Skydive keeps your saved choices. If you previously turned off previews, they stay off until you turn them back on.
+
+- **Allow screenshots** lets Skydive request an image to locate controls or check a result. Grant macOS access under **Permissions → Screen & System Audio Recording**. Turning this off also disables live images and previews while preserving those choices.
+- **Live window context** lets Skydive compare the front window before and after an action. A change alone cannot confirm success. With live context off, explicit screenshots still work.
+- **Send screenshot previews to Codex** lets an active request share a verified crop of the visible document, web page or editor. It may contain private information. With live context enabled, supported inspections, mouse actions and batches can also include a preview. Changing this setting stops listening.
+- If sharing is off or the app cannot verify a crop, Codex can still use Accessibility data, text recognized locally in an authorized screenshot, positions and measured changes.
+
+Skydive removes temporary images. Request a new PNG path explicitly to keep a screenshot. Skydive never saves a video.
+
+**Parallel observation** starts off. It uses extra Codex quota for a second read-only conversation with the selected model. It uses **Low** effort when available and your selected effort otherwise. This conversation can analyze Accessibility text, including the app name, window title, focus and up to ten nearby control labels. Titles and labels can contain personal information. While listening, it can analyze interface changes even before you speak.
+
+When previews are enabled, the observer can compare the finalized request with the same verified workspace crop the main conversation receives. With sharing off it uses Accessibility text alone. It cannot control the Mac, take extra screenshots or receive audio. The main conversation keeps working during review. If the observer identifies a visible discrepancy or missing evidence, Skydive can check the result and continue in the same conversation.
+
+**Event traces** are off by default. You can request an events-only session, inspect the temporary timeline with `desktop_trace_show` or export a new HTML file with `desktop_trace_export`. Traces can contain sensitive action details. Stopping listening removes the temporary trace. An export stays on your Mac.
+
+For protected files, check **Permissions → Full Disk Access**. **On** means the running copy can open a protected system database. The check closes it immediately without reading its contents. If access is off or uncertain, choose **Open System Settings**, allow OpenHoot under **Privacy & Security → Full Disk Access** and reopen the app if macOS asks.
 
 <a name="openhoot-tasks"></a>
 <a name="voice-tasks"></a>

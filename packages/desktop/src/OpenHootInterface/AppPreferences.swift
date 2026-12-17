@@ -12,9 +12,43 @@ package enum AppPreferences {
     package static let captureShortcutKey = "openhoot.captureShortcut"
     package static let openHootInputShortcutKey = "openhoot.inputShortcut"
     package static let openHootTaskShortcutKey = "openhoot.taskShortcut"
+    package static let skydiveEnabledKey = "openhoot.skydive.enabled"
+    package static let skydiveShortcutKey = "openhoot.skydive.shortcut"
+    /// Older installations could enable listening without consenting to Codex.
+    package static let skydiveCodexKey = "openhoot.skydive.codexFallback"
+    package static let skydiveCodexObserverKey = "openhoot.skydive.codexObserver"
+    package static let skydiveCodexPreviewKey = "openhoot.skydive.codexPreview"
+    /// Legacy settings are read only to preserve earlier local setups and preview opt-outs.
+    package static let skydiveCodexFallbackVisionKey = "openhoot.skydive.codexFallbackVision"
+    package static let skydiveCodexVisionKey = "openhoot.skydive.codexVision"
+    package static let skydiveScreenshotsKey = "openhoot.skydive.screenshotsEnabled"
+    package static let skydiveLiveWindowKey = "openhoot.skydive.liveWindow"
+    package static let skydiveSaveChatsKey = "openhoot.skydive.saveChats"
+    package static let skydiveCodexModelKey = "openhoot.skydive.codexModel"
+    package static let skydiveCodexFastKey = "openhoot.skydive.codexFast"
+    package static let skydiveCodexEffortKey = "openhoot.skydive.codexEffort"
+    package static let deferredScreenRecordingKey = "openhoot.onboardingDeferredScreenRecording"
     /// Home's numbers, counted on this Mac only and never uploaded (owner 2026-12-02).
     package static let openHootInputWordsKey = "openhoot.usage.inputWords"
     package static let openHootInputSecondsKey = "openhoot.usage.inputSeconds"
+
+    package static func skydiveEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: skydiveEnabledKey) && defaults.object(forKey: skydiveCodexKey) as? Bool == true
+    }
+
+    package static func skydiveCodexPreviewsEnabled(in defaults: UserDefaults) -> Bool {
+        if let saved = defaults.object(forKey: skydiveCodexPreviewKey) { return saved as? Bool ?? false }
+        // A previous opt-out in either mode takes precedence until the user chooses again.
+        return [skydiveCodexVisionKey, skydiveCodexFallbackVisionKey].allSatisfy { key in
+            guard let saved = defaults.object(forKey: key) else { return true }
+            return saved as? Bool ?? false
+        }
+    }
+
+    /// The screenshot switch also gates live foreground window frames.
+    package static func skydiveScreenshotsEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: skydiveScreenshotsKey) as? Bool ?? true
+    }
 
     package static func onboardingCompleted(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: onboardingKey)
@@ -23,13 +57,17 @@ package enum AppPreferences {
     package static func completeOnboarding(in defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: onboardingKey)
         defaults.removeObject(forKey: onboardingStepKey)
+        defaults.removeObject(forKey: deferredScreenRecordingKey)
     }
 
     package static func onboardingStep(in defaults: UserDefaults = .standard) -> Int {
         max(1, defaults.integer(forKey: onboardingStepKey))
     }
 
-    package static func saveOnboardingStep(_ step: Int, in defaults: UserDefaults = .standard) {
+    package static func saveOnboardingStep(
+        _ step: Int, deferredScreenRecording: Bool = false, in defaults: UserDefaults = .standard
+    ) {
+        defaults.set(deferredScreenRecording, forKey: deferredScreenRecordingKey)
         defaults.set(step, forKey: onboardingStepKey)
     }
 

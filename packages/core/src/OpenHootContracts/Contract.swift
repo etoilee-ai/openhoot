@@ -8,7 +8,7 @@ import struct OpenHootConnectorContracts.RemoteConnectorCall
 package struct CoreState: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case capture, network, lagMs, error, problems, source, protocolVersion, wakeID,
-            requestHeard, supportsSystemAudioDictation
+            requestHeard, supportsSystemAudioDictation, supportsSkydive
     }
     package init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
@@ -22,6 +22,7 @@ package struct CoreState: Codable, Equatable, Sendable {
         wakeID = try box.decodeIfPresent(String.self, forKey: .wakeID)
         requestHeard = try box.decodeIfPresent(Bool.self, forKey: .requestHeard)
         supportsSystemAudioDictation = try box.decodeIfPresent(Bool.self, forKey: .supportsSystemAudioDictation)
+        supportsSkydive = try box.decodeIfPresent(Bool.self, forKey: .supportsSkydive)
     }
     package func encode(to encoder: Encoder) throws {
         var box = encoder.container(keyedBy: CodingKeys.self)
@@ -35,6 +36,7 @@ package struct CoreState: Codable, Equatable, Sendable {
         try box.encodeIfPresent(wakeID, forKey: .wakeID)
         try box.encodeIfPresent(requestHeard, forKey: .requestHeard)
         try box.encodeIfPresent(supportsSystemAudioDictation, forKey: .supportsSystemAudioDictation)
+        try box.encodeIfPresent(supportsSkydive, forKey: .supportsSkydive)
     }
     package init(
         capture: Capture, network: Network, lagMs: Double, error: String?, source: Source,
@@ -54,6 +56,7 @@ package struct CoreState: Codable, Equatable, Sendable {
     /// Version 2 added core-owned result pages, version 3 added recovered-task approval (since retired),
     /// version 4 added executor setup, and version 6 added local record deletion. Absent on older helpers.
     package var protocolVersion: Int? = 6
+    package var supportsSkydive: Bool?
     package var capture: Capture
     package var network: Network
     package var lagMs: Double
@@ -451,6 +454,7 @@ package enum CaptureAudioEvent: String, Codable, Sendable {
 package enum Cue: String, Codable, Sendable { case dispatch, done, failed, waiting, asking }
 
 package enum CoreMessage: Codable, Sendable {
+    case skydive(SkydiveEvent)
     case snapshot(state: CoreState, transcript: Transcript?, tasks: [TaskSnapshot])
     case state(CoreState)
     case transcript(Transcript)
@@ -487,6 +491,9 @@ package enum CoreMessage: Codable, Sendable {
     package func encode(to encoder: Encoder) throws {
         var box = encoder.container(keyedBy: Key.self)
         switch self {
+        case .skydive(let event):
+            try box.encode("skydive.event", forKey: .type)
+            try box.encode(event, forKey: .skydive)
         case .snapshot(let state, let transcript, let tasks):
             try box.encode("snapshot", forKey: .type)
             try box.encode(state, forKey: .state)
@@ -568,7 +575,7 @@ package enum CoreMessage: Codable, Sendable {
     }
 
     private enum Key: String, CodingKey {
-        case type, state, transcript, tasks, task, cue, taskId, ids, kind, id,
+        case type, state, transcript, tasks, task, cue, taskId, ids, kind, id, skydive,
             page, executors, wakeID, owner, handoff, text, retryable, pcm,
             succeeded, problem, dispatched, dictation, decision, option, tentative, pendingWakeIDs, captureID
     }
@@ -577,6 +584,8 @@ package enum CoreMessage: Codable, Sendable {
         let box = try decoder.container(keyedBy: Key.self)
         let type = try box.decode(String.self, forKey: .type)
         switch type {
+        case "skydive.event":
+            self = .skydive(try box.decode(SkydiveEvent.self, forKey: .skydive))
         case "snapshot":
             self = .snapshot(
                 state: try box.decode(CoreState.self, forKey: .state),
@@ -657,6 +666,7 @@ package enum CoreMessage: Codable, Sendable {
 }
 
 package enum AppMessage: Codable, Sendable {
+    case skydive(SkydiveRequest)
     case pageGenerate(id: String, revision: Int, retry: Bool, requestID: UUID = UUID())
     case pageCancel(id: String, revision: Int)
     /// A spoken task: everything said until `capture.stop` is one request to OpenHoot, dispatched
@@ -733,11 +743,13 @@ package enum AppMessage: Codable, Sendable {
             reason, event, answer, capturing, pcm, request, discard, sensitive, systemAudio, card, offset
         case wakeID, questionID, replyKind
         case pending, approved, alwaysAllow
-        case screen, image
+        case screen, image, skydive
     }
     package init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: Key.self)
         switch try box.decode(String.self, forKey: .type) {
+        case "skydive.request":
+            self = .skydive(try box.decode(SkydiveRequest.self, forKey: .skydive))
         case "page.generate":
             self = .pageGenerate(
                 id: try box.decode(String.self, forKey: .id),
@@ -852,6 +864,9 @@ package enum AppMessage: Codable, Sendable {
     package func encode(to encoder: Encoder) throws {
         var box = encoder.container(keyedBy: Key.self)
         switch self {
+        case .skydive(let request):
+            try box.encode("skydive.request", forKey: .type)
+            try box.encode(request, forKey: .skydive)
         case .pageGenerate(let id, let revision, let retry, let requestID):
             try box.encode("page.generate", forKey: .type)
             try box.encode(id, forKey: .id)

@@ -9,6 +9,7 @@ Start with [your first sentence](../README.md#dictate-your-first-sentence) or ch
 | Install a package or build a particular revision | [Installation and updates](guides/release-install.md) · [Build from source](../BUILD.md) |
 | Set up a new Mac | [First launch](guides/usage.md#first-launch) · [Permissions](guides/usage.md#permissions) · [Speech models](guides/usage.md#speech-models) |
 | Dictate in another app | [Shortcuts](guides/usage.md#shortcuts) · [System audio](guides/usage.md#microphone-and-system-audio) · [Polish](guides/usage.md#polish) |
+| Give continuous voice commands | [Experiment → Skydive Beta](guides/usage.md#skydive-beta) · [Architecture](architecture/system.md#skydive-beta) · [Validation](guides/validation.md#check-skydive-beta) |
 | Give a spoken task to Codex or Claude Code | [Voice Assistant and Computer Use](guides/usage.md#voice-assistant) |
 | Check what OpenHoot keeps | [Local data](guides/usage.md#local-data) · [Request logging](guides/usage.md#request-logging) |
 | Get help | [Troubleshooting](guides/usage.md#troubleshooting) · [Contributing](../CONTRIBUTING.md) · [Security reports](../SECURITY.md) |

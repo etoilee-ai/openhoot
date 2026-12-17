@@ -62,6 +62,22 @@ extension AppController {
         NSApp.mainMenu = menu
     }
 
+    private func skydiveMenu() -> NSMenuItem {
+        let parent = NSMenuItem(title: "Skydive Beta", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: parent.title)
+        func add(_ title: String, _ action: Selector) {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        add(model.skydive.status, #selector(menuSkydiveStatus))
+        menu.addItem(.separator())
+        add(model.skydive.toggleTitle, #selector(menuSkydiveToggle))
+        add(L10n.text("取消当前指令", "Cancel Current Command"), #selector(menuSkydiveCancel))
+        menu.addItem(.separator())
+        add(L10n.text("配置 Skydive…", "Configure Skydive…"), #selector(menuSkydiveSettings))
+        parent.submenu = menu
+        return parent
+    }
+
     /// The island context menu retains capture and diagnostics actions.
     func hiddenMenu() -> NSMenu {
         let menu = NSMenu()
@@ -71,6 +87,7 @@ extension AppController {
             menu.addItem(item)
         }
         add(L10n.text("打开主界面", "Open main window"), #selector(showMainWindow))
+        menu.addItem(skydiveMenu())
         menu.addItem(.separator())
         let active = capturing || model.core.isCapturing
         add(

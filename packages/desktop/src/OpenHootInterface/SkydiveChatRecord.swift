@@ -1,0 +1,61 @@
+import Foundation
+
+/// Display data for one listening session. Rows contain no executable requests or attachments.
+package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
+    package struct Row: Codable, Sendable, Equatable, Identifiable {
+        package let id: UUID
+        package let kind: String
+        package let text: String
+        package let detail: String?
+        package let state: String
+        package let activity: String?
+        package let status: String?
+        package let diagnostic: String?
+        package let taskFailed: Bool
+        package let milliseconds: Int?
+        /// Monotonic offsets since listening started. Nested calls can overlap.
+        package let startOffsetMS: Int?
+        package let endOffsetMS: Int?
+        package let commandID: UUID?
+
+        package init(
+            id: UUID, kind: String, text: String, detail: String?, state: String, activity: String?,
+            status: String?, diagnostic: String?, taskFailed: Bool, milliseconds: Int?,
+            startOffsetMS: Int? = nil, endOffsetMS: Int? = nil, commandID: UUID? = nil
+        ) {
+            self.id = id
+            self.kind = kind
+            self.text = text
+            self.detail = detail
+            self.state = state
+            self.activity = activity
+            self.status = status
+            self.diagnostic = diagnostic
+            self.taskFailed = taskFailed
+            self.milliseconds = milliseconds
+            self.startOffsetMS = startOffsetMS
+            self.endOffsetMS = endOffsetMS
+            self.commandID = commandID
+        }
+    }
+
+    package let id: UUID
+    package let startedAt: Date
+    package let endedAt: Date
+    package let model: String
+    package let effort: String
+    package let fast: Bool
+    package let entries: [Row]
+
+    package init(
+        id: UUID, startedAt: Date, endedAt: Date, model: String, effort: String, fast: Bool, entries: [Row]
+    ) {
+        self.id = id
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.model = model
+        self.effort = effort
+        self.fast = fast
+        self.entries = entries
+    }
+}

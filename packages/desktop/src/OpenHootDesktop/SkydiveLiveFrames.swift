@@ -1,0 +1,381 @@
+import AppKit
+import Carbon.HIToolbox
+import CoreMedia
+import CoreVideo
+import ScreenCaptureKit
+import Synchronization
+
+/// The caller owns the listening and screenshot switches. This source only uses an
+/// existing grant and never falls back to capturing a whole display.
+@MainActor
+package final class SkydiveLiveFrames {
+    package struct Frame: Sendable {
+        package let image: CGImage
+        package let pid: pid_t
+        package let windowID: CGWindowID
+        /// Quartz screen points, origin at the top left. Image coordinates are window-local pixels.
+        package let bounds: CGRect
+        package let capturedAt: ContinuousClock.Instant
+    }
+
+    struct Window: Equatable, Sendable {
+        let pid: pid_t
+        let id: CGWindowID
+        let bounds: CGRect
+
+        static func front(pid: pid_t, windows: [[String: Any]]) -> Self? {
+            guard pid > 0, pid != getpid() else { return nil }
+            for window in windows {
+                guard window[kCGWindowLayer as String] as? Int == 0,
+                    (window[kCGWindowAlpha as String] as? Double ?? 1) > 0
+                else { continue }
+                // Never skip past a different app, sheet or obscuring window to find a match.
+                guard window[kCGWindowOwnerPID as String] as? pid_t == pid,
+                    let id = window[kCGWindowNumber as String] as? CGWindowID, id != kCGNullWindowID,
+                    let rect = window[kCGWindowBounds as String] as? [String: CGFloat],
+                    let x = rect["X"], let y = rect["Y"], let width = rect["Width"], let height = rect["Height"],
+                    [x, y, width, height].allSatisfy(\.isFinite), width > 1, height > 1
+                else { return nil }
+                return Window(pid: pid, id: id, bounds: CGRect(x: x, y: y, width: width, height: height))
+            }
+            return nil
+        }
+
+        /// A capture indicator can be a separate layer-zero window owned by the
+        /// captured process. Only resolve a title-bar accessory to its immediately
+        /// underlying window when Accessibility independently confirms the focus.
+        static func focusedFront(pid: pid_t, windows: [[String: Any]], focus: () -> CGRect?) -> Self? {
+            guard let top = front(pid: pid, windows: windows) else { return nil }
+            guard top.bounds.height <= 44,
+                let index = windows.firstIndex(where: { $0[kCGWindowNumber as String] as? CGWindowID == top.id }),
+                let next = front(pid: pid, windows: Array(windows.dropFirst(index + 1))),
+                next.bounds.contains(top.bounds), top.bounds.maxY <= next.bounds.minY + 44,
+                top.bounds.width < next.bounds.width / 2, next.bounds == focus()
+            else { return top }
+            return next
+        }
+
+        /// A relative window query includes the reference window even if it went offscreen.
+        /// Require independent visibility as well as the same frontmost identity and bounds.
+        func isFront(through windows: [[String: Any]], focus: () -> CGRect?) -> Bool {
+            guard let target = windows.last, target[kCGWindowNumber as String] as? CGWindowID == id,
+                target[kCGWindowIsOnscreen as String] as? Bool == true
+            else { return false }
+            return Self.focusedFront(pid: pid, windows: windows, focus: focus) == self
+        }
+
+        func configuration(scale: CGFloat) -> SCStreamConfiguration {
+            let ratio = min(max(1, scale), 1920 / max(bounds.width, bounds.height))
+            let config = SCStreamConfiguration()
+            config.width = max(1, Int((bounds.width * ratio).rounded()))
+            config.height = max(1, Int((bounds.height * ratio).rounded()))
+            config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
+            config.queueDepth = 3
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+            config.scalesToFit = true
+            config.preservesAspectRatio = true
+            config.ignoreShadowsSingleWindow = true
+            config.includeChildWindows = false
+            config.showsCursor = false
+            config.capturesAudio = false
+            config.captureMicrophone = false
+            return config
+        }
+    }
+
+    private var monitor: Task<Void, Never>?
+    private var opening: Task<Void, Never>?
+    private final class Capture {
+        let stream: SCStream
+        init(_ stream: SCStream) { self.stream = stream }
+        deinit { stream.stopCapture(completionHandler: nil) }
+    }
+
+    private var capture: Capture?
+    private var output: Output?
+    private var retryAfter: ContinuousClock.Instant?
+
+    private var bound: Window?
+    package init() {}
+
+    package func start(pid: pid_t) {
+        guard !Task.isCancelled, CGPreflightScreenCaptureAccess(), let window = Self.front(), window.pid == pid else {
+            return stop()
+        }
+        bound = window
+        guard monitor == nil else { return }
+        monitor = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                self?.refresh()
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+        }
+    }
+
+    package func stop() {
+        bound = nil
+        monitor?.cancel()
+        monitor = nil
+        retryAfter = nil
+        detach()
+    }
+
+    package func latest() -> Frame? {
+        guard monitor != nil, !Task.isCancelled else { return nil }
+        refresh()
+        guard capture != nil else { return nil }
+        return output?.latest()
+    }
+
+    /// Only opt-in visual receipts wait, and only within one capture period.
+    func feedback(after receipt: ContinuousClock.Instant, requireUpdate: Bool = false) async -> Frame? {
+        guard let output, monitor != nil, !Task.isCancelled else { return nil }
+        await output.waitForSample(after: receipt)
+        guard self.output === output, !Task.isCancelled else { return nil }
+        refresh()
+        guard self.output === output, capture != nil else { return nil }
+        return output.latest(updatedAfter: requireUpdate ? receipt : nil)
+    }
+
+    private static var frontPID: pid_t? {
+        guard !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication,
+            app.isActive, !app.isTerminated, app.processIdentifier != getpid()
+        else { return nil }
+        return app.processIdentifier
+    }
+
+    /// A gesture is already bound to a window. Only that window and the layers above
+    /// it can invalidate the target. Query them afresh immediately before each event.
+    static func isFront(_ expected: Window) -> Bool {
+        guard frontPID == expected.pid,
+            let info = CGWindowListCopyWindowInfo(
+                [.optionOnScreenAboveWindow, .optionIncludingWindow, .excludeDesktopElements], expected.id)
+                as? [[String: Any]]
+        else { return false }
+        return expected.isFront(through: info) {
+            focusedWindowBounds(pid: expected.pid)
+        }
+    }
+
+    static func front() -> Window? {
+        guard let pid = frontPID,
+            let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]]
+        else { return nil }
+        return Window.focusedFront(pid: pid, windows: info) { focusedWindowBounds(pid: pid) }
+    }
+
+    private static func focusedWindowBounds(pid: pid_t) -> CGRect? {
+        guard AXIsProcessTrusted() else { return nil }
+        let application = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        guard AXUIElementSetMessagingTimeout(application, 0.02) == .success,
+            AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &value) == .success,
+            let value, CFGetTypeID(value) == AXUIElementGetTypeID()
+        else { return nil }
+        let window = value as! AXUIElement
+        var fields: CFArray?
+        let keys = [kAXPositionAttribute, kAXSizeAttribute, kAXModalAttribute]
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXUIElementSetMessagingTimeout(window, 0.02) == .success,
+            AXUIElementCopyMultipleAttributeValues(window, keys as CFArray, [], &fields) == .success,
+            let fields = fields as? [AnyObject], fields.count == 3, fields[2] as? Bool != true,
+            CFGetTypeID(fields[0]) == AXValueGetTypeID(), CFGetTypeID(fields[1]) == AXValueGetTypeID(),
+            AXValueGetValue(fields[0] as! AXValue, .cgPoint, &point),
+            AXValueGetValue(fields[1] as! AXValue, .cgSize, &size)
+        else { return nil }
+        return CGRect(origin: point, size: size)
+    }
+
+    private func refresh() {
+        guard CGPreflightScreenCaptureAccess() else { return stop() }
+        guard let window = Self.front(), window == bound else { return stop() }
+        if let output, output.closed {
+            detach()
+            retryAfter = .now + .seconds(1)
+        }
+        guard window != output?.window else { return }
+        detach()
+        guard retryAfter.map({ .now >= $0 }) ?? true else { return }
+        let next = Output(window: window)
+        output = next
+        opening = Task { [weak self] in
+            do {
+                let filter = try await Self.filter(for: window)
+                guard !Task.isCancelled, self?.output === next, CGPreflightScreenCaptureAccess(),
+                    window == Self.front()
+                else { return next.close() }
+                let config = window.configuration(scale: CGFloat(filter.pointPixelScale))
+                let capture = SCStream(filter: filter, configuration: config, delegate: next)
+                try capture.addStreamOutput(next, type: .screen, sampleHandlerQueue: next.queue)
+                try await capture.startCapture()
+                guard !Task.isCancelled, self?.output === next, CGPreflightScreenCaptureAccess(),
+                    window == Self.front()
+                else {
+                    next.close()
+                    try? await capture.stopCapture()
+                    return
+                }
+                self?.capture = Capture(capture)
+            } catch {
+                next.close()
+            }
+        }
+    }
+
+    private func detach() {
+        output?.close()
+        output = nil
+        opening?.cancel()
+        opening = nil
+        capture = nil
+    }
+
+    nonisolated private static func filter(for target: Window) async throws -> sending SCContentFilter {
+        try Task.checkCancellation()
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard
+            let window = content.windows.first(where: {
+                $0.windowID == target.id && $0.owningApplication?.processID == target.pid && $0.windowLayer == 0
+                    && $0.isOnScreen && $0.frame == target.bounds
+            })
+        else { throw CancellationError() }
+        return SCContentFilter(desktopIndependentWindow: window)
+    }
+
+    /// A distinct sink per stream keeps callbacks from a retired window out of a new one.
+    /// Copy pixels on its serial queue so neither the main actor nor OCR holds a stream buffer.
+    final class Output: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
+        let window: Window
+        let queue = DispatchQueue(label: "openhoot.skydive.window", qos: .userInitiated)
+        private struct State {
+            var closed = false
+            var frame: Frame?
+            var updated = ContinuousClock.Instant.now
+            var waiter: (after: ContinuousClock.Instant, signal: AsyncStream<Void>.Continuation)?
+        }
+        private let state = Mutex(State())
+
+        init(window: Window) { self.window = window }
+        var closed: Bool { state.withLock { $0.closed } }
+
+        func close() {
+            let signal = state.withLock { value in
+                defer { value = State(closed: true) }
+                return value.waiter?.signal
+            }
+            signal?.finish()
+        }
+
+        /// An idle sample also resolves the wait, without relabeling old pixels.
+        /// Time spent decoding the MCP reply counts against the same deadline.
+        func waitForSample(after receipt: ContinuousClock.Instant) async {
+            let deadline = receipt + .milliseconds(100)
+            guard !Task.isCancelled, .now < deadline else { return }
+            let (events, signal) = AsyncStream<Void>.makeStream()
+            let registered = state.withLock { value in
+                guard !value.closed, value.updated <= receipt, value.waiter == nil else {
+                    return false
+                }
+                value.waiter = (receipt, signal)
+                return true
+            }
+            guard registered else { return }
+            let timeout = Task {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                signal.finish()
+            }
+            defer {
+                timeout.cancel()
+                state.withLock { $0.waiter = nil }
+            }
+            for await _ in events {}
+        }
+
+        func latest(now: ContinuousClock.Instant = .now, updatedAfter: ContinuousClock.Instant? = nil) -> Frame? {
+            state.withLock { value in
+                guard let frame = value.frame, now - value.updated <= .seconds(1) else {
+                    value.frame = nil
+                    return nil
+                }
+                // A timed-out read must not consume the previous image or treat
+                // it as a fresh screenshot. An explicit idle update is sufficient.
+                if let updatedAfter, value.updated <= updatedAfter { return nil }
+                return frame
+            }
+        }
+
+        func stream(_ stream: SCStream, didStopWithError error: Error) { close() }
+
+        func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+            guard type == .screen, !closed else { return }
+            let attachments =
+                CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]]
+            let status = (attachments?.first?[.status] as? Int).flatMap(SCFrameStatus.init(rawValue:))
+            let now = ContinuousClock.now
+            let ticks = mach_absolute_time()
+            let displayed = attachments?.first?[.displayTime] as? UInt64
+            let captured = status == .idle ? now : Self.sampleTime(displayed: displayed, ticks: ticks, now: now)
+            receive(status: status, pixels: buffer.isValid ? buffer.imageBuffer : nil, now: captured)
+        }
+
+        static func sampleTime(displayed: UInt64?, ticks: UInt64, now: ContinuousClock.Instant)
+            -> ContinuousClock.Instant
+        {
+            guard let displayed, displayed > 0, displayed <= ticks else { return now }
+            var timebase = mach_timebase_info_data_t()
+            mach_timebase_info(&timebase)
+            let age = Double(ticks - displayed) * Double(timebase.numer) / Double(timebase.denom)
+            // Old buffers must never look like new observations even if the callback was delayed.
+            return now - .nanoseconds(Int64(min(age, 60_000_000_000)))
+        }
+
+        func receive(status: SCFrameStatus?, pixels: CVPixelBuffer?, now: ContinuousClock.Instant = .now) {
+            defer {
+                let signal = state.withLock { value -> AsyncStream<Void>.Continuation? in
+                    guard let waiter = value.waiter, now > waiter.after else { return nil }
+                    return waiter.signal
+                }
+                signal?.finish()
+            }
+            if status == .idle {
+                // An idle heartbeat confirms unchanged pixels without resending them.
+                state.withLock { if !$0.closed && $0.frame != nil { $0.updated = now } }
+                return
+            }
+            guard status != .stopped else { return close() }
+            guard status == .complete || status == .started, let pixels, let image = Self.copyImage(pixels) else {
+                state.withLock { $0.frame = nil }
+                return
+            }
+            let frame = Frame(
+                image: image, pid: window.pid, windowID: window.id, bounds: window.bounds, capturedAt: now)
+            state.withLock {
+                if !$0.closed {
+                    $0.frame = frame
+                    $0.updated = now
+                }
+            }
+        }
+
+        private static func copyImage(_ pixels: CVPixelBuffer) -> CGImage? {
+            guard CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_32BGRA,
+                CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess
+            else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+            let width = CVPixelBufferGetWidth(pixels)
+            let height = CVPixelBufferGetHeight(pixels)
+            let stride = CVPixelBufferGetBytesPerRow(pixels)
+            guard let base = CVPixelBufferGetBaseAddress(pixels),
+                let provider = CGDataProvider(data: Data(bytes: base, count: stride * height) as CFData)
+            else { return nil }
+            return CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)],
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        }
+    }
+}

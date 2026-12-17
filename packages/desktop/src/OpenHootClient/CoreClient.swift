@@ -148,6 +148,26 @@ package final class CoreClient {
         socket?.send(.data(frame)) { _ in }
     }
 
+    /// Send only one chunk at a time, bound to the original connection even during a reconnect.
+    package func sendScreenshot(
+        _ png: Data, session: UUID, command: UUID, call: UUID, evidence: String? = nil, workspace: Bool = false
+    ) async throws {
+        guard let connection = socket, (1...SkydiveRequest.maximumScreenshotBytes).contains(png.count) else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        let chunk = SkydiveRequest.screenshotChunkBytes
+        for offset in stride(from: 0, to: png.count, by: chunk) {
+            try Task.checkCancellation()
+            guard socket === connection else { throw URLError(.networkConnectionLost) }
+            let lower = png.startIndex + offset
+            let bytes = png.subdata(in: lower..<min(png.endIndex, lower + chunk))
+            let request = SkydiveRequest.screenshotPart(
+                session, command: command, call: call, offset: offset, total: png.count, bytes: bytes,
+                evidence: offset == 0 ? evidence : nil, workspace: workspace ? true : nil)
+            try await connection.send(.string(AppMessage.skydive(request).json))
+        }
+    }
+
     private func run() async {
         var delay = 0.3
         while !Task.isCancelled {

@@ -1,0 +1,148 @@
+import Foundation
+import OpenHootContracts
+import OpenHootDesktop
+import OpenHootInterface
+import Testing
+
+@testable import OpenHootPresentation
+
+@MainActor
+struct SkydiveChatHistoryTests {
+    @Test func archiveSurvivesViewportEvictionAndRelaunchWithoutExecuting() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = "openhoot.history.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let store = SkydiveChatStore(home: home)
+        let state = SkydivePresentation()
+        state.load(from: defaults)
+        let history = state.history
+        history.connect(save: store.save, load: store.loadReport, delete: store.delete)
+        state.setCodexModel(.init(id: "example-fast", name: "Demo", efforts: ["low"], supportsFast: true))
+        let session = UUID()
+        state.beginSession(session)
+        state.phase = .listening
+        state.transcribing("Draft")
+        state.transcribed("核对一份文档")
+        let command = UUID()
+        state.chat.commandID = command
+        state.associateSpeech("核对一份文档")
+        let live = SkydiveLiveTurn(chat: state.chat)
+        live.begin("desktop_click")
+        live.completeAction(.retryableObservation("RAW_PRIVATE_VALUE"))
+        for _ in 0..<205 {
+            live.begin("desktop_snapshot")
+            live.completeAction(.verified("RAW_AX_TREE"))
+        }
+        live.finish("Updated")
+        state.chat.transcribing("Unfinished speech")
+        #expect(state.chat.entries.count == 200)
+        state.phase = .off
+        history.flush()
+        #expect(state.chat.entries.isEmpty)
+        let records = try store.load()
+        let item = try #require(records.first)
+        #expect(records.count == 1 && item.id == session)
+        #expect(item.model == "example-fast" && item.fast && item.effort == "low")
+        #expect(item.entries.count == 208)
+        #expect(item.entries.first?.text == "核对一份文档")
+        #expect(item.entries.last?.text == "Updated")
+        #expect(item.entries.allSatisfy { $0.commandID == command })
+        for entry in item.entries {
+            #expect((entry.startOffsetMS ?? -1) >= 0)
+            #expect((entry.endOffsetMS ?? -1) >= (entry.startOffsetMS ?? 0))
+        }
+        let encoded = String(decoding: try JSONEncoder().encode(item), as: UTF8.self)
+        #expect(!encoded.contains("RAW_") && !encoded.contains("Draft") && !encoded.contains("Unfinished speech"))
+
+        let restored = SkydivePresentation()
+        restored.load(from: defaults)
+        restored.onPrepare = { Issue.record("Opening history started an agent") }
+        restored.history.connect(save: store.save, load: store.loadReport, delete: store.delete)
+        restored.history.refresh()
+        try await wait { !restored.history.loading }
+        #expect(restored.history.matching("核对").first == item)
+        #expect(restored.history.matching("updated").first == item)
+        #expect(restored.history.matching("CLICK").first == item)
+        #expect(restored.history.matching("RAW_AX_TREE").isEmpty)
+        #expect(restored.history.entries(for: item)[1].state == .notExecuted)
+        #expect(!restored.active && restored.chat.entries.isEmpty)
+        restored.history.setSavingEnabled(false)
+        restored.beginSession(UUID())
+        restored.chat.recognized("Ignored")
+        restored.phase = .off
+        restored.history.flush()
+        #expect(try store.load() == records)
+        let reopened = SkydivePresentation()
+        reopened.load(from: defaults)
+        #expect(!reopened.history.savingEnabled)
+        restored.history.delete(item.id)
+        try await wait { restored.history.records.isEmpty }
+        #expect(try store.load().isEmpty)
+    }
+
+    @Test func failureIndexDistinguishesRecoveredStepsFromIncompleteTasks() async throws {
+        func record(_ name: String, failed: Bool) -> SkydiveChatRecord {
+            let live = SkydiveLiveChat()
+            live.startArchive()
+            live.recognized(name)
+            for _ in 0..<2 { live.end(live.begin("desktop_find"), status: "Miss", failed: true) }
+            let turn = SkydiveLiveTurn(chat: live)
+            turn.begin("desktop_type")
+            turn.completeAction(.partialInput(confirmed: 1, requested: 2))
+            turn.begin("desktop_click")
+            turn.completeAction(.delivered("ok"))
+            let last = live.begin("desktop_snapshot")
+            live.end(last, status: "Observed")
+            if failed { live.markTaskFailed(at: last) }
+            live.begin("desktop_drag")
+            live.cancel()
+            return .init(
+                id: UUID(), startedAt: .now, endedAt: .now, model: "example", effort: "low", fast: true,
+                entries: live.finishArchive())
+        }
+        let recovered = record("Recovered", failed: false)
+        let incomplete = record("Unfinished", failed: true)
+        let history = SkydiveChatHistory()
+        history.connect(
+            save: { _ in Issue.record("Unexpected save") }, load: { ([recovered, incomplete], 0) }, delete: { _ in })
+        history.refresh()
+        try await wait { !history.loading }
+        let affected: Set<UUID> = [recovered.id, incomplete.id]
+        #expect(history.cases.steps == ["desktop_find": affected, "desktop_type": affected])
+        #expect(history.matching("", filter: .incomplete) == [incomplete])
+        #expect(history.matching("recovered", filter: .step("desktop_find")) == [recovered])
+        #expect(history.matching("recovered", filter: .incomplete).isEmpty)
+        history.delete(incomplete.id)
+        try await wait { history.records == [recovered] }
+        #expect(history.cases.incomplete.isEmpty)
+        #expect(history.cases.steps["desktop_find"] == [recovered.id])
+    }
+
+    @Test func failedSavesRemainReadableAndEmptySessionsDoNotWrite() async throws {
+        let history = SkydiveChatHistory()
+        history.connect(save: { _ in throw CocoaError(.fileWriteNoPermission) }, load: { ([], 0) }, delete: { _ in })
+        let state = SkydiveLiveChat()
+        history.begin(UUID(), selection: .init(), chat: state)
+        history.finish(chat: state)
+        state.clear()
+        history.begin(UUID(), selection: .init(), chat: state)
+        state.recognized("Check")
+        _ = state.begin("desktop_find")
+        history.finish(chat: state)
+        history.refresh()
+        try await wait { !history.loading }
+        #expect(history.error != nil)
+        #expect(history.records.count == 1)
+        #expect(history.records.first?.entries.last?.state == "cancelled")
+    }
+
+    private func wait(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .milliseconds(750)
+        while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(condition())
+    }
+}

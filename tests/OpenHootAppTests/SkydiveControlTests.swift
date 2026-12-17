@@ -1,0 +1,872 @@
+import AppKit
+import Carbon.HIToolbox
+import SwiftUI
+import Synchronization
+import Testing
+
+@testable import OpenHootContracts
+@testable import OpenHootDesktop
+@testable import OpenHootInterface
+@testable import OpenHootModelLibrary
+@testable import OpenHootPresentation
+@testable import OpenHootViews
+
+@MainActor
+struct SkydiveControlTests {
+    @Test func sessionFeedbackFollowsTheInterfaceLanguageAndPreservesFreeText() {
+        let notice = SkydiveNotice.unconfirmedText.rawValue
+        #expect(SkydiveNotice.display(notice, language: .chinese).contains("重复输入"))
+        #expect(SkydiveNotice.display(notice, language: .english) == notice)
+        let reply = "A different response. " + notice
+        #expect(SkydiveNotice.display(reply, language: .chinese) == reply)
+    }
+
+    private func displays(_ fragment: String, in node: AnyObject) -> Bool {
+        let value: Any? = node.accessibilityValue?()
+        let text = value as? String ?? node.accessibilityLabel?() ?? node.accessibilityTitle?() ?? ""
+        if text.contains(fragment) { return true }
+        return (node.accessibilityChildren?() ?? []).contains { displays(fragment, in: $0 as AnyObject) }
+    }
+
+    @Test func toggleRejectsRepeatReleaseAndPhysicalConflicts() throws {
+        let standard = SkydiveShortcut.standard
+        #expect(standard == .combination(keyCode: UInt16(kVK_Space), modifiers: [.control, .shift]))
+        try SkydiveShortcut.validate(standard, against: .standard)
+        var key = SkydiveShortcut()
+        let events = [true, true, false, false, true].map { key.toggles(pressed: $0) }
+        #expect(events == [true, false, false, false, true])
+        for purpose in ShortcutPurpose.allCases {
+            var shortcuts = CaptureShortcuts.standard
+            shortcuts[purpose] = standard.doubleTap
+            #expect(throws: HotkeyError.duplicateBinding) {
+                try SkydiveShortcut.validate(standard, against: shortcuts)
+            }
+        }
+        #expect(throws: HotkeyError.unsupportedKey) {
+            try SkydiveShortcut.validate(
+                .combination(keyCode: UInt16(kVK_Escape), modifiers: .control), against: .standard)
+        }
+        #expect(throws: HotkeyError.unsupportedKey) {
+            try SkydiveShortcut.validate(
+                .combination(keyCode: UInt16(kVK_ANSI_A), modifiers: .shift), against: .standard)
+        }
+    }
+
+    @Test func settingsAndShortcutRememberChoicesWithoutRestoringAnOpenSession() throws {
+        let name = "openhoot.skydive.test.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let legacyHistoryKey = "openhoot.skydive.saveActivity"
+        defaults.set(true, forKey: legacyHistoryKey)
+        let state = SkydivePresentation()
+        state.load(from: defaults)
+        let monitor = HotkeyMonitor(defaults: defaults)
+        #expect(monitor.enabledSkydiveShortcut == nil)
+        #expect(!state.enabled && !state.active)
+        var events = [String]()
+        state.onEnabled = { monitor.setSkydiveEnabled($0) }
+        state.onPrepare = { events.append("prepare") }
+        state.onStop = { [weak state] in
+            events.append("stop")
+            state?.phase = .off
+        }
+        state.setEnabled(true)
+        #expect(monitor.enabledSkydiveShortcut == SkydiveShortcut.standard)
+        #expect(!state.active && !state.microphoneActive)
+        state.phase = .acting
+        state.microphoneActive = true
+        state.setEnabled(false)
+        state.setEnabled(true)
+        #expect(events == ["prepare", "stop", "prepare"])
+        #expect(!state.active && !state.microphoneActive)
+        state.phase = .listening
+        state.microphoneActive = true
+        state.showResult("Transient test result")
+        state.chat.recognized("Transient test command")
+        let relaunched = SkydivePresentation()
+        relaunched.load(from: defaults)
+        #expect(relaunched.enabled)
+        #expect(!relaunched.active && !relaunched.microphoneActive && relaunched.detail == nil)
+        #expect(relaunched.chat.entries.isEmpty)
+        state.setEnabled(false)
+        #expect(state.chat.entries.isEmpty && defaults.bool(forKey: legacyHistoryKey))
+        #expect(events.last == "stop")
+        #expect(state.detail == nil && !state.active && !state.microphoneActive)
+        #expect(monitor.enabledSkydiveShortcut == nil)
+        monitor.clearSkydiveShortcut()
+        let newMonitor = HotkeyMonitor(defaults: defaults)
+        newMonitor.setSkydiveEnabled(true)
+        #expect(newMonitor.enabledSkydiveShortcut == nil && newMonitor.skydiveTitle == nil)
+        #expect(newMonitor.shortcuts == .standard)
+    }
+
+    @Test func firstSetupPreselectsVisionWithoutEnablingListening() throws {
+        let suite = "openhoot.skydive.primary.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = SkydivePresentation()
+        state.load(from: defaults)
+        #expect(!state.enabled && !state.active && !state.usesCodexObserver)
+        #expect(state.reasoningEffort == .low && defaults.object(forKey: AppPreferences.skydiveCodexEffortKey) == nil)
+        #expect(state.screenshotsEnabled && state.usesLiveWindow && state.usesCodexVision)
+        #expect(defaults.object(forKey: AppPreferences.skydiveCodexPreviewKey) == nil)
+        #expect(defaults.object(forKey: AppPreferences.skydiveCodexVisionKey) == nil)
+        #expect(defaults.object(forKey: AppPreferences.skydiveCodexFallbackVisionKey) == nil)
+        #expect(defaults.object(forKey: AppPreferences.skydiveCodexKey) == nil)
+        state.setEnabled(true)
+        let restored = SkydivePresentation()
+        restored.load(from: defaults)
+        #expect(restored.enabled && !restored.active && restored.usesCodexVision)
+    }
+
+    @Test func localOnlySetupsMustExplicitlyEnableCodexBeforeTheShortcutOrPreparation() throws {
+        let suite = "openhoot.skydive.local.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: AppPreferences.skydiveEnabledKey)
+        let session = SkydivePresentation()
+        var checks = 0
+        session.onPrepare = { checks += 1 }
+        for consent: Bool? in [nil, false] {
+            defaults.set(consent, forKey: AppPreferences.skydiveCodexKey)
+            session.load(from: defaults)
+            #expect(!session.enabled && !session.active && checks == 0)
+            #expect(HotkeyMonitor(defaults: defaults).enabledSkydiveShortcut == nil)
+            #expect(defaults.object(forKey: AppPreferences.skydiveCodexKey) as? Bool == consent)
+            #expect(defaults.bool(forKey: AppPreferences.skydiveEnabledKey))
+        }
+        session.setEnabled(true)
+        #expect(checks == 1 && AppPreferences.skydiveEnabled(in: defaults))
+        #expect(HotkeyMonitor(defaults: defaults).enabledSkydiveShortcut == SkydiveShortcut.standard)
+        session.load(from: defaults)
+        #expect(session.enabled && !session.active)
+        session.setEnabled(false)
+        session.load(from: defaults)
+        #expect(!session.enabled && !AppPreferences.skydiveEnabled(in: defaults))
+    }
+
+    @Test func selectingModelChangesTheWarmAndLiveSettingsTogether() throws {
+        let suite = "openhoot.skydive.model.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        #expect(session.codexSelection == .init(model: "gpt-6.1-terra", effort: .low, fast: true))
+        session.setEnabled(true)
+        session.setReasoningEffort(.high)
+        var preparations = 0
+        session.onPrepare = { preparations += 1 }
+        session.codexReady = true
+        for unsupported in [
+            IntentModelOption(id: "default", name: "Follow", efforts: ["low"]),
+            .init(id: "text-only", name: "Text", efforts: ["low"], supportsImages: false),
+            .init(id: "unsupported", name: "Other", efforts: ["none"]),
+        ] { session.setCodexModel(unsupported) }
+        #expect(preparations == 0 && session.codexReady == true)
+        let choice = IntentModelOption(
+            id: "alternate", name: "Alternate", efforts: ["medium", "low"], supportsFast: false)
+        session.setCodexModel(choice)
+        session.setCodexModel(choice)
+        #expect(preparations == 1 && session.codexReady == nil)
+        let saved = SkydivePresentation()
+        saved.load(from: defaults)
+        guard case .prepare(_, _, _, _, .low, "alternate", false) = saved.prepareRequest(UUID(), catalog: Data()),
+            case .start(_, _, _, _, _, .low, "alternate", false) = saved.startRequest(
+                UUID(), catalog: Data())
+        else {
+            Issue.record("Both requests must use the saved selection")
+            return
+        }
+        saved.setReasoningEffort(.medium)
+        saved.setCodexModel(.init(id: "faster", name: "Faster", efforts: ["medium", "low"], supportsFast: true))
+        #expect(saved.codexSelection == .init(model: "faster", effort: .medium, fast: true))
+        saved.phase = .listening
+        saved.setCodexModel(choice)
+        #expect(saved.codexSelection.model == "faster")
+    }
+
+    @Test func preparationAndStartCarryTheSameCatalogAndOnlyActiveVisionChoices() {
+        let session = SkydivePresentation()
+        let catalog = Data("[]".utf8)
+        let id = UUID()
+        for screenshots in [true, false] {
+            session.setScreenshotsEnabled(screenshots)
+            guard
+                case .prepare(let start, let data, let prepareCapture, let preparePreviews, let preparedEffort, _, _) =
+                    session.prepareRequest(id, catalog: catalog),
+                case .start(
+                    let run, let tools, let capture, let previews, let observer, let effort, _, _) =
+                    session.startRequest(id, catalog: catalog)
+            else {
+                Issue.record("Unexpected Skydive requests")
+                return
+            }
+            #expect(start == id && run == id)
+            #expect(data == catalog && tools == catalog)
+            #expect(capture == screenshots && previews == screenshots && !observer)
+            #expect(prepareCapture == capture && preparePreviews == previews)
+            #expect(preparedEffort == .low && effort == preparedEffort)
+        }
+    }
+
+    @Test func reasoningEffortPersistsAndRechecksTheMainModelOnlyWhenIdle() throws {
+        let suite = "openhoot.skydive.effort.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        var checks = 0
+        session.onPrepare = { checks += 1 }
+        session.onStop = { Issue.record("An effort change cannot interrupt a running command") }
+        session.setReasoningEffort(.medium)
+        #expect(checks == 0 && session.reasoningEffort == .medium)
+        session.setEnabled(true)
+        session.setCodexObserverEnabled(true)
+        session.codexReady = false
+        session.codexIssue = .model
+        #expect(session.codexProblem.english.contains("Medium"))
+        session.setReasoningEffort(.xhigh)
+        session.setReasoningEffort(.xhigh)
+        #expect(checks == 2)
+        #expect(session.codexReady == nil && session.codexIssue == nil)
+        for phase in [SkydivePresentation.Phase.preparing, .listening, .understanding, .codex, .acting] {
+            session.phase = phase
+            session.setReasoningEffort(.low)
+            #expect(session.reasoningEffort == .xhigh && checks == 2)
+        }
+        #expect(defaults.string(forKey: AppPreferences.skydiveCodexEffortKey) == "xhigh")
+        let restored = SkydivePresentation()
+        restored.load(from: defaults)
+        func check(_ expected: SkydiveReasoningEffort) {
+            guard case .prepare(_, _, _, _, let prepared, _, _) = restored.prepareRequest(UUID(), catalog: Data()),
+                case .start(_, _, _, _, let observer, let started, _, _) =
+                    restored.startRequest(UUID(), catalog: Data())
+            else {
+                Issue.record("Expected Skydive requests")
+                return
+            }
+            #expect(prepared == expected && started == expected)
+            #expect(observer)
+        }
+        check(.xhigh)
+        restored.setEnabled(false)
+        restored.setEnabled(true)
+        check(.xhigh)
+        restored.setReasoningEffort(.high)
+        check(.high)
+    }
+
+    @Test func parallelObservationIsOptInAndIndependentOfScreenshots() throws {
+        let suite = "openhoot.skydive.observer.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        session.setEnabled(true)
+        func check(_ expected: Bool, sharing: Bool) {
+            guard
+                case .start(_, _, _, let previews, let observer, _, _, _) =
+                    session.startRequest(UUID(), catalog: Data())
+            else {
+                Issue.record("Expected a start request")
+                return
+            }
+            #expect(session.usesCodexObserver == expected)
+            #expect(observer == expected)
+            #expect(previews == sharing)
+        }
+        check(false, sharing: true)
+        session.setScreenshotsEnabled(false)
+        session.setLiveWindowEnabled(false)
+        var previousValues = [Bool]()
+        session.onStop = { [weak session] in
+            guard let session else { return }
+            previousValues.append(session.usesCodexObserver)
+            session.phase = .off
+        }
+        session.phase = .listening
+        session.setCodexObserverEnabled(true)
+        #expect(!session.active && previousValues == [false])
+        session.load(from: defaults)
+        check(true, sharing: false)
+        session.phase = .listening
+        session.setCodexObserverEnabled(true)
+        #expect(session.active && previousValues == [false])
+        session.setCodexObserverEnabled(false)
+        #expect(!session.active && previousValues == [false, true])
+        session.load(from: defaults)
+        check(false, sharing: false)
+        session.setCodexObserverEnabled(true)
+        session.load(from: defaults)
+        check(true, sharing: false)
+        session.setScreenshotsEnabled(true)
+        check(true, sharing: true)
+        session.setCodexVisionEnabled(false)
+        check(true, sharing: false)
+        session.setCodexObserverEnabled(false)
+        check(false, sharing: false)
+    }
+
+    @Test func savedVisionChoicesOverrideDefaultsWithoutRewritingLegacyPreferences() throws {
+        let suite = "openhoot.skydive.existing-vision.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: AppPreferences.skydiveScreenshotsKey)
+        defaults.set(false, forKey: AppPreferences.skydiveLiveWindowKey)
+        defaults.set(false, forKey: AppPreferences.skydiveCodexVisionKey)
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        #expect(!session.screenshotsEnabled && !session.usesLiveWindow && !session.usesCodexVision)
+        session.setScreenshotsEnabled(true)
+        #expect(!session.usesCodexVision && !session.usesLiveWindow)
+        #expect(defaults.object(forKey: AppPreferences.skydiveCodexFallbackVisionKey) == nil)
+        defaults.set(true, forKey: AppPreferences.skydiveCodexKey)
+        defaults.set(true, forKey: AppPreferences.skydiveCodexVisionKey)
+        defaults.set(false, forKey: AppPreferences.skydiveCodexFallbackVisionKey)
+        session.load(from: defaults)
+        #expect(!session.usesCodexVision)
+        session.setCodexVisionEnabled(true)
+        session.load(from: defaults)
+        #expect(session.usesCodexVision && !session.usesLiveWindow)
+        #expect(defaults.object(forKey: AppPreferences.skydiveCodexFallbackVisionKey) as? Bool == false)
+    }
+
+    @Test func codexPreviewsStartOnAndRememberTheChoiceAcrossSessions() throws {
+        let suite = "openhoot.skydive.previews.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        func check(_ expected: Bool) {
+            guard
+                case .start(_, _, _, let previews, let observer, _, _, _) =
+                    session.startRequest(UUID(), catalog: Data())
+            else {
+                Issue.record("Expected a start request")
+                return
+            }
+            #expect(session.usesCodexVision == expected)
+            #expect(previews == expected)
+            #expect(!observer)
+        }
+        session.setEnabled(true)
+        check(true)
+        var stops = 0
+        session.onStop = { [weak session] in
+            stops += 1
+            session?.phase = .off
+        }
+        session.phase = .listening
+        session.setCodexVisionEnabled(false)
+        session.setCodexVisionEnabled(false)
+        #expect(stops == 1 && !session.active)
+        session.load(from: defaults)
+        check(false)
+        session.setCodexVisionEnabled(true)
+        session.setLiveWindowEnabled(false)
+        check(true)
+        session.phase = .listening
+        session.setScreenshotsEnabled(false)
+        #expect(stops == 2 && !session.active)
+        check(false)
+        session.setScreenshotsEnabled(true)
+        check(true)
+        session.setCodexVisionEnabled(false)
+        session.setEnabled(false)
+        session.setEnabled(true)
+        session.load(from: defaults)
+        check(false)
+    }
+
+    @Test func separateStatusRowShowsProgressAndDropsPrivateDetailsOnStop() {
+        let island = ActivityOverlayModel(
+            geometry: NotchGeometry(
+                hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
+                centerX: 680, topY: 900, screenWidth: 1360))
+        let state = island.skydive
+        state.setEnabled(true)
+        #expect(!island.showsIsland)
+        for phase in [SkydivePresentation.Phase.preparing, .listening, .understanding, .acting, .codex] {
+            state.phase = phase
+            state.microphoneActive = phase != .preparing
+            #expect(island.showsIsland && island.showsGlance)
+            #expect(island.presenceLine == phase.title && state.status == phase.title)
+            #expect(state.canCancel == (phase != .preparing && phase != .listening))
+            #expect(island.layout.height == island.rowHeight)
+        }
+        state.phase = .listening
+        state.showResult("Action finished")
+        #expect(island.presenceLine == "Action finished")
+        state.phase = .understanding
+        #expect(state.detail == nil)
+        state.phase = .off
+        #expect(!state.microphoneActive && !island.showsIsland && island.presenceLine == nil)
+    }
+
+    @Test func islandKeepsTheQuestionWhenTemporaryResultsClearUntilTheSessionEnds() async throws {
+        let island = ActivityOverlayModel(
+            geometry: NotchGeometry(
+                hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
+                centerX: 680, topY: 900, screenWidth: 1360))
+        let state = island.skydive
+        state.setEnabled(true)
+        state.phase = .listening
+        state.microphoneActive = true
+        let question = "Which contact?"
+        state.question = question
+        let view = ActivityOverlayView(model: island, meter: LevelMeter())
+            .environment(\.forceReduceMotion, true)
+            .environment(\.accessibilityEnabled, true)
+            .frame(width: island.layout.width, height: island.geometry.topInset + island.rowHeight)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func showsQuestion(_ node: AnyObject) -> Bool {
+            if node.accessibilityLabel?() == question { return true }
+            return (node.accessibilityChildren?() ?? []).contains { showsQuestion($0 as AnyObject) }
+        }
+        try await waitForLayout(in: host, timeout: .milliseconds(250)) { showsQuestion(host) }
+        #expect(showsQuestion(host))
+        state.showResult("Looking for a contact")
+        #expect(island.presenceLine == "Looking for a contact")
+        // The result timer clears only the transient detail.
+        state.detail = nil
+        #expect(island.presenceLine == question)
+        state.phase = .understanding
+        #expect(island.presenceLine == state.phase.title)
+        state.phase = .listening
+        #expect(island.presenceLine == question)
+        state.phase = .off
+        #expect(state.question == nil && !island.showsIsland)
+        state.phase = .listening
+        #expect(island.presenceLine == state.phase.title && !window.isVisible)
+    }
+
+    @Test func skippingScreenRecordingRequiresTheEarlierGrantsAndSurvivesOnlyTheFinalStep() throws {
+        let granted: Set<PracticeAsk> = [.microphone, .accessibility]
+        let flow = OnboardingFlow()
+        flow.next(granted: granted)
+        flow.next(granted: granted)
+        #expect(flow.practice == .openHootTask)
+        flow.skipScreenRecording(granted: granted)
+        #expect(flow.isLastStep && flow.isSetUp(granted: granted))
+        let name = "openhoot.skydive.onboarding.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        AppPreferences.saveOnboardingStep(
+            flow.step, deferredScreenRecording: flow.deferredScreenRecording, in: defaults)
+        let resumed = OnboardingFlow()
+        resumed.resume(
+            at: AppPreferences.onboardingStep(in: defaults),
+            deferredScreenRecording: defaults.bool(forKey: AppPreferences.deferredScreenRecordingKey))
+        #expect(resumed.isLastStep && resumed.isSetUp(granted: granted))
+        resumed.reconcile(granted: [.microphone])
+        #expect(resumed.practice == .openHootInput && !resumed.deferredScreenRecording)
+        flow.back()
+        #expect(flow.nextAsk(granted: granted) == .screenRecording && !flow.deferredScreenRecording)
+        flow.skipScreenRecording(granted: [.accessibility])
+        #expect(flow.practice == .openHootInput)
+        AppPreferences.completeOnboarding(in: defaults)
+        #expect(!defaults.bool(forKey: AppPreferences.deferredScreenRecordingKey))
+    }
+
+    @Test func experimentDirectoryAndBreadcrumbStayInTheRightPanel() async throws {
+        let state = MainWindowState()
+        let session = SkydivePresentation()
+        let suite = "openhoot.experiment.test.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hotkey = HotkeyMonitor(defaults: defaults)
+        state.openTasks()
+        state.openExperiment()
+        #expect(state.selection == .experiment && state.experimentPage == nil && !state.taskListOpen)
+        #expect(NSImage(systemSymbolName: MainSection.experiment.symbol, accessibilityDescription: nil) != nil)
+        let view = ExperimentDirectory(state: state, session: session).frame(width: 486)
+            .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        try await waitForLayout(in: host) { accessibilityNode("experiment.skydive", in: host) != nil }
+        let row = try #require(accessibilityNode("experiment.skydive", in: host))
+        try #require(row.accessibilityPerformPress?() == true)
+        #expect(state.experimentPage == .skydive && !session.enabled && !session.active)
+        session.setEnabled(true)
+        session.phase = .acting
+        for width: CGFloat in [390, 760] {
+            state.openExperiment(.skydive)
+            let header = ExperimentHeader(page: .skydive, session: session, hotkey: hotkey) { state.openExperiment() }
+                .frame(width: width).environment(\.accessibilityEnabled, true)
+            let bar = NSHostingView(rootView: header)
+            window.setContentSize(bar.fittingSize)
+            window.contentView = bar
+            try await waitForLayout(in: bar) { accessibilityNode("breadcrumb.experiment", in: bar) != nil }
+            let back = try #require(accessibilityNode("breadcrumb.experiment", in: bar))
+            let stop = try #require(accessibilityNode("skydive.toggle", in: bar))
+            let backFrame = try #require(back.accessibilityFrame?())
+            let stopFrame = try #require(stop.accessibilityFrame?())
+            #expect(!backFrame.intersects(stopFrame))
+            #expect(stopFrame.maxX - backFrame.minX <= width + 1)
+            #expect(accessibilityNode("skydive.cancel", in: bar) != nil)
+            try #require(back.accessibilityPerformPress?() == true)
+            #expect(state.selection == .experiment && state.experimentPage == nil)
+        }
+        state.openSettings(.transcription)
+        #expect(state.selection == .settings && state.settingsPage == .transcription)
+        state.openExperiment(.skydive)
+        #expect(state.selection == .experiment && state.experimentPage == .skydive)
+        #expect(!window.isVisible)
+    }
+
+    @Test func fullDiskAccessDistinguishesDenialFromAnUnavailableProbe() {
+        for code in [EPERM, EACCES] { #expect(PermissionProbe.diskAccessFailure(code) == .denied) }
+        for code in [ENOENT, ELOOP, EIO] { #expect(PermissionProbe.diskAccessFailure(code) == .unknown) }
+    }
+
+    @Test func fullDiskAccessRefreshesOnlyWhileTheSkydivePermissionRowIsLive() async throws {
+        var opened = [URL]()
+        let probe = Mutex((reads: 0, access: PermissionProbe.DiskAccess.denied))
+        let permissions = SystemPermissions(
+            openURL: { url in
+                opened.append(url)
+                return opened.count > 1
+            },
+            readFullDiskAccess: {
+                probe.withLock {
+                    $0.reads += 1
+                    return $0.access
+                }
+            }, screenRecordingInNewLaunch: { nil },
+            readStatuses: { [:] })
+        let initial = permissions.statuses
+        func rows(skydive: Bool, resting: Bool = false) -> some View {
+            PermissionsSection(
+                permissions: permissions, surface: "settings", resting: resting, kinds: [.microphone, .accessibility],
+                forSkydive: skydive
+            )
+            .frame(width: 486)
+            .environment(\.accessibilityEnabled, true)
+        }
+        let host = NSHostingView(rootView: rows(skydive: true, resting: true))
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 486, height: 540), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func press(_ id: String) throws {
+            let control = try #require(accessibilityNode(id, in: host))
+            try #require(control.accessibilityPerformPress?() == true)
+        }
+        let path = L10n.text("系统设置 › 隐私与安全性 › 完全磁盘访问权限", "System Settings › Privacy & Security › Full Disk Access")
+        try await waitForLayout(in: host) { accessibilityNode("skydive.disk.settings", in: host) != nil }
+        #expect(probe.withLock { $0.reads } == 0)
+        host.rootView = rows(skydive: true)
+        try await waitForLayout(in: host) {
+            probe.withLock { $0.reads } > 0 && accessibilityNode("skydive.disk.settings", in: host) != nil
+        }
+        #expect(displays(L10n.text("完全磁盘访问权限", "Full Disk Access"), in: host))
+        #expect(displays(L10n.text("访问受保护的文件", "access protected files while listening"), in: host))
+        #expect(!displays(path, in: host))
+        #expect(opened.isEmpty && accessibilityNode("skydive.disk.finder", in: host) == nil)
+        try press("skydive.disk.settings")
+        try await waitForLayout(in: host) { displays(path, in: host) }
+        #expect(displays(path, in: host))
+        try press("skydive.disk.settings")
+        try await waitForLayout(in: host) { !displays(path, in: host) }
+        #expect(!displays(path, in: host))
+        let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+        #expect(opened.map(\.absoluteString) == [pane, pane])
+        #expect(permissions.statuses == initial && permissions.settingsVisit == 0)
+        #expect(accessibilityNode("skydive.disk.granted", in: host) == nil)
+        #expect(displays(L10n.text("请退出并重新打开", "quit and reopen"), in: host))
+        func update(_ status: PermissionProbe.DiskAccess) {
+            probe.withLock { $0.access = status }
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        }
+        update(.granted)
+        try await waitForLayout(in: host) { accessibilityNode("skydive.disk.granted", in: host) != nil }
+        #expect(accessibilityNode("skydive.disk.settings", in: host) == nil)
+        update(.unknown)
+        try await waitForLayout(in: host) { displays(L10n.text("无法确认当前权限", "Couldn’t verify access"), in: host) }
+        #expect(accessibilityNode("skydive.disk.granted", in: host) == nil)
+        update(.denied)
+        try await waitForLayout(in: host) { !displays(L10n.text("无法确认当前权限", "Couldn’t verify access"), in: host) }
+        #expect(accessibilityNode("skydive.disk.settings", in: host) != nil)
+        host.rootView = rows(skydive: false)
+        try await waitForLayout(in: host) { accessibilityNode("skydive.disk.settings", in: host) == nil }
+        let reads = probe.withLock { $0.reads }
+        update(.granted)
+        await permissions.refresh(checkForReopen: false).value
+        #expect(probe.withLock { $0.reads } == reads)
+        #expect(opened.count == 2)
+        #expect(!window.isVisible)
+    }
+
+    @Test func codexControlsTrackModelAvailabilityAndConnection() async throws {
+        let session = SkydivePresentation()
+        session.setEnabled(true)
+        session.setScreenshotsEnabled(false)
+        let view = SkydiveCodexControls(
+            session: session,
+            catalog: .ready([
+                .init(id: "gpt-6.1-terra", name: "GPT-6.1 Terra", efforts: ["low", "medium"], supportsFast: true),
+                .init(id: "another", name: "Another model", efforts: ["low"], supportsFast: true),
+            ])
+        ) {
+            Issue.record("Rendering the model card must not open a connection")
+        }
+        .frame(width: 486).environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func shows(_ id: String) -> Bool { accessibilityNode("skydive.codex.\(id)", in: host) != nil }
+        try await waitForLayout(in: host) { shows("status") && shows("effort") }
+        #expect(shows("effort") && displays(L10n.text("推理强度", "Reasoning effort"), in: host))
+        session.codexReady = true
+        let ready = L10n.text("Codex app-server 已就绪", "Codex app-server is ready.")
+        try await waitForLayout(in: host) { displays(ready, in: host) }
+        #expect(shows("model") && displays("Codex app-server · Fast", in: host) && displays(ready, in: host))
+        session.setReasoningEffort(.xhigh)
+        let unavailable = L10n.text("当前模型列表不支持已选强度", "The current catalog doesn’t list this level")
+        try await waitForLayout(in: host) { displays(unavailable, in: host) }
+        #expect(session.reasoningEffort == .xhigh && shows("effort"))
+        session.setReasoningEffort(.medium)
+        try await waitForLayout(in: host) { !displays(unavailable, in: host) }
+        session.codexReady = false
+        session.codexIssue = .signIn
+        try await waitForLayout(in: host) { displays(session.codexProblem.text, in: host) }
+        #expect(shows("effort") && shows("status") && !window.isVisible)
+    }
+
+    @Test func liveChatReplacesAllSettingsUntilListeningStops() async throws {
+        let suite = "openhoot.skydive.panel.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hotkey = HotkeyMonitor(defaults: defaults)
+        let session = SkydivePresentation()
+        session.setEnabled(true)
+        session.onToggle = { [weak session] in session?.phase = .off }
+        let view = VStack {
+            ExperimentHeader(page: .skydive, session: session, hotkey: hotkey) {}
+            ExperimentPanel(page: .skydive, session: session) {
+                SkydiveCodexControls(session: session) {}
+            }
+        }
+        .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 620), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func shows(_ id: String) -> Bool { accessibilityNode("skydive.\(id)", in: host) != nil }
+        func settings() -> Bool {
+            func containsScrollArea(_ node: AnyObject) -> Bool {
+                if node.accessibilityRole?() == .scrollArea { return true }
+                return (node.accessibilityChildren?() ?? []).contains { containsScrollArea($0 as AnyObject) }
+            }
+            return containsScrollArea(host)
+        }
+        try await waitForLayout(in: host, timeout: .milliseconds(150)) { settings() }
+        #expect(settings())
+        session.phase = .preparing
+        try await waitForLayout(in: host, timeout: .milliseconds(150)) { shows("preparing") }
+        #expect(shows("preparing") && !settings() && shows("toggle"))
+        session.phase = .listening
+        try await waitForLayout(in: host, timeout: .milliseconds(150)) { shows("chat.empty") }
+        #expect(shows("chat.empty") && !settings() && !shows("preparing") && shows("toggle"))
+        #expect(accessibilityNode("breadcrumb.experiment", in: host) != nil)
+        session.phase = .acting
+        try await waitForLayout(in: host, timeout: .milliseconds(150)) { shows("cancel") }
+        #expect(shows("cancel") && shows("chat.empty") && !settings())
+        let toggle = try #require(accessibilityNode("skydive.toggle", in: host))
+        try #require(toggle.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host, timeout: .milliseconds(150)) { settings() && !shows("chat.empty") }
+        #expect(settings() && !shows("chat.empty") && !session.active && !window.isVisible)
+    }
+
+    @Test func visionControlsKeepParallelObservationAvailableWithoutScreenshots() async throws {
+        let session = SkydivePresentation()
+        let view = VStack(spacing: 0) { SkydiveVisionControls(session: session) }
+            .frame(width: 486).environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 486, height: 670), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        try await waitForLayout(in: host) { accessibilityNode("skydive.vision.enabled", in: host) != nil }
+        #expect(accessibilityNode("skydive.vision.codex", in: host) != nil)
+        let toggle = try #require(accessibilityNode("skydive.vision.codex", in: host))
+        #expect(displays(L10n.text("前台文档区域", "front document area"), in: host))
+        #expect(session.usesCodexVision && session.usesLiveWindow)
+        try #require(toggle.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { !session.usesCodexVision }
+        let disabled = try #require(accessibilityNode("skydive.vision.codex", in: host))
+        try #require(disabled.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { session.usesCodexVision }
+        session.setScreenshotsEnabled(false)
+        try await waitForLayout(in: host) {
+            accessibilityNode("skydive.vision.codex", in: host)?.isAccessibilityEnabled?() == false
+        }
+        #expect(!session.usesCodexVision && !session.usesLiveWindow && !window.isVisible)
+        let observer = try #require(accessibilityNode("skydive.codex.observer", in: host))
+        #expect(displays(L10n.text("辅助功能文本", "Accessibility text"), in: host))
+        #expect(displays(L10n.text("主模型收到的同一张工作区裁剪图", "same cropped workspace preview as the main model"), in: host))
+        #expect(
+            displays(
+                L10n.text("只有共享预览时，它才会收到转写完成的指令", "Only when a preview is shared can it receive the finalized command"),
+                in: host))
+        #expect(displays(L10n.text("不会额外截图或接收音频", "no extra screenshots, receives no audio"), in: host))
+        #expect(!session.usesCodexObserver)
+        try #require(observer.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { session.usesCodexObserver }
+        #expect(session.usesCodexObserver && !session.usesCodexVision)
+    }
+
+    @Test func screenshotControlsUpdateLiveAndKeepPreviewSharingOff() async throws {
+        let name = "openhoot.skydive.vision.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        session.setCodexVisionEnabled(false)
+        session.setEnabled(true)
+        session.phase = .listening
+        session.microphoneActive = true
+        session.onStop = { Issue.record("Changing screenshot settings stopped listening") }
+        session.onPrepare = { Issue.record("Changing screenshot settings started model preparation") }
+        var changes = [Bool]()
+        session.onVisionChange = { [weak session] in changes.append(session?.screenshotsEnabled == true) }
+        #expect(session.screenshotsEnabled && session.usesLiveWindow)
+        let view = VStack(spacing: 0) { SkydiveVisionControls(session: session) }
+            .frame(width: 390).environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func switchScreenshot() throws {
+            let toggle = try #require(accessibilityNode("skydive.vision.enabled", in: host))
+            try #require(toggle.accessibilityPerformPress?() == true)
+        }
+        func previewEnabled() -> Bool? {
+            accessibilityNode("skydive.vision.codex", in: host)?.isAccessibilityEnabled?()
+        }
+        try await waitForLayout(in: host) { previewEnabled() == true }
+        #expect(previewEnabled() == true && !session.usesCodexVision)
+        #expect(displays(L10n.text("定位控件并核对操作结果", "locate controls and verify results"), in: host))
+        #expect(displays(L10n.text("模型可按需再次截图", "The model can request a fresh screenshot"), in: host))
+        try switchScreenshot()
+        try await waitForLayout(in: host) { previewEnabled() == false }
+        #expect(previewEnabled() == false && !session.screenshotsEnabled && !session.usesLiveWindow)
+        #expect(accessibilityNode("skydive.vision.live", in: host)?.isAccessibilityEnabled?() == false)
+        let reloaded = SkydivePresentation()
+        reloaded.load(from: defaults)
+        #expect(!reloaded.screenshotsEnabled && !reloaded.codexVisionEnabled)
+        try switchScreenshot()
+        try await waitForLayout(in: host) { previewEnabled() == true }
+        #expect(previewEnabled() == true && !session.usesCodexVision)
+        #expect(changes == [false, true])
+        let live = try #require(accessibilityNode("skydive.vision.live", in: host))
+        try #require(live.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { !session.usesLiveWindow }
+        reloaded.load(from: defaults)
+        #expect(!reloaded.usesLiveWindow && reloaded.screenshotsEnabled && !reloaded.usesCodexVision)
+        #expect(session.phase == .listening && session.microphoneActive && !window.isVisible)
+    }
+
+    @Test func speechRecognitionIsTheOnlyModelDownloadAndScreenAccessStaysSeparate() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "hub"))
+        let network = ModelDownloadFixture.session([])
+        defer { network.invalidateAndCancel() }
+        let models = TranscriptionModels(library: library, session: network)
+        let permissions = SystemPermissions(
+            openURL: { _ in
+                Issue.record("Rendering settings opened a permission prompt")
+                return false
+            }, readFullDiskAccess: { .unknown }, screenRecordingInNewLaunch: { nil },
+            readStatuses: { [.screenRecording: .denied] })
+        let session = SkydivePresentation()
+        let view = VStack {
+            SkydiveModelSettings(session: session, speechModels: models)
+            SkydivePermissions(permissions: permissions, session: session)
+        }
+        .frame(width: 486)
+        .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        try await waitForLayout(in: host) { accessibilityNode("skydive.speech.download", in: host) != nil }
+        #expect(displays(LocalSpeechModel.skydiveTranscription.variantName, in: host))
+        #expect(accessibilityNode("skydive.vision.permission", in: host) != nil)
+        session.setScreenshotsEnabled(false)
+        try await waitForLayout(in: host) { accessibilityNode("skydive.vision.permission", in: host) == nil }
+        session.setScreenshotsEnabled(true)
+        try await waitForLayout(in: host) { accessibilityNode("skydive.vision.permission", in: host) != nil }
+        #expect(ModelDownloadFixture.requests.isEmpty && models.selectionID == nil)
+        #expect(!session.active && !window.isVisible)
+    }
+
+    @Test func offscreenSettingsUpdateWithTheLiveSession() async throws {
+        let name = "openhoot.skydive.settings.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let state = SkydivePresentation()
+        state.load(from: defaults)
+        let hotkey = HotkeyMonitor(defaults: defaults)
+        let view = VStack {
+            HStack {
+                Text(ExperimentPage.skydive.title)
+                Spacer()
+                SkydiveSessionControls(session: state, hotkey: hotkey)
+            }
+            SkydiveListeningControls(session: state, hotkey: hotkey, captureBusy: false)
+        }
+        .frame(width: 486)
+        .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 420), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        try await waitForLayout(in: host) { accessibilityNode("skydive.enable", in: host) != nil }
+        #expect(displays(L10n.text("操作电脑、发送消息", "control your Mac, send messages"), in: host))
+        #expect(displays(L10n.text("按 Esc 可中断", "Press Esc to interrupt"), in: host))
+        #expect(displays(L10n.text("Codex 会收到指令", "Codex receives commands"), in: host))
+        #expect(displays(L10n.text("最高权限（YOLO）", "full access (YOLO)"), in: host))
+        #expect(displays(L10n.text("语音由本机 Qwen3-ASR 识别", "Qwen3-ASR recognizes speech on this Mac"), in: host))
+        #expect(accessibilityNode("skydive.toggle", in: host) == nil)
+        state.setEnabled(true)
+        try await waitForLayout(in: host) { accessibilityNode("skydive.shortcut", in: host) != nil }
+        #expect(accessibilityNode("skydive.toggle", in: host) != nil)
+        #expect(accessibilityNode("skydive.cancel", in: host) == nil)
+        state.phase = .acting
+        try await waitForLayout(in: host) { accessibilityNode("skydive.cancel", in: host) != nil }
+        state.phase = .off
+        state.setEnabled(false)
+        try await waitForLayout(in: host) { accessibilityNode("skydive.toggle", in: host) == nil }
+        #expect(accessibilityNode("skydive.cancel", in: host) == nil)
+        #expect(!window.isVisible)
+    }
+}

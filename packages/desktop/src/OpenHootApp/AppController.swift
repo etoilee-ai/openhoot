@@ -54,6 +54,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Esc during dictation; it sees other apps' keys only with the Accessibility permission.
     var escapeMonitor: Any?
     let hotkey = HotkeyMonitor()
+    let skydiveRuntime = SkydiveRuntime()
     let connectorActions = ConnectorActionQueue()
     /// Listens for a spoken reply to the card on the island; the capsule's waveform follows it.
     private(set) lazy var spokenReply = SpokenReplyListener(meter: meter, microphone: microphone)
@@ -152,6 +153,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         resultWindows.prepareTransitions()
         let screen = NSScreen.main ?? NSScreen.screens[0]
         model = ActivityOverlayModel(geometry: .of(screen, forcePill: forcePill))
+        model.skydive.load(from: .standard)
+        let chats = SkydiveChatStore(home: openHootHome)
+        model.skydive.history.connect(save: chats.save, load: chats.loadReport, delete: chats.delete)
         usageSharing.onChange = { [weak self] listener in
             self?.openHootInputTally.onUsage = listener
             self?.speechModels.onUsage = listener
@@ -260,6 +264,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         speechModels.onSelectionChanged = { [weak self] in
             self?.updateSpokenReplyConnection()
             self?.client.send(.dictationModelsChanged)
+            // Installs, repairs and explicit changes all pass through the same inventory hook.
+            self?.prepareSkydive()
         }
         intentModels.onChange = { [weak self] in self?.client.send(.intentModelChanged) }
         intentModels.fetchCatalog = client.intentModels
@@ -336,6 +342,23 @@ final class AppController: NSObject, NSApplicationDelegate {
             }
         }
         hotkey.onPress = { [weak self] in self?.shortcutPressed($0, trigger: $1) }
+        model.skydive.onToggle = { [weak self] in self?.menuSkydiveToggle() }
+        model.skydive.onStop = { [weak self] in self?.stopSkydive() }
+        model.skydive.onCancel = { [weak self] in self?.cancelSkydiveCommand() }
+        model.skydive.onPrepare = { [weak self] in self?.prepareSkydive() }
+        model.skydive.onVisionChange = { [weak self] in self?.updateSkydiveVision() }
+        model.skydive.onEnabled = { [weak self] enabled in self?.hotkey.setSkydiveEnabled(enabled) }
+        hotkey.onSkydivePress = { [weak self] in self?.menuSkydiveToggle() }
+        for event in [
+            NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification,
+            NSWorkspace.screensDidSleepNotification,
+        ] {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(suspendSkydive(_:)), name: event, object: nil)
+        }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(suspendSkydive(_:)), name: .init("com.apple.screenIsLocked"), object: nil,
+            suspensionBehavior: .deliverImmediately)
         hotkey.onChange = { [weak self] in self?.captureShortcutChanged() }
         captureShortcutChanged()
         quitOnTerminationSignals()
@@ -478,7 +501,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         return .terminateNow
     }
 
+    @objc private func suspendSkydive(_ notification: Notification) {
+        if model.skydive.active { stopSkydive() }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        DistributedNotificationCenter.default().removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        stopSkydive()
+        model.skydive.history.flush()
         onWillTerminate?()
         connectors.setAccount(nil)
         connectorActions.dismiss()

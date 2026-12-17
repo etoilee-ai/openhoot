@@ -120,6 +120,8 @@ package struct MainWindowView: View {
                 case .tasks:
                     // A new focus starts at the top of its page.
                     HistoryScrollView(state: state) { tasks }.id(taskFocus)
+                case .experiment:
+                    experiments
                 case .settings:
                     ScrollViewReader { proxy in
                         settings.onChange(of: state.revealUpdates, initial: true) {
@@ -171,6 +173,24 @@ package struct MainWindowView: View {
     private var idleStage: Bool {
         guard let setup = homeSetup else { return false }
         return !HomeOverview.showsCard(setup, state: state)
+    }
+
+    private var experiments: some View {
+        ExperimentPanel(page: state.experimentPage, session: model.skydive) {
+            switch state.experimentPage {
+            case nil:
+                ExperimentDirectory(state: state, session: model.skydive)
+            case .skydive:
+                SkydiveSettingsView(
+                    model: model, inputDevices: inputDevices, hotkey: hotkey,
+                    speechModels: speechModels, permissions: permissions,
+                    fetchCatalog: intentModels.fetchCatalog,
+                    openPage: { state.openSettings($0) }
+                )
+                .id(model.executorSessionID)
+            }
+        }
+        .id(state.experimentPage)
     }
 
     private var settings: some View {
@@ -233,6 +253,7 @@ package struct MainWindowView: View {
             }
             .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
             if let updates { AppUpdateCard(updates: updates) }
+            navigation(.experiment)
             navigation(.settings)
         }
         .padding(.horizontal, 12).padding(.bottom, 14).frame(width: 216)
@@ -242,9 +263,12 @@ package struct MainWindowView: View {
         // While the list shows under 任务, its rows say what runs and what asks.
         let listed = section == .tasks && state.taskListOpen && hasTaskList
         return Button {
-            if section == .tasks { state.openTasks() } else { state.selection = section }
-            // Settings opens on its main page, also from one of its own pages.
-            if section == .settings { state.settingsPage = .main }
+            switch section {
+            case .tasks: state.openTasks()
+            case .experiment: state.openExperiment()
+            case .settings: state.openSettings(.main)
+            case .home, .records: state.selection = section
+            }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: section.symbol).font(
@@ -254,6 +278,10 @@ package struct MainWindowView: View {
                 Text(section.title).font(
                     .system(size: 14, weight: state.selection == section ? .semibold : .regular))
                 Spacer()
+                if section == .experiment, model.skydive.microphoneActive {
+                    Image(systemName: "mic.fill").font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                        .accessibilityLabel(L10n.text("Skydive 正在使用麦克风", "Skydive is using the microphone"))
+                }
                 if section == .settings, updates?.readyVersion != nil {
                     Circle().fill(MainTheme.accent).frame(width: 7, height: 7)
                         .accessibilityLabel(L10n.text("新版本已准备好", "A new version is ready"))
@@ -307,8 +335,11 @@ package struct MainWindowView: View {
                 if let action = model.problemAction {
                     Button(action.label, action: action.run).buttonStyle(MainButtonStyle())
                 }
+            } else if state.selection == .experiment, let page = state.experimentPage {
+                ExperimentHeader(page: page, session: model.skydive, hotkey: hotkey) { state.openExperiment() }
             } else if state.selection == .settings && state.settingsPage != .main {
                 SettingsBreadcrumb(title: state.settingsPage.title) { state.settingsPage = .main }
+                    .padding(.bottom, 8)
             } else {
                 Text(state.selection.title).font(.system(size: 18, weight: .bold))
             }
@@ -1025,5 +1056,94 @@ enum SubscriptionConnect: Equatable {
     var selectionOnSuccess: ExecutorsSnapshot.ID? {
         guard case .select(let id) = self else { return nil }
         return id
+    }
+}
+
+/// The header stays outside both scroll views. Chat owns the entire viewport during a session.
+struct ExperimentPanel<Content: View>: View {
+    let page: ExperimentPage?
+    let session: SkydivePresentation
+    @ViewBuilder let settings: () -> Content
+
+    var body: some View {
+        if page == .skydive && session.active {
+            Group {
+                if session.phase == .preparing {
+                    ProgressView().controlSize(.small).accessibilityLabel(session.status)
+                        .accessibilityIdentifier("skydive.preparing")
+                } else {
+                    SkydiveLiveChatView(session: session)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 32).padding(.bottom, 24)
+        } else {
+            ScrollView {
+                settings()
+                    .frame(maxWidth: 880, alignment: .leading)
+                    .padding(.horizontal, 32).padding(.bottom, 32)
+                    .frame(maxWidth: .infinity, alignment: .top)
+            }
+        }
+    }
+}
+
+/// Experiments live in the right panel, like the model pages under Settings.
+struct ExperimentDirectory: View {
+    let state: MainWindowState
+    let session: SkydivePresentation
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(ExperimentPage.allCases) { page in
+                if page != ExperimentPage.allCases.first { SettingsDivider() }
+                SettingsLinkRow(page.title, description: summary(page)) { state.openExperiment(page) }
+                    .accessibilityIdentifier("experiment.\(page.rawValue)")
+            }
+        }
+        .mainCard().clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func summary(_ page: ExperimentPage) -> String {
+        switch page {
+        case .skydive:
+            session.enabled
+                ? session.status
+                : L10n.text(
+                    "用快捷键开始监听，连续说出电脑操作指令。", "Start listening with a shortcut and give Mac commands in sequence.")
+        }
+    }
+}
+
+struct ExperimentHeader: View {
+    let page: ExperimentPage
+    let session: SkydivePresentation
+    let hotkey: HotkeyMonitor
+    let back: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                breadcrumb
+                Spacer(minLength: 0)
+                controls
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                breadcrumb
+                controls
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private var breadcrumb: some View {
+        SettingsBreadcrumb(parent: .experiment, title: page.title, back: back)
+    }
+
+    @ViewBuilder private var controls: some View {
+        switch page {
+        case .skydive:
+            HStack(spacing: 8) { SkydiveSessionControls(session: session, hotkey: hotkey) }
+        }
     }
 }

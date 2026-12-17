@@ -1,0 +1,946 @@
+import AppKit
+import OpenHootContracts
+import OpenHootInterface
+
+/// One local MCP connection per listening session, with a fresh set of observed references per command.
+@MainActor
+package final class SkydiveDesktopServer {
+    package let client: SkydiveMCPClient
+    private var descriptors: Data?
+    private var catalog: SkydiveMCPCatalog?
+    private var observed: SkydiveMCPControls?
+    private var observationFocus: UUID?
+    private var focusRecoveryWindow: SkydiveLiveFrames.Window?
+    private var targetRevision = UUID()
+    private var controlPoints: SkydiveObservedPoints?
+    private struct LastInput {
+        let pid: pid_t
+        let text: String
+        let window: SkydiveLiveFrames.Window?
+        var pendingFocus: UUID?
+    }
+    private var lastInput: LastInput?
+    private var continuous: (id: UUID, pid: pid_t, focus: SkydiveFocus)?
+    private let capture = SkydiveScreenshot()
+    private var previewWindow: SkydiveLiveFrames.Window?
+    private var target: SkydiveFrameTarget?
+    private var returnedAt: ContinuousClock.Instant?
+
+    package func actionPreview(since: ContinuousClock.Instant?, origin: SkydiveLiveObserver.PreviewOrigin? = nil) async
+        -> SkydiveActionPreview?
+    {
+        target = nil
+        guard let window = SkydiveLiveFrames.front(),
+            let preview = await live.workspacePreview(
+                since: since, returnedAt: since == nil ? nil : returnedAt, origin: origin),
+            window.id == preview.window, window == SkydiveLiveFrames.front()
+        else { return nil }
+        previewWindow = window
+        if let id = preview.frameID, let pixels = preview.pixelBounds, preview.valid {
+            let bounds = preview.bounds
+            target = SkydiveFrameTarget(
+                id: id, window: window, context: preview.context,
+                screen: CGRect(x: bounds[0], y: bounds[1], width: bounds[2], height: bounds[3]), pixels: pixels)
+        }
+        return preview
+    }
+    package let live = SkydiveLiveObserver()
+    package var screenshotEvidence: String? { capture.evidenceText }
+    package func workspacePreview(_ png: Data) async -> (png: Data, evidence: String)? {
+        target = nil
+        guard let source = capture.previewSource, let image = await SkydiveWorkspaceImage.crop(png, window: source),
+            !Task.isCancelled, capture.previewSource == source, let evidence = register(image, in: source)
+        else { return nil }
+        return (image.png, evidence)
+    }
+
+    private func register(_ image: SkydiveWorkspaceImage.Preview, in source: SkydiveLiveFrames.Window) -> String? {
+        let box = image.bounds
+        guard image.png.count <= SkydiveRequest.maximumWorkspaceBytes, !box.isEmpty, source.bounds.contains(box),
+            box.minY > source.bounds.minY, image.png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
+        else { return nil }
+        let geometry: [String: Any] = [
+            "frame_id": image.id, "image_content_xywh": image.pixels, "ruler_units": "screen points",
+            "window_id": "w-\(source.id)", "preview_screen_bounds": [box.minX, box.minY, box.width, box.height],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: geometry, options: .sortedKeys),
+            let frame = SkydiveFrameTarget(
+                id: image.id, window: source, context: live.current?.id, screen: box, pixels: image.pixels)
+        else { return nil }
+        previewWindow = source
+        target = frame
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func invalidateScreenshotPoints() {
+        targetRevision = UUID()
+        focusRecoveryWindow = nil
+        target = nil
+        observationFocus = nil
+        capture.invalidatePoints()
+        controlPoints?.invalidate()
+    }
+
+    package func cancelInteraction() {
+        live.stop()
+        continuous = nil
+        resetTurn()
+    }
+
+    package init() { client = SkydiveMCPClient() }
+    init(client: SkydiveMCPClient) { self.client = client }
+
+    package func discover() async throws -> Data {
+        if let descriptors { return descriptors }
+        let data = try await client.tools()
+        try Task.checkCancellation()
+        catalog = try SkydiveMCPCatalog(data)
+        descriptors = data
+        return data
+    }
+
+    package func resetTurn() {
+        client.resetPointerTargets()
+        targetRevision = UUID()
+        observationFocus = nil
+        focusRecoveryWindow = nil
+        lastInput = nil
+        observed = nil
+        controlPoints = nil
+        previewWindow = nil
+        target = nil
+        returnedAt = nil
+        capture.resetTurn()
+    }
+
+    package func close() {
+        cancelInteraction()
+        descriptors = nil
+        catalog = nil
+        client.close()
+    }
+
+    private static let physical: Set<String> = [
+        "desktop_double_click", "desktop_triple_click", "desktop_drag", "desktop_hover", "desktop_mouse_move",
+        "desktop_mouse_click", "desktop_mouse_down", "desktop_mouse_up", "desktop_mouse_wheel",
+    ]
+
+    /// Do not allow implicit captures via a session or a nested batch. Batch arguments in v1.4.1
+    /// use command names without desktop_ and the same typed argument object as standalone calls.
+    static func checked(_ name: String, fields: [String: Any]) -> [String: Any]? {
+        var args = fields
+        if name == "desktop_launch", fields["activate"] == nil { args["activate"] = true }
+        if name == "desktop_screenshot", SkydiveScreenshot.Request(fields) == nil { return nil }
+        if name == "desktop_session_start" {
+            guard fields["screenshots"] == nil || fields["screenshots"] as? Bool == false,
+                fields["no_trace"] == nil || fields["no_trace"] is Bool
+            else { return nil }
+            args["screenshots"] = false
+            args["no_trace"] = fields["no_trace"] as? Bool ?? true
+        }
+        if name == "desktop_permissions", let request = args["request"] as? String,
+            request.lowercased().contains("screen")
+        {
+            return nil
+        }
+        if name == "desktop_batch" {
+            guard let raw = fields["commands_json"] as? String,
+                let steps = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]],
+                (1...64).contains(steps.count)
+            else { return nil }
+            // Leave time for the server to return its per-entry receipts before the transport closes.
+            args["timeout_ms"] = min(fields["timeout_ms"] as? Int ?? 38_000, 38_000)
+            // The native default continues after failure. Independent entries
+            // can explicitly opt into that, but a dependent write should stop.
+            if fields["stop_on_error"] == nil { args["stop_on_error"] = true }
+            for step in steps {
+                guard Set(step.keys).isSubset(of: ["command", "args"]), let item = step["command"] as? String,
+                    item.wholeMatch(of: #/[a-z]+(?:[-_][a-z]+)*/#) != nil,
+                    !["screenshot", "session", "trace", "batch", "sandbox", "permissions"].contains(
+                        where: item.hasPrefix),
+                    let values = (step["args"] ?? [String: Any]()) as? [String: Any],
+                    !values.keys.contains(where: { $0.contains("screenshot") || $0.contains("trace") })
+                else { return nil }
+            }
+        }
+        return args
+    }
+
+    func perform(
+        _ action: SkydiveAction, workspace: SkydiveDesktop.Workspace? = nil, isCurrent: SkydiveDesktop.CurrentTurn
+    ) async -> SkydiveOutcome {
+        guard !Task.isCancelled, isCurrent() else { return .blocked(L10n.text("已取消", "Cancelled.")) }
+        returnedAt = nil
+        let name = action.target
+        let recovery = focusRecoveryWindow
+        focusRecoveryWindow = nil
+        let observing = name == "desktop_find" || name == "desktop_snapshot"
+        let previous = observed
+        // A new observation supersedes the old target even when the new read times out or fails.
+        if observing {
+            targetRevision = UUID()
+            observed = nil
+            observationFocus = nil
+        }
+        let invalid = SkydiveOutcome.blocked(L10n.text("工具参数或目标已失效，请重试", "The tool or target is unavailable."))
+        guard let data = action.arguments, let catalog else { return invalid }
+        guard catalog.acceptsAction(name, arguments: data) else {
+            guard action.continuousID == nil, action.focusID == nil,
+                Self.physical.contains(name), catalog.contains(name)
+            else { return invalid }
+            return .retryableObservation("Invalid pointer arguments for \(name). No input delivered.")
+        }
+        guard let input = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            var fields = Self.checked(name, fields: input)
+        else { return invalid }
+        // A focus receipt can request one follow-up observation. Bind it to
+        // the exact original window, even when another window has the same title.
+        let boundRead = action.focusID != nil && name == "desktop_snapshot"
+        if boundRead {
+            guard let recovery, fields.isEmpty, live.current?.id == action.focusID,
+                SkydiveLiveFrames.isFront(recovery)
+            else { return .blocked("Foreground changed or unavailable after focus.") }
+            fields["window_id"] = "w-\(recovery.id)"
+        }
+        if name == "desktop_snapshot" || name == "desktop_screenshot" { target = nil }
+        if let id = action.frameID {
+            guard action.continuousID == nil else { return invalid }
+            guard let target, target.current(id, front: SkydiveLiveFrames.front(), context: live.current?.id) else {
+                return .retryableObservation("Frame or foreground expired. No input delivered.")
+            }
+            guard let translated = target.translate(name, fields: fields) else {
+                let box = target.pixels
+                return .retryableObservation(
+                    "Invalid image coordinates or mixed spaces. Image pixels x=\(box.minX)..<\(box.maxX), y=\(box.minY)..<\(box.maxY). No input delivered."
+                )
+            }
+            fields = translated
+        }
+        if let id = action.continuousID {
+            guard Self.inCurrentWindow(name, fields: fields), AXIsProcessTrusted(),
+                let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid()
+            else { return invalid }
+            let pid = front.processIdentifier
+            do {
+                if continuous?.id != id {
+                    guard name == "desktop_snapshot" else { return invalid }
+                    let focus = SkydiveFocus(pid: pid)
+                    try await focus.bind()
+                    try Task.checkCancellation()
+                    continuous = (id, pid, focus)
+                }
+                guard let binding = continuous, binding.pid == pid else { throw SkydiveAccessibility.Problem.stale }
+                try await binding.focus.validate()
+                guard front.isActive, continuous?.id == id else { throw SkydiveAccessibility.Problem.stale }
+            } catch {
+                return .blocked(L10n.text("窗口已切换，持续任务已停止", "The window changed. Continuous work stopped."))
+            }
+        } else {
+            continuous = nil
+        }
+        var activation: SkydiveApplications.Launch?
+        if let app = fields["app"] as? String {
+            if name == "desktop_launch" {
+                let launch = await SkydiveApplications.Launch.prepare(app)
+                guard !Task.isCancelled else { return invalid }
+                if launch.resolved == nil, SkydiveApplications.Association(app) != nil {
+                    return .retryableObservation(
+                        "No unique registered application for this association. Nothing launched.")
+                }
+                fields["app"] = launch.argument
+                if fields["activate"] as? Bool == true { activation = launch }
+            } else {
+                fields["app"] = SkydiveApplications.runningName(for: app) ?? app
+            }
+        }
+        guard
+            let args = try? JSONSerialization.data(
+                withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
+        else { return invalid }
+        let paths = name == "desktop_drag" ? SkydiveDragPaths(fields) : nil
+        let pathWindow = paths == nil ? nil : SkydiveLiveFrames.front()
+        if fields["paths"] != nil && name == "desktop_drag" {
+            guard action.continuousID == nil else { return invalid }
+            guard paths != nil else {
+                return .retryableObservation("Invalid pointer paths. No gesture started.")
+            }
+            guard pathWindow != nil else {
+                return .retryableObservation("No unobscured foreground window for the gesture. No input delivered.")
+            }
+        } else if action.frameID != nil, !catalog.accepts(name, arguments: args) {
+            return .retryableObservation("Mapped coordinates exceeded the tool's argument limits. No input delivered.")
+        }
+        if name == "desktop_screenshot" {
+            var stream: SkydiveScreenshot.LiveRead?
+            if action.prefersWorkspace == true, fields.isEmpty || (fields.count == 1 && fields["window_id"] != nil) {
+                let front = SkydiveLiveFrames.front()
+                if fields.isEmpty {
+                    guard let front else { return .retryableObservation("Foreground window unavailable.") }
+                    fields["window_id"] = "w-\(front.id)"
+                }
+                if let workspace, let window = front, fields["window_id"] as? String == "w-\(window.id)",
+                    let context = live.current?.id
+                {
+                    stream = SkydiveScreenshot.LiveRead(
+                        window: window, current: { [live] in live.current?.id == context },
+                        read: { [live] in await live.screenshot(in: window) },
+                        deliver: { [self] image in
+                            guard let evidence = register(image, in: window) else { return false }
+                            workspace(evidence)
+                            return true
+                        })
+                }
+            }
+            return await capture.perform(
+                fields, isCurrent: isCurrent, temporaryRoot: client.temporaryRoot, samples: previous?.samples,
+                stream: stream
+            ) {
+                [client] name, args in
+                try await client.call(name, arguments: args)
+            }
+        }
+        // Session metadata and event traces are independent of any foreground app or AX grant.
+        let local = ["desktop_session_start", "desktop_trace_show", "desktop_trace_export", "desktop_version"]
+            .contains(name)
+        let pid = local ? nil : NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let references = ControlReferences(name, fields: fields)
+        let referenced = references.all
+        guard referenced.allSatisfy({ previous?.labels[$0] != nil && pid != nil && pid == previous?.pid }) else {
+            // No MCP call has been sent. A fresh observation can safely replace the target.
+            return .retryableObservation(MCPRefusal.staleRef.rawValue + " " + MCPRefusal.staleRef.message)
+        }
+        if let previous, !previous.nonTextControls.isDisjoint(with: references.typing) {
+            return .retryableObservation(
+                L10n.text(
+                    "该控件不可输入文字，请先操作控件再查看可编辑区域。",
+                    "This control cannot accept text. Activate the control and inspect the resulting editable area."))
+        }
+        let read = SkydiveAction.readOnlyTools.contains(name) || (name == "desktop_permissions" && fields.isEmpty)
+        if name == "desktop_trace_export" {
+            return await exportTrace(fields, isCurrent: isCurrent)
+        }
+        let baseline = !read && !local && activation == nil ? await live.inputBaseline() : nil
+        guard !Task.isCancelled, isCurrent() else { return invalid }
+        guard local || pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            guard action.continuousID == nil, action.focusID == nil else { return invalid }
+            return .retryableObservation("Foreground changed before dispatch. Previous window targets expired.")
+        }
+        let source = live.current?.id
+        let sameScope = source != nil && source == observationFocus
+        var focusedEditor = false
+        if let previous, let editor = previous.focusedEditor, references.typing.contains(editor),
+            observationFocus != nil
+        {
+            guard let source, sameScope, await live.matches(source), source == observationFocus,
+                previous.targets?.fresh(in: SkydiveLiveFrames.front()) == true, !Task.isCancelled
+            else { return .retryableObservation("Focus changed. No text was sent.") }
+            let role = live.current?.focus?.split(separator: " ").first
+            focusedEditor =
+                name == "desktop_type" && action.continuousID == nil && action.focusID == nil
+                && (role == "text_field" || role == "search_field")
+        }
+        let inputWindow =
+            !read && source != nil && !referenced.isEmpty && name != "desktop_batch"
+            ? previous?.targets?.window ?? SkydiveLiveFrames.front() : nil
+        var consumed: UUID?
+        func recordInput(_ outcome: SkydiveOutcome) -> SkydiveOutcome {
+            if consumed == targetRevision, isCurrent(), !Task.isCancelled {
+                trackInput(
+                    outcome, name: name, fields: fields, pid: pid, window: inputWindow,
+                    emptyEditor: focusedEditor && previous?.editorValue == .empty ? source : nil)
+            }
+            return outcome
+        }
+        do {
+            if !read {
+                // Image pixels have been translated to screen points above. Recheck
+                // their document at dispatch. Ordinary coordinates only need this
+                // extra AX read if an older point record would otherwise veto them.
+                if action.frameID != nil || !capture.canUseCoordinates(fields, tool: name, controls: controlPoints) {
+                    guard let target, let document = await SkydiveWorkspaceImage.document(in: target.window),
+                        self.target?.id == target.id,
+                        capture.canUsePreview(
+                            target, requestedID: action.frameID, context: live.current?.id,
+                            tool: name, fields: fields, document: document)
+                    else {
+                        return .retryableObservation(
+                            "Coordinates expired or outside the current document. No input delivered.")
+                    }
+                } else if let window = previewWindow,
+                    !SkydiveObservedPoints.insideWindow(window, fields: fields, front: SkydiveLiveFrames.front)
+                {
+                    let rect = window.bounds
+                    return .retryableObservation(
+                        "Point outside the observed window or window changed. Observed global bounds x=\(rect.minX)..<\(rect.maxX), y=\(rect.minY)..<\(rect.maxY)."
+                    )
+                }
+                guard !Task.isCancelled, isCurrent() else { return invalid }
+                // The desktop rejects duplicate call IDs at dispatch. Equal
+                // arguments can represent distinct actions on a changed surface.
+                invalidateScreenshotPoints()
+                consumed = targetRevision
+                lastInput = nil
+                observed = nil
+            }
+            if let paths, let window = pathWindow {
+                return await perform(paths, in: window, baseline: baseline)
+            }
+            let bytes = try await client.call(name, arguments: args, focusedEditor: focusedEditor)
+            returnedAt = .now
+            if name == "desktop_focus_window" || name == "desktop_launch" { previewWindow = nil }
+            if observing {
+                let single = fields["first"] as? Bool == true || fields["last"] as? Bool == true || fields["nth"] != nil
+                let prior = lastInput
+                let front = name == "desktop_snapshot" || prior?.window != nil ? SkydiveLiveFrames.front() : nil
+                let expected = prior.flatMap { input -> String? in
+                    guard input.pid == pid, input.window == nil || input.window == front,
+                        input.pendingFocus == nil || input.pendingFocus == source
+                    else { return nil }
+                    return input.text
+                }
+                let next = try await Task.detached(priority: .userInitiated) {
+                    try SkydiveMCPControls(
+                        bytes, command: String(name.dropFirst(8)), pid: pid, single: single, expectedInput: expected,
+                        frontWindow: name == "desktop_snapshot" && front?.pid == pid ? front : nil)
+                }.value
+                try Task.checkCancellation()
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return invalid }
+                if boundRead {
+                    guard let focus = action.focusID, let recovery, next.targets?.window == recovery,
+                        await live.matches(focus), SkydiveLiveFrames.isFront(recovery), !Task.isCancelled
+                    else { return .blocked("Foreground changed during the observation.") }
+                }
+                // No model-generated text, control name or different editor can
+                // release the write barrier. Compare only the native field value.
+                var result = next.outcome
+                if name == "desktop_snapshot", let pending = prior?.pendingFocus, pending == source, let front,
+                    next.targets?.window == front, next.editorValue == .matchesInput,
+                    case .verified(let controls) = next.outcome, isCurrent(), !Task.isCancelled
+                {
+                    let matches = boundRead ? action.focusID == pending : await live.matches(pending)
+                    if matches, SkydiveLiveFrames.isFront(front), isCurrent(), !Task.isCancelled {
+                        lastInput = nil
+                        result = .inputObserved(controls)
+                    }
+                }
+                if let targets = next.targets {
+                    controlPoints = targets
+                    if previewWindow != nil { previewWindow = targets.window }
+                }
+                observed = next
+                if source == live.current?.id { observationFocus = source }
+                return result
+            }
+            if name == "desktop_batch" {
+                let read = BatchRead(fields["commands_json"] as? String)
+                let front = read == nil ? nil : SkydiveLiveFrames.front()
+                let receiptTime = returnedAt
+                let change = await live.inputChange(since: baseline)
+                let reply = try await Task.detached(priority: .userInitiated) {
+                    guard let result = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                        result["command"] as? String == "batch", result["ok"] as? Bool == true,
+                        let body = result["data"]
+                    else { throw SkydiveMCPCatalog.Problem.invalid }
+                    return try Self.batchResult(
+                        body, change: change, read: read, front: front?.pid == pid ? front : nil)
+                }.value
+                guard let observation = reply.observation, let front, !Task.isCancelled, isCurrent(),
+                    consumed == targetRevision, returnedAt == receiptTime
+                else { return reply.receipt }
+                // A final native snapshot can reveal a newly focused field. Confirm
+                // it under the current focus lease, never the one before the batch.
+                var snapshotFocus: UUID?
+                if observation.controls.focusedEditor != nil, let focus = live.current?.id,
+                    observation.controls.targets?.fresh(in: front) == true, await live.matches(focus)
+                {
+                    snapshotFocus = focus
+                }
+                guard !Task.isCancelled, isCurrent(), consumed == targetRevision, returnedAt == receiptTime,
+                    SkydiveLiveFrames.isFront(front)
+                else { return reply.receipt }
+                observationFocus = snapshotFocus
+                observed = observation.controls
+                controlPoints = observation.controls.targets
+                if previewWindow != nil, let controlPoints { previewWindow = controlPoints.window }
+                return observation.outcome
+            }
+            guard let result = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                result["ok"] as? Bool == true, let body = result["data"]
+            else { return invalid }
+            if let activation {
+                guard let title = try await SkydiveDesktop.waitForActivation(activation.foregroundName) else {
+                    return .uncertain(L10n.text("未能确认应用已置前", "Couldn’t verify the foreground app."))
+                }
+                return try Self.toolResult(body, foreground: title)
+            }
+            if name == "desktop_trace_show" {
+                guard let summary = Self.traceSummary(body) else { return invalid }
+                return .verified(summary)
+            }
+            let change = await live.inputChange(since: baseline)
+            return try recordInput(Self.toolResult(body, change: change))
+        } catch {
+            if observing {
+                guard !Task.isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                    return invalid
+                }
+            }
+            if name == "desktop_trace_show" {
+                return .blocked(L10n.text("没有可读取的临时操作记录。", "No temporary event trace is available."))
+            }
+            if read { return Self.readFailure(error, action: action) }
+            // A rejected capability does not invalidate a still-visible control's
+            // position. Keep its original expiry. Never restore refs or images.
+            if let refusal = error as? MCPRefusal, let previous, sameScope, consumed == targetRevision,
+                let source, live.current?.id == source, !Task.isCancelled,
+                let points = previous.remainingPoints(after: refusal, action: action, front: SkydiveLiveFrames.front())
+            {
+                controlPoints = points
+            }
+            return recordInput(Self.inputFailure(error, action: action))
+        }
+    }
+
+    private func trackInput(
+        _ outcome: SkydiveOutcome, name: String, fields: [String: Any], pid: pid_t?,
+        window: SkydiveLiveFrames.Window?, emptyEditor: UUID?
+    ) {
+        if case .focusOnly = outcome {
+            focusRecoveryWindow = window
+            return
+        }
+        guard let pid, name == "desktop_type" || name == "desktop_set_value",
+            let text = (fields["text"] ?? fields["value"]) as? String, !text.isEmpty
+        else { return }
+        switch outcome {
+        case .verified, .delivered:
+            lastInput = LastInput(pid: pid, text: text, window: window)
+        case .partialInput, .uncertain:
+            guard name == "desktop_type", let window, window.pid == pid else { return }
+            focusRecoveryWindow = window
+            guard fields["interval_ms"] == nil, text.rangeOfCharacter(from: .controlCharacters) == nil else { return }
+            let pending = emptyEditor == live.current?.id ? emptyEditor : nil
+            if case .uncertain = outcome, pending == nil { return }
+            lastInput = LastInput(pid: pid, text: text, window: window, pendingFocus: pending)
+        default: break
+        }
+    }
+
+    static func readFailure(_ error: any Error, action: SkydiveAction) -> SkydiveOutcome {
+        let reason = SkydiveMCPResponse.readFailure(error)
+        guard !Task.isCancelled, action.continuousID == nil, action.focusID == nil,
+            SkydiveMCPResponse.canRefineObservation(error)
+        else { return .blocked(reason) }
+        let code = (error as? MCPRefusal).map { $0.rawValue + " " } ?? ""
+        return .retryableObservation(code + reason)
+    }
+
+    /// Only a structured refusal certifies that the proposed input never ran.
+    /// A transport timeout has no such proof. Leave the next decision to the planner.
+    static func inputFailure(_ error: any Error, action: SkydiveAction) -> SkydiveOutcome {
+        let batch = action.target == "desktop_batch"
+        if action.target == "desktop_type", let typing = error as? MCPTypingFailure {
+            switch typing {
+            case .focusOnly:
+                return .focusOnly(L10n.text("输入框未获得焦点，未发送文字。", "The field did not take focus. No text was sent."))
+            case .incomplete(let confirmed, let requested):
+                return .partialInput(confirmed: confirmed, requested: requested)
+            }
+        }
+        if let failure = error as? MCPUnconfirmedFailure, failure.focusOnly, !batch {
+            return .focusOnly(
+                L10n.text("仅尝试切换焦点，未开始实际输入。", "Only focus was requested. Physical input did not start."))
+        }
+        if let refusal = error as? MCPRefusal {
+            if action.continuousID == nil, refusal.canReviseProposal(batch: batch) {
+                return .retryableObservation(refusal.rawValue + " " + refusal.message)
+            }
+            return .blocked(refusal.message)
+        }
+        if let code = SkydiveMCPResponse.unconfirmedCode(error) { return .uncertain(code) }
+        return .uncertain(L10n.text("无法核实操作结果，未重试", "Could not verify the action. Nothing was retried."))
+    }
+
+    /// A delivery receipt can still require a read. Never turn an uncertain mutation
+    /// into a retryable lookup or issue another write from the desktop.
+    /// The bundled MCP supports endpoint drags only. Keep a multipoint gesture
+    /// atomic in the foreground adapter, with the same lifecycle and live evidence.
+    private func perform(
+        _ paths: SkydiveDragPaths, in window: SkydiveLiveFrames.Window,
+        baseline: SkydiveLiveObserver.InputBaseline?
+    ) async -> SkydiveOutcome {
+        let points = paths.points.map { $0.map { CGPoint(x: $0[0], y: $0[1]) } }
+        let began = ContinuousClock.now
+        let finish = client.willCall?("desktop_drag")
+        let result = await SkydiveGesturePlayer.play(
+            points, durationMS: paths.durationMS, window: window,
+            pointer: client.onPointer)
+        returnedAt = .now
+        let elapsed = Int((ContinuousClock.now - began) / .milliseconds(1))
+        switch result {
+        case .rejected:
+            finish?(false, elapsed)
+            return .retryableObservation("No gesture started. Check foreground, points, duration and input access.")
+        case .interrupted(let count):
+            finish?(false, elapsed)
+            return .uncertain("Interrupted after \(count) complete gestures. The next gesture may be partial.")
+        case .delivered(let count):
+            finish?(true, elapsed)
+            let change = await live.inputChange(since: baseline)
+            return .delivered("\(count) pointer paths released in \(elapsed) ms." + (change.map { " " + $0 } ?? ""))
+        }
+    }
+
+    static func toolResult(_ body: Any, foreground: String? = nil, change: String? = nil) throws -> SkydiveOutcome {
+        if let values = body as? [String: Any], let delivery = values["disposition"] as? [String: Any],
+            delivery["delivery"] as? String != "delivered_verified",
+            delivery["delivery"] as? String != "delivered_unverified"
+        {
+            if delivery["delivery"] as? String == "not_delivered", delivery["retry"] as? String == "safe" {
+                return .retryableObservation(
+                    L10n.text("未发送操作，请查看当前状态。", "No input delivered. Check whether the goal is already satisfied."))
+            }
+            return .uncertain(
+                L10n.text("操作结果待核实，请重新观察，勿重复操作", "Check the result with a fresh read. Do not repeat the action."))
+        }
+        let evidence: Any = foreground.map { ["foreground": $0, "result": body] } ?? body
+        let output = try JSONSerialization.data(withJSONObject: evidence, options: [.fragmentsAllowed, .sortedKeys])
+        let prefix = change.map { "Window changes sampled during input (x,y,w,h): " + $0 + "\n" } ?? ""
+        let text = String((prefix + String(decoding: output, as: UTF8.self)).prefix(2200))
+        if let values = body as? [String: Any], let disposition = values["disposition"] as? [String: Any],
+            disposition["delivery"] as? String == "delivered_unverified"
+        {
+            return .delivered(text)
+        }
+        return .verified(text)
+    }
+
+    /// Ongoing narration can only act on current observations. Prohibit global
+    /// shortcuts, absolute mouse positions, and retargeting another surface.
+    static func inCurrentWindow(_ name: String, fields: [String: Any]) -> Bool {
+        guard SkydiveAction.continuousTools.contains(name),
+            fields["surface"] == nil || fields["surface"] as? String == "window",
+            Set(fields.keys).isDisjoint(with: ["app", "window_id", "from_xy", "to_xy", "xy", "window_xy"])
+        else { return false }
+        switch name {
+        case "desktop_snapshot": return true
+        case "desktop_drag": return fields["from"] is String && fields["to"] is String
+        default: return fields["ref_id"] is String
+        }
+    }
+
+    /// Keep raw arguments, window titles and other event metadata out of model context.
+    private static func traceSummary(_ value: Any) -> String? {
+        guard let trace = value as? [String: Any], let events = trace["events"] as? [[String: Any]] else { return nil }
+        let keys = ["event", "command", "ok", "ts_ms", "duration_ms"]
+        let summary: [String: Any] = [
+            "events": events.suffix(12).map { event in event.filter { keys.contains($0.key) } },
+            "total_events": trace["total_events"] as? Int ?? events.count,
+            "truncated": events.count > 12 || trace["truncated"] as? Bool == true,
+        ]
+        guard let bytes = try? JSONSerialization.data(withJSONObject: summary, options: .sortedKeys) else { return nil }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    static func traceDestination(_ requested: String?) -> URL? {
+        destination(requested ?? "Skydive-\(UUID()).html", suffix: "html")
+    }
+
+    static func destination(_ path: String, suffix: String) -> URL? {
+        guard !path.isEmpty, path.utf8.count < 4096,
+            path.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+            !path.split(separator: "/").contains(".."), !path.hasSuffix("/")
+        else { return nil }
+        let destination: URL
+        if path.hasPrefix("/") || path.hasPrefix("~/") {
+            destination = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: false)
+        } else {
+            guard !path.contains("/"),
+                let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            else { return nil }
+            destination = downloads.appendingPathComponent(path)
+        }
+        guard destination.pathExtension.lowercased() == suffix, !destination.lastPathComponent.hasPrefix(".")
+        else { return nil }
+        let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+        return parent.appendingPathComponent(destination.lastPathComponent)
+    }
+
+    private func exportTrace(_ fields: [String: Any], isCurrent: SkydiveDesktop.CurrentTurn) async -> SkydiveOutcome {
+        let files = FileManager.default
+        let invalid = SkydiveOutcome.blocked(L10n.text("请选择新的 HTML 文件。", "Choose a new HTML file."))
+        guard !Task.isCancelled, isCurrent(), let target = Self.traceDestination(fields["out"] as? String),
+            !files.fileExists(atPath: target.path)
+        else { return invalid }
+        // The upstream exporter replaces existing destinations. Stage in a private directory and
+        // publish only a verified events-only file, without replacing anything at the chosen path.
+        do {
+            let directory = try client.temporaryRoot().appending(path: "trace-\(UUID())", directoryHint: .isDirectory)
+            try files.createDirectory(
+                at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? files.removeItem(at: directory) }
+            let temporary = directory.appending(path: "events.html")
+            var arguments = fields
+            arguments["out"] = temporary.path
+            let data = try await client.call(
+                "desktop_trace_export", arguments: JSONSerialization.data(withJSONObject: arguments))
+            guard let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                envelope["ok"] as? Bool == true, let body = envelope["data"] as? [String: Any],
+                body["path"] as? String == temporary.path, body["screenshots_embedded"] as? Int == 0,
+                body["screenshots_skipped"] as? Int == 0, !Task.isCancelled, isCurrent(),
+                Self.traceDestination(target.path) == target
+            else { return invalid }
+            try files.moveItem(at: temporary, to: target)
+            return .verified(L10n.text("已导出操作记录", "Event trace exported") + "\n" + target.path)
+        } catch {
+            return .blocked(
+                L10n.text("未能导出临时操作记录，请检查会话和保存位置。", "Could not export events. Check the session and destination."))
+        }
+    }
+}
+
+/// A new result owns exactly the references shown to the model. Never combine two snapshots.
+struct SkydiveMCPControls: Sendable {
+    private enum Priority: Int, CaseIterable {
+        case focused, selected, editorInsideFocus, insideFocus, editor, other
+    }
+
+    let pid: pid_t?
+    let outcome: SkydiveOutcome
+    private(set) var targets: SkydiveObservedPoints?
+    private(set) var samples: SkydiveLayout.Samples?
+    private(set) var labels = [String: String]()
+    private(set) var nonTextControls = Set<String>()
+    private(set) var focusedEditor: String?
+    enum EditorValue { case empty, matchesInput, other }
+    private(set) var editorValue: EditorValue?
+
+    func remainingPoints(after refusal: MCPRefusal, action: SkydiveAction, front: SkydiveLiveFrames.Window?)
+        -> SkydiveObservedPoints?
+    {
+        guard [.invalidArguments, .targetActionUnsupported, .targetNotEditable, .unsupported].contains(refusal),
+            action.target != "desktop_batch", action.continuousID == nil, action.focusID == nil,
+            let data = action.arguments, let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let ref = args["ref_id"] as? String, labels[ref] != nil,
+            let targets, targets.fresh(in: front)
+        else { return nil }
+        return targets
+    }
+
+    /// Priority sorting flattens the AX tree. Preserve the nearest named container for
+    /// ambiguous controls, even through anonymous wrappers. Never inherit field values.
+    private static let containers: Set<String> = [
+        "group", "radiogroup", "toolbar", "tabgroup", "list", "table", "outline", "menu", "section", "region",
+    ]
+
+    private static func container(_ node: SkydiveObservation.Node) -> String? {
+        guard containers.contains(node.role), !node.hasAny(["editable"]), let name = node.name else { return nil }
+        let title = name.prefix(48).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return title.isEmpty ? nil : title
+    }
+
+    init(
+        _ bytes: Data, command: String, pid: pid_t?, single: Bool = false, expectedInput: String? = nil,
+        frontWindow: SkydiveLiveFrames.Window? = nil
+    ) throws {
+        self.pid = pid
+        let observation: SkydiveObservation
+        do {
+            observation = try SkydiveObservation.decode(bytes, command: command, allowLimitedFind: true)
+        } catch SkydiveAccessibility.Problem.unproven {
+            outcome = .blocked(L10n.text("无法确认窗口身份，已停止操作", "Couldn’t confirm the window’s identity."))
+            return
+        } catch SkydiveAccessibility.Problem.incomplete {
+            outcome = .retryableObservation(
+                L10n.text("控件树不完整，请缩小查找范围", "Incomplete control tree. Narrow the search."))
+            return
+        }
+
+        var stack = [(node: SkydiveObservation.Node, insideFocus: Bool, container: String?)]()
+        if command == "snapshot", let tree = observation.tree, observation.complete == true {
+            stack.append((tree, false, nil))
+        } else if command == "find" {
+            // count, first/last/nth and list searches return different envelopes in v1.4.1.
+            if let count = observation.count, count >= 0 {
+                outcome = .verified(L10n.text("匹配数量 \(count)", "Matches \(count)"))
+                return
+            }
+            if let matches = observation.matches, let total = observation.totalMatches,
+                total >= matches.count, observation.truncated == true || total == matches.count
+            {
+                for match in matches.reversed() { stack.append((match, false, nil)) }
+            } else if let match = observation.match {
+                stack.append((match, false, nil))
+            } else if !single {
+                throw SkydiveMCPCatalog.Problem.invalid
+            }
+            if stack.isEmpty {
+                var message = L10n.text("未找到匹配控件，请更换查找条件", "No matches. Try different search criteria.")
+                let roles = (observation.rolesPresent ?? []).filter {
+                    $0.wholeMatch(of: #/[a-zA-Z][a-zA-Z0-9_-]{0,31}/#) != nil
+                }
+                if !roles.isEmpty {
+                    message += L10n.text(" 可用角色 ", " Available roles ") + roles.prefix(12).joined(separator: ", ")
+                }
+                outcome = .retryableObservation(message)
+                return
+            }
+        } else {
+            throw SkydiveMCPCatalog.Problem.invalid
+        }
+
+        // A large sidebar can fill the entire budget before the editor is reached.
+        // Group by real AX states, retaining traversal order within each group.
+        typealias Item = (
+            node: SkydiveObservation.Node, ref: String, actions: [String], label: String, container: String?
+        )
+        var seenLabels = Set<String>()
+        var repeatedLabels = Set<String>()
+        var groups = [[Item]](repeating: [], count: Priority.allCases.count)
+        let source = frontWindow.flatMap { observation.window?.id == "w-\($0.id)" && $0.pid == pid ? $0 : nil }
+        var layout = source.map { SkydiveLayout(window: $0) }
+        var editorCount = 0
+        var partial = observation.truncated == true
+        while let (node, insideFocus, container) = stack.popLast() {
+            guard node.visible, !node.hasAny(["disabled", "busy", "invalid"]) else { continue }
+            layout?.observe(node)
+            // A focused container may have no reference. Carry its scope through
+            // passive wrappers, without giving its descendants a focused state.
+            let focused = node.hasAny(["focused"])
+            if focused, ["textfield", "textarea", "combobox"].contains(node.role) {
+                editorCount += 1
+            }
+            let scoped = insideFocus || (focused && node.role != "window" && node.role != "application")
+            let childScope = Self.container(node) ?? container
+            for child in (node.children ?? []).reversed() { stack.append((child, scoped, childScope)) }
+            guard node.interactive != false, !node.hasAny(["readonly"]),
+                let ref = node.ref(in: observation.snapshotId)
+            else { continue }
+            if node.role == "statictext", node.interactive != true, node.availableActions?.contains("Click") != true {
+                continue
+            }
+            let actions = node.capabilities
+            let editor =
+                node.role == "textfield" || node.hasAny(["editable"])
+                || actions.contains("type") || actions.contains("set_value")
+            let priority: Priority
+            if focused {
+                priority = .focused
+            } else if node.hasAny(["selected"]) {
+                priority = .selected
+            } else if insideFocus {
+                priority = editor ? .editorInsideFocus : .insideFocus
+            } else {
+                priority = editor ? .editor : .other
+            }
+            guard groups[priority.rawValue].count < 60 else {
+                partial = true
+                continue
+            }
+            let title = SkydiveObservation.Node.rowLabel(node) ?? node.name ?? ""
+            let label = title.prefix(96).split(whereSeparator: \.isNewline).joined(separator: " ")
+            if !seenLabels.insert(label).inserted { repeatedLabels.insert(label) }
+            groups[priority.rawValue].append((node, ref, actions, label, container))
+        }
+
+        var lines = [String]()
+        let notice = L10n.text("仅显示部分控件，可缩小查找范围", "Partial list. Narrow the search for other controls.")
+        // A modal can be on top even when AX reports the underlying window as focused.
+        // Keep the inspected window distinct from the destination of foreground input.
+        var header = ""
+        if command == "snapshot", let window = observation.window, let id = window.id,
+            id.wholeMatch(of: #/w-[0-9]{1,10}/#) != nil
+        {
+            header = "Window " + id
+            if let title = SkydiveFocusContext.Info.brief(window.title, limit: 96) { header += " " + title }
+            if let frontWindow, id != "w-\(frontWindow.id)" {
+                let box = frontWindow.bounds.integral
+                let bounds = [box.minX, box.minY, box.width, box.height].map { String(Int($0)) }.joined(separator: ",")
+                header +=
+                    "\nFrontmost window is w-\(frontWindow.id), bounds [\(bounds)] (x,y,w,h). The inspected window is behind it."
+            }
+            header += "\n"
+        }
+        var points = [CGPoint]()
+        samples = layout?.samples
+        let regions = layout?.summary ?? ""
+        if !regions.isEmpty { header += regions + "\n" }
+        var remaining = 2200 - notice.count - header.count
+        for (node, ref, actions, label, container) in groups.joined() {
+            let scope: String
+            if let container, container != label, label.isEmpty || repeatedLabels.contains(label) {
+                scope = " [in \(container)]"
+            } else {
+                scope = ""
+            }
+            let states = ["focused", "selected", "checked", "expanded", "collapsed"].filter { node.hasAny([$0]) }
+            let suffix = states.isEmpty ? "" : " [\(states.joined(separator: ","))]"
+            let hints = actions.isEmpty ? "" : " [can \(actions.prefix(4).joined(separator: ","))]"
+            // Compare within this turn and process, without exposing any current field value.
+            var readback = ""
+            if node.hasAny(["focused"]), let value = node.value,
+                actions.contains("type") || actions.contains("set_value") || node.hasAny(["editable"])
+                    || ["textfield", "textarea", "combobox"].contains(node.role)
+            {
+                if value.isEmpty {
+                    readback = " [empty]"
+                } else if let expectedInput {
+                    if value == expectedInput {
+                        readback = " [value matches last input]"
+                    } else if value.contains(expectedInput) {
+                        readback = " [value contains last input] [extra text present, not an exact match]"
+                    } else if expectedInput.hasPrefix(value) {
+                        readback =
+                            " [value matches first \(value.utf16.count) of \(expectedInput.utf16.count) UTF-16 units of last input]"
+                    } else {
+                        readback = " [last input absent]"
+                    }
+                }
+            }
+            var xy = ""
+            if let source, let point = node.screenPoint(in: source), let x = Int32(exactly: point.x),
+                let y = Int32(exactly: point.y)
+            {
+                xy = " [xy \(x),\(y)]"
+                points.append(point)
+            }
+            let line = "\(ref) \(node.role) \(label)\(scope)\(suffix)\(hints)\(readback)\(xy)"
+            guard lines.count < 60, line.count + 1 <= remaining else {
+                partial = true
+                break
+            }
+            guard labels[ref] == nil else { throw SkydiveMCPCatalog.Problem.invalid }
+            // Only veto unequivocal non-text controls. Custom and unknown roles stay
+            // available to the native tool. Labels never determine capabilities.
+            if ["button", "menubutton", "checkbox", "radiobutton", "switch", "link"].contains(node.role),
+                !node.hasAny(["editable"]), !actions.contains("type")
+            {
+                nonTextControls.insert(ref)
+            }
+            labels[ref] = label
+            if editorCount == 1, node.hasAny(["focused"]), ["textfield", "textarea", "combobox"].contains(node.role),
+                let source, node.screenPoint(in: source) != nil
+            {
+                focusedEditor = ref
+                if let value = node.value {
+                    editorValue = value.isEmpty ? .empty : value == expectedInput ? .matchesInput : .other
+                }
+            }
+            remaining -= line.count + 1
+            lines.append(line)
+        }
+        if lines.isEmpty && regions.isEmpty {
+            outcome = .retryableObservation(
+                header
+                    + L10n.text(
+                        "找到了内容，但没有可操作的控件。请检查周围的控件。",
+                        "Content found without actionable references. Inspect the surrounding controls."))
+            return
+        }
+        // The snapshot can identify a new front window even when none of its
+        // exposed controls supplied an exact click center.
+        if let source { targets = SkydiveObservedPoints(window: source, points: points) }
+        if partial { lines.append(notice) }
+        outcome = .verified(header + lines.joined(separator: "\n"))
+    }
+}

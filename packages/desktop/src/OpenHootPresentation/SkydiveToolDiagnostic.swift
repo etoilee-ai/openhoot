@@ -1,0 +1,110 @@
+import Foundation
+import OpenHootInterface
+
+/// Tool output can contain typed values, paths, window titles and screen contents.
+/// Live Chat retains only app-owned messages and bounded indices from batch receipts.
+enum SkydiveToolDiagnostic {
+    struct Batch {
+        let observedOnly: Bool
+        let issue: String?
+
+        init?(_ text: String) {
+            guard text.utf8.count <= 8192,
+                let report = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+                let rows = report["results"] as? [[Any]], (1...64).contains(rows.count)
+            else { return nil }
+            observedOnly =
+                report["status"] as? String == "no_write"
+                && rows.allSatisfy { $0.count == 3 && $0[2] as? String == "observed" }
+            for (index, row) in rows.enumerated() where row.count >= 3 {
+                let error = row.count == 4 ? (row[3] as? String).flatMap(SkydiveToolDiagnostic.reason) : nil
+                let fallback: String?
+                switch row[2] as? String {
+                case "not_delivered", "not_started": fallback = L10n.text("未执行。", "The action did not run.")
+                case "read_failed": fallback = L10n.text("未能读取界面。", "The read failed.")
+                case "unknown": fallback = L10n.text("无法确认操作是否送达。", "Delivery could not be confirmed.")
+                default: fallback = row.count == 4 ? L10n.text("工具报告了错误。", "The tool reported an error.") : nil
+                }
+                if let message = error ?? fallback {
+                    issue = L10n.text("批次第 \(index + 1) 步。", "Batch step \(index + 1). ") + message
+                    return
+                }
+            }
+            switch report["stopped"] as? String {
+            case "deadline": issue = L10n.text("批次超时，后续步骤未执行。", "The batch timed out before the remaining steps ran.")
+            case "output_limit": issue = L10n.text("批次返回内容超过上限。", "The batch exceeded the output limit.")
+            default: issue = nil
+            }
+        }
+    }
+
+    static func explain(_ text: String, tool: String) -> String {
+        if tool == "desktop_batch", let issue = Batch(text)?.issue { return issue }
+        if let message = reason(String(text.prefix(48).prefix { $0 != " " })) { return message }
+
+        // Some pre-dispatch checks run before MCP. Recognize their fixed prefixes,
+        // never the coordinates, identifiers or other data following them.
+        switch text {
+        case _ where text.hasPrefix("Invalid image coordinates or mixed spaces."),
+            _ where text.hasPrefix("Mapped coordinates exceeded"):
+            return L10n.text(
+                "图像坐标越界，或混用了不同的坐标系。", "Image coordinates were out of range or mixed with screen coordinates.")
+        case _ where text.hasPrefix("Point outside the observed window"):
+            return L10n.text("目标点在窗口外，或窗口位置已改变。", "The point was outside the observed window or the window moved.")
+        case _ where text.hasPrefix("Frame or foreground expired."), _ where text.hasPrefix("Image no longer current."),
+            _ where text.hasPrefix("Coordinates expired"), _ where text.hasPrefix("坐标已失效"):
+            return L10n.text("画面已变化，之前的坐标已失效。", "The previous frame or coordinates expired.")
+        case _ where text.hasPrefix("Foreground changed"), _ where text.hasPrefix("The window changed."),
+            _ where text.hasPrefix("Focus changed."), _ where text.hasPrefix("窗口已切换"), _ where text.hasPrefix("输入位置已变"):
+            return L10n.text("执行前，前台窗口或输入焦点发生了变化。", "The foreground window or input focus changed before dispatch.")
+        case _ where text.hasPrefix("Invalid pointer"), _ where text.hasPrefix("The tool or target is unavailable."),
+            _ where text.hasPrefix("工具参数或目标已失效"):
+            return L10n.text("工具参数无效，或目标不可用。", "The tool arguments were invalid or the target was unavailable.")
+        case _ where text.hasPrefix("No unobscured foreground window"), "Foreground window unavailable.":
+            return L10n.text("无法确认未被遮挡的前台窗口。", "No unobscured foreground window could be confirmed.")
+        case _ where text.hasPrefix("No gesture started."), _ where text.hasPrefix("Pointer paths require foreground"):
+            return L10n.text("手势未开始，无法确认前台输入条件。", "The gesture could not start in the foreground.")
+        case _ where text.hasPrefix("This control cannot accept text."), _ where text.hasPrefix("该控件不可输入文字"):
+            return L10n.text("目标控件不支持输入文字。", "The control cannot accept text.")
+        case _ where text.hasPrefix("macOS denied"), _ where text.hasPrefix("macOS 拒绝"),
+            _ where text.hasPrefix("Allow Accessibility"),
+            _ where text.hasPrefix("请先允许 OpenHoot 使用辅助功能"):
+            return permission
+        case _ where text.hasPrefix("agent-desktop blocked"), _ where text.hasPrefix("agent-desktop 策略拒绝"):
+            return policy
+        case "Screenshots are off.", "截图已关闭": return L10n.text("已在设置中关闭截屏。", "Screenshots are off in settings.")
+        default: return L10n.text("工具没有提供可显示的原因。", "The tool provided no shareable reason.")
+        }
+    }
+
+    private static var permission: String { L10n.text("macOS 未允许这次操作。", "macOS denied permission for this action.") }
+    private static var policy: String {
+        L10n.text("agent-desktop 策略拒绝了这次操作。", "An agent-desktop policy blocked the action.")
+    }
+
+    static func reason(_ code: String) -> String? {
+        switch code {
+        case "TARGET_OCCLUDED": L10n.text("其他内容遮挡了目标。", "Another element was covering the target.")
+        case "TARGET_HIT_UNKNOWN": L10n.text("无法确认点击会落在哪个控件上。", "The control under the pointer could not be confirmed.")
+        case "TARGET_HIDDEN": L10n.text("目标当前不可见。", "The target was not visible.")
+        case "TARGET_UNSTABLE": L10n.text("目标位置尚未稳定。", "The target was still moving.")
+        case "TARGET_DISABLED": L10n.text("目标控件已停用。", "The target was disabled.")
+        case "TARGET_NOT_EDITABLE": L10n.text("目标控件不可编辑。", "The target was not editable.")
+        case "TARGET_ACTION_UNSUPPORTED", "ACTION_NOT_SUPPORTED":
+            L10n.text("目标不支持这项操作。", "The target does not support this action.")
+        case "STALE_REF", "SNAPSHOT_NOT_FOUND": L10n.text("控件引用已过期。", "The control reference expired.")
+        case "INVALID_ARGS": L10n.text("工具不支持这组参数。", "The tool rejected the arguments.")
+        case "PERM_DENIED": permission
+        case "POLICY_DENIED": policy
+        case "APP_NOT_FOUND": L10n.text("找不到目标应用。", "The app was not found.")
+        case "ELEMENT_NOT_FOUND": L10n.text("找不到匹配的控件。", "No matching control was found.")
+        case "WINDOW_NOT_FOUND": L10n.text("找不到匹配的窗口。", "No matching window was found.")
+        case "AMBIGUOUS_TARGET": L10n.text("多个目标同时匹配。", "More than one target matched.")
+        case "ACTION_FAILED": L10n.text("agent-desktop 未能完成操作。", "agent-desktop could not complete the action.")
+        case "APP_UNRESPONSIVE": L10n.text("目标应用未响应。", "The app did not respond.")
+        case "TIMEOUT": L10n.text("工具请求超时。", "The tool request timed out.")
+        case "TREE_TOO_LARGE", "unreadable": L10n.text("无法完整读取控件树。", "The control tree could not be read in full.")
+        default: nil
+        }
+    }
+}

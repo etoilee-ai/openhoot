@@ -8,18 +8,20 @@ package struct IntentModelOption: Codable, Equatable, Identifiable, Sendable {
     package let efforts: [String]?
     package let defaultEffort: String?
     package let supportsFast: Bool?
+    package let supportsImages: Bool?
     /// Concrete model from the CLI's effective settings for the "default" option.
     package var resolvedModel: String?
 
     package init(
         id: String, name: String, efforts: [String]? = nil, defaultEffort: String? = nil,
-        supportsFast: Bool? = nil, resolvedModel: String? = nil
+        supportsFast: Bool? = nil, supportsImages: Bool? = nil, resolvedModel: String? = nil
     ) {
         self.id = id
         self.name = name
         self.efforts = efforts
         self.defaultEffort = defaultEffort
         self.supportsFast = supportsFast
+        self.supportsImages = supportsImages
         self.resolvedModel = resolvedModel
     }
 }

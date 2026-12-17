@@ -28,6 +28,13 @@ for module in OpenHootConfiguration OpenHootPageRendering OpenHootKit; do
 done
 touch "$products/OpenHoot_OpenHootKit.bundle/silero-vad-v6.2-F32.gguf"
 arch=$(uname -m)
+cat > "$fixture/scripts/lib/prepare-agent-desktop.cmake" <<'CMAKE'
+cmake_minimum_required(VERSION 3.21)
+file(MAKE_DIRECTORY "output/agent-desktop/${arch}")
+foreach(binary agent-desktop agent-desktop-macos-helper)
+    file(COPY_FILE products/OpenHootCore "output/agent-desktop/${arch}/${binary}")
+endforeach()
+CMAKE
 for engine in transcribe polish; do
   licenses="$fixture/output/swift/$engine/$arch/licenses"
   mkdir -p "$licenses"
@@ -94,6 +101,7 @@ launch() {
 }
 assert_identities() {
   printf '%s\n' "Autoupdate=$1" "Updater.app=$1" "Sparkle.framework=$1" \
+    "agent-desktop-macos-helper=$1" "agent-desktop=$1" \
     "OpenHootPolish=$1" "OpenHootCore=$1" "OpenHoot.app=$2" | cmp - "$fixture/identity"
 }
 assert_offline() {
@@ -140,6 +148,7 @@ test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = 'OpenHoot Dev'
 test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = OpenHoot
 cmp assets/brand/AppIcon-Preview.icns "$resources/AppIcon.icns"
 cmp LICENSE "$resources/licenses/OpenHoot-LICENSE.txt"
+cmp packages/desktop/app/Resources/agent-desktop-LICENSE.txt "$resources/licenses/agent-desktop-LICENSE.txt"
 framework="$fixture/output/OpenHoot.app/Contents/Frameworks/Sparkle.framework"
 for binary in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
   test -x "$framework/$binary"
@@ -176,6 +185,8 @@ expect_rebuild
 touch "$fixture/output/OpenHoot.app/invalid-signature"
 expect_rebuild
 chmod -x "$fixture/output/OpenHoot.app/Contents/MacOS/OpenHootCore"
+expect_rebuild
+rm "$fixture/output/OpenHoot.app/Contents/MacOS/agent-desktop-macos-helper"
 expect_rebuild
 expect_rebuild OPENHOOT_VERSION=2.3.4
 expect_rebuild OPENHOOT_VERSION=2.3.4 OPENHOOT_BUILD_NUMBER=5

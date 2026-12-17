@@ -29,6 +29,25 @@ package final class LocalSpeech {
         return LocalSpeechStream(model: model, useMetal: selection.gpuAccelerationEnabled, provider: provider)
     }
 
+    private func skydiveSpeechConfiguration() throws -> LocalModelConfiguration {
+        let selection = try library.selection()
+        return LocalModelConfiguration(.skydiveTranscription, useGPU: selection.gpuAccelerationEnabled)
+    }
+
+    package func skydiveStream() throws -> any TranscriptionStream {
+        let configuration = try skydiveSpeechConfiguration()
+        return LocalSpeechStream(
+            model: configuration.model, useMetal: configuration.useGPU, provider: provider, skydive: true)
+    }
+
+    package func prepareSkydiveSpeech() async {
+        // Optional preflight. The stream always verifies the installation again before use.
+        guard let configuration = try? skydiveSpeechConfiguration(),
+            library.location(for: configuration.model) != nil
+        else { return }
+        try? await provider.prepareOnDemand(configuration)
+    }
+
     package func shutdown() async {
         transcriptionWarmup.cancel()
         polishWarmup.cancel()
@@ -85,12 +104,14 @@ final class LocalSpeechStream: TranscriptionStream {
     var onTokens: ([SpeechToken]) -> Void = { _ in }
     var onFailure: (CaptureProblem) -> Void = { _ in }
     var onReady: () -> Void = {}
+    var onAudioProcessed: (Int) -> Void = { _ in }
 
     private(set) var recognitionTime: Duration?
     private var model: LocalSpeechModel
     private let fallback: LocalTranscriptionProvider.Fallback?
     private let dictationSpeed: LiveTextSpeed?
     private let systemAudio: Bool
+    private let skydive: Bool
     private let useMetal: Bool
     private let provider: LocalTranscriptionProvider
     private let packets = AsyncStream<Data>.makeStream()
@@ -104,11 +125,12 @@ final class LocalSpeechStream: TranscriptionStream {
     init(
         model: LocalSpeechModel, useMetal: Bool, provider: LocalTranscriptionProvider,
         dictationSpeed: LiveTextSpeed? = nil, systemAudio: Bool = false,
-        fallback: LocalTranscriptionProvider.Fallback? = nil
+        fallback: LocalTranscriptionProvider.Fallback? = nil, skydive: Bool = false
     ) {
         self.fallback = fallback
         self.dictationSpeed = dictationSpeed
         self.systemAudio = systemAudio
+        self.skydive = skydive
         self.model = model
         self.useMetal = useMetal
         self.provider = provider
@@ -131,7 +153,8 @@ final class LocalSpeechStream: TranscriptionStream {
                         model: model, useMetal: useMetal, speed: dictationSpeed, systemAudio: systemAudio,
                         fallback: fallback)
                 } else {
-                    id = try await provider.start(model: model, useMetal: useMetal, minimumPauseMS: minimumPauseMS)
+                    id = try await provider.start(
+                        model: model, useMetal: useMetal, minimumPauseMS: minimumPauseMS, skydive: skydive)
                 }
                 session = id
                 try Task.checkCancellation()
@@ -140,7 +163,9 @@ final class LocalSpeechStream: TranscriptionStream {
                     try Task.checkCancellation()
                     let events = try await timed { try await self.provider.push(pcm, to: id) }
                     bufferedBytes -= pcm.count
-                    if !Task.isCancelled { deliver(events) }
+                    try Task.checkCancellation()
+                    if skydive { onAudioProcessed(pcm.count) }
+                    deliver(events)
                 }
                 try Task.checkCancellation()
                 let tail = try await timed { try await self.provider.finish(id) }
@@ -160,8 +185,9 @@ final class LocalSpeechStream: TranscriptionStream {
 
     func push(_ data: Data) {
         guard !closed, !data.isEmpty else { return }
-        // Bound RAM if model loading or decoding falls more than a minute behind the microphone.
-        guard data.count <= 60 * 32_000 * (systemAudio ? 2 : 1) - bufferedBytes else {
+        // Never replay a minute of stale desktop commands if recognition falls behind.
+        let limit = skydive ? 3 : 60
+        guard data.count <= limit * 32_000 * (systemAudio ? 2 : 1) - bufferedBytes else {
             fail(CoreFailure("Local transcription fell behind the microphone. Choose a smaller model."))
             close()
             return
@@ -191,9 +217,9 @@ final class LocalSpeechStream: TranscriptionStream {
     private func fail(_ error: Error) {
         guard failure == nil else { return }
         let incomplete = error as? IncompleteLocalTranscript
-        if let incomplete { deliver(incomplete.segments) }
+        if let incomplete, !skydive { deliver(incomplete.segments) }
         let problem = CaptureProblem(
-            active: LocalSpeech.problem(error), allowsPartialResult: incomplete != nil && hasConfirmedText)
+            active: LocalSpeech.problem(error), allowsPartialResult: !skydive && incomplete != nil && hasConfirmedText)
         failure = problem
         onFailure(problem)
     }
@@ -202,11 +228,13 @@ final class LocalSpeechStream: TranscriptionStream {
         guard !events.isEmpty else { return }
         let tokens = events.map(Self.token)
         if tokens.contains(where: { $0.isFinal && !$0.isEndpoint && !$0.text.isEmpty }) { hasConfirmedText = true }
-        guard dictationSpeed != nil else {
+        guard dictationSpeed != nil || skydive else {
             for token in tokens { onTokens([token]) }
             return
         }
-        // Apply settled turns and the whole replaceable draft in one update.
+        // Deliver final text and its endpoint together. If the endpoint is
+        // delayed, Skydive can show a sealed segment as part of the draft.
+        if skydive && closed { return }
         onTokens(tokens)
     }
 

@@ -90,19 +90,23 @@ package struct ActivityOverlayView: View {
     }
 
     package var body: some View {
-        let shape = ActivityOverlayShape(layout: drawn)
+        // The first transcript can arrive before the island's opening spring starts. Do not
+        // clip the live row to the previous (idle) notch while that animation catches up.
+        let layout = model.showsSkydiveStatus ? model.layout : drawn
+        let shape = ActivityOverlayShape(layout: layout)
         let notched = model.geometry.hasNotch
         ZStack(alignment: .top) {
             shape.fill(.black)
-                .shadow(color: .black.opacity(drawn.shadow), radius: 12, y: 4)
+                .shadow(color: .black.opacity(layout.shadow), radius: 12, y: 4)
             VStack(spacing: 0) {
                 // On an unobstructed display, the text fits between the indicators. A detail sheet
                 // or confirmation uses the whole pill, starting at its top edge.
-                if notched || !(model.showsDetail || model.confirmingConnectorAction) {
+                if model.headerHeight > 0 || !(model.showsDetail || model.confirmingConnectorAction) {
                     IslandStatusRow(model: model)
                         .frame(
-                            width: drawn.width,
-                            height: !notched && model.showsRows ? model.layout.height : model.rowHeight)
+                            width: layout.width,
+                            height: !notched && (model.showsRows || model.showsSkydiveTask)
+                                ? model.layout.height : model.rowHeight)
                 }
                 // Text is laid out at the width its state settles at, never at the width of the moment:
                 // a line that rewraps on every frame of the spring flickers.
@@ -116,7 +120,8 @@ package struct ActivityOverlayView: View {
                 } else {
                     ZStack(alignment: .top) {
                         if notched {
-                            GlanceLine(model: model).frame(width: model.geometry.compactWidth)
+                            GlanceLine(model: model).frame(
+                                width: model.showsSkydiveTask ? model.geometry.hoverWidth : model.geometry.compactWidth)
                             Rows(model: model).frame(width: model.geometry.hoverWidth)
                         }
                         SheetView(model: model).frame(width: model.geometry.detailWidth)
@@ -131,7 +136,7 @@ package struct ActivityOverlayView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("OpenHoot 活动浮层", "OpenHoot activity overlay"))
         .opacity(model.showsIsland ? 1 : 0)
-        .allowsHitTesting(model.showsIsland)
+        .allowsHitTesting(model.showsIsland && !model.showsSkydiveStatus)
         .accessibilityHidden(!model.showsIsland)
         .environment(\.colorScheme, .dark)
         .environment(\.locale, language.locale)
@@ -140,7 +145,11 @@ package struct ActivityOverlayView: View {
         .padding(.top, model.geometry.topInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: model.layout) { old, new in
-            withAnimation(Motion.between(old, new, reduceMotion: reduceMotion)) { drawn = new }
+            if model.showsSkydiveStatus {
+                drawn = new
+            } else {
+                withAnimation(Motion.between(old, new, reduceMotion: reduceMotion)) { drawn = new }
+            }
         }
     }
 }
@@ -158,12 +167,18 @@ private struct IslandStatusRow: View {
         let shown = model.open ? nil : model.presence
         let notched = model.geometry.hasNotch
         HStack(spacing: notched ? 0 : 6) {
-            if notched || shown != nil {
+            if model.skydive.microphoneActive {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .frame(width: 22, height: 20)
+                    .accessibilityLabel(L10n.text("Skydive 正在使用麦克风", "Skydive is using the microphone"))
+            } else if notched || shown != nil {
                 PresenceIcon(presence: shown ?? presence)
                     .modifier(Wing(visible: shown != nil, anchor: .trailing))
                     .fixedSize()
             }
-            if notched {
+            if notched || model.showsDetail || model.confirmingConnectorAction {
                 Spacer(minLength: 0)
             } else if model.showsRows {
                 Rows(model: model)
@@ -328,21 +343,38 @@ private struct GlanceLine: View {
         removal: .opacity.animation(.easeIn(duration: 0.1)))
 
     package var body: some View {
+        if model.showsGlance && model.skydive.active {
+            SkydiveStatusOverlay(session: model.skydive)
+                .padding(.horizontal, model.geometry.hasNotch ? 16 : 0)
+                .frame(maxWidth: .infinity)
+                .frame(height: model.glanceHeight)
+                .allowsHitTesting(false)
+        } else {
+            activity
+        }
+    }
+
+    private var activity: some View {
         let visible = model.showsGlance
         let current =
             model.presenceLine.map { Line.presence($0) }
             ?? model.glance.map { Line.progress($0.line()) }
         let shown = visible ? current : retained
-        ZStack {
+        return ZStack {
             switch shown {
             case .progress(let text)?, .presence(let text)?:
                 Text(text).lineLimit(1).truncationMode(.tail)
                     .id(shown?.identity)
-                    .transition(reduceMotion ? .opacity.animation(Motion.reduced) : Self.swap)
+                    .transition(
+                        model.skydive.active
+                            ? .identity : (reduceMotion ? .opacity.animation(Motion.reduced) : Self.swap))
             case nil: EmptyView()
             }
         }
-        .animation(reduceMotion ? Motion.reduced : .easeOut(duration: 0.2), value: shown?.identity)
+        .animation(
+            model.skydive.active ? nil : (reduceMotion ? Motion.reduced : .easeOut(duration: 0.2)),
+            value: shown?.identity
+        )
         // Progress is a step dimmer than the hover overview's lines: it is read in passing, not on
         // purpose.
         .font(.system(size: 12))
@@ -352,13 +384,16 @@ private struct GlanceLine: View {
         .frame(height: NotchGeometry.glanceLine)
         .opacity(visible ? 1 : 0)
         .animation(
-            reduceMotion
-                ? Motion.reduced
-                : visible ? .easeOut(duration: 0.2).delay(0.08) : .easeOut(duration: 0.1),
+            model.skydive.active
+                ? nil
+                : reduceMotion
+                    ? Motion.reduced
+                    : visible ? .easeOut(duration: 0.2).delay(0.08) : .easeOut(duration: 0.1),
             value: visible
         )
         .onChange(of: visible ? current : nil, initial: true) { _, new in
-            if let new { retained = new }
+            // Session results are transient. Keep them out of the fade-out cache.
+            if model.skydive.active { retained = nil } else if let new { retained = new }
         }
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
@@ -413,13 +448,13 @@ private struct Rows: View {
                     height: index == 0 ? NotchGeometry.firstLine : NotchGeometry.nextLine,
                     alignment: index == 0 ? .center : .top
                 )
-                .transition(reduceMotion ? .opacity : Self.swap)
+                .transition(model.skydive.active ? .identity : (reduceMotion ? .opacity : Self.swap))
             }
         }
         // Lines swap with a transition only while the rows are showing; what was retained from the last
         // time must not be seen leaving when the island opens again.
         .animation(
-            !settled ? nil : reduceMotion ? Motion.reduced : .easeOut(duration: 0.22),
+            !settled || model.skydive.active ? nil : reduceMotion ? Motion.reduced : .easeOut(duration: 0.22),
             value: shown.rows.map(\.identity)
         )
         .onChange(of: visible) { _, now in settled = now }
@@ -429,7 +464,7 @@ private struct Rows: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .modifier(Reveal(visible: visible))
         .onChange(of: visible ? current : nil, initial: true) { _, new in
-            if let new { retained = new }
+            if model.skydive.active { retained = Shown(rows: [], chevron: false) } else if let new { retained = new }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(model.clickable ? .isButton : [])

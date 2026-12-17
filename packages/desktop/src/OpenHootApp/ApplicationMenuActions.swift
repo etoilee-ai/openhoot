@@ -2,8 +2,34 @@ import AppKit
 
 extension AppController: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(menuSettings) { return mainWindow != nil && !mainWindow.showsOnboarding }
-        return true
+        let ready = mainWindow != nil && !mainWindow.showsOnboarding
+        switch menuItem.action {
+        case #selector(menuSettings), #selector(menuSkydiveSettings): return ready
+        case #selector(menuSkydiveStatus):
+            menuItem.title = model.skydive.status
+            return false
+        case #selector(menuSkydiveToggle):
+            menuItem.title = model.skydive.toggleTitle
+            return ready && model.skydive.enabled && (model.skydive.active || !hotkey.recording)
+        case #selector(menuSkydiveCancel): return ready && model.skydive.canCancel
+        default: return true
+        }
+    }
+
+    @objc func menuSkydiveStatus() {}
+    @objc func menuSkydiveToggle() {
+        guard !mainWindow.showsOnboarding, model.skydive.enabled, model.skydive.active || !hotkey.recording else {
+            return
+        }
+        toggleSkydive()
+    }
+    @objc func menuSkydiveCancel() {
+        if model.skydive.canCancel { cancelSkydiveCommand() }
+    }
+    @objc func menuSkydiveSettings() {
+        guard !mainWindow.showsOnboarding else { return }
+        endLaunch(ready: false)
+        mainWindow.showExperiment(.skydive)
     }
 
     @objc func menuSettings() {

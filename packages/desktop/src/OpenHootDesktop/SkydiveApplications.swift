@@ -1,0 +1,235 @@
+import AppKit
+import UniformTypeIdentifiers
+
+/// Discover application bundles locally. Only an exact, unique alias can replace a launch target.
+struct SkydiveApplications {
+    struct Candidate: Sendable, Equatable {
+        let url: URL
+        let identifier: String
+        let aliases: Set<String>
+
+        init(url: URL, identifier: String, title: String, aliases: [String] = []) {
+            self.url = url
+            self.identifier = identifier
+            self.aliases = Set(([title, identifier] + aliases).compactMap(SkydiveApplications.key))
+        }
+
+        init?(_ location: URL) {
+            let url = location.resolvingSymlinksInPath().standardizedFileURL
+            guard url.isFileURL, url.pathExtension.lowercased() == "app", let bundle = Bundle(url: url),
+                let id = bundle.bundleIdentifier, bundle.executableURL != nil,
+                bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL",
+                (bundle.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool) != true
+            else { return nil }
+            let name = url.deletingPathExtension().lastPathComponent
+            let display = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? name
+            var aliases = [name, display, bundle.object(forInfoDictionaryKey: "CFBundleName") as? String ?? name]
+            for language in ["zh-Hans", "zh-Hant", "en"] {
+                guard
+                    let file = bundle.url(
+                        forResource: "InfoPlist", withExtension: "strings",
+                        subdirectory: nil, localization: language),
+                    let values = NSDictionary(contentsOf: file) as? [String: Any]
+                else { continue }
+                for field in ["CFBundleDisplayName", "CFBundleName"] {
+                    if let alias = values[field] as? String { aliases.append(alias) }
+                }
+            }
+            self.init(url: url, identifier: id, title: display, aliases: aliases)
+        }
+    }
+
+    /// Resolve an association locally, without opening a document or sending a URL to its handler.
+    enum Association: Equatable {
+        case scheme(URL)
+        case content(UTType)
+
+        init?(_ name: String) {
+            guard name.utf8.count <= 140 else { return nil }
+            if name.wholeMatch(of: #/[A-Za-z][A-Za-z0-9+.\-]*:/#) != nil, let url = URL(string: name) {
+                self = .scheme(url)
+            } else if name.wholeMatch(of: #/[a-zA-Z][\w.+\-]*\/[a-zA-Z0-9][\w.+\-]*/#) != nil,
+                let type = UTType(mimeType: name), !type.isDynamic
+            {
+                self = .content(type)
+            } else {
+                return nil
+            }
+        }
+
+        @MainActor func handler() -> URL? {
+            switch self {
+            case .scheme(let url): NSWorkspace.shared.urlForApplication(toOpen: url)
+            case .content(let type): NSWorkspace.shared.urlForApplication(toOpen: type)
+            }
+        }
+    }
+
+    /// Translate a known alias only when Launch Services agrees on its bundle and location.
+    /// Other native launch arguments pass through unchanged.
+    struct Launch {
+        let requested: String
+        let resolved: Candidate?
+
+        @MainActor static func prepare(_ requested: String) async -> Self {
+            guard let app = await resolve(requested),
+                NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.identifier)?
+                    .resolvingSymlinksInPath().standardizedFileURL == app.url
+            else { return Self(requested: requested, resolved: nil) }
+            return Self(requested: requested, resolved: app)
+        }
+
+        var argument: String { resolved?.identifier ?? requested }
+
+        func matches(identifier: String?, url: URL?, title: String?) -> Bool {
+            if let resolved {
+                return identifier == resolved.identifier && url == resolved.url
+            }
+            if requested.hasPrefix("/") {
+                return URL(fileURLWithPath: requested).resolvingSymlinksInPath().standardizedFileURL == url
+            }
+            guard let token = key(requested) else { return false }
+            return identifier.flatMap(key) == token || title.flatMap(key) == token
+        }
+
+        @MainActor func foregroundName() -> String? {
+            guard let app = NSWorkspace.shared.frontmostApplication, app.isActive, !app.isTerminated,
+                matches(
+                    identifier: app.bundleIdentifier, url: app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL,
+                    title: app.localizedName)
+            else { return nil }
+            return app.localizedName ?? app.bundleIdentifier
+        }
+    }
+
+    private static let browsers: Set<String> = [
+        "浏览器", "瀏覽器", "默认浏览器", "預設瀏覽器", "网页浏览器", "系统浏览器", "默认网页浏览器",
+        "browser", "webbrowser", "defaultbrowser", "defaultwebbrowser",
+    ]
+    private static let known: [String: String] = [
+        "微信": "com.tencent.xinWeChat", "wechat": "com.tencent.xinWeChat", "weixin": "com.tencent.xinWeChat",
+        "飞书": "com.larksuite.larkApp", "飛書": "com.larksuite.larkApp", "lark": "com.larksuite.larkApp",
+        "larksuite": "com.larksuite.larkApp", "feishu": "com.larksuite.larkApp",
+        "企业微信": "com.tencent.WeWorkMac", "wecom": "com.tencent.WeWorkMac",
+        "企微": "com.tencent.WeWorkMac", "微信电脑版": "com.tencent.xinWeChat",
+        "qq": "com.tencent.qq", "腾讯qq": "com.tencent.qq",
+        "钉钉": "com.alibaba.DingTalkMac", "钉钉电脑版": "com.alibaba.DingTalkMac",
+        "网易云音乐": "com.netease.163music", "网易云": "com.netease.163music",
+        "腾讯会议": "com.tencent.meeting", "腾讯视频": "com.tencent.tenvideo",
+        "vscode": "com.microsoft.VSCode", "vs代码": "com.microsoft.VSCode",
+        "谷歌": "com.google.Chrome", "谷歌浏览器": "com.google.Chrome", "谷歌chrome": "com.google.Chrome",
+        "火狐": "org.mozilla.firefox", "微软edge": "com.microsoft.edgemac",
+        "chrome": "com.google.Chrome", "googlechrome": "com.google.Chrome",
+        "safari": "com.apple.Safari", "safari浏览器": "com.apple.Safari",
+        "firefox": "org.mozilla.firefox", "火狐浏览器": "org.mozilla.firefox",
+        "edge": "com.microsoft.edgemac", "微软浏览器": "com.microsoft.edgemac",
+        "备忘录": "com.apple.Notes", "notes": "com.apple.Notes", "邮件": "com.apple.mail", "mail": "com.apple.mail",
+        "访达": "com.apple.finder", "finder": "com.apple.finder", "日历": "com.apple.iCal",
+        "计算器": "com.apple.calculator", "文本编辑": "com.apple.TextEdit", "终端": "com.apple.Terminal",
+        "提醒事项": "com.apple.reminders", "信息": "com.apple.MobileSMS", "系统设置": "com.apple.systempreferences",
+        "音乐": "com.apple.Music", "地图": "com.apple.Maps", "照片": "com.apple.Photos",
+    ]
+
+    static func key(_ raw: String) -> String? {
+        guard raw.count <= 140, !raw.contains("/"), !raw.contains("\\"), !raw.contains(":"),
+            !raw.contains(".."), raw.rangeOfCharacter(from: .controlCharacters) == nil
+        else { return nil }
+        var value = raw.folding(
+            options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX")
+        )
+        .trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "。！？.!?，,「」“”\"")))
+        if value.hasSuffix(".app") { value.removeLast(4) }
+        value.removeAll(where: \.isWhitespace)
+        return value.isEmpty ? nil : value
+    }
+
+    static func match(_ key: String, in apps: some Sequence<Candidate>) -> Candidate? {
+        var match: Candidate?
+        for app in apps where app.aliases.contains(key) {
+            guard match == nil else { return nil }
+            match = app
+        }
+        return match
+    }
+
+    /// MCP expects a running app name. Only a unique exact local alias can replace a model-supplied name.
+    @MainActor
+    static func runningName(for target: String) -> String? {
+        guard let token = key(target), token != "*" else { return nil }
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
+        let requested = known[token] ?? target
+        let exact = apps.filter {
+            $0.bundleIdentifier?.caseInsensitiveCompare(requested) == .orderedSame
+                || $0.localizedName.flatMap(key) == token
+        }
+        if !exact.isEmpty { return exact.count == 1 ? exact.first?.localizedName : nil }
+        let candidates = apps.filter {
+            guard let url = $0.bundleURL else { return false }
+            return Candidate(url)?.aliases.contains(token) == true
+        }
+        return candidates.count == 1 ? candidates.first?.localizedName : nil
+    }
+
+    @MainActor
+    static func resolve(_ target: String) async -> Candidate? {
+        if let association = Association(target) {
+            return association.handler().flatMap(Candidate.init)
+        }
+        guard let token = key(target) else { return nil }
+        let workspace = NSWorkspace.shared
+        // Asking Launch Services for an HTTPS handler never opens the URL or makes a request.
+        if browsers.contains(token) {
+            guard let scheme = URL(string: "https://example.invalid/") else { return nil }
+            return workspace.urlForApplication(toOpen: scheme).flatMap(Candidate.init)
+        }
+        if let identifier = known[token],
+            let location = workspace.urlForApplication(withBundleIdentifier: identifier),
+            let app = Candidate(location), app.identifier.caseInsensitiveCompare(identifier) == .orderedSame
+        {
+            return app
+        }
+        let running = workspace.runningApplications.compactMap { $0.activationPolicy == .regular ? $0.bundleURL : nil }
+        let apps = await Catalog.shared.lookup(running: running)
+        return match(token, in: apps.values)
+    }
+
+    /// A short-lived native index never walks user documents or caches AX labels.
+    static func prepareCatalog() async {
+        _ = await Catalog.shared.lookup(running: [])
+    }
+
+    private actor Catalog {
+        static let shared = Catalog()
+        private var cached: [URL: Candidate] = [:]
+        private var expires = ContinuousClock.now
+
+        func lookup(running: [URL]) -> [URL: Candidate] {
+            if ContinuousClock.now >= expires {
+                let roots = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
+                var apps: [URL: Candidate] = [:]
+                for root in roots {
+                    guard
+                        let items = FileManager.default.enumerator(
+                            at: URL(fileURLWithPath: root, isDirectory: true),
+                            includingPropertiesForKeys: [.isApplicationKey],
+                            options: [.skipsHiddenFiles, .skipsPackageDescendants])
+                    else { continue }
+                    for case let item as URL in items {
+                        if Task.isCancelled { return [:] }
+                        if items.level >= 3 { items.skipDescendants() }
+                        guard item.pathExtension.lowercased() == "app" else { continue }
+                        items.skipDescendants()
+                        if let candidate = Candidate(item) { apps[candidate.url] = candidate }
+                    }
+                }
+                cached = apps
+                expires = .now + .seconds(30)
+            }
+            var apps = cached
+            for location in running where apps[location] == nil {
+                if let candidate = Candidate(location) { apps[candidate.url] = candidate }
+            }
+            return apps
+        }
+    }
+}

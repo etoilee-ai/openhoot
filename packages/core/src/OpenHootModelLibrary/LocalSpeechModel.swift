@@ -57,6 +57,9 @@ package struct LocalSpeechModel: Identifiable, Equatable, Sendable {
 
     package static let catalog = ModelCatalog.load(Data(PackageResources.models_json))
     package static let polishCatalog = ModelCatalog.load(Data(PackageResources.polish_json))
+    /// Skydive has its own recognizer, independent of the per-language dictation picks.
+    package static let skydiveTranscription = catalog.first { $0.id == "qwen3-asr-1.7b-gguf-q4_k_m" }!
+
     private static let defaultIDs = Set(LocalModelGroup.grouping(catalog + polishCatalog).map { $0.preferred.id })
     package var isDefaultVariant: Bool { Self.defaultIDs.contains(id) }
 }

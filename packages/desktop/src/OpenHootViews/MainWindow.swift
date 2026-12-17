@@ -9,9 +9,9 @@ import OpenHootPresentation
 import SwiftUI
 
 package enum MainSection: String, CaseIterable, Identifiable {
-    case home, records, tasks, settings
+    case home, records, tasks, experiment, settings
 
-    /// Visible sections above the separate Settings button.
+    /// Scrollable pages above the fixed Experiment and Settings buttons.
     package static let sidebar: [MainSection] = [.home, .records, .tasks]
 
     package var id: Self { self }
@@ -20,6 +20,7 @@ package enum MainSection: String, CaseIterable, Identifiable {
         case .home: L10n.text("首页", "Home")
         case .records: L10n.text("语音记录", "History")
         case .tasks: L10n.text("任务", "Tasks")
+        case .experiment: L10n.text("实验功能", "Experiment")
         case .settings: L10n.text("设置", "Settings")
         }
     }
@@ -28,7 +29,20 @@ package enum MainSection: String, CaseIterable, Identifiable {
         case .home: "house"
         case .records: "waveform"
         case .tasks: "checkmark.circle"
+        case .experiment: "flask"
         case .settings: "gearshape"
+        }
+    }
+}
+
+/// The Experiment directory lists these pages in the main panel.
+package enum ExperimentPage: String, CaseIterable, Identifiable {
+    case skydive
+
+    package var id: Self { self }
+    var title: String {
+        switch self {
+        case .skydive: SkydiveSettingsView.title
         }
     }
 }
@@ -66,9 +80,13 @@ package final class MainWindowState {
     /// The window opens on Home, where capture starts (owner 2026-12-02). Another page folds the
     /// task list (owner 2026-12-04).
     package var selection: MainSection = .home {
-        didSet { if selection != .tasks { foldTasks() } }
+        didSet {
+            if selection != .tasks { foldTasks() }
+            if selection != .experiment { experimentPage = nil }
+        }
     }
     package var settingsPage = SettingsPage.main
+    var experimentPage: ExperimentPage?
     var revealUpdates = false
     /// The first-run steps replace the window's content until they are finished.
     package var onboarding = false
@@ -102,6 +120,16 @@ package final class MainWindowState {
         selection = .tasks
         taskListOpen = true
         taskFocus = .task(id)
+    }
+
+    func openExperiment(_ page: ExperimentPage? = nil) {
+        experimentPage = page
+        selection = .experiment
+    }
+
+    func openSettings(_ page: SettingsPage) {
+        settingsPage = page
+        selection = .settings
     }
 
     /// 任务 in the sidebar: from another page it opens the tasks page with the list shown; on the
@@ -316,8 +344,12 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     package func showSettings(_ page: SettingsPage) {
-        state.selection = .settings
-        state.settingsPage = page
+        state.openSettings(page)
+        show()
+    }
+
+    package func showExperiment(_ page: ExperimentPage) {
+        state.openExperiment(page)
         show()
     }
 
@@ -331,11 +363,14 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         state.onboarding = firstRun
         if firstRun {
             workspaceReady = ready
-            onboardingFlow.resume(at: AppPreferences.onboardingStep())
+            onboardingFlow.resume(
+                at: AppPreferences.onboardingStep(),
+                deferredScreenRecording: UserDefaults.standard.bool(forKey: AppPreferences.deferredScreenRecordingKey))
             onboardingFlow.onStepChanged = { [weak self] step in
                 self?.dragGuide.dismiss()
                 self?.practiceShortcut.resetGesture()
-                AppPreferences.saveOnboardingStep(step)
+                AppPreferences.saveOnboardingStep(
+                    step, deferredScreenRecording: self?.onboardingFlow.deferredScreenRecording == true)
             }
         } else {
             ready()

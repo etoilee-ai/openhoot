@@ -85,6 +85,14 @@ package enum CoreAssembly {
                 try localSpeech.dictation(sensitive: sensitive, systemAudio: systemAudio)
             }, openHootTasksEnabled: openHootTasksEnabled, executorSetup: setup, followUpTasks: 10)
         if openHootTasksEnabled {
+            engine.skydiveServices = SkydiveServices(
+                speech: localSpeech.skydiveStream, prepareSpeech: localSpeech.prepareSkydiveSpeech,
+                release: { intentModels.releaseSkydive() },
+                beginCodex: intentModels.beginSkydivePlanning,
+                resetCodex: intentModels.resetSkydivePlanning,
+                observe: intentModels.observeSkydive,
+                steer: intentModels.steerSkydive,
+                codexPlan: intentModels.skydivePlan)
             engine.prepareIntentModel = intentModels.selectionChanged
             engine.listIntentModels = intentModels.availableModels
             engine.intentModelCatalogUpdate = intentModels.catalogUpdate

@@ -1,6 +1,6 @@
 # Local processing
 
-[CoreAssembly](../../../packages/core/src/OpenHootComposition/CoreAssembly.swift) selects the implementations used by the shipped helper. OpenHoot supports local dictation and Voice Assistant.
+[CoreAssembly](../../../packages/core/src/OpenHootComposition/CoreAssembly.swift) selects the implementations used by the shipped helper for dictation, Voice Assistant and Skydive Beta.
 
 ## Model selection and installation
 
@@ -29,6 +29,24 @@ Setup, login, intent detection, model discovery and execution prefer the CLI sup
 When Codex explicitly rejects a model before any output or tool activity, OpenHoot reads the same CLI’s `model/list`. It prefers the advertised default and then follows the visible catalog order, skipping the rejected model and duplicates. Each request can try at most two alternatives. The retry preserves accepted input and does not change saved preferences. Authentication errors, rate limits and network failures do not trigger a model change.
 
 The app can cancel a task or send a reply. Cancellation stops the agent process group and revokes task tools. The first nonempty transcript on a question card goes to the original task, including partial answers, questions and changes. Only built-in waiting controls and Computer Use confirmations use the intent model to select an action. If it cannot select one, the original words go to the task without authorizing a step. The standalone helper exposes neither task execution nor agent setup. [Protocol](../../contracts/app-helper.md#voice-assistant-and-agents)
+
+## Skydive Beta
+
+After [setup](../../guides/usage.md#skydive-beta), **Control-Shift-Space** toggles listening. **Escape** cancels the current command and keeps listening. The app ignores key repeats and Escape events attributed to the active desktop tool. The island shows speech or the task above the latest public update, then the result. Live chat shows recent steps and explains interruptions.
+
+### From speech to action
+
+- Qwen3-ASR-1.7B Q4_K_M runs locally alongside a prewarmed Codex thread. Dictation keeps its own model. Only finalized speech can authorize an action. The [session](../../../packages/core/src/OpenHootApplication/Skydive/SkydiveSession.swift) can wait 12 seconds for another clause or 45 seconds for missing text. A new instruction takes priority over continued work. If the active turn rejects it, the helper queues it. Uncertain delivery never triggers automatic resubmission.
+- The [dialogue summary](../../../packages/core/src/OpenHootApplication/Skydive/SkydiveDialogue.swift) can restore up to four recent turns after a thread reset. It expires after 45 seconds, or 180 seconds with a recent tool outcome. [Session experience](../../../packages/core/src/OpenHootApplication/Skydive/SkydiveExperience.swift) ranks tool names using up to 48 observations over five minutes. It sends at most three hints and stores no labels, arguments, coordinates or typed text. Stopping clears both sources of context.
+- [Continuous editing](../../../packages/core/src/OpenHootApplication/Skydive/SkydiveOngoing.swift) requires an explicit ongoing goal and the same window. The helper keeps up to three recent fragments and discards pending material on stop, cancellation or failed update. Custom canvases may lack accessible controls.
+
+### Execution limits
+
+Codex can run Shell, web search and foreground desktop tools without confirmation. macOS permissions still apply. The [desktop](../../../packages/desktop/src/OpenHootDesktop/SkydiveDesktopServer.swift) checks current references before acting. It can check foreground activation for up to 450 ms after a launch without launching again. New observations replace old references. Writes invalidate them. A partial batch requires a fresh observation. While delivery remains uncertain, the desktop allows only reads. A fresh snapshot can confirm a single text insertion in the original empty field under the [protocol checks](../../contracts/app-helper.md#skydive-beta). The observer cannot lift that restriction.
+
+Secure focus, permission loss or stopping revokes visual access. Sharing requires an identified foreground document and a verified crop. A screenshot stays temporary unless the user requests a new output path. See [screen context and observation](../../architecture/system.md#screen-context-and-observation) and the [app–helper protocol](../../contracts/app-helper.md#skydive-beta) for image handling, audio recovery, timers and receipt rules.
+
+**Chat history** saves sessions locally by default under `<home>/skydive/history/`. It includes transcripts, public replies, model settings, tool names, status, timings and sanitized diagnostics. It excludes audio, images, raw tool arguments, raw results and reasoning summaries. Opening history cannot start work or add rows to a prompt. Skydive leaves old `activity.json` records untouched and creates no task or dictation history entry.
 
 ## Stored records
 

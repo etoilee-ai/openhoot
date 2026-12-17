@@ -10,6 +10,17 @@ import Testing
 @testable import OpenHootViews
 
 struct AppPreferencesTests {
+    @Test func skydiveScreenshotPreferencesKeepExplicitOptOut() throws {
+        let suite = "openhoot-skydive-vision-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(AppPreferences.skydiveScreenshotsEnabled(in: defaults))
+        defaults.set(false, forKey: AppPreferences.skydiveScreenshotsKey)
+        let reopened = try #require(UserDefaults(suiteName: suite))
+        #expect(!AppPreferences.skydiveScreenshotsEnabled(in: reopened))
+
+    }
+
     @Test func savedPreferencesSurviveReloadAndUnknownLanguageDoesNotBreakTheUI() throws {
         let suite = "openhoot-settings-test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

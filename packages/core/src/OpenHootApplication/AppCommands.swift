@@ -23,10 +23,12 @@ extension CoreEngine {
             }
         }
         switch command {
+        case .skydive(let request):
+            skydiveRequest(request, from: id)
         case .reviewSpeechStart(let reviewID, let capturing, let card):
             guard let reply = clients[id] else { return }
             // Even an older client must never route dictation or a new task into a reply.
-            guard !capturing, active?.capturing != true,
+            guard !capturing, active?.capturing != true, skydive == nil,
                 speechReview == nil || speechReview?.owner == id,
                 let transcribe = try? makeReviewTranscriber?()
             else {
@@ -52,9 +54,11 @@ extension CoreEngine {
         case .reviewSpeechStop(let reviewID):
             if speechReview?.id == reviewID, speechReview?.owner == id { stopSpeechReview() }
         case .dictationStart(let captureID, let sensitive, let systemAudio):
+            guard skydive == nil else { return }
             queueCapture(
                 owner: id, kind: .dictation, captureID: captureID, sensitive: sensitive, systemAudio: systemAudio)
         case .openHootTaskStart(let captureID):
+            guard skydive == nil else { return }
             queueCapture(owner: id, kind: .openHootTask, captureID: captureID)
         case .openHootTaskScreen(let screen, let image):
             RequestTrace.record(

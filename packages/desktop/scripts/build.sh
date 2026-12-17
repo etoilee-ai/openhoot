@@ -52,6 +52,7 @@ if [ "$MODE" = --dev ]; then
   } | shasum -a 256 | cut -d ' ' -f 1)
   if [ ! -L "$APP" ] && [ -x "$APP/Contents/MacOS/OpenHoot" ] &&
     [ -x "$APP/Contents/MacOS/OpenHootCore" ] && [ -x "$APP/Contents/MacOS/OpenHootPolish" ] &&
+    [ -x "$APP/Contents/MacOS/agent-desktop" ] && [ -x "$APP/Contents/MacOS/agent-desktop-macos-helper" ] &&
     [ "$(plutil -extract OpenHootDevBuildKey raw -o - "$PLIST" 2>/dev/null || true)" = "$DEV_KEY" ] &&
     codesign --verify --deep --strict "$APP"; then
     require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
@@ -68,10 +69,12 @@ else
   "${build[@]}" --product OpenHootCore
 fi
 BIN=$("${build[@]}" --show-bin-path)
+cmake "-Darch=$SWIFT_ARCH" -P scripts/lib/prepare-agent-desktop.cmake
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses"
 cp output/build-info/package.json "$APP/Contents/Resources/build-info.json"
 cp "$BIN/OpenHoot" "$BIN/OpenHootCore" "$BIN/OpenHootPolish" "$APP/Contents/MacOS/"
+cp output/agent-desktop/"$SWIFT_ARCH"/{agent-desktop,agent-desktop-macos-helper} "$APP/Contents/MacOS/"
 # Keep Sparkle's updater tools and localized resources. This app runs without a sandbox,
 # so it needs neither the optional XPC services nor any development files.
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
@@ -99,6 +102,7 @@ if [ -n "${OPENHOOT_BUILD_NUMBER:-}" ]; then
   plutil -replace CFBundleVersion -string "$OPENHOOT_BUILD_NUMBER" "$PLIST"
 fi
 cp LICENSE "$APP/Contents/Resources/licenses/OpenHoot-LICENSE.txt"
+cp packages/desktop/app/Resources/agent-desktop-LICENSE.txt "$APP/Contents/Resources/licenses/"
 cp output/swift/polish/"$SWIFT_ARCH"/licenses/* output/swift/transcribe/"$SWIFT_ARCH"/licenses/* "$APP/Contents/Resources/licenses/"
 for MODULE in Kit Configuration PageRendering; do
   RESOURCE="$BIN/OpenHoot_OpenHoot$MODULE.bundle"
@@ -122,6 +126,7 @@ if [ "$MODE" = --dev ]; then plutil -replace OpenHootDevBuildKey -string "$DEV_K
 # Sign inside out. Sparkle is weak-linked so the hardened ad hoc app can run even if
 # macOS refuses to load a framework without a matching Team ID. Only Release sets a feed.
 for CODE in "$SPARKLE_VERSION/Autoupdate" "$SPARKLE_VERSION/Updater.app" "$SPARKLE" \
+  "$APP/Contents/MacOS/agent-desktop-macos-helper" "$APP/Contents/MacOS/agent-desktop" \
   "$APP/Contents/MacOS/OpenHootPolish" "$APP/Contents/MacOS/OpenHootCore"; do
   codesign --force --sign "$IDENTITY" --options runtime --timestamp=none "$CODE"
 done

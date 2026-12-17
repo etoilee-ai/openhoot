@@ -53,6 +53,27 @@ package enum ScreenRecordingRepair {
 /// it as off until it reopens. Launched with `argument`, the App answers through its exit status
 /// before any of it starts (`main.swift`).
 package enum PermissionProbe {
+    package enum DiskAccess: Sendable {
+        case granted, denied, unknown
+    }
+
+    /// macOS does not expose the Full Disk Access switch. Check effective access from this
+    /// process by opening a system-protected file. Never read its contents or query the database.
+    package static func fullDiskAccess() -> DiskAccess {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return .unknown }
+        let descriptor = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard descriptor >= 0 else { return diskAccessFailure(errno) }
+        close(descriptor)
+        return .granted
+    }
+
+    static func diskAccessFailure(_ error: Int32) -> DiskAccess {
+        switch error {
+        case EPERM, EACCES: .denied
+        default: .unknown
+        }
+    }
+
     package static let argument = "--check-screen-recording"
     static let granted: Int32 = 40
     static let notGranted: Int32 = 41

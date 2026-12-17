@@ -1,0 +1,1420 @@
+import Foundation
+import OpenHootContracts
+import OpenHootDomain
+import OpenHootPorts
+import XCTest
+
+@testable import OpenHootApplication
+@testable import OpenHootKit
+
+/// Drive the actual session through in-memory speech, model and desktop ports.
+@MainActor
+final class SkydiveSessionTests: XCTestCase {
+    private struct Call {
+        let session: UUID
+        let turn: UUID
+        let id: UUID
+        let action: SkydiveAction
+
+        func reply(_ outcome: SkydiveOutcome) -> SkydiveRequest {
+            .reply(session, command: turn, call: id, result: outcome)
+        }
+    }
+
+    @MainActor
+    private final class Scene {
+        enum Failure: Error { case model }
+        var speech = TestStream()
+        var ended = 0
+        var listening = [UInt64]()
+        var busy = [UInt64]()
+        var calls = [Call]()
+        var results = [String]()
+        var failed = [String]()
+        var drafts = [(epoch: UInt64, text: String)]()
+        var transcripts = [String]()
+        var speechMisses = [UInt64]()
+        var processed = [UInt64]()
+        var responses = [(turn: UUID, text: String)]()
+        var summaries = [(turn: UUID, text: String)]()
+        var recognizedTurns = [UUID]()
+        var waits = 0
+        var recognized = [String]()
+        var models = [String]()
+        var failures = [SkydiveEvent.Problem]()
+        var plans = [(prompt: String, tools: Data)]()
+        var workspacePlans = [(receipt: String, png: Data)]()
+        var planReplies = [String]()
+        var steering: (@MainActor (String) async throws -> Bool)?
+        var observe: (@MainActor (String, Data?) async throws -> String)?
+        var beforeAnswer: (@MainActor () async throws -> Void)?
+        var partial: String?
+        var starts = 0
+        var hasHistory = false
+        var hostFailures = [Bool]()
+        var primedTools = [Data]()
+        var primedEfforts = [SkydiveReasoningEffort]()
+        var planEfforts = [SkydiveReasoningEffort]()
+        var resets = 0
+        func start(
+            codexReachable: Bool = true, autoReady: Bool = true, catalog: Data? = nil,
+            codexVision: Bool = false, codexObserver: Bool = false,
+            effort: SkydiveReasoningEffort = .low, model: String? = nil
+        ) throws -> SkydiveSession {
+            let services = SkydiveServices(
+                speech: {
+                    self.speech = TestStream()
+                    self.speech.autoReady = autoReady
+                    return self.speech
+                },
+                release: {},
+                beginCodex: { tools, selected in
+                    guard codexReachable else { throw SkydiveCodexIssue.connection }
+                    self.primedTools.append(tools)
+                    self.primedEfforts.append(selected.effort)
+                },
+                resetCodex: {
+                    self.resets += 1
+                    self.hasHistory = false
+                },
+                observe: observe, steer: steering,
+                codexPlan: { prompt, tools, selected, host, preview, _ in
+                    self.planEfforts.append(selected.effort)
+                    self.starts += 1
+                    self.plans.append((try prompt(self.hasHistory), tools))
+                    self.hasHistory = true
+                    if let partial = self.partial {
+                        preview?(.thinking("Comparing visible controls"))
+                        preview?(.reply(partial))
+                    }
+                    // Simulate native app-server RPCs inside one turn. Fixture strings never reach production.
+                    while !self.planReplies.isEmpty {
+                        let value = self.planReplies.removeFirst()
+                        if value.hasPrefix("PROGRESS ") { return .inProgress(String(value.dropFirst(9))) }
+                        guard value.hasPrefix("ACTION ") || value.hasPrefix("TOOL ") else {
+                            try await self.beforeAnswer?()
+                            return .answer(value)
+                        }
+                        let pieces = value.split(separator: " ", maxSplits: value.hasPrefix("TOOL ") ? 2 : 1)
+                        let key = pieces.count == 3 ? String(pieces[1]) : "native-" + UUID().uuidString
+                        let object = try XCTUnwrap(
+                            JSONSerialization.jsonObject(with: Data(pieces.last!.utf8)) as? [String: Any])
+                        let name = try XCTUnwrap(object["tool"] as? String)
+                        let args = try JSONSerialization.data(withJSONObject: object["arguments"] as Any)
+                        let result = try await host(key, name, args)
+                        self.hostFailures.append(result.failed)
+                        if let png = result.image {
+                            let receipt = try JSONEncoder().encode([
+                                "call": key, "tool": name, "observation": result.text,
+                            ])
+                            self.workspacePlans.append((String(decoding: receipt, as: UTF8.self), png))
+                        } else {
+                            self.plans.append((result.text, tools))
+                        }
+                    }
+                    throw Failure.model
+                })
+            let session = try SkydiveSession(
+                id: UUID(), owner: UUID(), services: services,
+                catalog: catalog, screenshots: true,
+                codexVision: codexVision, codexObserver: codexObserver, selection: .init(model: model, effort: effort),
+                send: receive,
+                ended: { self.ended += 1 })
+            session.start()
+            return session
+        }
+
+        func say(_ text: String) {
+            speech.onTokens([SpeechToken(text: text, isFinal: true), SpeechToken(text: "<end>", isFinal: true)])
+        }
+
+        private func receive(_ event: SkydiveEvent) {
+            switch event {
+            case .listening(_, let epoch): listening.append(epoch)
+            case .busy(_, let epoch): busy.append(epoch)
+            case .perform(let session, let turn, let id, let action):
+                calls.append(Call(session: session, turn: turn, id: id, action: action))
+            case .result(_, _, let text): results.append(text)
+            case .failed(_, _, let text): failed.append(text)
+            case .transcribing(_, let epoch, let text): drafts.append((epoch, text))
+            case .transcribed(_, _, let text): transcripts.append(text)
+            case .speechMissed(_, let epoch): speechMisses.append(epoch)
+            case .audioProgress(_, let epoch): processed.append(epoch)
+            case .response(_, let turn, let text): responses.append((turn, text))
+            case .thinking(_, let turn, let text): summaries.append((turn, text))
+            case .inference(_, _, let model): models.append(model)
+            case .waitingForSpeech: waits += 1
+            case .recognized(_, let turn, let text):
+                recognizedTurns.append(turn)
+                recognized.append(text)
+            case .stopped(_, let reason):
+                if let reason { failures.append(reason) }
+            default: break
+            }
+        }
+
+        func action(_ index: Int) async throws -> Call {
+            try await until(timeout: 0.5) { self.calls.indices.contains(index) }
+            return try XCTUnwrap(calls.dropFirst(index).first)
+        }
+    }
+
+    private let screenshotCatalog = Data(
+        """
+        [{"name":"desktop_screenshot","description":"Capture a single PNG",
+        "inputSchema":{"type":"object","properties":{"app":{"type":"string"},"output_path":{"type":"string"}}}},
+        {"name":"desktop_version","description":"Version","inputSchema":{"type":"object","properties":{}}}]
+        """.utf8)
+
+    private let controlsCatalog = Data(
+        """
+        [{"name":"desktop_find","description":"Find","inputSchema":{"type":"object","properties":{
+            "app":{"type":"string"},"window_id":{"type":"string"},"surface":{"type":"string"},"root":{"type":"string"},
+            "role":{"type":"string"},"name":{"type":"string"},"timeout_ms":{"type":"integer"}}}},
+         {"name":"desktop_snapshot","description":"Read","inputSchema":{"type":"object","properties":{
+            "app":{"type":"string"},"window_id":{"type":"string"},"surface":{"type":"string"},"root":{"type":"string"},
+            "compact":{"type":"boolean"},"timeout_ms":{"type":"integer"}}}},
+         {"name":"desktop_launch","description":"Launch","inputSchema":{"type":"object","properties":{"app":{"type":"string"}},"required":["app"]}},
+         {"name":"desktop_type","description":"Type","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"ref_id":{"type":"string"}},"required":["text","ref_id"]}},
+         {"name":"desktop_set_value","description":"Set","inputSchema":{"type":"object","properties":{"value":{"type":"string"},"ref_id":{"type":"string"}},"required":["value","ref_id"]}},
+         {"name":"desktop_maximize","description":"Maximize","inputSchema":{"type":"object","properties":{}}},
+         {"name":"desktop_click","description":"Click","inputSchema":{"type":"object",
+            "properties":{"ref_id":{"type":"string"}},"required":["ref_id"]}}]
+        """.utf8)
+
+    func testContinuousWorkUsesFreshControlsAndSpeechCanStopAnOutstandingOperation() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.say("请边听边整理成摘要。")
+        let initial = try await scene.action(0)
+        XCTAssertEqual(initial.action.target, "desktop_snapshot")
+        let id = try XCTUnwrap(initial.action.continuousID)
+        session.receive(initial.reply(.verified("@old:e1 button Add")))
+        try await until { scene.results.count == 1 }
+        XCTAssertTrue(scene.plans.isEmpty)
+        scene.planReplies = [#"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@new:e1"}}"#, "Updated"]
+        scene.say("我们讨论了第二季度的预算。")
+        let observation = try await scene.action(1)
+        XCTAssertEqual(observation.action.continuousID, id)
+        session.receive(observation.reply(.verified("@new:e1 button Add")))
+        let edit = try await scene.action(2)
+        XCTAssertEqual(edit.action.target, "desktop_click")
+        XCTAssertEqual(edit.action.continuousID, id)
+        XCTAssertTrue(scene.plans[0].prompt.contains("摘要") && scene.plans[0].prompt.contains("预算"))
+        XCTAssertTrue(scene.plans[0].prompt.contains("@new:e1") && !scene.plans[0].prompt.contains("@old:e1"))
+        session.receive(edit.reply(.verified("ok")))
+        let check = try await scene.action(3)
+        XCTAssertEqual(check.action.target, "desktop_snapshot")
+        session.receive(check.reply(.verified("@edited:e2 row Item")))
+        try await until { scene.results.last == "Updated" }
+        scene.say("第三季度需要调整。")
+        let next = try await scene.action(4)
+        XCTAssertEqual(next.action.continuousID, id)
+        scene.planReplies = [#"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@later:e3"}}"#]
+        session.receive(next.reply(.verified("@later:e3 button Add")))
+        let interrupted = try await scene.action(5)
+        XCTAssertTrue(scene.plans[2].prompt.contains("预算") && scene.plans[2].prompt.contains("第三季度"))
+        XCTAssertFalse(scene.plans[2].prompt.contains("@edited:e2"))
+        scene.planReplies = [#"ACTION {"tool":"desktop_launch","arguments":{"app":"浏览器"}}"#, "Opened"]
+        scene.say("打开另一个应用是这段讲解中的一句话。")
+        scene.say("下一句内容。")
+        scene.say("停一下，然后打开浏览器。")
+        session.receive(interrupted.reply(.verified("Late")))
+        let switched = try await scene.action(6)
+        XCTAssertEqual(switched.action.target, "desktop_launch")
+        XCTAssertNil(switched.action.continuousID)
+        session.receive(switched.reply(.verified("Opened")))
+        try await until { scene.results.last == "Opened" }
+        XCTAssertTrue(scene.busy.isEmpty)
+        XCTAssertEqual(scene.calls.count, 7)
+    }
+
+    func testContinuousWorkDoesNotExecuteNarratedCommandsAfterFocusIsLost() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.say("As I speak, organize a timeline")
+        let first = try await scene.action(0)
+        session.receive(first.reply(.verified("@old:e1 button Add")))
+        try await until { scene.results.count == 1 }
+        scene.say("Open Notes")
+        let read = try await scene.action(1)
+        XCTAssertEqual(read.action.target, "desktop_snapshot")
+        scene.say("Open Mail")
+        session.receive(read.reply(.blocked("Window changed")))
+        try await until { scene.failed == ["Window changed"] }
+        XCTAssertTrue(scene.plans.isEmpty)
+        XCTAssertEqual(scene.calls.count, 2)
+        XCTAssertNil(SkydiveOngoing.interruption("输入“停一下”"))
+        XCTAssertNil(SkydiveOngoing.interruption("The conversation should stop here."))
+    }
+
+    func testNewEvidenceCarriesWorkAcrossCheckpointsUntilVerified() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog, effort: .high)
+        defer { session.close(nil) }
+        let read = #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#
+        let click = #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s1:e1"}}"#
+        let gaps = (1...6).map { "Waiting on item \($0)" }
+        scene.planReplies =
+            [click, "PROGRESS Opened"] + gaps.flatMap { [read, "PROGRESS " + $0] }
+            + [click, read, "All items visible"]
+        scene.say("Review the items in the panel")
+        let open = try await scene.action(0)
+        session.receive(open.reply(.delivered("Opened panel")))
+        for i in 1...7 {
+            let call = try await scene.action(i)
+            XCTAssertEqual(call.turn, open.turn)
+            XCTAssertEqual(call.action.target, "desktop_snapshot")
+            session.receive(call.reply(.verified("Item \(i)")))
+        }
+        try await until { scene.results == ["All items visible"] }
+        XCTAssertEqual(scene.starts, 8)
+        XCTAssertEqual(scene.planEfforts, Array(repeating: .high, count: 8))
+        XCTAssertEqual(scene.summaries.map(\.text), ["Opened"] + gaps)
+        XCTAssertEqual(scene.calls.count, 8)
+        XCTAssertTrue(scene.plans.contains { $0.prompt.contains("already ran") })
+        XCTAssertEqual(scene.plans.filter { $0.prompt.contains("Review the items") }.count, 1)
+        XCTAssertTrue(scene.failed.isEmpty)
+    }
+
+    func testCheckpointCannotReplayStaleObservationsOrResumeWithoutHistory() async throws {
+        let read = #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#
+        for loseHistory in [false, true] {
+            let scene = Scene()
+            let session = try scene.start(catalog: controlsCatalog)
+            defer { session.close(nil) }
+            scene.planReplies = [
+                read, "PROGRESS Missing", read, "PROGRESS Same", read, "PROGRESS Still missing", "Unreachable",
+            ]
+            scene.say("Find the selected item")
+            let first = try await scene.action(0)
+            scene.hasHistory = !loseHistory
+            session.receive(first.reply(.verified("@s1:e1 row Item")))
+            if !loseHistory {
+                let second = try await scene.action(1)
+                session.receive(second.reply(.verified("@s2:e3 row Item")))
+                let third = try await scene.action(2)
+                XCTAssertTrue(try XCTUnwrap(scene.plans.last).prompt.contains("different way"))
+                session.receive(third.reply(.verified("@s3:e7 row Item")))
+            }
+            try await until { scene.failed.count == 1 }
+            XCTAssertEqual(scene.failed, [loseHistory ? "Missing" : "Still missing"])
+            XCTAssertEqual(scene.starts, loseHistory ? 2 : 3)
+            XCTAssertTrue(scene.results.isEmpty)
+        }
+    }
+
+    func testUnchangedStateAndANarrativePauseCanBothRecoverWithinOneRequest() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        let read = #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#
+        let request = "Expand the two sections"
+        scene.planReplies = [
+            read, "PROGRESS First is closed", read, "PROGRESS Still closed",
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s2:e5"}}"#,
+            read, "PROGRESS Second is closed", "PROGRESS Second needs attention",
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s3:e7"}}"#,
+            "Both open", read, "Both verified",
+        ]
+        scene.say(request)
+        let outcomes: [SkydiveOutcome] = [
+            .verified("@s1:e2 row First"), .verified("@s2:e5 row First"), .delivered("Dispatched"),
+            .verified("@s3:e7 row Second"), .delivered("Dispatched"), .verified("Both expanded"),
+        ]
+        for (index, outcome) in outcomes.enumerated() {
+            let call = try await scene.action(index)
+            XCTAssertTrue(scene.results.isEmpty)
+            session.receive(call.reply(outcome))
+        }
+        try await until { scene.results == ["Both verified"] }
+        XCTAssertEqual(scene.recognized, [request])
+        XCTAssertEqual(Set(scene.calls.map(\.turn)).count, 1)
+        XCTAssertEqual(scene.calls.filter { $0.action.target == "desktop_click" }.count, 2)
+        XCTAssertEqual(scene.plans.filter { $0.prompt.contains("different way") }.count, 2)
+        XCTAssertEqual(scene.plans.filter { $0.prompt.contains("lacks a result observation") }.count, 1)
+        XCTAssertTrue(scene.failed.isEmpty)
+    }
+
+    func testUnknownDeliveryNeverStartsAnotherStageOrReplaysInput() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        let click = #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s1:e1"}}"#
+        scene.planReplies = [click, "PROGRESS Uncertain", click, "Unreachable"]
+        scene.say("Submit the form")
+        let call = try await scene.action(0)
+        session.receive(call.reply(.uncertain("Connection lost")))
+        try await until { scene.failed.count == 1 }
+        XCTAssertEqual(scene.calls.count, 1)
+        XCTAssertEqual(scene.starts, 1)
+        XCTAssertTrue(scene.results.isEmpty)
+    }
+
+    func testVisibleConflictSurvivesAnInterveningReadUntilTheCompletionCheck() async throws {
+        let scene = Scene()
+        var reviewed = false
+        scene.observe = { _, image in
+            guard image != nil else { return #"{"description":"Surface"}"# }
+            reviewed = true
+            return
+                #"{"verdict":"mismatch","criterion":"All sections visible","description":"A section is still hidden","missingEvidence":""}"#
+        }
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true, codexObserver: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let context = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
+        session.receive(.context(session.id, epoch: 0, value: context))
+        let read = #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s1:e1"}}"#,
+            read, "All visible", read, "Verified",
+        ]
+        scene.say("Show the entire document")
+        let click = try await scene.action(0)
+        let frame = SkydiveActionPreview(
+            png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: context.id,
+            window: 3, bounds: [30, 50, 400, 200], captureOffsetMS: 10)
+        session.receive(
+            .reply(click.session, command: click.turn, call: click.id, result: .delivered("ok"), preview: frame))
+        let first = try await scene.action(1)
+        try await until { reviewed }
+        session.receive(first.reply(.verified("Current document")))
+        let last = try await scene.action(2)
+        XCTAssertEqual(scene.plans.filter { $0.prompt.contains("still hidden") }.count, 2)
+        XCTAssertTrue(scene.results.isEmpty)
+        session.receive(last.reply(.verified("All sections expanded")))
+        try await until { scene.results == ["Verified"] }
+        XCTAssertEqual(scene.starts, 2)
+    }
+
+    func testMissingEvidenceAtFinishKeepsTheGoalOpenUntilNewEvidenceArrives() async throws {
+        let scene = Scene()
+        var started = false
+        scene.observe = { _, image in
+            guard image != nil else { return #"{"description":"Surface"}"# }
+            started = true
+            try await Task.sleep(for: .milliseconds(15))
+            return #"{"verdict":"unknown","criterion":"Row visible","description":"","missingEvidence":"Row clipped"}"#
+        }
+        scene.beforeAnswer = { try await until { started } }
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true, codexObserver: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let context = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
+        session.receive(.context(session.id, epoch: 0, value: context))
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s1:e1"}}"#, "Done", "Done",
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Verified",
+        ]
+        scene.say("Reveal the row")
+        let click = try await scene.action(0)
+        let frame = SkydiveActionPreview(
+            png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: context.id,
+            window: 3, bounds: [30, 50, 400, 200], captureOffsetMS: 10)
+        session.receive(
+            .reply(click.session, command: click.turn, call: click.id, result: .verified("ok"), preview: frame))
+        let read = try await scene.action(1)
+        XCTAssertEqual(read.turn, click.turn)
+        XCTAssertTrue(scene.plans.contains { $0.prompt.contains("Row clipped") })
+        XCTAssertTrue(scene.results.isEmpty)
+        session.receive(read.reply(.verified("@s2:e2 row")))
+        try await until { scene.results == ["Verified"] }
+        XCTAssertEqual(scene.starts, 3)
+        XCTAssertEqual(scene.calls.map(\.action.target), ["desktop_click", "desktop_snapshot"])
+    }
+
+    func testOnlyAFreshVisibleConflictReopensAProposedCompletion() async throws {
+        for (mismatch, offset) in [(true, 0), (false, 20), (true, -150)] {
+            let shouldReview = mismatch && offset >= 0
+            let scene = Scene()
+            let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+            var reviewed = false
+            scene.observe = { _, image in
+                XCTAssertEqual(image, png)
+                reviewed = true
+                return mismatch
+                    ? #"{"verdict":"mismatch","criterion":"All sections visible","description":"Second section is missing","missingEvidence":""}"#
+                    : #"{"verdict":"met","criterion":"All sections visible","description":"Both visible","missingEvidence":""}"#
+            }
+            if offset >= 0 { scene.beforeAnswer = { try await until { reviewed } } }
+            let session = try scene.start(catalog: controlsCatalog, codexVision: true, codexObserver: true)
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] }
+            let context = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
+            session.receive(.context(session.id, epoch: 0, value: context))
+            scene.planReplies = [
+                #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@e9"}}"#,
+                "Ready", #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Checked",
+            ]
+            scene.say("Expand both sections")
+            let click = try await scene.action(0)
+            let frame = SkydiveActionPreview(
+                png: png, context: context.id, window: 3, bounds: [30, 50, 400, 200], captureOffsetMS: offset,
+                inputContext: context.id)
+            session.receive(
+                .reply(click.session, command: click.turn, call: click.id, result: .verified("ok"), preview: frame))
+            if shouldReview {
+                let read = try await scene.action(1)
+                XCTAssertEqual(read.turn, click.turn)
+                XCTAssertTrue(try XCTUnwrap(scene.plans.last).prompt.contains("Second section is missing"))
+                session.receive(read.reply(.verified("Both sections visible")))
+            }
+            try await until { !scene.results.isEmpty }
+            XCTAssertEqual(scene.workspacePlans.map(\.png), [png])
+            XCTAssertEqual(reviewed, offset >= 0)
+            XCTAssertEqual(scene.results, [shouldReview ? "Checked" : "Ready"])
+            XCTAssertEqual(scene.starts, shouldReview ? 2 : 1)
+        }
+    }
+
+    func testARecoverableFailureCanChangeStrategyButCannotSustainIdenticalStages() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        let lookup = #"ACTION {"tool":"desktop_find","arguments":{"name":"Preview"}}"#
+        scene.planReplies = [
+            lookup, "PROGRESS Looking", lookup, "PROGRESS Unchanged", "PROGRESS No route", "Unreachable",
+        ]
+        scene.say("Find the preview")
+        for index in 0...1 {
+            let call = try await scene.action(index)
+            session.receive(call.reply(.retryableObservation("No match")))
+        }
+        try await until { scene.failed == ["No route"] }
+        XCTAssertEqual(scene.starts, 3)
+        XCTAssertEqual(scene.calls.count, 2)
+    }
+
+    func testCheckpointYieldsToNewQueuedInstructions() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.planReplies = [#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "PROGRESS More", "Updated"]
+        scene.say("Read the list")
+        let read = try await scene.action(0)
+        scene.say("Show the calendar instead")
+        session.receive(read.reply(.verified("First row")))
+        try await until { scene.results.contains("Updated") }
+        XCTAssertTrue(try XCTUnwrap(scene.plans.last).prompt.contains("Show the calendar instead"))
+        XCTAssertTrue(scene.summaries.isEmpty)
+        XCTAssertEqual(scene.starts, 2)
+    }
+
+    func testMainKeepSelectedEffortAcrossPlannerReset() async throws {
+        do {
+            let scene = Scene()
+            let session = try scene.start(
+                catalog: controlsCatalog, effort: .medium, model: "alternate-vision")
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] && !scene.primedTools.isEmpty }
+            scene.planReplies = ["Ready", "Updated"]
+            scene.say("Check this view")
+            try await until { scene.results == ["Ready"] }
+            session.receive(.cancel(session.id, epoch: 1))
+            scene.say("Check the second view")
+            try await until { scene.results == ["Ready", "Updated"] }
+            XCTAssertEqual(scene.resets, 1)
+            XCTAssertEqual(scene.primedEfforts, [.medium])
+            XCTAssertEqual(scene.models, ["alternate-vision", "alternate-vision"])
+            XCTAssertEqual(scene.planEfforts, [.medium, .medium])
+        }
+    }
+
+    func testFreshConnectionRecoversAcceptedSteeringWithoutRepeatingWarmHistory() async throws {
+        let scene = Scene()
+        scene.steering = { _ in true }
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Checked", "Rechecked", "Ready", "Next",
+        ]
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.say("Inspect this document")
+        let read = try await scene.action(0)
+        scene.say("Actually use the second tab")
+        try await until { scene.recognized.count == 2 }
+        session.receive(read.reply(.verified("@s2:e1 button Example")))
+        try await until { scene.results.count == 1 }
+        XCTAssertEqual(scene.results, ["Rechecked"])
+        XCTAssertTrue(try XCTUnwrap(scene.plans.last).prompt.contains("correction arrived"))
+        scene.say("What is next?")
+        try await until { scene.results.count == 2 }
+        XCTAssertFalse(try XCTUnwrap(scene.plans.last?.prompt).contains("second tab"))
+        scene.hasHistory = false
+        scene.say("Continue there")
+        try await until { scene.results.count == 3 }
+        let next = try XCTUnwrap(scene.plans.last?.prompt)
+        XCTAssertTrue(next.contains("Inspect this document"))
+        XCTAssertTrue(next.contains("Actually use the second tab"))
+        XCTAssertFalse(next.contains("@s2:e1"))
+    }
+
+    func testFocusReceiptIncludesCurrentControlsWithoutAnotherPlanningTurnOrInputReplay() async throws {
+        let scene = Scene()
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@old:e1","text":"sample"}}"#,
+            #"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@new:e2","text":"sample"}}"#, "Checked",
+        ]
+        let session = try scene.start(
+            catalog: controlsCatalog,
+            codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Fixture", focus: "group")))
+        scene.say("Enter sample in the field")
+        let original = try await scene.action(0)
+        let newFocus = UUID()
+        session.receive(.context(session.id, epoch: 0, value: .init(id: newFocus, app: "Fixture", focus: "text_field")))
+        session.receive(original.reply(.focusOnly("Focus timeout")))
+        let read = try await scene.action(1)
+        XCTAssertEqual(read.action.target, "desktop_snapshot")
+        XCTAssertEqual(read.action.focusID, newFocus)
+        XCTAssertNotEqual(read.action.prefersWorkspace, true)
+        XCTAssertTrue(scene.hostFailures.isEmpty)
+        session.receive(read.reply(.verified("@new:e2 textfield [focused]")))
+        let next = try await scene.action(2)
+        XCTAssertEqual(next.action.target, "desktop_type")
+        XCTAssertTrue(String(decoding: try XCTUnwrap(next.action.arguments), as: UTF8.self).contains("@new:e2"))
+        session.receive(next.reply(.verified("ok")))
+        try await until { scene.results.count == 1 }
+        XCTAssertEqual(scene.hostFailures, [true, false])
+        XCTAssertEqual(scene.starts, 1)
+        XCTAssertTrue(scene.plans[1].prompt.contains("input never started"))
+        XCTAssertTrue(scene.plans[1].prompt.contains("@new:e2 textfield [focused]"))
+    }
+
+    func testMissedActionAndReadCannotEndTheGoalBeforeAReview() async throws {
+        let scene = Scene()
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@a:e1"}}"#,
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Done too early",
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@b:e2"}}"#, "Updated",
+        ]
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.say("Select the other option")
+        let first = try await scene.action(0)
+        session.receive(first.reply(.retryableObservation("Stale target")))
+        let check = try await scene.action(1)
+        session.receive(check.reply(.verified("@b:e2 button Other")))
+        let next = try await scene.action(2)
+        XCTAssertEqual(first.turn, next.turn)
+        XCTAssertTrue(scene.plans.contains { $0.prompt.contains("only partly ran") })
+        XCTAssertTrue(scene.results.isEmpty)
+        session.receive(next.reply(.verified("Selected")))
+        try await until { scene.results == ["Updated"] }
+        XCTAssertEqual(scene.starts, 2)
+    }
+
+    func testIncompleteInsertionKeepsGoalOpenAndAcceptsADifferentEditWithoutNewSpeech() async throws {
+        for receipt in [
+            SkydiveOutcome.focusOnly("Timeout"), .partialInput(confirmed: nil, requested: 3),
+            .partialInput(confirmed: 1, requested: 3),
+        ] {
+            let scene = Scene()
+            scene.planReplies = [
+                #"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@old:e1","text":"abc"}}"#,
+                "Done",
+                #"ACTION {"tool":"desktop_set_value","arguments":{"ref_id":"@new:e3","value":"abc"}}"#, "Corrected",
+            ]
+            let session = try scene.start(catalog: controlsCatalog)
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] }
+            let editor = SkydiveScreenContext(id: UUID(), app: "Fixture", focus: "text_field")
+            session.receive(.context(session.id, epoch: 0, value: editor))
+            scene.say("Set the document title to abc")
+            let type = try await scene.action(0)
+            session.receive(type.reply(receipt))
+            let read = try await scene.action(1)
+            XCTAssertEqual(read.action.focusID, editor.id)
+            session.receive(read.reply(.verified("@new:e3 textfield [focused] [can set_value]")))
+            let edit = try await scene.action(2)
+            XCTAssertEqual(edit.action.target, "desktop_set_value")
+            XCTAssertTrue(scene.plans[1].prompt.contains("@new:e3"))
+            XCTAssertTrue(scene.plans[2].prompt.contains("edit is unresolved"))
+            session.receive(edit.reply(.verified("Value verified")))
+            try await until { scene.results == ["Corrected"] }
+            XCTAssertEqual(scene.starts, 2)
+        }
+    }
+
+    func testLostTypingReceiptResolvesInPlaceAndTheSameGoalContinuesWithoutMoreSpeech() async throws {
+        let scene = Scene()
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@old:e1","text":"orchard"}}"#,
+            "PROGRESS Choose a result",
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@new:e8"}}"#, "Opened",
+        ]
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let editor = SkydiveScreenContext(id: UUID(), app: "Fixture", focus: "text_field")
+        session.receive(.context(session.id, epoch: 0, value: editor))
+        scene.say("Open the matching document")
+        let type = try await scene.action(0)
+        session.receive(type.reply(.uncertain("No response")))
+        let read = try await scene.action(1)
+        XCTAssertEqual(read.action.focusID, editor.id)
+        XCTAssertEqual(read.action.target, "desktop_snapshot")
+        session.receive(read.reply(.inputObserved("@new:e1 textfield [focused]\n@new:e8 row Orchard")))
+        let next = try await scene.action(2)
+        XCTAssertEqual(next.action.target, "desktop_click")
+        XCTAssertEqual(scene.calls.map(\.action.target), ["desktop_type", "desktop_snapshot", "desktop_click"])
+        XCTAssertTrue(scene.plans[1].prompt.contains("same editor"))
+        XCTAssertTrue(scene.plans[1].prompt.contains("@new:e8"))
+        XCTAssertFalse(scene.plans[1].prompt.contains("Only read"))
+        session.receive(next.reply(.verified("Opened")))
+        try await until { scene.results == ["Opened"] }
+        XCTAssertEqual(scene.hostFailures, [false, false])
+        XCTAssertEqual(scene.starts, 2)
+    }
+
+    func testUnconfirmedEditorDoesNotTurnAProgressLabelIntoTheFinalAnswer() async throws {
+        for reply in ["PROGRESS Open the matching document", "Done"] {
+            let scene = Scene()
+            scene.planReplies = [
+                #"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@old:e1","text":"orchard"}}"#,
+                reply,
+            ]
+            let session = try scene.start(catalog: controlsCatalog)
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] }
+            session.receive(
+                .context(session.id, epoch: 0, value: .init(id: UUID(), app: "Fixture", focus: "text_field")))
+            scene.say("Open the matching document")
+            let type = try await scene.action(0)
+            session.receive(type.reply(.uncertain("No response")))
+            let read = try await scene.action(1)
+            session.receive(read.reply(.verified("@new:e8 row [value matches last input]")))
+            try await until { scene.failed.count == 1 }
+            XCTAssertTrue(scene.failed[0].contains("original field"))
+            XCTAssertEqual(scene.calls.count, 2)
+            XCTAssertTrue(scene.results.isEmpty)
+        }
+    }
+
+    func testFocusRecoveryDoesNotExposeAnotherWindowOrAuthorizeAWrongTarget() async throws {
+        for changeDuringRead in [false, true] {
+            let scene = Scene()
+            scene.planReplies = [
+                #"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@old:e1","text":"sample"}}"#,
+                #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@new:e2"}}"#, "Done", "Done", "Done",
+            ]
+            let session = try scene.start(catalog: controlsCatalog)
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] }
+            session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Fixture")))
+            scene.say("Enter sample in the field")
+            let type = try await scene.action(0)
+            let change = SkydiveRequest.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Other"))
+            if !changeDuringRead { session.receive(change) }
+            session.receive(type.reply(.focusOnly("Focus timeout")))
+            if changeDuringRead {
+                let read = try await scene.action(1)
+                session.receive(change)
+                session.receive(read.reply(.verified("@new:e2 private")))
+            }
+            try await until { !scene.failed.isEmpty }
+            XCTAssertTrue(scene.results.isEmpty)
+            XCTAssertTrue(try XCTUnwrap(scene.failed.first).contains("verify"))
+            XCTAssertEqual(scene.hostFailures, [true, true])
+            XCTAssertEqual(scene.calls.count, changeDuringRead ? 2 : 1)
+            XCTAssertFalse(scene.plans.contains { $0.prompt.contains("private") })
+        }
+    }
+
+    func testUncertainDeliveryIsReportedAsFailureAndAllowsInspectionOnly() async throws {
+        let scene = Scene()
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s1:e1"}}"#,
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s2:e2"}}"#,
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Checked",
+        ]
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.say("Inspect the settings")
+        let action = try await scene.action(0)
+        session.receive(action.reply(.uncertain("Transport closed")))
+        let read = try await scene.action(1)
+        XCTAssertEqual(read.action.target, "desktop_snapshot")
+        session.receive(read.reply(.verified("Settings")))
+        try await until { scene.results.count == 1 }
+        XCTAssertEqual(scene.hostFailures, [true, true, false])
+        XCTAssertEqual(scene.calls.count, 2)
+    }
+
+    func testCodexStreamsAndSteersFinalSpeechWhileHostIsRunning() async throws {
+        for accepted in [true, false] {
+            let scene = Scene()
+            var delivered = [String]()
+            scene.steering = { text in
+                delivered.append(text)
+                return accepted
+            }
+            scene.partial = "Checking"
+            scene.planReplies = [#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Done", "Next"]
+            let session = try scene.start(catalog: controlsCatalog)
+            defer { session.close(nil) }
+            scene.say("Look at the current window")
+            let read = try await scene.action(0)
+            XCTAssertEqual(scene.responses.map(\.text), ["Checking"])
+            XCTAssertEqual(scene.summaries.map(\.text), ["Comparing visible controls"])
+            XCTAssertEqual(scene.summaries.first?.turn, scene.responses.first?.turn)
+            scene.speech.onTokens([SpeechToken(text: "change", isFinal: false)])
+            XCTAssertTrue(delivered.isEmpty)
+            scene.say("嗯。")
+            scene.say("Use the other tab")
+            try await until { delivered.count == 1 }
+            XCTAssertEqual(scene.transcripts, ["Look at the current window", "嗯。", "Use the other tab"])
+            session.receive(read.reply(.verified("Page")))
+            try await until { scene.results.count == (accepted ? 1 : 2) }
+            XCTAssertEqual(delivered, ["Use the other tab"])
+            XCTAssertEqual(scene.starts, 2)
+            XCTAssertEqual(scene.results, accepted ? ["Next"] : ["Done", "Next"])
+            XCTAssertEqual(scene.recognized, ["Look at the current window", "Use the other tab"])
+            XCTAssertEqual(Set(scene.recognizedTurns).count, accepted ? 1 : 2)
+        }
+    }
+
+    func testCorrectionAcknowledgedAfterTheOldAnswerIsCheckedWithoutRepeatingSpeech() async throws {
+        let scene = Scene()
+        var acknowledgement: CheckedContinuation<Bool, Never>?
+        scene.steering = { _ in await withCheckedContinuation { acknowledgement = $0 } }
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        let read = #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#
+        scene.planReplies = [read, "Old answer", read, "Latest answer"]
+        scene.say("Check the list")
+        let first = try await scene.action(0)
+        scene.say("Include the second column")
+        try await until { acknowledgement != nil }
+        session.receive(first.reply(.verified("First column")))
+        try await until { scene.planReplies.first == read }
+        XCTAssertTrue(scene.results.isEmpty)
+        acknowledgement?.resume(returning: true)
+        let next = try await scene.action(1)
+        XCTAssertEqual(next.turn, first.turn)
+        XCTAssertTrue(try XCTUnwrap(scene.plans.last).prompt.contains("correction arrived"))
+        XCTAssertFalse(scene.plans.contains { $0.prompt.contains("Include the second column") })
+        session.receive(next.reply(.verified("Both columns")))
+        try await until { scene.results == ["Latest answer"] }
+        XCTAssertEqual(scene.recognized, ["Check the list", "Include the second column"])
+    }
+
+    func testActionStartedAfterSteeringNeedsNoExtraPlanningTurn() async throws {
+        let scene = Scene()
+        scene.steering = { _ in true }
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        let read = #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#
+        scene.planReplies = [read, read, "Latest answer"]
+        scene.say("Check the list")
+        let first = try await scene.action(0)
+        scene.say("Include the second column")
+        try await until { scene.recognized.count == 2 }
+        session.receive(first.reply(.verified("First column")))
+        let next = try await scene.action(1)
+        session.receive(next.reply(.verified("Both columns")))
+        try await until { scene.results == ["Latest answer"] }
+        XCTAssertEqual(scene.starts, 1)
+    }
+
+    func testDeclinedSteerKeepsSpeechInOrderAndIsNotSubmittedTwice() async throws {
+        let scene = Scene()
+        var attempts = [String]()
+        scene.steering = { text in
+            attempts.append(text)
+            return false
+        }
+        scene.planReplies = [#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Done", "Next", "Last"]
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.say("Check the window")
+        let read = try await scene.action(0)
+        scene.say("Select the next tab")
+        try await until { attempts.count == 1 }
+        scene.say("Read its title")
+        await Task.yield()
+        session.receive(read.reply(.verified("Page")))
+        try await until { scene.results.count == 3 }
+        XCTAssertEqual(attempts, ["Select the next tab"])
+        XCTAssertEqual(scene.recognized, ["Check the window", "Select the next tab", "Read its title"])
+    }
+
+    func testUnconfirmedSteerNeverReplaysAndCancelsWaitingHost() async throws {
+        let scene = Scene()
+        scene.steering = { _ in throw SkydiveCodexIssue.connection }
+        scene.planReplies = [#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Ignored"]
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.say("Check the selection")
+        let read = try await scene.action(0)
+        scene.say("Choose the second option")
+        try await until { scene.failed.count == 1 }
+        session.receive(read.reply(.verified("Late")))
+        XCTAssertEqual(scene.starts, 1)
+        XCTAssertEqual(scene.calls.count, 1)
+        XCTAssertTrue(scene.results.isEmpty)
+    }
+
+    func testObservationAndExperienceAreAttachedToTheCorrectSurface() async throws {
+        let scene = Scene()
+        var calls = [String]()
+        scene.observe = { text, image in
+            XCTAssertNil(image)
+            calls.append(text)
+            return #"{"description":"Two tabs visible"}"#
+        }
+        let session = try scene.start(catalog: controlsCatalog, codexObserver: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let source = SkydiveScreenContext(
+            id: UUID(), app: "Sample", title: "Document", focus: "group", controls: ["Tabs"], controlRoles: ["tab"])
+        session.receive(.context(session.id, epoch: 0, value: source))
+        scene.planReplies = [#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Done", "OK", "Switched"]
+        scene.say("Check the tabs")
+        let read = try await scene.action(0)
+        XCTAssertTrue(scene.plans[0].prompt.contains("Tabs"))
+        XCTAssertTrue(scene.plans[0].prompt.contains("Possible matching control roles: tab"))
+        try await until(timeout: 0.8) { !calls.isEmpty }
+        session.receive(read.reply(.verified("@s1:e1 button Nearby")))
+        try await until { scene.results.count == 1 }
+        XCTAssertTrue(scene.plans[1].prompt.contains("Two tabs visible"))
+        scene.say("Describe the current view")
+        try await until { scene.results.count == 2 }
+        let prompt = try XCTUnwrap(scene.plans.last?.prompt)
+        XCTAssertTrue(prompt.contains("Two tabs visible") && prompt.contains("desktop_snapshot returned button"))
+        XCTAssertFalse(prompt.contains("Nearby") || prompt.contains("@s1:e1") || prompt.contains("Check the tabs"))
+        XCTAssertFalse(prompt.contains("Possible matching control roles"))
+        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Other", focus: "group")))
+        scene.say("Inspect the other window")
+        try await until { scene.results.count == 3 }
+        let switched = try XCTUnwrap(scene.plans.last?.prompt)
+        XCTAssertFalse(switched.contains("Two tabs visible") || switched.contains("desktop_snapshot returned button"))
+    }
+
+    func testSearchReplansFromAReadMissThroughFocusTypingAndVerification() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        XCTAssertEqual(scene.primedTools.count, 1)
+        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Directory")))
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_find","arguments":{"name":"Orchard"}}"#,
+            #"ACTION {"tool":"desktop_snapshot","arguments":{"compact":true}}"#,
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s1:e1"}}"#,
+            #"ACTION {"tool":"desktop_find","arguments":{"role":"textfield"}}"#,
+            #"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@s2:e2","text":"Orchard"}}"#,
+            #"ACTION {"tool":"desktop_snapshot","arguments":{"compact":true}}"#,
+            "找到一个结果",
+        ]
+        let steps: [(String, SkydiveOutcome)] = [
+            ("desktop_find", .retryableObservation("No such label")),
+            ("desktop_snapshot", .verified("@s1:e1 button Search")),
+            ("desktop_click", .verified("Pressed")),
+            ("desktop_find", .verified("@s2:e2 focused empty")),
+            ("desktop_type", .verified("Typed")),
+            ("desktop_snapshot", .verified("1 matching row")),
+        ]
+        scene.say("嗯，搜索 Orchard。")
+        for (index, step) in steps.enumerated() {
+            let call = try await scene.action(index)
+            XCTAssertEqual(call.action.target, step.0)
+            session.receive(call.reply(step.1))
+        }
+        try await until { scene.results == ["找到一个结果"] }
+        XCTAssertEqual(scene.plans.count, steps.count + 1)
+        XCTAssertEqual(scene.starts, 1)
+        let trace = scene.plans.map(\.prompt).joined()
+        for value in ["Directory", "No such label", "@s1:e1", "@s2:e2", "Orchard", "1 matching row"] {
+            XCTAssertTrue(trace.contains(value), value)
+        }
+        XCTAssertTrue(scene.plans.allSatisfy { $0.tools == scene.primedTools.first })
+    }
+
+    func testSpokenPauseRetainsTheQuestionAndEscapeClearsThePlanner() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Chat")))
+        scene.planReplies = ["要发什么？", "已收到正文", "好的"]
+        scene.say("嗯。我要给同事发消息。")
+        try await until { scene.results.count == 1 }
+        scene.say("嗯，发送。")
+        try await until { scene.waits == 1 }
+        XCTAssertEqual(scene.plans.count, 1)
+        scene.say("今天提前开会。")
+        try await until { scene.results.count == 2 }
+        let request = try XCTUnwrap(scene.plans.last?.prompt)
+        for value in ["Chat", "今天提前开会"] { XCTAssertTrue(request.contains(value), value) }
+        XCTAssertFalse(request.contains("同事") || request.contains("要发什么"))
+        XCTAssertTrue(scene.calls.isEmpty)
+        XCTAssertEqual(scene.primedTools.count, 1)
+        session.receive(.cancel(session.id, epoch: 1))
+        scene.say("查看窗口")
+        try await until { scene.results.count == 3 }
+        XCTAssertEqual(scene.resets, 1)
+        XCTAssertEqual(scene.plans.last?.prompt, "查看窗口")
+    }
+
+    func testFailedWorkIsAvailableToFollowUpButNoOldRefOrRejectedPayloadSurvives() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#,
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s2:e7"}}"#,
+            #"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@s2:e8","text":"private literal"}}"#,
+            "Checking the selection.",
+        ]
+        scene.say("Select Orchard and edit the title.")
+        let read = try await scene.action(0)
+        session.receive(read.reply(.verified("@s2:e7 row Orchard\n@s2:e8 field unrelated")))
+        let click = try await scene.action(1)
+        session.receive(click.reply(.verified("Pressed")))
+        let type = try await scene.action(2)
+        session.receive(type.reply(.blocked("Not available")))
+        try await until { scene.failed.count == 1 }
+        scene.say("Continue there.")
+        try await until { scene.results.count == 1 }
+        let next = try XCTUnwrap(scene.plans.last?.prompt)
+        for fact in [
+            "Select Orchard", "desktop_click delivered row Orchard", "desktop_type not executed", "unfinished",
+        ] {
+            XCTAssertTrue(next.contains(fact), fact)
+        }
+        XCTAssertFalse(next.contains("@s2") || next.contains("private literal") || next.contains("unrelated"))
+        XCTAssertEqual(scene.calls.count, 3)
+    }
+
+    func testWaitAfterNavigationRetainsTheCurrentTaskWithoutReissuingNavigation() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_launch","arguments":{"app":"Sample"}}"#,
+            "WAIT_FOR_SPEECH", "Ready",
+        ]
+        scene.say("Start editing in Sample.")
+        let launch = try await scene.action(0)
+        session.receive(launch.reply(.verified("Opened")))
+        try await until { scene.waits == 1 }
+        scene.say("Use this for the title.")
+        try await until { scene.results == ["Ready"] }
+        let prompt = try XCTUnwrap(scene.plans.last?.prompt)
+        XCTAssertTrue(scene.plans[1].prompt.contains("desktop_launch delivered Sample"))
+        XCTAssertFalse(prompt.contains("awaitingSpeech") || prompt.contains("desktop_launch"))
+        XCTAssertFalse(prompt.contains("WAIT_FOR_SPEECH"))
+        XCTAssertTrue(prompt.hasSuffix("Use this for the title."))
+        XCTAssertEqual(scene.calls.count, 1)
+    }
+
+    func testOptedInWorkspaceImageBelongsOnlyToTheMatchingNativeReceipt() async throws {
+        let scene = Scene()
+        let session = try scene.start(
+            catalog: screenshotCatalog, codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Sample")))
+        let key = "native-" + UUID().uuidString
+        scene.planReplies = [
+            #"TOOL \#(key) {"tool":"desktop_screenshot","arguments":{"app":"Sample"}}"#,
+            #"TOOL native-\#(UUID()) {"tool":"desktop_version","arguments":{}}"#,
+            "Finished",
+        ]
+        scene.say("Check the current view and version.")
+        let capture = try await scene.action(0)
+        let png = Data("Synthetic workspace pixels".utf8)
+        func preview(_ id: UUID, _ bytes: Data) -> SkydiveRequest {
+            .screenshotPart(
+                capture.session, command: capture.turn, call: id, offset: 0, total: bytes.count, bytes: bytes,
+                evidence: #"{"preview_screen_bounds":[10,20,80,40]}"#, workspace: true)
+        }
+        session.receive(preview(UUID(), Data([0])))
+        session.receive(preview(capture.id, png))
+        let next = try await scene.action(1)
+        session.receive(preview(capture.id, png))
+        session.receive(next.reply(.verified("1.2")))
+        try await until { scene.results == ["Finished"] }
+        XCTAssertEqual(scene.workspacePlans.map(\.png), [png])
+        let receipt = try XCTUnwrap(scene.workspacePlans.first?.receipt)
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(receipt.utf8))
+        XCTAssertEqual(fields["call"], key)
+        XCTAssertEqual(fields["tool"], "desktop_screenshot")
+        XCTAssertTrue(fields["observation"]?.contains("preview_screen_bounds") == true)
+        XCTAssertEqual(scene.plans.count, 2)
+        for text in scene.plans.map(\.prompt) + [receipt] {
+            XCTAssertFalse(text.contains(png.base64EncodedString()) || text.contains("Synthetic workspace pixels"))
+        }
+    }
+
+    func testMissingForegroundDoesNotAuthorizeASharedCrop() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: screenshotCatalog, codexVision: true)
+        defer { session.close(nil) }
+        scene.planReplies = [#"ACTION {"tool":"desktop_screenshot","arguments":{}}"#, "Done"]
+        scene.say("Inspect the front document.")
+        let capture = try await scene.action(0)
+        session.receive(
+            .screenshotPart(
+                capture.session, command: capture.turn, call: capture.id, offset: 0, total: 1, bytes: Data([1]),
+                evidence: "Synthetic crop", workspace: true))
+        try await until { scene.results == ["Done"] }
+        XCTAssertTrue(scene.workspacePlans.isEmpty)
+        XCTAssertEqual(scene.hostFailures, [true])
+    }
+
+    func testActionPreviewStaysWithItsOperationAndFocus() async throws {
+        let scene = Scene()
+        let session = try scene.start(
+            catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let focus = UUID()
+        session.receive(.context(session.id, epoch: 0, value: .init(id: focus, app: "Sample")))
+        let key = "native-" + UUID().uuidString
+        scene.planReplies = [
+            #"TOOL \#(key) {"tool":"desktop_snapshot","arguments":{}}"#,
+            #"TOOL native-\#(UUID()) {"tool":"desktop_snapshot","arguments":{}}"#,
+            "Finished",
+        ]
+        scene.say("Read the current controls.")
+        let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        for (index, context) in [focus, UUID()].enumerated() {
+            let read = try await scene.action(index)
+            let frame = SkydiveActionPreview(
+                png: png, context: context, window: 5, bounds: [30, 50, 400, 200],
+                frameID: index == 0 ? "abc456abc456" : "bbb333bbb333", pixelBounds: [0, 0, 800, 400])
+            session.receive(
+                .reply(read.session, command: read.turn, call: read.id, result: .verified("Visible"), preview: frame))
+        }
+        try await until { scene.results == ["Finished"] }
+        XCTAssertEqual(scene.workspacePlans.map(\.png), [png])
+        XCTAssertTrue(scene.workspacePlans.first?.receipt.contains(key) == true)
+        XCTAssertTrue(scene.workspacePlans.first?.receipt.contains("w-5") == true)
+        XCTAssertFalse(scene.plans.last?.prompt.contains("w-5") == true)
+        XCTAssertTrue(scene.workspacePlans.first?.receipt.contains("frame_id=abc456abc456") == true)
+        XCTAssertFalse(scene.plans.last?.prompt.contains("bbb333bbb333") == true)
+    }
+
+    func testPointerPreviewAfterFocusChangeRequiresBothMatchingContexts() async throws {
+        let scene = Scene()
+        let session = try scene.start(
+            catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let first = UUID()
+        session.receive(.context(session.id, epoch: 0, value: .init(id: first, app: "Sample")))
+        scene.planReplies = [
+            #"TOOL native-\#(UUID()) {"tool":"desktop_click","arguments":{"ref_id":"@e9"}}"#,
+            #"TOOL native-\#(UUID()) {"tool":"desktop_click","arguments":{"ref_id":"@e3"}}"#,
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Done",
+        ]
+        scene.say("Select both controls.")
+        for index in 0..<2 {
+            let call = try await scene.action(index)
+            let current = UUID()
+            session.receive(.context(session.id, epoch: 0, value: .init(id: current, app: "Sample")))
+            let frame = SkydiveActionPreview(
+                png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: current, window: 3,
+                bounds: [30, 50, 400, 200], inputContext: first)
+            session.receive(
+                .reply(call.session, command: call.turn, call: call.id, result: .delivered("ok"), preview: frame))
+        }
+        let verify = try await scene.action(2)
+        session.receive(verify.reply(.verified("Selection")))
+        try await until { scene.results == ["Done"] }
+        XCTAssertEqual(scene.workspacePlans.count, 1)
+        XCTAssertTrue(scene.workspacePlans.first?.receipt.contains("w-3") == true)
+    }
+
+    func testVisualFeedbackDistinguishesMidActionPixelsFromALaterFrame() async throws {
+        let scene = Scene()
+        let session = try scene.start(
+            catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let focus = UUID()
+        session.receive(.context(session.id, epoch: 0, value: .init(id: focus, app: "Sample")))
+        scene.planReplies = [
+            #"TOOL native-\#(UUID()) {"tool":"desktop_click","arguments":{"ref_id":"@e5"}}"#,
+            #"TOOL native-\#(UUID()) {"tool":"desktop_click","arguments":{"ref_id":"@e6"}}"#,
+            "Done",
+        ]
+        scene.say("Select both controls.")
+        for (index, offset) in [-22, 13].enumerated() {
+            let call = try await scene.action(index)
+            let frame = SkydiveActionPreview(
+                png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: focus, window: 5,
+                bounds: [30, 50, 400, 200], captureOffsetMS: offset)
+            session.receive(
+                .reply(call.session, command: call.turn, call: call.id, result: .delivered("ok"), preview: frame))
+        }
+        try await until { scene.results == ["Done"] }
+        XCTAssertEqual(scene.workspacePlans.count, 2)
+        XCTAssertTrue(scene.workspacePlans.first?.receipt.contains("22 ms before tool return") == true)
+        XCTAssertTrue(scene.workspacePlans.last?.receipt.contains("13 ms after tool return") == true)
+    }
+
+    func testPrimaryRequestExcludesAutomaticWindowLabelsAndImages() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let context = SkydiveScreenContext(
+            id: UUID(), app: "Editor", title: "Private title", focus: "textfield Private value",
+            controls: ["Private control"])
+        session.receive(.context(session.id, epoch: 0, value: context))
+        scene.speech.onTokens([SpeechToken(text: "Open a different file", isFinal: false)])
+        XCTAssertEqual(scene.drafts.last?.text, "Open a different file")
+        XCTAssertTrue(scene.plans.isEmpty && scene.calls.isEmpty)
+        scene.planReplies = ["OK"]
+        scene.say("Organize the table")
+        try await until { scene.results == ["OK"] }
+        XCTAssertEqual(scene.models, ["GPT-6.1 Terra"])
+        XCTAssertEqual(scene.plans.count, 1)
+        XCTAssertEqual(scene.primedTools, scene.plans.map(\.tools))
+        let request = try XCTUnwrap(scene.plans.first?.prompt)
+        XCTAssertTrue(request.contains("Editor") && request.contains("textfield"))
+        XCTAssertTrue(request.hasSuffix("Organize the table"))
+        XCTAssertFalse(request.contains("different file"))
+        XCTAssertFalse(request.contains("Private"))
+        XCTAssertTrue(scene.workspacePlans.isEmpty && scene.calls.isEmpty)
+    }
+
+    func testPartialSpeechReplacesOnlyItsUnsettledSuffixAndClearsAtEachEndpoint() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        scene.speech.emit("请帮我")
+        for suffix in ["打开", "打开", "打开邮件", "打开微信"] {
+            scene.speech.onTokens([SpeechToken(text: suffix, isFinal: false)])
+        }
+        XCTAssertTrue(scene.recognized.isEmpty)
+        scene.say("打开微信")
+        XCTAssertEqual(scene.drafts.map(\.text), ["请帮我", "请帮我打开", "请帮我打开邮件", "请帮我打开微信", ""])
+        XCTAssertEqual(scene.recognized, ["请帮我打开微信"])
+        scene.speech.onTokens([SpeechToken(text: "discard", isFinal: false)])
+        scene.speech.emit("<end>")
+        XCTAssertEqual(scene.drafts.suffix(2).map(\.text), ["discard", ""])
+        XCTAssertEqual(scene.speechMisses, [0])
+        XCTAssertEqual(scene.transcripts, ["请帮我打开微信"])
+        XCTAssertEqual(scene.recognized.count, 1)
+    }
+
+    func testSpeechRepairKeepsTheOutstandingActionAndFinalsButInvalidatesTheOldDraft() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_launch","arguments":{"app":"Editor"}}"#,
+            "Editor ready", "Selected", "Read",
+        ]
+        scene.say("Open Editor")
+        let launch = try await scene.action(0)
+        scene.say("Select the heading")
+        let old = scene.speech
+        old.onTokens([SpeechToken(text: "Unfinished", isFinal: false)])
+        session.receive(.restartSpeech(session.id, epoch: 1))
+        XCTAssertFalse(old.closed)
+        session.receive(.restartSpeech(session.id, epoch: 0))
+        XCTAssertTrue(old.closed)
+        let next = scene.speech
+        session.receive(.restartSpeech(session.id, epoch: 0))
+        XCTAssertTrue(next === scene.speech)
+        old.onAudioProcessed(32_000)
+        old.emit("late")
+        old.emit("<end>")
+        old.onFailure(CaptureProblem(active: .fixture("late failure")))
+        XCTAssertEqual(scene.drafts.last?.text, "")
+        XCTAssertEqual(scene.speechMisses, [0])
+        next.onAudioProcessed(31_360)
+        XCTAssertTrue(scene.processed.isEmpty)
+        next.onAudioProcessed(640)
+        XCTAssertEqual(scene.processed, [0])
+        scene.say("Read the selection")
+        XCTAssertEqual(scene.transcripts, ["Open Editor", "Select the heading", "Read the selection"])
+        XCTAssertEqual(scene.recognized, ["Open Editor"])
+        session.receive(launch.reply(.verified("Opened")))
+        try await until { scene.results.count == 3 }
+        XCTAssertEqual(scene.recognized, scene.transcripts)
+        XCTAssertEqual(scene.calls.count, 1)
+        XCTAssertTrue(scene.failures.isEmpty)
+    }
+
+    func testFailingRecognizerCannotLoopOrReviveAfterStop() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        try await until { scene.listening == [0] }
+        let failed = scene.speech
+        let problem = CaptureProblem(active: .fixture("Audio backlog"))
+        failed.onFailure(problem)
+        XCTAssertTrue(failed.closed)
+        XCTAssertTrue(scene.failures.isEmpty)
+        let replacement = scene.speech
+        replacement.onFailure(problem)
+        XCTAssertEqual(scene.failures, [.speech])
+        session.receive(.restartSpeech(session.id, epoch: 0))
+        replacement.onAudioProcessed(32_000)
+        XCTAssertTrue(scene.processed.isEmpty)
+        XCTAssertTrue(scene.speech === replacement)
+        XCTAssertTrue(replacement.closed)
+    }
+
+    func testOversizedUtteranceNeverErasesTheVisibleDraftOrRunsAPrefix() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        scene.speech.onTokens([SpeechToken(text: "Draft", isFinal: false)])
+        scene.speech.emit(String(repeating: "长", count: 1400))
+        XCTAssertEqual(scene.drafts.map(\.text), ["Draft"])
+        scene.speech.emit("<end>")
+        XCTAssertEqual(scene.speechMisses, [0])
+        XCTAssertTrue(scene.transcripts.isEmpty && scene.recognized.isEmpty && scene.calls.isEmpty)
+    }
+
+    func testQueuedSpeechUsesEachPreviousResultAndPreservesClauseBoundaries() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_launch","arguments":{"app":"Editor"}}"#,
+            "Editor ready", "New document ready", "Text entered", "Three words",
+        ]
+        scene.say("Open Editor")
+        let launch = try await scene.action(0)
+        let followUps = ["Create a document", "Type", "A short note", "Count the words"]
+        for text in followUps { scene.say(text) }
+        XCTAssertEqual(scene.transcripts, ["Open Editor"] + followUps)
+        XCTAssertEqual(scene.recognized, ["Open Editor"])
+        XCTAssertTrue(scene.busy.isEmpty)
+        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Editor", title: "private")))
+        session.receive(launch.reply(.verified("Opened")))
+        try await until { scene.results.count == 4 }
+        XCTAssertEqual(scene.recognized, ["Open Editor"] + followUps)
+        XCTAssertEqual(scene.transcripts, ["Open Editor"] + followUps)
+        XCTAssertEqual(scene.waits, 1)
+        XCTAssertEqual(scene.calls.count, 1)
+        let next = scene.plans.suffix(3).map(\.prompt)
+        XCTAssertFalse(next.first?.contains("Editor ready") == true)
+        XCTAssertTrue(next.first?.contains(#""app":"Editor""#) == true)
+        XCTAssertFalse(next.contains { $0.contains("private") })
+        XCTAssertTrue(next.first?.hasSuffix("Create a document") == true)
+        let joined = try XCTUnwrap(next.dropFirst().first)
+        XCTAssertFalse(joined.contains("New document ready"))
+        XCTAssertTrue(joined.hasSuffix(#""A short note""#))
+        XCTAssertFalse(next.last?.contains("Text entered") == true)
+        XCTAssertTrue(next.last?.hasSuffix("Count the words") == true)
+    }
+
+    func testSpokenStopClearsEvenAFullQueueBeforeReadiness() async throws {
+        let scene = Scene()
+        let session = try scene.start(autoReady: false, catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { !scene.primedTools.isEmpty }
+        for index in 1...9 { scene.say("Open item \(index)") }
+        XCTAssertEqual(scene.busy, [0])
+        scene.say("Stop")
+        scene.speech.onReady()
+        try await until { scene.results == ["Stopped. Still listening."] }
+        XCTAssertEqual(scene.recognized, ["Stop"])
+        XCTAssertTrue(scene.plans.isEmpty)
+        XCTAssertTrue(scene.calls.isEmpty)
+    }
+
+    func testEscapeDropsPendingAudioLateCallbacksAndOldReplies() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        let old = scene.speech
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_launch","arguments":{"app":"Mail"}}"#,
+            #"ACTION {"tool":"desktop_launch","arguments":{"app":"Notes"}}"#,
+        ]
+        scene.say("Open Mail")
+        let first = try await scene.action(0)
+        scene.say("Pending")
+        scene.say("Open Contacts")
+        scene.say("Show the first entry")
+        XCTAssertTrue(scene.busy.isEmpty)
+        session.receive(.cancel(session.id, epoch: 1))
+        session.receive(.cancel(session.id, epoch: 1))
+        try await until { scene.listening.last == 1 }
+        XCTAssertTrue(old.closed)
+        old.onAudioProcessed(32_000)
+        scene.speech.onAudioProcessed(0)
+        XCTAssertTrue(scene.processed.isEmpty)
+        scene.speech.onAudioProcessed(640)
+        XCTAssertEqual(scene.processed, [1])
+        old.emit("Old transcript")
+        old.emit("<end>")
+        old.onFailure(CaptureProblem(active: .fixture("Old failure")))
+        session.receive(first.reply(.verified("Stale reply")))
+        session.receive(.audio(session.id, epoch: 0, pcm: Data(count: 32)))
+        session.receive(.audio(UUID(), epoch: 1, pcm: Data(count: 32)))
+        session.receive(.audio(session.id, epoch: 1, pcm: Data(count: 3)))
+        session.receive(.audio(session.id, epoch: 1, pcm: Data(count: 32_002)))
+        session.receive(.audio(session.id, epoch: 1, pcm: Data(count: 8)))
+        XCTAssertEqual(scene.speech.bytes, 8)
+        scene.say("Open Notes")
+        let next = try await scene.action(1)
+        XCTAssertNotEqual(next.turn, first.turn)
+        session.receive(.stop(session.id))
+        session.receive(next.reply(.verified("After stop")))
+        session.receive(.stop(session.id))
+        XCTAssertTrue(scene.speech.closed)
+        XCTAssertEqual(scene.ended, 1)
+        XCTAssertEqual(scene.plans.map(\.prompt), ["Open Mail", "Open Notes"])
+        XCTAssertTrue(scene.results.isEmpty)
+    }
+
+    func testEscDuringLookupPreventsSendingStaleObservationsToCodexOrClicking() async throws {
+        let scene = Scene()
+        scene.planReplies = [#"ACTION {"tool":"desktop_find","arguments":{"name":"Sample"}}"#]
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let request = "Activate the Sample control"
+        scene.say(request)
+        let find = try await scene.action(0)
+        session.receive(.cancel(session.id, epoch: 1))
+        session.receive(find.reply(.verified("@sample:e1 button Sample")))
+        try await until { scene.listening.last == 1 }
+        XCTAssertEqual(scene.calls.map(\.action.target), ["desktop_find"])
+        XCTAssertEqual(scene.plans.map(\.prompt), [request])
+    }
+
+    func testCodexFailureAndRecursionNeverInvokeAnotherPlanner() async throws {
+        for scenario in ["unavailable", "recursive"] {
+            let scene = Scene()
+            if scenario == "recursive" {
+                scene.planReplies = [#"ACTION {"tool":"codex","arguments":{"target":"Another plan"}}"#]
+            }
+            let session = try scene.start(catalog: controlsCatalog)
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] }
+            scene.say("Activate the Sample control")
+            try await until { scene.failed.count == 1 }
+            XCTAssertEqual(scene.plans.count, 1, scenario)
+            XCTAssertTrue(scene.calls.isEmpty, scenario)
+            XCTAssertEqual(scene.starts, 1)
+        }
+    }
+
+    func testUnavailableCodexStopsBeforeListening() async throws {
+        let scene = Scene()
+        let session = try scene.start(codexReachable: false, catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.ended == 1 }
+        XCTAssertEqual(scene.failures, [.codex])
+        XCTAssertTrue(scene.listening.isEmpty && scene.calls.isEmpty)
+        XCTAssertTrue(scene.plans.isEmpty)
+    }
+
+}

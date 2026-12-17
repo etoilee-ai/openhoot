@@ -11,6 +11,10 @@ extension AppController {
     // MARK: Core connection
 
     func received(_ message: CoreMessage) {
+        if case .skydive(let event) = message {
+            receivedSkydive(event)
+            return
+        }
         if case .reviewSpeechResult(let id, let text, let retryable) = message {
             spokenReply.result(text, session: id, retryable: retryable)
             return
@@ -53,6 +57,7 @@ extension AppController {
             follow(state)
             finishLaunchIfReady()
             recordActions.available = (state.protocolVersion ?? 0) >= 6
+            if state.supportsSkydive == true, model.skydive.enabled { prepareSkydive() }
         case .state(let state):
             follow(state)
             finishLaunchIfReady()
@@ -69,7 +74,7 @@ extension AppController {
     /// A spoken reply is transcribed on this Mac, so it needs a speech model.
     func updateSpokenReplyConnection() {
         spokenReply.connected =
-            coreConnected && coreProcess != nil && speechModels.selectionID != nil
+            coreConnected && coreProcess != nil && speechModels.selectionID != nil && !model.skydive.active
     }
 
     /// OpenHoot listens for a reply to the card in sight on the island: a Computer Use confirmation,
@@ -90,6 +95,7 @@ extension AppController {
     }
 
     func connectionChanged(_ connected: Bool) {
+        if !connected { stopSkydive() }
         intentModels.invalidateCatalog()
         if connected, let since = disconnectedAt {
             runtimeLog.record(

@@ -34,15 +34,19 @@ struct PermissionRefresh: ViewModifier {
                 guard waitingForSwitch else { return }
                 // The switch and OpenHoot can be visible side by side. Stop when the grant arrives,
                 // the controls disappear or the visit runs long. Returning to the App always rechecks.
-                for _ in 0..<30 {
-                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                    guard
-                        NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                            == SystemSettingsWindow.bundleIdentifier
-                    else { continue }
+                await Self.pollSystemSettings {
                     await permissions.refresh(checkForReopen: false).value
                 }
             }
+    }
+
+    static func pollSystemSettings(_ check: @MainActor () async -> Void) async {
+        for _ in 0..<30 {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == SystemSettingsWindow.bundleIdentifier
+            else { continue }
+            await check()
+        }
     }
 
     private var waitingForSwitch: Bool {
@@ -59,17 +63,19 @@ package struct PermissionsSection: View {
     package let resting: Bool
     /// The rows shown, in this order.
     package let kinds: [PermissionKind]
+    private let forSkydive: Bool
 
     package static let all = PermissionKind.allCases
 
     package init(
         permissions: SystemPermissions, surface: String, resting: Bool = false,
-        kinds: [PermissionKind] = PermissionsSection.all
+        kinds: [PermissionKind] = PermissionsSection.all, forSkydive: Bool = false
     ) {
         self.permissions = permissions
         self.surface = surface
         self.resting = resting
         self.kinds = kinds
+        self.forSkydive = forSkydive
     }
 
     package var body: some View {
@@ -77,6 +83,10 @@ package struct PermissionsSection: View {
             ForEach(kinds) { kind in
                 if kind != kinds.first { Divider().padding(.leading, 72) }
                 row(kind)
+            }
+            if forSkydive {
+                if !kinds.isEmpty { Divider().padding(.leading, 72) }
+                SkydiveDiskAccessRow(permissions: permissions, resting: resting)
             }
         }.mainCard()
             .modifier(PermissionRefresh(permissions: permissions, kinds: resting ? [] : kinds))
@@ -98,9 +108,11 @@ package struct PermissionsSection: View {
         let status = resting ? .notAsked : permissions.status(.microphone)
         return PermissionRow(
             symbol: "mic", title: PermissionKind.microphone.title,
-            description: L10n.text(
-                "语音输入和语音助手都需要使用麦克风。",
-                "Dictation and Voice Assistant both use the microphone."),
+            description: forSkydive
+                ? L10n.text("只在你开启监听后接收语音指令。", "Hear commands only after you start listening.")
+                : L10n.text(
+                    "语音输入和语音助手都需要使用麦克风。",
+                    "Dictation and Voice Assistant both use the microphone."),
             fix: status == .denied || status == .waiting
                 ? L10n.text(
                     "在「系统设置 › 隐私与安全性 › 麦克风」中打开 OpenHoot，授权后这里会自动更新。",
@@ -127,9 +139,11 @@ package struct PermissionsSection: View {
         let status = resting ? .notAsked : permissions.status(.accessibility)
         return PermissionRow(
             symbol: "accessibility", title: PermissionKind.accessibility.title,
-            description: L10n.text(
-                "用于在光标处输入文字，也让语音助手能操作其他应用。",
-                "Lets OpenHoot type at the cursor and Voice Assistant control other apps."),
+            description: forSkydive
+                ? L10n.text("让 Skydive 读取和操作应用中的控件。", "Let Skydive read and use controls in other apps.")
+                : L10n.text(
+                    "用于在光标处输入文字，也让语音助手能操作其他应用。",
+                    "Lets OpenHoot type at the cursor and Voice Assistant control other apps."),
             fix: status == .waiting
                 ? L10n.text(
                     "在「辅助功能」中打开 OpenHoot。如果找不到它，把系统设置旁的 \(app) 拖进列表。",
@@ -155,10 +169,14 @@ package struct PermissionsSection: View {
         return PermissionRow(
             symbol: "rectangle.dashed.badge.record",
             title: PermissionKind.screenRecording.title,
-            description: L10n.text(
-                "允许语音助手截取当前窗口。语音输入时也可录制系统音频。",
-                "Lets Voice Assistant capture the active window. You can also include system audio in dictation."
-            ),
+            description: forSkydive
+                ? L10n.text(
+                    "让 Skydive 在本机识别窗口文字和分析截图，不录制视频。",
+                    "Let Skydive read window text and screenshots on this Mac. No video is recorded.")
+                : L10n.text(
+                    "允许语音助手截取当前窗口。语音输入时也可录制系统音频。",
+                    "Lets Voice Assistant capture the active window. You can also include system audio in dictation."
+                ),
             fix: status == .waiting && !onUntilReopen
                 ? Self.screenRecordingHelp(for: permissions.screenRecordingRepairFailure, app: app) : nil
         ) {
@@ -188,6 +206,8 @@ package struct PermissionsSection: View {
                 Button(L10n.text("打开系统设置", "Open System Settings")) {
                     Task { await permissions.request(.screenRecording, surface: surface) }
                 }.buttonStyle(MainButtonStyle(primary: true))
+                    .accessibilityIdentifier(
+                        forSkydive ? "skydive.vision.permission" : "permissions.screenRecording.settings")
             }
         }
     }
@@ -241,6 +261,74 @@ struct ScreenRecordingRepairPrompt<Control: View>: View {
                         "This resets only \(app)’s screen recording permission and asks macOS to prompt again. Microphone, Accessibility and other apps are unaffected."
                     ))
             }
+    }
+}
+
+private struct SkydiveDiskAccessRow: View {
+    let permissions: SystemPermissions
+    let resting: Bool
+    @State private var access: PermissionProbe.DiskAccess?
+    @State private var failedToOpen = false
+    @State private var visit = 0
+    @State private var refresh = 0
+
+    private var fix: String? {
+        if resting || access == .granted { return nil }
+        if failedToOpen {
+            return L10n.text(
+                "无法打开设置。请前往「系统设置 › 隐私与安全性 › 完全磁盘访问权限」。",
+                "Couldn’t open settings. Go to System Settings › Privacy & Security › Full Disk Access.")
+        }
+        if access == .unknown {
+            return L10n.text("无法确认当前权限，请在系统设置中检查。", "Couldn’t verify access. Check System Settings.")
+        }
+        if visit > 0 {
+            return L10n.text(
+                "如果已打开此权限，请退出并重新打开 OpenHoot。",
+                "If access is already on, quit and reopen OpenHoot.")
+        }
+        return nil
+    }
+
+    var body: some View {
+        PermissionRow(
+            symbol: "internaldrive", title: L10n.text("完全磁盘访问权限", "Full Disk Access"),
+            description: L10n.text(
+                "允许 Skydive 在监听期间访问受保护的文件。",
+                "Let Skydive access protected files while listening."
+            ),
+            fix: fix
+        ) {
+            if !resting && access == .granted {
+                GrantedLabel().accessibilityIdentifier("skydive.disk.granted")
+            } else if !resting && access == nil {
+                WaitingLabel(text: L10n.text("检查中", "Checking"))
+            } else {
+                Button(L10n.text("打开系统设置", "Open System Settings")) {
+                    failedToOpen = !permissions.openFullDiskAccessSettings()
+                    if !failedToOpen { visit += 1 }
+                }
+                .buttonStyle(MainButtonStyle(primary: true))
+                .accessibilityIdentifier("skydive.disk.settings")
+            }
+        }
+        .task(id: resting ? nil : refresh) {
+            guard !resting else { return }
+            let result = await permissions.fullDiskAccess()
+            guard !Task.isCancelled else { return }
+            access = result
+            if result == .granted {
+                visit = 0
+                failedToOpen = false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !resting { refresh += 1 }
+        }
+        .task(id: resting ? nil : visit) {
+            guard !resting, visit > 0 else { return }
+            await PermissionRefresh.pollSystemSettings { refresh += 1 }
+        }
     }
 }
 

@@ -24,8 +24,10 @@ extension ActivityOverlayModel {
     /// Listening shows in the capsule at the bottom of the screen, never on the island
     /// (owner 2026-12-02): the island keeps its height while the person speaks.
     package var rowHeight: CGFloat { geometry.rowHeight }
-    /// Only a physical notch needs its own row above a message or card.
-    package var headerHeight: CGFloat { geometry.hasNotch ? rowHeight : 0 }
+    /// Reserve a header above an open card for a live microphone, even without a notch.
+    package var headerHeight: CGFloat {
+        geometry.hasNotch || (skydive.microphoneActive && (confirmingConnectorAction || showsDetail)) ? rowHeight : 0
+    }
     /// The tasks page: those still on the island and those the core archived. A task is archived before it
     /// leaves the island, so the live copy wins until `tasks.cleared` arrives.
     package var allTasks: [TaskSnapshot] {
@@ -94,7 +96,7 @@ extension ActivityOverlayModel {
         }
     }
     /// A task ring or presence icon is visible when the island is closed.
-    package var busy: Bool { !ringTasks.isEmpty || presence != nil }
+    package var busy: Bool { skydive.active || !ringTasks.isEmpty || presence != nil }
     package var showsDetail: Bool { detailOpen && !islandTasks.isEmpty }
     private var toastVisible: Bool { toast?.row != nil }
     private var hasHoverContent: Bool {
@@ -111,6 +113,14 @@ extension ActivityOverlayModel {
     package var showsGlance: Bool {
         (glance != nil || presenceLine != nil) && !open
     }
+    /// Share the existing top panel. An open card, another activity or a task ring keeps its usual UI.
+    package var showsSkydiveStatus: Bool {
+        skydive.active && !open && glance == nil && presence == nil && ringTasks.isEmpty
+    }
+    /// A bound command keeps a second line until its result expires. Neither line resizes as text streams.
+    package var showsSkydiveTask: Bool { showsGlance && skydive.islandTask != nil }
+    package var glanceHeight: CGFloat { showsSkydiveTask ? 2 * NotchGeometry.glanceLine : NotchGeometry.glanceLine }
+
     /// A click on the open island shows the detail sheet, also while a toast has the rows.
     var opensDetail: Bool { pointerInside && !showsDetail && !islandTasks.isEmpty }
     var runsProblemAction: Bool {
@@ -155,13 +165,13 @@ extension ActivityOverlayModel {
             ? (connectorReviewHeight ?? detailHeight)
             : open
                 ? NotchGeometry.firstLine + (lines - 1) * NotchGeometry.nextLine
-                : glanced ? NotchGeometry.glanceLine : 0
+                : glanced ? glanceHeight : 0
         let openRadius: CGFloat = detail ? 24 : lines > 1 ? 20 : 18
         // Listening does not widen it: speaking shows in the capsule at the bottom (owner 2026-12-02).
         let width: CGFloat
         if detail {
             width = geometry.detailWidth
-        } else if open {
+        } else if open || showsSkydiveTask {
             width = geometry.hoverWidth
         } else if !geometry.hasNotch && busy && !glanced {
             width = presence != nil && !ringTasks.isEmpty ? 76 : 48
@@ -178,14 +188,15 @@ extension ActivityOverlayModel {
                 shoulder: busy || open ? NotchGeometry.shoulder : 0,
                 shadow: open ? 0.45 : glanced ? 0.3 : 0)
         }
+        let closedHeight = showsSkydiveTask ? max(rowHeight, glanceHeight) : rowHeight
         return ActivityOverlayLayout(
-            width: width, height: open ? extra : rowHeight, bottomRadius: open ? openRadius : 16,
+            width: width, height: open ? headerHeight + extra : closedHeight, bottomRadius: open ? openRadius : 16,
             topRadius: open ? openRadius : 16, shoulder: 0, shadow: 0.28)
     }
 
     /// Whether a point in screen coordinates is on the island, for pointer tracking.
     package func contains(_ point: CGPoint) -> Bool {
-        guard showsIsland else { return false }
+        guard showsIsland, !showsSkydiveStatus else { return false }
         let layout = layout
         // The glance line hangs over the window below for as long as a task runs, and is only read in
         // passing: the pointer and its clicks pass through it to that window. The row level with the
@@ -204,7 +215,7 @@ extension ActivityOverlayModel {
     package func canRevealAtTopEdge(_ point: CGPoint) -> Bool {
         return point.y <= geometry.topY && point.y >= geometry.topY - 2
             && abs(point.x - geometry.centerX) < geometry.notchWidth / 2
-            && !showsIsland && hasHoverContent
+            && (!showsIsland || showsSkydiveStatus) && hasHoverContent
     }
 
     /// Where the overview's task line is on screen, while it is on show: the last line, when it tells of
@@ -250,9 +261,10 @@ extension ActivityOverlayModel {
         case .ready?: return [.launch(startHint, ready: true)]
         case nil: break
         }
-        // What is being said shows nowhere on the island: speaking belongs to the capsule at the
-        // bottom of the screen (owner 2026-12-02).
+        // Ordinary dictation stays in the capsule. Skydive shares its current voice
+        // or activity line with both the closed and expanded island.
         var rows: [RowContent] = []
+        if let line = skydive.line { rows.append(.quiet(line)) }
         if let task = overviewTask {
             if task.resultMode == .pending || resultPhases[task.id] == .running {
                 rows.append(

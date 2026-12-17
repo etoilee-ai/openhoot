@@ -6,6 +6,7 @@ import OpenHootInterface
 @MainActor
 @Observable
 package final class ActivityOverlayModel {
+    package let skydive = SkydivePresentation()
     package static let toastDuration = 2.0
     /// The longest other news waits behind a received request; its dispatch or the end of the
     /// spoken task normally settles it long before.
@@ -85,7 +86,7 @@ package final class ActivityOverlayModel {
     /// Computer Use at work tells more than the eyes about the screen read when the request began.
     package var presence: Presence? { computerUse ?? (watchingScreen ? .screen : nil) }
     /// The line under the notch for `presence`: only Computer Use at work has one.
-    package var presenceLine: String? { computerUse?.line() }
+    package var presenceLine: String? { skydive.line ?? computerUse?.line() }
     package internal(set) var capturing = false
     /// Home and its action must agree even when another connection owns the audio.
     package enum CaptureControl { case start, stopLocal, stopAttached, stopping }

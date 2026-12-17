@@ -127,9 +127,9 @@ package struct ExecutorLocator: Sendable {
         }
     }
 
-    func verifiedIdentity(_ path: String, for id: ExecutorID) -> VerifiedCLI? {
+    func verifiedIdentity(_ path: String, for id: ExecutorID, requireSignature: Bool = false) -> VerifiedCLI? {
         guard Self.isCommand(path) else { return nil }
-        return trust.verifiedIdentity(path, for: id, claudeRoot: claudeDesktop.root)
+        return trust.verifiedIdentity(path, for: id, claudeRoot: claudeDesktop.root, requireSignature: requireSignature)
     }
 
     /// Inventory only. Verify each executable immediately before probing or launching it.
@@ -154,7 +154,8 @@ package struct ExecutorLocator: Sendable {
 
     /// Directory traversal and code signature verification can be expensive on a cold launch.
     func resolve(
-        _ id: ExecutorID, settings saved: ExecutorSettings, failures: [String: CLIFileIdentity]
+        _ id: ExecutorID, settings saved: ExecutorSettings, failures: [String: CLIFileIdentity],
+        requireSignature: Bool = false
     ) throws -> ExecutorLaunch {
         let paths = candidates(for: id, shellPath: saved.shellPath, savedPath: saved[id]?.path)
         var firstError: Error?
@@ -162,9 +163,14 @@ package struct ExecutorLocator: Sendable {
             try Task.checkCancellation()
             let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
             if let rejected = failures[real], CLIFileIdentity(real) == rejected { continue }
-            guard let identity = verifiedIdentity(path, for: id) else { continue }
+            // Skip wrappers before selecting a candidate. An unsigned PATH entry must not hide
+            // a publisher-signed native CLI installed further down the search path.
+            guard let identity = verifiedIdentity(path, for: id, requireSignature: requireSignature),
+                !requireSignature || identity.signature != nil
+            else { continue }
             do {
                 let node = try node(for: path, id: id, shellPath: saved.shellPath)
+                if requireSignature && node != nil { continue }
                 var command = launch(path: path, node: node, shellPath: saved.shellPath)
                 command.verification = identity
                 guard command.isCurrent else { continue }

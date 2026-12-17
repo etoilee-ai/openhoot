@@ -82,6 +82,7 @@ final class AgentIntentModelTests: XCTestCase {
             XCTAssertEqual(thread["ephemeral"] as? Bool, true)
             XCTAssertEqual(thread["sandbox"] as? String, "read-only")
             let turn = try XCTUnwrap(calls.last?["params"] as? [String: Any])
+            XCTAssertNil(turn["sandboxPolicy"])
             let schema = try XCTUnwrap(turn["outputSchema"] as? [String: Any])
             let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
             let choices = try XCTUnwrap((properties["decision"] as? [String: Any])?["enum"] as? [String])

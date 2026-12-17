@@ -1,6 +1,6 @@
 # OpenHoot architecture
 
-OpenHoot consists of a macOS application, its bundled `OpenHootCore` helper and a local `OpenHootPolish` executable. All three run on the same Mac. The [public site](../../packages/website/README.md) and [distribution jobs](../guides/release.md) run independently.
+The macOS app bundles the `OpenHootCore` helper, `OpenHootPolish` for local inference and two native `agent-desktop` executables for Skydive. All run on the same Mac. The [public site](../../packages/website/README.md) and [distribution jobs](../guides/release.md) run independently.
 
 ## Workspace layout
 
@@ -41,6 +41,29 @@ Double-tapping the shared shortcut discards the provisional dictation and switch
 When the user resumes a session through a desktop app’s bundled CLI in Terminal, `OpenHootCoreService` calls [DesktopCLIResume](../../packages/core/src/OpenHootExecution/DesktopCLIResume.swift) directly. This entry point asks macOS to enforce the publisher’s signature on the CLI at launch and exits with the CLI’s status. It does not start the local server.
 
 The desktop owns the Computer Use endpoint and macOS permissions. The private parent pipe supplies the endpoint to the helper. [OpenHootConnectorExecution](../../packages/connectors/src/OpenHootConnectorExecution/) gives each eligible task a temporary loopback relay and closes it when access ends.
+
+## Skydive Beta
+
+1. The [desktop controller](../../packages/desktop/src/OpenHootApp/Skydive.swift) owns the shortcut, microphone, permissions and status display. It streams audio to the [helper](../contracts/app-helper.md#skydive-beta). [Local recognition](../../packages/core/src/OpenHootLocalSpeech/LocalSpeechStream.swift) uses Qwen3-ASR-1.7B Q4_K_M independently of dictation. No microphone audio goes to Codex.
+2. [SkydiveSession](../../packages/core/src/OpenHootApplication/Skydive/SkydiveSession.swift) coordinates speech, foreground context, tool results and cancellation. [Codex app-server](../../packages/core/src/OpenHootExecution/SkydiveCodexSession.swift) owns the tool loop, conversation history and compaction. The helper prepares one temporary execution thread using the selected Codex model, service tier and reasoning effort. GPT-6.1 Terra · Fast is the default model and tier. Low is the default. Medium, High and Extra high depend on account support.
+3. [SkydiveDesktop](../../packages/desktop/src/OpenHootDesktop/SkydiveDesktop.swift) checks that each call still belongs to the active command. The [MCP client](../../packages/desktop/src/OpenHootDesktop/SkydiveMCPClient.swift) runs the [bundled agent-desktop server and macOS helper](../../scripts/lib/prepare-agent-desktop.cmake) over private pipes in foreground mode. Desktop input can take focus and change other apps without confirmation.
+4. [Live chat](../../packages/desktop/src/OpenHootPresentation/SkydiveLiveChat.swift) fills the panel until listening ends. During a command, the island shows the task or current speech above the latest activity. Cancellation leaves a reason in chat. Stopping clears the live conversation and restores settings.
+
+### Codex instructions and tool results
+
+The helper warms the thread without sending speech. [Base instructions](../../packages/core/src/OpenHootExecution/IntentAgentConnection.swift) keep work in the chosen app. [Developer instructions](../../packages/core/src/OpenHootExecution/SkydiveCodexPolicy.swift) cover exploration, missing speech and verification. The helper registers [desktop schemas](../../packages/core/src/OpenHootExecution/SkydiveNativeTools.swift) as `dynamicTools`. Codex also has unrestricted Shell and live `web_search`. The desktop sees their status through `codexActivity`. Inherited MCP servers, skills, repository instructions, plugins and Codex computer use are disabled.
+
+A finalized phrase and [foreground context](../../packages/core/src/OpenHootApplication/Skydive/SkydivePerception.swift) start a turn. During an active turn, `turn/steer` can deliver a finalized correction. A rejected correction stays queued. The helper never replays speech whose delivery is uncertain. A [short dialogue summary](../../packages/core/src/OpenHootApplication/Skydive/SkydiveDialogue.swift) can restore context after a thread reset.
+
+For each `item/tool/call`, the [connection](../../packages/core/src/OpenHootExecution/IntentAgentConnection.swift) passes the tool name, arguments and a fresh token to the Swift host. Desktop calls run in order. Each matching text or image receipt resumes the same turn. A turn can finish with a progress checkpoint while the spoken task remains active. The helper can continue in the same thread to resolve an outstanding requirement, verify the result or reconsider a stalled approach. New speech takes priority. [Progress tracking](../../packages/core/src/OpenHootApplication/Skydive/SkydiveProgress.swift) survives checkpoints and prevents replay of uncertain input. There is no fixed turn or action count.
+
+### Screen context and observation
+
+The [desktop observer](../../packages/desktop/src/OpenHootDesktop/SkydiveLiveObserver.swift) samples focus before reading nearby Accessibility labels and roles. During speech it can prepare an approved crop locally for a future read. Reuse requires the same live frame, document and focus within three seconds. Switching apps invalidates the previous surface. With capture enabled, the desktop can recognize text in explicit screenshots and [compare regions](../../packages/desktop/src/OpenHootDesktop/SkydiveFrameChange.swift) across frames. The three screenshot preferences default on and respect previous opt-outs. Authorized image results contain only a [verified crop](../../packages/desktop/src/OpenHootDesktop/SkydiveWorkspaceImage.swift) of the front document. Without a crop, Codex can use text and geometry.
+
+**Parallel observation** defaults off. A [second read-only Codex thread](../../packages/core/src/OpenHootExecution/SkydiveObserverPolicy.swift) uses the same model and tier with Low effort when supported. It consumes extra quota. It can analyze Accessibility text, including the app name, window title, focus role and nearby labels. With preview sharing enabled it can compare the finalized instruction with the same authorized crop the main thread receives. It has no tools, takes no additional screenshots and receives no audio, live video or full-window images. The [coordinator](../../packages/core/src/OpenHootApplication/Skydive/SkydiveObservation.swift) discards stale assessments. Tool execution proceeds independently. At completion only, a matching review already in flight gets up to 120 ms to flag missing evidence or an observable discrepancy.
+
+[Session experience](../../packages/core/src/OpenHootApplication/Skydive/SkydiveExperience.swift) ranks tools that revealed controls or preceded focus changes. Hints expire after five minutes and cannot authorize an action. See [behavior and limits](../design/core/behavior.md#skydive-beta).
 
 ## Boundaries
 

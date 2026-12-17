@@ -19,7 +19,9 @@ import Foundation
     package var isPhysicalMicrophone: Bool { source is MicrophoneSource }
     package var transport: String? { (source as? MicrophoneSource)?.transport }
 
-    package func capture() -> CaptureAudioSession { acquire(.capture) }
+    package func capture(frameDuration: AudioFrameDuration = .standard) -> CaptureAudioSession {
+        acquire(.capture, frameDuration: frameDuration)
+    }
 
     package func practice() -> CaptureAudioSession? {
         guard source != nil, owner?.use != .capture else { return nil }
@@ -31,11 +33,11 @@ import Foundation
         return acquire(.reply)
     }
 
-    private func acquire(_ use: Use) -> CaptureAudioSession {
+    private func acquire(_ use: Use, frameDuration: AudioFrameDuration = .standard) -> CaptureAudioSession {
         if let owner { release(owner.id) }
         let next = Owner(use: use)
         owner = next
-        return CaptureAudioSession(input: self, id: next.id)
+        return CaptureAudioSession(input: self, id: next.id, frameDuration: frameDuration)
     }
 
     fileprivate func owns(_ id: UUID) -> Bool { owner?.id == id }
@@ -68,15 +70,16 @@ import Foundation
 @MainActor package final class CaptureAudioSession {
     private let input: AudioInputCoordinator
     private let id: UUID
-    private let boundary = AudioSampleBoundary()
+    private let boundary: AudioSampleBoundary
     private var forwardFrom: CMTime?
     private var forward: ((SampledAudioFrame) -> Void)?
     private var failure: ((AudioSourceError) -> Void)?
     private var pendingFailure: AudioSourceError?
 
-    fileprivate init(input: AudioInputCoordinator, id: UUID) {
+    fileprivate init(input: AudioInputCoordinator, id: UUID, frameDuration: AudioFrameDuration) {
         self.input = input
         self.id = id
+        self.boundary = AudioSampleBoundary(frameDuration: frameDuration)
     }
 
     package var isCurrent: Bool { input.owns(id) }
@@ -112,7 +115,7 @@ import Foundation
             onFrame: { [weak self] frame in
                 DispatchQueue.main.async {
                     guard let self, self.isCurrent, let since = self.forwardFrom,
-                        frame.sampledAt >= since
+                        frame.segmentStart == since, frame.sampledAt >= since
                     else { return }
                     self.forward?(frame)
                 }

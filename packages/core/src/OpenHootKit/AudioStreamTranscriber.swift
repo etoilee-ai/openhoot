@@ -38,7 +38,8 @@ extension LocalTranscriptionSession {
 /// One live capture, serialized by LocalTranscriptionProvider. Keep the current utterance on
 /// its original sample clock; OpenHoot's transcript already owns all finalized segments.
 final class AudioStreamTranscriber: LocalTranscriptionSession {
-    private let preset: StreamingPreset?
+    private let previewPreset: StreamingPreset?
+    private let dictation: Bool
     private let options: LocalSpeechModel
     private let recognizer: any LocalRecognizer
     private let detector: SpeechDetector
@@ -53,10 +54,11 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
     private var draft = StreamingText.empty
     private var previousText = ""
     private var received = 0
+    private var commandBoundary: SkydiveCommandBoundary?
 
     init(
         model: LocalSpeechModel, recognizer: any LocalRecognizer, offlinePartials: Bool,
-        minimumPauseMS: Int = 0, dictationSpeed: LiveTextSpeed? = nil
+        minimumPauseMS: Int = 0, dictationSpeed: LiveTextSpeed? = nil, skydive: Bool = false
     ) throws {
         options = model
         self.recognizer = recognizer
@@ -70,12 +72,25 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
             native = gguf?.model.streamingMode == .otherNative ? gguf : nil
             defaultPreset = model.defaultStreamingPreset ?? .windowedDefault
         }
-        preset = dictationSpeed.flatMap { defaultPreset.scaled(by: $0, choices: model.streamingPresets ?? []) }
+        let preset = dictationSpeed.flatMap { defaultPreset.scaled(by: $0, choices: model.streamingPresets ?? []) }
+        dictation = preset != nil
+        previewPreset = Self.previewTiming(
+            for: gguf?.model.streamingMode ?? .windowed, skydive: skydive, dictationPreset: preset)
         self.offlinePartials = offlinePartials
+        if skydive { commandBoundary = SkydiveCommandBoundary() }
         detector = try SpeechDetector()
         segmenter = SpeechSegmenter(
             frameSamples: detector.frameSamples, maxSamples: recognizer.maxChunkSamples,
-            minimumPauseMS: minimumPauseMS, dictation: preset != nil)
+            minimumPauseMS: minimumPauseMS, dictation: dictation, skydive: skydive)
+    }
+
+    /// Qwen Metal schedules previews inside the native stream. Other native decoders
+    /// have their own chunk and lookahead settings. Timing never enables dictation.
+    static func previewTiming(
+        for mode: GGUFModel.StreamingMode, skydive: Bool, dictationPreset: StreamingPreset?
+    ) -> StreamingPreset? {
+        if skydive && mode != .otherNative { return SkydiveCommandBoundary.preview }
+        return dictationPreset
     }
 
     func append(_ samples: [Float]) throws -> [LiveSegmentEvent] {
@@ -98,10 +113,21 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
         for segment in segments {
             switch segment {
             case .window(let range):
-                if let event = try seal(range) { events.append(event) }
+                if let event = try seal(range) {
+                    commandBoundary?.record(event)
+                    events.append(event)
+                }
             case .utteranceEnded(let range):
-                events.append(.utteranceEnded(samples: range))
+                if commandBoundary != nil {
+                    commandBoundary!.close(range, previousText: &previousText, events: &events)
+                } else {
+                    events.append(.utteranceEnded(samples: range))
+                }
             }
+        }
+        if let range = commandBoundary?.settled(through: end, hearingSpeech: segmenter.hearingSpeech) {
+            events.append(.utteranceEnded(samples: range))
+            previousText = ""
         }
         if !finishing, let active = segmenter.active, try updateDraft(in: active) {
             let text = draft.displayed
@@ -116,7 +142,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
 
     private func updateDraft(in range: Range<Int>) throws -> Bool {
         if let native { return try feed(native, range: range) }
-        let timing = preset ?? .windowedDefault
+        let timing = previewPreset ?? .windowedDefault
         let due = lastPreview?.nextDue ?? (range.lowerBound + timing.firstPreviewSamples)
         guard offlinePartials, range.upperBound >= due else { return false }
         let (result, decodeMs) = try timed { try decodeWindow(range) }
@@ -135,15 +161,14 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
     }
 
     private func decodeWindow(_ range: Range<Int>) throws -> (text: String, truncated: Bool) {
-        do { return (try decode(range), false) } catch OpenHootKitError.outputTruncated(let prefix) where preset != nil
-        {
+        do { return (try decode(range), false) } catch OpenHootKitError.outputTruncated(let prefix) where dictation {
             return (prefix, true)
         }
     }
 
     /// Feed only the not-yet-submitted PCM from this utterance.
     private func feed(_ native: GGUFRecognizer, range: Range<Int>) throws -> Bool {
-        if fedThrough == nil { try native.beginStream(options: options, preset: preset) }
+        if fedThrough == nil { try native.beginStream(options: options, preset: previewPreset) }
         let start = fedThrough ?? range.lowerBound
         guard start < range.upperBound else { return false }
         let text = try native.feedStream(buffer[(start - bufferStart)..<(range.upperBound - bufferStart)])

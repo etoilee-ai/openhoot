@@ -1,0 +1,512 @@
+import AppKit
+import Carbon.HIToolbox
+import OpenHootContracts
+import OpenHootDesktop
+import OpenHootInterface
+import OpenHootPresentation
+import OpenHootViews
+
+@MainActor
+final class SkydiveRuntime {
+    var preparation: UUID?
+    var session: UUID?
+    var epoch: UInt64 = 0
+    var audio: CaptureAudioSession?
+    var command: UUID?
+    var pendingInterruption: SkydivePresentation.Interruption?
+    var live: SkydiveLiveTurn?
+    var screenshotRequested = false
+    var seen: Set<UUID> = []
+    var action: Task<Void, Never>?
+    var startup: Task<Void, Never>?
+    var audioMonitor = SkydiveAudioMonitor()
+    var audioWatch: Task<Void, Never>?
+    var escape: Any?
+    var localEscape: Any?
+    let server = SkydiveDesktopServer()
+    let pointer = SkydivePointerOverlay()
+    var discovery: Task<Void, Never>?
+
+    func revoke() {
+        screenshotRequested = false
+        command = nil
+        action?.cancel()
+        action = nil
+        seen.removeAll()
+        live = nil
+        server.client.willCall = nil
+        server.client.onPointer = nil
+        server.resetTurn()
+    }
+}
+
+extension AppController {
+    private func observeSkydive(_ session: UUID, epoch: UInt64) {
+        let state = model.skydive
+        skydiveRuntime.server.live.start(
+            session: session, epoch: epoch, visual: state.usesLiveWindow, preparePreviews: state.usesCodexVision
+        ) { [weak self] request in
+            guard let self, skydiveRuntime.session == session, skydiveRuntime.epoch == epoch else { return }
+            client.send(.skydive(request))
+        }
+    }
+
+    func updateSkydiveVision() {
+        let runtime = skydiveRuntime
+        guard let session = runtime.session else { return }
+        // Invalidate any pending image transfer before notifying the helper.
+        if runtime.screenshotRequested {
+            runtime.pointer.hide()
+            model.skydive.interrupt(.vision)
+            runtime.revoke()
+            model.skydive.resetStatus()
+            model.skydive.phase = .listening
+            model.skydive.showResult(SkydivePresentation.Interruption.vision.message)
+        }
+        client.send(.skydive(.vision(session, screenshots: model.skydive.screenshotsEnabled)))
+        runtime.server.live.stop()
+        client.send(.skydive(.context(session, epoch: runtime.epoch, value: nil)))
+        if model.skydive.phase != .preparing { observeSkydive(session, epoch: runtime.epoch) }
+    }
+
+    func prepareSkydive() {
+        let settings = model.skydive
+        guard settings.enabled, coreConnected, coreProcess != nil, !settings.active else { return }
+        let id = UUID()
+        skydiveRuntime.preparation = id
+        settings.codexReady = nil
+        settings.codexIssue = nil
+        let runtime = skydiveRuntime
+        runtime.discovery?.cancel()
+        runtime.discovery = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let catalog = try await runtime.server.discover()
+                guard runtime.preparation == id, runtime.session == nil, !Task.isCancelled else { return }
+                client.send(.skydive(settings.prepareRequest(id, catalog: catalog)))
+            } catch {
+                if runtime.preparation == id, !Task.isCancelled {
+                    model.inform(AppText("无法连接 agent-desktop MCP", "Cannot connect to agent-desktop MCP."))
+                }
+            }
+        }
+    }
+
+    func toggleSkydive() {
+        let state = model.skydive
+        let runtime = skydiveRuntime
+        if state.active { return stopSkydive() }
+        guard state.enabled, !mainWindow.showsOnboarding else { return }
+        guard coreConnected, coreProcess != nil, model.core.supportsSkydive == true else {
+            model.inform(AppText("本机核心尚未就绪", "The local helper isn’t ready."))
+            return
+        }
+        guard !capturing, captureAudio == nil, practiceAudio == nil, !model.core.isCapturing else {
+            model.inform(AppText("请先结束当前语音输入", "Finish the current recording first."))
+            return
+        }
+        guard speechModels.skydiveSpeechAvailable else {
+            menuSkydiveSettings()
+            model.inform(AppText("请先准备 Qwen3-ASR 1.7B 语音模型", "Set up Qwen3-ASR 1.7B to start listening."))
+            return
+        }
+        shortcutGesture.cancelPending()
+        let session = UUID()
+        runtime.session = session
+        runtime.epoch = 0
+        state.beginSession(session)
+        updateSpokenReplyConnection()
+        let audio = microphone.capture(frameDuration: .skydive)
+        runtime.audio = audio
+        runtime.startup = Task { [weak self] in
+            guard let self else { return }
+            let allowed = await audio.authorize()
+            guard runtime.session == session, !Task.isCancelled else { return }
+            guard allowed, audio.isCurrent else {
+                stopSkydive()
+                model.inform(AppText("麦克风不可用，请检查权限", "Check microphone access."))
+                return
+            }
+            let catalog: Data
+            do {
+                catalog = try await runtime.server.discover()
+                guard runtime.session == session, !Task.isCancelled else { return }
+            } catch {
+                guard runtime.session == session else { return }
+                stopSkydive()
+                model.inform(AppText("无法连接 agent-desktop MCP", "Cannot connect to agent-desktop MCP."))
+                return
+            }
+            client.send(
+                .skydive(state.startRequest(session, catalog: catalog)))
+            do {
+                try listenSkydive(audio, session: session)
+                try await Task.sleep(for: .seconds(30))
+                if runtime.session == session, state.phase == .preparing {
+                    stopSkydive()
+                    model.inform(AppText("Skydive 准备超时", "Skydive startup timed out."))
+                }
+            } catch is CancellationError {
+            } catch {
+                stopSkydive()
+                model.inform(AppText("麦克风启动失败", "Couldn’t start the microphone."))
+            }
+        }
+        let escape: @MainActor (NSEvent) -> Bool = { [weak self] event in
+            guard let self, skydiveRuntime.session == session,
+                model.skydive.canCancel || model.skydive.speaking != nil
+            else { return false }
+            // An Esc sent to the controlled app is a desktop action. Only skip
+            // events attributable to our own MCP process tree, never a time window.
+            if let source = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID),
+                let pid = Int32(exactly: source), skydiveRuntime.server.client.generatedEscape(sourcePID: pid)
+            {
+                return false
+            }
+            cancelSkydiveCommand(.escape)
+            return true
+        }
+        runtime.escape = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == UInt16(kVK_Escape), !event.isARepeat { _ = MainActor.assumeIsolated { escape(event) } }
+        }
+        runtime.localEscape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == UInt16(kVK_Escape), !event.isARepeat else { return event }
+            return MainActor.assumeIsolated { escape(event) } ? nil : event
+        }
+    }
+
+    private func listenSkydive(_ audio: CaptureAudioSession, session: UUID) throws(AudioSourceError) {
+        let epoch = skydiveRuntime.epoch
+        try audio.listen(
+            meter: meter,
+            onFrame: { [weak self] frame in
+                guard let self, skydiveRuntime.session == session, skydiveRuntime.epoch == epoch else { return }
+                skydiveRuntime.audioMonitor.captured(level: frame.level)
+                if frame.level > 0.24 { skydiveRuntime.server.live.heard() }
+                client.send(.skydive(.audio(session, epoch: epoch, pcm: frame.bytes)))
+            },
+            onFailure: { [weak self] problem in
+                guard let self, skydiveRuntime.session == session, skydiveRuntime.epoch == epoch else { return }
+                stopSkydive()
+                model.inform(problem.message)
+            })
+        if skydiveRuntime.session == session { model.skydive.microphoneActive = audio.running }
+    }
+
+    private func watchSkydiveAudio(_ id: UUID) {
+        let runtime = skydiveRuntime
+        guard runtime.audioWatch == nil else { return }
+        runtime.audioMonitor = SkydiveAudioMonitor()
+        runtime.audioWatch = Task { [weak self, weak runtime] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, let runtime, runtime.session == id, !Task.isCancelled else { return }
+                let action = runtime.audioMonitor.check()
+                guard action != .none else { continue }
+                guard action != .stop, runtime.audio?.isCurrent == true else {
+                    stopSkydive()
+                    model.inform(AppText("语音输入已中断，监听已停止", "Audio stalled. Listening stopped."))
+                    return
+                }
+                model.skydive.restoringSpeech = true
+                if action == .noTranscript { model.skydive.missingTranscript() }
+                // Cancel is idempotent for the same epoch. Never advance it on a missing acknowledgement.
+                if runtime.pendingInterruption != nil {
+                    client.send(.skydive(.cancel(id, epoch: runtime.epoch)))
+                }
+                client.send(.skydive(.restartSpeech(id, epoch: runtime.epoch)))
+                if action == .restartInput {
+                    let audio = microphone.capture(frameDuration: .skydive)
+                    runtime.audio = audio
+                    do { try listenSkydive(audio, session: id) } catch {
+                        stopSkydive()
+                        model.inform(AppText("麦克风恢复失败", "Couldn’t restart the microphone."))
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func stopSkydive() {
+        let runtime = skydiveRuntime
+        let session = runtime.session
+        runtime.session = nil
+        runtime.pendingInterruption = nil
+        runtime.pointer.hide()
+        runtime.discovery?.cancel()
+        runtime.discovery = nil
+        runtime.server.close()
+        runtime.preparation = nil
+        runtime.audio?.stop()
+        runtime.audio = nil
+        runtime.startup?.cancel()
+        runtime.startup = nil
+        runtime.audioWatch?.cancel()
+        runtime.audioWatch = nil
+        runtime.revoke()
+        if let escape = runtime.escape { NSEvent.removeMonitor(escape) }
+        if let escape = runtime.localEscape { NSEvent.removeMonitor(escape) }
+        runtime.escape = nil
+        runtime.localEscape = nil
+        model.skydive.phase = .off
+        model.skydive.codexReady = nil
+        if let session { client.send(.skydive(.stop(session))) }
+        if coreConnected { client.send(.skydive(.release)) }
+        updateSpokenReplyConnection()
+    }
+
+    func cancelSkydiveCommand(_ reason: SkydivePresentation.Interruption = .control) {
+        let runtime = skydiveRuntime
+        guard let id = runtime.session, let audio = runtime.audio, audio.running else { return }
+        model.skydive.interrupt(reason)
+        runtime.pendingInterruption = reason
+        runtime.pointer.hide()
+        runtime.server.cancelInteraction()
+        runtime.revoke()
+        model.skydive.resetStatus()
+        // Keep Live Chat visible. Report recovery until the helper actually
+        // consumes the new microphone stream, not merely when the model loads.
+        model.skydive.restoringSpeech = true
+        model.skydive.phase = .listening
+        runtime.audioMonitor = SkydiveAudioMonitor(afterInterruption: true)
+        runtime.epoch &+= 1
+        client.send(.skydive(.cancel(id, epoch: runtime.epoch)))
+        do { try listenSkydive(audio, session: id) } catch {
+            stopSkydive()
+            model.inform(AppText("麦克风恢复失败", "Couldn’t restart the microphone."))
+        }
+    }
+
+    private func performSkydive(_ action: SkydiveAction, session id: UUID, turn: UUID, call: UUID) {
+        let state = model.skydive
+        let runtime = skydiveRuntime
+        guard let live = runtime.live, runtime.action == nil, runtime.seen.insert(call).inserted else { return }
+        let operation = action.target
+        live.begin(operation)
+        state.showAction(action, call: call)
+        runtime.server.client.onPointer = { [weak runtime] event in
+            guard let runtime, runtime.session == id, runtime.command == turn,
+                state.activeCall == call, !Task.isCancelled
+            else { return }
+            state.showPointerAction(event.kind)
+            runtime.pointer.show(event)
+        }
+        var actionPreview: SkydiveActionPreview?
+        let finish: @MainActor (SkydiveOutcome) -> Void = { [weak self, weak runtime] outcome in
+            guard let self, let runtime, runtime.session == id, runtime.command == turn, !Task.isCancelled else {
+                return
+            }
+            runtime.action = nil
+            runtime.server.client.onPointer = nil
+            runtime.server.client.willCall = nil
+            // A screenshot's final chunk may already have started the next model step.
+            guard state.activeCall == call else { return }
+            let receipt = live.completeAction(outcome)
+            state.endCall(call, nativeTool: live.activeNativeTool, receipt: receipt)
+            if !runtime.server.client.nativePointerVisible {
+                switch outcome {
+                case .blocked, .uncertain: runtime.pointer.show(.init(.failure))
+                case .delivered, .focusOnly, .partialInput, .retryableObservation: runtime.pointer.show(.init(.working))
+                default: runtime.pointer.show(.init(.success))
+                }
+            }
+            if case .screenshot = outcome { return }
+            client.send(.skydive(.reply(id, command: turn, call: call, result: outcome, preview: actionPreview)))
+        }
+        if action.target == "desktop_screenshot" {
+            guard state.screenshotsEnabled else {
+                finish(.blocked(L10n.text("截图已关闭", "Screenshots are off.")))
+                return
+            }
+            runtime.screenshotRequested = true
+        }
+        runtime.server.client.willCall = { [weak runtime, chat = state.chat] name in
+            guard runtime?.session == id, runtime?.command == turn,
+                state.activeCall == call, !Task.isCancelled
+            else { return { _, _ in } }
+            state.showTool(name, call: call)
+            let nested = name != operation ? chat.begin(name) : nil
+            return { [weak runtime] returned, elapsed in
+                guard runtime?.command == turn, state.activeCall == call else { return }
+                let status = returned ? L10n.text("已返回", "Returned") : L10n.text("失败", "Failed")
+                if let nested { chat.end(nested, status: status, failed: !returned, milliseconds: elapsed) }
+            }
+        }
+        runtime.action = Task { [weak self] in
+            guard let self, runtime.session == id, runtime.command == turn, !Task.isCancelled else { return }
+            let source = runtime.server.live.current?.id
+            let sharePreview = action.prefersWorkspace == true && state.usesCodexVision
+            let origin =
+                sharePreview && state.usesLiveWindow
+                ? await runtime.server.live.previewOrigin(for: action) : nil
+            guard runtime.session == id, runtime.command == turn, !Task.isCancelled else { return }
+            let began = ContinuousClock.now
+            var liveEvidence: String?
+            var workspace: SkydiveDesktop.Workspace?
+            if action.target == "desktop_screenshot", sharePreview, state.usesLiveWindow {
+                workspace = { liveEvidence = $0 }
+            }
+            let result = await SkydiveDesktop.perform(
+                action, server: runtime.server, workspace: workspace
+            ) {
+                runtime.session == id && runtime.command == turn && !Task.isCancelled
+            }
+            guard runtime.session == id, runtime.command == turn, !Task.isCancelled else { return }
+            if case .screenshot(let png) = result {
+                do {
+                    // A stream read already contains just the authorized document.
+                    // Never reinterpret it as a full window or a local OCR input.
+                    let preview: (png: Data, evidence: String)?
+                    if let liveEvidence {
+                        preview = (png, liveEvidence)
+                    } else {
+                        preview = sharePreview ? await runtime.server.workspacePreview(png) : nil
+                    }
+                    guard runtime.session == id, runtime.command == turn, state.activeCall == call, !Task.isCancelled
+                    else { return }
+                    guard state.screenshotsEnabled, !sharePreview || state.usesCodexVision,
+                        liveEvidence == nil || state.usesLiveWindow
+                    else {
+                        finish(.blocked(L10n.text("截屏权限已更改，未传输图片。", "Screenshot access changed. No image sent.")))
+                        return
+                    }
+                    try await client.sendScreenshot(
+                        preview?.png ?? png, session: id, command: turn, call: call,
+                        evidence: preview?.evidence ?? runtime.server.screenshotEvidence,
+                        workspace: preview != nil)
+                } catch {
+                    finish(.blocked(L10n.text("截图传输失败", "Screenshot transfer failed.")))
+                    return
+                }
+            }
+            if sharePreview, state.usesLiveWindow, action.acceptsPreview(result),
+                let source,
+                let preview = await runtime.server.actionPreview(
+                    since: action.target == "desktop_snapshot" ? nil : began, origin: origin),
+                source == (preview.inputContext ?? preview.context), runtime.session == id, runtime.command == turn,
+                state.activeCall == call,
+                state.usesCodexVision, state.usesLiveWindow, !Task.isCancelled
+            {
+                actionPreview = preview
+            }
+            finish(result)
+        }
+    }
+
+    private func skydiveAudioResumed(_ id: UUID, epoch: UInt64) {
+        let runtime = skydiveRuntime
+        model.skydive.restoringSpeech = false
+        if let reason = runtime.pendingInterruption {
+            runtime.pendingInterruption = nil
+            observeSkydive(id, epoch: epoch)
+            model.skydive.showResult(reason.message)
+        }
+    }
+
+    func receivedSkydive(_ event: SkydiveEvent) {
+        let state = model.skydive
+        let runtime = skydiveRuntime
+        switch event {
+        case .codexIssue(let id, let issue)
+        where id == runtime.session || (runtime.session == nil && id == runtime.preparation):
+            state.codexIssue = issue
+        case .prepared(let id, let ready) where id == runtime.preparation && runtime.session == nil:
+            state.codexReady = ready
+        case .listening(let id, let epoch)
+        where id == runtime.session && epoch == runtime.epoch && runtime.command == nil:
+            runtime.startup?.cancel()
+            watchSkydiveAudio(id)
+            runtime.preparation = nil
+            state.codexReady = true
+            if runtime.pendingInterruption == nil { observeSkydive(id, epoch: epoch) }
+            state.phase = .listening
+        case .audioProgress(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
+            runtime.audioMonitor.processed()
+            if state.restoringSpeech { skydiveAudioResumed(id, epoch: epoch) }
+        case .transcribing(let id, let epoch, let text) where id == runtime.session && epoch == runtime.epoch:
+            if !text.isEmpty { runtime.audioMonitor.receivedSpeechEvent() }
+            runtime.server.live.preview(text)
+            state.transcribing(text)
+        case .transcribed(let id, let epoch, let text) where id == runtime.session && epoch == runtime.epoch:
+            runtime.audioMonitor.receivedSpeechEvent()
+            state.transcribed(text)
+        case .speechMissed(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
+            runtime.audioMonitor.receivedSpeechEvent()
+            state.speechMissed()
+        case .began(let id, let epoch, let command) where id == runtime.session && epoch == runtime.epoch:
+            if runtime.command != nil { state.interrupt(.superseded) }
+            if state.restoringSpeech { skydiveAudioResumed(id, epoch: epoch) }
+            runtime.revoke()
+            state.resetStatus()
+            runtime.command = command
+            state.chat.commandID = command
+            runtime.live = SkydiveLiveTurn(chat: state.chat)
+            state.phase = .understanding
+        case .recognized(let id, let command, let text) where id == runtime.session && command == runtime.command:
+            state.associateSpeech(text)
+            if let context = runtime.server.live.current { runtime.live?.observedApp(context.app) }
+        case .inference(let id, let command, let model) where id == runtime.session && command == runtime.command:
+            state.showInference(model)
+            runtime.live?.begin(model)
+        case .codexActivity(let id, let command, let activity)
+        where id == runtime.session && command == runtime.command:
+            let receipt = runtime.live?.update(activity)
+            state.showNativeTool(runtime.live?.activeNativeTool, receipt: receipt)
+        case .thinking(let id, let command, let text) where id == runtime.session && command == runtime.command:
+            state.thinking(SkydiveNotice.display(text))
+        case .response(let id, let command, let text) where id == runtime.session && command == runtime.command:
+            state.responding(text)
+        case .waitingForSpeech(let id, let command, let message)
+        where id == runtime.session && command == runtime.command:
+            runtime.live?.finish("")
+            runtime.revoke()
+            state.phase = .listening
+            let seconds = message == true ? SkydiveEvent.questionSeconds : SkydiveEvent.continuationSeconds
+            state.showQuestion(L10n.text("等你继续说…", "Listening for more…"), seconds: seconds)
+        case .busy(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
+            let text = L10n.text("请稍后重复下一条指令", "Please repeat the next command later.")
+            let notice = state.chat.begin(L10n.text("正在处理上一条指令", "Still working"))
+            state.chat.end(notice, status: text, failed: true)
+            if runtime.command == nil { state.showResult(text, failed: true) }
+        case .result(let id, let command, let message) where id == runtime.session && command == runtime.command:
+            guard let live = runtime.live else { return }
+            let text = SkydiveNotice.display(message)
+            live.finish(text)
+            runtime.revoke()
+            state.phase = .listening
+            if !text.isEmpty, text != "—" { state.showResult(text) }
+        case .failed(let id, let command, let message) where id == runtime.session && command == runtime.command:
+            guard let live = runtime.live else { return }
+            let text = SkydiveNotice.display(message)
+            live.finish(text, failed: true)
+            runtime.revoke()
+            state.phase = .listening
+            state.showResult(text, failed: true)
+        case .perform(let id, let turn, let call, let action)
+        where id == runtime.session && turn == runtime.command:
+            performSkydive(action, session: id, turn: turn, call: call)
+        case .stopped(let id, let reason) where id == runtime.session:
+            stopSkydive()
+            switch reason {
+            case .codex:
+                state.codexReady = false
+                let action = ActivityOverlayModel.IslandAction(label: AppText("检查 Codex", "Check Codex")) {
+                    [weak self] in self?.menuSkydiveSettings()
+                }
+                model.inform(state.codexProblem, action: action)
+            case .speech:
+                speechModels.prepareSkydiveSpeech(installing: false)
+                let action = ActivityOverlayModel.IslandAction(label: AppText("检查模型", "Check model")) {
+                    [weak self] in self?.menuSkydiveSettings()
+                }
+                model.inform(AppText("Qwen3-ASR 1.7B 语音识别不可用", "Qwen3-ASR 1.7B is unavailable."), action: action)
+            case .busy: model.inform(AppText("请先结束当前录音", "Finish the current recording first."))
+            case .unavailable:
+                model.inform(AppText("等待超时，操作可能已经生效", "Timed out. Check whether the action took effect."))
+            case nil: break
+            }
+        default: break
+        }
+    }
+}

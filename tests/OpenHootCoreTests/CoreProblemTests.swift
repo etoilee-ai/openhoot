@@ -144,6 +144,10 @@ final class CoreProblemTests: XCTestCase {
     private static let exempt: Set<String> = [
         "packages/core/src/OpenHootTransport/CoreHTTPRouter.swift",
         "packages/core/src/OpenHootDomain/Capture/WakeAcknowledgement.swift",
+        // Speech grammars contain input vocabulary. Session feedback is checked separately from input.
+        "packages/core/src/OpenHootApplication/Skydive/SkydiveUtterance.swift",
+        "packages/core/src/OpenHootApplication/Skydive/SkydiveContinuation.swift",
+        "packages/core/src/OpenHootKit/SkydiveCommandBoundary.swift",
         "packages/core/src/OpenHootDomain/Tasks/TaskClarificationWords.swift",  // spoken input vocabulary
         "packages/core/src/OpenHootDomain/Tasks/TaskFailure.swift",
         "packages/core/src/OpenHootTelemetry/LogCatalog.swift",

@@ -310,6 +310,15 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity).frame(height: 24).contentShape(Rectangle())
                 .padding(.top, 10)
                 .accessibilityIdentifier("onboarding.later")
+        } else if flow.practice == .openHootTask, let grants, !grants.contains(.screenRecording) {
+            Button(L10n.text("跳过录屏权限，Skydive 无需录屏", "Skip screen recording · Skydive works without it")) {
+                withCurrentPermissions(skippingScreenRecording: true) { flow.skipScreenRecording(granted: $0) }
+            }
+            .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+            .frame(maxWidth: .infinity).frame(height: 24).contentShape(Rectangle())
+            .padding(.top, 10)
+            .disabled(validating != nil || flow.asking != nil)
+            .accessibilityIdentifier("onboarding.skipScreenRecording")
         }
     }
 
@@ -526,7 +535,9 @@ struct OnboardingView: View {
     }
 
     /// macOS may still be refreshing a revoked grant when the user returns and presses Return.
-    private func withCurrentPermissions(_ proceed: @escaping (Set<PracticeAsk>) -> Void) {
+    private func withCurrentPermissions(
+        skippingScreenRecording: Bool = false, _ proceed: @escaping (Set<PracticeAsk>) -> Void
+    ) {
         guard validating == nil else { return }
         let step = flow.step
         validating = Task {
@@ -538,7 +549,7 @@ struct OnboardingView: View {
                 connecting = nil
                 return
             }
-            guard flow.isSetUp(granted: grants) else {
+            guard skippingScreenRecording || flow.isSetUp(granted: grants) else {
                 flow.reconcile(granted: grants)
                 return
             }

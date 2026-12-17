@@ -1,0 +1,53 @@
+import Foundation
+import OpenHootContracts
+import Testing
+
+@testable import OpenHootApplication
+
+@MainActor
+struct SkydivePerceptionTests {
+    private let id = UUID()
+    private func view(_ controls: [String], _ roles: [String]? = nil) -> SkydiveScreenContext {
+        .init(
+            id: id, app: "Example", title: "Private title", focus: "group Private value",
+            controls: controls, controlRoles: roles)
+    }
+
+    @Test func draftCanPrepareHintsButOnlyTheFinalWordsChooseThem() throws {
+        let state = SkydivePerception()
+        state.update(view(["Private Label", "Next", "Previous"], ["button", "tab", "button"]))
+        state.prepare("Open private label")
+        let prompt = state.prompt("Select next")
+        #expect(prompt.contains(#""possibleLabelMatches":["tab"]"#))
+        #expect(prompt.contains(#""button":2"#))
+        #expect(!prompt.localizedCaseInsensitiveContains("private"))
+        #expect(!prompt.contains("Previous"))
+        #expect(state.change() == nil)
+        state.update(view(["Private Label", "Next", "Previous"], ["button", "tab", "button"]))
+        #expect(state.change() == nil)
+        state.update(view(["Other"], ["slider"]))
+        let change = try #require(state.change())
+        #expect(change.contains("slider") && !change.contains("Other"))
+        #expect(state.change() == nil)
+        state.update(.init(id: UUID(), app: "Example", focus: "group"))
+        #expect(state.change()?.contains("focus changed") == true)
+    }
+
+    @Test func missingRolesProtectedFocusAndExpiredViewsCannotSupplyMatches() {
+        let state = SkydivePerception()
+        for surface in [
+            view(["Secret"]), view(["Secret"], ["SecretRole"]),
+            .init(id: id, app: "Sample", controls: ["Secret"], controlRoles: ["button"]),
+        ] {
+            state.update(surface)
+            state.prepare("Secret")
+            #expect(!state.prompt("Secret").contains("possibleLabelMatches"))
+        }
+        state.update(view(["Next"], ["button"]), at: .now - .seconds(3))
+        #expect(state.prompt("Next") == "Next")
+        state.update(view(["Next"], ["button"]))
+        state.prepare("Next")
+        state.update(nil)
+        #expect(state.prompt("Next") == "Next")
+    }
+}

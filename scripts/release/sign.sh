@@ -99,13 +99,14 @@ sign() {
       embedded=$((embedded + 1))
       case "$file" in
         "$helper"|"$app/Contents/MacOS/OpenHootPolish"|"$app/Contents/MacOS/OpenHoot") ;;
+        "$app/Contents/MacOS/agent-desktop"|"$app/Contents/MacOS/agent-desktop-macos-helper") ;;
         "$framework/Versions/B/Sparkle"|"$framework/Versions/B/Autoupdate"|"$framework/Versions/B/Updater.app/Contents/MacOS/Updater") ;;
         *) fail 'Unexpected embedded executable' ;;
       esac
       [ "$(command_capture lipo -archs "$file")" = "$arch" ] || fail 'Package architecture mismatch' ;;
     esac
   done < <(find "$app" -type f -print0)
-  [ "$embedded" = 6 ] || fail 'Expected exactly three OpenHoot and three Sparkle Mach-O binaries'
+  [ "$embedded" = 8 ] || fail 'Expected three OpenHoot, two agent-desktop and three Sparkle Mach-O binaries'
   while IFS= read -r -d '' file; do
     case "$(basename "$file")" in *.env*) fail 'The App must not contain environment files or templates' ;; esac
   done < <(find "$app" -print0)
@@ -116,6 +117,7 @@ sign() {
   strip_release_binaries "$app"
   # Sign inside out so the framework and the outer app seal the final nested signatures.
   for file in "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app" "$framework" \
+    "$app/Contents/MacOS/agent-desktop-macos-helper" "$app/Contents/MacOS/agent-desktop" \
     "$app/Contents/MacOS/OpenHootPolish" "$helper"; do
     command_capture codesign "${FLAGS[@]}" "$file" >/dev/null; verify_code "$file" false
   done

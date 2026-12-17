@@ -1,9 +1,9 @@
 #import "OpenHootAudioTap.h"
 
-BOOL OpenHootInstallMicrophoneTap(AVAudioInputNode *input, AVAudioFormat *format, AVAudioNodeTapBlock block,
-                                  NSError **error) {
+BOOL OpenHootInstallMicrophoneTap(AVAudioInputNode *input, AVAudioFormat *format, AVAudioFrameCount bufferSize,
+                                  AVAudioNodeTapBlock block, NSError **error) {
     @try {
-        [input installTapOnBus:0 bufferSize:4800 format:format block:block];
+        [input installTapOnBus:0 bufferSize:bufferSize format:format block:block];
         return YES;
     } @catch (NSException *exception) {
         // Device negotiation can invalidate the format between the Swift read and
