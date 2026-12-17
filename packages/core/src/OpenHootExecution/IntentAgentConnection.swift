@@ -407,6 +407,7 @@ final class IntentAgentConnection {
             } ?? [:]
         nextID += 1
         let id = nextID
+        nativeTools?.supersedePending()
         let response = try await exchange(["method": "turn/steer", "id": id, "params": params], key: String(id))
         // Invalid request (including a stale turn), unknown method or invalid parameters
         // mean the input was rejected. Internal errors cannot prove non-delivery.
@@ -467,7 +468,8 @@ final class IntentAgentConnection {
         }
         guard let observer = observers[lane], turns[observer.id] == nil else { throw SkydiveCodexIssue.connection }
         let id = observer.id
-        let turn = try SkydiveObserverPolicy.turn(thread: id, options: observer.options, input: input, preview: preview)
+        let turn = try SkydiveObserverPolicy.turn(
+            thread: id, options: observer.options, input: input, preview: preview, advice: advice)
         do {
             let reply = try await startTurn(
                 id: id, model: observer.options.model, turn: turn, deadline: InferenceDeadline())
@@ -687,7 +689,12 @@ final class IntentAgentConnection {
                 turns[id]?.key == key, canReuse
             else { throw SkydiveCodexIssue.isolation }
             try Task.checkCancellation()
-            let result = try await desktopHost(call.token, call.name, call.arguments)
+            let result: (text: String, image: Data?, failed: Bool)
+            if call.superseded {
+                result = ("Not executed. New speech superseded this call. Reassess the current goal.", nil, true)
+            } else {
+                result = try await desktopHost(call.token, call.name, call.arguments)
+            }
             try Task.checkCancellation()
             guard canReuse, turns[id]?.key == key,
                 let response = try nativeTools?.resume(

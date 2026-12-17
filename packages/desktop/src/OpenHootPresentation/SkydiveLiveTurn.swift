@@ -10,18 +10,53 @@ package final class SkydiveLiveTurn {
     private var lastStep: UUID?
     private var pendingTyping: UUID?
     private var activities: [UUID: (row: UUID, start: ContinuousClock.Instant)] = [:]
+    private var plan: (id: UUID, row: UUID, start: ContinuousClock.Instant, path: [String])?
     package private(set) var activeNativeTool: String?
 
-    package func observedApp(_ app: String, preparedControls: Bool = false) {
+    package func observedApp(_ app: String) {
+        if let previous = chat.entries.last, previous.commandID == chat.commandID,
+            previous.text == "desktop_context", previous.status == app
+        {
+            return
+        }
         let id = chat.begin("desktop_context")
         chat.end(id, status: app, state: .observed, activity: .observation, milliseconds: nil)
         lastStep = id
-        if preparedControls {
-            let read = chat.begin("desktop_snapshot")
+    }
+
+    /// The plan spans its own snapshot and input rows. Keep its progress
+    /// separate from the slot occupied by the current desktop call.
+    package func updatePlan(_ id: UUID, _ event: SkydivePlanProgress) {
+        switch event {
+        case .started(let arguments):
+            guard plan == nil else { return }
+            complete(L10n.text("已返回", "Returned"))
+            let row = chat.begin("desktop_plan", arguments: arguments)
+            plan = (id, row, .now, [])
+            lastStep = row
+        case .step(let number, let operation):
+            guard var current = plan, current.id == id, number > 0, number <= current.path.count + 1 else { return }
+            let line = "\(number). \(operation)"
+            if number == current.path.count + 1 {
+                current.path.append(line)
+            } else {
+                current.path[number - 1] = line
+            }
+            plan = current
+            chat.showPlan(current.row, status: line, path: current.path.joined(separator: "\n"))
+        case .finished(let failed):
+            guard let current = plan, current.id == id else { return }
+            let count = current.path.count
+            let status =
+                failed
+                ? (count == 0
+                    ? L10n.text("未执行", "Not executed") : L10n.text("停在第 \(count) 步", "Stopped at step \(count)"))
+                : L10n.text("已返回", "Returned")
             chat.end(
-                read, status: L10n.text("已预读", "Prefetched"), state: .observed,
-                activity: .observation, milliseconds: nil)
-            lastStep = read
+                current.row, status: status, state: failed ? .failed : .completed,
+                diagnostic: count == 0 ? nil : current.path.joined(separator: "\n"),
+                milliseconds: Int((ContinuousClock.now - current.start) / .milliseconds(1)))
+            plan = nil
         }
     }
 
@@ -31,11 +66,12 @@ package final class SkydiveLiveTurn {
         switch event.state {
         case .started:
             guard activities[event.id] == nil else { return nil }
-            let row = chat.begin(event.tool.rawValue)
+            let row = chat.begin(event.tool.rawValue, arguments: event.arguments)
             activities[event.id] = (row, .now)
             lastStep = row
         case .returned, .failed:
             guard let entry = activities.removeValue(forKey: event.id) else { return nil }
+            chat.supplyArguments(event.arguments, for: entry.row)
             let failed = event.state == .failed
             let search = event.tool == .search
             chat.end(
@@ -53,9 +89,9 @@ package final class SkydiveLiveTurn {
         self.chat = chat
     }
 
-    package func begin(_ name: String) {
+    package func begin(_ name: String, arguments: Data? = nil) {
         complete(L10n.text("已返回", "Returned"))
-        phase = (chat.begin(name), name, .now)
+        phase = (chat.begin(name, arguments: arguments.flatMap(SkydiveToolArguments.preview)), name, .now)
     }
 
     @discardableResult
@@ -83,7 +119,7 @@ package final class SkydiveLiveTurn {
                     : L10n.text("输入中断，待核实", "Typing stopped, checking text"), state: .dispatched, activity: .action,
                 diagnostic: L10n.text("工具未能确认完整文字。", "The tool could not confirm the full text."))
         case .verified(let text):
-            // A permissions call can either check or request. Its arguments stay outside Live Chat.
+            // A permissions call can either check or request.
             let receipt = batch ? SkydiveToolDiagnostic.Batch(text) : nil
             if read || receipt?.observedOnly == true {
                 complete(L10n.text("已查看", "Observed"), state: .observed, activity: .observation)
@@ -128,6 +164,7 @@ package final class SkydiveLiveTurn {
     }
 
     package func finish(_ text: String, failed: Bool = false) {
+        if let plan { updatePlan(plan.id, .finished(failed: true)) }
         for item in activities.values {
             chat.end(item.row, status: L10n.text("未核实", "Unverified"), state: .uncertain, milliseconds: nil)
         }

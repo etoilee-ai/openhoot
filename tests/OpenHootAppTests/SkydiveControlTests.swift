@@ -536,6 +536,7 @@ struct SkydiveControlTests {
         window.contentView = host
         defer { window.contentView = nil }
         try await waitForLayout(in: host) { accessibilityNode("experiment.skydive", in: host) != nil }
+        #expect(accessibilityNode("skydive.history.open", in: host) == nil)
         let row = try #require(accessibilityNode("experiment.skydive", in: host))
         try #require(row.accessibilityPerformPress?() == true)
         #expect(state.experimentPage == .skydive && !session.enabled && !session.active)
@@ -543,7 +544,7 @@ struct SkydiveControlTests {
         session.phase = .acting
         for width: CGFloat in [390, 760] {
             state.openExperiment(.skydive)
-            let header = ExperimentHeader(page: .skydive, session: session, hotkey: hotkey) { state.openExperiment() }
+            let header = ExperimentHeader(page: .skydive, session: session, hotkey: hotkey) { state.openExperiment($0) }
                 .frame(width: width).environment(\.accessibilityEnabled, true)
             let bar = NSHostingView(rootView: header)
             window.setContentSize(bar.fittingSize)
@@ -564,6 +565,51 @@ struct SkydiveControlTests {
         state.openExperiment(.skydive)
         #expect(state.selection == .experiment && state.experimentPage == .skydive)
         #expect(!window.isVisible)
+    }
+
+    @Test func skydiveHistoryOpensInThePanelAndYieldsToLiveChat() async throws {
+        let state = MainWindowState()
+        state.openExperiment(.skydive)
+        let session = SkydivePresentation()
+        session.setEnabled(true)
+        let suite = "openhoot.skydive.history.panel.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hotkey = HotkeyMonitor(defaults: defaults)
+        let row = SkydiveChatHistoryRow(history: session.history) { state.openExperiment(.skydiveHistory) }
+            .frame(width: 486).environment(\.accessibilityEnabled, true)
+        let entry = NSHostingView(rootView: row)
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: entry.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = entry
+        defer { window.contentView = nil }
+        try await waitForLayout(in: entry) { accessibilityNode("skydive.history.open", in: entry) != nil }
+        let link = try #require(accessibilityNode("skydive.history.open", in: entry))
+        try #require(link.accessibilityPerformPress?() == true)
+        #expect(state.experimentPage == .skydiveHistory && window.attachedSheet == nil)
+        let view = VStack {
+            ExperimentHeader(page: .skydiveHistory, session: session, hotkey: hotkey) { state.openExperiment($0) }
+            ExperimentPanel(page: .skydiveHistory, session: session) {
+                SkydiveChatHistoryView(history: session.history)
+            }
+        }
+        .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        window.setContentSize(NSSize(width: 560, height: 540))
+        window.contentView = host
+        func shows(_ id: String) -> Bool { accessibilityNode(id, in: host) != nil }
+        try await waitForLayout(in: host) { shows("skydive.history.save") && shows("breadcrumb.skydive") }
+        #expect(shows("breadcrumb.experiment"))
+        session.phase = .listening
+        try await waitForLayout(in: host) { shows("skydive.chat.empty") }
+        #expect(!shows("skydive.history.save") && !shows("breadcrumb.skydive"))
+        session.phase = .off
+        try await waitForLayout(in: host) { shows("skydive.history.save") && shows("breadcrumb.skydive") }
+        let back = try #require(accessibilityNode("breadcrumb.skydive", in: host))
+        try #require(back.accessibilityPerformPress?() == true)
+        #expect(state.experimentPage == .skydive && !window.isVisible)
     }
 
     @Test func fullDiskAccessDistinguishesDenialFromAnUnavailableProbe() {
@@ -700,7 +746,7 @@ struct SkydiveControlTests {
         session.setEnabled(true)
         session.onToggle = { [weak session] in session?.phase = .off }
         let view = VStack {
-            ExperimentHeader(page: .skydive, session: session, hotkey: hotkey) {}
+            ExperimentHeader(page: .skydive, session: session, hotkey: hotkey) { _ in }
             ExperimentPanel(page: .skydive, session: session) {
                 SkydiveCodexControls(session: session) {}
             }
@@ -753,7 +799,7 @@ struct SkydiveControlTests {
         try await waitForLayout(in: host) { accessibilityNode("skydive.vision.enabled", in: host) != nil }
         #expect(accessibilityNode("skydive.vision.codex", in: host) != nil)
         let toggle = try #require(accessibilityNode("skydive.vision.codex", in: host))
-        #expect(displays(L10n.text("前台文档区域", "front document area"), in: host))
+        #expect(displays(L10n.text("工作区预览可能包含隐私", "Workspace previews may show private information"), in: host))
         #expect(session.usesCodexVision && session.usesLiveWindow)
         try #require(toggle.accessibilityPerformPress?() == true)
         try await waitForLayout(in: host) { !session.usesCodexVision }
@@ -766,17 +812,13 @@ struct SkydiveControlTests {
         }
         #expect(!session.usesCodexVision && !session.usesLiveWindow && !window.isVisible)
         let observer = try #require(accessibilityNode("skydive.codex.observer", in: host))
-        #expect(displays(L10n.text("在本机预读控件", "reads controls locally"), in: host))
-        #expect(displays(L10n.text("辅助功能文本", "Accessibility text"), in: host))
-        #expect(displays(L10n.text("主模型收到的同一张工作区裁剪图", "same cropped workspace preview as the main model"), in: host))
-        #expect(
-            displays(
-                L10n.text("只有共享预览时，它才会收到转写完成的指令", "Only when a preview is shared can it receive the finalized command"),
-                in: host))
-        #expect(displays(L10n.text("不会额外截图或接收音频", "no extra screenshots, receives no audio"), in: host))
+        #expect(displays(L10n.text("同步检查控件和已共享的预览", "checks controls and shared previews"), in: host))
+        #expect(displays(L10n.text("不接收音频", "No audio is sent"), in: host))
+        #expect(displays(L10n.text("会额外消耗额度", "Uses extra quota"), in: host))
         #expect(session.usesCodexObserver)
         let speculation = try #require(accessibilityNode("skydive.codex.speculation", in: host))
-        #expect(displays(L10n.text("未定稿的语音文字、近期对话", "unfinished speech transcripts, recent dialogue"), in: host))
+        #expect(displays(L10n.text("转写草稿和上下文", "draft text and context"), in: host))
+        #expect(displays(L10n.text("指令定稿后才执行", "Actions wait for the final command"), in: host))
         #expect(session.usesCodexSpeculation)
         try #require(speculation.accessibilityPerformPress?() == true)
         try await waitForLayout(in: host) { !session.usesCodexSpeculation }
@@ -822,8 +864,8 @@ struct SkydiveControlTests {
         }
         try await waitForLayout(in: host) { previewEnabled() == true }
         #expect(previewEnabled() == true && !session.usesCodexVision)
-        #expect(displays(L10n.text("定位控件并核对操作结果", "locate controls and verify results"), in: host))
-        #expect(displays(L10n.text("模型可按需再次截图", "The model can request a fresh screenshot"), in: host))
+        #expect(displays(L10n.text("定位控件、核对结果", "find controls and check results"), in: host))
+        #expect(displays(L10n.text("不录制视频", "No video is recorded"), in: host))
         try switchScreenshot()
         try await waitForLayout(in: host) { previewEnabled() == false }
         #expect(previewEnabled() == false && !session.screenshotsEnabled && !session.usesLiveWindow)
@@ -857,8 +899,9 @@ struct SkydiveControlTests {
             }, readFullDiskAccess: { .unknown }, screenRecordingInNewLaunch: { nil },
             readStatuses: { [.screenRecording: .denied] })
         let session = SkydivePresentation()
+        let state = MainWindowState()
         let view = VStack {
-            SkydiveModelSettings(session: session, speechModels: models)
+            SkydiveModelSettings(session: session, speechModels: models) { state.openExperiment(.skydiveLearning) }
             SkydivePermissions(permissions: permissions, session: session)
         }
         .frame(width: 486)
@@ -871,6 +914,9 @@ struct SkydiveControlTests {
         defer { window.contentView = nil }
         try await waitForLayout(in: host) { accessibilityNode("skydive.speech.download", in: host) != nil }
         #expect(displays(LocalSpeechModel.skydiveTranscription.variantName, in: host))
+        let manage = try #require(accessibilityNode("skydive.learning.open", in: host))
+        try #require(manage.accessibilityPerformPress?() == true)
+        #expect(state.experimentPage == .skydiveLearning && !session.learning.enabled)
         #expect(accessibilityNode("skydive.vision.permission", in: host) != nil)
         session.setScreenshotsEnabled(false)
         try await waitForLayout(in: host) { accessibilityNode("skydive.vision.permission", in: host) == nil }
@@ -878,6 +924,56 @@ struct SkydiveControlTests {
         try await waitForLayout(in: host) { accessibilityNode("skydive.vision.permission", in: host) != nil }
         #expect(ModelDownloadFixture.requests.isEmpty && models.selectionID == nil)
         #expect(!session.active && !window.isVisible)
+    }
+
+    @Test func learnedActionsAndTimingCanBeSelectedWithLearningOffButNotWhileListening() async throws {
+        var memory = SkydiveMemory()
+        let surface = SkydiveMemory.Surface(app: 7, build: 2, focus: .window, nearby: [.button])
+        let step = SkydiveMemory.Step(tool: .click, target: .button, evidence: .appeared, effect: .dialog)
+        memory.routes = [.init(surface: surface, steps: [step], support: 4, day: 20_000)]
+        let transition = SkydiveMemory.Transition(surface: surface, tool: .click, target: .button, next: .dialog)
+        memory.timings = [.init(transition: transition, ticks: 5, repeated: true, day: 20_000)]
+        let bytes = try memory.encoded()
+        let session = SkydivePresentation()
+        session.learning.connect(
+            load: { bytes }, save: { _ in Issue.record("Selection must not write") },
+            clear: { Issue.record("Selection must not clear") },
+            resolve: { _ in [7: ("Sample app", 2, "1.0")] })
+        // An offscreen hosting view can skip the page's appearance task.
+        await session.learning.refresh()
+        try #require(session.learning.records.count == 2)
+        // AppKit hides the children of a scroll area in an offscreen window.
+        // Host the same rows directly so the test can press their accessibility controls.
+        let selection = Mutex(Set<SkydiveLearnedRecord.ID>())
+        let binding = Binding(get: { selection.withLock { $0 } }, set: { ids in selection.withLock { $0 = ids } })
+        let view = VStack(spacing: 0) {
+            SkydiveLearningRows(session: session, selection: binding) { _ in Issue.record("Unexpected deletion") }
+        }
+        .frame(width: 520)
+        .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func checkboxes(_ node: AnyObject) -> [AnyObject] {
+            if node.accessibilityIdentifier?() == "skydive.learning.select" { return [node] }
+            return (node.accessibilityChildren?() ?? []).flatMap { checkboxes($0 as AnyObject) }
+        }
+        try await waitForLayout(in: host, timeout: .milliseconds(250)) { checkboxes(host).count == 2 }
+        try #require(checkboxes(host).count == 2)
+        #expect(!session.learning.enabled && displays("Sample app", in: host))
+        #expect(displays("4/8", in: host) && displays("100", in: host))
+        for checkbox in checkboxes(host) { try #require(checkbox.accessibilityPerformPress?() == true) }
+        #expect(selection.withLock { $0 } == Set(session.learning.records.map(\.id)))
+        session.phase = .listening
+        try await waitForLayout(in: host, timeout: .milliseconds(150)) {
+            accessibilityNode("skydive.learning.delete", in: host)?.isAccessibilityEnabled?() == false
+        }
+        #expect(accessibilityNode("skydive.learning.delete", in: host)?.isAccessibilityEnabled?() == false)
+        #expect(checkboxes(host).allSatisfy { $0.isAccessibilityEnabled?() == false })
+        #expect(!window.isVisible)
     }
 
     @Test func offscreenSettingsUpdateWithTheLiveSession() async throws {

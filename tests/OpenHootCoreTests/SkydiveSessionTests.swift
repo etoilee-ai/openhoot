@@ -37,6 +37,8 @@ final class SkydiveSessionTests: XCTestCase {
         var processed = [UInt64]()
         var responses = [(turn: UUID, text: String)]()
         var summaries = [(turn: UUID, text: String)]()
+        var parallel = [SkydiveWorkActivity]()
+        var paths = [(id: UUID, update: SkydivePlanProgress)]()
         var recognizedTurns = [UUID]()
         var waits = 0
         var recognized = [String]()
@@ -48,6 +50,7 @@ final class SkydiveSessionTests: XCTestCase {
         var steering: (@MainActor (String, String?) async throws -> Bool)?
         var beforeReady: (() -> Void)?
         var observe: (@MainActor (String, Data?) async throws -> String)?
+        var advice: SkydiveAnticipation.Read?
         var predict: SkydiveDraft.Predictor?
         var queuedSnapshotAfter: String?
         var beforeAnswer: (@MainActor () async throws -> Void)?
@@ -81,7 +84,7 @@ final class SkydiveSessionTests: XCTestCase {
                     self.resets += 1
                     self.hasHistory = false
                 },
-                observe: observe, steer: steering, speculative: predict,
+                observe: observe, advice: advice, steer: steering, speculative: predict,
                 snapshotQueued: { self.queuedSnapshotAfter == $0 },
                 codexPlan: { prompt, tools, selected, host, preview, _ in
                     self.planEfforts.append(selected.effort)
@@ -152,6 +155,8 @@ final class SkydiveSessionTests: XCTestCase {
             case .audioProgress(_, let epoch): processed.append(epoch)
             case .response(_, let turn, let text): responses.append((turn, text))
             case .thinking(_, let turn, let text): summaries.append((turn, text))
+            case .parallel(_, _, let work): parallel.append(work)
+            case .planProgress(_, _, let plan, let update): paths.append((plan, update))
             case .inference(_, _, let model): models.append(model)
             case .waitingForSpeech: waits += 1
             case .recognized(_, let turn, let text):
@@ -1253,6 +1258,10 @@ final class SkydiveSessionTests: XCTestCase {
         session.receive(read.reply(.verified("@s:e2 checkbox Header checked")))
         try await until { scene.results == ["Enabled"] }
         XCTAssertEqual(proposals.count, 1)
+        let prediction = scene.parallel.filter { $0.kind == .prediction }
+        XCTAssertEqual(prediction.map(\.state), [.started, .ready, .used])
+        XCTAssertEqual(Set(prediction.map(\.id)).count, 1)
+        XCTAssertEqual(prediction.last?.detail, "desktop_click")
         XCTAssertEqual(scene.calls.count, 2)
         let prompt = try XCTUnwrap(scene.plans.first?.prompt)
         XCTAssertTrue(prompt.contains("Enable the header") && prompt.contains("desktop_click"))
@@ -1936,6 +1945,40 @@ final class SkydiveSessionTests: XCTestCase {
         XCTAssertTrue(scene.transcripts.isEmpty && scene.recognized.isEmpty && scene.calls.isEmpty)
     }
 
+    func testPauseBeforeTheObjectCannotStartPlanningOrActing() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.planReplies = ["Done"]
+        scene.say("我想让你帮我写一封。")
+        try await until { scene.waits == 1 }
+        XCTAssertTrue(scene.calls.isEmpty && scene.plans.isEmpty)
+        scene.say("给团队的通知。")
+        try await until { scene.results == ["Done"] }
+        XCTAssertEqual(scene.plans.map(\.prompt), ["我想让你帮我写一封给团队的通知。"])
+    }
+
+    func testQueuedFragmentsShareOneGoalAndKeepTheFollowingCommandSeparate() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Ready", "Drafted", "Saved",
+        ]
+        scene.say("Check the editor")
+        let read = try await scene.action(0)
+        scene.say("起草一份。")
+        scene.say("项目说明。")
+        scene.say("保存文件。")
+        session.receive(read.reply(.verified("Editor")))
+        try await until { scene.results.count == 3 }
+        XCTAssertEqual(scene.starts, 3)
+        XCTAssertEqual(scene.recognized, scene.transcripts)
+        XCTAssertEqual(Array(scene.plans.suffix(2).map(\.prompt)), ["起草一份项目说明。", "保存文件。"])
+        XCTAssertEqual(Set(scene.recognizedTurns.dropFirst().prefix(2)).count, 1)
+        XCTAssertEqual(Set(scene.recognizedTurns).count, 3)
+    }
+
     func testQueuedSpeechUsesEachPreviousResultAndPreservesClauseBoundaries() async throws {
         let scene = Scene()
         let session = try scene.start(catalog: controlsCatalog)
@@ -2115,12 +2158,12 @@ extension SkydiveSessionTests {
         """#
     }
 
-    private func planPage(_ name: String, _ ref: String) throws -> SkydiveOutcome {
+    private func planPage(_ name: String, _ ref: String, focus: UUID? = nil) throws -> SkydiveOutcome {
         let page = SkydivePlanPage(
             text: "\(ref) button \(name)",
             controls: [
                 .init(ref: ref, role: "button", label: name, states: ["selected"])
-            ], complete: true)
+            ], complete: true, focusID: focus)
         return .verified(String(decoding: try JSONEncoder().encode(page), as: UTF8.self))
     }
 
@@ -2147,16 +2190,145 @@ extension SkydiveSessionTests {
             let read = try await scene.action(2 + index * 2)
             XCTAssertEqual(read.action.planID, lease)
             XCTAssertEqual(read.action.target, "desktop_snapshot")
+            XCTAssertEqual(read.action.planWait?.label, index == 0 ? "Details" : nil)
             let page = try index == 0 ? planPage("Details", "@second:e9") : planPage("Done", "@final:e2")
             session.receive(read.reply(page))
         }
         try await until { scene.results == ["Details shown"] }
         XCTAssertEqual(scene.hostFailures, [false])
         XCTAssertEqual(scene.calls.count, 5)
+        XCTAssertEqual(Set(scene.paths.map(\.id)), [lease])
+        guard case .started(let args) = scene.paths.first?.update else { return XCTFail("Missing plan trace") }
+        XCTAssertTrue(args?.contains("Details") == true)
+        XCTAssertEqual(
+            Array(scene.paths.map(\.update).dropFirst()),
+            [
+                .step(number: 1, operation: "click"), .step(number: 2, operation: "click"),
+                .step(number: 3, operation: "expect"), .finished(failed: false),
+            ])
         let reply = try XCTUnwrap(scene.plans.last?.prompt)
         XCTAssertTrue(reply.contains("3 expect: observed"))
         XCTAssertTrue(reply.contains("@final:e2"))
         XCTAssertFalse(reply.contains("@first:e1"))
+    }
+
+    func testPlanRebindsAfterExpectedFocusChangeAndRejectsStaleEvidence() async throws {
+        for stale in [false, true] {
+            let scene = Scene()
+            let session = try scene.start(catalog: controlsCatalog)
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] }
+            let old = UUID()
+            let fresh = UUID()
+            session.receive(.context(session.id, epoch: 0, value: .init(id: old, app: "Sample", focus: "group")))
+            scene.planReplies = [
+                #"""
+                ACTION {"tool":"desktop_plan","arguments":{"steps":[
+                  {"op":"click","role":"button","label":"Panel","verify":{"role":"button","label":"Details","state":"selected"}},
+                  {"op":"branch","when":{"role":"button","label":"Details","state":"selected"},
+                   "then":[{"op":"click","role":"button","label":"Details"}],"otherwise":[{"op":"yield"}]},
+                  {"op":"yield"}
+                ]}}
+                """#, "Details shown",
+            ]
+            scene.say("Open the details panel")
+            let initial = try await scene.action(0)
+            session.receive(initial.reply(try planPage("Panel", "@first:e1")))
+            let first = try await scene.action(1)
+            session.receive(.context(session.id, epoch: 0, value: nil))
+            session.receive(first.reply(.delivered("ok")))
+            let after = try await scene.action(2)
+            XCTAssertEqual(after.action.planID, initial.action.planID)
+            XCTAssertEqual(after.action.target, "desktop_snapshot")
+            XCTAssertEqual(after.action.planWait?.state, "selected")
+            session.receive(.context(session.id, epoch: 0, value: .init(id: fresh, app: "Sample", focus: "button")))
+            let page = SkydivePlanPage(
+                text: "@next:e2 button Details",
+                controls: [
+                    .init(ref: "@next:e2", role: "button", label: "Details", states: ["selected"])
+                ], complete: true, focusID: stale ? old : fresh, waitMilliseconds: 51)
+            session.receive(after.reply(.verified(String(decoding: try JSONEncoder().encode(page), as: UTF8.self))))
+            if !stale {
+                let second = try await scene.action(3)
+                XCTAssertEqual(second.action.target, "desktop_click")
+                session.receive(second.reply(.delivered("ok")))
+                let final = try await scene.action(4)
+                session.receive(final.reply(try planPage("Done", "@last:e1")))
+            }
+            try await until { !scene.hostFailures.isEmpty }
+            XCTAssertEqual(scene.hostFailures.first, stale)
+            XCTAssertEqual(scene.calls.count, stale ? 3 : 5)
+            if !stale {
+                XCTAssertTrue(scene.plans.last?.prompt.contains("branch: then") == true)
+                XCTAssertTrue(scene.plans.last?.prompt.contains("Yielded at step") == true)
+            }
+        }
+    }
+
+    func testPlanOverlapsReadOnlyPlanningWithoutDispatchingItsSuggestion() async throws {
+        let scene = Scene()
+        scene.observe = { _, _ in #"{"description":""}"# }
+        var prepared = false
+        scene.advice = { input, mode in
+            XCTAssertEqual(mode, .continuation)
+            XCTAssertTrue(input.contains("click button"))
+            XCTAssertFalse(input.contains("Details"))
+            prepared = true
+            return #"{"steps":[{"op":"click","role":"button","state":"selected"}]}"#
+        }
+        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Sample", focus: "group")))
+        scene.planReplies = [dependentSteps, "Ready"]
+        scene.say("Inspect the open panel")
+        let initial = try await scene.action(0)
+        try await until { prepared }
+        session.receive(initial.reply(try planPage("Panel", "@first:e1")))
+        for (index, name) in ["Details", "Done"].enumerated() {
+            let input = try await scene.action(index * 2 + 1)
+            session.receive(input.reply(.delivered("ok")))
+            let receipt = try await scene.action(index * 2 + 2)
+            let focus = UUID()
+            session.receive(.context(session.id, epoch: 0, value: .init(id: focus, app: "Sample", focus: "button")))
+            session.receive(receipt.reply(try planPage(name, "@\(index):e1", focus: focus)))
+        }
+        try await until { scene.results == ["Ready"] }
+        XCTAssertEqual(scene.calls.count, 5)
+        XCTAssertTrue(scene.plans.last?.prompt.contains("Tentative next dependencies") == true)
+    }
+
+    func testUntilCanObserveDelayedControlsWithoutReplayingAnInput() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let focus = UUID()
+        session.receive(.context(session.id, epoch: 0, value: .init(id: focus, app: "Sample", focus: "group")))
+        scene.planReplies = [
+            #"""
+            ACTION {"tool":"desktop_plan","arguments":{"steps":[
+                {"op":"until","role":"row","label":"Preview"},
+                {"op":"branch","when":{"role":"button","label":"Update"},
+                 "then":[{"op":"click","role":"button","label":"Update"}],"otherwise":[{"op":"yield"}]}
+            ]}}
+            """#, "Preview ready",
+        ]
+        scene.say("Check the preview")
+        let first = try await scene.action(0)
+        XCTAssertEqual(first.action.planWait?.timeoutMilliseconds, 2000)
+        session.receive(first.reply(try planPage("Loading", "@first:e1", focus: focus)))
+        let second = try await scene.action(1)
+        XCTAssertEqual(second.action.target, "desktop_snapshot")
+        XCTAssertLessThan(try XCTUnwrap(second.action.planWait?.timeoutMilliseconds), 2000)
+        let page = SkydivePlanPage(
+            text: "@fresh:e1 row Preview", controls: [.init(ref: "@fresh:e1", role: "row", label: "Preview")],
+            complete: true, focusID: focus)
+        session.receive(second.reply(.verified(String(decoding: try JSONEncoder().encode(page), as: UTF8.self))))
+        try await until { !scene.hostFailures.isEmpty }
+        XCTAssertEqual(scene.hostFailures, [false])
+        XCTAssertEqual(scene.calls.count, 2)
+        XCTAssertTrue(scene.plans.last?.prompt.contains("branch: otherwise") == true)
     }
 
     func testPlanNeverContinuesOnUncertainInputOrChangedWindow() async throws {

@@ -11,6 +11,8 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
         package let activity: String?
         package let status: String?
         package let diagnostic: String?
+        /// Display-only JSON. Older records have no argument preview.
+        package let arguments: String?
         package let taskFailed: Bool
         package let milliseconds: Int?
         /// Monotonic offsets since listening started. Nested calls can overlap.
@@ -24,7 +26,8 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
         package init(
             id: UUID, kind: String, text: String, detail: String?, state: String, activity: String?,
             status: String?, diagnostic: String?, taskFailed: Bool, milliseconds: Int?,
-            startOffsetMS: Int? = nil, endOffsetMS: Int? = nil, associatedOffsetMS: Int? = nil, commandID: UUID? = nil
+            startOffsetMS: Int? = nil, endOffsetMS: Int? = nil, associatedOffsetMS: Int? = nil, commandID: UUID? = nil,
+            arguments: String? = nil
         ) {
             self.id = id
             self.kind = kind
@@ -34,6 +37,7 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
             self.activity = activity
             self.status = status
             self.diagnostic = diagnostic
+            self.arguments = arguments
             self.taskFailed = taskFailed
             self.milliseconds = milliseconds
             self.startOffsetMS = startOffsetMS

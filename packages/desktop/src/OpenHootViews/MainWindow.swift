@@ -35,14 +35,15 @@ package enum MainSection: String, CaseIterable, Identifiable {
     }
 }
 
-/// The Experiment directory lists these pages in the main panel.
-package enum ExperimentPage: String, CaseIterable, Identifiable {
-    case skydive
+/// Main-panel routes under Experiment, including pages inside each experiment.
+package enum ExperimentPage: String {
+    case skydive, skydiveHistory, skydiveLearning
 
-    package var id: Self { self }
     var title: String {
         switch self {
         case .skydive: SkydiveSettingsView.title
+        case .skydiveHistory: L10n.text("对话历史", "Chat history")
+        case .skydiveLearning: L10n.text("本地学习", "Local learning")
         }
     }
 }

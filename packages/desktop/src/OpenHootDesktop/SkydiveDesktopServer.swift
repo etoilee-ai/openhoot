@@ -260,6 +260,10 @@ package final class SkydiveDesktopServer {
         guard let input = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             var fields = Self.checked(name, fields: input)
         else { return invalid }
+        var readyAt: Int?
+        if let wait = action.planWait {
+            guard action.planID != nil, name == "desktop_snapshot", wait.isValid else { return invalid }
+        }
         if let id = action.planID {
             guard action.continuousID == nil, action.focusID == nil, action.frameID == nil,
                 action.prefersWorkspace != true, let front = SkydiveLiveFrames.front()
@@ -284,6 +288,16 @@ package final class SkydiveDesktopServer {
                     name != "desktop_type" || previous?.focusedEditor == ref && previous?.editorValue == .empty
                 else { return invalid }
             default: return invalid
+            }
+            if name == "desktop_snapshot" {
+                if let wait = action.planWait {
+                    readyAt = await live.waitForPlan(wait, in: front) {
+                        self.planWindow?.id == id && isCurrent()
+                    }
+                }
+                guard !Task.isCancelled, isCurrent(), planWindow?.id == id,
+                    await live.refreshPlanFocus(in: front), planWindow?.id == id, isCurrent(), !Task.isCancelled
+                else { return .retryableObservation("Plan stopped. Window or focus changed before the observation.") }
             }
         } else {
             planWindow = nil
@@ -433,7 +447,7 @@ package final class SkydiveDesktopServer {
         var focusedEditor = false
         let typing = previous?.focusedEditor.map { references.typing.contains($0) } == true
         if let previous,
-            (typing && observationFocus != nil)
+            (action.planID != nil && !read) || (typing && observationFocus != nil)
                 || (previous.reservation != nil && (!referenced.isEmpty || !read && activation == nil))
         {
             guard let source, sameScope, await live.matches(source), source == observationFocus,
@@ -543,11 +557,16 @@ package final class SkydiveDesktopServer {
                     }
                 }
                 if let id = action.planID, let page = next.planPage {
-                    guard let lease = planWindow, lease.id == id, next.targets?.window == lease.window,
-                        SkydiveLiveFrames.isFront(lease.window), source != nil, source == live.current?.id,
+                    guard let lease = planWindow, lease.id == id,
+                        next.targets?.window == lease.window,
+                        let source, await live.matches(source), planWindow?.id == id,
+                        SkydiveLiveFrames.isFront(lease.window), source == live.current?.id,
                         isCurrent(), !Task.isCancelled
                     else { return .retryableObservation("Plan window changed during the observation.") }
-                    let data = try JSONEncoder().encode(page)
+                    let response = SkydivePlanPage(
+                        text: page.text, controls: page.controls, complete: page.complete, focusID: source,
+                        waitMilliseconds: page.verifiedWait(action.planWait, elapsed: readyAt))
+                    let data = try JSONEncoder().encode(response)
                     guard data.count <= 64 * 1024 else {
                         return .retryableObservation("The control list was too large to bind safely.")
                     }
@@ -714,7 +733,7 @@ package final class SkydiveDesktopServer {
     ) async -> SkydiveOutcome {
         let points = paths.points.map { $0.map { CGPoint(x: $0[0], y: $0[1]) } }
         let began = ContinuousClock.now
-        let finish = client.willCall?("desktop_drag")
+        let finish = client.willCall?("desktop_drag", nil)
         let result = await SkydiveGesturePlayer.play(
             points, durationMS: paths.durationMS, window: window,
             pointer: client.onPointer)

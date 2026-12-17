@@ -1,4 +1,5 @@
 import Foundation
+import OpenHootContracts
 import Synchronization
 import Testing
 
@@ -49,5 +50,117 @@ struct SkydiveLearningPreferencesTests {
         #expect(learning.failed)
         learning.save(Data([7]))
         _ = await learning.load()
+    }
+
+    private func sample() -> SkydiveMemory {
+        let form = SkydiveMemory.Surface(app: 1, build: 2, focus: .textfield, nearby: [.button])
+        let menu = SkydiveMemory.Surface(app: 3, build: 4, focus: .menu, nearby: [.menuitem])
+        var memory = SkydiveMemory()
+        memory.routes = [
+            .init(
+                surface: form,
+                steps: [.init(tool: .type, target: .textfield, evidence: .inputObserved, effect: .textfield)],
+                support: 4, day: 3),
+            .init(
+                surface: menu, steps: [.init(tool: .click, target: .menuitem, evidence: .appeared, effect: .window)],
+                support: 2, day: 1),
+        ]
+        memory.timings = [
+            .init(
+                transition: .init(surface: form, tool: .click, target: .button, next: .window),
+                ticks: 9, repeated: true, day: 2)
+        ]
+        return memory
+    }
+
+    @Test func managementWhileDisabledDeletesOnlySelectedKeysFromTheLatestArchive() async throws {
+        var memory = sample()
+        let bytes = Mutex(try memory.encoded())
+        let resolutions = Mutex(0)
+        let learning = SkydiveLearningPreferences()
+        learning.connect(
+            load: { bytes.withLock { $0 } }, save: { data in bytes.withLock { $0 = data } },
+            clear: { bytes.withLock { $0 = Data() } },
+            resolve: { _ in
+                resolutions.withLock { $0 += 1 }
+                return [1: ("Editor", 2, "1.0"), 3: ("Viewer", 9, "2.0")]
+            })
+        learning.setEnabled(true)
+        _ = await learning.load()
+        #expect(resolutions.withLock { $0 } == 0)
+        learning.setEnabled(false)
+        await learning.refresh()
+        let rows = learning.records
+        try #require(rows.count == 3)
+        #expect(rows.map(\.day) == [3, 2, 1])
+        #expect(rows.map(\.app) == ["Editor", "Editor", "Viewer"])
+        #expect(rows.map(\.version) == ["1.0", "1.0", nil])
+        #expect(rows[0].steps == memory.routes[0].steps && rows[0].support == 4 && rows[0].timing == nil)
+        #expect(rows[1].steps.isEmpty && rows[1].support == nil && rows[1].timing?.ticks == 9)
+
+        // A newer session updates both scores and changes the on-disk order.
+        learning.setEnabled(true)
+        _ = await learning.load()
+        memory.routes.reverse()
+        memory.routes[0].support = 7
+        memory.routes[1].support = 5
+        memory.timings = nil
+        learning.save(try memory.encoded())
+        learning.setEnabled(false)
+        learning.remove([rows[0].id])
+        try await eventually("selective removal") { !learning.busy }
+        #expect(learning.records.map(\.id) == [rows[2].id])
+        #expect(learning.records.first?.support == 7)
+        #expect(learning.records.first?.app == "Viewer")
+        #expect(resolutions.withLock { $0 } == 1)
+        let latest = try SkydiveMemory.decode(bytes.withLock { $0 })
+        #expect(latest.routes == [memory.routes[0]] && latest.timings == nil && latest.salt == memory.salt)
+        learning.clear()
+        try await eventually("management clear") { !learning.busy }
+        #expect(learning.cleared && learning.records.isEmpty && !learning.enabled)
+    }
+
+    @Test func staleSelectionAndReadFailureNeverOverwriteAnotherArchive() async throws {
+        let original = sample()
+        let bytes = Mutex(try original.encoded())
+        let learning = SkydiveLearningPreferences()
+        learning.connect(
+            load: { bytes.withLock { $0 } }, save: { _ in Issue.record("Unexpected write") },
+            clear: { Issue.record("Unexpected clear") })
+        await learning.refresh()
+        let ids = Set(learning.records.map(\.id))
+        bytes.withLock { $0 = Data([0]) }
+        learning.remove(ids)
+        try await eventually("unreadable archive") { !learning.busy }
+        #expect(learning.failed && Set(learning.records.map(\.id)) == ids)
+        await learning.refresh()
+        #expect(learning.failed && Set(learning.records.map(\.id)) == ids)
+
+        let replacement = try sample().encoded()
+        bytes.withLock { $0 = replacement }
+        learning.remove(ids)
+        try await eventually("changed salt") { !learning.busy }
+        #expect(!learning.failed && learning.records.count == 3)
+        #expect(ids.isDisjoint(with: learning.records.map(\.id)))
+    }
+
+    @Test func removingTheLastTimingPreservesRoutesAndRevokesTheOldWriter() async throws {
+        let memory = sample()
+        let initial = try memory.encoded()
+        let bytes = Mutex(initial)
+        let learning = SkydiveLearningPreferences()
+        learning.connect(
+            load: { bytes.withLock { $0 } }, save: { data in bytes.withLock { $0 = data } },
+            clear: { Issue.record("Unexpected clear") })
+        learning.setEnabled(true)
+        _ = await learning.load()
+        await learning.refresh()
+        let timing = try #require(learning.records.first { $0.timing != nil })
+        learning.remove([timing.id])
+        learning.save(initial)
+        let data = try #require(await learning.load())
+        let result = try SkydiveMemory.decode(data)
+        #expect(result.timings == nil && result.routes == memory.routes)
+        #expect(!learning.failed && learning.records.count == 2)
     }
 }

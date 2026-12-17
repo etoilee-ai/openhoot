@@ -5,6 +5,7 @@ import OpenHootContracts
 /// references, coordinates, scripts, jumps, or inferred substitute controls.
 struct SkydivePlan {
     typealias Object = [String: Any]
+    static let untilMilliseconds = 2000
 
     struct Catalog {
         let operations: [String]
@@ -29,7 +30,7 @@ struct SkydivePlan {
             var ops = ["click", "check"].filter { accepts("desktop_" + $0, ref) }
             if bounds, accepts("desktop_type", ["ref_id": "@s:e1", "text": "a"]) { ops.append("type") }
             guard !ops.isEmpty else { return nil }
-            operations = ops + ["expect"]
+            operations = ops + ["expect", "until"]
             canWait =
                 accepts("desktop_wait", ["window_id": "w-1", "text": "a", "timeout": 500])
                 && accepts("desktop_wait", ["text": "a", "timeout": 500])
@@ -47,16 +48,29 @@ struct SkydivePlan {
             func object(_ properties: Object, required: [String]) -> Object {
                 ["type": "object", "properties": properties, "required": required, "additionalProperties": false]
             }
+            let condition = object(selector, required: ["role", "label"])
             var step = selector
-            step["op"] = ["type": "string", "enum": operations] as Object
-            step["unless"] = object(selector, required: ["role", "label"])
+            step["op"] = ["type": "string", "enum": operations + ["yield"]] as Object
             if operations.contains("type") { step["text"] = string }
+            let arm: Object = [
+                "type": "array", "items": object(step, required: ["op"]), "maxItems": 16,
+            ]
+            for key in ["when", "unless", "verify"] { step[key] = condition }
+            step["op"] = ["type": "string", "enum": operations + ["branch", "yield"]] as Object
+            step["then"] = arm
+            step["otherwise"] = arm
             let steps: Object = [
                 "type": "array", "minItems": 1, "maxItems": 16,
-                "items": object(step, required: ["op", "role", "label"]),
+                "items": object(step, required: ["op"]),
             ]
             var description =
-                "Dependent steps in one foreground window. Each uses a fresh unique AX role + exact label and optional state. Skip if unless matches. expect verifies only. Stops on ambiguity or missing evidence."
+                """
+                Run up to 16 dependent steps in the foreground window. Reads first, then waits and rebinds \
+                after each input. Each target needs role + exact label, optional state. expect tests now, \
+                until awaits a state. At top level, when/unless guard a step, verify checks an effect, \
+                branch chooses then or otherwise steps by when. \
+                yield returns the view for replanning. Ambiguity or uncertain delivery stops input.
+                """
             if operations.contains("type") { description += " text only for type into a focused empty field." }
             let function: Object = [
                 "name": "desktop_plan", "description": description,
@@ -71,21 +85,30 @@ struct SkydivePlan {
     }
 
     struct Selector {
-        static let states = ["focused", "selected", "checked", "expanded", "collapsed", "empty"]
+        static let states = SkydivePlanWait.states
         let role: String
         let label: String
         let state: String?
 
         init(_ fields: Object) throws {
-            guard let role = fields["role"] as? String, role.wholeMatch(of: #/[a-zA-Z][a-zA-Z0-9_-]{0,31}/#) != nil,
-                let label = fields["label"] as? String, label.count <= 96,
-                !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                label.rangeOfCharacter(from: .controlCharacters) == nil,
-                fields["state"] == nil || Self.states.contains(fields["state"] as? String ?? "")
+            guard Set(fields.keys).isSubset(of: ["role", "label", "state"]),
+                let role = fields["role"] as? String, let label = fields["label"] as? String,
+                fields["state"] == nil || fields["state"] is String,
+                SkydivePlanWait.validSelector(role: role, label: label, state: fields["state"] as? String)
             else { throw SkydiveTools.Invalid.arguments }
             self.role = role.lowercased()
             self.label = label
             state = fields["state"] as? String
+        }
+
+        func matches(_ page: SkydivePlanPage) throws -> Bool {
+            if try resolve(in: page) != nil { return true }
+            guard page.complete else { throw Stop("Cannot establish absence from partial controls.") }
+            return false
+        }
+
+        func wait(milliseconds: Int) -> SkydivePlanWait {
+            .init(role: role, label: label, state: state, timeoutMilliseconds: milliseconds)
         }
 
         func resolve(in page: SkydivePlanPage, checkingState: Bool = true) throws -> SkydivePlanPage.Control? {
@@ -105,24 +128,28 @@ struct SkydivePlan {
     struct Step {
         let op: String
         let target: Selector
+        let when: Selector?
         let unless: Selector?
+        let effect: Selector?
         let text: String?
 
         init(_ fields: Object, catalog: Catalog) throws {
             let keys: Set<String> = ["label", "role", "state"]
             guard let op = fields["op"] as? String, catalog.operations.contains(op),
-                keys.union(["op", "text", "unless"]).isSuperset(of: fields.keys)
+                keys.union(["op", "text", "when", "unless", "verify"]).isSuperset(of: fields.keys)
             else { throw SkydiveTools.Invalid.arguments }
             self.op = op
-            target = try Selector(fields)
-            if let condition = fields["unless"] {
-                guard let selector = condition as? Object, keys.isSuperset(of: selector.keys) else {
-                    throw SkydiveTools.Invalid.arguments
-                }
-                unless = try Selector(selector)
-            } else {
-                unless = nil
+            target = try Selector(fields.filter { keys.contains($0.key) })
+            func selector(_ key: String) throws -> Selector? {
+                guard let raw = fields[key] else { return nil }
+                guard let object = raw as? Object else { throw SkydiveTools.Invalid.arguments }
+                return try Selector(object)
             }
+            when = try selector("when")
+            unless = try selector("unless")
+            effect = try selector("verify")
+            guard !(when != nil && unless != nil), effect == nil || (op != "expect" && op != "until")
+            else { throw SkydiveTools.Invalid.arguments }
             if op == "type" {
                 guard let value = fields["text"] as? String, (1...4096).contains(value.utf8.count),
                     value.rangeOfCharacter(from: .controlCharacters) == nil
@@ -139,13 +166,24 @@ struct SkydivePlan {
             case input(Data)
         }
 
+        var untilCondition: SkydivePlanWait? {
+            op == "until" ? target.wait(milliseconds: SkydivePlan.untilMilliseconds) : nil
+        }
+
+        func enabled(on page: SkydivePlanPage) throws -> Bool {
+            if let when { return try when.matches(page) }
+            if let unless { return try !unless.matches(page) }
+            return true
+        }
+
         func decide(on page: SkydivePlanPage) throws -> Decision {
-            if let unless {
-                if try unless.resolve(in: page) != nil { return .skipped }
-                guard page.complete else { throw Stop("Cannot establish absence from partial controls.") }
-            }
+            guard try enabled(on: page) else { return .skipped }
             guard let control = try target.resolve(in: page) else { return .missing }
-            if op == "expect" || op == "check" && control.states.contains("checked") { return .satisfied }
+            if op == "expect" || op == "until" { return .satisfied }
+            if op == "check" && control.states.contains("checked") {
+                try verify(on: page)
+                return .satisfied
+            }
             var fields = ["ref_id": control.ref]
             if let text {
                 guard control.states.contains("focused"), control.states.contains("empty") else {
@@ -157,19 +195,97 @@ struct SkydivePlan {
         }
 
         func verify(on page: SkydivePlanPage) throws {
+            if let effect, try effect.resolve(in: page) == nil {
+                throw Stop("Input dispatched. Expected effect not observed. Reassess without replaying it.")
+            }
             guard op == "type" || op == "check" else { return }
             guard let current = try target.resolve(in: page, checkingState: false),
                 current.states.contains(op == "check" ? "checked" : "valueMatched")
             else { throw Stop("Input dispatched. Expected state not verified. Do not replay.") }
         }
+
+        enum Change: String {
+            case disappeared = "target disappeared"
+            case partial = "target outside partial view"
+            case ambiguous = "target now ambiguous"
+            case moved = "target moved"
+            case state = "target state changed"
+            case unchanged = "no visible change"
+            case other = "other controls changed"
+
+            var targetChanged: Bool { self == .moved || self == .state || self == .disappeared }
+        }
+
+        /// Report the observed difference, without claiming that a click caused it.
+        func change(from before: SkydivePlanPage, to after: SkydivePlanPage) -> Change {
+            let matches = after.controls.filter { $0.role == target.role && $0.label == target.label }
+            if matches.isEmpty { return after.complete ? .disappeared : .partial }
+            guard matches.count == 1, let new = matches.first, !new.states.contains("ambiguous"),
+                let old = try? target.resolve(in: before)
+            else { return .ambiguous }
+            if let start = old.center, let end = new.center, start != end { return .moved }
+            if Set(old.states) != Set(new.states) { return .state }
+            return before.sameBindings(as: after) ? .unchanged : .other
+        }
     }
 
-    let steps: [Step]
+    enum Instruction {
+        case step(Step)
+        case branch(Selector, [Instruction], [Instruction])
+        case yield
+
+        var required: Step? {
+            guard case .step(let step) = self, step.when == nil, step.unless == nil else { return nil }
+            return step
+        }
+    }
+
+    /// A look-ahead is only a wake-up hint. Guards and branches must be
+    /// evaluated from the actual result, never by predicting a preferred arm.
+    static func wake(after step: Step, next: Instruction?, milliseconds: Int) -> SkydivePlanWait? {
+        if let effect = step.effect { return effect.wait(milliseconds: milliseconds) }
+        if step.op == "check" {
+            return .init(
+                role: step.target.role, label: step.target.label, state: "checked", timeoutMilliseconds: milliseconds)
+        }
+        guard let next = next?.required, next.op != "expect" else { return nil }
+        if next.op == "type" {
+            return .init(
+                role: next.target.role, label: next.target.label, state: "focused", timeoutMilliseconds: milliseconds)
+        }
+        return next.untilCondition ?? next.target.wait(milliseconds: milliseconds)
+    }
+
+    let steps: [Instruction]
 
     init(_ data: Data, catalog: Catalog) throws {
         guard data.count <= 16_384, let fields = try? JSONSerialization.jsonObject(with: data) as? Object,
             fields.count == 1, let entries = fields["steps"] as? [Object], (1...16).contains(entries.count)
         else { throw SkydiveTools.Invalid.arguments }
-        steps = try entries.map { try Step($0, catalog: catalog) }
+        // Both arms are validated before the first read or input, even an arm that never runs.
+        var remaining = 16
+        func parse(_ entries: [Object], nested: Bool) throws -> [Instruction] {
+            remaining -= entries.count
+            guard remaining >= 0 else { throw SkydiveTools.Invalid.arguments }
+            return try entries.map { fields in
+                switch fields["op"] as? String {
+                case "yield":
+                    guard fields.count == 1 else { throw SkydiveTools.Invalid.arguments }
+                    return .yield
+                case "branch":
+                    guard !nested, Set(fields.keys).isSubset(of: ["op", "when", "then", "otherwise"]),
+                        let condition = fields["when"] as? Object, let yes = fields["then"] as? [Object],
+                        let no = (fields["otherwise"] ?? [Object]()) as? [Object], !yes.isEmpty || !no.isEmpty
+                    else { throw SkydiveTools.Invalid.arguments }
+                    return try .branch(Selector(condition), parse(yes, nested: true), parse(no, nested: true))
+                default:
+                    guard !nested || Set(fields.keys).isDisjoint(with: ["when", "unless", "verify"]) else {
+                        throw SkydiveTools.Invalid.arguments
+                    }
+                    return try .step(Step(fields, catalog: catalog))
+                }
+            }
+        }
+        steps = try parse(entries, nested: false)
     }
 }

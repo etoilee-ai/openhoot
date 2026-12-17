@@ -13,6 +13,7 @@ final class SkydiveRuntime {
     var epoch: UInt64 = 0
     var audio: CaptureAudioSession?
     var command: UUID?
+    var prefetch: UUID?
     var pendingInterruption: SkydivePresentation.Interruption?
     var live: SkydiveLiveTurn?
     var screenshotRequested = false
@@ -30,6 +31,7 @@ final class SkydiveRuntime {
     func revoke(adopting command: UUID? = nil) {
         screenshotRequested = false
         self.command = nil
+        prefetch = nil
         action?.cancel()
         action = nil
         seen.removeAll()
@@ -287,7 +289,7 @@ extension AppController {
         let runtime = skydiveRuntime
         guard let live = runtime.live, runtime.action == nil, runtime.seen.insert(call).inserted else { return }
         let operation = action.target
-        live.begin(operation)
+        live.begin(operation, arguments: action.arguments ?? Data("{}".utf8))
         state.showAction(action, call: call)
         runtime.server.client.onPointer = { [weak runtime] event in
             guard let runtime, runtime.session == id, runtime.command == turn,
@@ -325,12 +327,13 @@ extension AppController {
             }
             runtime.screenshotRequested = true
         }
-        runtime.server.client.willCall = { [weak runtime, chat = state.chat] name in
+        runtime.server.client.willCall = { [weak runtime, chat = state.chat] name, arguments in
             guard runtime?.session == id, runtime?.command == turn,
                 state.activeCall == call, !Task.isCancelled
             else { return { _, _ in } }
             state.showTool(name, call: call)
-            let nested = name != operation ? chat.begin(name) : nil
+            let nested =
+                name != operation ? chat.begin(name, arguments: arguments.flatMap(SkydiveToolArguments.preview)) : nil
             return { [weak runtime] returned, elapsed in
                 guard runtime?.command == turn, state.activeCall == call else { return }
                 let status = returned ? L10n.text("已返回", "Returned") : L10n.text("失败", "Failed")
@@ -412,6 +415,11 @@ extension AppController {
         let state = model.skydive
         let runtime = skydiveRuntime
         switch event {
+        case .parallel(let id, let epoch, let activity) where id == runtime.session && epoch == runtime.epoch:
+            state.chat.parallel(activity)
+        case .planProgress(let id, let command, let plan, let update)
+        where id == runtime.session && command == runtime.command:
+            runtime.live?.updatePlan(plan, update)
         case .memory(let id, let data) where id == runtime.session:
             state.learning.save(data)
         case .codexIssue(let id, let issue)
@@ -438,12 +446,24 @@ extension AppController {
         where id == runtime.session && epoch == runtime.epoch && state.usesCodexObserver && runtime.command == nil:
             // Keep speculative reads out of the active tool slot. A new turn retires
             // the result without cancelling the shared MCP transport.
+            if let previous = runtime.prefetch {
+                state.chat.parallel(.init(id: previous, kind: .prefetch, state: .discarded))
+            }
+            runtime.prefetch = command
+            state.chat.parallel(.init(id: command, kind: .prefetch, state: .started, detail: "desktop_snapshot"))
             Task { [weak self] in
-                guard let self, runtime.session == id, runtime.epoch == epoch, runtime.command == nil,
-                    state.usesCodexObserver,
-                    let text = await runtime.server.prepareControls(command: command, focus: focus),
-                    runtime.session == id, runtime.epoch == epoch, runtime.command == nil, state.usesCodexObserver
+                guard let self, runtime.session == id, runtime.epoch == epoch, runtime.prefetch == command,
+                    state.usesCodexObserver
                 else { return }
+                let result = await runtime.server.prepareControls(command: command, focus: focus)
+                guard runtime.session == id, runtime.epoch == epoch, runtime.prefetch == command
+                else { return }
+                guard let text = result, state.usesCodexObserver else {
+                    state.chat.parallel(.init(id: command, kind: .prefetch, state: .discarded))
+                    runtime.prefetch = nil
+                    return
+                }
+                state.chat.parallel(.init(id: command, kind: .prefetch, state: .ready))
                 client.send(.skydive(.preparedControls(id, epoch: epoch, command: command, text: text)))
             }
         case .transcribed(let id, let epoch, let text) where id == runtime.session && epoch == runtime.epoch:
@@ -455,16 +475,21 @@ extension AppController {
         case .began(let id, let epoch, let command) where id == runtime.session && epoch == runtime.epoch:
             if runtime.command != nil { state.interrupt(.superseded) }
             if state.restoringSpeech { skydiveAudioResumed(id, epoch: epoch) }
+            let prefetch = runtime.prefetch
             runtime.revoke(adopting: state.usesCodexObserver ? command : nil)
             state.resetStatus()
             runtime.command = command
             state.chat.commandID = command
+            if let prefetch {
+                let used = prefetch == command && runtime.server.adoptedPreparedControls
+                state.chat.parallel(.init(id: prefetch, kind: .prefetch, state: used ? .used : .discarded))
+            }
             runtime.live = SkydiveLiveTurn(chat: state.chat)
             state.phase = .understanding
         case .recognized(let id, let command, let text) where id == runtime.session && command == runtime.command:
             state.associateSpeech(text)
             if let context = runtime.server.live.current {
-                runtime.live?.observedApp(context.app, preparedControls: runtime.server.adoptedPreparedControls)
+                runtime.live?.observedApp(context.app)
             }
         case .inference(let id, let command, let model) where id == runtime.session && command == runtime.command:
             state.showInference(model)

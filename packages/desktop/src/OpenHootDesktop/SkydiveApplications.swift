@@ -198,6 +198,28 @@ struct SkydiveApplications {
         _ = await Catalog.shared.lookup(running: [])
     }
 
+    /// Only standard application roots. Do not descend into bundles or scan documents.
+    static func installedURLs() -> [URL] {
+        let roots = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
+        var locations = [URL]()
+        for root in roots {
+            guard
+                let items = FileManager.default.enumerator(
+                    at: URL(fileURLWithPath: root, isDirectory: true),
+                    includingPropertiesForKeys: [.isApplicationKey],
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants])
+            else { continue }
+            for case let item as URL in items {
+                if Task.isCancelled { return [] }
+                if items.level >= 3 { items.skipDescendants() }
+                guard item.pathExtension.lowercased() == "app" else { continue }
+                items.skipDescendants()
+                locations.append(item)
+            }
+        }
+        return locations
+    }
+
     private actor Catalog {
         static let shared = Catalog()
         private var cached: [URL: Candidate] = [:]
@@ -205,23 +227,12 @@ struct SkydiveApplications {
 
         func lookup(running: [URL]) -> [URL: Candidate] {
             if ContinuousClock.now >= expires {
-                let roots = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
                 var apps: [URL: Candidate] = [:]
-                for root in roots {
-                    guard
-                        let items = FileManager.default.enumerator(
-                            at: URL(fileURLWithPath: root, isDirectory: true),
-                            includingPropertiesForKeys: [.isApplicationKey],
-                            options: [.skipsHiddenFiles, .skipsPackageDescendants])
-                    else { continue }
-                    for case let item as URL in items {
-                        if Task.isCancelled { return [:] }
-                        if items.level >= 3 { items.skipDescendants() }
-                        guard item.pathExtension.lowercased() == "app" else { continue }
-                        items.skipDescendants()
-                        if let candidate = Candidate(item) { apps[candidate.url] = candidate }
-                    }
+                for item in installedURLs() {
+                    if Task.isCancelled { return [:] }
+                    if let candidate = Candidate(item) { apps[candidate.url] = candidate }
                 }
+                if Task.isCancelled { return [:] }
                 cached = apps
                 expires = .now + .seconds(30)
             }

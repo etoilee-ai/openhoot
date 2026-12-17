@@ -20,11 +20,18 @@ final class NativeBench {
     private var shown = 0
     private var held = false
     private var final: String?
+    private var requested = 0
     private(set) var times = [Double]()
+    private(set) var intervals = [Double]()
     private(set) var wrong = 0
+    private(set) var early = 0
     private(set) var catalog = Data()
+    var onContext: ((SkydiveScreenContext?) -> Void)?
     var done: Bool { final != nil }
-    var summary: String { final ?? "Incomplete. \(times.count) hits and \(wrong) misses." }
+    var missed: Int { max(0, requested - times.count) }
+    var summary: String {
+        final ?? "Incomplete. \(times.count) correct, \(wrong) wrong (\(early) early), \(missed) missed."
+    }
 
     init(root: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)) {
         let cli = root.appending(path: "output/OpenHoot.app/Contents/MacOS/agent-desktop")
@@ -48,9 +55,10 @@ final class NativeBench {
         return value
     }
 
-    func begin(rounds: Int, seed: UInt64) async throws -> SkydiveScreenContext {
+    func begin(rounds: Int, seed: UInt64, dynamic: Bool = false) async throws -> SkydiveScreenContext {
         guard (1...1000).contains(rounds), reader == nil else { throw Failure.unavailable }
-        child.arguments = ["--rounds", String(rounds), "--seed", String(seed)]
+        requested = rounds
+        child.arguments = ["--rounds", String(rounds), "--seed", String(seed)] + (dynamic ? ["--dynamic"] : [])
         try child.run()
         reader = Task { [weak self, events] in
             do {
@@ -68,8 +76,10 @@ final class NativeBench {
                     case "hit":
                         if event["correct"] as? Bool == true, let ms = event["ms"] as? Double {
                             times.append(ms)
+                            if let interval = event["interval_ms"] as? Double { intervals.append(interval) }
                         } else {
                             wrong += 1
+                            if event["early"] as? Bool == true { early += 1 }
                         }
                     case "done": final = line
                     default: return
@@ -89,7 +99,10 @@ final class NativeBench {
                 self.server.live.stop()
             }
         }
-        server.live.start(session: UUID(), epoch: 0, visual: false) { _ in }
+        server.live.start(session: UUID(), epoch: 0, visual: false) { [weak self] _ in
+            guard let self, let onContext else { return }
+            onContext(context)
+        }
         let data = try await server.discover()
         guard let tools = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             throw Failure.invalidCatalog

@@ -164,6 +164,7 @@ package final class SkydiveChatHistory {
             return term.isEmpty || matches(record.model) || matches(record.effort)
                 || record.entries.contains {
                     matches($0.text) || matches($0.status) || matches($0.detail) || matches($0.diagnostic)
+                        || matches($0.arguments)
                 }
         }
     }

@@ -26,6 +26,20 @@ struct SkydiveExperience {
     mutating func finish(verified: Bool) { learning?.finish(verified: verified) }
     mutating func archive() -> Data? { learning?.archive() }
 
+    func predictedWait(tool: String, target: String, next: String, in context: SkydiveScreenContext) -> Int? {
+        learning?.predictedWait(tool: tool, target: target, next: next, in: context)
+    }
+
+    mutating func recordVerifiedWait(
+        tool: String, target: String, next: String, in context: SkydiveScreenContext, milliseconds: Int
+    ) {
+        learning?.recordVerifiedWait(tool: tool, target: target, next: next, in: context, milliseconds: milliseconds)
+    }
+
+    mutating func invalidateWait(tool: String, target: String, next: String, in context: SkydiveScreenContext) {
+        learning?.invalidateWait(tool: tool, target: target, next: next, in: context)
+    }
+
     private struct Surface: Equatable {
         let app: Int
         let focus: String

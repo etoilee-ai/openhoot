@@ -13,6 +13,8 @@ package final class SkydiveLiveObserver {
     private var catalog: Task<Void, Never>?
     private var nextCatalog = ContinuousClock.Instant.now
     private var focus: SkydiveFocusContext.Info?
+    private var world: SkydiveWorldState?
+    private var interfaceChanged = false
     private var appVersion: String?
     private var activeUntil = ContinuousClock.Instant.now
     private var speechPreview = false
@@ -69,7 +71,19 @@ package final class SkydiveLiveObserver {
             MainActor.assumeIsolated { self?.invalidateFocus(wake: true) }
         }
         monitor = Task { [weak self] in
+            var nextEventSample = ContinuousClock.now
             while !Task.isCancelled, self != nil {
+                // Coalesce notifications from rapid edits and layout animations.
+                // Never lose a change that arrived in the middle of a focus read.
+                let changed = self?.interfaceChanged == true
+                if changed {
+                    if .now < nextEventSample {
+                        try? await Task.sleep(until: nextEventSample, clock: .continuous)
+                    }
+                    guard !Task.isCancelled else { return }
+                    self?.interfaceChanged = false
+                    nextEventSample = .now + .milliseconds(80)
+                }
                 // Publish a cheap focus sample before doing a broader scan.
                 let before = self?.contextID
                 let info = await SkydiveFocusContext.read(includeNearby: false)
@@ -79,13 +93,14 @@ package final class SkydiveLiveObserver {
                 if let prepared, prepared.expires <= .now { self.prepared = nil }
                 publish()
                 let speaking = .now < activeUntil
-                scanNearby(speaking: speaking)
+                scanNearby(speaking: speaking || changed)
                 if visual, let info = focus, info.anchor != nil, !info.secure {
                     frames.start(pid: info.pid)
                     if speechPreview { prepareFrame() }
                 } else {
                     frames.stop()
                 }
+                if interfaceChanged { continue }
                 let timer = Task<Void, Never> { try? await Task.sleep(for: .milliseconds(speaking ? 160 : 360)) }
                 pause = timer
                 await timer.value
@@ -110,14 +125,19 @@ package final class SkydiveLiveObserver {
             let sample = await SkydiveFocusContext.read(includeNearby: true)
             guard let self, !Task.isCancelled, id == contextID else { return }
             scanning = nil
-            guard let sample, focus?.sameFocus(as: sample) == true else {
+            guard let sample, let original = focus?.anchor, let latest = sample.anchor,
+                sample.pid == focus?.pid, CFEqual(original.window, latest.window), !sample.secure
+            else {
                 // A slow tree read may have raced a window or secure-field
                 // change. Reacquire focus instead of reusing the last controls.
                 // Do not enter a tight polling loop on an unresponsive AX app.
                 invalidateFocus(wake: sample?.anchor != nil)
                 return
             }
-            nearby = Nearby(context: id, controls: sample.controls, sampled: .now, roles: sample.controlRoles)
+            // The scan revalidated the new field on the very same window.
+            // Publish the new focus directly, without a spurious nil in between.
+            update(sample)
+            nearby = Nearby(context: contextID, controls: sample.controls, sampled: .now, roles: sample.controlRoles)
             refresh?()
         }
     }
@@ -167,6 +187,18 @@ package final class SkydiveLiveObserver {
 
     private func update(_ info: SkydiveFocusContext.Info?) {
         let safe = info?.secure == false ? info : nil
+        let pid = safe?.anchor == nil ? nil : safe?.pid
+        if world?.pid != pid {
+            world?.stop()
+            interfaceChanged = false
+            world = pid.map { pid in
+                SkydiveWorldState(pid: pid) { [weak self] in
+                    guard let self, world?.pid == pid, !interfaceChanged else { return }
+                    interfaceChanged = true
+                    pause?.cancel()
+                }
+            }
+        }
         if safe?.pid != focus?.pid {
             appVersion = safe.flatMap { current in
                 guard let app = NSRunningApplication(processIdentifier: current.pid),
@@ -193,6 +225,33 @@ package final class SkydiveLiveObserver {
             let latest = await SkydiveFocusContext.read(includeNearby: false)
         else { return false }
         return id == contextID && focus.sameFocus(as: latest)
+    }
+
+    /// Publish an intentional focus transition before the plan's new refs reach the helper.
+    /// An activation or another sample racing this read always wins.
+    func refreshPlanFocus(in window: SkydiveLiveFrames.Window) async -> Bool {
+        let before = contextID
+        guard monitor != nil, let info = await SkydiveFocusContext.read(includeNearby: false),
+            !Task.isCancelled, monitor != nil, !info.secure, info.pid == window.pid,
+            SkydiveLiveFrames.isFront(window)
+        else { return false }
+        if before != contextID { return focus?.sameFocus(as: info) == true }
+        update(info)
+        refresh?()
+        return current != nil
+    }
+
+    func waitForPlan(
+        _ condition: SkydivePlanWait, in window: SkydiveLiveFrames.Window,
+        isCurrent: SkydiveDesktop.CurrentTurn
+    ) async -> Int? {
+        if world == nil, isCurrent() {
+            guard await refreshPlanFocus(in: window) else { return nil }
+        }
+        guard let source = world else { return nil }
+        return await source.wait(condition, in: window, focus: focus) {
+            source === self.world && isCurrent()
+        }
     }
 
     /// A draft can pay the cost of locating and encoding a document, but cannot

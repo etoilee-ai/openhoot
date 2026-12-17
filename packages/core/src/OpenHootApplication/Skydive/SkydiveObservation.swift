@@ -7,12 +7,15 @@ import OpenHootContracts
 final class SkydiveObservation {
     typealias Reader = @MainActor (String, Data?) async throws -> String
     private let read: Reader
+    private let report: SkydiveWorkTrace.Report
     private let settle: Duration
     private let minimumInterval: Duration
     private var nextSurface = ContinuousClock.Instant.now
     private var nextReview = ContinuousClock.Instant.now
     private var surfaceWorker: Task<Void, Never>?
     private var reviewWorker: Task<Void, Never>?
+    private var expiry: Task<Void, Never>?
+    private var surfaceTrace: SkydiveWorkTrace?
     private var debouncingSurface = false
     private var preparingRoles: [String]?
     private var surface: SkydiveScreenContext?
@@ -65,18 +68,26 @@ final class SkydiveObservation {
         let fingerprint: Int
         var preview: Data?
         var assessment: Assessment?
+        var trace: SkydiveWorkTrace?
         var presented = false
         var review: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
     }
     private var criterion: (objective: Objective, text: String)?
     private var goal: Goal? {
         didSet {
-            if oldValue?.generation != goal?.generation { oldValue?.review?.continuation.finish() }
+            if oldValue?.generation != goal?.generation {
+                oldValue?.trace?.update(.discarded)
+                oldValue?.review?.continuation.finish()
+            }
         }
     }
     private var interpreted: UUID?
 
-    init(settle: Duration = .milliseconds(300), minimumInterval: Duration = .seconds(4), read: @escaping Reader) {
+    init(
+        settle: Duration = .milliseconds(300), minimumInterval: Duration = .seconds(4),
+        report: @escaping SkydiveWorkTrace.Report = { _ in }, read: @escaping Reader
+    ) {
+        self.report = report
         self.read = read
         self.settle = settle
         self.minimumInterval = minimumInterval
@@ -112,6 +123,10 @@ final class SkydiveObservation {
         guard latest != surface || (expired && latest != nil) else { return }
         surface = latest
         revision = UUID()
+        expiry?.cancel()
+        expiry = nil
+        surfaceTrace?.update(.discarded)
+        surfaceTrace = nil
         preparingRoles = nil
         summary = nil
         published = nil
@@ -164,13 +179,15 @@ final class SkydiveObservation {
             goal?.presented == false
         else { return nil }
         goal?.presented = true
+        goal?.trace?.update(.used, detail: value.verdict.rawValue)
         return value.prompt
     }
 
     func takeAssessment(turn: UUID) -> Assessment? {
-        guard freshUntil > .now, goal?.objective.turn == turn else { return nil }
-        defer { goal?.assessment = nil }
-        return goal?.assessment
+        guard freshUntil > .now, goal?.objective.turn == turn, let assessment = goal?.assessment else { return nil }
+        goal?.assessment = nil
+        goal?.trace?.update(.used, detail: assessment.verdict.rawValue)
+        return assessment
     }
 
     /// Only a proposed finish can wait, and only for the current image already being read.
@@ -206,6 +223,29 @@ final class SkydiveObservation {
         let description: String
     }
 
+    /// A single deadline follows freshness extensions even when no further speech arrives.
+    private func observe(_ input: String, preview: Data?, trace: SkydiveWorkTrace) async -> String? {
+        if expiry == nil {
+            expiry = Task { [weak self] in
+                while let deadline = self?.freshUntil {
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    guard freshUntil <= .now else { continue }
+                    surfaceTrace?.update(.discarded)
+                    goal?.trace?.update(.discarded)
+                    expiry = nil
+                    return
+                }
+            }
+        }
+        do {
+            return try await read(input, preview)
+        } catch {
+            trace.update(Task.isCancelled || error is CancellationError || freshUntil <= .now ? .discarded : .failed)
+            return nil
+        }
+    }
+
     private func describeLatest() async {
         defer {
             if !Task.isCancelled {
@@ -226,11 +266,24 @@ final class SkydiveObservation {
                 interpreted = generation
                 guard let input = Self.observation(current, summary: nil, preparing: preparingRoles) else { return }
                 nextSurface = .now + minimumInterval
-                let output = try await read(input, nil)
-                guard !Task.isCancelled, generation == revision, freshUntil > .now else { continue }
-                let parsed = try JSONDecoder().decode(Description.self, from: Data(output.utf8))
+                let trace = SkydiveWorkTrace(.surface, detail: current.app, report: report)
+                surfaceTrace = trace
+                guard let output = await observe(input, preview: nil, trace: trace) else { continue }
+                guard !Task.isCancelled, generation == revision, freshUntil > .now else {
+                    trace.update(.discarded)
+                    continue
+                }
+                guard let parsed = try? JSONDecoder().decode(Description.self, from: Data(output.utf8)) else {
+                    trace.update(.failed)
+                    continue
+                }
                 let text = parsed.description.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty, text.count <= 320, !text.utf8.contains(0) { summary = text }
+                guard !text.isEmpty, text.count <= 320, !text.utf8.contains(0) else {
+                    trace.update(.failed)
+                    continue
+                }
+                summary = text
+                trace.update(.ready)
             } catch {
                 if Task.isCancelled { return }
             }
@@ -245,7 +298,7 @@ final class SkydiveObservation {
             do {
                 try await Task.sleep(until: nextReview, clock: .continuous)
                 try Task.checkCancellation()
-                guard freshUntil > .now, surface != nil, let target = goal?.generation,
+                guard freshUntil > .now, let current = surface, let target = goal?.generation,
                     let objective = goal?.objective, let preview = goal?.preview
                 else { return }
                 goal?.preview = nil
@@ -261,13 +314,23 @@ final class SkydiveObservation {
                 content["priorCriterion"] = criterion?.text
                 let payload = try JSONSerialization.data(withJSONObject: content, options: [.sortedKeys])
                 nextReview = .now + minimumInterval
-                let output = try await read(String(decoding: payload, as: UTF8.self), preview)
-                guard !Task.isCancelled, target == goal?.generation, freshUntil > .now,
-                    let result = try Assessment.parse(output)
+                let trace = SkydiveWorkTrace(.review, detail: current.app, report: report)
+                goal?.trace = trace
+                guard
+                    let output = await observe(String(decoding: payload, as: UTF8.self), preview: preview, trace: trace)
                 else { continue }
+                guard !Task.isCancelled, target == goal?.generation, freshUntil > .now else {
+                    trace.update(.discarded)
+                    continue
+                }
+                guard let result = try? Assessment.parse(output) else {
+                    trace.update(.failed)
+                    continue
+                }
                 // Keep the original standard across actions, even as the verdict changes.
                 if criterion == nil, !result.criterion.isEmpty { criterion = (objective, result.criterion) }
                 goal?.assessment = result
+                trace.update(.ready, detail: result.verdict.rawValue)
             } catch {
                 if Task.isCancelled { return }
             }
@@ -308,6 +371,7 @@ final class SkydiveObservation {
         }
         guard update.utf8.count <= budget else { return nil }
         published = input
+        if summary != nil { surfaceTrace?.update(.used) }
         return update
     }
 }

@@ -8,6 +8,54 @@ import Testing
 
 @MainActor
 struct SkydiveChatHistoryTests {
+    @Test func selectedPlanPathPersistsSeparatelyFromNestedCallsAndParallelHints() throws {
+        let chat = SkydiveLiveChat()
+        chat.startArchive()
+        let live = SkydiveLiveTurn(chat: chat)
+        let id = UUID()
+        live.updatePlan(id, .started(arguments: #"{"steps":[]}"#))
+        live.updatePlan(id, .step(number: 1, operation: "branch → otherwise"))
+        live.begin("desktop_snapshot", arguments: Data("{}".utf8))
+        let advice = UUID()
+        chat.parallel(.init(id: advice, kind: .continuation, state: .started, detail: "desktop_plan"))
+        chat.parallel(.init(id: advice, kind: .continuation, state: .ready, milliseconds: 65))
+        live.completeAction(.verified("private labels"))
+        live.updatePlan(id, .step(number: 2, operation: "click"))
+        live.updatePlan(id, .step(number: 2, operation: "click → skip"))
+        live.updatePlan(id, .finished(failed: false))
+        let restored = chat.finishArchive().map(SkydiveLiveChat.Entry.init(record:))
+        try #require(restored.count == 3)
+        #expect(restored[0].text == "desktop_plan" && restored[0].state == .completed)
+        #expect(restored[0].diagnostic == "1. branch → otherwise\n2. click → skip")
+        #expect(restored[1].state == .observed && restored[1].arguments == "{}")
+        #expect(restored[2].state == .noResult && restored[2].detail == "desktop_plan")
+        #expect(restored[2].milliseconds == 65)
+    }
+
+    @Test func toolPreviewsRoundTripWithLateArgumentsAndOlderRows() throws {
+        let chat = SkydiveLiveChat()
+        chat.startArchive()
+        let turn = SkydiveLiveTurn(chat: chat)
+        turn.begin("desktop_click", arguments: Data(#"{"ref_id":"@s3:e2","token":"hidden-value"}"#.utf8))
+        turn.completeAction(.delivered("private result"))
+        let id = UUID()
+        turn.update(.init(id: id, tool: .search, state: .started))
+        let query = SkydiveToolArguments.preview(.search, value: "release notes")
+        turn.update(.init(id: id, tool: .search, state: .returned, arguments: query))
+        turn.begin("desktop_snapshot")
+        turn.completeAction(.verified("private observation"))
+        let bytes = try JSONEncoder().encode(chat.finishArchive())
+        let decoded = try JSONDecoder().decode([SkydiveChatRecord.Row].self, from: bytes)
+        let entries = decoded.map(SkydiveLiveChat.Entry.init(record:))
+        try #require(entries.count == 3)
+        #expect(entries[0].arguments?.contains("@s3:e2") == true)
+        #expect(entries[1].arguments?.contains("release notes") == true)
+        #expect(entries[2].arguments == nil)
+        let text = String(decoding: bytes, as: UTF8.self)
+        #expect(
+            !text.contains("hidden-value") && !text.contains("private result") && !text.contains("private observation"))
+    }
+
     @Test func archiveSurvivesViewportEvictionAndRelaunchWithoutExecuting() async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let suite = "openhoot.history.\(UUID())"
@@ -31,7 +79,7 @@ struct SkydiveChatHistoryTests {
         state.chat.commandID = command
         state.associateSpeech("核对一份文档")
         let live = SkydiveLiveTurn(chat: state.chat)
-        live.begin("desktop_click")
+        live.begin("desktop_click", arguments: Data(#"{"ref_id":"@s6:e8"}"#.utf8))
         live.completeAction(.retryableObservation("RAW_PRIVATE_VALUE"))
         for _ in 0..<205 {
             live.begin("desktop_snapshot")
@@ -67,6 +115,7 @@ struct SkydiveChatHistoryTests {
         #expect(restored.history.matching("核对").first == item)
         #expect(restored.history.matching("updated").first == item)
         #expect(restored.history.matching("CLICK").first == item)
+        #expect(restored.history.matching("@s6:e8").first == item)
         #expect(restored.history.matching("RAW_AX_TREE").isEmpty)
         #expect(restored.history.entries(for: item)[1].state == .notExecuted)
         #expect(!restored.active && restored.chat.entries.isEmpty)

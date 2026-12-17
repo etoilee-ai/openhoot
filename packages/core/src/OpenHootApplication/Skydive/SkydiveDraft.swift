@@ -16,10 +16,12 @@ final class SkydiveDraft {
     private let mailbox: AsyncStream<SkydiveProposal>.Continuation
     private let prediction: Task<Void, Never>
     private let timeout: Task<Void, Never>
+    private let trace: SkydiveWorkTrace
 
     init(
         words: String, surface: SkydiveScreenContext, snapshot: SkydivePerception.Snapshot,
-        input: String, slot: SkydiveSpeechSlot? = nil, predict: @escaping Predictor
+        input: String, slot: SkydiveSpeechSlot? = nil, report: @escaping SkydiveWorkTrace.Report = { _ in },
+        predict: @escaping Predictor
     ) {
         self.words = words
         self.slot = slot
@@ -28,19 +30,35 @@ final class SkydiveDraft {
         // An old observation never gets a fresh lifetime by starting inference.
         expires = snapshot.expires
         (responses, mailbox) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
-        prediction = Task { [mailbox] in
+        trace = SkydiveWorkTrace(.prediction, detail: surface.app, report: report)
+        prediction = Task { [mailbox, trace] in
             defer { mailbox.finish() }
-            guard !Task.isCancelled, let proposal = try? await predict(input), !Task.isCancelled else { return }
-            mailbox.yield(proposal)
+            guard !Task.isCancelled else { return }
+            do {
+                guard let proposal = try await predict(input), !Task.isCancelled else {
+                    trace.update(.discarded)
+                    return
+                }
+                trace.update(.ready)
+                mailbox.yield(proposal)
+            } catch {
+                trace.update(Task.isCancelled ? .discarded : .failed)
+            }
         }
-        timeout = Task { [mailbox, prediction, expires] in
+        timeout = Task { [mailbox, prediction, expires, trace] in
             do { try await Task.sleep(until: expires, clock: .continuous) } catch { return }
+            trace.update(.discarded)
             mailbox.finish()
             prediction.cancel()
         }
     }
 
+    func adopt(_ tool: String) {
+        trace.update(.used, detail: tool)
+    }
+
     func discard() {
+        trace.update(.discarded)
         timeout.cancel()
         mailbox.finish()
         prediction.cancel()

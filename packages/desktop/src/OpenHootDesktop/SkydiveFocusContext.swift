@@ -107,10 +107,12 @@ package enum SkydiveFocusContext {
     /// Only query names for actionable roles. Text, rows, descriptions of editors
     /// and accessibility values can contain the user's document or chat history.
     struct Role {
+        let nativeName: String
         let kind: String
         let secure: Bool
         let hidden: Bool
         init(_ role: String, subrole: String? = nil, protected: Bool = false, hidden: Bool = false) {
+            nativeName = (role.hasPrefix("AX") ? String(role.dropFirst(2)) : role).lowercased()
             let tags = (role + " " + (subrole ?? "")).lowercased()
             secure = protected || tags.contains("secure") || tags.contains("password")
             self.hidden = hidden
@@ -147,7 +149,7 @@ package enum SkydiveFocusContext {
         return (field as! AXUIElement)
     }
 
-    private struct Reader: Sendable {
+    struct Reader: Sendable {
         let app: Info
         let deadline: ContinuousClock.Instant
 
@@ -192,10 +194,10 @@ package enum SkydiveFocusContext {
             return fields.lazy.compactMap { Info.brief($0 as? String) }.first
         }
 
-        func children(_ node: AXUIElement) -> [AXUIElement] {
+        func children(_ node: AXUIElement, limit: Int = 12) -> [AXUIElement] {
             var children: CFArray?
             guard prepare(node),
-                AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, 12, &children) == .success,
+                AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, limit, &children) == .success,
                 let children = children as? [AnyObject]
             else { return [] }
             return children.compactMap(element)
@@ -223,7 +225,7 @@ package enum SkydiveFocusContext {
             return nearby
         }
 
-        func read(includeNearby: Bool) -> Info? {
+        func read(includeNearby: Bool, resampleFocus: Bool = true) -> Info? {
             let origin = AXUIElementCreateApplication(app.pid)
             let keys = [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]
             guard let start = attributes(origin, keys), let window = element(start[0]),
@@ -240,8 +242,16 @@ package enum SkydiveFocusContext {
             let nearby = includeNearby ? scan.nearbyLabels(window: window, focused: focused) : []
             guard let end = attributes(origin, keys) else { return app }
             guard CFEqual(window, end[0]),
-                let current = SkydiveFocusContext.focusedElement(in: origin, batched: end[1]), CFEqual(focused, current)
+                let current = SkydiveFocusContext.focusedElement(in: origin, batched: end[1])
             else { return nil }
+            // An intentional focus transfer can land during the tree scan.
+            // Discard old labels and sample the new field within the original deadline.
+            if !CFEqual(focused, current) {
+                guard resampleFocus, let fresh = read(includeNearby: false, resampleFocus: false),
+                    let anchor = fresh.anchor, CFEqual(window, anchor.window)
+                else { return nil }
+                return fresh
+            }
             guard let latest = role(focused), .now <= deadline else { return app }
             var result = Info(
                 pid: app.pid, app: app.app, bundle: app.bundle, title: title,

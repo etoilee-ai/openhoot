@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import OpenHootContracts
 
@@ -9,6 +8,7 @@ struct SkydiveLearning {
     typealias Role = SkydiveMemory.Role
     typealias Step = SkydiveMemory.Step
     typealias Tool = SkydiveMemory.Tool
+    typealias Transition = SkydiveMemory.Transition
 
     private struct Action {
         let surface: Surface
@@ -25,6 +25,7 @@ struct SkydiveLearning {
     private var memory: SkydiveMemory
     private var dirty = false
     private var observations: [(action: Action, step: Step)] = []
+    private var measured = [Transition: Int]()
     private var pending: Pending?
     private var scope: UUID?
     private var bindings = [Int: Role]()
@@ -36,21 +37,79 @@ struct SkydiveLearning {
         self.today = today
     }
 
-    private func digest(_ value: String) -> UInt64 {
-        var hash = SHA256()
-        withUnsafeBytes(of: memory.salt.uuid) { hash.update(bufferPointer: $0) }
-        hash.update(data: Data(value.utf8))
-        return hash.finalize().prefix(8).reduce(0) { ($0 << 8) | UInt64($1) }
-    }
-
     private func surface(_ context: SkydiveScreenContext) -> Surface? {
         guard let app = context.bundle, !app.isEmpty, let build = context.appVersion, !build.isEmpty,
             let raw = context.focus?.split(separator: " ").first, let focus = SkydiveExperience.role(raw)
         else { return nil }
         let nearby = (context.controlRoles ?? []).prefix(10).compactMap { SkydiveExperience.role($0[...]) }
         return .init(
-            app: digest(app), build: digest(build), focus: focus,
+            app: memory.digest(app), build: memory.digest(build), focus: focus,
             nearby: Set(nearby).sorted { $0.rawValue < $1.rawValue })
+    }
+
+    private func transition(
+        _ tool: String, _ target: String, _ next: String, _ context: SkydiveScreenContext
+    ) -> Transition? {
+        guard let tool = Tool(rawValue: tool), let target = SkydiveExperience.role(target[...]),
+            let next = SkydiveExperience.role(next[...]), let surface = surface(context)
+        else { return nil }
+        return Transition(surface: surface, tool: tool, target: target, next: next)
+    }
+
+    /// A timeout, never a delay. Require two independent successful commands
+    /// and leave a quarter of the predicted interval plus 40 ms for jitter.
+    func predictedWait(tool: String, target: String, next: String, in context: SkydiveScreenContext) -> Int? {
+        guard let timings = memory.timings, let key = transition(tool, target, next, context),
+            let estimate = timings.first(where: { $0.transition == key }), estimate.repeated,
+            (0..<30).contains(today() - estimate.day)
+        else { return nil }
+        return min(1500, max(100, estimate.ticks * 25 + 40))
+    }
+
+    /// The caller has observed a newly satisfied condition on the same window.
+    /// Multiple matching steps in one command contribute just one sample.
+    mutating func recordVerifiedWait(
+        tool: String, target: String, next: String, in context: SkydiveScreenContext, milliseconds: Int
+    ) {
+        guard (0...2000).contains(milliseconds), let key = transition(tool, target, next, context),
+            measured.count < SkydiveMemory.maximumTimings || measured[key] != nil
+        else { return }
+        let ticks = max(1, (milliseconds + 19) / 20)
+        measured[key] = max(ticks, measured[key] ?? 0)
+    }
+
+    /// A missed deadline invalidates the estimate, not the route. The next
+    /// observation starts with the normal budget instead of that short timeout.
+    mutating func invalidateWait(tool: String, target: String, next: String, in context: SkydiveScreenContext) {
+        guard let key = transition(tool, target, next, context) else { return }
+        measured[key] = nil
+        guard let index = memory.timings?.firstIndex(where: { $0.transition == key }) else { return }
+        memory.timings?.remove(at: index)
+        if memory.timings?.isEmpty == true { memory.timings = nil }
+        dirty = true
+    }
+
+    private mutating func finishTimings(verified: Bool, day: Int) {
+        var entries = memory.timings ?? []
+        entries.removeAll { !(0..<30).contains(day - $0.day) }
+        if entries.count != (memory.timings?.count ?? 0) { dirty = true }
+        if verified {
+            for (key, ticks) in measured {
+                let previous = entries.first { $0.transition == key }
+                entries.removeAll {
+                    let surface = $0.transition.surface
+                    return $0.transition == key
+                        || (surface.app == key.surface.app && surface.build != key.surface.build)
+                }
+                // Follow slower transitions immediately. Let an isolated slow
+                // event decay across subsequent verified observations.
+                let estimate = max(ticks, (previous?.ticks ?? 0) * 4 / 5)
+                entries.append(.init(transition: key, ticks: estimate, repeated: previous != nil, day: day))
+                if entries.count > SkydiveMemory.maximumTimings { entries.removeFirst() }
+                dirty = true
+            }
+        }
+        memory.timings = entries.isEmpty ? nil : entries
     }
 
     /// Index roles only. An input consumes the mapping, as does a new observation.
@@ -156,6 +215,7 @@ struct SkydiveLearning {
     }
 
     mutating func reset() {
+        measured.removeAll(keepingCapacity: true)
         bindings.removeAll()
         scope = nil
         roles = nil
@@ -200,6 +260,7 @@ struct SkydiveLearning {
     mutating func finish(verified: Bool) {
         defer { reset() }
         let day = today()
+        finishTimings(verified: verified, day: day)
         let count = memory.routes.count
         memory.routes.removeAll { Self.support($0, on: day) == 0 }
         if count != memory.routes.count { dirty = true }

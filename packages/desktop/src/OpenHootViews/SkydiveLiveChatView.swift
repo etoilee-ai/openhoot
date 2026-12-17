@@ -1,3 +1,4 @@
+import OpenHootContracts
 import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
@@ -9,7 +10,7 @@ struct SkydiveLiveChatView: View {
     var body: some View {
         if session.active && session.phase != .preparing {
             Group {
-                if session.chat.entries.isEmpty {
+                if session.chat.entries.isEmpty && !session.isThinking {
                     VStack(spacing: 14) {
                         Image(systemName: "waveform").font(.system(size: 24, weight: .medium))
                             .foregroundStyle(MainTheme.accent)
@@ -21,7 +22,7 @@ struct SkydiveLiveChatView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    Conversation(chat: session.chat)
+                    Conversation(session: session)
                 }
             }
             .font(.system(size: 14)).foregroundStyle(MainTheme.text)
@@ -46,21 +47,42 @@ struct SkydiveChatFollow {
 /// History shares the message and tool rows. Only the live view follows new speech.
 struct SkydiveConversationRows: View {
     let entries: [SkydiveLiveChat.Entry]
+    @State private var selectedTool: SkydiveLiveChat.Entry?
 
-    /// Boundaries depend only on immutable kinds. Streaming text invalidates a single message.
+    /// Keep event order even if a new utterance arrives before the previous reply.
     private struct Block: Identifiable {
         let id: UUID
         let first: SkydiveLiveChat.Entry
+        let earlierRequest: SkydiveLiveChat.Entry?
         var steps: [SkydiveLiveChat.Entry] = []
+        var parallel: [SkydiveLiveChat.Entry] = []
+        var isWork: Bool { !steps.isEmpty || !parallel.isEmpty }
     }
 
     private var blocks: [Block] {
         var result: [Block] = []
+        var requests: [UUID: SkydiveLiveChat.Entry] = [:]
+        var latestCommand: UUID?
         for entry in entries {
-            if entry.kind != .step || result.last?.first.kind != .step {
-                result.append(Block(id: entry.id, first: entry))
+            let command = entry.commandID
+            if entry.kind == .user {
+                // A queued utterance has no owner until the helper acknowledges it.
+                latestCommand = command
+                if let command { requests[command] = entry }
+            }
+            // Interleaved observations share the command's space, never its step count or outcome.
+            let work = entry.kind == .step || entry.kind == .parallel
+            if !work || result.last?.isWork != true || result.last?.first.commandID != command {
+                var earlierRequest: SkydiveLiveChat.Entry?
+                if let command, command != latestCommand,
+                    work || (entry.kind == .assistant && entry.state != .noResult)
+                {
+                    earlierRequest = requests[command]
+                }
+                result.append(Block(id: entry.id, first: entry, earlierRequest: earlierRequest))
             }
             if entry.kind == .step { result[result.count - 1].steps.append(entry) }
+            if entry.kind == .parallel { result[result.count - 1].parallel.append(entry) }
         }
         return result
     }
@@ -68,21 +90,87 @@ struct SkydiveConversationRows: View {
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 18) {
             ForEach(blocks) { block in
-                if block.steps.isEmpty {
-                    ConversationMessage(entry: block.first)
-                } else {
-                    SkydiveConversationSteps(steps: block.steps)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let request = block.earlierRequest {
+                        Text(verbatim: L10n.text("先前指令「\(request.text)」", "Earlier request “\(request.text)”"))
+                            .font(.caption).foregroundStyle(MainTheme.muted)
+                            .lineLimit(1).truncationMode(.middle).help(request.text).textSelection(.enabled)
+                            .accessibilityIdentifier("skydive.chat.source.\(block.id)")
+                    }
+                    if !block.isWork { ConversationMessage(entry: block.first) }
+                    if block.first.kind == .parallel { SkydiveParallelWork(entries: block.parallel) }
+                    if !block.steps.isEmpty {
+                        SkydiveConversationSteps(steps: block.steps) { selectedTool = $0 }
+                    }
+                    if block.first.kind == .step && !block.parallel.isEmpty {
+                        SkydiveParallelWork(entries: block.parallel)
+                    }
                 }
             }
         }
         .frame(maxWidth: 880, alignment: .leading)
         .padding(.horizontal, 8).padding(.vertical, 16)
         .frame(maxWidth: .infinity)
+        // A completed group can collapse while its live tool is still being inspected.
+        .sheet(item: $selectedTool) { SkydiveToolDetails(entry: $0) }
+    }
+}
+
+/// Keep running work in view even if newer observations have already finished.
+struct SkydiveParallelWork: View {
+    let entries: [SkydiveLiveChat.Entry]
+    @State private var expanded = false
+
+    var body: some View {
+        let earlier = Set(entries.filter { $0.state != .running }.dropLast(2).map(\.id))
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(L10n.text("并行", "Parallel")).font(.caption.weight(.medium))
+                .textSelection(.enabled).foregroundStyle(MainTheme.accent)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(MainTheme.accentSoft, in: RoundedRectangle(cornerRadius: 5)).fixedSize()
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(expanded ? entries : entries.filter { !earlier.contains($0.id) }) { entry in
+                    if let detail = entry.detail, !detail.isEmpty {
+                        let description = Text(verbatim: detail).textSelection(.enabled).help(detail)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                stepTitle(entry)
+                                description
+                            }.fixedSize(horizontal: true, vertical: false)
+                            VStack(alignment: .leading, spacing: 2) {
+                                stepTitle(entry)
+                                description.lineLimit(2).padding(.leading, 22)
+                            }
+                        }
+                    } else {
+                        stepTitle(entry)
+                    }
+                }
+                if !earlier.isEmpty {
+                    Button {
+                        expanded.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.caption2).accessibilityHidden(true)
+                            Text(
+                                expanded
+                                    ? L10n.text("收起", "Show less")
+                                    : L10n.text("展开更早的 \(earlier.count) 项", "Show \(earlier.count) more"))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("skydive.chat.parallel.more")
+                }
+            }
+        }
+        .font(.system(size: 12)).foregroundStyle(MainTheme.muted)
+        .padding(.vertical, 3)
     }
 }
 
 private struct Conversation: View {
-    let chat: SkydiveLiveChat
+    let session: SkydivePresentation
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var follow = SkydiveChatFollow()
     @State private var reading = false
@@ -93,38 +181,60 @@ private struct Conversation: View {
     }
 
     var body: some View {
-        ScrollView { SkydiveConversationRows(entries: chat.entries) }
-            .accessibilityLabel(L10n.text("实时对话", "Live chat"))
-            .scrollBounceBehavior(.basedOnSize)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .scrollPosition($position)
-            .onScrollPhaseChange { _, phase in
-                reading = phase == .tracking || phase == .interacting || phase == .decelerating
+        ScrollView {
+            SkydiveConversationRows(entries: session.chat.entries)
+            LiveProgress(session: session)
+        }
+        .accessibilityLabel(L10n.text("实时对话", "Live chat"))
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .scrollPosition($position)
+        .onScrollPhaseChange { _, phase in
+            reading = phase == .tracking || phase == .interacting || phase == .decelerating
+        }
+        // Only follow a change in line height. A reader looking back controls their own position.
+        .onScrollGeometryChange(for: Layout.self) { geometry in
+            Layout(
+                height: geometry.contentSize.height,
+                atBottom: geometry.visibleRect.maxY >= geometry.contentSize.height - 6)
+        } action: { old, new in
+            if follow.shouldScroll(
+                atBottom: new.atBottom, reading: reading, heightChanged: new.height != old.height)
+            {
+                position.scrollTo(edge: .bottom)
             }
-            // Only follow a change in line height. A reader looking back controls their own position.
-            .onScrollGeometryChange(for: Layout.self) { geometry in
-                Layout(
-                    height: geometry.contentSize.height,
-                    atBottom: geometry.visibleRect.maxY >= geometry.contentSize.height - 6)
-            } action: { old, new in
-                if follow.shouldScroll(
-                    atBottom: new.atBottom, reading: reading, heightChanged: new.height != old.height)
-                {
+        }
+        .overlay(alignment: .bottom) {
+            if !follow.following {
+                Button {
+                    follow = SkydiveChatFollow()
                     position.scrollTo(edge: .bottom)
+                } label: {
+                    Label(L10n.text("回到最新", "Jump to latest"), systemImage: "arrow.down")
                 }
+                .buttonStyle(MainButtonStyle()).padding(.bottom, 10)
+                .accessibilityIdentifier("skydive.chat.latest")
             }
-            .overlay(alignment: .bottom) {
-                if !follow.following {
-                    Button {
-                        follow = SkydiveChatFollow()
-                        position.scrollTo(edge: .bottom)
-                    } label: {
-                        Label(L10n.text("回到最新", "Jump to latest"), systemImage: "arrow.down")
-                    }
-                    .buttonStyle(MainButtonStyle()).padding(.bottom, 10)
-                    .accessibilityIdentifier("skydive.chat.latest")
-                }
+        }
+    }
+}
+
+/// Only show Codex's current public progress summary. It is never a chat or archive row.
+private struct LiveProgress: View {
+    let session: SkydivePresentation
+
+    var body: some View {
+        if session.isThinking, let summary = session.streamedCaption {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(L10n.text("思考中", "Thinking"), systemImage: "ellipsis.bubble")
+                    .fixedSize().foregroundStyle(MainTheme.accent)
+                Text(verbatim: summary).lineLimit(3).truncationMode(.head).textSelection(.enabled)
             }
+            .font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
+            .frame(maxWidth: 880, alignment: .leading)
+            .padding(.horizontal, 8).padding(.bottom, 16)
+            .accessibilityIdentifier("skydive.chat.progress")
+        }
     }
 }
 
@@ -185,8 +295,8 @@ private struct ConversationMessage: View {
 /// Each run of steps can be inspected independently, even while later replies stream.
 struct SkydiveConversationSteps: View {
     let steps: [SkydiveLiveChat.Entry]
+    var inspect: (SkydiveLiveChat.Entry) -> Void = { _ in }
     @State private var expanded: Bool?
-    @State private var diagnostics = Set<UUID>()
 
     var state: SkydiveLiveChat.Entry.State {
         if steps.contains(where: \.taskFailed) { return .failed }
@@ -278,67 +388,119 @@ struct SkydiveConversationSteps: View {
 
     @ViewBuilder
     private func step(_ entry: SkydiveLiveChat.Entry) -> some View {
-        if let diagnostic = entry.diagnostic {
-            let visible = diagnostics.contains(entry.id)
-            Button {
-                if visible { diagnostics.remove(entry.id) } else { diagnostics.insert(entry.id) }
-            } label: {
-                HStack(spacing: 7) {
-                    stepTitle(entry)
-                    Image(systemName: visible ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .medium)).accessibilityHidden(true)
-                }.contentShape(Rectangle())
+        if entry.arguments != nil || entry.diagnostic != nil || SkydiveAction.isDesktopTool(entry.text)
+            || SkydiveCodexActivity.Tool(rawValue: entry.text) != nil
+        {
+            let hint = L10n.text("查看工具调用详情", "Show tool call details")
+            HStack(spacing: 7) {
+                stepTitle(entry)
+                Image(systemName: "info.circle").accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(visible ? L10n.text("已展开", "Expanded") : L10n.text("已折叠", "Collapsed"))
-            .accessibilityIdentifier("skydive.chat.reason.\(entry.id)")
-            if visible {
-                Text(verbatim: diagnostic).fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled).padding(.leading, 22)
-                    .accessibilityIdentifier("skydive.chat.diagnostic.\(entry.id)")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay {
+                Button {
+                    inspect(entry)
+                } label: {
+                    Color.clear.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(hint)
+                .accessibilityLabel(Text(verbatim: entry.text))
+                .accessibilityHint(hint)
+                .accessibilityIdentifier("skydive.chat.arguments.\(entry.id)")
             }
         } else {
             stepTitle(entry)
         }
     }
+}
 
-    private func stepTitle(_ entry: SkydiveLiveChat.Entry) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            icon(entry.state)
-            Text(verbatim: entry.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            Text(verbatim: entry.status ?? L10n.text("进行中", "Running"))
-                .foregroundStyle(color(entry.state)).fontWeight(.medium).textSelection(.enabled)
-            if let milliseconds = entry.milliseconds {
-                Text("\(milliseconds) ms").monospacedDigit().font(.system(size: 11.5))
-                    .fixedSize().foregroundStyle(MainTheme.muted).textSelection(.enabled)
+struct SkydiveToolDetails: View {
+    let entry: SkydiveLiveChat.Entry
+    @Environment(\.dismiss) private var dismiss
+
+    private var missingArguments: some View {
+        Text(L10n.text("这一步没有记录参数。", "No arguments were recorded for this step."))
+            .foregroundStyle(MainTheme.muted).textSelection(.enabled)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                stepTitle(entry)
+                Spacer()
+                Button(L10n.text("完成", "Done")) { dismiss() }
+                    .buttonStyle(MainButtonStyle()).keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let diagnostic = entry.diagnostic {
+                        Text(verbatim: diagnostic).foregroundStyle(color(entry.state))
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    HStack {
+                        Text(L10n.text("调用参数", "Arguments")).font(.headline)
+                        Spacer()
+                        if let arguments = entry.arguments {
+                            CopyTextButton(text: arguments, title: L10n.text("复制参数", "Copy arguments"))
+                                .accessibilityIdentifier("skydive.chat.arguments.copy")
+                        }
+                    }
+                    if let arguments = entry.arguments {
+                        Text(verbatim: arguments).font(.system(size: 12.5, design: .monospaced))
+                            .lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                            .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        missingArguments
+                    }
+                }
+                .padding(20)
             }
         }
+        .frame(width: 540, height: entry.arguments == nil ? 180 : 360)
+        .background(MainTheme.panel).foregroundStyle(MainTheme.text)
+        .accessibilityIdentifier("skydive.chat.arguments.detail")
     }
+}
 
-    private func icon(_ state: SkydiveLiveChat.Entry.State) -> some View {
-        let symbol =
-            switch state {
-            case .running: "ellipsis.circle"
-            case .completed: "checkmark.circle"
-            case .observed: "eye"
-            case .notExecuted: "nosign"
-            case .dispatched: "paperplane"
-            case .uncertain: "questionmark.circle"
-            case .noResult: "magnifyingglass"
-            case .failed: "exclamationmark.triangle"
-            case .cancelled: "minus.circle"
-            }
-        return Image(systemName: symbol).font(.system(size: 12, weight: .medium))
-            .foregroundStyle(color(state)).frame(width: 15).accessibilityHidden(true)
+@MainActor private func stepTitle(_ entry: SkydiveLiveChat.Entry) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 7) {
+        icon(entry.state)
+        Text(verbatim: entry.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        Text(verbatim: entry.status ?? L10n.text("进行中", "Running"))
+            .foregroundStyle(color(entry.state)).fontWeight(.medium).textSelection(.enabled)
+        if let milliseconds = entry.milliseconds {
+            Text("\(milliseconds) ms").monospacedDigit().font(.system(size: 11.5))
+                .fixedSize().foregroundStyle(MainTheme.muted).textSelection(.enabled)
+        }
     }
+}
 
-    private func color(_ state: SkydiveLiveChat.Entry.State) -> Color {
+@MainActor private func icon(_ state: SkydiveLiveChat.Entry.State) -> some View {
+    let symbol =
         switch state {
-        case .running: MainTheme.accent
-        case .completed: MainTheme.done
-        case .failed, .notExecuted: MainTheme.danger
-        case .dispatched, .uncertain: MainTheme.running
-        case .observed, .noResult, .cancelled: MainTheme.muted
+        case .running: "ellipsis.circle"
+        case .completed: "checkmark.circle"
+        case .observed: "eye"
+        case .notExecuted: "nosign"
+        case .dispatched: "paperplane"
+        case .uncertain: "questionmark.circle"
+        case .noResult: "magnifyingglass"
+        case .failed: "exclamationmark.triangle"
+        case .cancelled: "minus.circle"
         }
+    return Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+        .foregroundStyle(color(state)).frame(width: 15).accessibilityHidden(true)
+}
+
+@MainActor private func color(_ state: SkydiveLiveChat.Entry.State) -> Color {
+    switch state {
+    case .running: MainTheme.accent
+    case .completed: MainTheme.done
+    case .failed, .notExecuted: MainTheme.danger
+    case .dispatched, .uncertain: MainTheme.running
+    case .observed, .noResult, .cancelled: MainTheme.muted
     }
 }

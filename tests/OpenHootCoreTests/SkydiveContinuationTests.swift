@@ -44,6 +44,18 @@ final class SkydiveContinuationTests: XCTestCase {
         }
     }
 
+    func testDeterminersWaitForTheirObjectWithoutDelayingOrdinalsOrLiteralText() {
+        for text in ["我想让你帮我写一封。", "制作两份", "找一幅。", "给我起草 1 篇", "Create a.", "Please draft an", "Summarize the"] {
+            XCTAssertTrue(SkydiveContinuation.incomplete(text), text)
+        }
+        for text in [
+            "写一封通知", "整理两份报告", "点击下一个", "打开第一个", "把文档复制一份", "播放一次",
+            "输入我想要一份", "按一下回车", "Press A", "Select option A", "Type create a", "Create a note",
+        ] {
+            XCTAssertFalse(SkydiveContinuation.incomplete(text), text)
+        }
+    }
+
     func testRelativeClauseOnlyModifiesItsOwnClause() {
         for words in ["把邮件标记为已读，然后核对剩下的条目", "把纸张铺平并检查所有的边角", "把灯关掉，检查走廊的门"] {
             XCTAssertFalse(SkydiveContinuation.incomplete(words), words)

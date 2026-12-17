@@ -285,6 +285,18 @@ final class SkydiveCodexIntentTests: XCTestCase {
         _ = try bridge.resume(token: call.token, name: call.name, value: "OK", failed: false, workspace: nil)
         XCTAssertFalse(bridge.hasQueuedSnapshot(after: call.token))
         XCTAssertTrue(bridge.hasQueuedSnapshot(after: try XCTUnwrap(bridge.waiting).token))
+        let inFlight = try XCTUnwrap(bridge.waiting)
+        bridge.supersedePending()
+        XCTAssertFalse(bridge.hasQueuedSnapshot(after: inFlight.token))
+        XCTAssertFalse(inFlight.superseded)
+        _ = try bridge.resume(token: inFlight.token, name: inFlight.name, value: "OK", failed: false, workspace: nil)
+        let stale = try XCTUnwrap(bridge.waiting)
+        XCTAssertTrue(stale.superseded)
+        _ = try bridge.resume(token: stale.token, name: stale.name, value: "Superseded", failed: true, workspace: nil)
+        var fresh = request
+        fresh["callId"] = "fresh"
+        try bridge.receive(["id": 8, "params": fresh], thread: "main", turn: "turn")
+        XCTAssertFalse(try XCTUnwrap(bridge.waiting).superseded)
     }
 
     func testSkydiveAppliesFullAccessWithoutApprovalToTheThreadAndTurn() async throws {

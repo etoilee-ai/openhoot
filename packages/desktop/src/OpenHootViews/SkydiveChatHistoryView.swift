@@ -5,15 +5,11 @@ import SwiftUI
 
 struct SkydiveChatHistoryRow: View {
     let history: SkydiveChatHistory
-    @State private var showing = false
+    let open: () -> Void
 
     var body: some View {
-        SettingsLinkRow(L10n.text("对话历史", "Chat history"), description: description) {
-            history.refresh()
-            showing = true
-        }
-        .accessibilityIdentifier("skydive.history.open")
-        .sheet(isPresented: $showing) { SkydiveChatHistoryView(history: history) }
+        SettingsLinkRow(ExperimentPage.skydiveHistory.title, description: description, action: open)
+            .accessibilityIdentifier("skydive.history.open")
     }
 
     private var description: String {
@@ -29,7 +25,6 @@ struct SkydiveChatHistoryRow: View {
 struct SkydiveChatHistoryView: View {
     private typealias Filter = SkydiveChatHistory.Cases.Filter
     let history: SkydiveChatHistory
-    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var filter = Filter.all
     @State private var selection: UUID?
@@ -38,14 +33,6 @@ struct SkydiveChatHistoryView: View {
         let matches = history.matching(query, filter: filter)
         let selected = matches.first { $0.id == selection } ?? matches.first
         VStack(spacing: 0) {
-            HStack {
-                Text(L10n.text("对话历史", "Chat history")).font(.headline)
-                if history.loading { ProgressView().controlSize(.small) }
-                Spacer()
-                Button(L10n.text("完成", "Done")) { dismiss() }
-                    .buttonStyle(MainButtonStyle()).keyboardShortcut(.cancelAction)
-            }
-            .padding(.horizontal, 20).padding(.vertical, 14)
             if let error = history.error {
                 HStack {
                     Text(verbatim: error).lineLimit(2).help(error)
@@ -54,40 +41,41 @@ struct SkydiveChatHistoryView: View {
                     Button(L10n.text("重试", "Retry")) { history.refresh() }
                         .buttonStyle(MainButtonStyle()).disabled(history.loading)
                 }
-                .padding(.horizontal, 20).padding(.bottom, 12)
-            }
-            Divider()
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    searchField
-                    casePicker
-                    List(matches, selection: Binding(get: { selected?.id }, set: { selection = $0 })) { record in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(verbatim: title(record)).lineLimit(2).fontWeight(.medium)
-                            Text(record.startedAt.formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 5).tag(record.id)
-                    }
-                    .listStyle(.sidebar).scrollContentBackground(.hidden)
-                    .accessibilityLabel(L10n.text("监听记录", "Listening sessions"))
-                }
-                .frame(width: 218).background(MainTheme.side)
+                .padding(.horizontal, 20).padding(.vertical, 12)
                 Divider()
-                if let selected {
-                    SavedConversation(history: history, record: selected).id(selected.id)
-                } else {
-                    empty
+            }
+            GeometryReader { proxy in
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        searchField
+                        casePicker
+                        List(matches, selection: Binding(get: { selected?.id }, set: { selection = $0 })) { record in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(verbatim: title(record)).lineLimit(2).fontWeight(.medium)
+                                Text(record.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 5).tag(record.id)
+                        }
+                        .listStyle(.sidebar).scrollContentBackground(.hidden)
+                        .accessibilityLabel(L10n.text("监听记录", "Listening sessions"))
+                    }
+                    .frame(width: min(260, max(180, proxy.size.width * 0.32))).background(MainTheme.side)
+                    Divider()
+                    if let selected {
+                        SavedConversation(history: history, record: selected).id(selected.id)
+                    } else {
+                        empty
+                    }
                 }
             }
-            .frame(maxHeight: .infinity)
             Divider()
             let save = L10n.text("保存新对话", "Save new chats")
             SettingsControlRow(
                 save,
                 description: L10n.text(
-                    "仅在本机保存文字和工具步骤，不保存音频或截图。关闭后保留已有记录。",
-                    "OpenHoot saves chat history locally, without audio or screenshots. Turning this off keeps saved chats."
+                    "对话和工具参数预览仅保存在本机，可能包含私人文字。不保存音频或截图。关闭后保留已有记录。",
+                    "Chats and tool argument previews stay on this Mac and may contain private text. No audio or screenshots are saved. Turning this off keeps existing chats."
                 )
             ) {
                 Toggle(
@@ -98,9 +86,8 @@ struct SkydiveChatHistoryView: View {
                 .accessibilityIdentifier("skydive.history.save")
             }
         }
-        .frame(width: 760, height: 510)
         .background(MainTheme.panel).foregroundStyle(MainTheme.text)
-        .environment(\.colorScheme, .light)
+        .onAppear { history.refresh() }
     }
 
     private var casePicker: some View {
@@ -133,7 +120,11 @@ struct SkydiveChatHistoryView: View {
 
     private var searchField: some View {
         HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass").foregroundStyle(MainTheme.muted).accessibilityHidden(true)
+            if history.loading {
+                ProgressView().controlSize(.small).accessibilityLabel(L10n.text("正在载入对话", "Loading chats"))
+            } else {
+                Image(systemName: "magnifyingglass").foregroundStyle(MainTheme.muted).accessibilityHidden(true)
+            }
             TextField(L10n.text("搜索对话或工具", "Search chats or tools"), text: $query)
                 .textFieldStyle(.plain).accessibilityIdentifier("skydive.history.search")
             if !query.isEmpty {

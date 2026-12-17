@@ -15,6 +15,27 @@ struct SkydivePlanTests {
         let copy = try decoder.decode(SkydiveAction.self, from: JSONEncoder().encode(action))
         #expect(copy == action)
         #expect(!copy.supportsPreview)
+        action.planWait = .init(role: "button", label: "Next", state: "selected", timeoutMilliseconds: 700)
+        #expect(try decoder.decode(SkydiveAction.self, from: JSONEncoder().encode(action)) == action)
+        let invalid = [
+            SkydiveAction(target: "desktop_click"),
+            SkydiveAction(target: "desktop_snapshot", focusID: UUID()),
+            SkydiveAction(target: "desktop_snapshot", continuousID: UUID()),
+        ]
+        for var item in invalid {
+            item.planID = UUID()
+            item.planWait = action.planWait
+            #expect(throws: DecodingError.self) {
+                _ = try decoder.decode(SkydiveAction.self, from: JSONEncoder().encode(item))
+            }
+        }
+        action.planID = nil
+        #expect(throws: DecodingError.self) {
+            _ = try decoder.decode(SkydiveAction.self, from: JSONEncoder().encode(action))
+        }
+        for timeout in [-1, 0, 2001] {
+            #expect(!SkydivePlanWait(role: "button", label: "Next", state: nil, timeoutMilliseconds: timeout).isValid)
+        }
     }
 
     private func tools(withRead: Bool = true) throws -> SkydiveTools {
@@ -38,7 +59,7 @@ struct SkydivePlanTests {
         let supported = try tools()
         let catalog = try #require(supported.planCatalog)
         #expect(!catalog.canWait)
-        #expect(catalog.operations == ["click", "type", "expect"])
+        #expect(catalog.operations == ["click", "type", "expect", "until"])
         #expect(String(decoding: supported.plannerDefinitions, as: UTF8.self).contains("desktop_plan"))
         #expect(supported.catalog?.contains("desktop_plan") == false)
         let native = try SkydiveNativeTools(supported.plannerDefinitions)
@@ -56,7 +77,7 @@ struct SkydivePlanTests {
         }
     }
 
-    @Test func newReferencesAloneCannotJustifyRepeatingADispatchedClick() {
+    @Test func newReferencesAndUnrelatedChangesCannotJustifyRepeatingADispatchedClick() throws {
         func page(_ ref: String, position: Int32) -> SkydivePlanPage {
             let target = SkydivePlanPage.Control(
                 ref: ref, role: "button", label: "Continue", center: [position, 1])
@@ -65,6 +86,58 @@ struct SkydivePlanTests {
         let initial = page("@one:e1", position: 1)
         #expect(initial.sameBindings(as: page("@two:e4", position: 1)))
         #expect(!initial.sameBindings(as: page("@two:e4", position: 2)))
+        let step = try SkydivePlan.Step(
+            ["op": "click", "role": "button", "label": "Continue"], catalog: #require(try tools().planCatalog))
+        let refresh = SkydivePlanPage(
+            text: "Refresh",
+            controls: page("@two:e4", position: 1).controls + [
+                .init(ref: "@two:e5", role: "button", label: "Unrelated")
+            ], complete: true)
+        #expect(!step.change(from: initial, to: refresh).targetChanged)
+        #expect(step.change(from: initial, to: page("@two:e4", position: 2)).targetChanged)
+    }
+
+    @Test func rejectsUnsafeOrOversizedArmsBeforeEvaluatingConditions() throws {
+        let catalog = try #require(try tools().planCatalog)
+        let prefix =
+            #"{"steps":[{"op":"branch","when":{"role":"button","label":"Next"},"then":[{"op":"yield"}],"otherwise":["#
+        for alternative in [
+            #"{"op":"yield","text":"hidden"}"#, #"{"op":"click","role":"button","label":"Go","ref_id":"old"}"#,
+            #"{"op":"branch","when":{"role":"button","label":"Another"},"then":[{"op":"yield"}]}"#,
+            Array(repeating: #"{"op":"yield"}"#, count: 15).joined(separator: ","),
+        ] {
+            let data = Data((prefix + alternative + "]}]}").utf8)
+            #expect(throws: SkydiveTools.Invalid.self) { _ = try SkydivePlan(data, catalog: catalog) }
+        }
+    }
+
+    @Test func optionalActionsNeverForceAWaitOrInferAbsenceFromTruncation() throws {
+        let catalog = try #require(try tools().planCatalog)
+        let data = Data(
+            #"""
+            {"steps":[
+                {"op":"click","role":"button","label":"Show"},
+                {"op":"type","role":"textfield","label":"Draft","text":"Text","state":"empty"},
+                {"op":"click","role":"button","label":"Apply","when":{"role":"tab","label":"Preview"}},
+                {"op":"until","role":"button","label":"Done","state":"selected"}
+            ]}
+            """#.utf8)
+        let plan = try SkydivePlan(data, catalog: catalog)
+        let first = try #require(plan.steps[0].required)
+        #expect(SkydivePlan.wake(after: first, next: plan.steps[1], milliseconds: 200)?.state == "focused")
+        #expect(SkydivePlan.wake(after: first, next: plan.steps[2], milliseconds: 200) == nil)
+        #expect(SkydivePlan.wake(after: first, next: plan.steps[3], milliseconds: 200)?.timeoutMilliseconds == 2000)
+        guard case .step(let guarded) = plan.steps[2] else {
+            Issue.record("Missing guard")
+            return
+        }
+        #expect(throws: SkydivePlan.Stop.self) {
+            _ = try guarded.decide(on: .init(text: "", controls: [], complete: false))
+        }
+        guard case .skipped = try guarded.decide(on: .init(text: "", controls: [], complete: true)) else {
+            Issue.record("A false guard cannot authorize input")
+            return
+        }
     }
 
     @Test func branchesOnlyOnUniqueEvidenceAndChecksNativeEditorReadback() throws {
@@ -76,7 +149,10 @@ struct SkydivePlanTests {
                            "unless":{"role":"button","label":"Review","state":"selected"}}]}
                 """#.utf8),
             catalog: catalog)
-        let step = try #require(plan.steps.first)
+        guard case .step(let step) = plan.steps.first else {
+            Issue.record("Missing step")
+            return
+        }
         let field = SkydivePlanPage.Control(
             ref: "@a:e2", role: "textfield", label: "Title", states: ["empty", "focused"])
         let review = SkydivePlanPage.Control(ref: "@a:e1", role: "button", label: "Review", states: ["selected"])

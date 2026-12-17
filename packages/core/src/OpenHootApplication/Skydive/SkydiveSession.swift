@@ -178,8 +178,8 @@ final class SkydiveSession {
     private var incomingImage: SkydiveScreenshotTransfer?
     private var screenshotEvidence: String?
     private let perception = SkydivePerception()
-    private let observation: SkydiveObservation?
-    private let anticipation: SkydiveAnticipation?
+    private var observation: SkydiveObservation?
+    private var anticipation: SkydiveAnticipation?
     private let predict: SkydiveDraft.Predictor?
     private var draft: SkydiveDraft?
     private var adopting: SkydiveDraft?
@@ -204,10 +204,6 @@ final class SkydiveSession {
         self.services = services
         self.speech = try services.speech()
         self.screenshots = screenshots
-        self.observation = codexObserver ? services.observe.map { SkydiveObservation(read: $0) } : nil
-        self.anticipation =
-            speculation && codexObserver && services.observe != nil
-            ? services.advice.map { SkydiveAnticipation(read: $0) } : nil
         self.predict = speculation && codexObserver && services.observe != nil ? services.speculative : nil
         self.selection = selection
         self.codexVision = codexVision
@@ -217,6 +213,19 @@ final class SkydiveSession {
         self.tools = try makeTools(screenshots)
         self.send = send
         self.ended = ended
+        if codexObserver, let observe = services.observe {
+            observation = SkydiveObservation(report: workReporter, read: observe)
+            if speculation, let advice = services.advice {
+                anticipation = SkydiveAnticipation(report: workReporter, read: advice)
+            }
+        }
+    }
+
+    private var workReporter: SkydiveWorkTrace.Report {
+        { [weak self] event in
+            guard let self, !closed else { return }
+            send(.parallel(id, epoch: epoch, activity: event))
+        }
     }
 
     private func startSpeech() {
@@ -299,7 +308,7 @@ final class SkydiveSession {
         guard !closed else { return }
         switch request {
         case .context(let session, let sequence, let value) where session == id && sequence == epoch && ready:
-            if perception.current?.id != value?.id { anticipation?.reset() }
+            anticipation?.focusChanged(from: perception.current, to: value)
             if perception.current != value { discardDrafts() }
             perception.update(value)
             perception.prepare(transcriptPreview)
@@ -494,7 +503,7 @@ final class SkydiveSession {
         draft = SkydiveDraft(
             words: words, surface: surface, snapshot: snapshot,
             input: dialogue.prompt(context + "\nTentative speech\n" + (slot?.tentative ?? words)),
-            slot: slot, predict: predict)
+            slot: slot, report: workReporter, predict: predict)
     }
 
     private func prepareForSpeech() {
@@ -554,7 +563,7 @@ final class SkydiveSession {
             // A filler is still visible in chat. It must not block a later correction
             // behind the head of the steering queue. Preserve literal continuation text.
             if hasWork, ongoing == nil, unfinished == nil,
-                !continuing, SkydiveUtterance.isNoise(text)
+                SkydiveUtterance.isNoise(text)
             {
                 continue
             }
@@ -682,10 +691,26 @@ final class SkydiveSession {
         unfinished = nil
         let resume =
             prior != nil && SkydiveOngoing.interruption(fragment) == nil && !SkydiveUtterance.isCancellation(fragment)
-        let instruction =
+        var instruction =
             if resume, let prior {
                 SkydiveContinuation.join(prior.text, fragment)
             } else { fragment }
+        // Speech can finish while an earlier turn owns the desktop. Bind a
+        // missing argument before choosing a draft, snapshot or command ID.
+        // Literal dictation keeps its own boundary for quoting below.
+        var joined = 0
+        while ongoing == nil, joined < pendingSpeech.count, !SkydiveUtterance.needsText(instruction),
+            SkydiveContinuation.incomplete(instruction)
+        {
+            let next = pendingSpeech[joined].text
+            guard !SkydiveUtterance.isCancellation(next), !SkydiveUtterance.isCorrection(next),
+                SkydiveOngoing.interruption(next) == nil
+            else { break }
+            let combined = SkydiveContinuation.join(instruction, next)
+            guard combined.utf8.count <= 4096 else { break }
+            instruction = combined
+            joined += 1
+        }
         let text = SkydiveOngoing.interruption(instruction) ?? instruction
         dictationFocus =
             resume && prior.map({ ($0.text.isEmpty || SkydiveUtterance.needsText($0.text)) }) == true
@@ -697,7 +722,9 @@ final class SkydiveSession {
                 perception.takeSnapshot(for: text)
             } else { nil }
         let turn = snapshot?.command ?? UUID()
-        if !resume, input.hint == nil, draft?.matches(text, surface: perception.current, snapshot: snapshot) == true {
+        if !resume, joined == 0, input.hint == nil,
+            draft?.matches(text, surface: perception.current, snapshot: snapshot) == true
+        {
             adopting = draft
             draft = nil
         }
@@ -708,6 +735,7 @@ final class SkydiveSession {
         screenshotUsed = false
         send(.began(id, epoch: epoch, command: turn))
         send(.recognized(id, command: turn, text: transcript))
+        if joined > 0 { acknowledgeSpeech(joined, turn: turn) }
         let queuedAtStart = pendingSpeech.count
         running = Task { [weak self, tools] in
             do {
@@ -863,6 +891,7 @@ final class SkydiveSession {
         // A prediction never owns a host. Dispatch only here, after the normal
         // finalized speech gates and desktop target adoption. Transfer evidence
         // to the main thread without publishing draft replies or stale refs.
+        candidate.adopt(proposal.name)
         let result = try await perform(
             turn, key: "adopted-" + turn.uuidString, name: proposal.name, data: proposal.arguments,
             request: request, allowPreview: false)
@@ -901,6 +930,9 @@ final class SkydiveSession {
             // old action while a newer instruction is waiting for its own turn.
             if self.yieldForSpeech {
                 return ("Not executed. A newer instruction is queued. End this turn now.", nil, true)
+            }
+            if self.steering != nil, !SkydiveAction.readOnlyTools.contains(name) {
+                return ("Not executed. Speech is changing the goal. Reassess the latest instruction.", nil, true)
             }
             let corrections = self.acceptedSpeech
             if recover, self.pendingSpeech.isEmpty, !self.progress.readOnly {
@@ -1174,11 +1206,26 @@ final class SkydiveSession {
             throw UpdateFailure.stopped("—")
         }
         if name == "desktop_plan", let catalog = tools.planCatalog {
+            let lease = UUID()
+            func publish(_ update: SkydivePlanProgress) {
+                guard command == turn, !closed else { return }
+                send(.planProgress(id, command: turn, plan: lease, update: update))
+            }
+            publish(.started(arguments: SkydiveToolArguments.preview(data)))
+            var failed = true
+            defer { publish(.finished(failed: failed)) }
             guard let plan = try? SkydivePlan(data, catalog: catalog) else {
                 progress.rejectedProposal(name)
-                return ("Not executed. Each step needs op, role and exact label. Only type takes text.", true)
+                return (
+                    "Not executed. Check both arms and the 16-step plan size. Targets need role and exact label. Only type takes text.",
+                    true
+                )
             }
-            return try await performPlan(plan, catalog: catalog, turn: turn)
+            progress.startedWork()
+            let result = try await performPlan(
+                plan, catalog: catalog, turn: turn, lease: lease, request: request, publish: publish)
+            failed = result.failed
+            return result
         }
         let action: SkydiveAction
         do {
@@ -1280,32 +1327,40 @@ final class SkydiveSession {
 
     /// Keep all decisions local to this call. The desktop validates the same
     /// window before each input; the session rechecks speech and delivery.
-    private func performPlan(_ plan: SkydivePlan, catalog: SkydivePlan.Catalog, turn: UUID) async throws
+    private func performPlan(
+        _ plan: SkydivePlan, catalog: SkydivePlan.Catalog, turn: UUID, lease: UUID, request: String,
+        publish: (SkydivePlanProgress) -> Void
+    )
+        async throws
         -> (text: String, failed: Bool)
     {
         guard let start = perception.current, dictationFocus == nil, !progress.readOnly else {
             return ("Not executed. A writable foreground window is required.", true)
         }
-        let lease = UUID()
         let corrections = acceptedSpeech
         var latest: SkydivePlanPage?
         var receipts = [String]()
         var stepNumber = 0
-        func checkScope() throws {
+        defer { _ = anticipation?.finishPlan(on: nil, page: nil) }
+        func checkScope(reacquiring: Bool = false) throws {
             guard command == turn, !closed, !Task.isCancelled else { throw CancellationError() }
             guard !progress.pendingCorrection, corrections == acceptedSpeech, !yieldForSpeech,
                 pendingSpeech.isEmpty, transcriptPreview.isEmpty, steering == nil
             else { throw SkydivePlan.Stop("Speech changed. Reassess the latest instruction.") }
+            // A focus transfer can leave AX briefly without a field. Only a
+            // read on the desktop's existing window lease may bridge that gap.
+            if reacquiring, perception.current == nil { return }
             guard let now = perception.current, start.app == now.app, start.bundle == now.bundle,
-                start.title == now.title
+                start.title == now.title || (reacquiring && now.title == nil && now.focus == nil)
             else { throw SkydivePlan.Stop("Foreground changed. Inspect the new window.") }
         }
-        func run(_ name: String, _ data: Data) async throws -> SkydiveOutcome {
-            try checkScope()
+        func run(_ name: String, _ data: Data, wait: SkydivePlanWait? = nil) async throws -> SkydiveOutcome {
+            try checkScope(reacquiring: name == "desktop_snapshot" && stepNumber > 0)
             guard var action = try? tools.parse(name, data: data) else {
                 throw SkydivePlan.Stop("Operation not available in this session.")
             }
             action.planID = lease
+            action.planWait = wait
             let before = perception.current
             if let reason = progress.refusal(action, context: before?.id) { throw SkydivePlan.Stop(reason) }
             if !SkydiveProgress.isRead(action) { observation?.invalidateGoal(turn: turn, keepingCriterion: true) }
@@ -1315,7 +1370,8 @@ final class SkydiveSession {
                 switch result {
                 case .verified(let text), .inputObserved(let text):
                     if let page = try? JSONDecoder().decode(SkydivePlanPage.self, from: Data(text.utf8)),
-                        !page.text.isEmpty, before?.id == perception.current?.id
+                        !page.text.isEmpty, let current = perception.current,
+                        (page.focusID ?? before?.id) == current.id
                     {
                         latest = page
                         if case .inputObserved = result {
@@ -1333,25 +1389,69 @@ final class SkydiveSession {
             _ = progress.record(action, result: result, context: perception.current, inputFocus: before?.id)
             return result
         }
-        func read() async throws -> SkydivePlanPage {
-            let result = try await run("desktop_snapshot", catalog.snapshot)
-            try checkScope()
-            guard let latest else { throw SkydivePlan.Stop("Observation stopped. " + result.text) }
-            return latest
+        func read(_ wait: SkydivePlanWait? = nil) async throws -> SkydivePlanPage {
+            let deadline = ContinuousClock.now + .milliseconds(wait?.timeoutMilliseconds ?? 0)
+            var condition = wait
+            while true {
+                let result = try await run("desktop_snapshot", catalog.snapshot, wait: condition)
+                try checkScope()
+                guard let page = latest else { throw SkydivePlan.Stop("Observation stopped. " + result.text) }
+                // AX cannot probe every role. An explicit until can use the remaining
+                // budget for scoped reads, never for replaying the preceding input.
+                guard let wait, wait.timeoutMilliseconds == SkydivePlan.untilMilliseconds,
+                    !page.satisfies(wait), deadline - .now > .milliseconds(80)
+                else { return page }
+                try await Task.sleep(for: .milliseconds(80))
+                let remaining = Int((deadline - .now) / .milliseconds(1))
+                guard remaining > 0 else { return page }
+                condition = .init(role: wait.role, label: wait.label, state: wait.state, timeoutMilliseconds: remaining)
+            }
         }
         func report(_ status: String, failed: Bool) -> (String, Bool) {
+            if !failed, let hint = anticipation?.finishPlan(on: perception.current, page: latest) {
+                receipts.append(hint)
+            }
             let evidence = latest.map { "\n" + Self.controlsReceipt($0.text) } ?? ""
             return ((receipts + [status]).joined(separator: "\n") + evidence, failed)
         }
         do {
-            var page = try await read()
+            try checkScope()
+            anticipation?.preparePlan(
+                plan, goal: request, corrections: corrections, surface: start, recent: progress.names)
+            var pending = plan.steps
+            var wake = pending.first?.required?.untilCondition
+            var page = try await read(wake)
             var dispatched = false
             var unconfirmed: SkydivePlan.Selector?
-            for step in plan.steps {
+            while !pending.isEmpty {
+                try checkScope()
                 stepNumber += 1
+                let step: SkydivePlan.Step
+                switch pending.removeFirst() {
+                case .yield:
+                    publish(.step(number: stepNumber, operation: "yield"))
+                    return report(
+                        "Yielded at step \(stepNumber). Reassess remaining work from the current view.", failed: false)
+                case .branch(let condition, let yes, let no):
+                    let matched = try condition.matches(page)
+                    publish(.step(number: stepNumber, operation: matched ? "branch → then" : "branch → otherwise"))
+                    pending.insert(contentsOf: matched ? yes : no, at: 0)
+                    receipts.append("\(stepNumber) branch: " + (matched ? "then" : "otherwise"))
+                    continue
+                case .step(let item):
+                    step = item
+                    publish(.step(number: stepNumber, operation: step.op))
+                }
                 let prefix = "\(stepNumber) \(step.op): "
+                if let condition = step.untilCondition, wake != condition,
+                    try step.enabled(on: page), !page.satisfies(condition)
+                {
+                    wake = condition
+                    page = try await read(wake)
+                }
                 var decision = try step.decide(on: page)
-                if case .missing = decision, dispatched, catalog.canWait {
+                if case .missing = decision, dispatched, catalog.canWait, page.focusID == nil, step.op != "until" {
+                    // Older desktops don't understand planWait. Only they need a separate MCP wait.
                     let fields: [String: Any] = ["text": step.target.label, "timeout": 500]
                     _ = try await run("desktop_wait", JSONSerialization.data(withJSONObject: fields))
                     page = try await read()
@@ -1359,13 +1459,16 @@ final class SkydiveSession {
                 }
                 switch decision {
                 case .missing: throw SkydivePlan.Stop("Required control or state not observed.")
-                case .skipped: receipts.append(prefix + "unless matched, skipped")
+                case .skipped:
+                    publish(.step(number: stepNumber, operation: step.op + " → skip"))
+                    receipts.append(prefix + "guard skipped")
                 case .satisfied: receipts.append(prefix + "observed")
                 case .input(let arguments):
                     if let unconfirmed, unconfirmed.label == step.target.label, unconfirmed.role == step.target.role {
                         throw SkydivePlan.Stop("No new evidence for the previous input. Do not replay it.")
                     }
                     let name = "desktop_" + step.op
+                    guard let source = perception.current else { throw SkydivePlan.Stop("Window is no longer active.") }
                     let outcome = try await run(name, arguments)
                     switch outcome {
                     case .verified, .delivered:
@@ -1378,13 +1481,31 @@ final class SkydiveSession {
                     }
                     dispatched = true
                     let previous = page
-                    page = try await read()
-                    try step.verify(on: page)
-                    unconfirmed = nil
-                    if case .delivered = outcome, step.op == "click", previous.sameBindings(as: page) {
-                        unconfirmed = step.target
+                    wake = SkydivePlan.wake(after: step, next: pending.first, milliseconds: 750)
+                    if let condition = wake, condition.timeoutMilliseconds != SkydivePlan.untilMilliseconds,
+                        let prediction = experience.predictedWait(
+                            tool: name, target: step.target.role, next: condition.role, in: source)
+                    {
+                        wake = SkydivePlan.wake(after: step, next: pending.first, milliseconds: prediction)
                     }
-                    if step.op != "click" { receipts.append(prefix + "state verified") }
+                    page = try await read(wake)
+                    unconfirmed = nil
+                    if step.op == "click" {
+                        let change = step.change(from: previous, to: page)
+                        receipts.append(prefix + change.rawValue)
+                        if case .delivered = outcome, !change.targetChanged { unconfirmed = step.target }
+                    }
+                    if let wake, page.complete, !page.satisfies(wake) {
+                        experience.invalidateWait(tool: name, target: step.target.role, next: wake.role, in: source)
+                    }
+                    try step.verify(on: page)
+                    if let wake, previous.complete, !previous.satisfies(wake), page.satisfies(wake),
+                        let elapsed = page.waitMilliseconds, (0...wake.timeoutMilliseconds).contains(elapsed)
+                    {
+                        experience.recordVerifiedWait(
+                            tool: name, target: step.target.role, next: wake.role, in: source, milliseconds: elapsed)
+                    }
+                    if step.op != "click" || step.effect != nil { receipts.append(prefix + "state verified") }
                 }
             }
             return report("Plan finished. Compare the observed result with the goal.", failed: false)

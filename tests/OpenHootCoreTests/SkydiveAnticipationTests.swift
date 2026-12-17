@@ -47,8 +47,10 @@ final class SkydiveAnticipationTests: XCTestCase {
     func testLatePredictionsCannotReplaceRecoveryOrSurviveAnInterruption() async throws {
         var waiting: CheckedContinuation<String, Never>?
         var recovered = false
+        var events = [SkydiveWorkActivity]()
         let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
-        let hints = SkydiveAnticipation { _, mode in
+        let report: SkydiveWorkTrace.Report = { events.append($0) }
+        let hints = SkydiveAnticipation(report: report) { _, mode in
             if mode == .anticipate { return await withCheckedContinuation { waiting = $0 } }
             recovered = true
             return #"{"description":"Recovery"}"#
@@ -61,6 +63,45 @@ final class SkydiveAnticipationTests: XCTestCase {
         await Task.yield()
         XCTAssertTrue(hints.take(on: scene)?.contains("Recovery") == true)
         XCTAssertNil(hints.take(on: scene))
+        hints.reset()
+        XCTAssertEqual(events.filter { $0.kind == .anticipation }.map(\.state), [.started, .discarded])
+        XCTAssertEqual(events.filter { $0.kind == .recovery }.map(\.state), [.started, .ready, .used])
+        XCTAssertEqual(Set(events.map(\.id)).count, 2)
+        XCTAssertEqual(events.compactMap(\.detail), ["desktop_drag", "desktop_drag"])
+    }
+
+    func testContinuationBecomesUsedOnlyWhenTheCurrentPageAcceptsIt() async throws {
+        var events = [SkydiveWorkActivity]()
+        let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
+        let report: SkydiveWorkTrace.Report = { events.append($0) }
+        let hints = SkydiveAnticipation(report: report) { _, _ in
+            #"{"steps":[{"op":"click","role":"button","state":"any"}]}"#
+        }
+        for valid in [false, true] {
+            hints.start(.continuation, tool: "desktop_plan", goal: "Task", corrections: [], surface: scene, recent: [])
+            try await until { events.last?.state == .ready }
+            let page = SkydivePlanPage(
+                text: "Screen data", controls: [.init(ref: "@ref", role: "button", label: "Private")], complete: valid)
+            XCTAssertEqual(hints.finishPlan(on: scene, page: page) != nil, valid)
+            hints.reset()
+        }
+        XCTAssertTrue(events.allSatisfy { $0.kind == .continuation })
+        XCTAssertEqual(events.map(\.state), [.started, .ready, .discarded, .started, .ready, .used])
+        XCTAssertEqual(events.compactMap(\.detail), ["desktop_plan", "desktop_plan"])
+    }
+
+    func testCancelledPreparationsAreSilentAndMalformedAdviceFails() async throws {
+        var events = [SkydiveWorkActivity]()
+        let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
+        let report: SkydiveWorkTrace.Report = { events.append($0) }
+        let hints = SkydiveAnticipation(report: report) { _, _ in "malformed" }
+        hints.prepare(tool: "desktop_drag", goal: "Task", corrections: [], surface: scene, recent: [])
+        hints.endInput()
+        hints.start(.recover, tool: "desktop_click", goal: "Task", corrections: [], surface: scene, recent: [])
+        try await until { events.last?.state == .failed }
+        hints.reset()
+        XCTAssertEqual(events.map(\.state), [.started, .failed])
+        XCTAssertTrue(events.allSatisfy { $0.kind == .recovery })
     }
 
     private func until(_ ready: () -> Bool) async throws {

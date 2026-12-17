@@ -465,8 +465,8 @@ package final class SkydivePresentation {
         showReceipt(name == nil ? receipt : nil)
     }
 
-    /// Only public summary text from the current inference belongs on the island.
-    /// Never add it to a conversation row or let late deltas outlive a tool or reply.
+    /// Show the current public summary on the island and in Live Chat only
+    /// while inference is active. Keep it out of conversation history.
     package func thinking(_ text: String) {
         guard phase == .codex, let codexModel, operation == codexModel, streamedReply == nil else { return }
         let summary = text.trimmingCharacters(in: .whitespacesAndNewlines)

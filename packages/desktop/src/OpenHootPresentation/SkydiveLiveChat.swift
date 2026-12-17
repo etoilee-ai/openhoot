@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OpenHootContracts
 import OpenHootInterface
 
 /// Public Live Chat rows only. The archive never feeds the model.
@@ -8,7 +9,7 @@ package final class SkydiveLiveChat {
     /// Each row owns its rendering updates. A partial transcript changes one row, not the list.
     @MainActor @Observable
     package final class Entry: Identifiable {
-        package enum Kind: String { case user, assistant, step, notice }
+        package enum Kind: String { case user, assistant, step, parallel, notice }
         package enum State: String {
             case running, completed, observed, noResult, notExecuted, dispatched, uncertain, failed, cancelled
         }
@@ -20,7 +21,9 @@ package final class SkydiveLiveChat {
         @ObservationIgnored fileprivate let start = ContinuousClock.now
         @ObservationIgnored fileprivate var finish: ContinuousClock.Instant?
         @ObservationIgnored fileprivate var associated: ContinuousClock.Instant?
-        @ObservationIgnored var commandID: UUID?
+        package fileprivate(set) var commandID: UUID?
+        package fileprivate(set) var arguments: String?
+        package fileprivate(set) var detail: String?
         package fileprivate(set) var state: State {
             didSet { if oldValue == .running && state != .running { finish = .now } }
         }
@@ -55,6 +58,7 @@ package final class SkydiveLiveChat {
         guard archive != nil else { return [] }
         cancel()
         defer { archive = nil }
+        guard archive?.contains(where: { $0.kind != .parallel }) == true else { return [] }
         return archive?.map { $0.record(since: archiveStart) } ?? []
     }
 
@@ -154,10 +158,58 @@ package final class SkydiveLiveChat {
     }
 
     @discardableResult
-    package func begin(_ name: String) -> UUID {
+    package func begin(_ name: String, arguments: String? = nil) -> UUID {
         let row = Entry(.step, text: name, state: .running)
+        row.arguments = arguments
         append(row)
         return row.id
+    }
+
+    func supplyArguments(_ arguments: String?, for id: UUID) {
+        guard let arguments, let row = entries.last(where: { $0.id == id }), row.arguments == nil else { return }
+        row.arguments = arguments
+    }
+
+    func showPlan(_ id: UUID, status: String, path: String) {
+        guard let row = entries.last(where: { $0.id == id }), row.state == .running else { return }
+        row.status = status
+        row.diagnostic = path
+    }
+
+    /// Background work can start before an utterance has a command ID and
+    /// outlive a foreground tool. It never owns the command's action slot.
+    package func parallel(_ event: SkydiveWorkActivity) {
+        if event.state == .started {
+            guard !entries.contains(where: { $0.id == event.id }) else { return }
+            let row = Entry(.parallel, text: event.title, state: .running, id: event.id)
+            row.detail = event.context
+            row.status = L10n.text("进行中", "Running")
+            append(row)
+            return
+        }
+        guard let row = entries.last(where: { $0.id == event.id && $0.kind == .parallel }),
+            row.state == .running || row.state == .completed
+        else { return }
+        if let context = event.context { row.detail = context }
+        if row.milliseconds == nil {
+            row.milliseconds = event.milliseconds ?? Int((ContinuousClock.now - row.start) / .milliseconds(1))
+        }
+        switch event.state {
+        case .started: break
+        case .ready:
+            row.status = L10n.text("已就绪", "Ready")
+            row.state = .completed
+        case .used:
+            row.status = L10n.text("主任务已采用", "Used by main task")
+            row.state = .observed
+            if row.commandID == nil { row.commandID = commandID }
+        case .discarded:
+            row.status = L10n.text("未采用", "Unused")
+            row.state = .noResult
+        case .failed:
+            row.status = L10n.text("失败", "Failed")
+            row.state = .failed
+        }
     }
 
     package func end(_ id: UUID, status: String, failed: Bool = false, milliseconds: Int? = nil) {
@@ -196,6 +248,11 @@ package final class SkydiveLiveChat {
         pendingSpeech = preservingDraft ? Array(pendingSpeech.suffix(1)) : []
         if !preservingDraft { transcribing("") }
         response = nil
+        for row in entries where row.kind == .parallel && (row.state == .running || row.state == .completed) {
+            if row.milliseconds == nil { row.milliseconds = Int((ContinuousClock.now - row.start) / .milliseconds(1)) }
+            row.status = L10n.text("未采用", "Unused")
+            row.state = .noResult
+        }
         for entry in entries where entry.state == .running && entry !== draft {
             entry.state = .cancelled
             entry.status =
@@ -220,11 +277,12 @@ package final class SkydiveLiveChat {
 extension SkydiveLiveChat.Entry {
     fileprivate func record(since origin: ContinuousClock.Instant) -> SkydiveChatRecord.Row {
         .init(
-            id: id, kind: kind.rawValue, text: text, detail: nil, state: state.rawValue,
+            id: id, kind: kind.rawValue, text: text, detail: detail, state: state.rawValue,
             activity: activity?.rawValue, status: status, diagnostic: diagnostic, taskFailed: taskFailed,
             milliseconds: milliseconds, startOffsetMS: Int((start - origin) / .milliseconds(1)),
             endOffsetMS: Int(((finish ?? start) - origin) / .milliseconds(1)),
-            associatedOffsetMS: associated.map { Int(($0 - origin) / .milliseconds(1)) }, commandID: commandID)
+            associatedOffsetMS: associated.map { Int(($0 - origin) / .milliseconds(1)) }, commandID: commandID,
+            arguments: arguments)
     }
 
     convenience init(record: SkydiveChatRecord.Row) {
@@ -234,10 +292,38 @@ extension SkydiveLiveChat.Entry {
         activity = record.activity.flatMap(Activity.init(rawValue:))
         status = record.status
         // Older local archives may also have a separate step description.
-        let descriptions = [record.detail, record.diagnostic].compactMap { $0 }.filter { !$0.isEmpty }
+        let descriptions = [kind == .parallel ? nil : record.detail, record.diagnostic].compactMap { $0 }.filter {
+            !$0.isEmpty
+        }
         diagnostic = descriptions.isEmpty ? nil : descriptions.joined(separator: "\n")
+        if kind == .parallel { detail = record.detail }
         taskFailed = record.taskFailed
         milliseconds = record.milliseconds
         commandID = record.commandID
+        arguments = record.arguments
+    }
+}
+
+extension SkydiveWorkActivity {
+    fileprivate var title: String {
+        switch kind {
+        case .prefetch: L10n.text("预读窗口控件", "Prefetch controls")
+        case .surface: L10n.text("理解当前窗口", "Interpret window")
+        case .review: L10n.text("核对工作区预览", "Check workspace preview")
+        case .prediction: L10n.text("提前规划第一步", "Predict first action")
+        case .anticipation: L10n.text("预判下一步", "Anticipate next step")
+        case .recovery: L10n.text("分析失败原因", "Analyze failed action")
+        case .continuation: L10n.text("规划后续步骤", "Plan follow-up steps")
+        }
+    }
+
+    fileprivate var context: String? {
+        guard kind == .review else { return detail }
+        switch detail {
+        case "met": return L10n.text("画面符合目标", "Preview matches goal")
+        case "mismatch": return L10n.text("画面与目标不符", "Preview differs from goal")
+        case "unknown": return L10n.text("画面证据不足", "Inconclusive preview")
+        default: return nil
+        }
     }
 }

@@ -17,6 +17,7 @@ struct SkydiveSettingsView: View {
     @State private var catalog = IntentModels.Catalog.idle
     @State private var refreshID = UUID()
     let openPage: (SettingsPage) -> Void
+    let openExperiment: (ExperimentPage) -> Void
 
     private var session: SkydivePresentation { model.skydive }
     private var captureBusy: Bool { session.active || model.capturing || model.core.capture != .off }
@@ -27,7 +28,9 @@ struct SkydiveSettingsView: View {
             SkydiveCodexControls(session: session, catalog: catalog, refresh: { refreshID = UUID() }) {
                 openPage(.subscription)
             }
-            SkydiveModelSettings(session: session, speechModels: speechModels)
+            SkydiveModelSettings(session: session, speechModels: speechModels) {
+                openExperiment(.skydiveLearning)
+            }
             VStack(alignment: .leading, spacing: 12) {
                 EnvironmentHeading(title: L10n.text("权限", "Permissions"))
                 SkydivePermissions(permissions: permissions, session: session)
@@ -62,7 +65,7 @@ struct SkydiveSettingsView: View {
             SettingsDivider()
             MicrophoneSettingsRow(inputDevices: inputDevices, captureBusy: captureBusy)
             SettingsDivider()
-            SkydiveChatHistoryRow(history: session.history)
+            SkydiveChatHistoryRow(history: session.history) { openExperiment(.skydiveHistory) }
         }
     }
 
@@ -71,16 +74,17 @@ struct SkydiveSettingsView: View {
 struct SkydiveModelSettings: View {
     let session: SkydivePresentation
     let speechModels: TranscriptionModels
+    let openLearning: () -> Void
 
     var body: some View {
         SettingsSection(L10n.text("本地语音识别", "Local speech recognition")) {
             SkydiveSpeechModelRow(models: speechModels)
         }
         SettingsSection(L10n.text("截图与视觉", "Screenshots & vision")) {
-            SkydiveVisionControls(session: session)
+            SkydiveVisionControls(session: session).lineLimit(3)
         }
-        SettingsSection(L10n.text("本地学习", "Local learning")) {
-            SkydiveLearningControls(session: session)
+        SettingsSection(ExperimentPage.skydiveLearning.title) {
+            SkydiveLearningControls(session: session, open: openLearning).lineLimit(3)
         }
     }
 }
@@ -172,8 +176,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             title,
             description: L10n.text(
-                "Skydive 可读取截图，定位控件并核对操作结果。模型可按需再次截图。需要 macOS「屏幕录制」权限，不录制视频。",
-                "Skydive uses screenshots to locate controls and verify results. The model can request a fresh screenshot when needed. macOS requires Screen Recording permission. Skydive never records video."
+                "按需截图定位控件、核对结果。需要 macOS「屏幕录制」权限，不录制视频。",
+                "Use screenshots to find controls and check results. Requires Screen Recording permission. No video is recorded."
             )
         ) {
             Toggle(
@@ -186,8 +190,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             previews,
             description: L10n.text(
-                "Codex 执行时可收到前台文档区域的预览，可能包含私人信息。关闭后仍会发送文字和控件位置。更改设置会停止监听。",
-                "While acting, Codex can see the front document area, which may contain private information. When off, Codex still gets text and positions. Changes stop listening."
+                "工作区预览可能包含隐私。关闭后仍向 Codex 发送文字和控件位置。",
+                "Workspace previews may show private information. When off, Codex still gets text and control positions."
             )
         ) {
             Toggle(
@@ -202,8 +206,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             live,
             description: L10n.text(
-                "监听时，在本机读取当前窗口，不保存或发送视频。允许共享预览时，操作结果可附带工作区图片。关闭实时感知后仍可按需截图。",
-                "Read the active window locally while listening. No video is saved or sent. With sharing on, action results can include a work area preview. Turning live context off still allows screenshots on request."
+                "监听时在本机持续查看当前窗口，不上传视频。关闭后仍可按需截图。",
+                "Follow the active window locally while listening. No video is sent. When off, screenshots remain available on request."
             )
         ) {
             Toggle(live, isOn: Binding(get: { session.usesLiveWindow }, set: { session.setLiveWindowEnabled($0) }))
@@ -215,8 +219,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             observer,
             description: L10n.text(
-                "说话时在本机预读控件，指令定稿并匹配后交给主模型。Codex 分析应用、窗口、焦点和附近控件的辅助功能文本。另一个只读会话可同时核对结果。只有共享预览时，它才会收到转写完成的指令和主模型收到的同一张工作区裁剪图。两项观察都不会额外截图或接收音频，会消耗额外 Codex 额度。",
-                "Skydive reads controls locally as you speak and shares the list with the main model when your final command matches. Codex analyzes Accessibility text for the app, window, focus and nearby controls. A separate read-only thread can check results in parallel. Only when a preview is shared can it receive the finalized command and the same cropped workspace preview as the main model. Each observer takes no extra screenshots, receives no audio and uses extra Codex quota."
+                "只读 Codex 会话同步检查控件和已共享的预览，不接收音频。会额外消耗额度。",
+                "A read-only Codex session checks controls and shared previews in parallel. Uses extra quota. No audio is sent."
             )
         ) {
             Toggle(
@@ -230,8 +234,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             speculation,
             description: L10n.text(
-                "需开启并行观察。Skydive 可将未定稿的语音文字、近期对话、应用名和匹配的控件发给只读 Codex，提前规划第一步。执行时只读会话可根据定稿、修正和工具名并行分析下一步和失败原因。只有最终指令和当前窗口都匹配，才会执行。会额外消耗 Codex 额度。更改设置会停止监听。",
-                "Requires parallel observation. A read-only Codex session can use unfinished speech transcripts, recent dialogue, the app name and matching controls to plan the first step. Read-only threads can use the final command, corrections and tool names to anticipate next steps and analyze failures. Skydive acts only if the final command and window match. Uses extra Codex quota. Changes stop listening."
+                "需开启并行观察。Codex 根据转写草稿和上下文提前规划，指令定稿后才执行。会额外消耗额度。",
+                "With parallel observation, Codex plans from draft text and context. Actions wait for the final command. Uses extra quota."
             )
         ) {
             Toggle(
@@ -395,7 +399,7 @@ struct SkydiveListeningControls: View {
 
 private struct SkydiveLearningControls: View {
     let session: SkydivePresentation
-    @State private var confirming = false
+    let open: () -> Void
 
     var body: some View {
         let memory = session.learning
@@ -403,8 +407,8 @@ private struct SkydiveLearningControls: View {
         SettingsControlRow(
             title,
             description: L10n.text(
-                "只在本机保存按应用版本区分的操作类型、控件类型和效果评分。相关提示会提供给 Codex。关闭后保留已有记录。",
-                "Keep action types, control roles and scores on this Mac by app version. Codex receives relevant hints. Turning this off keeps saved records."
+                "在本机记住常用操作、控件类型、评分和耗时，给 Codex 提供提示。关闭后保留记录。",
+                "Save actions, control types, scores and timing locally. Codex gets relevant hints. Turning this off keeps saved records."
             )
         ) {
             HStack {
@@ -413,15 +417,12 @@ private struct SkydiveLearningControls: View {
                 } else if memory.cleared {
                     Text(L10n.text("已清空", "Cleared")).foregroundStyle(.secondary)
                 }
-                Button(L10n.text("清空…", "Clear…")) { confirming = true }
-                    .confirmationDialog(
-                        L10n.text("清空所有已学习的操作？", "Clear all learned actions?"),
-                        isPresented: $confirming
-                    ) {
-                        Button(L10n.text("清空", "Clear"), role: .destructive) { memory.clear() }
-                    }
+                Button(L10n.text("管理…", "Manage…"), action: open)
+                    .buttonStyle(MainButtonStyle())
+                    .accessibilityIdentifier("skydive.learning.open")
                 Toggle(title, isOn: Binding(get: { memory.enabled }, set: { memory.setEnabled($0) }))
                     .labelsHidden().toggleStyle(MainSwitchStyle())
+                    .disabled(memory.busy)
             }.disabled(session.active)
         }
     }

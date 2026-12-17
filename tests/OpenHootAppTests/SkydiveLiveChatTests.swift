@@ -150,13 +150,21 @@ struct SkydiveLiveChatTests {
         #expect(chat.entries.allSatisfy { $0.diagnostic == nil && !$0.text.contains("private") })
     }
 
-    @Test func onlyAdoptedControlsShowAPrefetchedRead() {
+    @Test func onlyAdoptedControlsShowAPrefetchedRead() throws {
         let chat = SkydiveLiveChat()
         let live = SkydiveLiveTurn(chat: chat)
-        live.observedApp("Example", preparedControls: true)
-        #expect(chat.entries.map(\.text) == ["desktop_context", "desktop_snapshot"])
-        #expect(chat.entries.last?.status == L10n.text("已预读", "Prefetched"))
-        #expect(SkydiveConversationSteps(steps: chat.entries).state == .observed)
+        let id = UUID()
+        chat.parallel(.init(id: id, kind: .prefetch, state: .started, detail: "Example"))
+        let row = try #require(chat.entries.first)
+        #expect(row.kind == .parallel && row.state == .running && row.commandID == nil)
+        chat.parallel(.init(id: id, kind: .prefetch, state: .ready, milliseconds: 81))
+        #expect(row.status == L10n.text("已就绪", "Ready") && row.commandID == nil)
+        chat.commandID = UUID()
+        live.observedApp("Example")
+        chat.parallel(.init(id: id, kind: .prefetch, state: .used))
+        #expect(row.status == L10n.text("主任务已采用", "Used by main task") && row.commandID == chat.commandID)
+        #expect(row.detail == "Example" && row.milliseconds == 81)
+        #expect(chat.entries.map(\.kind) == [.parallel, .step] && chat.entries.last?.text == "desktop_context")
     }
 
     @Test func onlyAttestedReadbackReconcilesTheCurrentTypingRow() {
@@ -410,6 +418,114 @@ struct SkydiveLiveChatTests {
         return (node.accessibilityChildren?() ?? []).contains { shows(text, in: $0 as AnyObject) }
     }
 
+    @Test func liveProgressDoesNotEnterHistoryAndParallelFailureLeavesMainStepsCollapsed() async throws {
+        let session = SkydivePresentation()
+        let chat = session.chat
+        chat.startArchive()
+        session.phase = .understanding
+        chat.commandID = UUID()
+        session.transcribed("Inspect")
+        session.associateSpeech("Inspect")
+        session.showInference("Codex")
+        let first = chat.begin("desktop_snapshot")
+        let review = UUID()
+        chat.parallel(.init(id: review, kind: .review, state: .started))
+        let second = chat.begin("desktop_find")
+        chat.end(first, status: "Observed")
+        chat.end(second, status: "Found")
+        session.thinking("Checking the selected item")
+        let (window, host) = offscreenChat(session)
+        defer { window.contentView = nil }
+        let running = L10n.text("进行中", "Running")
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
+            shows(running, in: host) && shows("Checking the selected item", in: host)
+        }
+        #expect(shows(L10n.text("并行", "Parallel"), in: host))
+        chat.parallel(.init(id: review, kind: .review, state: .failed, detail: "unknown", milliseconds: 72))
+        session.responding("Checked")
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
+            shows("72 ms", in: host) && shows("Checked", in: host)
+        }
+        #expect(shows(L10n.text("画面证据不足", "Inconclusive preview"), in: host))
+        #expect(!shows("desktop_snapshot", in: host) && !shows("desktop_find", in: host))
+        #expect(!shows("Checking the selected item", in: host))
+        chat.reply("Checked")
+        let archive = chat.finishArchive()
+        #expect(archive.map(\.kind) == ["user", "step", "parallel", "step", "assistant"])
+        #expect(!archive.contains { $0.text.contains("Checking the selected item") })
+        #expect(!window.isVisible)
+    }
+
+    @Test func historyShowsRecentParallelResultsWithTheirOriginalRequestAndExpandsEarlierOnes() async throws {
+        let session = SkydivePresentation()
+        let chat = session.chat
+        chat.startArchive()
+        session.phase = .codex
+        chat.commandID = UUID()
+        session.transcribed("First")
+        session.associateSpeech("First")
+        session.transcribed("Next")
+        for name in ["Editor", "Viewer", "Browser"] {
+            let id = UUID()
+            chat.parallel(.init(id: id, kind: .surface, state: .started, detail: name))
+            chat.parallel(.init(id: id, kind: .surface, state: .ready, milliseconds: 54))
+        }
+        let entries = chat.finishArchive().map(SkydiveLiveChat.Entry.init(record:))
+        let view = SkydiveConversationRows(entries: entries).environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 410), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        let more = "skydive.chat.parallel.more"
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
+            shows("Browser", in: host) && accessibilityNode(more, in: host) != nil
+        }
+        #expect(!shows("Editor", in: host) && shows("Viewer", in: host))
+        #expect(shows(L10n.text("先前指令「First」", "Earlier request “First”"), in: host))
+        let button = try #require(accessibilityNode(more, in: host))
+        try #require(button.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) { shows("Editor", in: host) }
+        #expect(shows("Editor", in: host) && !window.isVisible)
+    }
+
+    @Test(arguments: [false, true])
+    func earlierStepsAndRepliesShowTheirSourceAcrossCommands(sameTurn: Bool) async throws {
+        let session = SkydivePresentation()
+        session.phase = .codex
+        let chat = session.chat
+        chat.commandID = UUID()
+        session.transcribed("First")
+        session.associateSpeech("First")
+        session.transcribed("Next")
+        let step = chat.begin("desktop_find")
+        chat.end(step, status: "Found")
+        chat.responding("Done")
+        let (window, host) = offscreenChat(session)
+        defer { window.contentView = nil }
+        let source = L10n.text("先前指令「First」", "Earlier request “First”")
+        func sourceCount(in node: AnyObject) -> Int {
+            let value: Any? = node.accessibilityValue?()
+            if value as? String == source || node.accessibilityLabel?() == source { return 1 }
+            return (node.accessibilityChildren?() ?? []).reduce(0) { $0 + sourceCount(in: $1 as AnyObject) }
+        }
+        try await waitForLayout(in: host, timeout: .milliseconds(200)) { sourceCount(in: host) == 2 }
+        #expect(sourceCount(in: host) == 2)
+        if !sameTurn {
+            chat.reply("Done")
+            chat.commandID = UUID()
+        }
+        session.associateSpeech("Next")
+        chat.reply("Next result")
+        try await waitForLayout(in: host, timeout: .milliseconds(200)) { shows("Next result", in: host) }
+        #expect(sourceCount(in: host) == (sameTurn ? 0 : 2))
+        let preceding = ["First", "Next", "desktop_find"]
+        #expect(chat.entries.map(\.text) == preceding + (sameTurn ? [] : ["Done"]) + ["Next result"])
+        #expect(!window.isVisible)
+    }
+
     @Test func offscreenChatKeepsQueuedSpeechAndMarksUnconfirmedWords() async throws {
         let session = SkydivePresentation()
         session.phase = .codex
@@ -569,14 +685,15 @@ struct SkydiveLiveChatTests {
         #expect(!showsDetail() && !window.isVisible)
     }
 
-    @Test func aRejectedToolDisclosesItsOwnReasonInAnExpandedGroup() async throws {
+    @Test(arguments: [false, true])
+    func toolDetailsFollowTheSelectedCallAndKeepItsFailureReason(hasArguments: Bool) async throws {
         let chat = SkydiveLiveChat()
-        let live = SkydiveLiveTurn(chat: chat)
-        live.begin("desktop_click")
-        live.completeAction(.retryableObservation("STALE_REF private"))
-        live.begin("desktop_mouse_click")
-        live.completeAction(.retryableObservation("TARGET_OCCLUDED private"))
-        let view = SkydiveConversationSteps(steps: chat.entries).frame(width: 390)
+        let args = #"{"ref_id":"e3"}"#
+        let id = chat.begin("desktop_click", arguments: hasArguments ? args : nil)
+        let other = chat.begin("desktop_mouse_click")
+        chat.end(other, status: "Not executed", state: .notExecuted, diagnostic: "Other failure", milliseconds: 9)
+        var selected: SkydiveLiveChat.Entry?
+        let view = SkydiveConversationSteps(steps: chat.entries) { selected = $0 }.frame(width: 390)
             .environment(\.accessibilityEnabled, true)
         let host = NSHostingView(rootView: view)
         host.sizingOptions = []
@@ -585,31 +702,29 @@ struct SkydiveLiveChatTests {
             backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
-        let id = chat.entries[0].id
-        func showsReason(_ index: Int) -> Bool {
-            // Selectable text exposes its rendered value without a SwiftUI identifier on macOS.
-            guard let expected = chat.entries[index].diagnostic else { return false }
-            func visible(in node: AnyObject) -> Bool {
-                let value: Any? = node.accessibilityValue?()
-                if value as? String == expected || node.accessibilityLabel?() == expected { return true }
-                return (node.accessibilityChildren?() ?? []).contains { visible(in: $0 as AnyObject) }
-            }
-            return visible(in: host)
-        }
-        func toggle() throws {
-            let disclosure = try #require(accessibilityNode("skydive.chat.reason.\(id)", in: host))
-            try #require(disclosure.accessibilityPerformPress?() == true)
-        }
+        let identifier = "skydive.chat.arguments.\(id)"
         try await waitForLayout(in: host, timeout: .milliseconds(200)) {
-            accessibilityNode("skydive.chat.reason.\(id)", in: host) != nil
+            accessibilityNode(identifier, in: host) != nil
         }
-        #expect(!showsReason(0) && !showsReason(1))
-        try toggle()
-        try await waitForLayout(in: host, timeout: .milliseconds(200)) { showsReason(0) }
-        #expect(showsReason(0) && !showsReason(1))
-        try toggle()
-        try await waitForLayout(in: host, timeout: .milliseconds(200)) { !showsReason(0) }
-        #expect(!showsReason(0) && !window.isVisible)
+        #expect(!shows(args, in: host) && !shows("Other failure", in: host))
+        let button = try #require(accessibilityNode(identifier, in: host))
+        try #require(button.accessibilityPerformPress?() == true)
+        let entry = try #require(selected)
+        #expect(entry === chat.entries.first)
+        // Host the real sheet content offscreen. Opening an AppKit sheet would order a window on screen.
+        let details = NSHostingView(
+            rootView: SkydiveToolDetails(entry: entry).environment(\.accessibilityEnabled, true))
+        window.setContentSize(.init(width: 540, height: 360))
+        window.contentView = details
+        let missing = L10n.text("这一步没有记录参数。", "No arguments were recorded for this step.")
+        let running = L10n.text("进行中", "Running")
+        try await waitForLayout(in: details, timeout: .milliseconds(200)) { shows(running, in: details) }
+        #expect(shows("desktop_click", in: details) && shows(hasArguments ? args : missing, in: details))
+        chat.end(id, status: "Failed", state: .failed, diagnostic: "Control changed", milliseconds: 21)
+        try await waitForLayout(in: details, timeout: .milliseconds(200)) { shows("Control changed", in: details) }
+        #expect(shows("Failed", in: details) && shows("21 ms", in: details))
+        #expect(shows(hasArguments ? args : missing, in: details) && !shows("Other failure", in: details))
+        #expect(!window.isVisible)
     }
 
     @Test func offscreenChatAppearsWhenListeningAndKeepsItsOwnViewport() async throws {

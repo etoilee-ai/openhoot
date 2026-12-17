@@ -581,7 +581,7 @@ struct SkydiveMCPClientTests {
         let launch = Data(
             #"{"app":"org.example.OpenHootNoSuchApplicationFixture","activate":true,"timeout":3500}"#.utf8)
         var progress = [String]()
-        client.willCall = { name in
+        client.willCall = { name, _ in
             progress.append(name)
             return { ok, ms in
                 #expect(ms >= 0)
@@ -627,7 +627,7 @@ struct SkydiveMCPClientTests {
             return try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         }
         var calls = [String]()
-        server.client.willCall = { name in
+        server.client.willCall = { name, _ in
             calls.append(name)
             return { _, _ in }
         }

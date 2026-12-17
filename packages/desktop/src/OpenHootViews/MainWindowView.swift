@@ -185,9 +185,14 @@ package struct MainWindowView: View {
                     model: model, inputDevices: inputDevices, hotkey: hotkey,
                     speechModels: speechModels, permissions: permissions,
                     fetchCatalog: intentModels.fetchCatalog,
-                    openPage: { state.openSettings($0) }
+                    openPage: { state.openSettings($0) },
+                    openExperiment: { state.openExperiment($0) }
                 )
                 .id(model.executorSessionID)
+            case .skydiveHistory:
+                SkydiveChatHistoryView(history: model.skydive.history)
+            case .skydiveLearning:
+                SkydiveLearningView(session: model.skydive)
             }
         }
         .id(state.experimentPage)
@@ -336,7 +341,7 @@ package struct MainWindowView: View {
                     Button(action.label, action: action.run).buttonStyle(MainButtonStyle())
                 }
             } else if state.selection == .experiment, let page = state.experimentPage {
-                ExperimentHeader(page: page, session: model.skydive, hotkey: hotkey) { state.openExperiment() }
+                ExperimentHeader(page: page, session: model.skydive, hotkey: hotkey) { state.openExperiment($0) }
             } else if state.selection == .settings && state.settingsPage != .main {
                 SettingsBreadcrumb(title: state.settingsPage.title) { state.settingsPage = .main }
                     .padding(.bottom, 8)
@@ -1066,7 +1071,7 @@ struct ExperimentPanel<Content: View>: View {
     @ViewBuilder let settings: () -> Content
 
     var body: some View {
-        if page == .skydive && session.active {
+        if page != nil && session.active {
             Group {
                 if session.phase == .preparing {
                     ProgressView().controlSize(.small).accessibilityLabel(session.status)
@@ -1077,6 +1082,10 @@ struct ExperimentPanel<Content: View>: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 32).padding(.bottom, 24)
+        } else if page == .skydiveHistory || page == .skydiveLearning {
+            settings()
+                .mainCard().clipShape(RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 32).padding(.bottom, 24)
         } else {
             ScrollView {
                 settings()
@@ -1094,24 +1103,16 @@ struct ExperimentDirectory: View {
     let session: SkydivePresentation
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(ExperimentPage.allCases) { page in
-                if page != ExperimentPage.allCases.first { SettingsDivider() }
-                SettingsLinkRow(page.title, description: summary(page)) { state.openExperiment(page) }
-                    .accessibilityIdentifier("experiment.\(page.rawValue)")
-            }
-        }
-        .mainCard().clipShape(RoundedRectangle(cornerRadius: 14))
+        SettingsLinkRow(ExperimentPage.skydive.title, description: summary) { state.openExperiment(.skydive) }
+            .accessibilityIdentifier("experiment.skydive")
+            .mainCard().clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func summary(_ page: ExperimentPage) -> String {
-        switch page {
-        case .skydive:
-            session.enabled
-                ? session.status
-                : L10n.text(
-                    "用快捷键开始监听，连续说出电脑操作指令。", "Start listening with a shortcut and give Mac commands in sequence.")
-        }
+    private var summary: String {
+        session.enabled
+            ? session.status
+            : L10n.text(
+                "用快捷键开始监听，连续说出电脑操作指令。", "Start listening with a shortcut and give Mac commands in sequence.")
     }
 }
 
@@ -1119,7 +1120,7 @@ struct ExperimentHeader: View {
     let page: ExperimentPage
     let session: SkydivePresentation
     let hotkey: HotkeyMonitor
-    let back: () -> Void
+    let open: (ExperimentPage?) -> Void
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1137,13 +1138,26 @@ struct ExperimentHeader: View {
     }
 
     private var breadcrumb: some View {
-        SettingsBreadcrumb(parent: .experiment, title: page.title, back: back)
+        HStack(spacing: 8) {
+            ancestor(MainSection.experiment.title, id: "experiment", page: nil)
+            if page != .skydive && !session.active {
+                ancestor(ExperimentPage.skydive.title, id: "skydive", page: .skydive)
+                Text(page.title)
+            } else {
+                Text(ExperimentPage.skydive.title)
+            }
+        }
+        .font(.system(size: 13, weight: .medium))
     }
 
-    @ViewBuilder private var controls: some View {
-        switch page {
-        case .skydive:
-            HStack(spacing: 8) { SkydiveSessionControls(session: session, hotkey: hotkey) }
-        }
+    @ViewBuilder private func ancestor(_ title: String, id: String, page: ExperimentPage?) -> some View {
+        Button(title) { open(page) }.buttonStyle(.plain).foregroundStyle(MainTheme.muted)
+            .accessibilityIdentifier("breadcrumb.\(id)")
+        Image(systemName: "chevron.forward").font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(MainTheme.muted).accessibilityHidden(true)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) { SkydiveSessionControls(session: session, hotkey: hotkey) }
     }
 }

@@ -71,7 +71,7 @@ struct SkydiveNativeTools {
     /// A read can arrive while the desktop is still executing its preceding
     /// action. Only the immediate successor can observe the same result.
     func hasQueuedSnapshot(after token: String) -> Bool {
-        guard waiting?.token == token, let next = queued.first, next.name == "desktop_snapshot",
+        guard waiting?.token == token, let next = queued.first, !next.superseded, next.name == "desktop_snapshot",
             let options = try? JSONSerialization.jsonObject(with: next.arguments) as? [String: Any]
         else { return false }
         return options.keys.allSatisfy { $0 == "include_bounds" || $0 == "timeout_ms" }
@@ -82,6 +82,14 @@ struct SkydiveNativeTools {
         let name: String
         let token: String
         let arguments: Data
+        var superseded = false
+    }
+
+    /// A call already handed to the desktop owns its real receipt. Answer
+    /// pending RPCs in order, without dispatching actions for the old goal.
+    mutating func supersedePending() {
+        waiting?.superseded = true
+        for index in queued.indices { queued[index].superseded = true }
     }
 
     init(_ catalog: Data, deferred: Bool = false) throws {

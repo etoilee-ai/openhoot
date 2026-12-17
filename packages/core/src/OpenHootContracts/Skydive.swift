@@ -89,7 +89,7 @@ package enum SkydiveCodexIssue: String, Error, Sendable, Codable {
     case installation, signIn, model, isolation, connection
 }
 
-/// Tool lifecycle only. The command, query and output stay inside the Codex thread.
+/// Only a bounded, sanitized input preview leaves the Codex thread. Never include output.
 package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
     package enum Tool: String, Codable, Sendable {
         case shell = "Shell"
@@ -99,11 +99,13 @@ package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
     package let id: UUID
     package let tool: Tool
     package let state: State
+    package let arguments: String?
 
-    package init(id: UUID, tool: Tool, state: State) {
+    package init(id: UUID, tool: Tool, state: State, arguments: String? = nil) {
         self.id = id
         self.tool = tool
         self.state = state
+        self.arguments = arguments
     }
 }
 
@@ -111,7 +113,7 @@ package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
 /// may have exited while the next utterance was being transcribed.
 package typealias SkydivePlanPrompt = @MainActor (_ hasHistory: Bool) throws -> String
 
-package enum SkydiveAdviceMode: String, Sendable { case anticipate, recover }
+package enum SkydiveAdviceMode: String, Sendable { case anticipate, recover, continuation }
 
 /// An unexecuted native tool RPC. This value cannot be constructed from model reply text.
 package struct SkydiveProposal: Sendable {
@@ -145,7 +147,38 @@ package enum SkydiveCodexPreview: Equatable, Sendable {
 
 package typealias SkydivePreviewHandler = @MainActor (SkydiveCodexPreview) -> Void
 
+/// Auxiliary work never carries a tool request, a draft transcript or provider output.
+package struct SkydiveWorkActivity: Codable, Sendable, Equatable {
+    package enum Kind: String, Codable, Sendable {
+        case prefetch, surface, review, prediction, anticipation, recovery, continuation
+    }
+    package enum State: String, Codable, Sendable { case started, ready, used, discarded, failed }
+    package let id: UUID
+    package let kind: Kind
+    package let state: State
+    package let detail: String?
+    package let milliseconds: Int?
+
+    package init(id: UUID, kind: Kind, state: State, detail: String? = nil, milliseconds: Int? = nil) {
+        self.id = id
+        self.kind = kind
+        self.state = state
+        self.detail = detail
+        self.milliseconds = milliseconds
+    }
+}
+
+/// The helper evaluates conditions locally. The desktop otherwise only sees the
+/// resulting low-level actions and cannot explain the selected path.
+package enum SkydivePlanProgress: Codable, Sendable, Equatable {
+    case started(arguments: String?)
+    case step(number: Int, operation: String)
+    case finished(failed: Bool)
+}
+
 package enum SkydiveEvent: Codable, Sendable {
+    case planProgress(UUID, command: UUID, plan: UUID, update: SkydivePlanProgress)
+    case parallel(UUID, epoch: UInt64, activity: SkydiveWorkActivity)
     case codexActivity(UUID, command: UUID, activity: SkydiveCodexActivity)
     case codexIssue(UUID, issue: SkydiveCodexIssue?)
     case prepared(UUID, ready: Bool)
@@ -279,6 +312,7 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     package let continuousID: UUID?
     /// Internal lease for a sequence of fresh AX bindings on one foreground window.
     package var planID: UUID?
+    package var planWait: SkydivePlanWait?
     package static let readOnlyTools: Set<String> = [
         "desktop_snapshot", "desktop_find", "desktop_get", "desktop_is", "desktop_list_apps", "desktop_list_displays",
         "desktop_list_windows", "desktop_list_surfaces", "desktop_status", "desktop_version", "desktop_skills_list",
@@ -331,8 +365,17 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         arguments = try values.decodeIfPresent(Data.self, forKey: .arguments)
         continuousID = try values.decodeIfPresent(UUID.self, forKey: .continuousID)
         planID = try values.decodeIfPresent(UUID.self, forKey: .planID)
+        planWait = try values.decodeIfPresent(SkydivePlanWait.self, forKey: .planWait)
         focusID = try values.decodeIfPresent(UUID.self, forKey: .focusID)
         prefersWorkspace = try values.decodeIfPresent(Bool.self, forKey: .prefersWorkspace)
         frameID = try values.decodeIfPresent(String.self, forKey: .frameID)
+        if let planWait {
+            guard target == "desktop_snapshot", planID != nil, continuousID == nil, focusID == nil,
+                frameID == nil, prefersWorkspace != true, planWait.isValid
+            else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .planWait, in: values, debugDescription: "Expected a scoped plan observation.")
+            }
+        }
     }
 }

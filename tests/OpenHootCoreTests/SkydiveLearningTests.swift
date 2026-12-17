@@ -138,4 +138,110 @@ final class SkydiveLearningTests: XCTestCase {
         expired.finish(verified: false)
         XCTAssertTrue(try SkydiveMemory.decode(XCTUnwrap(expired.archive())).routes.isEmpty)
     }
+
+    func testReadinessNeedsSeparateVerifiedCommandsAndACompatibleSurface() throws {
+        let start = screen()
+        var memory = try SkydiveExperience(memory: Data())
+        func measure(_ ms: Int) {
+            memory.recordVerifiedWait(
+                tool: "desktop_click", target: "button", next: "text_field", in: start, milliseconds: ms)
+        }
+        func budget(_ context: SkydiveScreenContext) -> Int? {
+            memory.predictedWait(tool: "desktop_click", target: "button", next: "textfield", in: context)
+        }
+        measure(0)
+        measure(115)
+        XCTAssertNil(memory.archive())
+        memory.finish(verified: true)
+        XCTAssertNil(budget(start))
+        _ = memory.archive()
+        measure(1500)
+        memory.finish(verified: false)
+        measure(1000)
+        memory.correct(context: start)
+        memory.finish(verified: true)
+        XCTAssertNil(memory.archive())
+        XCTAssertNil(budget(start))
+        measure(145)
+        memory.finish(verified: true)
+        let bytes = try XCTUnwrap(memory.archive())
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).localizedCaseInsensitiveContains("private"))
+        memory = try SkydiveExperience(memory: bytes)
+        XCTAssertEqual(budget(screen(roles: ["text_field", "button"])), 240)
+        XCTAssertNil(memory.predictedWait(tool: "desktop_check", target: "button", next: "textfield", in: start))
+        XCTAssertNil(memory.predictedWait(tool: "desktop_click", target: "row", next: "textfield", in: start))
+        XCTAssertNil(memory.predictedWait(tool: "desktop_click", target: "button", next: "list", in: start))
+        XCTAssertNil(budget(screen("window")))
+        XCTAssertNil(budget(screen(build: "updated")))
+        XCTAssertNil(budget(screen(bundle: "other")))
+        XCTAssertNil(budget(screen(roles: [])))
+        XCTAssertNil(memory.hints(for: start))
+        measure(0)
+        memory.finish(verified: true)
+        XCTAssertEqual(budget(start), 190)
+        measure(2000)
+        memory.finish(verified: true)
+        XCTAssertEqual(budget(start), 1500)
+    }
+
+    func testTimeoutForgetsOnlyThatTransitionIncludingItsPendingMeasurement() throws {
+        let start = screen()
+        var memory = try SkydiveExperience(memory: Data())
+        learn(&memory)
+        func measure(_ next: String) {
+            memory.recordVerifiedWait(tool: "desktop_click", target: "button", next: next, in: start, milliseconds: 40)
+        }
+        for _ in 0..<2 {
+            measure("textfield")
+            measure("dialog")
+            memory.finish(verified: true)
+        }
+        _ = memory.archive()
+        memory.invalidateWait(tool: "desktop_click", target: "button", next: "textfield", in: screen(bundle: "other"))
+        XCTAssertNil(memory.archive())
+        measure("textfield")
+        memory.invalidateWait(tool: "desktop_click", target: "button", next: "text_field", in: start)
+        memory.finish(verified: true)
+        let updated = try XCTUnwrap(memory.archive())
+        XCTAssertEqual(try SkydiveMemory.decode(updated).timings?.count, 1)
+        let restored = try SkydiveExperience(memory: updated)
+        XCTAssertNil(restored.predictedWait(tool: "desktop_click", target: "button", next: "textfield", in: start))
+        XCTAssertEqual(restored.predictedWait(tool: "desktop_click", target: "button", next: "dialog", in: start), 100)
+        XCTAssertNotNil(restored.hints(for: start))
+    }
+
+    func testReadinessArchiveRemainsOptionalBoundedAndCompatible() throws {
+        let original = Data(#"{"routes":[],"salt":"DB8CC7CB-8557-484C-9960-02E79FC3FC47","schema":1}"#.utf8)
+        XCTAssertEqual(try SkydiveMemory.decode(original).encoded(), original)
+        var memory = try SkydiveExperience(memory: nil)
+        func measure(_ context: SkydiveScreenContext, next: String = "dialog", milliseconds: Int = 0) {
+            memory.recordVerifiedWait(
+                tool: "desktop_click", target: "row", next: next, in: context, milliseconds: milliseconds)
+            memory.finish(verified: true)
+        }
+        measure(screen())
+        XCTAssertNil(memory.archive())
+        memory = try SkydiveExperience(memory: original)
+        measure(screen(build: nil))
+        measure(screen(), next: "PrivateLabel")
+        measure(screen(), milliseconds: -1)
+        measure(screen(), milliseconds: 2001)
+        XCTAssertNil(memory.archive())
+        for i in 0...SkydiveMemory.maximumTimings { measure(screen(bundle: "private.\(i)")) }
+        let current = screen(bundle: "private.\(SkydiveMemory.maximumTimings)")
+        measure(current)
+        XCTAssertEqual(memory.predictedWait(tool: "desktop_click", target: "row", next: "dialog", in: current), 100)
+        let data = try XCTUnwrap(memory.archive())
+        let entries = try XCTUnwrap(try SkydiveMemory.decode(data).timings)
+        XCTAssertEqual(entries.count, SkydiveMemory.maximumTimings)
+        let day = try XCTUnwrap(entries.last?.day)
+        var expired = try SkydiveLearning(data: data, today: { day + 30 })
+        XCTAssertNil(expired.predictedWait(tool: "desktop_click", target: "row", next: "dialog", in: current))
+        expired.finish(verified: false)
+        XCTAssertEqual(expired.archive(), original)
+        for field in [#""ticks":0"#, #""ticks":101"#, #""ticks":1,"text":"PrivateLabel""#] {
+            let injected = String(decoding: data, as: UTF8.self).replacingOccurrences(of: #""ticks":1"#, with: field)
+            XCTAssertThrowsError(try SkydiveMemory.decode(Data(injected.utf8)))
+        }
+    }
 }

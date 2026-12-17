@@ -28,6 +28,11 @@ enum SkydiveContinuation {
             #/^(?:(?:请|麻烦|能不能|可不可以|可以|能否|能|帮我|替我|你|您|先|再|(?i:(?:(?:can|could|would|will) +you|please|help +me(?: +to)?|first)\b))[\s,，、]*)+/#,
             with: "")
         if clause.isEmpty || SkydiveUtterance.needsText(clause) { return true }
+        // A speech endpoint can land between a determiner and the noun it introduces.
+        // Don't treat an isolated letter used as a key or label as an article.
+        if clause.contains(#/(?i:\s+(?:a|an|the))$/#) {
+            return !clause.contains(#/(?i:\b(?:press|click|select|key|letter|option|search for) a)$/#)
+        }
         if clause.wholeMatch(
             of:
                 #/(?i:(?:(?:open|launch|click(?: +on)?|press|select|find|search(?: +for)?|switch(?: +to)?|go +to)(?: +(?:a|an|the))?|message|send +(?:a +)?(?:message|text)(?: +to)?|send +to|(?:in|on|using|to)))/#
@@ -41,6 +46,16 @@ enum SkydiveContinuation {
             return lacksPredicate(clause, language: .english)
         }
         let phrase = clause.filter { !$0.isWhitespace }
+        if let quantity = phrase.firstMatch(of: #/[一二两三四五六七八九十百千万几\d]{1,8}[个件份封张本幅台条段支篇套页项首间座家部组册款副位名种场对类枚束片卷节门]$/#) {
+            let prefix = phrase[..<quantity.range.lowerBound]
+            // Ordinals, relative navigation and copies of an existing object
+            // can end in a quantity without an omitted noun.
+            if !prefix.isEmpty,
+                !prefix.contains(#/(?:第|上|下|前|后|这|那|另|最后|倒数|分别|各|复制|复印|打印|备份|保存|保留|再来|换|选|选中|删除|移除|增加|减少)$/#)
+            {
+                return true
+            }
+        }
         if phrase.wholeMatch(
             of:
                 #/(?:打开|启动|切换到?|切到|唤起|点击|点|按下|按|选择|选中|搜索|搜|查找)(?:一下)?|(?:发(?:送)?(?:一?[个条])?(?:消息|信息)?给|发(?:送)?(?:一?[个条])?(?:消息|信息))|把|将|给|向|在|用|通过/#

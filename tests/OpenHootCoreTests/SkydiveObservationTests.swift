@@ -18,7 +18,10 @@ final class SkydiveObservationTests: XCTestCase {
     func testCoalescesChangesInvalidatesStaleResultsAndSkipsProtectedFocus() async throws {
         var inputs = [String]()
         var readers = [CheckedContinuation<String, Never>]()
-        let observer = SkydiveObservation(settle: .zero, minimumInterval: .zero) { input, _ in
+        var events = [SkydiveWorkActivity]()
+        let report: SkydiveWorkTrace.Report = { events.append($0) }
+        let observer = SkydiveObservation(settle: .zero, minimumInterval: .zero, report: report) {
+            input, _ in
             inputs.append(input)
             return await withCheckedContinuation { readers.append($0) }
         }
@@ -33,6 +36,7 @@ final class SkydiveObservationTests: XCTestCase {
         observer.update(surface("Two"))
         let last = surface("Three")
         observer.update(last)
+        XCTAssertEqual(events.map(\.state), [.started, .discarded])
         readers.removeFirst().resume(returning: #"{"description":"Obsolete"}"#)
         try await until { readers.count == 1 }
         XCTAssertEqual(inputs.count, 2)
@@ -40,6 +44,9 @@ final class SkydiveObservationTests: XCTestCase {
         XCTAssertNil(observer.context(for: first, starting: true))
         XCTAssertFalse(try XCTUnwrap(observer.context(for: last, starting: true)).contains("Obsolete"))
         readers.removeFirst().resume(returning: #"{"description":"Fresh"}"#)
+        try await until { events.last?.state == .ready }
+        XCTAssertNil(observer.context(for: last, starting: true, budget: 1))
+        XCTAssertEqual(events.last?.state, .ready)
         try await until { observer.context(for: last, starting: true)?.contains("Fresh") == true }
         observer.update(last)
         XCTAssertNil(observer.context(for: last, starting: false))
@@ -49,6 +56,33 @@ final class SkydiveObservationTests: XCTestCase {
         observer.reset()
         XCTAssertNil(observer.context(for: last, starting: true))
         XCTAssertEqual(inputs.count, 2)
+        XCTAssertEqual(events.map(\.state), [.started, .discarded, .started, .ready, .used])
+        XCTAssertEqual(Set(events.map(\.id)).count, 2)
+        XCTAssertEqual(events.compactMap(\.detail), ["App", "App"])
+    }
+
+    func testReviewEventsSkipDebounceAndExposeOnlyVerdicts() async throws {
+        var events = [SkydiveWorkActivity]()
+        let report: SkydiveWorkTrace.Report = { events.append($0) }
+        let observer = SkydiveObservation(settle: .seconds(10), minimumInterval: .zero, report: report) {
+            _, preview in
+            preview == Data([1]) ? Self.mismatch : "invalid response"
+        }
+        let turn = UUID()
+        observer.update(.init(id: UUID(), app: "Demo", title: "Window title", focus: "group", controls: ["Label"]))
+        observer.visualGoal("Spoken command", turn: turn, preview: Data([1]))
+        try await until { events.last?.state == .ready }
+        XCTAssertNil(observer.takeAssessment(turn: UUID()))
+        let review = await observer.finishAssessment(turn: turn)
+        XCTAssertEqual(review?.verdict, .mismatch)
+        observer.visualGoal("Spoken command", turn: turn, preview: Data([2]))
+        try await until { events.last?.state == .failed }
+        observer.reset()
+        XCTAssertTrue(events.allSatisfy { $0.kind == .review })
+        XCTAssertEqual(events.map(\.state), [.started, .ready, .used, .started, .failed])
+        XCTAssertEqual(events.compactMap(\.detail), ["Demo", "mismatch", "mismatch", "Demo"])
+        XCTAssertEqual(Set(events.prefix(3).map(\.id)).count, 1)
+        XCTAssertNotEqual(events.first?.id, events.last?.id)
     }
 
     func testLocalOnlyChangesDoNotTriggerInferenceAndExpiredInterpretationsCannotReturn() async throws {

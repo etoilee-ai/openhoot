@@ -89,11 +89,11 @@ package final class SkydiveMCPClient {
     }
 
     package typealias Completion = @MainActor (_ succeeded: Bool, _ milliseconds: Int) -> Void
-    package var willCall: (@MainActor (String) -> Completion)?
+    package var willCall: (@MainActor (String, Data?) -> Completion)?
 
     func call(_ name: String, arguments: Data, focusedEditor: Bool = false) async throws -> Data {
         let start = ContinuousClock.now
-        let finish = willCall?(name)
+        let finish = willCall?(name, arguments)
         var completed = false
         defer { finish?(completed, Int((ContinuousClock.now - start) / .milliseconds(1))) }
         // A verified foreground editor already has keyboard focus. The ref-addressed
