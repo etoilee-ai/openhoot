@@ -13,6 +13,8 @@ final class VoiceLineTurn {
 
     private var waiting: CheckedContinuation<Void, Never>?
     private var producer: Task<Void, Never>?
+    private let flight = VoiceFlight()
+    private var drain: Task<Void, Never>?
     private var queue: [Candidate] = []
     private var ended = false
     private var error: Error?
@@ -51,10 +53,16 @@ final class VoiceLineTurn {
         self.onReply = onReply
         var request = original
         request.lineTurn = self
+        request.flight = flight
         request.structuredDirective = false
         request.chain = nil
         target = original.surface?.view?.app
         producer = Task { [weak self, request] in
+            defer {
+                self?.drain?.cancel()
+                self?.drain = nil
+                self?.producer = nil
+            }
             do {
                 let result = try await model.respond(request) { [weak self] text in
                     if text.contains(where: { !$0.isWhitespace }) { self?.receivedReply() }
@@ -82,9 +90,32 @@ final class VoiceLineTurn {
         wake()
     }
 
+    /// A newer frame supersedes this turn before the executor claims a line.
+    /// Wake the consumer now. A submitted response may finish on its own wire.
+    func retire(_ reason: Error) {
+        guard error == nil else { return }
+        flight.resolve(accepted: false)
+        onReply = nil
+        queue.removeAll()
+        error = reason
+        ended = true
+        wake()
+        guard let producer else { return }
+        guard flight.submitted else {
+            producer.cancel()
+            return
+        }
+        drain = Task {
+            do { try await Task.sleep(for: VoiceConcurrency.drainTime) } catch { return }
+            producer.cancel()
+        }
+    }
+
     func stop(_ reason: Error = CancellationError()) {
+        guard error == nil else { return }
         producer?.cancel()
         producer = nil
+        onReply = nil
         queue.removeAll()
         error = reason
         ended = true

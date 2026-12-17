@@ -90,12 +90,12 @@ struct VoicePictures {
         return .screen(text: text, pictures: frames.suffix(draft ? 1 : 3).compactMap(\.image))
     }
 
-    /// Only the final frame of the current utterance can supply coordinates.
+    /// Only the latest locally captured, foreground-verified frame can supply coordinates.
     /// No ID parsed from a caption or a model response can establish this binding.
     func releasedPicture(control: ComputerUseControl, now: Date = Date()) -> LocalToolPicture? {
         guard let latest = frames.last, (0...Self.burst).contains(now.timeIntervalSince(latest.time)),
             let view = latest.screen.liveView, let image = latest.image,
-            let sample = control.releasedSample(view.id), sample.window != 0,
+            let sample = control.releasedSample(view.id) ?? control.promote(view.id, image: image), sample.window != 0,
             sample.app.bundleID == latest.screen.bundleID,
             sample.width == view.width, sample.height == view.height, sample.matchesSample(image),
             sample.app.bundleID != "com.google.Chrome" || sample.browser?.tab.id == sample.window

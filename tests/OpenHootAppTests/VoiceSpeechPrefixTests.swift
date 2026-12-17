@@ -67,6 +67,52 @@ final class VoiceSpeechPrefixTests: XCTestCase {
         XCTAssertThrowsError(try confirmed.body(model: model))
     }
 
+    func testOnlyOneExplicitPreviewAndTheSpokenWordsReachEitherTransport() throws {
+        let words = "Open my browser and"
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 1, 0xFF, 0xD9])
+        var turn = request(words, open: true)
+        turn.input.append(.screen(text: "Private window title", pictures: [Data([0xFF, 0xD8, 0xFF, 2, 0xFF, 0xD9])]))
+        turn.speechPreviewJPEG = jpeg
+        for mode in [VoiceModelRequest.Transport.http, .socket(previous: nil, start: 0)] {
+            let data = try turn.body(model: model, transport: mode)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let input = try XCTUnwrap(body["input"] as? [[String: Any]])
+            XCTAssertEqual(input.count, 1)
+            XCTAssertEqual(input.first?["role"] as? String, "user")
+            XCTAssertEqual(
+                input.first?["content"] as? [[String: String]],
+                [
+                    ["type": "input_text", "text": words],
+                    ["type": "input_image", "image_url": "data:image/jpeg;base64," + jpeg.base64EncodedString()],
+                ])
+            XCTAssertTrue(try XCTUnwrap(body["instructions"] as? String).contains("read-only"))
+            XCTAssertEqual((body["tools"] as? [Any])?.count, 0)
+            XCTAssertNil(body["previous_response_id"])
+        }
+        XCTAssertThrowsError(try turn.body(model: model, transport: .socket(previous: "prior", start: 1)))
+        turn.speechPreviewJPEG = Data([1, 2, 3])
+        let fallback = try XCTUnwrap(JSONSerialization.jsonObject(with: turn.body(model: model)) as? [String: Any])
+        XCTAssertEqual(fallback["input"] as? [[String: String]], [["role": "user", "content": words]])
+    }
+
+    func testPreviewCannotSupplyADestinationOrGrantControlOfTheScreen() throws {
+        var turn = request("Visit example.org", homepage: true)
+        turn.speechPreviewJPEG = Data([0xFF, 0xD8, 0xFF, 1, 0xFF, 0xD9])
+        turn.voiceControlIDs = ["e1"]
+        let directive = try XCTUnwrap(turn.directive(for: model))
+        XCTAssertNil(directive.clickSurface)
+        XCTAssertTrue(directive.voiceControlIDs.isEmpty)
+        XCTAssertFalse(directive.allowsMultiple)
+        XCTAssertEqual(try read("visit_homepage example.org", for: turn).name, "visit_homepage")
+        XCTAssertEqual(try read("wait", for: turn).name, "voice_reply")
+        for invalid in [
+            "visit_homepage screen.example", "open org.example.Browser", "click 1,2", "click #1",
+            "focus #1", "select #1", "press return", "text hello", "inspect",
+        ] {
+            XCTAssertThrowsError(try read(invalid, for: turn))
+        }
+    }
+
     func testOneLaunchOrSilentWaitOnly() throws {
         let turn = request("打开浏览器，然后", open: true)
         let open = try read("open org.example.Browser", for: turn)

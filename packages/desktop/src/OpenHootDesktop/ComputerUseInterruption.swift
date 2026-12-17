@@ -13,6 +13,7 @@ final class ComputerUseControl: Sendable {
         var launchRevision: Int?
         var previewEpoch: UInt64 = 1 << 63
         var sample: DesktopView?
+        var staged: DesktopView?
     }
     private let state = Mutex(State())
 
@@ -28,6 +29,7 @@ final class ComputerUseControl: Sendable {
             $0.previewEpoch &+= 1
             if active != $0.held {
                 if active { $0.sample = nil }
+                $0.staged = nil
                 $0.held = active
                 $0.epoch &+= 1
             }
@@ -38,6 +40,7 @@ final class ComputerUseControl: Sendable {
     func invalidate() {
         state.withLock {
             $0.sample = nil
+            $0.staged = nil
             $0.draft = nil
             $0.launchRevision = nil
             $0.previewEpoch &+= 1
@@ -76,7 +79,37 @@ final class ComputerUseControl: Sendable {
         }
     }
 
-    func discardSample() { state.withLock { $0.sample = nil } }
+    /// During a live turn a new picture can be prepared while the model owns
+    /// an earlier one. Only the executor can commit a new binding for a decision.
+    func stage(_ view: DesktopView) -> Bool {
+        state.withLock {
+            guard !$0.held, view.liveSample, view.ticket == $0.epoch, view.window != 0,
+                $0.staged.map({ $0.captured <= view.captured }) ?? true,
+                $0.sample.map({ $0.captured <= view.captured }) ?? true
+            else { return false }
+            $0.staged = view
+            return true
+        }
+    }
+
+    func promote(_ id: String, image: Data) -> DesktopView? {
+        state.withLock {
+            guard !$0.held, let staged = $0.staged, staged.ticket == $0.epoch,
+                staged.id == id, staged.matchesSample(image),
+                staged.app.bundleID != "com.google.Chrome" || staged.browser?.tab.id == staged.window
+            else { return nil }
+            $0.staged = nil
+            $0.sample = staged
+            return staged
+        }
+    }
+
+    func discardSample() {
+        state.withLock {
+            $0.sample = nil
+            $0.staged = nil
+        }
+    }
 
     var held: Bool { state.withLock { $0.held } }
 

@@ -122,13 +122,15 @@ extension AppController {
     private func stopVoiceFrames() {
         voiceFrames?.cancel()
         voiceFrames = nil
+        voiceHarness.scenes.stop()
+        voiceHarness.clearScreen()
         computerUsePresence.discardVoicePicture()
         voice.sharing = false
         model.watchScreen(false)
     }
 
-    /// Read once on entry, then sample only while local VAD hears speech. Wait for each
-    /// read to finish and skip missed intervals. Keep the samples in this process.
+    /// Sample locally during speech and active Dev work. Never queue missed
+    /// captures. Only the current task can decide whether a frame goes to inference.
     private func startVoiceFrames(generation: Int, captureID: String, origin: CaptureOrigin) {
         stopVoiceFrames()
         voiceFrames = Task { @MainActor [weak self] in
@@ -144,11 +146,9 @@ extension AppController {
                     && self.visibleReview == nil
             }
             self.voiceHarness.clearScreen()
-            @MainActor func send(_ screen: TaskScreen?, _ image: Data?, _ time: Date) {
-                if screen?.liveView == nil { self.computerUsePresence.discardVoicePicture() }
-                self.voiceHarness.sample(screen, image: image, time: time)
-                self.voice.sharing = screen != nil
-                self.model.watchScreen(screen != nil)
+            let scenes = self.voiceHarness.scenes
+            if self.voiceHarness.liveScenes {
+                scenes.start { NSWorkspace.shared.frontmostApplication?.processIdentifier }
             }
             var initial = true
             var cadence = VoiceFrameCadence()
@@ -156,45 +156,85 @@ extension AppController {
             var lastReading: ContinuousClock.Instant?
             var lastWindow: TaskScreenReader.SampleWindow?
             while active() {
-                guard allowed(), initial || self.voice.speaking else {
+                let speaking = self.voice.speaking
+                let busy =
+                    scenes.running
+                    && (self.voice.state?.working == true || (self.voice.state?.pending ?? 0) > 0)
+                guard allowed(), initial || speaking || busy || scenes.requested else {
                     if self.voice.sharing,
                         !allowed() || lastReading.map({ ContinuousClock.now - $0 >= .seconds(4) }) == true
                     {
-                        send(nil, nil, Date())
+                        self.computerUsePresence.discardVoicePicture()
+                        self.voiceHarness.sample(nil, image: nil, time: Date())
+                        self.voice.sharing = false
+                        self.model.watchScreen(false)
                         lastWindow = nil
                     }
-                    // The next utterance should never inherit a slow idle cadence.
                     cadence = VoiceFrameCadence()
                     next = .now
-                    try? await Task.sleep(for: .milliseconds(80))
+                    try? await Task.sleep(for: .milliseconds(40))
                     continue
+                }
+                let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                if scenes.focus(pid) {
+                    self.computerUsePresence.discardVoicePicture()
+                    self.voiceHarness.clearScreen()
+                    lastWindow = nil
+                    next = .now
                 }
                 let start = ContinuousClock.now
-                if start < next {
-                    try? await Task.sleep(for: min(next - start, .milliseconds(80)))
+                if scenes.awaitingStability, let lastReading {
+                    next = min(next, lastReading + .milliseconds(85))
+                }
+                if !scenes.requested, start < next {
+                    try? await Task.sleep(for: min(next - start, .milliseconds(40)))
                     continue
                 }
-                let source = initial ? origin : CaptureOrigin.current()
+                let epoch = scenes.epoch
+                let source = initial && (!scenes.running || origin.pid == pid) ? origin : CaptureOrigin.current()
                 initial = false
-                let time = Date()
+                var time = Date()
                 var observation: (TaskScreen, Data?)?
                 var window: TaskScreenReader.SampleWindow?
+                @MainActor func current() -> Bool {
+                    allowed() && scenes.epoch == epoch
+                        && source.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
+                }
                 await TaskScreenReader.send(
                     from: source, live: true, presence: self.computerUsePresence,
-                    onWindow: { window = $0 }, active: allowed
+                    stageScene: busy, onWindow: { window = $0 }, onCapture: { time = $0 }, active: current
                 ) { observation = ($0, $1) }
-                guard active() else { return }
-                if let (screen, image) = observation, allowed() {
-                    if window != lastWindow { self.voiceHarness.clearScreen() }
-                    lastWindow = window
-                    send(screen, image, time)
-                    lastReading = start
-                    next = start + cadence.interval(after: self.voiceHarness.screenVersion)
-                } else {
-                    send(nil, nil, time)
-                    lastWindow = nil
-                    next = start + cadence.interval(after: nil)
+                if scenes.running, observation == nil, let pid = source.pid, current() {
+                    time = Date()
+                    observation = await TaskScreenReader.voiceOverview(pid: pid)
                 }
+                guard active() else { return }
+                guard current() else {
+                    if scenes.epoch == epoch {
+                        self.voiceHarness.sample(nil, image: nil, time: time)
+                        self.computerUsePresence.discardVoicePicture()
+                    }
+                    next = .now
+                    continue
+                }
+                if let (screen, image) = observation {
+                    let changed = window != lastWindow
+                    if screen.liveView == nil, changed || !scenes.running || speaking {
+                        self.computerUsePresence.discardVoicePicture()
+                    }
+                    self.voiceHarness.sample(
+                        screen, image: image, time: time, pid: source.pid, window: window, resetBurst: changed)
+                    lastWindow = window
+                    lastReading = start
+                } else {
+                    self.computerUsePresence.discardVoicePicture()
+                    self.voiceHarness.sample(nil, image: nil, time: time)
+                    lastWindow = nil
+                }
+                self.voice.sharing = observation != nil
+                self.model.watchScreen(observation != nil)
+                let interval = cadence.interval(after: observation == nil ? nil : self.voiceHarness.screenVersion)
+                next = start + (scenes.running ? min(interval, .milliseconds(speaking ? 200 : 350)) : interval)
             }
         }
     }

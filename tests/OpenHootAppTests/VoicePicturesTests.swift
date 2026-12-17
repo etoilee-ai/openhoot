@@ -86,6 +86,35 @@ final class VoicePicturesTests: XCTestCase {
         XCTAssertNil(pictures.releasedPicture(control: control, now: now))
     }
 
+    func testNewerLocalScenesCannotStealAnInFlightViewOrCrossSpeech() throws {
+        let control = ComputerUseControl()
+        let app = RunningApp(pid: 23, name: "Viewer", bundleID: "org.example.viewer")
+        func sample(_ value: UInt8) throws -> DesktopView {
+            let picture = WindowPicture(
+                jpeg: jpeg(value), width: 300, height: 200, windowID: 2,
+                frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+            return DesktopView(picture: picture, app: app, title: nil, ticket: try control.ticket(), liveSample: true)
+        }
+        let old = try sample(1)
+        XCTAssertTrue(control.stage(old))
+        XCTAssertNil(control.takeSample(old.id))
+        XCTAssertNotNil(control.promote(old.id, image: jpeg(1)))
+        let next = try sample(2)
+        XCTAssertTrue(control.stage(next))
+        XCTAssertNil(control.promote(next.id, image: jpeg(1)))
+        XCTAssertNotNil(control.releasedSample(old.id))
+        XCTAssertNotNil(control.promote(next.id, image: jpeg(2)))
+        XCTAssertNil(control.takeSample(old.id))
+        XCTAssertNotNil(control.takeSample(next.id))
+        XCTAssertNil(control.promote(next.id, image: jpeg(2)))
+        let late = try sample(3)
+        XCTAssertTrue(control.stage(late))
+        control.hold(true)
+        control.hold(false)
+        XCTAssertNil(control.promote(late.id, image: jpeg(3)))
+        XCTAssertFalse(control.stage(late))
+    }
+
     func testAdaptiveCadenceSpeedsUpAgainAfterAChange() {
         var cadence = VoiceFrameCadence()
         let revision = UUID()

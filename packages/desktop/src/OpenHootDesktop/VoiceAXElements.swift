@@ -6,6 +6,7 @@ import OpenHootConnectorContracts
 /// These are the only fields read while walking the foreground window. Never ask for the value,
 /// selection or child text, even for an element whose role we have not yet learned.
 struct VoiceAXNode: Equatable {
+    static let pressable: Set<String> = ["button", "link", "checkbox", "radio", "tab"]
     static let attributes = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
         "AXPlaceholderValue", kAXEnabledAttribute, kAXFocusedAttribute, kAXSelectedAttribute,
@@ -48,8 +49,8 @@ struct VoiceAXNode: Equatable {
 
     var kind: String { AppElement.kind(role: role, subrole: subrole) }
 
-    func hitControl(_ hit: ElementKey, window expected: ElementKey) -> ElementKey? {
-        guard window == expected else { return nil }
+    func hitControl(_ hit: ElementKey, window expected: ElementKey, verifiedAncestor: Bool = false) -> ElementKey? {
+        guard window == expected || (window == nil && verifiedAncestor) else { return nil }
         if [kAXStaticTextRole, kAXImageRole].contains(role) { return parent }
         return hit
     }
@@ -91,14 +92,87 @@ struct VoiceAXBinding {
         current == scene && node == self.node && now >= observed && now - observed < .seconds(15)
     }
 
-    static func checkReply(_ status: AXError) throws {
-        if status == .cannotComplete {
-            throw LocalToolOutcomeUnknown("Accessibility lost the reply. Inspect again without repeating the input.")
+    /// An AX action can move focus without changing the control or the page.
+    func sameControl(as other: Self) -> Bool {
+        control == other.control && scene.pid == other.scene.pid && scene.window == other.scene.window
+            && scene.frame == other.scene.frame && scene.document == other.scene.document
+            && scene.title == other.scene.title
+            && node.frame == other.node.frame && node.role == other.node.role && node.subrole == other.node.subrole
+            && node.identifier == other.node.identifier && node.domID == other.node.domID
+            && node.parent == other.node.parent
+            && node.title == other.node.title && node.detail == other.node.detail
+            && node.selected == other.node.selected
+            && node.enabled == other.node.enabled && node.placeholder == other.node.placeholder
+    }
+
+    enum Reply { case submitted, unsupported }
+
+    @discardableResult
+    static func checkReply(_ status: AXError) throws -> Reply {
+        switch status {
+        case .success: return .submitted
+        case .actionUnsupported, .notImplemented: return .unsupported
+        default:
+            throw LocalToolOutcomeUnknown(
+                "Accessibility did not confirm the outcome. Inspect without repeating the input.")
         }
     }
 }
 
+/// One local submission, independent of the ephemeral e-number used in the prompt.
+/// A missing or ambiguous reply never changes into permission to send a click.
+struct VoiceAXPress {
+    enum Delivery { case unknown, submitted, mouse }
+    let revision: UUID
+    let invocation: UUID
+    let target: VoiceAXBinding
+    let sent: ContinuousClock.Instant
+    let delivery: Delivery
+    var reviewed = false
+
+    func useMouse(
+        for binding: VoiceAXBinding, revision: UUID, invocation: UUID, now: ContinuousClock.Instant = .now
+    ) throws -> Bool {
+        guard self.revision == revision, now - sent < .seconds(15), target.sameControl(as: binding) else {
+            return false
+        }
+        // Only an independent coordinate decision from an actual post-action picture
+        // may opt out of AX. A newly numbered #control is still the same target.
+        guard delivery == .submitted, reviewed, self.invocation != invocation,
+            binding.point != nil, binding.observed > sent
+        else {
+            throw LocalToolError("Input was already submitted here. Inspect the result. Do not repeat the press.")
+        }
+        return true
+    }
+}
+
 extension AppElements {
+    func rememberVoicePress(
+        _ binding: VoiceAXBinding, receipt: VoiceControlReceipt?, delivery: VoiceAXPress.Delivery
+    ) {
+        guard let receipt else { return }
+        let press = VoiceAXPress(
+            revision: receipt.revision, invocation: receipt.invocation, target: binding, sent: .now, delivery: delivery)
+        // A successful hit test is not a posted click. Only commit it on the matching native return.
+        pendingVoiceClick = nil
+        if delivery == .mouse { pendingVoiceClick = press } else { lastVoicePress = press }
+    }
+
+    func reviewVoicePress(_ invocation: UUID, changed: Bool) -> VoiceAXPress.Delivery? {
+        if pendingVoiceClick?.invocation == invocation {
+            lastVoicePress = pendingVoiceClick
+            pendingVoiceClick = nil
+        }
+        guard let last = lastVoicePress, last.invocation == invocation else { return nil }
+        if changed {
+            lastVoicePress = nil
+            return nil
+        }
+        lastVoicePress?.reviewed = true
+        return last.delivery
+    }
+
     /// A missing optional attribute is normal. An IPC failure is not proof that a field is safe.
     private func voiceValues(_ element: AXUIElement, _ attributes: [String]) -> [AnyObject]? {
         guard let fields = values(element, attributes, timeout: 0.04) else { return nil }
@@ -130,7 +204,6 @@ extension AppElements {
             let focused = voiceValues(focus, [kAXRoleAttribute, kAXSubroleAttribute, kAXWindowAttribute]),
             let role = focused[0] as? String, !role.isEmpty, role != kAXUnknownRole, role != kAXSecureTextFieldSubrole,
             focused[1] as? String != kAXSecureTextFieldSubrole,
-            CFEqual(focus, window) || Self.element(focused[2]).map({ CFEqual($0, window) }) == true,
             let info = voiceValues(
                 window,
                 [
@@ -139,6 +212,13 @@ extension AppElements {
                 ]), info[4] as? Bool != true, info[5] as? Bool != true,
             let frame = Self.frame(position: info[2], size: info[3]), !frame.isEmpty, !frame.isInfinite
         else { throw DesktopView.stale }
+        if !CFEqual(focus, window) {
+            if let owner = Self.element(focused[2]) {
+                guard CFEqual(owner, window) else { throw DesktopView.stale }
+            } else {
+                try verifyGestureHit(focus, window: window, pid: pid)
+            }
+        }
         return .init(
             pid: pid, window: ElementKey(element: window), frame: frame, title: info[0] as? String,
             document: info[1] as? String ?? (info[1] as? URL)?.absoluteString, focus: ElementKey(element: focus))
@@ -152,15 +232,15 @@ extension AppElements {
     }
 
     /// Hit-test the system, not just the destination app. Only a control's own caption or icon can stand in for it.
-    private func voiceHit(_ point: CGPoint, in scene: VoiceAXBinding.Scene) -> ElementKey? {
+    private func voiceHit(_ point: CGPoint, in scene: VoiceAXBinding.Scene, visual: Bool = false) -> ElementKey? {
         guard scene.frame.contains(point), point.x.isFinite, point.y.isFinite else { return nil }
-        var hit: AXUIElement?
         guard
-            AXUIElementCopyElementAtPosition(
-                AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
-            let hit, let node = voiceNode(hit, in: scene)
+            let hit = try? gestureHit(
+                at: point, app: AXUIElementCreateApplication(scene.pid), window: scene.window.element,
+                pid: scene.pid, allowAppHit: visual),
+            let node = voiceNode(hit, in: scene)
         else { return nil }
-        return node.hitControl(ElementKey(element: hit), window: scene.window)
+        return node.hitControl(ElementKey(element: hit), window: scene.window, verifiedAncestor: visual)
     }
 
     func voiceControls(pid: pid_t) throws -> [AppElement] {
@@ -224,8 +304,8 @@ extension AppElements {
                 throw ActInterruption.changed(ref)
             }
             let center = CGPoint(x: frame.midX, y: frame.midY)
-            guard voiceHit(center, in: scene) == binding.control,
-                binding.point.map({ voiceHit($0, in: scene) == binding.control }) ?? true,
+            guard voiceHit(center, in: scene, visual: binding.point != nil) == binding.control,
+                binding.point.map({ voiceHit($0, in: scene, visual: true) == binding.control }) ?? true,
                 try voiceScene(scene.pid) == scene
             else { throw ActInterruption.changed(ref) }
             return ElementTarget(
@@ -238,20 +318,20 @@ extension AppElements {
 
     /// Optional conversion of an already reviewed visual click. Never substitute a default action for a field,
     /// a slider, an unlabelled control, a covered center or a press with uncertain support.
-    func voicePress(at point: CGPoint, pid: pid_t) throws -> ElementTarget? {
+    func voicePress(
+        at point: CGPoint, pid: pid_t, captured: ContinuousClock.Instant = .now
+    ) throws -> ElementTarget? {
         let scene = try voiceScene(pid)
-        guard let control = voiceHit(point, in: scene), let node = voiceNode(control.element, in: scene),
-            node.window == scene.window, let frame = node.frame, frame.contains(point),
-            ["button", "link", "checkbox", "radio", "tab"].contains(node.kind),
-            node.listed(ref: "", in: scene.frame) != nil
-        else { return nil }
-        let ref = freshRef()
-        voiceBindings = [ref: .init(scene: scene, control: control, node: node, observed: .now, point: point)]
-        let target = try voiceTarget(ref)
-        guard target.actions.contains(kAXPressAction) else {
-            voiceBindings[ref] = nil
-            return nil
+        guard let control = voiceHit(point, in: scene, visual: true), let node = voiceNode(control.element, in: scene)
+        else { throw DesktopView.stale }
+        if node.window == nil {
+            try verifyGestureHit(control.element, window: scene.window.element, pid: pid)
         }
-        return target
+        guard VoiceAXNode.pressable.contains(node.kind) else { return nil }
+        guard let frame = node.frame, frame.contains(point), node.enabled == true else { throw DesktopView.stale }
+        guard node.listed(ref: "", in: scene.frame) != nil else { return nil }
+        let ref = freshRef()
+        voiceBindings = [ref: .init(scene: scene, control: control, node: node, observed: captured, point: point)]
+        return try voiceTarget(ref)
     }
 }

@@ -16,6 +16,10 @@ struct VoiceKeyboardTarget<Window: Equatable & Sendable>: Equatable, Sendable {
     let selection: NSRange?
     var recipient: VoiceKeyboardElement? = nil
 
+    func matchesDestination(window: Window, focus: VoiceKeyboardElement?) -> Bool {
+        self.window == window && recipient == focus
+    }
+
     func accepts(_ result: Self, typed: String?, changed: Bool, key: KeyChord? = nil) -> Bool {
         guard pid == result.pid, window == result.window, frame == result.frame else { return false }
         if let typed {
@@ -40,6 +44,28 @@ struct VoiceKeyboardTarget<Window: Equatable & Sendable>: Equatable, Sendable {
         }
         if let selection, let current = result.selection, selection != current { return true }
         return changed || focus != result.focus || value != result.value || document != result.document
+    }
+}
+
+/// The window pinned by this response's first accepted live keyboard snapshot.
+/// An older working window from another call cannot select or veto its recipient.
+struct VoiceKeyboardWindow: Sendable {
+    let pid: pid_t
+    let window: VoiceKeyboardElement
+
+    func matches(pid: pid_t, focused: AXUIElement?) -> Bool {
+        self.pid == pid && focused.map { CFEqual(window.object, $0) } == true
+    }
+
+    func resolve(pid: pid_t, focused: AXUIElement?, cached: AXUIElement?) throws -> AXUIElement {
+        guard matches(pid: pid, focused: focused) else {
+            VoiceDiagnostics.record("keyboard_window_changed")
+            throw ActInterruption.changed("Window")
+        }
+        if let cached, !CFEqual(cached, window.object) {
+            VoiceDiagnostics.record("keyboard_cache_bypassed")
+        }
+        return window.object
     }
 }
 
@@ -70,9 +96,15 @@ struct VoiceKeyboardElement: @unchecked Sendable, Equatable {
             AXUIElementCopyMultipleAttributeValues(app, names as CFArray, [], &raw) == .success,
             let fields = raw as? [AnyObject], fields.count == names.count, fields[0] as? Bool == true,
             let window = AppElements.element(fields[1])
-        else { throw ActInterruption.changed("Window") }
+        else {
+            VoiceDiagnostics.record("keyboard_window_read")
+            throw ActInterruption.changed("Window")
+        }
         let focus = AppElements.element(fields[2])
-        guard focus != nil || missing(fields[2]) else { throw ActInterruption.changed("Focus") }
+        guard focus != nil || missing(fields[2]) else {
+            VoiceDiagnostics.record("keyboard_focus_read")
+            throw ActInterruption.changed("Focus")
+        }
         return (Self(object: window), focus.map { Self(object: $0) })
     }
 }
@@ -105,7 +137,13 @@ extension AppElements {
     func voiceKeyboardTarget(pid: pid_t) throws -> VoiceKeyboardTarget<VoiceKeyboardElement> {
         let destination = try VoiceKeyboardElement.destination(pid: pid)
         let window = destination.window.object
-        guard owner(of: window) == pid, holdsFocus(pid: pid),
+        // The first read is anchored to the actual foreground AX window twice.
+        // Later reads must stay in that exact window until this response ends.
+        if let bound = VoiceInputFence.current?.keyboardWindow, !bound.matches(pid: pid, focused: window) {
+            VoiceDiagnostics.record("keyboard_window_changed")
+            throw ActInterruption.changed("Window")
+        }
+        guard owner(of: window) == pid,
             let fields = values(
                 window,
                 [
@@ -113,20 +151,30 @@ extension AppElements {
                 ], timeout: 0.08),
             fields[4] as? String == kAXWindowRole, let frame = Self.frame(position: fields[0], size: fields[1]),
             !frame.isEmpty, !frame.isInfinite
-        else { throw ActInterruption.changed("Window") }
+        else {
+            VoiceDiagnostics.record("keyboard_window_geometry")
+            throw ActInterruption.changed("Window")
+        }
         var ref: String?
         var editable = false
         var value: String?
         var selection: NSRange?
         if let field = destination.focus?.object {
             guard owner(of: field) == pid, isKeyboardRecipient(field, of: window, pid: pid)
-            else { throw ActInterruption.changed("Focus") }
+            else {
+                VoiceDiagnostics.record("keyboard_recipient")
+                throw ActInterruption.changed("Focus")
+            }
             let inspection = TextInsertion.inspect(field)
             guard inspection.privacy == .standard || inspection.isWebArea else {
+                VoiceDiagnostics.record("keyboard_focus_private")
                 throw ActInterruption.changed("Focus")
             }
             let focused = focus(of: field)
-            guard !focused.secure, let item = focused.element else { throw ActInterruption.changed("Focus") }
+            guard !focused.secure, let item = focused.element else {
+                VoiceDiagnostics.record("keyboard_focus_unavailable")
+                throw ActInterruption.changed("Focus")
+            }
             ref = item.ref
             editable = focused.editable
             if editable {
@@ -135,6 +183,7 @@ extension AppElements {
         }
         let current = try VoiceKeyboardElement.destination(pid: pid)
         guard destination.window == current.window, destination.focus == current.focus else {
+            VoiceDiagnostics.record("keyboard_focus_moved")
             throw ActInterruption.changed("Focus")
         }
         return VoiceKeyboardTarget(

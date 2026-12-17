@@ -121,6 +121,8 @@ actor DesktopComputerUse: LocalToolDevice {
         }
         // Resolve this exact single-use view before retiring the previous snapshot.
         let steering = tool == "steer" ? try currentView(args.text("view")) : nil
+        let voiceAct = tool == "act" && VoiceControlReceipt.current != nil
+        let prior = voiceAct ? latestView : nil
         if exclusive && tool != "preview_commands" {
             control.discardSample()
             clearCommandStream()
@@ -135,6 +137,7 @@ actor DesktopComputerUse: LocalToolDevice {
                 output = try await run(tool, args, check: current, feedbackAccess: authorized)
             }
             await presence?.settled()
+            if voiceAct { return await reviewPress(output, before: prior) }
             return output
         } catch {
             await presence?.settled()
@@ -191,7 +194,12 @@ actor DesktopComputerUse: LocalToolDevice {
             }
             return try await inspect(app, result: "", check: check)
         }
-        let wantsPicture = args.flags["picture"] == true
+        // A numbered press ends its line turn. Always return its own evidence,
+        // including when the line producer is still generating the reply.
+        let wantsPicture =
+            args.flags["picture"] == true
+            || (VoiceControlReceipt.current != nil && tool == "act" && args.integers["draft"] == nil
+                && ["press", "select"].contains(args.strings["action"] ?? ""))
         if tool == "open" {
             // The outgoing window belongs to the application returned by LaunchServices.
             // Never attach the window that happened to be in front before the open.
@@ -224,6 +232,40 @@ actor DesktopComputerUse: LocalToolDevice {
             return await feedback(after: result, in: expected, access: feedbackAccess)
         }
         return LocalToolOutput(data: Data(result.utf8), outcome: outcome)
+    }
+
+    /// A native success confirms submission only. Reuse the post-action sample;
+    /// neither an unchanged frame nor a missing one authorizes another input.
+    func reviewPress(_ result: LocalToolOutput, before: DesktopView?) async -> LocalToolOutput {
+        guard let receipt = VoiceControlReceipt.current else { return result }
+        let after = latestView
+        let imageID = result.pictures.first?.view?.id
+        guard
+            let delivery = try? await elements.run({ elements in
+                let press =
+                    elements.pendingVoiceClick?.invocation == receipt.invocation
+                    ? elements.pendingVoiceClick : elements.lastVoicePress
+                guard let press, press.invocation == receipt.invocation else { return nil as VoiceAXPress.Delivery? }
+                let changed: Bool
+                if let before, let after, after.id == imageID,
+                    before.app.pid == after.app.pid, before.window == after.window, before.frame == after.frame,
+                    let prior = before.signal, let next = after.signal,
+                    let target = press.target.node.frame, let area = SteeringRegion(control: target, in: before.frame)
+                {
+                    changed = before.browser?.tab != after.browser?.tab || next.differs(from: prior, in: area)
+                } else {
+                    changed = false
+                }
+                return elements.reviewVoicePress(receipt.invocation, changed: changed)
+            })
+        else { return result }
+        await receipt.markUnverifiedPress()
+        VoiceDiagnostics.record("press_unconfirmed")
+        let note =
+            delivery == .submitted
+            ? "AX accepted the press. Its effect is unverified. Do not repeat the AX press. Check the latest picture before choosing a safe next step."
+            : "Mouse click sent once. Its effect is unverified. Inspect before continuing. Do not repeat the click."
+        return .init(data: Data((note + "\n").utf8) + result.data, pictures: result.pictures, outcome: result.outcome)
     }
 
     /// The write has already finished. Its own keystroke or paste falls between the
@@ -591,7 +633,9 @@ actor DesktopComputerUse: LocalToolDevice {
             guard !Self.irreversible(first.element) else { throw DesktopView.stale }
             let receipt = try await act(steps[0], in: app, first: first, review: &review, voice: true, check: check)
             VoiceDiagnostics.record(receipt.clicked ? "ax_fallback_click" : "ax_action", tool: steps[0].action)
-            return "Control input submitted. Verify the resulting state."
+            return receipt.clicked
+                ? "Mouse click sent once. Verify the resulting state."
+                : "Accessibility input submitted. Verify the resulting state."
         }
         let before = try? await elements.run { try $0.state(pid: app.pid, appName: app.name) }
         var done: [String] = []
@@ -709,7 +753,7 @@ actor DesktopComputerUse: LocalToolDevice {
                     "\(cover) covers \(ref), so it was not clicked. Close or move it, or call observe again."
                 )
             }
-            try await Self.click(at: point, in: app, presence: presence, check: beforeAction)
+            try await Self.click(at: point, in: app, presence: presence, voice: voice, check: beforeAction)
         } catch {
             // Up to the click nothing was done: pressing and selecting fail only when the app
             // refused or never got the action. So the approval stays for another try.
@@ -1182,22 +1226,31 @@ actor DesktopComputerUse: LocalToolDevice {
     }
 
     @MainActor private static func click(
-        at point: CGPoint, in app: RunningApp, presence: ComputerUsePresence?, check: LocalAccessCheck
+        at point: CGPoint, in app: RunningApp, presence: ComputerUsePresence?, voice: Bool, check: LocalAccessCheck
     ) throws {
         guard RunningApps.isFrontmost(app.pid) else {
             throw LocalToolError("\(app.name) is no longer in front. Call observe before clicking.")
         }
-        try check()
-        presence?.postingInput()
         let source = CGEventSource(stateID: .combinedSessionState)
         let pointer = CGEvent(source: nil)?.location
-        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            let event = CGEvent(
-                mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
-                mouseButton: .left)
+        guard
+            let down = CGEvent(
+                mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+            let up = CGEvent(
+                mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+        else { throw LocalToolError("macOS could not prepare the click.") }
+        if voice {
+            guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+                CGEventSource.flagsState(.hidSystemState)
+                    .intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
+            else { throw ActInterruption.takeover }
+        }
+        try check()
+        presence?.postingInput()
+        for event in [down, up] {
             // A modifier the person holds must not turn the click into a ⌘- or ⌥-click.
-            event?.flags = []
-            event?.post(tap: .cgSessionEventTap)
+            event.flags = []
+            event.post(tap: .cgSessionEventTap)
         }
         if let pointer {
             CGEvent(
@@ -1491,7 +1544,8 @@ package enum TaskScreenReader {
     @MainActor
     package static func send(
         from origin: CaptureOrigin, live: Bool = false, presence: ComputerUsePresence? = nil,
-        onWindow: (SampleWindow) -> Void = { _ in }, active: () -> Bool, send: (TaskScreen, Data?) -> Void
+        stageScene: Bool = false, onWindow: (SampleWindow) -> Void = { _ in }, onCapture: (Date) -> Void = { _ in },
+        active: () -> Bool, send: (TaskScreen, Data?) -> Void
     ) async {
         guard let pid = origin.pid, pid > 0, pid != getpid() else { return }
         func allowed() -> Bool {
@@ -1499,7 +1553,8 @@ package enum TaskScreenReader {
                 && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         }
         guard allowed(), let app = try? RunningApps.resolve(nil), app.pid == pid else { return }
-        let ticket = live ? presence?.control.sampleTicket : nil
+        let speechTicket = live ? presence?.control.sampleTicket : nil
+        let ticket = speechTicket ?? (live && stageScene ? try? presence?.control.ticket() : nil)
         var window: SampleWindow?
         var sample: DesktopView?
         await deliver(
@@ -1523,6 +1578,8 @@ package enum TaskScreenReader {
                 }
             },
             picture: { context in
+                // The asynchronous field lookup may have started well before these pixels.
+                onCapture(Date())
                 let start = ContinuousClock.now
                 let input = ActInput()
                 guard let (image, browser) = await picture(of: context, live: live) else { return nil }
@@ -1539,8 +1596,9 @@ package enum TaskScreenReader {
             send: { screen, image in
                 var screen = screen
                 if let window, image != nil { onWindow(window) }
-                if let sample, image != nil, presence?.control.offer(sample) == true {
-                    screen.liveView = .init(id: sample.id, width: sample.width, height: sample.height)
+                if let sample, image != nil, let control = presence?.control {
+                    let retained = speechTicket != nil ? control.offer(sample) : control.stage(sample)
+                    if retained { screen.liveView = .init(id: sample.id, width: sample.width, height: sample.height) }
                 }
                 send(screen, image)
             })

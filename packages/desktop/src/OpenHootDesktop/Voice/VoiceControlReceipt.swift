@@ -20,7 +20,16 @@ final class VoiceControlReceipt {
     private var controls: [AppElement] = []
     var hasControls: Bool { !controls.isEmpty }
 
-    init(call: String) { self.call = call }
+    nonisolated let revision: UUID
+    nonisolated let invocation = UUID()
+    private(set) var unverifiedPress = false
+
+    init(call: String, revision: UUID = UUID()) {
+        self.call = call
+        self.revision = revision
+    }
+
+    func markUnverifiedPress() { unverifiedPress = true }
 
     func checkWindow(app: RunningApp, frame: CGRect, document: String?, title: String?) throws {
         guard let expected else { return }

@@ -25,7 +25,7 @@ final class VoiceAXElementTests: XCTestCase {
     private func control(
         role: String = kAXButtonRole, subrole: String? = nil, title: String? = "Next",
         enabled: Bool? = true, hidden: Bool = false, focused: Bool = false, x: CGFloat = -180,
-        identifier: String = "control", parent: pid_t = 15
+        identifier: String = "control", parent: pid_t = 15, omitWindow: Bool = false
     ) throws -> VoiceAXNode? {
         var position = CGPoint(x: x, y: 90)
         var size = CGSize(width: 80, height: 20)
@@ -36,7 +36,19 @@ final class VoiceAXElementTests: XCTestCase {
             kAXPositionAttribute: try XCTUnwrap(AXValueCreate(.cgPoint, &position)),
             kAXSizeAttribute: try XCTUnwrap(AXValueCreate(.cgSize, &size)), kAXIdentifierAttribute: identifier,
         ]
-        return VoiceAXNode(VoiceAXNode.attributes.map { fields[$0] as AnyObject })
+        return VoiceAXNode(
+            VoiceAXNode.attributes.map {
+                if omitWindow && $0 == kAXWindowAttribute { return NSNull() }
+                return fields[$0] as AnyObject
+            })
+    }
+
+    func testOnlyVerifiedAncestorsCanSupplyAMissingWindow() throws {
+        let node = try XCTUnwrap(control(role: kAXStaticTextRole, omitWindow: true))
+        XCTAssertNil(node.hitControl(key(20), window: key(13)))
+        XCTAssertEqual(node.hitControl(key(20), window: key(13), verifiedAncestor: true), key(15))
+        let conflicting = try XCTUnwrap(control())
+        XCTAssertNil(conflicting.hitControl(key(20), window: key(14), verifiedAncestor: true))
     }
 
     func testObservationNeverRequestsInputOrSelection() throws {
@@ -97,6 +109,56 @@ final class VoiceAXElementTests: XCTestCase {
         ] {
             XCTAssertFalse(binding.matches(scene(), node: try XCTUnwrap(changed), now: now))
         }
+    }
+
+    func testOnlyExplicitAXRefusalAllowsFallback() throws {
+        XCTAssertEqual(try VoiceAXBinding.checkReply(.success), .submitted)
+        for status in [AXError.actionUnsupported, .notImplemented] {
+            XCTAssertEqual(try VoiceAXBinding.checkReply(status), .unsupported)
+        }
+        for status in [AXError.failure, .cannotComplete, .invalidUIElement, .apiDisabled, .noValue] {
+            XCTAssertThrowsError(try VoiceAXBinding.checkReply(status)) { error in
+                XCTAssertTrue(error is LocalToolOutcomeUnknown)
+            }
+        }
+    }
+
+    @MainActor
+    func testReconsiderationNeedsANewInvocationAndAPostPressPicture() throws {
+        let sent = ContinuousClock.now
+        let revision = UUID()
+        let invocation = UUID()
+        let receipt = VoiceControlReceipt(call: "one", revision: revision)
+        let node = try XCTUnwrap(control())
+        let target = VoiceAXBinding(scene: scene(), control: key(20), node: node, observed: sent, point: nil)
+        let point = CGPoint(x: -155, y: 99)
+        let stale = VoiceAXBinding(scene: scene(), control: key(20), node: node, observed: sent, point: point)
+        let fresh = VoiceAXBinding(
+            scene: scene(focus: 20), control: key(20), node: try XCTUnwrap(control(focused: true)),
+            observed: sent + .milliseconds(20), point: point)
+        let elements = AppElements()
+        for delivery in [VoiceAXPress.Delivery.submitted, .mouse, .unknown] {
+            var press = VoiceAXPress(
+                revision: revision, invocation: invocation, target: target, sent: sent, delivery: delivery)
+            XCTAssertThrowsError(try press.useMouse(for: fresh, revision: revision, invocation: receipt.invocation))
+            press.reviewed = true
+            XCTAssertThrowsError(try press.useMouse(for: target, revision: revision, invocation: receipt.invocation))
+            XCTAssertThrowsError(try press.useMouse(for: stale, revision: revision, invocation: receipt.invocation))
+            XCTAssertThrowsError(try press.useMouse(for: fresh, revision: revision, invocation: invocation))
+            XCTAssertFalse(try press.useMouse(for: fresh, revision: UUID(), invocation: receipt.invocation))
+            if delivery == .submitted {
+                XCTAssertTrue(try press.useMouse(for: fresh, revision: revision, invocation: receipt.invocation))
+            } else {
+                XCTAssertThrowsError(try press.useMouse(for: fresh, revision: revision, invocation: receipt.invocation))
+            }
+        }
+        elements.rememberVoicePress(target, receipt: receipt, delivery: .submitted)
+        XCTAssertNil(elements.reviewVoicePress(invocation, changed: true))
+        XCTAssertEqual(elements.reviewVoicePress(receipt.invocation, changed: false), .submitted)
+        XCTAssertTrue(elements.lastVoicePress?.reviewed == true)
+        elements.rememberVoicePress(fresh, receipt: receipt, delivery: .mouse)
+        XCTAssertEqual(elements.lastVoicePress?.delivery, .submitted)
+        XCTAssertEqual(elements.reviewVoicePress(receipt.invocation, changed: false), .mouse)
     }
 
     func testNoReplayAfterARejectedReadOrAmbiguousWrite() throws {

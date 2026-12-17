@@ -40,6 +40,37 @@ struct VoiceKeyboardTargetTests {
         #expect(address != target(selection: 1))
     }
 
+    @Test func staleWorkingWindowCannotVetoOrRedirectAVerifiedRecipient() throws {
+        let snapshot = target()
+        let bound = VoiceKeyboardWindow(pid: snapshot.pid, window: snapshot.window)
+        let old = target(pid: 82).window.object
+        let current = snapshot.window.object
+        let resolved = try bound.resolve(pid: snapshot.pid, focused: current, cached: old)
+        #expect(CFEqual(resolved, current))
+        #expect(!CFEqual(resolved, old))
+        #expect(throws: ActInterruption.changed("Window")) {
+            try bound.resolve(pid: snapshot.pid, focused: old, cached: old)
+        }
+        #expect(throws: ActInterruption.changed("Window")) {
+            try bound.resolve(pid: snapshot.pid, focused: nil, cached: current)
+        }
+        #expect(throws: ActInterruption.changed("Window")) {
+            try bound.resolve(pid: snapshot.pid + 1, focused: current, cached: current)
+        }
+    }
+
+    @Test func finalDispatchStillRequiresTheExactFocusAndWindow() {
+        let snapshot = target()
+        let other = target(pid: 82).window
+        #expect(snapshot.matchesDestination(window: snapshot.window, focus: snapshot.recipient))
+        #expect(!snapshot.matchesDestination(window: other, focus: snapshot.recipient))
+        #expect(!snapshot.matchesDestination(window: snapshot.window, focus: other))
+        #expect(!snapshot.matchesDestination(window: snapshot.window, focus: nil))
+        let shortcut = target(field: nil, editable: false)
+        #expect(shortcut.matchesDestination(window: shortcut.window, focus: nil))
+        #expect(!shortcut.matchesDestination(window: shortcut.window, focus: snapshot.recipient))
+    }
+
     @Test func followingSubmitNeedsTheExactTextAndActualRecipient() {
         let before = target()
         let supplied = "https://example.org/"

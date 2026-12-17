@@ -110,6 +110,10 @@ enum VoiceHints {
             End your response after the actions. The next request will contain their real results. Never simulate those.
             Send all predictable inputs together, in order. Stop at the first decision requiring a new view.
             Never append inspect or finish to actions. Never repeat a submitted action to obtain a picture.
+            Use the most recent image, even if the app just changed. Prefer it over obsolete descriptions or old controls.
+            If an AX press had no visible effect, do not click the same control ID again.
+            Only for a safe repeatable action, choose its visible coordinates on a fresh image instead.
+            Do not retry a submission, deletion or any action with uncertain consequences.
             Choose controls or shortcuts that fit the goal. Use text for literal input in the intended field.
             \(controls)
             open APP_BUNDLE_ID

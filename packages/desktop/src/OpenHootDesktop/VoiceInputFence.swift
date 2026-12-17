@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import OpenHootConnectorContracts
+import Synchronization
 
 /// Lives only for the calls issued by one accepted model response. Preserve
 /// hardware and speech baselines across the gaps between native calls.
@@ -10,6 +11,10 @@ final class VoiceInputFence {
     @TaskLocal nonisolated static var draftApp: Int?
     @TaskLocal nonisolated static var confirmedLaunch: Int?
     nonisolated let input = ActInput()
+    // AX helpers run on a serial executor. Share only the live window identity,
+    // never the text or selection of the response's keyboard snapshot.
+    private nonisolated let window = Mutex<VoiceKeyboardWindow?>(nil)
+    nonisolated var keyboardWindow: VoiceKeyboardWindow? { window.withLock { $0 } }
     private var epoch: UInt64?
     private var previous: Snapshot?
     private var pending: Snapshot?
@@ -26,7 +31,10 @@ final class VoiceInputFence {
         guard RunningApps.isFrontmost(pid), !IsSecureEventInputEnabled(),
             CGEventSource.flagsState(.combinedSessionState)
                 .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
-        else { throw stale }
+        else {
+            VoiceDiagnostics.record("keyboard_front")
+            throw stale
+        }
     }
 
     private static func snapshot(_ elements: AppElements, pid: pid_t) async throws -> Snapshot {
@@ -37,14 +45,23 @@ final class VoiceInputFence {
     }
 
     func begin(_ tool: String, args: LocalToolArguments, ticket: UInt64, elements: AppElements) async throws {
-        if let epoch, epoch != ticket { throw ActInterruption.guidance }
+        if let epoch, epoch != ticket {
+            VoiceDiagnostics.record("keyboard_epoch", tool: tool)
+            throw ActInterruption.guidance
+        }
         let first = epoch == nil
         epoch = ticket
         if first && tool == "open" { return }
-        guard first || previous != nil else { throw Self.stale }
+        guard first || previous != nil else {
+            VoiceDiagnostics.record("keyboard_no_evidence", tool: tool)
+            throw Self.stale
+        }
         let app = try RunningApps.resolve(tool == "open" ? nil : args.strings["app"])
         let now = try await Self.snapshot(elements, pid: app.pid)
-        guard first || previous == now else { throw Self.stale }
+        guard first || previous == now else {
+            VoiceDiagnostics.record("keyboard_transition", tool: tool)
+            throw Self.stale
+        }
         if tool == "type_text" || (tool == "write_content" && args.strings["target"] == "cursor") {
             guard now.editable, now.focus != nil else { throw Self.stale }
         }
@@ -56,6 +73,8 @@ final class VoiceInputFence {
         }
         previous = nil
         pending = tool == "open" ? nil : now
+        let bound = pending.map { VoiceKeyboardWindow(pid: $0.pid, window: $0.window) }
+        window.withLock { $0 = bound }
     }
 
     func checkDestination(_ app: RunningApp) throws {
@@ -64,14 +83,20 @@ final class VoiceInputFence {
         // Recheck the actual recipient immediately before posting, even after
         // the last asynchronous verification on the Accessibility queue.
         let destination = try VoiceKeyboardElement.destination(pid: app.pid)
-        guard pending.window == destination.window, pending.recipient == destination.focus else { throw Self.stale }
+        guard pending.matchesDestination(window: destination.window, focus: destination.focus) else {
+            VoiceDiagnostics.record("keyboard_destination_changed")
+            throw Self.stale
+        }
         try Self.checkFront(app.pid)
     }
 
     func verify(_ app: RunningApp, elements: AppElements) async throws {
         guard let pending, pending.pid == app.pid,
             try await Self.snapshot(elements, pid: app.pid) == pending
-        else { throw Self.stale }
+        else {
+            VoiceDiagnostics.record("keyboard_snapshot_changed")
+            throw Self.stale
+        }
     }
 
     /// A completed write stays completed. Missing evidence invalidates only

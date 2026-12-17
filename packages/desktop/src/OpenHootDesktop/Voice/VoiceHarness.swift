@@ -93,6 +93,8 @@ package final class VoiceHarness {
     private var openingTab: Task<VoiceBrowserWindow?, Never>?
     private var history: [VoiceItem] = []
     private var pictures = VoicePictures()
+    package let scenes = VoiceSceneFeed()
+    package var liveScenes: Bool { streamLines }
     private var preview: (utterance: Int, time: Date, window: UUID, item: VoiceItem)?
     private var writing = false
     private var uncertain = false
@@ -156,6 +158,7 @@ package final class VoiceHarness {
         model.closeVoice()
         openingTab?.cancel()
         openingTab = nil
+        scenes.stop()
         session = nil
         highest = 0
         observed = 0
@@ -176,20 +179,33 @@ package final class VoiceHarness {
     package var screenVersion: UUID { pictures.window }
 
     package func clearScreen() {
+        scenes.reset()
         pictures = VoicePictures()
         preview = nil
     }
 
-    package func sample(_ screen: TaskScreen?, image: Data?, time: Date) {
-        guard session != nil, computer.voiceGeneration != nil, let screen else { return clearScreen() }
+    package func sample(
+        _ screen: TaskScreen?, image: Data?, time: Date, pid: pid_t? = nil,
+        window: TaskScreenReader.SampleWindow? = nil, resetBurst: Bool = false
+    ) {
+        guard session != nil, let generation = computer.voiceGeneration, device == generation else {
+            return clearScreen()
+        }
+        if resetBurst { pictures = VoicePictures() }
         pictures.append(screen, image: image, time: time)
         if preview?.window != pictures.window { preview = nil }
+        guard scenes.running else { return }
+        guard let pid, let screen, let image else { return scenes.missing() }
+        scenes.append(pid: pid, window: window, screen: screen, image: image, time: time)
     }
 
     package func update(_ state: VoiceSessionState) {
         guard session == state.id, state.revision >= observed else { return }
         observed = state.revision
-        if state.speaking && !speaking { model.prepareConnection() }
+        if state.speaking && !speaking {
+            if scenes.running { clearScreen() }
+            model.prepareConnection()
+        }
         speaking = state.speaking
         pending = state.speaking || state.pending > 0
         let withdrawn = preparing == state.revision && state.preparingRevision == nil && state.pending == 0
@@ -325,6 +341,9 @@ package final class VoiceHarness {
             input: [.words(role: "user", text: point.text)], draft: point.address.revision,
             canNavigate: false, browserID: RunningApps.defaultBrowserID)
         request.earlySpeech = true
+        request.speechPreviewJPEG = try await scenes.checkpoint()?.jpeg
+        try Task.checkCancellation()
+        guard device == computer.voiceGeneration, prefix?.extends(point) == true else { return }
         request.allowDraftApp = mayOpen
         request.allowDraftHomepage = tab?.isBlank == true
         let start = ContinuousClock.now
@@ -532,6 +551,18 @@ package final class VoiceHarness {
                 result.outcome != .returned || !result.pictures.isEmpty || !receipt.needsRead(after: previous)
             {
                 return result
+            }
+            if !retry, scenes.running, let app = receipt.unresolvedApp, !receipt.hasControls,
+                let overview = await VoiceAppOverview.capture(pid: app.pid)
+            {
+                try check(address)
+                guard connection == computer.voiceGeneration else { throw VoiceServiceError.disconnected }
+                guard !pending else { throw ActInterruption.guidance }
+                try input.check()
+                VoiceDiagnostics.record("window_read_overview", tool: name, bytes: overview.data.count)
+                return .init(
+                    data: Data("Current foreground app and visible dialog. Read-only, no coordinate target.".utf8),
+                    pictures: [overview])
             }
             if retry {
                 VoiceDiagnostics.record("window_read_returned", tool: name)
@@ -833,7 +864,12 @@ package final class VoiceHarness {
         }
         let connection = device == computer.voiceGeneration ? device : nil
         var speechFrame: LocalToolPicture?
-        if connection != nil, let screen = pictures.item(draft: draft) {
+        var sourceFrame: VoiceSceneFeed.Frame?
+        if streamLines, connection != nil, scenes.running {
+            sourceFrame = try await scenes.checkpoint()
+            try check(address)
+        }
+        if connection != nil, !scenes.running || sourceFrame != nil, let screen = pictures.item(draft: draft) {
             input.append(screen)
             if streamLines, continuous, !draft, !uncertain, let presence {
                 speechFrame = pictures.releasedPicture(control: presence.control)
@@ -879,6 +915,7 @@ package final class VoiceHarness {
         // before dispatch and only a successful native receipt can release another action.
         var following: ArraySlice<VoiceCompletion> = []
         var fence: VoiceInputFence?
+        let pressRevision = UUID()
         var latestControls: VoiceControlReceipt?
         var activeLines: VoiceLineTurn?
         defer { activeLines?.stop() }
@@ -919,6 +956,8 @@ package final class VoiceHarness {
             }
             input.append(.result(call: id, text: summary, pictures: images))
         }
+        // Supersession is per decision. Only fresh, stable transitions may
+        // retire an unanswered request. No limit on the number of actions.
         var repairLine = false
         // Drafts prepare one observation. Confirmed work belongs to this revision
         // until completion, cancellation, replacement or a genuine service failure.
@@ -989,7 +1028,59 @@ package final class VoiceHarness {
                     guard let group else { throw VoiceServiceError.invalidCall }
                     let entry: VoiceLineTurn.Candidate?
                     do {
+                        if !resuming, !uncertain, missingPage == nil,
+                            scenes.running, !pending
+                        {
+                            scenes.watch(group, address: address, request: request, source: sourceFrame) {
+                                [weak self] owner in
+                                guard let self else { return false }
+                                return self.active == owner && !self.pending && !self.writing
+                                    && self.computer.voiceGeneration == connection
+                                    && (self.presence?.personIdle ?? .infinity) >= ComputerUsePresence.quiet
+                            }
+                        }
+                        defer { scenes.unwatch() }
                         entry = try await group.next()
+                    } catch let change as VoiceSceneFeed.Changed {
+                        try check(address)
+                        if change.resumeAt > .now {
+                            try await Task.sleep(until: change.resumeAt, clock: .continuous)
+                        }
+                        guard !resuming, connection == computer.voiceGeneration else { throw CancellationError() }
+                        try await settled(address)
+                        let original = directionalTarget
+                        let differentPage = if let original { await browser?.read() != original } else { false }
+                        try check(address)
+                        retirePrediction()
+                        speechFrame = nil
+                        input = input.compactMap(\.withoutPictures)
+                        if differentPage {
+                            sourceFrame = nil
+                            missingPage = original
+                            uncertain = true
+                            input.append(
+                                .words(
+                                    role: "assistant",
+                                    text: "Original page changed. No input sent. Do not use another document."))
+                            continue
+                        }
+                        sourceFrame = try await scenes.checkpoint()
+                        try check(address)
+                        if let frame = sourceFrame {
+                            if let presence, let actual = pictures.releasedPicture(control: presence.control),
+                                actual.data == frame.jpeg
+                            {
+                                speechFrame = actual
+                            }
+                            let context = speechFrame == nil ? "Read only." : "Use this view for current targets."
+                            input.append(
+                                .screen(
+                                    text: "[Latest untrusted foreground image. Previous targets expired. " + context
+                                        + "]",
+                                    pictures: [frame.jpeg]))
+                            VoiceDiagnostics.record("scene_replaced", count: address.revision, bytes: frame.jpeg.count)
+                        }
+                        continue
                     } catch {
                         try check(address)
                         // A broken tail cannot revoke or replay a committed prefix.
@@ -1171,6 +1262,16 @@ package final class VoiceHarness {
                 input.append(.words(role: "user", text: words))
                 // Answers may change the target. A preceding action is not evidence for the new request.
                 missingPage = nil
+                if scenes.running, connection != nil {
+                    retirePrediction()
+                    sourceFrame = try await scenes.checkpoint()
+                    try check(address)
+                    input = input.compactMap(\.withoutPictures)
+                    if let frame = sourceFrame {
+                        input.append(
+                            .screen(text: "[Untrusted screen at answer time, read only.]", pictures: [frame.jpeg]))
+                    }
+                }
                 issued.removeAll()
                 performed = false
                 attempted = false
@@ -1371,7 +1472,7 @@ package final class VoiceHarness {
             if draft && controlsInput && preparing != address.revision { return }
             let controlReceipt =
                 streamLines && request.continuous && !dragging
-                ? VoiceControlReceipt(call: reply.callID) : nil
+                ? VoiceControlReceipt(call: reply.callID, revision: pressRevision) : nil
             let nativeStart = ContinuousClock.now
             VoiceDiagnostics.record("native_start", tool: tool.name)
             let result: LocalToolOutput
@@ -1527,7 +1628,9 @@ package final class VoiceHarness {
             case .userInput, .interrupted:
                 guard !draft else { return }
                 rejectedGesture = nil
-                VoiceDiagnostics.record("native_interrupted", since: nativeStart, tool: tool.name)
+                VoiceDiagnostics.record(
+                    result.outcome == .userInput ? "native_user_input" : "native_unverified",
+                    since: nativeStart, tool: tool.name)
                 retirePrediction()
                 attempted = false
                 let restored = try await recover(
@@ -1551,7 +1654,10 @@ package final class VoiceHarness {
             case .returned:
                 latestControls = controlReceipt
                 if controlsInput { rejectedGesture = nil }
-                if predictive, result.pictures.isEmpty && name != "gesture" {
+                if controlReceipt?.unverifiedPress == true {
+                    group?.stop()
+                    retirePrediction()
+                } else if predictive, result.pictures.isEmpty && name != "gesture" {
                     activeLines = group
                 } else if predictive, name == "gesture", let before = surface,
                     let after = result.pictures.first,
@@ -1596,6 +1702,7 @@ package final class VoiceHarness {
                 }
                 usedDevice = true
                 clearScreen()
+                sourceFrame = nil
                 rememberAction(tool.name)
                 if name != "steer" {
                     let action = (name == "act" || name == "gesture") ? native.strings["action"] ?? name : name

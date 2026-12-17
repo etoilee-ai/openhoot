@@ -11,6 +11,25 @@ struct SteeringRegion: Sendable, Equatable {
     let columns: Range<Int>
     let rows: Range<Int>
 
+    /// Convert the AX control's visible interior to the window signal. A focus ring on
+    /// the border or unrelated animation elsewhere does not prove an AX press worked.
+    init?(control: CGRect, in frame: CGRect) {
+        guard !frame.isEmpty, !frame.isInfinite, frame.width.isFinite, frame.height.isFinite,
+            !control.isEmpty, !control.isInfinite
+        else { return nil }
+        let visible = frame.intersection(control)
+        guard !visible.isEmpty else { return nil }
+        let inner = visible.insetBy(dx: min(4, visible.width / 8), dy: min(4, visible.height / 8))
+        func range(_ start: CGFloat, _ end: CGFloat, _ extent: CGFloat, _ size: Int) -> Range<Int> {
+            let lower = (start / extent * CGFloat(size)).rounded(.down)
+            let upper = (end / extent * CGFloat(size)).rounded(.up)
+            return max(0, Int(lower))..<min(size, Int(upper))
+        }
+        columns = range(inner.minX - frame.minX, inner.maxX - frame.minX, frame.width, WindowSignal.width)
+        rows = range(inner.minY - frame.minY, inner.maxY - frame.minY, frame.height, WindowSignal.height)
+        guard !columns.isEmpty, !rows.isEmpty else { return nil }
+    }
+
     init(_ value: String) throws {
         let fields = value.split(separator: ",", omittingEmptySubsequences: false)
         let edges = fields.compactMap { part -> Int? in
@@ -67,6 +86,27 @@ struct WindowSignal: Sendable {
         abs(Int(pixels[i]) - Int(prior.pixels[j]))
             + abs(Int(pixels[i + 1]) - Int(prior.pixels[j + 1]))
             + abs(Int(pixels[i + 2]) - Int(prior.pixels[j + 2]))
+    }
+
+    /// Detect a solid local change such as a popup in a large window. Sliding
+    /// bands avoid losing a small dialog which straddles two tile boundaries.
+    func hasChangedPanel(from prior: Self) -> Bool {
+        var columns = Array(repeating: 0, count: Self.width)
+        for y in 0..<Self.height {
+            var band = 0
+            for x in 0..<Self.width {
+                let i = (y * Self.width + x) * 4
+                if distance(i, from: prior, at: i) > 60 { columns[x] += 1 }
+                if y >= 8 {
+                    let above = i - 8 * Self.width * 4
+                    if distance(above, from: prior, at: above) > 60 { columns[x] -= 1 }
+                }
+                band += columns[x]
+                if x >= 12 { band -= columns[x - 12] }
+                if band >= 64 { return true }
+            }
+        }
+        return false
     }
 
     /// A drawn stroke should have a visible local effect without replacing the page.

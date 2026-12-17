@@ -463,17 +463,34 @@ extension DesktopComputerUse {
             }
             if case .scroll = gesture.kind { scrollStart = fresh.jpeg }
             failure = "gesture_perform"
-            if VoiceControlReceipt.current != nil, directTargets != nil, gesture.kind == .click,
-                let target = try? await elements.run({ try $0.voicePress(at: gesture.start, pid: view.app.pid) })
+            var postGesture = true
+            if VoiceControlReceipt.current != nil, gesture.kind == .click, let directTargets,
+                directTargets.first?.contains(where: { VoiceAXNode.pressable.contains($0.kind) }) == true,
+                let target = try await elements.run({
+                    try $0.voicePress(at: gesture.start, pid: view.app.pid, captured: view.captured)
+                })
             {
                 guard !Self.irreversible(target.element) else { throw DesktopView.stale }
-                try authorized()
+                try await gesture.verifyRefresh(in: view, check: authorized)
                 let outcome = try await elements.run {
                     try $0.perform(target, action: "press", value: nil, voice: true, check: authorized)
                 }
-                guard case .done = outcome else { throw DesktopView.stale }
-                VoiceDiagnostics.record("ax_hit_press", tool: "gesture")
-            } else {
+                switch outcome {
+                case .done:
+                    postGesture = false
+                    VoiceDiagnostics.record("ax_hit_press", tool: "gesture")
+                case .click(let point):
+                    guard point == gesture.start else { throw DesktopView.stale }
+                    try await elements.run {
+                        try authorized()
+                        guard try $0.checkGesture(gesture, pid: view.app.pid, resolveTargets: true) == directTargets,
+                            try $0.covering(point, target: target)?.pid == view.app.pid
+                        else { throw DesktopView.stale }
+                    }
+                    VoiceDiagnostics.record("ax_pointer_target", tool: "gesture")
+                }
+            }
+            if postGesture {
                 try await gesture.perform(in: view, presence: presence, pointerHidden: pointerHidden, check: authorized)
             }
             failure = nil
@@ -544,7 +561,9 @@ extension DesktopComputerUse: VoiceGestureDevice {
             // button or canvas while the accessibility subtree is loading.
             // Warm each endpoint before binding it. The bound target must still
             // match the independent hit after the document and image checks.
-            _ = try await elements.run {
+            // A failed speculative hit is not a failed input. Chromium can
+            // materialize a new subtree between this warm-up and the real hit.
+            _ = try? await elements.run {
                 try $0.checkGesture(gesture, pid: view.app.pid, resolveTargets: true)
             }
             try await Task.sleep(for: .milliseconds(24))
@@ -598,8 +617,10 @@ extension DesktopComputerUse: VoiceGestureDevice {
         }
         let stroke: DesktopView?
         if args.continuousVoice, case .drag = gesture.kind { stroke = view } else { stroke = nil }
-        return await feedback(
+        let result = await feedback(
             after: "One gesture sent. Check the new picture.", in: view.app, liveSample: true,
             stroke: stroke, access: access)
+        if gesture.kind == .click { return await reviewPress(result, before: view) }
+        return result
     }
 }

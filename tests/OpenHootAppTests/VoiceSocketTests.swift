@@ -47,6 +47,27 @@ private final class ScriptedVoiceWire: VoiceWire {
 }
 
 @MainActor
+private final class LineSocketModel: VoiceModel {
+    let socket: VoiceSocket
+    var flight: VoiceFlight?
+    private let session = ChatGPTPlan.Session(
+        client: "fixture", token: "example",
+        model: .init(
+            slug: ChatGPTModel.terra, displayName: "Example", visibility: "list",
+            supportedReasoningLevels: nil, inputModalities: ["image"]))
+
+    init(_ socket: VoiceSocket) { self.socket = socket }
+
+    func respond(
+        _ request: VoiceModelRequest, progress: @escaping @MainActor @Sendable (String) -> Void
+    ) async throws -> VoiceCompletion {
+        flight = request.flight
+        let result = try await socket.respond(request, session: session, progress: progress)
+        return try XCTUnwrap(result)
+    }
+}
+
+@MainActor
 final class VoiceSocketTests: XCTestCase {
     private let chain = UUID()
     private let session = ChatGPTPlan.Session(
@@ -240,6 +261,124 @@ final class VoiceSocketTests: XCTestCase {
         XCTAssertEqual(slow.pings.withLock { $0 }, 1)
         XCTAssertEqual(try slow.sent().count, 2)
         XCTAssertEqual(try fast.sent().count, 1)
+    }
+
+    func testPoolFillsOnlyConfiguredIndependentReaders() async throws {
+        for (limit, count) in [(-1, 1), (1, 1), (2, 2), (3, 3), (4, 4), (8, 4)] {
+            var wires: [ScriptedVoiceWire] = []
+            var releases: [AsyncStream<Void>.Continuation] = []
+            let pool = VoiceSockets(limit: limit) {
+                let wire = ScriptedVoiceWire([self.completed(wires.count)])
+                let (gate, release) = AsyncStream<Void>.makeStream()
+                wire.barrier.withLock { $0 = gate }
+                releases.append(release)
+                wires.append(wire)
+                return VoiceSocket { _ in wire }
+            }
+            var tasks: [Task<VoiceCompletion?, Error>] = []
+            defer {
+                for release in releases { release.finish() }
+                for task in tasks { task.cancel() }
+                pool.close()
+            }
+            XCTAssertEqual(wires.count, count)
+            guard wires.count == count else { return }
+            pool.prepare(session)
+            let end = ContinuousClock.now + .milliseconds(300)
+            for _ in 0..<count {
+                let socket = try await pool.readyForSend(request(), session: session)
+                tasks.append(Task { try await socket.respond(request(), session: session) { _ in } })
+                while !socket.busy && ContinuousClock.now < end { await Task.yield() }
+                XCTAssertTrue(socket.busy)
+            }
+            for release in releases { release.finish() }
+            for task in tasks { _ = try await task.value }
+            for wire in wires { XCTAssertEqual(try wire.sent().count, 1) }
+        }
+    }
+
+    func testOneReaderReclaimsRetiredWireAndLateCallbackCannotReleaseItsReplacement() async throws {
+        let oldWire = ScriptedVoiceWire([completed(0)])
+        let newWire = ScriptedVoiceWire([completed(1)])
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let (liveGate, liveRelease) = AsyncStream<Void>.makeStream()
+        oldWire.barrier.withLock { $0 = gate }
+        newWire.barrier.withLock { $0 = liveGate }
+        var wires = [oldWire, newWire]
+        let socket = VoiceSocket { _ in wires.removeFirst() }
+        let pool = VoiceSockets(limit: 1) { socket }
+        let flight = VoiceFlight()
+        var old = request()
+        old.flight = flight
+        let pending = Task { @MainActor [old] in
+            try await socket.respond(old, session: session) { _ in XCTFail("Retired progress") }
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .milliseconds(400))
+            release.finish()
+        }
+        defer {
+            timeout.cancel()
+            release.finish()
+            liveRelease.finish()
+            pool.close()
+        }
+        let end = ContinuousClock.now + .milliseconds(300)
+        while !flight.submitted && ContinuousClock.now < end { await Task.yield() }
+        XCTAssertTrue(flight.submitted)
+        flight.resolve(accepted: false)
+        let next = try await pool.readyForSend(request(1), session: session)
+        XCTAssertTrue(oldWire.closed.withLock { $0 })
+        let live = Task { try await next.respond(request(1), session: session) { _ in } }
+        while newWire.frames.withLock({ $0.isEmpty }) && ContinuousClock.now < end { await Task.yield() }
+        release.finish()
+        do {
+            _ = try await pending.value
+            XCTFail("The old reader must lose its lease")
+        } catch is CancellationError {}
+        XCTAssertTrue(socket.busy)
+        XCTAssertFalse(newWire.closed.withLock { $0 })
+        liveRelease.finish()
+        let result = try await live.value
+        XCTAssertEqual(result?.callID, "call_1")
+        XCTAssertEqual(try oldWire.sent().count, 1)
+        XCTAssertEqual(try newWire.sent().count, 1)
+    }
+
+    func testRetiredLineTurnWakesImmediatelyAndDrainsWithoutDeliveringInstructions() async throws {
+        let wire = ScriptedVoiceWire([
+            #"{"type":"response.output_text.delta","delta":"click 40 40\n"}"#, completed(0),
+        ])
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        wire.barrier.withLock { $0 = gate }
+        let socket = VoiceSocket { _ in wire }
+        let model = LineSocketModel(socket)
+        let turn = VoiceLineTurn()
+        defer {
+            release.finish()
+            socket.close()
+        }
+        var input = request()
+        input.continuous = true
+        turn.start(input, model: model) { XCTFail("Retired turn signalled a reply") }
+        let end = ContinuousClock.now + .milliseconds(300)
+        while model.flight?.submitted != true && ContinuousClock.now < end { await Task.yield() }
+        XCTAssertEqual(model.flight?.submitted, true)
+        turn.retire(VoiceServiceError.incomplete)
+        turn.stop()
+        do {
+            _ = try await turn.next()
+            XCTFail("Retired turn returned a candidate")
+        } catch VoiceServiceError.incomplete {}
+        XCTAssertTrue(socket.busy)
+        XCTAssertNotNil(socket.drainingSince)
+        release.finish()
+        while socket.busy && ContinuousClock.now < end { await Task.yield() }
+        XCTAssertFalse(socket.busy)
+        XCTAssertTrue(socket.ready)
+        XCTAssertFalse(turn.started)
+        XCTAssertFalse(wire.closed.withLock { $0 })
+        XCTAssertEqual(try wire.sent().count, 1)
     }
 
     func testSocketNoticesCannotActAndDoNotReplaceTheResponse() async throws {

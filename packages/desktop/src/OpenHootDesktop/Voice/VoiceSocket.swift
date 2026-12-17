@@ -70,10 +70,17 @@ final class VoiceSocket {
     private var preflight: Task<Void, Error>?
     private var checkedAt: ContinuousClock.Instant?
     private var useHTTPUntil: ContinuousClock.Instant?
-    private(set) var busy = false
+    /// A late receive from a discarded wire must not release the next reader's slot.
+    private var reader: (id: UUID, flight: VoiceFlight?, started: ContinuousClock.Instant)?
+    private struct Drained: Error {}
+    var busy: Bool { reader != nil }
+    var drainingSince: ContinuousClock.Instant? {
+        guard let reader, reader.flight?.retired == true else { return nil }
+        return reader.started
+    }
     private var connected = false
     var ready: Bool { available && connected }
-    /// The pool may wait for the first upgrade only while both handshakes belong to this session.
+    /// Race only idle handshakes belonging to this session.
     func opening(for session: ChatGPTPlan.Session) -> Task<Void, Error>? {
         guard !busy, !ready, available, owner?.client == session.client, owner?.token == session.token,
             owner?.model.slug == session.model.slug
@@ -100,6 +107,7 @@ final class VoiceSocket {
     }
 
     func close() {
+        reader = nil
         preflight?.cancel()
         preflight = nil
         socket?.close()
@@ -192,13 +200,15 @@ final class VoiceSocket {
         guard !busy else { throw VoiceServiceError.unavailable }
         if let useHTTPUntil, .now < useHTTPUntil { return nil }
         prepare(session)
-        busy = true
-        defer { busy = false }
         guard let wire = socket else { throw VoiceServiceError.network }
         let started = ContinuousClock.now
+        let id = UUID()
+        reader = (id, request.flight, started)
+        defer { if reader?.id == id { reader = nil } }
         var timedOut = false
         let timer = Task {
             do { try await Task.sleep(for: .seconds(65)) } catch { return }
+            guard reader?.id == id else { return }
             timedOut = true
             wire.close()
         }
@@ -211,17 +221,17 @@ final class VoiceSocket {
                         try await opening.value
                     } catch {
                         try Task.checkCancellation()
-                        guard socket === wire, !timedOut else { throw VoiceServiceError.timeout }
-                        close()
+                        guard reader?.id == id, socket === wire, !timedOut else { throw VoiceServiceError.timeout }
                         if VoiceServiceError.failure(error) == .secureConnection {
                             throw VoiceServiceError.secureConnection
                         }
+                        close()
                         VoiceDiagnostics.record("socket_upgrade_failed", since: started)
                         useHTTPUntil = .now + .seconds(30)
                         return nil
                     }
                     try Task.checkCancellation()
-                    guard socket === wire else { throw VoiceServiceError.disconnected }
+                    guard reader?.id == id, socket === wire else { throw VoiceServiceError.disconnected }
                     preflight = nil
                 }
                 var start = request.independentFrame && session.model.isTerra ? nil : cursor?.start(in: request)
@@ -233,9 +243,11 @@ final class VoiceSocket {
                     let (payload, image) = try await Self.encode(
                         turn, model: session.model, parent: parent, start: start ?? 0)
                     try Task.checkCancellation()
-                    guard socket === wire, !timedOut else { throw VoiceServiceError.timeout }
+                    guard reader?.id == id, socket === wire, !timedOut else { throw VoiceServiceError.timeout }
                     guard request.flight?.retired != true else { throw CancellationError() }
                     try await wire.send(payload)
+                    try Task.checkCancellation()
+                    guard reader?.id == id, socket === wire, !timedOut else { throw VoiceServiceError.timeout }
                     request.flight?.sent()
                     if let picture = request.surface {
                         VoiceDiagnostics.record(
@@ -249,10 +261,28 @@ final class VoiceSocket {
                     if let channel = turn.lineTurn, let direct {
                         var lines = VoiceLineEvents(channel, directive: direct)
                         cursor = nil
+                        var discarded = 0
                         while true {
                             let frame = try await wire.receive()
                             try Task.checkCancellation()
-                            guard socket === wire, !timedOut else { throw VoiceServiceError.timeout }
+                            guard reader?.id == id, socket === wire, !timedOut else { throw VoiceServiceError.timeout }
+                            if request.flight?.retired == true {
+                                // The old decoder may hold a partial instruction. Do not parse
+                                // any more text or deliver a terminal reply to the retired turn.
+                                discarded += frame.utf8.count
+                                guard discarded < 12 * 1024 * 1024,
+                                    let event = try JSONSerialization.jsonObject(with: Data(frame.utf8))
+                                        as? [String: Any],
+                                    let type = event["type"] as? String, event["error"] == nil,
+                                    !["error", "response.failed", "response.incomplete"].contains(type)
+                                else { throw CancellationError() }
+                                if type == "response.completed" {
+                                    checkedAt = now()
+                                    VoiceDiagnostics.record("retired_response_drained", since: started)
+                                    throw Drained()
+                                }
+                                continue
+                            }
                             if let result = try lines.read(frame) {
                                 checkedAt = now()
                                 VoiceDiagnostics.record("line_complete", since: started, tool: result.name)
@@ -266,7 +296,7 @@ final class VoiceSocket {
                     while true {
                         let line = try await wire.receive()
                         try Task.checkCancellation()
-                        guard socket === wire, !timedOut else { throw VoiceServiceError.timeout }
+                        guard reader?.id == id, socket === wire, !timedOut else { throw VoiceServiceError.timeout }
                         let result: VoiceCompletion?
                         do {
                             result = try events.read(line, socket: true)
@@ -347,7 +377,11 @@ final class VoiceSocket {
                 opening?.cancel()
                 wire.close()
             }
+        } catch is Drained {
+            // A complete envelope leaves the socket reusable with no parent cursor.
+            throw CancellationError()
         } catch {
+            guard reader?.id == id else { throw CancellationError() }
             VoiceDiagnostics.record("socket_closed", since: started, count: Task.isCancelled ? 1 : 0)
             if socket === wire { close() }
             try Task.checkCancellation()

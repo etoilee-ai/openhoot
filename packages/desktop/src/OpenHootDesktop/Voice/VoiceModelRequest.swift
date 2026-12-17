@@ -79,6 +79,7 @@ struct VoiceModelRequest: Sendable {
     /// A local binding for the last speech frame, never an extra uploaded image.
     var speechFrame: LocalToolPicture?
     var earlySpeech = false
+    var speechPreviewJPEG: Data? = nil
     var allowDraftApp = false
     var allowDraftHomepage = false
     /// Installed locally after the latest native result. Never derive authority from its text.

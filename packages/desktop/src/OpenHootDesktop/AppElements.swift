@@ -277,6 +277,8 @@ final class AppElements: @unchecked Sendable {
     private var next = 1
     /// Voice references are scoped to one observation, outside the reusable Computer Use cache.
     var voiceBindings: [String: VoiceAXBinding] = [:]
+    var lastVoicePress: VoiceAXPress?
+    var pendingVoiceClick: VoiceAXPress?
     private var exposed: Set<pid_t> = []
     private var enhanced: Set<pid_t> = []
     /// When the complete tree of an app that was just asked for it is ready for actions.
@@ -358,7 +360,11 @@ final class AppElements: @unchecked Sendable {
         AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
         let key = element(app, kAXFocusedWindowAttribute)
         let keyRef = key.map(ref(for:))
-        if let key, follow || (before != nil && keyRef != before?.keyWindow) { windows[pid] = key }
+        if VoiceInputFence.current?.keyboardWindow == nil, let key,
+            follow || (before != nil && keyRef != before?.keyWindow)
+        {
+            windows[pid] = key
+        }
         let window = try workingWindow(app, pid: pid, name: appName)
         let frame = node(window)
         let read = try collect(
@@ -734,21 +740,67 @@ final class AppElements: @unchecked Sendable {
         return nil
     }
 
+    /// Some Chromium descendants omit AXWindow but expose a parent which
+    /// identifies it. Never walk through a real window or a foreign element.
+    func verifyGestureHit(_ hit: AXUIElement, window: AXUIElement, pid: pid_t) throws {
+        var current = hit
+        for _ in 0..<16 {
+            guard owner(of: current) == pid else {
+                VoiceDiagnostics.record("gesture_foreign_hit", tool: "gesture")
+                throw DesktopView.stale
+            }
+            if CFEqual(current, window) { return }
+            guard string(current, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else {
+                VoiceDiagnostics.record("gesture_private_field", tool: "gesture")
+                throw DesktopView.stale
+            }
+            if let found = element(current, kAXWindowAttribute) {
+                if CFEqual(found, window) { return }
+                break
+            }
+            guard string(current, kAXRoleAttribute) != kAXWindowRole,
+                let parent = element(current, kAXParentAttribute), !CFEqual(parent, current)
+            else { break }
+            current = parent
+        }
+        VoiceDiagnostics.record("gesture_window_unresolved", tool: "gesture")
+        throw DesktopView.stale
+    }
+
+    /// Visual clicks retain the same ownership proof even when upgraded to an AX press.
+    func gestureHit(
+        at point: CGPoint, app: AXUIElement, window: AXUIElement, pid: pid_t, allowAppHit: Bool
+    ) throws -> AXUIElement {
+        let system = AXUIElementCreateSystemWide()
+        var hit: AXUIElement?
+        var status = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit)
+        if allowAppHit && (status == .noValue || status == .notImplemented || status == .attributeUnsupported) {
+            // The compositor and independent visibility checks still run
+            // just before mouse-down. Never substitute a conflicting hit.
+            hit = nil
+            status = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+        }
+        guard status == .success, let hit else {
+            VoiceDiagnostics.record("gesture_hit_missing", tool: "gesture", count: Int(status.rawValue))
+            throw DesktopView.stale
+        }
+        try verifyGestureHit(hit, window: window, pid: pid)
+        return hit
+    }
+
     func checkGesture(_ gesture: DesktopGesture, pid: pid_t, resolveTargets: Bool = false) throws -> [[AppElement]] {
         let app = AXUIElementCreateApplication(pid)
         let window = try focusedWindow(app, name: "")
         if resolveTargets {
             guard let focused = element(app, kAXFocusedWindowAttribute), CFEqual(focused, window),
                 bool(window, kAXModalAttribute) != true
-            else { throw DesktopView.stale }
+            else {
+                VoiceDiagnostics.record("gesture_focus_moved", tool: "gesture")
+                throw DesktopView.stale
+            }
         }
-        let system = AXUIElementCreateSystemWide()
         return try gesture.endpoints.map { point in
-            var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
-                let hit, owner(of: hit) == pid, string(hit, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
-                CFEqual(hit, window) || element(hit, kAXWindowAttribute).map({ CFEqual($0, window) }) == true
-            else { throw DesktopView.stale }
+            let hit = try gestureHit(at: point, app: app, window: window, pid: pid, allowAppHit: resolveTargets)
             guard resolveTargets else { return [] }
             if case .scroll = gesture.kind, let pane = try scrollSurface(from: hit, window: window, pid: pid) {
                 return [pane]
@@ -945,6 +997,14 @@ final class AppElements: @unchecked Sendable {
         }
         let name = current.element.line
         let actions = current.actions
+        let binding = voice ? voiceBindings[ref] : nil
+        let receipt = voice ? VoiceControlReceipt.current : nil
+        var literalClick = false
+        if let binding, let receipt, action == "press" || action == "select" {
+            literalClick =
+                try lastVoicePress?.useMouse(
+                    for: binding, revision: receipt.revision, invocation: receipt.invocation) == true
+        }
         func beforeWrite() throws {
             try check()
             // A dispatched operation consumes its observation, even if the reply never arrives.
@@ -954,32 +1014,54 @@ final class AppElements: @unchecked Sendable {
                 AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
             }
         }
-        func run(_ action: String) throws {
+        @discardableResult
+        func run(_ action: String) throws -> Bool {
             try beforeWrite()
             let status = AXUIElementPerformAction(element, action as CFString)
-            if voice { try VoiceAXBinding.checkReply(status) }
+            if let binding {
+                let reply: VoiceAXBinding.Reply
+                do {
+                    reply = try VoiceAXBinding.checkReply(status)
+                } catch {
+                    rememberVoicePress(binding, receipt: receipt, delivery: .unknown)
+                    throw error
+                }
+                if reply == .unsupported {
+                    // Only this explicit refusal leaves the exact binding available for a
+                    // second, independent hit test. Never reuse a successful or lost reply.
+                    voiceBindings[ref] = binding
+                    return false
+                }
+                rememberVoicePress(binding, receipt: receipt, delivery: .submitted)
+                return true
+            }
             // Electron and web content often finish the action yet report cannotComplete.
             guard status == .success || status == .cannotComplete else {
                 throw LocalToolError(
                     "\(name) did not accept \(action): \(ScreenError(status).name). Nothing was done."
                 )
             }
+            return true
+        }
+        func click() throws -> ElementOutcome {
+            guard let point = binding?.point ?? expected.center else {
+                throw LocalToolError("\(name) cannot be pressed and has no position to click.")
+            }
+            try expected.validate(current, clickAt: expected.center)
+            return .click(point)
         }
         switch action {
         case "press":
+            if literalClick { return try click() }
             if actions.contains(kAXPressAction) {
-                try run(kAXPressAction)
+                guard try run(kAXPressAction) else { return try click() }
                 return .done("Pressed \(name).")
             }
-            if let other = ["AXConfirm", "AXPick", "AXOpen"].first(where: actions.contains) {
-                try run(other)
+            if binding?.point == nil, let other = ["AXConfirm", "AXPick", "AXOpen"].first(where: actions.contains) {
+                guard try run(other) else { return try click() }
                 return .done("Pressed \(name).")
             }
-            guard let point = expected.center else {
-                throw LocalToolError("\(name) cannot be pressed and has no position to click.")
-            }
-            try expected.validate(current, clickAt: point)
-            return .click(point)
+            return try click()
         case "focus":
             try beforeWrite()
             try set(element, kAXFocusedAttribute, kCFBooleanTrue, name: name, voice: voice)
@@ -1030,7 +1112,7 @@ final class AppElements: @unchecked Sendable {
                 return .done("Selected \(name).")
             }
             if actions.contains("AXPick") {
-                try run("AXPick")
+                guard try run("AXPick") else { return try click() }
                 return .done("Selected \(name).")
             }
             return try perform(expected, action: "press", value: nil, voice: voice, check: check)
@@ -1103,6 +1185,11 @@ final class AppElements: @unchecked Sendable {
 
     /// Whether keys sent to the app reach its working window. True when it has none yet.
     func holdsFocus(pid: pid_t) -> Bool {
+        if let bound = VoiceInputFence.current?.keyboardWindow {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
+            return bound.matches(pid: pid, focused: element(app, kAXFocusedWindowAttribute))
+        }
         guard let window = windows[pid], alive(window) else { return true }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
@@ -1121,10 +1208,14 @@ final class AppElements: @unchecked Sendable {
     /// learns what covers it otherwise. OpenHoot's own elements are not described.
     func covering(_ point: CGPoint, target expected: ElementTarget) throws -> (pid: pid_t, element: AppElement?)? {
         let ref = expected.element.ref
-        if voiceBindings[ref] != nil {
+        if let binding = voiceBindings[ref] {
             let current = try voiceTarget(ref)
-            try expected.validate(current, clickAt: point)
+            guard (binding.point ?? expected.center) == point, expected.element == current.element,
+                expected.frame == current.frame, expected.actions == current.actions
+            else { throw ActInterruption.changed(ref) }
+            try expected.validate(current, clickAt: expected.center)
             voiceBindings.removeAll()
+            rememberVoicePress(binding, receipt: VoiceControlReceipt.current, delivery: .mouse)
             return (current.pid, current.element)
         }
         try expected.validate(target(ref), clickAt: point)
@@ -1211,6 +1302,9 @@ final class AppElements: @unchecked Sendable {
 
     /// The app's working window while it is open, otherwise its focused window, which becomes the working one.
     private func workingWindow(_ app: AXUIElement, pid: pid_t, name: String) throws -> AXUIElement {
+        if let bound = VoiceInputFence.current?.keyboardWindow {
+            return try bound.resolve(pid: pid, focused: element(app, kAXFocusedWindowAttribute), cached: windows[pid])
+        }
         if let window = windows[pid], alive(window) { return window }
         let window = try focusedWindow(app, name: name)
         windows[pid] = window
