@@ -13,6 +13,7 @@ package final class SkydiveLiveObserver {
     private var catalog: Task<Void, Never>?
     private var nextCatalog = ContinuousClock.Instant.now
     private var focus: SkydiveFocusContext.Info?
+    private var appVersion: String?
     private var activeUntil = ContinuousClock.Instant.now
     private var speechPreview = false
     private var contextID = UUID()
@@ -166,6 +167,14 @@ package final class SkydiveLiveObserver {
 
     private func update(_ info: SkydiveFocusContext.Info?) {
         let safe = info?.secure == false ? info : nil
+        if safe?.pid != focus?.pid {
+            appVersion = safe.flatMap { current in
+                guard let app = NSRunningApplication(processIdentifier: current.pid),
+                    app.bundleIdentifier == current.bundle, let url = app.bundleURL
+                else { return nil }
+                return Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+            }
+        }
         if let safe, focus?.sameFocus(as: safe) == true {
             focus = safe
             return
@@ -393,7 +402,7 @@ package final class SkydiveLiveObserver {
         return SkydiveScreenContext(
             id: contextID, app: focus.app, bundle: focus.bundle,
             title: focus.title, focus: focus.focus,
-            controls: sample?.controls ?? focus.controls, controlRoles: sample?.roles)
+            controls: sample?.controls ?? focus.controls, controlRoles: sample?.roles, appVersion: appVersion)
     }
 
     private func valid(_ frame: SkydiveLiveFrames.Frame) -> Bool {

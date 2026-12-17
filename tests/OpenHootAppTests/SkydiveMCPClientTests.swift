@@ -1083,3 +1083,46 @@ extension SkydiveMCPClientTests {
         await #expect(throws: (any Error).self) { try await SkydiveScreenshot.readImage(file, response: response) }
     }
 }
+
+extension SkydiveMCPClientTests {
+    @Test func planBindingsUseTheFullTreeAndSeparateAXStatesFromVisibleLabels() throws {
+        var rows: [[String: Any]] = [
+            ["role": "button", "name": "Apply", "ref_id": "@abc:e1"],
+            ["role": "button", "name": "Next [checked]", "ref_id": "@abc:e2"],
+            [
+                "role": "textfield", "name": "Title", "ref_id": "@abc:e3", "value": "confidential",
+                "states": ["focused"], "bounds": ["x": 40, "y": 40, "width": 180, "height": 30],
+            ],
+            ["role": "button", "name": "Hidden", "states": ["hidden"], "ref_id": "@abc:e4"],
+        ]
+        for index in 5...80 {
+            rows.append(["role": "button", "name": "Action \(index)", "ref_id": "@abc:e\(index)"])
+        }
+        rows.append(["role": "button", "name": "Apply", "ref_id": "@abc:e81"])
+        let tree: [String: Any] = ["role": "window", "children": rows]
+        let fields: [String: Any] = [
+            "window": ["id": "w-23"], "complete": true, "snapshot_id": "abc", "tree": tree,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: ["ok": true, "command": "snapshot", "data": fields])
+        let window = SkydiveLiveFrames.Window(pid: 17, id: 23, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let result = try SkydiveMCPControls(
+            data, command: "snapshot", pid: 17, expectedInput: "confidential", frontWindow: window, forPlan: true)
+        let page = try #require(result.planPage)
+        #expect(!page.complete)
+        #expect(page.controls.first { $0.label == "Apply" }?.states.contains("ambiguous") == true)
+        #expect(page.controls.first { $0.label == "Next [checked]" }?.states == [])
+        #expect(page.controls.first { $0.label == "Title" }?.states.contains("valueMatched") == true)
+        #expect(!page.controls.contains { $0.label == "Hidden" })
+        #expect(!String(decoding: try JSONEncoder().encode(page), as: UTF8.self).contains("confidential"))
+        let plain = try SkydiveMCPControls(data, command: "snapshot", pid: 17, frontWindow: window)
+        #expect(plain.planPage == nil)
+        var incomplete = fields
+        incomplete["tree"] = ["role": "window", "children": [rows[0]], "subtree_truncated": true] as [String: Any]
+        let raw = try JSONSerialization.data(
+            withJSONObject: ["ok": true, "command": "snapshot", "data": incomplete])
+        let resultWithGap = try SkydiveMCPControls(
+            raw, command: "snapshot", pid: 17, frontWindow: window, forPlan: true)
+        #expect(resultWithGap.planPage?.controls.isEmpty == true)
+        #expect(resultWithGap.planPage?.complete == false)
+    }
+}

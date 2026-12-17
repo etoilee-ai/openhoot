@@ -74,6 +74,8 @@ Skydive saves new nonempty conversations locally by default when listening stops
 
 While listening, expand a group in live chat to see which tools ran and what happened. Skydive uses Model Context Protocol (MCP) to discover and call agent-desktop tools locally. Accessibility-based actions work without Screen Recording permission.
 
+For a sequence of named controls, Codex can give Skydive several steps at once. Skydive checks the active window after each action and finds the next control by its current role and label. If more than one control matches or the window changes, Skydive stops the sequence and reports what it observed to Codex.
+
 | Service | What it does |
 | --- | --- |
 | **agent-desktop MCP** | Inspect accessible controls, work with apps and windows, navigate, enter text, manage the clipboard and use other available native tools. This build provides 75 tools with screenshots on and 74 with them off. Some actions need Accessibility or physical input support. |
@@ -85,6 +87,8 @@ Codex can continue an unfinished task across several stages when new tool result
 Codex reuses a temporary conversation while you listen. After a reset, Skydive can supply a brief summary of up to four recent exchanges. The summary lasts for three minutes after a command with tool results or 45 seconds after a reply without tools. You can follow up with the name of an app, the intended contact or the text you want to enter. If speech recognition misses a name, try the spelling shown in the app.
 
 During listening, Skydive can remember which tools found controls or preceded changes in focus. It checks the current screen again before relying on a target. These hints stay in memory for up to five minutes and clear when you cancel or stop listening.
+
+**Local learning → Remember successful actions** is off by default. Turn it on to reuse successful approaches across listening sessions. On a similar screen in the same app version, Codex can receive a short hint about which control types and actions worked. The local record excludes names, spoken or typed text, images, audio and pointer positions. Hints lose weight each week and expire within 30 days. Turning the switch off keeps the file and stops using it. After listening stops, choose **Clear…** and confirm to remove the learned actions. Chat history is separate.
 
 **Sending messages.** Name the app, contact and intended action. The model uses the same desktop tools to locate controls and check the selected conversation in each app. Some apps expose only part of their interface to Accessibility. Skydive looks for more evidence when the target is unclear. If it cannot verify the recipient or content, it reports the obstacle without sending.
 
@@ -101,9 +105,11 @@ During listening, Skydive can remember which tools found controls or preceded ch
 
 Skydive removes temporary images. Request a new PNG path explicitly to keep a screenshot. Skydive never saves a video.
 
-**Parallel observation** is on by default. It uses extra Codex quota for read-only conversations with the selected model. They use **Low** effort when available and your selected effort otherwise. One analyzes Accessibility text, including the app name, window title, focus and up to ten nearby control labels. Titles and labels can contain personal information. While listening, it can analyze interface changes even before you speak. As you speak, it can receive possible control types, such as a checkbox. The observer never receives draft words.
+**Parallel observation** is on by default. While listening, Skydive warms up Accessibility with one local read of the front window and discards the result. It uses extra Codex quota for read-only conversations with the selected model. They use **Low** effort when available and your selected effort otherwise. One analyzes Accessibility text, including the app name, window title, focus and up to ten nearby control labels. Titles and labels can contain personal information. While listening, it can analyze interface changes even before you speak. As you speak, it can receive possible control types, such as a checkbox. The observer never receives draft words.
 
 **Plan while I speak** is on by default and requires **Parallel observation**. To keep drafts on this Mac, turn it off under **Screenshots & vision**. Skydive remembers this choice. When your words match controls in the current window, a separate read-only Codex conversation can plan the first step while you speak. It may receive unfinished words, recent dialogue, the app name and matching controls, even if you later change your mind. It receives no audio or images. This uses extra Codex quota. Skydive waits for the final words and checks the window and controls before acting. If they no longer match, it discards the suggestion. Changing the setting stops listening.
+
+With both settings on, Skydive can use a second prediction if the transcript changes. For a named field, it can prepare the action while you dictate a quoted value. It fills the value only from your final speech. During a slow operation or a failed call, read-only Codex conversations can look for the next step or missing evidence using your final instruction, corrections, app name, control types and recent tool names. They use extra quota and receive no screenshots or audio.
 
 Skydive compares each phrase with recent command volume and changes in the recognition draft. It keeps the transcript visible even when it skips likely background speech. An uncertain phrase can still reach the main model for interpretation against the current task. This check cannot identify who is speaking. Stop listening before a private conversation.
 

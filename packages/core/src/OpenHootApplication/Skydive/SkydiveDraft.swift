@@ -7,9 +7,11 @@ import OpenHootContracts
 final class SkydiveDraft {
     typealias Predictor = @MainActor (String) async throws -> SkydiveProposal?
     let words: String
+    let slot: SkydiveSpeechSlot?
     let surface: SkydiveScreenContext
     let reservation: UUID
     let expires: ContinuousClock.Instant
+    private let started = ContinuousClock.now
     private let responses: AsyncStream<SkydiveProposal>
     private let mailbox: AsyncStream<SkydiveProposal>.Continuation
     private let prediction: Task<Void, Never>
@@ -17,9 +19,10 @@ final class SkydiveDraft {
 
     init(
         words: String, surface: SkydiveScreenContext, snapshot: SkydivePerception.Snapshot,
-        input: String, predict: @escaping Predictor
+        input: String, slot: SkydiveSpeechSlot? = nil, predict: @escaping Predictor
     ) {
         self.words = words
+        self.slot = slot
         self.surface = surface
         reservation = snapshot.command
         // An old observation never gets a fresh lifetime by starting inference.
@@ -45,12 +48,34 @@ final class SkydiveDraft {
 
     func matches(_ text: String, surface: SkydiveScreenContext?, snapshot: SkydivePerception.Snapshot?) -> Bool {
         !prediction.isCancelled && expires > .now && self.surface == surface
-            && words.utf8.elementsEqual(text.utf8) && reservation == snapshot?.command
+            && (slot?.accepts(text, final: true) ?? words.utf8.elementsEqual(text.utf8))
+            && reservation == snapshot?.command
     }
 
-    func firstCall() async -> SkydiveProposal? {
+    static func sealed(_ words: String) -> Bool {
+        words.last.map { ".。!?！？".contains($0) } == true
+    }
+
+    // The budget includes time already spent while the user was speaking.
+    // A late, still-open fragment gets only a brief handoff. A fully formed
+    // or already advanced prediction can complete inside its original lease.
+    static func allowance(lead: Duration, complete: Bool) -> Duration {
+        if !complete && lead < .milliseconds(180) { return .milliseconds(75) }
+        return max(.zero, .milliseconds(1500) - lead)
+    }
+
+    func firstCall(for request: String) async -> SkydiveProposal? {
+        let remaining = Self.allowance(lead: .now - started, complete: slot != nil || Self.sealed(words))
+        let handoff = Task { [mailbox, prediction] in
+            do { try await Task.sleep(for: remaining) } catch { return }
+            mailbox.finish()
+            prediction.cancel()
+        }
+        defer { handoff.cancel() }
         var iterator = responses.makeAsyncIterator()
-        return await iterator.next()
+        guard let proposal = await iterator.next() else { return nil }
+        if let slot { return slot.bind(proposal, to: request) }
+        return proposal
     }
 
     /// Only transfer calls grounded in the adopted control list. The normal

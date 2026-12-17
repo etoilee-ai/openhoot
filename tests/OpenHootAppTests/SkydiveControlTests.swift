@@ -172,7 +172,7 @@ struct SkydiveControlTests {
         let saved = SkydivePresentation()
         saved.load(from: defaults)
         guard case .prepare(_, _, _, _, .low, "alternate", false) = saved.prepareRequest(UUID(), catalog: Data()),
-            case .start(_, _, _, _, _, .low, "alternate", false, _) = saved.startRequest(
+            case .start(_, _, _, _, _, .low, "alternate", false, _, _) = saved.startRequest(
                 UUID(), catalog: Data())
         else {
             Issue.record("Both requests must use the saved selection")
@@ -196,7 +196,7 @@ struct SkydiveControlTests {
                 case .prepare(let start, let data, let prepareCapture, let preparePreviews, let preparedEffort, _, _) =
                     session.prepareRequest(id, catalog: catalog),
                 case .start(
-                    let run, let tools, let capture, let previews, let observer, let effort, _, _, let prediction) =
+                    let run, let tools, let capture, let previews, let observer, let effort, _, _, let prediction, _) =
                     session.startRequest(id, catalog: catalog)
             else {
                 Issue.record("Unexpected Skydive requests")
@@ -239,7 +239,7 @@ struct SkydiveControlTests {
         restored.load(from: defaults)
         func check(_ expected: SkydiveReasoningEffort) {
             guard case .prepare(_, _, _, _, let prepared, _, _) = restored.prepareRequest(UUID(), catalog: Data()),
-                case .start(_, _, _, _, let observer, let started, _, _, _) =
+                case .start(_, _, _, _, let observer, let started, _, _, _, _) =
                     restored.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected Skydive requests")
@@ -265,7 +265,7 @@ struct SkydiveControlTests {
         session.setEnabled(true)
         func check(_ expected: Bool, sharing: Bool) {
             guard
-                case .start(_, _, _, let previews, let observer, _, _, _, _) =
+                case .start(_, _, _, let previews, let observer, _, _, _, _, _) =
                     session.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected a start request")
@@ -313,7 +313,7 @@ struct SkydiveControlTests {
         session.load(from: defaults)
         func check(_ enabled: Bool) {
             guard
-                case .start(_, _, _, _, _, _, _, _, let speculation) =
+                case .start(_, _, _, _, _, _, _, _, let speculation, _) =
                     session.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected a start request")
@@ -382,7 +382,7 @@ struct SkydiveControlTests {
         session.load(from: defaults)
         func check(_ expected: Bool) {
             guard
-                case .start(_, _, _, let previews, let observer, _, _, _, _) =
+                case .start(_, _, _, let previews, let observer, _, _, _, _, _) =
                     session.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected a start request")

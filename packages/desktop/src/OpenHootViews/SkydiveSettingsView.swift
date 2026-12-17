@@ -79,6 +79,9 @@ struct SkydiveModelSettings: View {
         SettingsSection(L10n.text("截图与视觉", "Screenshots & vision")) {
             SkydiveVisionControls(session: session)
         }
+        SettingsSection(L10n.text("本地学习", "Local learning")) {
+            SkydiveLearningControls(session: session)
+        }
     }
 }
 
@@ -227,8 +230,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             speculation,
             description: L10n.text(
-                "需开启并行观察。Skydive 可将未定稿的语音文字、近期对话、应用名和匹配的控件发给只读 Codex，提前规划第一步。只有最终指令和当前窗口都匹配，才会执行。会额外消耗 Codex 额度。更改设置会停止监听。",
-                "Requires parallel observation. A read-only Codex session can use unfinished speech transcripts, recent dialogue, the app name and matching controls to plan the first step. Skydive acts only if the final command and window match. Uses extra Codex quota. Changes stop listening."
+                "需开启并行观察。Skydive 可将未定稿的语音文字、近期对话、应用名和匹配的控件发给只读 Codex，提前规划第一步。执行时只读会话可根据定稿、修正和工具名并行分析下一步和失败原因。只有最终指令和当前窗口都匹配，才会执行。会额外消耗 Codex 额度。更改设置会停止监听。",
+                "Requires parallel observation. A read-only Codex session can use unfinished speech transcripts, recent dialogue, the app name and matching controls to plan the first step. Read-only threads can use the final command, corrections and tool names to anticipate next steps and analyze failures. Skydive acts only if the final command and window match. Uses extra Codex quota. Changes stop listening."
             )
         ) {
             Toggle(
@@ -386,6 +389,40 @@ struct SkydiveListeningControls: View {
                 }
             }
             .disabled(captureBusy)
+        }
+    }
+}
+
+private struct SkydiveLearningControls: View {
+    let session: SkydivePresentation
+    @State private var confirming = false
+
+    var body: some View {
+        let memory = session.learning
+        let title = L10n.text("记住有效操作", "Remember successful actions")
+        SettingsControlRow(
+            title,
+            description: L10n.text(
+                "只在本机保存按应用版本区分的操作类型、控件类型和效果评分。相关提示会提供给 Codex。关闭后保留已有记录。",
+                "Keep action types, control roles and scores on this Mac by app version. Codex receives relevant hints. Turning this off keeps saved records."
+            )
+        ) {
+            HStack {
+                if memory.failed {
+                    Text(L10n.text("无法访问本地记录", "Local records unavailable")).foregroundStyle(.red)
+                } else if memory.cleared {
+                    Text(L10n.text("已清空", "Cleared")).foregroundStyle(.secondary)
+                }
+                Button(L10n.text("清空…", "Clear…")) { confirming = true }
+                    .confirmationDialog(
+                        L10n.text("清空所有已学习的操作？", "Clear all learned actions?"),
+                        isPresented: $confirming
+                    ) {
+                        Button(L10n.text("清空", "Clear"), role: .destructive) { memory.clear() }
+                    }
+                Toggle(title, isOn: Binding(get: { memory.enabled }, set: { memory.setEnabled($0) }))
+                    .labelsHidden().toggleStyle(MainSwitchStyle())
+            }.disabled(session.active)
         }
     }
 }

@@ -130,8 +130,9 @@ struct SkydiveCodexPolicy {
             Compose when delegated. Preserve literal dictation.
             Start with the next useful action. A current desktop_snapshot supplied with this request is a fresh \
             observation. Each find or snapshot replaces earlier @refs. Use the latest set before the UI changes. \
-            Act on the controls that change the result. Batch independent steps on stable targets with one final \
-            check. Pause when the next target or decision depends on a result. \
+            Batch independent actions on stable targets with one final check. For predictable named controls \
+            across changes, prefer desktop_plan when available. It binds each target to the current window. \
+            Reassess when the next decision needs new evidence. \
             Receipts can include the updated view even on failure. Read only missing or changed information. \
             Learn unfamiliar controls by reversible exploration. Verify effects against every requested condition \
             and distinguishing quality. Keep working on gaps, changing approach when evidence disproves a choice. \

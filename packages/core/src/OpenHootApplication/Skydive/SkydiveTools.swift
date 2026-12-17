@@ -5,6 +5,7 @@ import OpenHootContracts
 struct SkydiveTools: Sendable {
     let catalog: SkydiveMCPCatalog?
     let plannerDefinitions: Data
+    let planCatalog: SkydivePlan.Catalog?
     private let previewCoordinates: Bool
     enum Invalid: Error { case tool, arguments }
 
@@ -13,7 +14,15 @@ struct SkydiveTools: Sendable {
         catalog = try data.map {
             try SkydiveMCPCatalog($0, screenshots: screenshots, previewCoordinates: previewCoordinates)
         }
-        plannerDefinitions = catalog?.nativeDefinitions ?? Data("[]".utf8)
+        if let catalog, let plan = SkydivePlan.Catalog(catalog),
+            let definitions = try? plan.addingDefinition(to: catalog.nativeDefinitions)
+        {
+            planCatalog = plan
+            plannerDefinitions = definitions
+        } else {
+            planCatalog = nil
+            plannerDefinitions = catalog?.nativeDefinitions ?? Data("[]".utf8)
+        }
     }
 
     /// Give the planner the actual argument contract without echoing rejected values back into context.

@@ -57,6 +57,7 @@ struct SkydiveNativeTools {
         "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_click", "desktop_type",
         "desktop_set_value", "desktop_press", "desktop_scroll", "desktop_mouse_click", "desktop_drag",
         "desktop_launch", "desktop_close_app", "desktop_list_windows", "desktop_focus_window", "desktop_batch",
+        "desktop_plan",
     ]
 
     let definitions: [[String: Any]]

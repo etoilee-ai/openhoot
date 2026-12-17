@@ -91,6 +91,7 @@ package enum CoreAssembly {
                 beginCodex: intentModels.beginSkydivePlanning,
                 resetCodex: intentModels.resetSkydivePlanning,
                 observe: intentModels.observeSkydive,
+                advice: intentModels.adviseSkydive,
                 steer: intentModels.steerSkydive,
                 speculative: intentModels.proposeSkydive,
                 snapshotQueued: intentModels.skydiveSnapshotQueued,

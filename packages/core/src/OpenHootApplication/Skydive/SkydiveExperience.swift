@@ -1,9 +1,31 @@
 import Foundation
 import OpenHootContracts
 
-/// Short-lived observations from this listening session. The model receives
-/// historical associations, never an executable plan or a reusable target.
+/// Short-lived associations, optionally supplemented by verified cross-session
+/// role sequences. Neither source can grant access to a control.
 struct SkydiveExperience {
+    private var learning: SkydiveLearning?
+
+    init() {}
+
+    init(memory: Data?) throws {
+        learning = try memory.map { try SkydiveLearning(data: $0) }
+    }
+
+    mutating func observeControls(_ text: String, in context: SkydiveScreenContext) {
+        learning?.observeControls(text, in: context)
+    }
+
+    mutating func correct(context: SkydiveScreenContext?) {
+        learning?.correct(context: context)
+        if let context, let surface = Surface(context) {
+            history.removeAll { $0.surface.app == surface.app }
+        }
+    }
+
+    mutating func finish(verified: Bool) { learning?.finish(verified: verified) }
+    mutating func archive() -> Data? { learning?.archive() }
+
     private struct Surface: Equatable {
         let app: Int
         let focus: String
@@ -13,8 +35,11 @@ struct SkydiveExperience {
                 let role = SkydiveExperience.role(first)
             else { return nil }
             // A process-local lookup key, never serialized or shared with the planner.
-            app = (context.bundle.map { "bundle/" + $0 } ?? "app/" + context.app).hashValue
-            focus = role
+            var identity = Hasher()
+            identity.combine(context.bundle.map { "bundle/" + $0 } ?? "app/" + context.app)
+            identity.combine(context.appVersion)
+            app = identity.finalize()
+            focus = role.rawValue
         }
     }
 
@@ -27,29 +52,24 @@ struct SkydiveExperience {
 
     private var history = [Observation]()
     private static let readers: Set<String> = ["desktop_find", "desktop_snapshot"]
-    private static let inputs: Set<String> = [
-        "desktop_click", "desktop_double_click", "desktop_mouse_click", "desktop_press", "desktop_focus",
-        "desktop_hotkey", "desktop_key", "desktop_type", "desktop_scroll_to", "desktop_set_value",
-    ]
-    private static let roles: Set<String> = [
-        "application", "window", "dialog", "sheet", "group", "toolbar", "splitgroup", "region", "navigation",
-        "button", "link", "checkbox", "radio", "radiobutton", "slider", "switch", "menubutton", "menu", "menuitem",
-        "tab", "tabgroup", "image", "webarea", "canvas", "scrollarea", "list", "outline", "row", "cell", "table",
-        "text", "statictext", "heading", "textarea", "textfield", "searchfield", "combobox", "editor",
-    ]
 
-    private static func role(_ raw: Substring) -> String? {
-        let role = raw.lowercased().replacingOccurrences(of: "_", with: "")
-        return roles.contains(role) ? role : nil
+    static func role(_ raw: Substring) -> SkydiveMemory.Role? {
+        SkydiveMemory.Role(rawValue: raw.lowercased().replacingOccurrences(of: "_", with: ""))
+    }
+
+    static func control(_ line: Substring) -> (id: Int, role: SkydiveMemory.Role)? {
+        guard line.first == "@" else { return nil }
+        let fields = line.split(separator: " ", maxSplits: 2)
+        guard fields.count > 1, fields[0].wholeMatch(of: #/@[a-zA-Z0-9_-]{1,64}:e[0-9]{1,10}/#) != nil,
+            let role = role(fields[1])
+        else { return nil }
+        return (fields[0].hashValue, role)
     }
 
     private static func observedRoles(_ text: String) -> [String] {
         var found = [String]()
-        for line in text.split(separator: "\n") where line.first == "@" {
-            let fields = line.split(separator: " ", maxSplits: 2)
-            guard fields.count > 1, fields[0].wholeMatch(of: #/@[a-zA-Z0-9_-]{1,64}:e[0-9]{1,10}/#) != nil,
-                let role = role(fields[1]), !found.contains(role)
-            else { continue }
+        for line in text.split(separator: "\n") {
+            guard let role = control(line)?.role.rawValue, !found.contains(role) else { continue }
             found.append(role)
             if found.count == 4 { break }
         }
@@ -61,18 +81,38 @@ struct SkydiveExperience {
         after: SkydiveScreenContext?, now: ContinuousClock.Instant = .now
     ) {
         let tool = action.target
-        guard Self.readers.contains(tool) || Self.inputs.contains(tool),
-            let before, let after, let source = Surface(before), let destination = Surface(after),
+        guard let before, let after, let source = Surface(before), let destination = Surface(after),
             source.app == destination.app, before.title == after.title
-        else { return }
+        else {
+            learning?.reset()
+            return
+        }
+        if !Self.readers.contains(tool), SkydiveMemory.Tool(rawValue: tool) == nil {
+            // Read-only diagnostics carry no evidence of an effect, but need
+            // not discard observations that have already been verified.
+            if before.id != after.id || !(SkydiveAction.readOnlyTools.contains(tool) || action.isScreenshot) {
+                learning?.reset()
+            }
+            return
+        }
+        var fields = [String: Any]()
         if let bytes = action.arguments {
-            guard let fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-                fields["window_id"] == nil, fields["pid"] == nil
-            else { return }
+            guard let parsed = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                parsed["window_id"] == nil, parsed["pid"] == nil
+            else {
+                learning?.reset()
+                return
+            }
+            fields = parsed
             if let requested = fields["app"] {
-                guard let app = requested as? String, app == before.app || app == before.bundle else { return }
+                guard let app = requested as? String, app == before.app || app == before.bundle
+                else {
+                    learning?.reset()
+                    return
+                }
             }
         }
+        learning?.record(action, result: result, before: before, after: after, fields: fields)
         let roles: [String]
         switch result {
         case .verified(let text) where Self.readers.contains(tool):
@@ -115,12 +155,15 @@ struct SkydiveExperience {
             let relation = Self.readers.contains(tool) ? " returned " : " was followed by focus on "
             return (score, tool + relation + roles.prefix(4).joined(separator: ", "))
         }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
-        guard !ranked.isEmpty else { return nil }
+        let prior = learning?.hint(for: context)
+        guard !ranked.isEmpty else { return prior }
         let facts = ranked.prefix(3).map(\.1).joined(separator: ". ")
         return "Historical observations in this app with \(surface.focus) focus. \(facts)."
+            + (prior.map { " " + $0 } ?? "")
     }
 
     mutating func clear() {
+        learning?.reset()
         history.removeAll()
     }
 }

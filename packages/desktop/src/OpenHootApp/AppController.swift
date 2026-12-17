@@ -156,6 +156,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         model.skydive.load(from: .standard)
         let chats = SkydiveChatStore(home: openHootHome)
         model.skydive.history.connect(save: chats.save, load: chats.loadReport, delete: chats.delete)
+        let memory = SkydiveMemoryStore(home: openHootHome)
+        model.skydive.learning.connect(load: memory.load, save: memory.save, clear: memory.clear)
         usageSharing.onChange = { [weak self] listener in
             self?.openHootInputTally.onUsage = listener
             self?.speechModels.onUsage = listener

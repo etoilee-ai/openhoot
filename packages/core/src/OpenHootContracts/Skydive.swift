@@ -63,7 +63,7 @@ package enum SkydiveRequest: Codable, Sendable {
     case start(
         UUID, catalog: Data? = nil, screenshots: Bool = false, codexVision: Bool = false,
         codexObserver: Bool = false, effort: SkydiveReasoningEffort = .low, model: String? = nil, fast: Bool? = nil,
-        speculation: Bool? = nil)
+        speculation: Bool? = nil, memory: Data? = nil)
     case vision(UUID, screenshots: Bool)
     /// Transient front-window observations. A nil value invalidates the previous surface.
     case context(UUID, epoch: UInt64, value: SkydiveScreenContext?)
@@ -111,6 +111,8 @@ package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
 /// may have exited while the next utterance was being transcribed.
 package typealias SkydivePlanPrompt = @MainActor (_ hasHistory: Bool) throws -> String
 
+package enum SkydiveAdviceMode: String, Sendable { case anticipate, recover }
+
 /// An unexecuted native tool RPC. This value cannot be constructed from model reply text.
 package struct SkydiveProposal: Sendable {
     package static let tools: Set<String> = [
@@ -148,6 +150,7 @@ package enum SkydiveEvent: Codable, Sendable {
     case codexIssue(UUID, issue: SkydiveCodexIssue?)
     case prepared(UUID, ready: Bool)
     case listening(UUID, epoch: UInt64)
+    case memory(UUID, Data)
     case audioProgress(UUID, epoch: UInt64)
     case began(UUID, epoch: UInt64, command: UUID)
     /// Only a later began with the same command can activate the reserved references.
@@ -274,6 +277,8 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     package static let receiptSnapshot = Data(#"{"timeout_ms":450}"#.utf8)
     /// Issued by the session, never by a model. The desktop binds it to one focused window.
     package let continuousID: UUID?
+    /// Internal lease for a sequence of fresh AX bindings on one foreground window.
+    package var planID: UUID?
     package static let readOnlyTools: Set<String> = [
         "desktop_snapshot", "desktop_find", "desktop_get", "desktop_is", "desktop_list_apps", "desktop_list_displays",
         "desktop_list_windows", "desktop_list_surfaces", "desktop_status", "desktop_version", "desktop_skills_list",
@@ -281,7 +286,7 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         "desktop_sandbox_status", "desktop_trace_show",
     ]
     package var supportsPreview: Bool {
-        continuousID == nil && SkydiveActionPreview.tools.contains(target)
+        continuousID == nil && planID == nil && SkydiveActionPreview.tools.contains(target)
     }
 
     package func acceptsPreview(_ result: SkydiveOutcome) -> Bool {
@@ -325,6 +330,7 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         target = name
         arguments = try values.decodeIfPresent(Data.self, forKey: .arguments)
         continuousID = try values.decodeIfPresent(UUID.self, forKey: .continuousID)
+        planID = try values.decodeIfPresent(UUID.self, forKey: .planID)
         focusID = try values.decodeIfPresent(UUID.self, forKey: .focusID)
         prefersWorkspace = try values.decodeIfPresent(Bool.self, forKey: .prefersWorkspace)
         frameID = try values.decodeIfPresent(String.self, forKey: .frameID)

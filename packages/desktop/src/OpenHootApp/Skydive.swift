@@ -48,6 +48,9 @@ extension AppController {
         ) { [weak self] request in
             guard let self, skydiveRuntime.session == session, skydiveRuntime.epoch == epoch else { return }
             client.send(.skydive(request))
+            if state.usesCodexObserver, skydiveRuntime.command == nil, case .context(_, _, let surface?) = request {
+                skydiveRuntime.server.primeAccessibility(for: surface)
+            }
         }
     }
 
@@ -137,8 +140,9 @@ extension AppController {
                 model.inform(AppText("无法连接 agent-desktop MCP", "Cannot connect to agent-desktop MCP."))
                 return
             }
-            client.send(
-                .skydive(state.startRequest(session, catalog: catalog)))
+            let memory = await state.learning.load()
+            guard runtime.session == session, !Task.isCancelled else { return }
+            client.send(.skydive(state.startRequest(session, catalog: catalog, memory: memory)))
             do {
                 try listenSkydive(audio, session: session)
                 try await Task.sleep(for: .seconds(30))
@@ -408,6 +412,8 @@ extension AppController {
         let state = model.skydive
         let runtime = skydiveRuntime
         switch event {
+        case .memory(let id, let data) where id == runtime.session:
+            state.learning.save(data)
         case .codexIssue(let id, let issue)
         where id == runtime.session || (runtime.session == nil && id == runtime.preparation):
             state.codexIssue = issue

@@ -267,6 +267,11 @@ package final class AgentIntentModels {
         return try await client.observeSkydive(input, preview: preview)
     }
 
+    package func adviseSkydive(_ input: String, mode: SkydiveAdviceMode) async throws -> String {
+        guard !closed, let client = skydive.client, client.planningReady else { throw SkydiveCodexIssue.connection }
+        return try await client.observeSkydive(input, advice: mode)
+    }
+
     package func skydiveSnapshotQueued(after token: String) -> Bool {
         skydive.client?.hasQueuedSnapshot(after: token) == true
     }

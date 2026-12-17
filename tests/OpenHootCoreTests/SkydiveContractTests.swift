@@ -288,7 +288,7 @@ final class SkydiveContractTests: XCTestCase {
         let start = try JSONEncoder().encode(SkydiveRequest.start(id))
         guard
             case .prepare(_, _, false, false, .low, nil, nil) = try decoder.decode(SkydiveRequest.self, from: prepare),
-            case .start(_, _, false, false, false, .low, nil, nil, nil) = try decoder.decode(
+            case .start(_, _, false, false, false, .low, nil, nil, nil, nil) = try decoder.decode(
                 SkydiveRequest.self, from: start)
         else { return XCTFail("Default effort must be low, without any implicit screenshot sharing.") }
         let unknown = Data(#"{"prepare":{"_0":"\#(id)","effort":"unknown"}}"#.utf8)

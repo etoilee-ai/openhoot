@@ -81,6 +81,13 @@ package final class SkydiveMCPClient {
         try await request(nil, arguments: Data(), headed: true)
     }
 
+    /// The first AX query starts the desktop worker. Use the existing, idle
+    /// connection only. Its response cannot become a turn's control list.
+    func primeAccessibility(_ arguments: Data) async {
+        guard active == nil, pending.isEmpty, connections[true] != nil else { return }
+        _ = try? await request("desktop_snapshot", arguments: arguments, headed: true)
+    }
+
     package typealias Completion = @MainActor (_ succeeded: Bool, _ milliseconds: Int) -> Void
     package var willCall: (@MainActor (String) -> Completion)?
 

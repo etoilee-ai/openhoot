@@ -43,6 +43,7 @@ extension SkydiveReasoningEffort {
 package final class SkydivePresentation {
     package let chat = SkydiveLiveChat()
     package let history = SkydiveChatHistory()
+    package let learning = SkydiveLearningPreferences()
 
     package func beginSession(_ id: UUID) {
         guard !active else { return }
@@ -272,6 +273,7 @@ package final class SkydivePresentation {
     package func load(from defaults: UserDefaults) {
         self.defaults = defaults
         history.loadPreferences(from: defaults)
+        learning.loadPreferences(from: defaults)
         enabled = AppPreferences.skydiveEnabled(in: defaults)
         codexSelection = .init(
             model: defaults.string(forKey: AppPreferences.skydiveCodexModelKey),
@@ -367,11 +369,12 @@ package final class SkydivePresentation {
         )
     }
 
-    package func startRequest(_ id: UUID, catalog: Data) -> SkydiveRequest {
+    package func startRequest(_ id: UUID, catalog: Data, memory: Data? = nil) -> SkydiveRequest {
         .start(
             id, catalog: catalog, screenshots: screenshotsEnabled, codexVision: usesCodexVision,
             codexObserver: usesCodexObserver, effort: reasoningEffort, model: codexSelection.model,
-            fast: codexSelection.fast, speculation: usesCodexSpeculation ? true : nil)
+            fast: codexSelection.fast, speculation: usesCodexSpeculation ? true : nil,
+            memory: learning.enabled ? memory : nil)
     }
 
     package func interrupt(_ reason: Interruption) {
