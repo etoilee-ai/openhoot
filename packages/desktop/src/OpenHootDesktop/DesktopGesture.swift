@@ -284,7 +284,8 @@ struct DesktopGesture: Sendable {
     /// Front-to-back order. A different window of the same app also counts as an obstruction.
     static func obstruction(
         _ points: [CGPoint], in view: DesktopView, windows: [[String: Any]], continuous: Bool = true,
-        dock: DockBackdrop? = nil, island: Island? = nil, mouseHit: ((CGPoint) -> CGWindowID?)? = nil
+        dock: DockBackdrop? = nil, island: Island? = nil, pointerWindow: CGWindowID? = nil,
+        mouseHit: ((CGPoint) -> CGWindowID?)? = nil
     ) -> Obstruction? {
         guard !points.isEmpty, points.allSatisfy({ view.frame.contains($0) }) else { return .outside }
         for row in windows {
@@ -323,6 +324,7 @@ struct DesktopGesture: Sendable {
             }
             if pid == ProcessInfo.processInfo.processIdentifier {
                 let window = row[kCGWindowNumber as String] as? CGWindowID
+                if let pointerWindow, pointerWindow == window, mouseHit != nil { continue }
                 if let island, island.permits(points, window: window, rect: rect) { continue }
                 return .ownOverlay
             }
@@ -345,13 +347,20 @@ struct DesktopGesture: Sendable {
     /// from the top of the stack, including other apps and all of our panels.
     @MainActor
     func liveObstruction(
-        _ points: [CGPoint], in view: DesktopView, windows: [[String: Any]], dock: DockBackdrop?
+        _ points: [CGPoint], in view: DesktopView, windows: [[String: Any]], dock: DockBackdrop?,
+        pointerWindow: CGWindowID? = nil
     ) -> Obstruction? {
         let island = Island.current()
         guard let top = NSScreen.screens.first?.frame.maxY else { return .missing }
-        return Self.obstruction(points, in: view, windows: windows, dock: dock, island: island) { point in
+        return Self.obstruction(
+            points, in: view, windows: windows, dock: dock, island: island, pointerWindow: pointerWindow
+        ) { point in
             let location = CGPoint(x: point.x, y: top - point.y)
-            return CGWindowID(exactly: NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0))
+            let front = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+            if let pointerWindow, front == Int(pointerWindow) {
+                return CGWindowID(exactly: NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: front))
+            }
+            return CGWindowID(exactly: front)
         }
     }
 
@@ -415,7 +424,8 @@ struct DesktopGesture: Sendable {
                 record(kind.stage("click_windows", "drag_windows", "scroll_windows"))
                 throw DesktopView.stale
             }
-            let obstruction = liveObstruction(points, in: view, windows: windows, dock: dock)
+            let obstruction = liveObstruction(
+                points, in: view, windows: windows, dock: dock, pointerWindow: presence?.voicePointerWindow)
             try authorized()
             return obstruction
         }
@@ -477,6 +487,7 @@ struct DesktopGesture: Sendable {
                 try authorized()
                 Self.prepareMouseEvent(down, number: number)
                 down.post(tap: .cgSessionEventTap)
+                if case .drag = kind { presence?.followStroke(start) }
             },
             drag: { previous, point in
                 // Give the canvas time to begin the stroke before moving.
@@ -496,6 +507,7 @@ struct DesktopGesture: Sendable {
                 try authorized()
                 Self.prepareMouseEvent(event, number: number, from: previous)
                 event.post(tap: .cgSessionEventTap)
+                presence?.followStroke(point)
                 postedSteps += 1
             },
             up: { last in

@@ -92,14 +92,17 @@ enum VoiceHints {
                 Each path holds the left mouse across 2 to 66 points. Close curves if needed.
                 On a stable canvas output all predictable strokes in this reply. Use two points for a straight line.
                 Keep existing strokes. Add only missing details. Never retrace work because a later stroke was skipped.
-                Do not use a canvas until its drawing tool is visibly selected. Never send a blind sequence of arrows.
+                If a needed drawing tool is not selected, activate it and verify the result, then draw.
+                Never send a blind sequence of arrows.
                 For directional control use steer alone. Choose one of L R U D and enclose the whole interactive region
                 in normalized 0 to 1000 coordinates. Stop only at the requested outcome, do not restart a completed round.
                 """
         } else {
             pointer = """
+                This Mac supports mouse clicks, scrolling and continuous drawing with drag.
                 No verified coordinate target yet. Any image is context only.
-                Use inspect alone if a visual target needs a current view.
+                For a visual action return inspect alone now to acquire a current view, then use its pointer commands.
+                A missing view is temporary. Never describe it as a lack of mouse capability.
                 """
         }
         return """
@@ -111,7 +114,11 @@ enum VoiceHints {
             Send all predictable inputs together, in order. Stop at the first decision requiring a new view.
             Never append inspect or finish to actions. Never repeat a submitted action to obtain a picture.
             Use the most recent image, even if the app just changed. Prefer it over obsolete descriptions or old controls.
-            If an AX press had no visible effect, do not click the same control ID again.
+            The current command list supersedes any prior claim about missing capabilities.
+            Use the supplied controls to carry out an actionable request instead of describing how to do it.
+            If an AX press had no visible effect, do not press it again, even under a new control ID.
+            If the key was not sent, check focus. If a mouse target was ineffective, change approach.
+            Never alternate between the same failed actions. Use the latest image before another input.
             Only for a safe repeatable action, choose its visible coordinates on a fresh image instead.
             Do not retry a submission, deletion or any action with uncertain consequences.
             Choose controls or shortcuts that fit the goal. Use text for literal input in the intended field.

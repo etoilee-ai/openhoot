@@ -64,6 +64,19 @@ struct DesktopView: Sendable {
             && digest == SHA256.hash(data: picture.jpeg)
     }
 
+    /// Check the actual recipient across capture sizes. A new page or a panel
+    /// can open away from a button. Small unrelated animations do not count.
+    func pressChanged(at target: CGRect?, after: Self?, imageID: String?) -> Bool {
+        guard let after, after.id == imageID, app.pid == after.app.pid,
+            window == after.window, frame == after.frame
+        else { return false }
+        if let old = browser?.tab, let new = after.browser?.tab, old != new { return true }
+        guard let signal, let next = after.signal, let target,
+            let area = SteeringRegion(control: target, in: frame)
+        else { return false }
+        return next.differs(from: signal, in: area) || next.hasChangedPanel(from: signal)
+    }
+
     enum GestureFrame: Equatable { case exact, local, refresh }
 
     /// A direct voice action can tolerate unrelated animation. An explicitly
@@ -252,7 +265,11 @@ extension DesktopComputerUse {
                 await receipt.unresolved(app: app, frame: window.frame, document: window.document, title: window.title)
             }
             guard !items.isEmpty else { throw failure }
-            await receipt.publish(items)
+            await receipt.publish(
+                items,
+                withoutPictureIn: .init(
+                    pid: app.pid, frame: window.frame,
+                    document: window.document, title: window.title))
             VoiceDiagnostics.record("ax_only")
             return .init(
                 data: Data(
@@ -493,6 +510,7 @@ extension DesktopComputerUse {
             if postGesture {
                 try await gesture.perform(in: view, presence: presence, pointerHidden: pointerHidden, check: authorized)
             }
+            if gesture.kind == .click { await presence?.indicateVoiceClick(at: gesture.start) }
             failure = nil
             await presence?.settleGesture(pointerHidden: pointerHidden)
         } catch {
@@ -620,7 +638,7 @@ extension DesktopComputerUse: VoiceGestureDevice {
         let result = await feedback(
             after: "One gesture sent. Check the new picture.", in: view.app, liveSample: true,
             stroke: stroke, access: access)
-        if gesture.kind == .click { return await reviewPress(result, before: view) }
+        if gesture.kind == .click { return await reviewPress(result, before: view, click: gesture.start) }
         return result
     }
 }

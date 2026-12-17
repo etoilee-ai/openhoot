@@ -16,6 +16,9 @@ struct ComputerUsePresenceTests {
     @MainActor private final class Pointer: ComputerUsePointing {
         var calls: [String] = []
         func approach(_ target: CGRect) async { calls.append("approach") }
+        var clickThroughWindow: CGWindowID? = 71
+        func track(_ target: CGRect) { calls.append("track") }
+        func follow(_ point: CGPoint) { calls.append("follow") }
         func click(at point: CGPoint) { calls.append("click") }
         func pause(_ paused: Bool) { calls.append(paused ? "pause" : "resume") }
         func leave() { calls.append("leave") }
@@ -113,7 +116,7 @@ struct ComputerUsePresenceTests {
         #expect(presence.activity == .looking(app: "Safari"))
     }
 
-    @Test func voiceInputSkipsTheFloatingPointerAndRestoresItForOtherTasks() async throws {
+    @Test func voiceInputTracksDeliveredActionsWithoutWaitingForAPointerFlight() async throws {
         let pointer = Pointer()
         let presence = presence(Person(), pointer)
         presence.tasksRunning(true)
@@ -125,10 +128,16 @@ struct ComputerUsePresenceTests {
         #expect(presence.activity == .acting(app: "Browser"))
         try await eventually { presence.activity == nil }
         #expect(presence.activity == nil)
-        #expect(pointer.calls.isEmpty)
-        presence.tasksRunning(false)
-        #expect(pointer.calls.isEmpty)
+        #expect(pointer.calls == ["track", "click"])
+        #expect(presence.voicePointerWindow == 71)
+        presence.followStroke(CGPoint(x: 142, y: 111))
+        presence.indicateVoiceClick(at: CGPoint(x: 142, y: 111))
         presence.setVoiceSessionActive(false)
+        #expect(presence.voicePointerWindow == nil)
+        presence.followStroke(.zero)
+        presence.indicateVoiceClick(at: .zero)
+        #expect(pointer.calls == ["track", "click", "follow", "click", "leave"])
+        pointer.calls.removeAll()
         await presence.approach(CGRect(x: 100, y: 100, width: 80, height: 20))
         presence.click(at: CGPoint(x: 140, y: 110))
         #expect(pointer.calls == ["approach", "click"])

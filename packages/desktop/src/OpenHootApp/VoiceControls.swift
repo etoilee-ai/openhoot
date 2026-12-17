@@ -202,7 +202,8 @@ extension AppController {
                 }
                 await TaskScreenReader.send(
                     from: source, live: true, presence: self.computerUsePresence,
-                    stageScene: busy, onWindow: { window = $0 }, onCapture: { time = $0 }, active: current
+                    stageScene: scenes.running && (busy || speaking || scenes.requested), onWindow: { window = $0 },
+                    onCapture: { time = $0 }, active: current
                 ) { observation = ($0, $1) }
                 if scenes.running, observation == nil, let pid = source.pid, current() {
                     time = Date()

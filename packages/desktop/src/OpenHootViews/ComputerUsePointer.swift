@@ -17,15 +17,33 @@ package final class ComputerUsePointer: ComputerUsePointing {
     package init() {}
 
     package func approach(_ target: CGRect) async {
-        leaveTimer?.cancel()
-        guard let screen = Self.screen(containing: target) else { return }
-        show(on: screen)
-        let duration = scene.fly(
-            to: local(target),
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let duration = move(to: target)
         // The pointer is already there on a repeated target. The ripple and tail draw
         // asynchronously, without delaying the next action.
         if duration > 0 { try? await Task.sleep(for: .seconds(duration)) }
+    }
+
+    private func move(to target: CGRect) -> TimeInterval {
+        guard let screen = Self.screen(containing: target) else { return 0 }
+        leaveTimer?.cancel()
+        show(on: screen)
+        return scene.fly(
+            to: local(target), reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
+    package func track(_ target: CGRect) {
+        _ = move(to: target)
+    }
+
+    package var clickThroughWindow: CGWindowID? {
+        guard let panel, panel.ignoresMouseEvents, panel.windowNumber > 0 else { return nil }
+        return CGWindowID(exactly: panel.windowNumber)
+    }
+
+    package func follow(_ point: CGPoint) {
+        guard let panel, scene.shown else { return }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        _ = scene.fly(to: CGRect(origin: local(point), size: .zero), reduceMotion: scene.reduceMotion, immediate: true)
     }
 
     package func click(at point: CGPoint) {
@@ -207,13 +225,14 @@ final class PointerScene {
 
     /// Flies to the target, from the island when the pointer is not on screen yet, and returns how
     /// long the flight takes.
-    func fly(to target: CGRect, reduceMotion: Bool) -> TimeInterval {
+    func fly(to target: CGRect, reduceMotion: Bool, immediate: Bool = false) -> TimeInterval {
         let now = Date()
         self.reduceMotion = reduceMotion
         let to = Self.anchor(of: target)
         let from = position(at: now) ?? CGPoint(x: size.width / 2, y: 14)
         let distance = hypot(to.x - from.x, to.y - from.y)
-        let duration = Self.travelTime(distance: distance, first: flights.isEmpty, reduceMotion: reduceMotion)
+        let duration =
+            immediate ? 0 : Self.travelTime(distance: distance, first: flights.isEmpty, reduceMotion: reduceMotion)
         // A gentle arc, bowed to one side, rather than a straight line.
         let control = CGPoint(
             x: (from.x + to.x) / 2 + (to.y - from.y) * 0.3,

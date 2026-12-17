@@ -19,6 +19,30 @@ struct VoiceKeyboardTargetTests {
             recipient: field.map { _ in VoiceKeyboardElement(object: AXUIElementCreateApplication(88)) })
     }
 
+    @Test func incompleteFocusReadUsesOneIndependentLookupWithoutAssumingMissing() throws {
+        let field = AXUIElementCreateApplication(81)
+        var reads = 0
+        let confirmed = try VoiceKeyboardElement.readFocus(field) {
+            reads += 1
+            return (.cannotComplete, nil)
+        }
+        #expect(confirmed == field)
+        #expect(reads == 0)
+        let recovered = try VoiceKeyboardElement.readFocus(NSNull()) {
+            reads += 1
+            return (.success, field)
+        }
+        #expect(recovered == field)
+        #expect(reads == 1)
+        let absent = try VoiceKeyboardElement.readFocus(NSNull()) { (.noValue, nil) }
+        #expect(absent == nil)
+        for error in [AXError.success, .cannotComplete, .apiDisabled, .invalidUIElement] {
+            #expect(throws: ActInterruption.changed("Focus")) {
+                try VoiceKeyboardElement.readFocus(NSNull()) { (error, nil) }
+            }
+        }
+    }
+
     @Test func alreadyFocusedLocationShortcutCanContinueButAnUnrelatedNoOpCannot() throws {
         let address = target()
         let location = try KeyChord("cmd+l")

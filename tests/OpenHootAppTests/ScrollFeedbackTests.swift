@@ -51,6 +51,15 @@ final class ScrollFeedbackTests: XCTestCase {
         }
     }
 
+    func testNarrowScrollPaneUsesCloserPatchesWithoutAttributingNeighborMotion() throws {
+        let before = try picture()
+        let after = try picture(shift: -24, pane: CGRect(x: 132, y: 0, width: 56, height: 256))
+        XCTAssertEqual(ScrollFeedback.compare(before: before, after: after, at: center, lines: -3), .moved)
+        XCTAssertEqual(ScrollFeedback.compare(before: before, after: after, at: center, lines: 3), .opposite)
+        XCTAssertEqual(
+            ScrollFeedback.compare(before: before, after: after, at: CGPoint(x: 0.7, y: 0.5), lines: -3), .unconfirmed)
+    }
+
     func testLargeScrollClippedByFixedHeader() throws {
         let original = try picture()
         let next = try picture(shift: -50, pane: CGRect(x: 0, y: 104, width: 320, height: 152))

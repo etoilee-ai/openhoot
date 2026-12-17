@@ -236,7 +236,7 @@ actor DesktopComputerUse: LocalToolDevice {
 
     /// A native success confirms submission only. Reuse the post-action sample;
     /// neither an unchanged frame nor a missing one authorizes another input.
-    func reviewPress(_ result: LocalToolOutput, before: DesktopView?) async -> LocalToolOutput {
+    func reviewPress(_ result: LocalToolOutput, before: DesktopView?, click: CGPoint? = nil) async -> LocalToolOutput {
         guard let receipt = VoiceControlReceipt.current else { return result }
         let after = latestView
         let imageID = result.pictures.first?.view?.id
@@ -245,26 +245,22 @@ actor DesktopComputerUse: LocalToolDevice {
                 let press =
                     elements.pendingVoiceClick?.invocation == receipt.invocation
                     ? elements.pendingVoiceClick : elements.lastVoicePress
-                guard let press, press.invocation == receipt.invocation else { return nil as VoiceAXPress.Delivery? }
-                let changed: Bool
-                if let before, let after, after.id == imageID,
-                    before.app.pid == after.app.pid, before.window == after.window, before.frame == after.frame,
-                    let prior = before.signal, let next = after.signal,
-                    let target = press.target.node.frame, let area = SteeringRegion(control: target, in: before.frame)
-                {
-                    changed = before.browser?.tab != after.browser?.tab || next.differs(from: prior, in: area)
-                } else {
-                    changed = false
-                }
-                return elements.reviewVoicePress(receipt.invocation, changed: changed)
+                let bound = press?.invocation == receipt.invocation
+                // A canvas or an unlabelled control has no AX press record.
+                // Its mouse-up still needs evidence before claiming success.
+                let hit = click.map { CGRect(x: $0.x - 24, y: $0.y - 24, width: 48, height: 48) }
+                let target = bound ? press?.target.node.frame ?? hit : hit
+                let changed = before?.pressChanged(at: target, after: after, imageID: imageID) == true
+                if bound { return elements.reviewVoicePress(receipt.invocation, changed: changed) }
+                return click != nil && !changed ? VoiceAXPress.Delivery.mouse : nil
             })
         else { return result }
-        await receipt.markUnverifiedPress()
+        await receipt.markUnverifiedPress(delivery)
         VoiceDiagnostics.record("press_unconfirmed")
         let note =
             delivery == .submitted
             ? "AX accepted the press. Its effect is unverified. Do not repeat the AX press. Check the latest picture before choosing a safe next step."
-            : "Mouse click sent once. Its effect is unverified. Inspect before continuing. Do not repeat the click."
+            : "Mouse click sent once. No visible effect confirmed. Check the returned image. Do not repeat that click. Choose another target if needed."
         return .init(data: Data((note + "\n").utf8) + result.data, pictures: result.pictures, outcome: result.outcome)
     }
 
@@ -737,7 +733,11 @@ actor DesktopComputerUse: LocalToolDevice {
                 try $0.perform(target, action: step.action, value: step.value, voice: voice, check: beforeAction)
             }
             switch outcome {
-            case .done(let done): return (done, false)
+            case .done(let done):
+                if voice, step.action == "press" || step.action == "select", let point = target.center {
+                    await presence?.indicateVoiceClick(at: point)
+                }
+                return (done, false)
             case .click(let middle): point = middle
             }
             if voice {
@@ -1541,6 +1541,32 @@ package enum TaskScreenReader {
         var app: RunningApp { RunningApp(pid: pid, name: screen.app, bundleID: screen.bundleID) }
     }
 
+    /// The web area is already materialized. Do not ask Chrome to rebuild its
+    /// tree or to find an editable descendant for every voice frame.
+    private struct ChromePage: Equatable, Sendable {
+        let window: VoiceKeyboardElement
+        let title: String
+        let document: String
+        let frame: CGRect
+
+        static func read(_ page: VoiceKeyboardElement, pid: pid_t, using elements: AppElements) throws -> Self {
+            let destination = try VoiceKeyboardElement.destination(pid: pid)
+            let window = destination.window.object
+            guard destination.focus == page, elements.owner(of: window) == pid else { throw DesktopView.stale }
+            try elements.verifyGestureHit(page.object, window: window, pid: pid)
+            let names = [
+                kAXTitleAttribute, kAXDocumentAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXSubroleAttribute,
+            ]
+            guard let fields = elements.values(window, names, timeout: 0.06),
+                let title = fields[0] as? String, !title.isEmpty,
+                let document = fields[1] as? String ?? (fields[1] as? URL)?.absoluteString, !document.isEmpty,
+                let frame = AppElements.frame(position: fields[2], size: fields[3]), !frame.isEmpty,
+                fields[4] as? String == kAXStandardWindowSubrole
+            else { throw DesktopView.stale }
+            return Self(window: destination.window, title: title, document: document, frame: frame)
+        }
+    }
+
     @MainActor
     package static func send(
         from origin: CaptureOrigin, live: Bool = false, presence: ComputerUsePresence? = nil,
@@ -1557,6 +1583,70 @@ package enum TaskScreenReader {
         let ticket = speechTicket ?? (live && stageScene ? try? presence?.control.ticket() : nil)
         var window: SampleWindow?
         var sample: DesktopView?
+        func collect(
+            _ image: WindowPicture, browser: WindowPictures.ChromeWindow?, title: String?,
+            start: ContinuousClock.Instant, input: ActInput
+        ) {
+            window = SampleWindow(pid: pid, id: image.windowID, frame: image.frame)
+            if let ticket, input == ActInput() {
+                sample = DesktopView(
+                    picture: image, app: app, title: title, ticket: ticket,
+                    captured: start, liveSample: true)
+                sample?.browser = browser
+            }
+        }
+        func capture(_ context: Read) async -> Data? {
+            // The asynchronous field lookup may have started well before these pixels.
+            onCapture(Date())
+            let start = ContinuousClock.now
+            let input = ActInput()
+            guard let (image, browser) = await picture(of: context, live: live) else { return nil }
+            collect(image, browser: browser, title: context.screen.window, start: start, input: input)
+            return image.jpeg
+        }
+        func publish(_ screen: TaskScreen, _ image: Data?) {
+            var screen = screen
+            if let window, image != nil { onWindow(window) }
+            if let sample, image != nil, let control = presence?.control {
+                // A capture can straddle the helper acknowledgement. stage
+                // still needs the exact release epoch and cannot cross a new hold.
+                let retained = (speechTicket != nil && control.offer(sample)) || control.stage(sample)
+                if retained { screen.liveView = .init(id: sample.id, width: sample.width, height: sample.height) }
+            }
+            send(screen, image)
+        }
+        // Chrome often keeps focus on the page for the lifetime of a canvas.
+        // Do not wait for an editor to appear. This path is limited to a live
+        // voice turn and carries pixels only, with the exact tab checked twice.
+        if live, ticket != nil, app.bundleID == "com.google.Chrome" {
+            let field = await origin.field.value
+            if let page = await field.currentVoicePage() {
+                let reader = AppElements()
+                guard allowed(), WindowPictures.allowed, field.pid == pid,
+                    let before = try? await reader.run({ try ChromePage.read(page, pid: pid, using: $0) }), allowed()
+                else { return }
+                onCapture(Date())
+                let start = ContinuousClock.now
+                let input = ActInput()
+                guard
+                    let picture = try? await WindowPictures.take(
+                        pid: pid, frame: before.frame,
+                        title: before.title, requireUniqueMatch: true, liveSample: true),
+                    allowed(), let after = try? await reader.run({ try ChromePage.read(page, pid: pid, using: $0) }),
+                    before == after, picture.frame == before.frame, await field.currentVoicePage() == page,
+                    allowed(), WindowPictures.allowed,
+                    let browser = WindowPictures.ChromeWindow(
+                        app: app, id: picture.windowID, title: after.title,
+                        frame: after.frame, document: after.document)
+                else { return }
+                collect(picture, browser: browser, title: after.title, start: start, input: input)
+                let screen = TaskScreen(
+                    app: app.name, bundleID: app.bundleID, window: after.title, focused: nil, selection: nil)
+                VoiceDiagnostics.record("voice_page_frame", since: start, bytes: picture.jpeg.count)
+                publish(screen, picture.jpeg)
+                return
+            }
+        }
         await deliver(
             from: origin, live: live, active: allowed,
             retry: {
@@ -1577,31 +1667,7 @@ package enum TaskScreenReader {
                     read(app: app, element: element)
                 }
             },
-            picture: { context in
-                // The asynchronous field lookup may have started well before these pixels.
-                onCapture(Date())
-                let start = ContinuousClock.now
-                let input = ActInput()
-                guard let (image, browser) = await picture(of: context, live: live) else { return nil }
-                window = SampleWindow(pid: pid, id: image.windowID, frame: image.frame)
-                if let ticket, input == ActInput() {
-                    sample = DesktopView(
-                        picture: image, app: app, title: context.screen.window, ticket: ticket,
-                        captured: start, liveSample: true)
-                    sample?.browser = browser
-                }
-                return image.jpeg
-            },
-            mayRecord: { WindowPictures.allowed },
-            send: { screen, image in
-                var screen = screen
-                if let window, image != nil { onWindow(window) }
-                if let sample, image != nil, let control = presence?.control {
-                    let retained = speechTicket != nil ? control.offer(sample) : control.stage(sample)
-                    if retained { screen.liveView = .init(id: sample.id, width: sample.width, height: sample.height) }
-                }
-                send(screen, image)
-            })
+            picture: capture, mayRecord: { WindowPictures.allowed }, send: publish)
     }
 
     /// A retry can expose more of the original page. It cannot replace the capture origin.

@@ -90,6 +90,17 @@ package enum TextInsertion {
             return true
         }
 
+        /// Identity only. A bare page is not a field, cannot supply a selection
+        /// and never becomes a dictation or keyboard recipient.
+        func currentVoicePage() -> VoiceKeyboardElement? {
+            guard inspection.privacy == .unknown, inspection.isWebArea,
+                let pid, let original, let current = read(pid), CFEqual(current, original)
+            else { return nil }
+            let state = classify(current)
+            guard state.privacy == .unknown, state.isWebArea else { return nil }
+            return VoiceKeyboardElement(object: original)
+        }
+
         func readScreen<T: Sendable>(_ body: @Sendable (AXUIElement) -> T?) -> T? {
             guard let source = privacy == .standard ? original : screenControl else { return nil }
             return body(source)

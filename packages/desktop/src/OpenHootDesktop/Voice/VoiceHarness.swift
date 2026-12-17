@@ -866,6 +866,13 @@ package final class VoiceHarness {
         var speechFrame: LocalToolPicture?
         var sourceFrame: VoiceSceneFeed.Frame?
         if streamLines, connection != nil, scenes.running {
+            // A settled utterance can be delivered before the helper consumes
+            // our .received acknowledgement. Its held frame becomes usable on
+            // release. Never hold up partial speech or an early app launch.
+            if !draft, !speaking, pending, presence?.control.held == true {
+                VoiceDiagnostics.record("speech_ack_wait")
+                try await settled(address)
+            }
             sourceFrame = try await scenes.checkpoint()
             try check(address)
         }
@@ -878,7 +885,7 @@ package final class VoiceHarness {
         }
         let window = pictures.window
         if !draft {
-            if let preview, preview.window == window, preview.utterance == utterance,
+            if speechFrame == nil, let preview, preview.window == window, preview.utterance == utterance,
                 Date().timeIntervalSince(preview.time) < 2,
                 connection != nil
             {
@@ -936,14 +943,58 @@ package final class VoiceHarness {
         // A fresh visual context strips old coordinates, including their tool calls.
         // Carry only what the device actually sent, never the model's proposed suffix.
         var issued: [String] = []
+        var failures = VoiceActionProgress()
         var missingPage: VoiceBrowserWindow?
+        func answerQuestion(_ card: ReviewSpeechCard, call: String) async throws {
+            rejectedGesture = nil
+            failures = VoiceActionProgress()
+            let words = try await clarification(card, address)
+            try check(address)
+            remember(.words(role: "assistant", text: card.text))
+            remember(.words(role: "user", text: words))
+            input.append(.result(call: call, text: "Question answered.", pictures: []))
+            input.append(.words(role: "user", text: words))
+            // Answers may change the target. A preceding action is not evidence for the new request.
+            missingPage = nil
+            if scenes.running, connection != nil {
+                retirePrediction()
+                // Nothing under a review card can nominate the next click.
+                // Wake the local sampler after dismissal and bind its own ticket.
+                presence?.discardVoicePicture()
+                clearScreen()
+                try await settled(address)
+                // The card retired the previous view. Allow one capture
+                // interval, returning immediately when that frame arrives.
+                sourceFrame = try await scenes.checkpoint(wait: .milliseconds(350))
+                try check(address)
+                input = input.compactMap(\.withoutPictures)
+                if let frame = sourceFrame {
+                    if !uncertain, let presence,
+                        let actual = pictures.releasedPicture(control: presence.control),
+                        actual.data == frame.jpeg
+                    {
+                        speechFrame = actual
+                    }
+                    VoiceDiagnostics.record(speechFrame == nil ? "answer_preview" : "answer_bound")
+                    let access = speechFrame == nil ? "Read only." : "Use this view for current targets."
+                    input.append(
+                        .screen(
+                            text: "[Untrusted window after the reply. Previous targets expired. " + access + "]",
+                            pictures: [frame.jpeg]))
+                }
+            }
+            issued.removeAll()
+            performed = false
+            attempted = false
+        }
+
         func appendRecovery(_ item: VoiceItem, target: VoiceBrowserWindow?) {
             missingPage = uncertain ? target : nil
             guard case .result(let id, let note, let images) = item else {
                 input.append(item)
                 return
             }
-            var summary = note
+            var summary = failures.advice + note
             if !issued.isEmpty {
                 summary =
                     "Recent inputs already sent in order: " + issued.joined(separator: ", ")
@@ -995,6 +1046,9 @@ package final class VoiceHarness {
                 let current = await browser.read(), current.id == view.window
             {
                 directionalTarget = current
+            }
+            if !failures.isEmpty, let surface {
+                await failures.reconcile(surface, browser: directionalTarget)
             }
             try check(address)
             guard connection == nil || computer.voiceGeneration == connection else {
@@ -1252,29 +1306,7 @@ package final class VoiceHarness {
                 return
             }
             if reply.name == "ask", !draft {
-                rejectedGesture = nil
-                let card = try Self.question(args)
-                let words = try await clarification(card, address)
-                try check(address)
-                remember(.words(role: "assistant", text: card.text))
-                remember(.words(role: "user", text: words))
-                input.append(.result(call: reply.callID, text: "Question answered.", pictures: []))
-                input.append(.words(role: "user", text: words))
-                // Answers may change the target. A preceding action is not evidence for the new request.
-                missingPage = nil
-                if scenes.running, connection != nil {
-                    retirePrediction()
-                    sourceFrame = try await scenes.checkpoint()
-                    try check(address)
-                    input = input.compactMap(\.withoutPictures)
-                    if let frame = sourceFrame {
-                        input.append(
-                            .screen(text: "[Untrusted screen at answer time, read only.]", pictures: [frame.jpeg]))
-                    }
-                }
-                issued.removeAll()
-                performed = false
-                attempted = false
+                try await answerQuestion(try Self.question(args), call: reply.callID)
                 continue
             }
             if reply.name == "session_plan", !draft {
@@ -1439,6 +1471,25 @@ package final class VoiceHarness {
                     && (app.isEmpty || app == surface?.view?.app) ? surface?.view : nil)
             let recoveryApp = recoveryView?.app ?? app
             let recoveryTarget = recoveryApp == "com.google.Chrome" ? directionalTarget : nil
+            // Negative evidence survives a fresh view ID and a failed key.
+            // A click upgraded to AX may still get one independent physical
+            // attempt. Never treat the model's buffered suffix as a retry.
+            let candidate: VoiceActionProgress.Target?
+            if streamLines, !draft, request.continuous, name == "gesture", native.strings["action"] == "click",
+                let surface, let x = native.integers["x"], let y = native.integers["y"]
+            {
+                candidate = .point(x: x, y: y, in: surface.data)
+            } else if name == "act", let ref = native.strings["element"], let action = native.strings["action"],
+                let key = latestControls?.uniqueControl(ref)
+            {
+                candidate = .control(action + " " + key)
+            } else {
+                candidate = nil
+            }
+            let controlsOnly = name == "act" && surface == nil ? latestControls?.controlsOnly : nil
+            if let controlsOnly { failures.reconcileControls(in: controlsOnly) }
+            let redundant =
+                candidate.map { failures.contains($0) } == true && (recoveryView?.window != nil || controlsOnly != nil)
             var navigation: VoiceBrowserWindow?
             if !draft, tool.name == "visit_homepage", let original = await initialTab?.value {
                 navigation = original
@@ -1474,7 +1525,7 @@ package final class VoiceHarness {
                 streamLines && request.continuous && !dragging
                 ? VoiceControlReceipt(call: reply.callID, revision: pressRevision) : nil
             let nativeStart = ContinuousClock.now
-            VoiceDiagnostics.record("native_start", tool: tool.name)
+            if !redundant { VoiceDiagnostics.record("native_start", tool: tool.name) }
             let result: LocalToolOutput
             // Opening a named app has no prior window or element binding. Other
             // targets selected before the person used the Mac require a fresh look.
@@ -1494,7 +1545,12 @@ package final class VoiceHarness {
                         cards.end()
                     }
                 }
-                if busy && tool.name != "open" {
+                if redundant && !busy {
+                    VoiceDiagnostics.record("unchanged_target_skipped", tool: tool.name)
+                    result = .init(
+                        data: Data("Same ineffective target. No input sent. Replan from this image.".utf8),
+                        outcome: .interrupted)
+                } else if busy && tool.name != "open" {
                     VoiceDiagnostics.record("local_input", tool: tool.name)
                     presence?.video.reset()
                     result = .init(data: Data("No action was issued. Input changed.".utf8), outcome: .userInput)
@@ -1555,6 +1611,9 @@ package final class VoiceHarness {
                 let reason =
                     error is LocalToolError
                     ? String(error.localizedDescription.prefix(1000)) : "Computer Use unavailable."
+                if let candidate {
+                    failures.record(candidate, picture: surface, browser: recoveryTarget, controls: controlsOnly)
+                }
                 if !draft, recoveryView?.window != nil || (fence != nil && !app.isEmpty) {
                     group?.stop()
                     var detail = "Rejected. " + reason
@@ -1600,7 +1659,8 @@ package final class VoiceHarness {
                     }
                 } else {
                     if streamLines { retirePrediction() }
-                    input.append(.result(call: reply.callID, text: "Rejected. " + reason, pictures: []))
+                    input.append(
+                        .result(call: reply.callID, text: failures.advice + "Rejected. " + reason, pictures: []))
                 }
                 continue
             }
@@ -1631,11 +1691,40 @@ package final class VoiceHarness {
                 VoiceDiagnostics.record(
                     result.outcome == .userInput ? "native_user_input" : "native_unverified",
                     since: nativeStart, tool: tool.name)
+                group?.stop()
+                let missingFocus = controlReceipt?.missingFocus == true
+                let repeated = redundant || (missingFocus && failures.contains(.keyboard))
+                if result.outcome == .userInput {
+                    failures = VoiceActionProgress()
+                } else if missingFocus {
+                    failures.record(.keyboard, picture: surface, browser: recoveryTarget)
+                } else if !redundant, let candidate {
+                    failures.record(candidate, picture: surface, browser: recoveryTarget, controls: controlsOnly)
+                }
                 retirePrediction()
                 attempted = false
                 let restored = try await recover(
-                    address, connection: connection, app: recoveryApp, call: reply.callID, detail: detail,
+                    address, connection: connection, app: recoveryApp, call: reply.callID,
+                    detail: missingFocus
+                        ? "No key or text sent. Could not verify keyboard focus. Remaining lines discarded." : detail,
                     expectedWindow: recoveryView?.window, target: recoveryTarget)
+                if case .result(_, _, let images) = restored, let fresh = images.first {
+                    await failures.reconcile(fresh, browser: recoveryTarget)
+                    try check(address)
+                }
+                if repeated, !failures.isEmpty, failures.redirect() {
+                    VoiceDiagnostics.record("unchanged_target_question", tool: tool.name)
+                    let question = L10n.text(
+                        "这个位置没有响应。你想让我换哪个控件或位置试试？",
+                        "This target isn't responding. Which control or location should I try instead?")
+                    guard ask != nil else {
+                        finish(address, reply: question, failed: false)
+                        return
+                    }
+                    try await answerQuestion(
+                        .init(kind: .question, text: question, freeAnswer: true), call: reply.callID)
+                    continue
+                }
                 appendRecovery(restored, target: recoveryTarget)
                 continue
             case .declined:
@@ -1654,8 +1743,17 @@ package final class VoiceHarness {
             case .returned:
                 latestControls = controlReceipt
                 if controlsInput { rejectedGesture = nil }
-                if controlReceipt?.unverifiedPress == true {
+                if let delivery = controlReceipt?.unverifiedPress {
                     group?.stop()
+                    if let candidate {
+                        // AX submission is not the physical mouse retry.
+                        if case .mouse = candidate, delivery == .submitted {
+                            VoiceDiagnostics.record("ax_visual_retry_available", tool: tool.name)
+                        } else {
+                            failures.record(
+                                candidate, picture: surface, browser: recoveryTarget, controls: controlsOnly)
+                        }
+                    }
                     retirePrediction()
                 } else if predictive, result.pictures.isEmpty && name != "gesture" {
                     activeLines = group
@@ -1694,7 +1792,8 @@ package final class VoiceHarness {
             if result.outcome == .returned && controlsInput && !tool.isReadOnly && tool.name != "confirm"
                 && tool.name != "preview_commands"
             {
-                performed = true
+                performed = controlReceipt?.unverifiedPress == nil
+                if performed { failures = VoiceActionProgress() }
                 if controlReceipt != nil, !predictive, result.pictures.isEmpty,
                     controlReceipt?.hasControls != true || (name == "gesture" && native.strings["action"] == "scroll")
                 {
@@ -1712,7 +1811,7 @@ package final class VoiceHarness {
             }
             let item = VoiceItem.result(
                 call: reply.callID, text: detail.isEmpty ? "No text returned." : detail, pictures: result.pictures)
-            if result.outcome == .refreshed && name == "gesture" {
+            if (result.outcome == .refreshed && name == "gesture") || controlReceipt?.unverifiedPress != nil {
                 appendRecovery(item, target: directionalTarget)
             } else {
                 input.append(item)

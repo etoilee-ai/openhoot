@@ -89,11 +89,11 @@ package final class VoiceSceneFeed {
 
     /// Do not block transcription on an AX timeout. A later sample can replace
     /// the image-less decision while the first command is still in flight.
-    func checkpoint() async throws -> Frame? {
+    func checkpoint(wait: Duration = .milliseconds(150)) async throws -> Frame? {
         guard running else { return nil }
         if let latest, latest.fresh(at: Date()), foreground == nil || foreground?() == pid { return latest }
         requested = true
-        let until = ContinuousClock.now + .milliseconds(150)
+        let until = ContinuousClock.now + wait
         while running && requested && .now < until {
             try await Task.sleep(for: .milliseconds(10))
         }

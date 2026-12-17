@@ -31,16 +31,23 @@ enum ScrollFeedback: Equatable, Sendable {
 
         // A fixed header can hide most source patches after a scroll. In that case
         // match the newly visible patches back to the old image without capturing again.
-        if let shift = displacement(from: first, to: last, at: at) {
-            return (shift < 0) == (lines < 0) ? .moved : .opposite
+        // Near a pane edge the outer columns can be on a stationary
+        // neighbor. Retry closer to the wheel using the very same images.
+        let span = first.width / 8
+        for dx in [span, max(12, span / 2)] {
+            if let shift = displacement(from: first, to: last, at: at, dx: dx) {
+                return (shift < 0) == (lines < 0) ? .moved : .opposite
+            }
+            if let reverse = displacement(from: last, to: first, at: at, dx: dx) {
+                return (reverse > 0) == (lines < 0) ? .moved : .opposite
+            }
+            if span == 12 { break }
         }
-        guard let reverse = displacement(from: last, to: first, at: at) else { return .unconfirmed }
-        return (reverse > 0) == (lines < 0) ? .moved : .opposite
+        return .unconfirmed
     }
 
-    private static func displacement(from first: Frame, to last: Frame, at: CGPoint) -> Int? {
+    private static func displacement(from first: Frame, to last: Frame, at: CGPoint, dx: Int) -> Int? {
         // Sample the pane under the pointer, not a different scrollable area of the window.
-        let dx = first.width / 8
         let dy = first.height / 8
         let x = min(max(Int(at.x * CGFloat(first.width)), dx + 6), first.width - dx - 6)
         let y = min(max(Int(at.y * CGFloat(first.height)), 2 * dy + 6), first.height - 2 * dy - 6)
@@ -70,7 +77,8 @@ enum ScrollFeedback: Equatable, Sendable {
         guard consistent.count >= 4, consistent.count * 3 >= visible.count * 2,
             consistent.count * 5 >= textured.count * 2,
             consistent.count * 3 >= votes.count * 2, aligned.count * 5 >= votes.count * 4,
-            Set(consistent.map(\.x)).count >= 2, Set(consistent.map(\.y)).count >= 2
+            Set(consistent.map(\.x)).count >= 2, Set(consistent.map(\.y)).count >= 2,
+            dx == first.width / 8 || consistent.contains(where: { $0.x == x - 6 })
         else { return nil }
         // Pixel rows run from the top down. Negative wheel lines move the content up.
         return shift

@@ -84,6 +84,24 @@ struct VoiceKeyboardElement: @unchecked Sendable, Equatable {
             && (error == .noValue || error == .attributeUnsupported)
     }
 
+    /// Some applications return a null placeholder or an AX error in just
+    /// the focus slot of a multi-read. Resolve it once, independently. A
+    /// timeout is never evidence that the window itself is the recipient.
+    static func readFocus(_ field: AnyObject, retry: () -> (AXError, AXUIElement?)) throws -> AXUIElement? {
+        if let focus = AppElements.element(field) { return focus }
+        if missing(field) { return nil }
+        try Task.checkCancellation()
+        VoiceDiagnostics.record("keyboard_focus_retry")
+        let (status, value) = retry()
+        if status == .success, let value {
+            VoiceDiagnostics.record("keyboard_focus_recovered")
+            return value
+        }
+        if status == .noValue || status == .attributeUnsupported { return nil }
+        VoiceDiagnostics.record("keyboard_focus_read", count: Int(status.rawValue))
+        throw ActInterruption.changed("Focus")
+    }
+
     /// Read both identities together. An app with a focused window but no
     /// element may accept an application shortcut, never typing or submit.
     static func destination(pid: pid_t) throws -> (window: Self, focus: Self?) {
@@ -100,10 +118,15 @@ struct VoiceKeyboardElement: @unchecked Sendable, Equatable {
             VoiceDiagnostics.record("keyboard_window_read")
             throw ActInterruption.changed("Window")
         }
-        let focus = AppElements.element(fields[2])
-        guard focus != nil || missing(fields[2]) else {
-            VoiceDiagnostics.record("keyboard_focus_read")
-            throw ActInterruption.changed("Focus")
+        let focus = try readFocus(fields[2]) {
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
+            // A second IPC may span a window switch. Never combine unrelated identities.
+            var current: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &current) == .success,
+                let current, CFEqual(current, window), !IsSecureEventInputEnabled()
+            else { return (.cannotComplete, nil) }
+            return (status, value.flatMap(AppElements.element))
         }
         return (Self(object: window), focus.map { Self(object: $0) })
     }

@@ -197,10 +197,12 @@ extension AppElements {
             guard voiceValues(app, [kAXFrontmostAttribute])?.first as? Bool == true else { throw DesktopView.stale }
             expose(app, wait: false)
         }
-        let attributes = [kAXFrontmostAttribute, kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]
-        guard let fields = voiceValues(app, attributes),
-            fields[0] as? Bool == true, let window = Self.element(fields[1]), owner(of: window) == pid,
-            let focus = Self.element(fields[2]), owner(of: focus) == pid,
+        // Use the same focus recovery for numbered controls and keyboard commands.
+        guard let destination = try? VoiceKeyboardElement.destination(pid: pid),
+            let focus = destination.focus?.object, owner(of: focus) == pid
+        else { throw DesktopView.stale }
+        let window = destination.window.object
+        guard owner(of: window) == pid,
             let focused = voiceValues(focus, [kAXRoleAttribute, kAXSubroleAttribute, kAXWindowAttribute]),
             let role = focused[0] as? String, !role.isEmpty, role != kAXUnknownRole, role != kAXSecureTextFieldSubrole,
             focused[1] as? String != kAXSecureTextFieldSubrole,

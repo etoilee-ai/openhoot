@@ -57,19 +57,31 @@ final class VoiceInputFence {
             throw Self.stale
         }
         let app = try RunningApps.resolve(tool == "open" ? nil : args.strings["app"])
-        let now = try await Self.snapshot(elements, pid: app.pid)
+        let now: Snapshot
+        do {
+            now = try await Self.snapshot(elements, pid: app.pid)
+        } catch ActInterruption.changed("Focus") {
+            VoiceControlReceipt.current?.markMissingFocus()
+            throw ActInterruption.changed("Focus")
+        }
         guard first || previous == now else {
             VoiceDiagnostics.record("keyboard_transition", tool: tool)
             throw Self.stale
         }
         if tool == "type_text" || (tool == "write_content" && args.strings["target"] == "cursor") {
-            guard now.editable, now.focus != nil else { throw Self.stale }
+            guard now.editable, now.focus != nil else {
+                VoiceControlReceipt.current?.markMissingFocus()
+                throw ActInterruption.changed("Focus")
+            }
         }
         if tool == "press_key", now.focus == nil {
             // An app shortcut can work with only the window focused. Direct
             // input or a submit key must have an identifiable recipient.
             let chord = try KeyChord(args.text("key"))
-            guard !chord.reachesBackground, !chord.presses else { throw Self.stale }
+            guard !chord.reachesBackground, !chord.presses else {
+                VoiceControlReceipt.current?.markMissingFocus()
+                throw ActInterruption.changed("Focus")
+            }
         }
         previous = nil
         pending = tool == "open" ? nil : now

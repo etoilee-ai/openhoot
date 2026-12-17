@@ -30,6 +30,18 @@ Confirmed work stays on one worker until a result, a real blocker, cancellation,
 
 [VoiceContext](../../../packages/desktop/src/OpenHootDesktop/Voice/VoiceContext.swift) drops older complete exchanges and starts a new response chain to bound model input. It preserves the user's instructions and corrections, questions, latest plan, recent actions and latest visual evidence. A context rejection can trigger a smaller, self-contained request. This never resubmits a native operation. A transport failure with an unknown outcome cannot trigger that recovery.
 
+### Recovery after speech or an ineffective action
+
+A browser canvas can keep focus on the page itself. A live Chrome capture can use that page after checking the foreground application, focused window, bounds and document around the capture. This creates no dictation destination and exposes no text selection. When the desktop only has an Accessibility tree, unsuccessful presses are tracked against the original window and an unambiguous control, even after a fresh scan. Scroll verification can compare a narrower central pane in the same pair of images without sending another wheel event.
+
+The desktop acknowledges a confirmed turn before waiting for the helper to release its speech hold. It binds the latest matching window capture only after release. A clarification retires the picture behind the card. The next turn requests a new foreground picture and only its matching local ticket can enable coordinates. An older draft cannot displace a usable frame.
+
+An incomplete Accessibility focus result gets one independent read in the same window. Missing keyboard focus and a submitted press without a visible effect have different receipts. The former sends no input. The latter discards predicted actions and returns the post-action picture. The model can choose a safe physical click from fresh evidence after an ineffective Accessibility press. The device never translates an unknown outcome into an automatic second click.
+
+[VoiceActionProgress](../../../packages/desktop/src/OpenHootDesktop/Voice/VoiceActionProgress.swift) keeps unsuccessful targets within this instruction across inspections and focus failures. It compares the window and document, normalizes pointer locations across capture sizes and recognizes unambiguous controls after renumbering. An unchanged failed click returns new evidence without posting it again. If the same dead end persists after replanning, the existing question card requests a different target. A correction, target change or successful alternative clears the corresponding history. There is no turn or task limit.
+
+The click-through OpenHoot pointer shows voice targets without delaying the executor. A ripple marks a delivered click. The tip follows only posted drag points. The hit test can disregard that specific overlay while checking the real window under every point. Other panels still obstruct input.
+
 ### Interrupted drags
 
 The native executor checks every planned point for obstructions before pressing the mouse button, then rechecks each point during the drag. After a press it always releases the button, including on interruption. A partial drag counts as an unknown change. The worker retires the old view, waits for the original window and Chrome document when applicable, and requests a new picture locally. An empty picture, an old view ID or another window cannot release the worker. The model receives the verified picture with the original call receipt and decides what remains. Neither the read nor the interrupted stroke is evidence of completion. Stop, a correction or disconnect supersedes recovery. Other uncertain operations keep their existing handling.

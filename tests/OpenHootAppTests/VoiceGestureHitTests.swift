@@ -57,6 +57,18 @@ final class VoiceGestureHitTests: XCTestCase {
         XCTAssertEqual(check(row(31, pid: 89, layer: 10, bounds: strip)), .other)
     }
 
+    func testOnlyOurIdentifiedPointerCanFollowADragAcrossACheckedTarget() throws {
+        let path = try [100, 300].map { try view.point(x: $0, y: 100) }
+        let overlay = row(31, pid: ProcessInfo.processInfo.processIdentifier, layer: 10)
+        let windows = [overlay, row(view.window, pid: view.app.pid)]
+        XCTAssertNil(DesktopGesture.obstruction(path, in: view, windows: windows, pointerWindow: 31) { _ in 17 })
+        XCTAssertEqual(DesktopGesture.obstruction(path, in: view, windows: windows, pointerWindow: 31), .ownOverlay)
+        XCTAssertEqual(
+            DesktopGesture.obstruction(path, in: view, windows: windows, pointerWindow: 32) { _ in 17 }, .ownOverlay)
+        XCTAssertEqual(
+            DesktopGesture.obstruction(path, in: view, windows: windows, pointerWindow: 31) { _ in 32 }, .hitMismatch)
+    }
+
     func testDenseKnotsArePreservedAndLongStraightDragsAreResampled() throws {
         let tool = try XCTUnwrap(ConnectorLibrary.voiceTools.first { $0.name == "gesture" })
         var raw: [String: Any] = [

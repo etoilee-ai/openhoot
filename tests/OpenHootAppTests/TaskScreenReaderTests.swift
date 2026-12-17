@@ -31,6 +31,20 @@ struct TaskScreenReaderTests {
         screen: TaskScreen(app: "Browser", bundleID: nil, window: nil, focused: "text_field", selection: nil),
         pid: 1, frame: nil)
 
+    @Test func voicePageIdentityNeverTurnsIntoAFieldOrFollowsANewRecipient() async {
+        let field = await origin(.unknown, webArea: true, current: { 11 }).field.value
+        #expect(await field.currentVoicePage() != nil)
+        #expect(await field.privacy == .unknown)
+        #expect(await field.readScreen { _ in true } == nil)
+        #expect(await !field.stillCurrent())
+        let other = await origin(.unknown, webArea: true, current: { 12 }).field.value
+        #expect(await other.currentVoicePage() == nil)
+        for privacy: FieldPrivacy in [.sensitive, .unknown, .standard] {
+            let unverified = await origin(privacy).field.value
+            #expect(await unverified.currentVoicePage() == nil)
+        }
+    }
+
     @Test func screenReadUsesTheBoundElementEvenIfAnotherControlIsFocused() async {
         let field = TextInsertion.FocusedField(
             pid: 11, secure: false, initial: { AXUIElementCreateApplication($0) },

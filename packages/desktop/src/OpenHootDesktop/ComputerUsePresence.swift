@@ -8,6 +8,11 @@ import OpenHootInterface
 package protocol ComputerUsePointing: AnyObject {
     /// Flies to `target` and returns once it is there.
     func approach(_ target: CGRect) async
+    /// Voice actions render without waiting for an animation. A drag follows
+    /// delivered samples, never the rest of a proposed path.
+    func track(_ target: CGRect)
+    func follow(_ point: CGPoint)
+    var clickThroughWindow: CGWindowID? { get }
     /// A click at `point` ripples out from there.
     func click(at point: CGPoint)
     /// Dimmed while OpenHoot waits for the person to stop using the computer.
@@ -110,10 +115,8 @@ package final class ComputerUsePresence {
     package func setVoiceSessionActive(_ active: Bool) {
         guard active != voiceSessionActive else { return }
         voiceSessionActive = active
-        if active {
-            pointerTimer?.cancel()
-            pointerLeaves()
-        }
+        pointerTimer?.cancel()
+        pointerLeaves()
         lineTimer?.cancel()
         lineTimer = nil
         activity = nil
@@ -150,10 +153,26 @@ package final class ComputerUsePresence {
 
     /// The OpenHoot pointer flies to what is about to change, unless the target is not on screen.
     package func approach(_ target: CGRect?) async {
-        guard !voiceSessionActive, let target, !target.isEmpty, let pointer else { return }
+        guard let target, !target.isEmpty, let pointer else { return }
         pointerTimer?.cancel()
         pointerShown = true
-        await pointer.approach(target)
+        if voiceSessionActive { pointer.track(target) } else { await pointer.approach(target) }
+    }
+
+    /// Only this particular click-through panel may be visible while dragging.
+    var voicePointerWindow: CGWindowID? {
+        guard voiceSessionActive, pointerShown else { return nil }
+        return pointer?.clickThroughWindow
+    }
+
+    func followStroke(_ point: CGPoint) {
+        guard voicePointerWindow != nil else { return }
+        pointer?.follow(point)
+    }
+
+    /// A native press already accounts for input on its own.
+    func indicateVoiceClick(at point: CGPoint) {
+        if voiceSessionActive, pointerShown { pointer?.click(at: point) }
     }
 
     /// Annotation ink lives on the overlay, with no mouse button or change to the document.
@@ -161,7 +180,7 @@ package final class ComputerUsePresence {
 
     /// OpenHoot just clicked at `point`, after `postingInput`.
     package func click(at point: CGPoint) {
-        if !voiceSessionActive { pointer?.click(at: point) }
+        pointer?.click(at: point)
         postedInput()
     }
 
