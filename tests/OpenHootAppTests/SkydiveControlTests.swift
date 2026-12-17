@@ -916,7 +916,7 @@ struct SkydiveControlTests {
         #expect(displays(LocalSpeechModel.skydiveTranscription.variantName, in: host))
         let manage = try #require(accessibilityNode("skydive.learning.open", in: host))
         try #require(manage.accessibilityPerformPress?() == true)
-        #expect(state.experimentPage == .skydiveLearning && !session.learning.enabled)
+        #expect(state.experimentPage == .skydiveLearning && session.learning.enabled)
         #expect(accessibilityNode("skydive.vision.permission", in: host) != nil)
         session.setScreenshotsEnabled(false)
         try await waitForLayout(in: host) { accessibilityNode("skydive.vision.permission", in: host) == nil }
@@ -935,6 +935,7 @@ struct SkydiveControlTests {
         memory.timings = [.init(transition: transition, ticks: 5, repeated: true, day: 20_000)]
         let bytes = try memory.encoded()
         let session = SkydivePresentation()
+        session.learning.setEnabled(false)
         session.learning.connect(
             load: { bytes }, save: { _ in Issue.record("Selection must not write") },
             clear: { Issue.record("Selection must not clear") },

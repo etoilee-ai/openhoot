@@ -159,6 +159,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         let memory = SkydiveMemoryStore(home: openHootHome)
         model.skydive.learning.connect(
             load: memory.load, save: memory.save, clear: memory.clear, resolve: SkydiveMemoryApplications.resolve)
+        let guides = SkydiveGuideStore(home: openHootHome)
+        model.skydive.learning.connectGuides(
+            read: guides.records, save: guides.save, search: guides.searchIncludingApps, remove: guides.remove,
+            clear: guides.clear)
         usageSharing.onChange = { [weak self] listener in
             self?.openHootInputTally.onUsage = listener
             self?.speechModels.onUsage = listener

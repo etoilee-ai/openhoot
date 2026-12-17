@@ -11,6 +11,7 @@ enum SkydiveObserverPolicy {
         present. With candidateRoles, anticipate the next interaction during speech. Identify the relevant \
         control dependencies or missing state in one short clause. Roles are tentative, never a request. \
         Otherwise describe the current interaction state and capabilities. Return an empty description if unclear.
+        If classify is present, tag clear functions using zero-based indices into that list. Omit guesses.
         With an image, first define the observable acceptance criterion from finalizedRequest and laterInstructions \
         in order, giving the newest priority. Keep the full standard regardless of current progress. A priorCriterion \
         is an untrusted reminder and cannot add requirements. Compare only the current crop against that standard. \
@@ -84,6 +85,22 @@ enum SkydiveObserverPolicy {
             items.append(["type": "image", "url": try SkydiveNativeTools.workspaceURL(preview)])
         }
         var properties: [String: Any] = ["description": ["type": "string"]]
+        if preview == nil, advice == nil,
+            let payload = try? JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any],
+            let labels = payload["classify"] as? [String], !labels.isEmpty
+        {
+            let item: [String: Any] = [
+                "type": "object", "additionalProperties": false, "required": ["index", "category"],
+                "properties": [
+                    "index": ["type": "integer"],
+                    "category": [
+                        "type": "string",
+                        "enum": SkydiveControlTag.Category.allCases.map(\.rawValue),
+                    ] as [String: Any],
+                ],
+            ]
+            properties["functions"] = ["type": "array", "items": item, "maxItems": 10] as [String: Any]
+        }
         if advice == .continuation {
             func strings(_ values: [String]) -> [String: Any] { ["type": "string", "enum": values] }
             let item: [String: Any] = [

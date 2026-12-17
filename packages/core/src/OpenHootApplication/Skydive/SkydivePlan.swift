@@ -69,12 +69,13 @@ struct SkydivePlan {
                 after each input. Each target needs role + exact label, optional state. expect tests now, \
                 until awaits a state. At top level, when/unless guard a step, verify checks an effect, \
                 branch chooses then or otherwise steps by when. \
-                yield returns the view for replanning. Ambiguity or uncertain delivery stops input.
+                yield returns the view for replanning. Ambiguity or uncertain delivery stops input. \
+                Alternatively supply only a skill ID offered for this request to rebind its verified steps.
                 """
             if operations.contains("type") { description += " text only for type into a focused empty field." }
             let function: Object = [
                 "name": "desktop_plan", "description": description,
-                "parameters": object(["steps": steps], required: ["steps"]),
+                "parameters": object(["steps": steps, "skill": string], required: []),
             ]
             list.append(["type": "function", "function": function])
             let data = try JSONSerialization.data(
@@ -114,7 +115,9 @@ struct SkydivePlan {
         func resolve(in page: SkydivePlanPage, checkingState: Bool = true) throws -> SkydivePlanPage.Control? {
             let matches = page.controls.filter { $0.role == role && $0.label == label }
             guard let control = matches.first else { return nil }
-            guard matches.count == 1, !control.states.contains("ambiguous") else { throw Stop("Ambiguous control.") }
+            guard matches.count == 1, !control.states.contains("ambiguous") else {
+                throw Stop("Ambiguous control.", .ambiguous)
+            }
             if checkingState, let state, !control.states.contains(state) { return nil }
             return control
         }
@@ -122,7 +125,11 @@ struct SkydivePlan {
 
     struct Stop: Error {
         let reason: String
-        init(_ reason: String) { self.reason = reason }
+        let issue: SkydiveGuideRecord.Issue?
+        init(_ reason: String, _ issue: SkydiveGuideRecord.Issue? = nil) {
+            self.reason = reason
+            self.issue = issue
+        }
     }
 
     struct Step {
@@ -187,7 +194,7 @@ struct SkydivePlan {
             var fields = ["ref_id": control.ref]
             if let text {
                 guard control.states.contains("focused"), control.states.contains("empty") else {
-                    throw Stop("The target is not a focused empty field.")
+                    throw Stop("The target is not a focused empty field.", .changed)
                 }
                 fields["text"] = text
             }
@@ -196,12 +203,12 @@ struct SkydivePlan {
 
         func verify(on page: SkydivePlanPage) throws {
             if let effect, try effect.resolve(in: page) == nil {
-                throw Stop("Input dispatched. Expected effect not observed. Reassess without replaying it.")
+                throw Stop("Input dispatched. Expected effect not observed. Reassess without replaying it.", .uncertain)
             }
             guard op == "type" || op == "check" else { return }
             guard let current = try target.resolve(in: page, checkingState: false),
                 current.states.contains(op == "check" ? "checked" : "valueMatched")
-            else { throw Stop("Input dispatched. Expected state not verified. Do not replay.") }
+            else { throw Stop("Input dispatched. Expected state not verified. Do not replay.", .uncertain) }
         }
 
         enum Change: String {

@@ -79,6 +79,14 @@ final class SkydivePerception {
         return reservation
     }
 
+    /// Learned expectations can prefetch a read, never provide an actionable ref.
+    func observationRoles(_ predicted: [String]) -> [String] {
+        guard prepared != nil, candidateRoles.isEmpty, !predicted.isEmpty else { return candidateRoles }
+        return roles.keys.filter { role in
+            predicted.contains(role.replacingOccurrences(of: "_", with: ""))
+        }.sorted()
+    }
+
     func receiveSnapshot(_ text: String, for command: UUID) {
         guard let pending = snapshot, pending.command == command, pending.text == nil,
             pending.expires > .now, pending.surface == current, text.utf8.count <= 16 * 1024,

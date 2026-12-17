@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import OpenHootContracts
 
 /// Publish focus and nearby controls independently of explicit workspace reads.
@@ -16,6 +17,23 @@ package final class SkydiveLiveObserver {
     private var world: SkydiveWorldState?
     private var interfaceChanged = false
     private var appVersion: String?
+    package var learningEnabled = false {
+        didSet {
+            guard oldValue != learningEnabled, monitor != nil else { return }
+            invalidateFocus(wake: true)
+            monitorDemonstrations()
+        }
+    }
+    package var agentActive = false
+    private var clicks: Any?
+    private var identityTask: Task<Void, Never>?
+    private var identity: SkydiveSurfaceIdentity?
+    private var windowScope = UUID()
+    private var inventory: SkydiveSurfaceInventory?
+    private var inventoryTask: Task<Void, Never>?
+    private var menu: [SkydiveAffordance]?
+    private var nextMenuScan = ContinuousClock.Instant.now
+    private var demonstration: SkydiveAffordance?
     private var activeUntil = ContinuousClock.Instant.now
     private var speechPreview = false
     private var contextID = UUID()
@@ -65,6 +83,7 @@ package final class SkydiveLiveObserver {
             send(.context(session, epoch: epoch, value: current))
         }
         refresh = publish
+        monitorDemonstrations()
         activation = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -86,7 +105,7 @@ package final class SkydiveLiveObserver {
                 }
                 // Publish a cheap focus sample before doing a broader scan.
                 let before = self?.contextID
-                let info = await SkydiveFocusContext.read(includeNearby: false)
+                let info = await SkydiveFocusContext.read(includeNearby: false, learning: self?.learningEnabled == true)
                 guard let self, !Task.isCancelled else { return }
                 guard before == contextID else { continue }
                 update(info)
@@ -94,6 +113,7 @@ package final class SkydiveLiveObserver {
                 publish()
                 let speaking = .now < activeUntil
                 scanNearby(speaking: speaking || changed)
+                if let focus, focus.menuWindow != nil { discover(focus) }
                 if visual, let info = focus, info.anchor != nil, !info.secure {
                     frames.start(pid: info.pid)
                     if speechPreview { prepareFrame() }
@@ -122,7 +142,7 @@ package final class SkydiveLiveObserver {
             nearby?.due(for: id, speaking: speaking) != false
         else { return }
         scanning = Task { [weak self] in
-            let sample = await SkydiveFocusContext.read(includeNearby: true)
+            let sample = await SkydiveFocusContext.read(includeNearby: true, learning: self?.learningEnabled == true)
             guard let self, !Task.isCancelled, id == contextID else { return }
             scanning = nil
             guard let sample, let original = focus?.anchor, let latest = sample.anchor,
@@ -138,6 +158,58 @@ package final class SkydiveLiveObserver {
             // Publish the new focus directly, without a spurious nil in between.
             update(sample)
             nearby = Nearby(context: contextID, controls: sample.controls, sampled: .now, roles: sample.controlRoles)
+            refresh?()
+            discover(sample)
+        }
+    }
+
+    private func monitorDemonstrations() {
+        if let clicks { NSEvent.removeMonitor(clicks) }
+        clicks = nil
+        guard learningEnabled else { return }
+        clicks = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard event.clickCount == 1, let raw = event.cgEvent,
+                raw.getIntegerValueField(.eventSourceUnixProcessID) == 0,
+                CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown) < 0.2
+            else { return }
+            let point = raw.location
+            MainActor.assumeIsolated { self?.observeClick(at: point) }
+        }
+    }
+
+    private func observeClick(at point: CGPoint) {
+        guard learningEnabled, !agentActive, monitor != nil,
+            let pid = focus?.pid, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+            AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+            let command = inventory?.demonstration(at: point)
+        else { return }
+        demonstration = command
+        refresh?()
+        demonstration = nil
+        pause?.cancel()
+    }
+
+    private func discover(_ info: SkydiveFocusContext.Info) {
+        guard learningEnabled, let identity, inventoryTask == nil else { return }
+        if info.menuWindow != nil {
+            guard !identity.browser, inventory?.commands.isEmpty != false, .now >= nextMenuScan else { return }
+            nextMenuScan = .now + .seconds(2)
+        } else {
+            guard info.location != nil, inventory.map({ .now - $0.sampled >= .milliseconds(800) }) ?? true
+            else { return }
+        }
+        let id = contextID
+        inventoryTask = Task(priority: .utility) { [weak self, menu] in
+            let result = await SkydiveSurfaceInventory.capture(info, browser: identity.browser, menu: menu)
+            guard let self, !Task.isCancelled, contextID == id else { return }
+            inventoryTask = nil
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == info.pid,
+                AXIsProcessTrusted(), !IsSecureEventInputEnabled()
+            else { return }
+            inventory = result
+            if self.menu == nil, let items = result?.commands.filter({ $0.region == "menu" }), !items.isEmpty {
+                self.menu = items
+            }
             refresh?()
         }
     }
@@ -168,6 +240,9 @@ package final class SkydiveLiveObserver {
     package func stop() {
         if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
         activation = nil
+        if let clicks { NSEvent.removeMonitor(clicks) }
+        clicks = nil
+        agentActive = false
         pause?.cancel()
         pause = nil
         catalog?.cancel()
@@ -200,6 +275,21 @@ package final class SkydiveLiveObserver {
             }
         }
         if safe?.pid != focus?.pid {
+            identityTask?.cancel()
+            identityTask = nil
+            identity = nil
+            menu = nil
+            nextMenuScan = .now
+            if learningEnabled, let safe, let bundle = safe.bundle {
+                let pid = safe.pid
+                identityTask = Task(priority: .utility) { [weak self] in
+                    let inspected = await SkydiveSurfaceIdentity.inspect(pid: pid, bundle: bundle)
+                    guard let self, !Task.isCancelled, let focus, focus.pid == pid, let inspected else { return }
+                    identity = inspected
+                    refresh?()
+                    discover(focus)
+                }
+            }
             appVersion = safe.flatMap { current in
                 guard let app = NSRunningApplication(processIdentifier: current.pid),
                     app.bundleIdentifier == current.bundle, let url = app.bundleURL
@@ -211,6 +301,14 @@ package final class SkydiveLiveObserver {
             focus = safe
             return
         }
+        if let old = focus?.anchor, let new = safe?.anchor {
+            if !CFEqual(old.window, new.window) { windowScope = UUID() }
+        } else {
+            windowScope = UUID()
+        }
+        inventoryTask?.cancel()
+        inventoryTask = nil
+        inventory = nil
         contextID = UUID()
         contextSince = .now
         clearPreparation()
@@ -222,7 +320,7 @@ package final class SkydiveLiveObserver {
 
     func matches(_ id: UUID) async -> Bool {
         guard id == contextID, let focus, focus.anchor != nil,
-            let latest = await SkydiveFocusContext.read(includeNearby: false)
+            let latest = await SkydiveFocusContext.read(includeNearby: false, learning: learningEnabled)
         else { return false }
         return id == contextID && focus.sameFocus(as: latest)
     }
@@ -231,7 +329,8 @@ package final class SkydiveLiveObserver {
     /// An activation or another sample racing this read always wins.
     func refreshPlanFocus(in window: SkydiveLiveFrames.Window) async -> Bool {
         let before = contextID
-        guard monitor != nil, let info = await SkydiveFocusContext.read(includeNearby: false),
+        guard monitor != nil,
+            let info = await SkydiveFocusContext.read(includeNearby: false, learning: learningEnabled),
             !Task.isCancelled, monitor != nil, !info.secure, info.pid == window.pid,
             SkydiveLiveFrames.isFront(window)
         else { return false }
@@ -458,10 +557,21 @@ package final class SkydiveLiveObserver {
     private func snapshot() -> SkydiveScreenContext? {
         guard let focus else { return nil }
         let sample = nearby.flatMap { $0.fresh(for: contextID) ? $0 : nil }
+        let knowledge = identity.flatMap { app -> SkydiveSurfaceInfo? in
+            if focus.menuWindow != nil, !app.browser, let inventory, !inventory.commands.isEmpty {
+                return SkydiveSurfaceInfo(
+                    scope: app.app, name: String(focus.app.prefix(72)), page: SkydiveSurfaceInfo.menuPage,
+                    revision: String((appVersion ?? "").prefix(96)), kind: .desktop, controls: inventory.commands)
+            }
+            return focus.location?.info(
+                app: app, name: focus.app, version: appVersion ?? "", window: windowScope,
+                controls: inventory?.commands ?? [], demonstration: demonstration)
+        }
         return SkydiveScreenContext(
             id: contextID, app: focus.app, bundle: focus.bundle,
             title: focus.title, focus: focus.focus,
-            controls: sample?.controls ?? focus.controls, controlRoles: sample?.roles, appVersion: appVersion)
+            controls: sample?.controls ?? focus.controls, controlRoles: sample?.roles, appVersion: appVersion,
+            knowledge: knowledge)
     }
 
     private func valid(_ frame: SkydiveLiveFrames.Frame) -> Bool {

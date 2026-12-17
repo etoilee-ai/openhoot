@@ -31,6 +31,7 @@ final class SkydiveRuntime {
     func revoke(adopting command: UUID? = nil) {
         screenshotRequested = false
         self.command = nil
+        server.live.agentActive = false
         prefetch = nil
         action?.cancel()
         action = nil
@@ -144,6 +145,7 @@ extension AppController {
             }
             let memory = await state.learning.load()
             guard runtime.session == session, !Task.isCancelled else { return }
+            runtime.server.live.learningEnabled = memory != nil
             client.send(.skydive(state.startRequest(session, catalog: catalog, memory: memory)))
             do {
                 try listenSkydive(audio, session: session)
@@ -238,6 +240,7 @@ extension AppController {
         let runtime = skydiveRuntime
         let session = runtime.session
         runtime.session = nil
+        runtime.server.live.learningEnabled = false
         runtime.pendingInterruption = nil
         runtime.pointer.hide()
         runtime.discovery?.cancel()
@@ -289,6 +292,7 @@ extension AppController {
         let runtime = skydiveRuntime
         guard let live = runtime.live, runtime.action == nil, runtime.seen.insert(call).inserted else { return }
         let operation = action.target
+        runtime.server.live.agentActive = true
         live.begin(operation, arguments: action.arguments ?? Data("{}".utf8))
         state.showAction(action, call: call)
         runtime.server.client.onPointer = { [weak runtime] event in
@@ -304,6 +308,7 @@ extension AppController {
                 return
             }
             runtime.action = nil
+            runtime.server.live.agentActive = false
             runtime.server.client.onPointer = nil
             runtime.server.client.willCall = nil
             // A screenshot's final chunk may already have started the next model step.
@@ -415,6 +420,20 @@ extension AppController {
         let state = model.skydive
         let runtime = skydiveRuntime
         switch event {
+        case .loadGuides(let id, let epoch, let ticket, let scope)
+        where runtime.session == id && runtime.epoch == epoch && state.learning.enabled:
+            Task { [weak self] in
+                let records = await state.learning.guides(for: scope)
+                guard let self, runtime.session == id, runtime.epoch == epoch, state.learning.enabled else { return }
+                client.send(
+                    .skydive(
+                        .guides(
+                            id, epoch: epoch, ticket: ticket,
+                            records: state.learning.failed ? nil : records)))
+            }
+        case .saveGuides(let id, let epoch, let records)
+        where runtime.session == id && runtime.epoch == epoch && state.learning.enabled:
+            state.learning.saveGuides(records)
         case .parallel(let id, let epoch, let activity) where id == runtime.session && epoch == runtime.epoch:
             state.chat.parallel(activity)
         case .planProgress(let id, let command, let plan, let update)

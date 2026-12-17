@@ -8,6 +8,7 @@ final class SkydiveObservation {
     typealias Reader = @MainActor (String, Data?) async throws -> String
     private let read: Reader
     private let report: SkydiveWorkTrace.Report
+    var classify: (([SkydiveControlTag], [SkydiveAffordance], UUID) -> Void)?
     private let settle: Duration
     private let minimumInterval: Duration
     private var nextSurface = ContinuousClock.Instant.now
@@ -19,6 +20,7 @@ final class SkydiveObservation {
     private var debouncingSurface = false
     private var preparingRoles: [String]?
     private var surface: SkydiveScreenContext?
+    private var learningControls = [SkydiveAffordance]()
     private var revision = UUID()
     private var freshUntil = ContinuousClock.Instant.now
     private var summary: String?
@@ -118,6 +120,9 @@ final class SkydiveObservation {
     func update(_ value: SkydiveScreenContext?, at now: ContinuousClock.Instant = .now) {
         // A protected field carries no focus role. Never infer one from previous frames.
         let latest = Self.surface(value)
+        // A late menu scan or click signal is not a new screen. Do not pay
+        // for a second observer turn or invalidate an active visual review.
+        learningControls = value?.knowledge?.controls ?? []
         let expired = now >= freshUntil
         freshUntil = now + .seconds(2)
         guard latest != surface || (expired && latest != nil) else { return }
@@ -221,6 +226,7 @@ final class SkydiveObservation {
 
     private struct Description: Decodable {
         let description: String
+        let functions: [SkydiveControlTag]?
     }
 
     /// A single deadline follows freshness extensions even when no further speech arrives.
@@ -264,7 +270,19 @@ final class SkydiveObservation {
                 guard freshUntil > .now, let current = surface else { return }
                 guard generation == revision else { continue }
                 interpreted = generation
-                guard let input = Self.observation(current, summary: nil, preparing: preparingRoles) else { return }
+                // Reuse the normal observer round trip. Only classify labels already
+                // included in the foreground observation, never send the private archive.
+                let inventory =
+                    classify == nil
+                    ? []
+                    : Array(
+                        learningControls
+                            .filter { current.controls.contains($0.label) }.prefix(10))
+                guard
+                    let input = Self.observation(
+                        current, summary: nil, preparing: preparingRoles,
+                        classifying: inventory)
+                else { return }
                 nextSurface = .now + minimumInterval
                 let trace = SkydiveWorkTrace(.surface, detail: current.app, report: report)
                 surfaceTrace = trace
@@ -278,6 +296,9 @@ final class SkydiveObservation {
                     continue
                 }
                 let text = parsed.description.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let tags = parsed.functions, !inventory.isEmpty {
+                    classify?(tags, inventory, current.id)
+                }
                 guard !text.isEmpty, text.count <= 320, !text.utf8.contains(0) else {
                     trace.update(.failed)
                     continue
@@ -339,7 +360,8 @@ final class SkydiveObservation {
 
     /// This data can explain the current application. Only host tool results confer live action targets.
     private static func observation(
-        _ current: SkydiveScreenContext, summary: String?, preparing: [String]? = nil
+        _ current: SkydiveScreenContext, summary: String?, preparing: [String]? = nil,
+        classifying: [SkydiveAffordance] = []
     ) -> String? {
         var data: [String: Any] = ["app": current.app, "controls": current.controls]
         data["controlRoles"] = current.controlRoles
@@ -347,6 +369,7 @@ final class SkydiveObservation {
         data["window"] = current.title
         data["interpretation"] = summary
         data["candidateRoles"] = preparing
+        if !classifying.isEmpty { data["classify"] = classifying.map(\.label) }
         guard
             let bytes = try? JSONSerialization.data(
                 withJSONObject: data, options: [.sortedKeys, .withoutEscapingSlashes]),

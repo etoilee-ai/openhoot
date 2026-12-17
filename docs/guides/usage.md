@@ -46,7 +46,7 @@ Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Ch
 
 Open **Experiment → Skydive Beta** above **Settings**. Under **Local speech recognition**, prepare **Qwen3-ASR 1.7B (Q4_K_M)**. This is the only local model Skydive needs. Your dictation model stays unchanged.
 
-Under **Command model**, use **Model** to choose a model from the local Codex installation. The default is GPT-6.1 Terra. Skydive uses Fast when the selected model advertises it and standard service otherwise. Click **Codex app-server** to check the connection. Every command uses Codex app-server. If Codex is unavailable, Skydive reports the problem and stops. Skydive starts disabled on new setups and after an upgrade from local-only use. Enable it when you are ready to share requests with Codex.
+Under **Command model**, use **Model** to choose a model from the local Codex installation. The default is GPT-6.1 Terra. Skydive uses Fast when the selected model advertises it and standard service otherwise. Click **Codex app-server** to check the connection. Listening requires Codex app-server. Some practiced actions can finish locally. If Codex is unavailable, Skydive reports the problem and stops. Skydive starts disabled on new setups and after an upgrade from local-only use. Enable it when you are ready to share requests with Codex.
 
 Choose **Reasoning effort** before listening. Switching models keeps the selected effort when supported and otherwise chooses the lowest supported level. Both the main thread and parallel observer use the selected model. The observer prefers Low. **Low** is the default and usually responds fastest. **Medium**, **High** and **Extra high** give Codex more time to reason when supported by your account.
 
@@ -68,7 +68,7 @@ While listening, live chat fills the panel below the status and stop controls. E
 
 Live Chat shows public progress summaries when available and streams the reply. **Observed only** means Skydive checked the screen or app. **Action taken** means it performed an operation. Check the reply to see whether it verified the outcome. Running or failed steps expand automatically. Select **desktop_plan** to see the chosen branches and skipped steps. **Shell** and **web_search** can show a filtered command or query. Output stays out of chat.
 
-**Parallel** lists work that can overlap the main task. It includes control reads, predictions, visual checks and recovery suggestions. **Ready** means a result is available. **Used by main task** means it reached the task. An unused suggestion or a failed check does not mark the task as failed. Expand the list to review older results. Use **Jump to latest** to resume automatic scrolling. **Stop Listening** clears the live conversation and returns to the page you had open.
+**Parallel** lists work that can overlap the main task. It includes control reads, predictions, visual checks and recovery suggestions. With local learning on, it also shows when Skydive loads app knowledge, learns controls, reuses a skill or reassesses learned steps. **Ready** means a result is available. **Used by main task** means it reached the task. An unused suggestion or a failed check does not mark the task as failed. Expand the list to review older results. Use **Jump to latest** to resume automatic scrolling. **Stop Listening** clears the live conversation and returns to the page you had open.
 
 **Work continuously in one window.** With the target window in front, start a request with “As I speak” and describe the ongoing edit. Wait for Skydive to confirm the window, then speak the material. Skydive reads the controls again for each update. A window change stops the task. Say “stop” or press **Esc** to return to ordinary commands. Skydive shares the goal, recent speech from this task and current control labels with Codex automatically.
 
@@ -94,9 +94,13 @@ Codex reuses a temporary conversation while you listen. After a reset, Skydive c
 
 During listening, Skydive can remember which tools found controls or preceded changes in focus. It checks the current screen again before relying on a target. These hints stay in memory for up to five minutes and clear when you cancel or stop listening.
 
-**Local learning → Remember successful actions** is off by default. Turn it on to reuse successful approaches across listening sessions. On a similar screen in the same app version, Codex can receive a short hint about which control types and actions worked. After the same transition succeeds in two commands, Skydive can use the approximate time it took to decide how long to wait for that change. It proceeds as soon as the control is ready. The local record excludes names, spoken or typed text, images, audio and pointer positions. Hints lose weight each week. Hints and wait estimates expire within 30 days. Turning the switch off keeps the file and stops using it.
+**Local learning → Learn apps and websites** is on by default. While listening, Skydive remembers controls, shortcuts and verified steps between sessions. If you previously turned learning off, it stays off. Skydive keeps the browser’s own controls separate from the websites you visit. If Skydive can verify a public HTTPS site but cannot confirm the browser profile or browsing mode, it remembers only static controls. Less certain sites can provide temporary hints. Skydive skips detected private windows.
 
-After listening stops, choose **Manage…** under **Local learning**. You can review action patterns and wait times by app even with learning off. OpenHoot matches anonymous identifiers to installed apps locally when you open the page. Unmatched items show a short identifier. Select individual records to delete or clear all records. Confirming deletion leaves chat history intact.
+A guide can include app and site names, static control labels, shortcuts, action types and results. It excludes raw URLs, field values, spoken or typed text, screen images, audio and pointer positions. Codex can receive relevant hints. With **Parallel observation** on, Codex can also classify nearby controls. **Chat history** has its own settings and can include private text.
+
+After verifying the same action in three separate requests, Skydive can focus a named field or select a tab locally when your final command and the current controls match. It checks the result. A changed interface or a correction can put a skill in **Needs review**. Skydive also learns wait times after two verified transitions and proceeds as soon as a control is ready. Turning learning off keeps your records and stops using them.
+
+After listening stops, choose **Manage…** under **Local learning**. The list refreshes when Skydive saves new records. Search by app, site or action. An installed app’s localized names also match its records. Filter by **Controls**, **Demonstrations**, **Skills** or **Needs review**. **All records** also includes older action patterns and wait times. You can delete selected items or clear all records even with learning off. Deleting learned records leaves chat history intact.
 
 **Sending messages.** Name the app, contact and intended action. The model uses the same desktop tools to locate controls and check the selected conversation in each app. Some apps expose only part of their interface to Accessibility. Skydive looks for more evidence when the target is unclear. If it cannot verify the recipient or content, it reports the obstacle without sending.
 
@@ -238,6 +242,8 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 | --- | --- |
 | `openhoot-input/history.json` | Recent dictation text, subject to a 30-day retention period. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |
+| `skydive/guides.sqlite` and `skydive/memory.json` | Optional app and website guides, action patterns and wait estimates. |
+| `skydive/history/` | Saved Skydive chat sessions. |
 | `context/captures/` | Voice Assistant source transcripts for follow-ups. Earlier versions may also have left dictation files here. |
 | `tasks/` | Task workspaces and results, including older versions. |
 | `models/transcription/` and `models/polish/` | Installed speech and polish files. |

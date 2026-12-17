@@ -3,15 +3,44 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
+enum SkydiveLearningFilter: CaseIterable {
+    case all, skills, demonstrations, controls, review
+
+    var title: String {
+        switch self {
+        case .all: L10n.text("全部", "All records")
+        case .skills: L10n.text("技能", "Skills")
+        case .demonstrations: L10n.text("你的示范", "Demonstrations")
+        case .controls: L10n.text("控件", "Controls")
+        case .review: L10n.text("待复核", "Needs review")
+        }
+    }
+
+    func includes(_ record: SkydiveGuideRecord) -> Bool {
+        switch self {
+        case .all: true
+        case .skills: record.kind == .skill
+        case .demonstrations: record.kind == .demonstration
+        case .controls: record.kind == .capability
+        case .review: record.status == .review
+        }
+    }
+}
+
 struct SkydiveLearningView: View {
     private typealias Record = SkydiveLearnedRecord
+    private struct Request: Equatable {
+        let query: String
+        let archiveRevision: Int
+        let guideRevision: Int
+    }
     private enum Removal {
         case selected(Set<Record.ID>)
         case all
 
         var title: String {
             switch self {
-            case .all: L10n.text("清空所有应用的学习记录？", "Clear learned records for all apps?")
+            case .all: L10n.text("清空所有应用和网站的学习记录？", "Clear records for all apps and sites?")
             case .selected(let ids):
                 ids.count == 1
                     ? L10n.text("删除这条学习记录？", "Delete this learned record?")
@@ -23,8 +52,21 @@ struct SkydiveLearningView: View {
     let session: SkydivePresentation
     @State private var selection = Set<Record.ID>()
     @State private var removal: Removal?
+    @State private var query = ""
+    @State private var displayed: Request?
+    @State private var filter = SkydiveLearningFilter.all
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var filtered: Bool { !term.isEmpty || filter != .all }
     private var memory: SkydiveLearningPreferences { session.learning }
-    private var locked: Bool { session.active || memory.busy }
+    private var request: Request {
+        Request(query: term, archiveRevision: memory.archiveRevision, guideRevision: memory.guideRevision)
+    }
+    private var refreshing: Bool { memory.busy || displayed != request }
+    private var locked: Bool { session.active || refreshing }
+    private var visibleIDs: [Record.ID] {
+        let older = filter == .all ? memory.records.filter { $0.matches(term) }.map(\.id) : []
+        return older + memory.guideRecords.filter(filter.includes).map { .guide($0.id) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,36 +77,55 @@ struct SkydiveLearningView: View {
                     Text(L10n.text("无法读取或更新本地学习记录。", "Couldn’t read or update local learning records."))
                         .foregroundStyle(MainTheme.danger)
                     Spacer()
-                    Button(L10n.text("重试", "Retry")) { Task { await memory.refresh() } }
+                    Button(L10n.text("重试", "Retry")) { Task { await memory.refresh(query: term) } }
                         .buttonStyle(MainButtonStyle()).disabled(locked)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .accessibilityIdentifier("skydive.learning.error")
             }
-            if memory.records.isEmpty {
-                if memory.busy || memory.failed {
+            if visibleIDs.isEmpty {
+                if refreshing || memory.failed {
                     Spacer()
+                } else if filtered {
+                    ContentUnavailableView(
+                        L10n.text("没有匹配的学习记录", "No matching records"), systemImage: "magnifyingglass")
                 } else {
                     ContentUnavailableView(
                         L10n.text("暂无学习记录", "No learned records"), systemImage: "lightbulb",
                         description: Text(
                             L10n.text(
-                                "开启学习后，已验证的操作和等待时间会显示在这里。",
-                                "When learning is on, verified actions and wait times appear here."))
+                                "开启学习并开始聆听后，这里会显示可识别的控件、操作示范和技能。",
+                                "While listening with learning on, Skydive remembers supported controls, demonstrations and skills."
+                            )
+                        )
                     )
                     .accessibilityIdentifier("skydive.learning.empty")
                 }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        SkydiveLearningRows(session: session, selection: $selection) { removal = .selected([$0]) }
+                        SkydiveLearningRows(session: session, selection: $selection, query: term, filter: filter) {
+                            removal = .selected([$0])
+                        }
                     }
+                    .disabled(locked)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task { await memory.refresh() }
-        .onChange(of: memory.records.map(\.id)) { _, ids in
+        .task(id: request) { [request] in
+            if displayed != nil || !request.query.isEmpty { try? await Task.sleep(for: .milliseconds(120)) }
+            guard !Task.isCancelled else { return }
+            if displayed?.archiveRevision != request.archiveRevision {
+                await memory.refresh(query: request.query)
+            } else {
+                await memory.searchGuides(request.query)
+            }
+            if !Task.isCancelled { displayed = request }
+        }
+        .onChange(of: term) { selection.removeAll() }
+        .onChange(of: filter) { selection.removeAll() }
+        .onChange(of: visibleIDs) { _, ids in
             selection.formIntersection(ids)
             removal = nil
         }
@@ -88,24 +149,43 @@ struct SkydiveLearningView: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            if memory.busy {
-                ProgressView().controlSize(.small).accessibilityLabel(L10n.text("正在更新", "Updating"))
-            } else {
-                let count = memory.records.count
-                Text(count == 1 ? L10n.text("1 条记录", "1 record") : L10n.text("\(count) 条记录", "\(count) records"))
-                    .foregroundStyle(MainTheme.muted)
+            HStack(spacing: 7) {
+                if refreshing {
+                    ProgressView().controlSize(.small).accessibilityLabel(L10n.text("正在更新", "Updating"))
+                } else {
+                    Image(systemName: "magnifyingglass").foregroundStyle(MainTheme.muted).accessibilityHidden(true)
+                }
+                TextField(L10n.text("搜索应用、网站或操作", "Search apps, sites or actions"), text: $query)
+                    .textFieldStyle(.plain).accessibilityIdentifier("skydive.learning.search")
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.plain).accessibilityLabel(L10n.text("清除搜索", "Clear search"))
+                }
             }
-            Spacer(minLength: 0)
+            .padding(8).background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(MainTheme.line))
+            .disabled(session.active)
+            let count = visibleIDs.count
+            Picker(L10n.text("筛选记录", "Filter records"), selection: $filter) {
+                ForEach(SkydiveLearningFilter.allCases, id: \.self) { option in
+                    Text(option.title + (filter == option ? " (\(count))" : "")).tag(option)
+                }
+            }
+            .pickerStyle(.menu).labelsHidden().fixedSize()
+            .accessibilityIdentifier("skydive.learning.filter")
             Button(L10n.text("删除所选 (\(selection.count))…", "Delete selected (\(selection.count))…")) {
                 removal = .selected(selection)
             }
-            .disabled(selection.isEmpty || memory.failed)
+            .disabled(locked || selection.isEmpty || memory.failed)
             .accessibilityIdentifier("skydive.learning.remove")
             Button(L10n.text("全部清空…", "Clear all…")) { removal = .all }
-                .disabled(memory.records.isEmpty && !memory.failed)
+                .disabled(locked || filtered || (count == 0 && !memory.failed))
                 .accessibilityIdentifier("skydive.learning.clear")
         }
-        .disabled(locked)
         .buttonStyle(MainButtonStyle())
         .padding(.horizontal, 18).padding(.vertical, 12)
     }
@@ -115,52 +195,78 @@ struct SkydiveLearningView: View {
 struct SkydiveLearningRows: View {
     let session: SkydivePresentation
     @Binding var selection: Set<SkydiveLearnedRecord.ID>
+    var query = ""
+    var filter = SkydiveLearningFilter.all
     let remove: (SkydiveLearnedRecord.ID) -> Void
 
     var body: some View {
-        let apps = Dictionary(grouping: session.learning.records, by: \.surface.app)
+        let guides = Dictionary(grouping: session.learning.guideRecords.filter(filter.includes), by: \.scope)
+        let scopes = guides.values.compactMap(\.first).sorted {
+            $0.name == $1.name ? $0.scope < $1.scope : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        let sameName = Dictionary(grouping: scopes, by: \.name)
+        ForEach(scopes, id: \.scope) { scope in
+            Section {
+                ForEach(guides[scope.scope] ?? []) { guide in
+                    row(.guide(guide.id), label: guide.accessibilityTitle) {
+                        SkydiveGuideDetails(guide: guide)
+                    }
+                    Divider()
+                }
+            } header: {
+                let repeated = (sameName[scope.name]?.count ?? 0) > 1
+                sectionTitle(repeated ? "\(scope.name) · #\(scope.scope.prefix(6))" : scope.name)
+            }
+        }
+        .disabled(session.active || session.learning.busy || session.learning.failed)
+        let apps = Dictionary(
+            grouping: session.learning.records.filter { filter == .all && $0.matches(query) }, by: \.surface.app)
         let headers = apps.values.compactMap(\.first).sorted {
             $0.appTitle.localizedStandardCompare($1.appTitle) == .orderedAscending
         }
         ForEach(headers, id: \.surface.app) { header in
             Section {
                 ForEach(apps[header.surface.app] ?? []) { record in
-                    row(record)
+                    row(record.id, label: record.details + ". " + record.summary) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(verbatim: record.details)
+                                .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: record.summary)
+                                .font(.caption).foregroundStyle(MainTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     Divider()
                 }
             } header: {
-                Text(verbatim: header.appTitle).fontWeight(.semibold)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18).padding(.vertical, 9)
-                    .background(MainTheme.side)
-                    .accessibilityAddTraits(.isHeader)
+                sectionTitle(header.appTitle)
             }
         }
         .disabled(session.active || session.learning.busy || session.learning.failed)
     }
 
-    private func row(_ record: SkydiveLearnedRecord) -> some View {
-        let details = record.details
-        let summary = record.summary
+    private func sectionTitle(_ title: String) -> some View {
+        Text(verbatim: title).fontWeight(.semibold)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18).padding(.vertical, 9)
+            .background(MainTheme.side)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(_ id: SkydiveLearnedRecord.ID, label: String, @ViewBuilder content: () -> some View) -> some View {
         let selected = Binding(
-            get: { selection.contains(record.id) },
-            set: { if $0 { selection.insert(record.id) } else { selection.remove(record.id) } })
+            get: { selection.contains(id) },
+            set: { if $0 { selection.insert(id) } else { selection.remove(id) } })
         return HStack(spacing: 12) {
             Toggle(isOn: selected) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: details)
-                        .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-                    Text(verbatim: summary)
-                        .font(.caption).foregroundStyle(MainTheme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 6).contentShape(Rectangle())
+                content().frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 6).contentShape(Rectangle())
             }
             .toggleStyle(.checkbox)
-            .accessibilityLabel(Text(verbatim: details + ". " + summary))
+            .accessibilityLabel(Text(verbatim: label))
             .accessibilityIdentifier("skydive.learning.select")
             Button {
-                remove(record.id)
+                remove(id)
             } label: {
                 Image(systemName: "trash")
             }
@@ -175,6 +281,10 @@ struct SkydiveLearningRows: View {
 }
 
 extension SkydiveLearnedRecord {
+    fileprivate func matches(_ query: String) -> Bool {
+        query.isEmpty || appTitle.localizedStandardContains(query) || details.localizedStandardContains(query)
+            || summary.localizedStandardContains(query)
+    }
     fileprivate var appTitle: String {
         let code = String(surface.app, radix: 16, uppercase: true).suffix(6)
         return app ?? L10n.text("应用 #\(code)", "App #\(code)")
@@ -237,7 +347,7 @@ extension SkydiveMemory.Tool {
 }
 
 extension SkydiveMemory.Role {
-    fileprivate var label: String {
+    var label: String {
         switch self {
         case .application: L10n.text("应用", "app")
         case .window: L10n.text("窗口", "window")

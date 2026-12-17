@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct SkydiveLearningPreferencesTests {
-    @Test func memoryRequiresOptInAndDeletionFollowsQueuedWrites() async throws {
+    @Test func learningStartsOnRespectsSavedChoicesAndDeletesAfterQueuedWrites() async throws {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -18,20 +18,22 @@ struct SkydiveLearningPreferencesTests {
         learning.connect(
             load: { bytes.withLock { $0 } }, save: { data in bytes.withLock { $0 = data } },
             clear: { bytes.withLock { $0 = Data() } })
-        #expect(!learning.enabled)
-        #expect(await learning.load() == nil)
-        learning.setEnabled(true)
+        #expect(learning.enabled)
         #expect(await learning.load() == Data([1]))
         learning.save(Data([2]))
         learning.save(Data([3]))
         #expect(await learning.load() == Data([3]))
+        #expect(learning.archiveRevision == 2 && learning.guideRevision == 0)
+        learning.setEnabled(false)
+        #expect(await learning.load() == nil)
         let restored = SkydivePresentation()
         restored.load(from: defaults)
-        #expect(restored.learning.enabled)
-        learning.setEnabled(false)
+        #expect(!restored.learning.enabled)
         learning.save(Data([4]))
         #expect(bytes.withLock { $0 } == Data([3]))
         learning.setEnabled(true)
+        restored.load(from: defaults)
+        #expect(restored.learning.enabled)
         _ = await learning.load()
         learning.save(Data([5]))
         learning.clear()

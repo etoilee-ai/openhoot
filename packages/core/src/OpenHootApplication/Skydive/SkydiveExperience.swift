@@ -5,14 +5,17 @@ import OpenHootContracts
 /// role sequences. Neither source can grant access to a control.
 struct SkydiveExperience {
     private var learning: SkydiveLearning?
+    private var scoped = false
 
     init() {}
 
-    init(memory: Data?) throws {
+    init(memory: Data?, scoped: Bool = false) throws {
+        self.scoped = scoped
         learning = try memory.map { try SkydiveLearning(data: $0) }
     }
 
     mutating func observeControls(_ text: String, in context: SkydiveScreenContext) {
+        guard !scoped else { return }
         learning?.observeControls(text, in: context)
     }
 
@@ -27,16 +30,19 @@ struct SkydiveExperience {
     mutating func archive() -> Data? { learning?.archive() }
 
     func predictedWait(tool: String, target: String, next: String, in context: SkydiveScreenContext) -> Int? {
-        learning?.predictedWait(tool: tool, target: target, next: next, in: context)
+        guard !scoped || context.knowledge != nil else { return nil }
+        return learning?.predictedWait(tool: tool, target: target, next: next, in: context)
     }
 
     mutating func recordVerifiedWait(
         tool: String, target: String, next: String, in context: SkydiveScreenContext, milliseconds: Int
     ) {
+        guard !scoped || context.knowledge != nil else { return }
         learning?.recordVerifiedWait(tool: tool, target: target, next: next, in: context, milliseconds: milliseconds)
     }
 
     mutating func invalidateWait(tool: String, target: String, next: String, in context: SkydiveScreenContext) {
+        guard !scoped || context.knowledge != nil else { return }
         learning?.invalidateWait(tool: tool, target: target, next: next, in: context)
     }
 
@@ -52,6 +58,8 @@ struct SkydiveExperience {
             var identity = Hasher()
             identity.combine(context.bundle.map { "bundle/" + $0 } ?? "app/" + context.app)
             identity.combine(context.appVersion)
+            identity.combine(context.knowledge?.scope)
+            identity.combine(context.knowledge?.page)
             app = identity.finalize()
             focus = role.rawValue
         }
@@ -94,6 +102,9 @@ struct SkydiveExperience {
         _ action: SkydiveAction, result: SkydiveOutcome, before: SkydiveScreenContext?,
         after: SkydiveScreenContext?, now: ContinuousClock.Instant = .now
     ) {
+        // Guides supersede generic role sequences. Keep their independent wait
+        // measurements, and never fall back to a browser-wide association.
+        guard !scoped else { return }
         let tool = action.target
         guard let before, let after, let source = Surface(before), let destination = Surface(after),
             source.app == destination.app, before.title == after.title

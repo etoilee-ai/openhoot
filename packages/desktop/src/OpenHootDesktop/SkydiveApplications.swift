@@ -198,6 +198,13 @@ struct SkydiveApplications {
         _ = await Catalog.shared.lookup(running: [])
     }
 
+    /// Guide search uses exact localized bundle names, never launch defaults or URL handlers.
+    static func installed(named query: String) async -> Candidate? {
+        guard let token = key(query) else { return nil }
+        let apps = await Catalog.shared.lookup(running: [])
+        return match(token, in: apps.values)
+    }
+
     /// Only standard application roots. Do not descend into bundles or scan documents.
     static func installedURLs() -> [URL] {
         let roots = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]

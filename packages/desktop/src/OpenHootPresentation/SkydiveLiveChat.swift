@@ -314,6 +314,10 @@ extension SkydiveWorkActivity {
         case .anticipation: L10n.text("预判下一步", "Anticipate next step")
         case .recovery: L10n.text("分析失败原因", "Analyze failed action")
         case .continuation: L10n.text("规划后续步骤", "Plan follow-up steps")
+        case .guide: L10n.text("预加载应用知识", "Load app knowledge")
+        case .skill: L10n.text("复用已验证技能", "Reuse verified skill")
+        case .learn: L10n.text("学习应用操作", "Learn app controls")
+        case .repair: L10n.text("复核操作路径", "Reassess learned steps")
         }
     }
 

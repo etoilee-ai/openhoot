@@ -403,12 +403,12 @@ private struct SkydiveLearningControls: View {
 
     var body: some View {
         let memory = session.learning
-        let title = L10n.text("记住有效操作", "Remember successful actions")
+        let title = L10n.text("学习应用和网站的操作", "Learn apps and websites")
         SettingsControlRow(
             title,
             description: L10n.text(
-                "在本机记住常用操作、控件类型、评分和耗时，给 Codex 提供提示。关闭后保留记录。",
-                "Save actions, control types, scores and timing locally. Codex gets relevant hints. Turning this off keeps saved records."
+                "本机记录控件、快捷键和你的操作示范，不保存输入值。Codex 会收到相关提示。关闭后保留记录。",
+                "Save controls, shortcuts and your actions locally, excluding typed values. Codex gets hints. Turning this off keeps records."
             )
         ) {
             HStack {

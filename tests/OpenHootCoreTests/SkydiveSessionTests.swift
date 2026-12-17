@@ -39,6 +39,8 @@ final class SkydiveSessionTests: XCTestCase {
         var summaries = [(turn: UUID, text: String)]()
         var parallel = [SkydiveWorkActivity]()
         var paths = [(id: UUID, update: SkydivePlanProgress)]()
+        var guideLoads = [(ticket: UUID, scope: String)]()
+        var guides = [UUID: SkydiveGuideRecord]()
         var recognizedTurns = [UUID]()
         var waits = 0
         var recognized = [String]()
@@ -66,7 +68,7 @@ final class SkydiveSessionTests: XCTestCase {
         func start(
             codexReachable: Bool = true, autoReady: Bool = true, catalog: Data? = nil,
             codexVision: Bool = false, codexObserver: Bool = false, speculation: Bool = false,
-            effort: SkydiveReasoningEffort = .low, model: String? = nil
+            effort: SkydiveReasoningEffort = .low, model: String? = nil, memory: Data? = nil
         ) throws -> SkydiveSession {
             let services = SkydiveServices(
                 speech: {
@@ -128,7 +130,7 @@ final class SkydiveSessionTests: XCTestCase {
                 id: UUID(), owner: UUID(), services: services,
                 catalog: catalog, screenshots: true,
                 codexVision: codexVision, codexObserver: codexObserver, speculation: speculation,
-                selection: .init(model: model, effort: effort),
+                memory: memory, selection: .init(model: model, effort: effort),
                 send: receive,
                 ended: { self.ended += 1 })
             session.start()
@@ -157,6 +159,9 @@ final class SkydiveSessionTests: XCTestCase {
             case .thinking(_, let turn, let text): summaries.append((turn, text))
             case .parallel(_, _, let work): parallel.append(work)
             case .planProgress(_, _, let plan, let update): paths.append((plan, update))
+            case .loadGuides(_, _, let ticket, let scope): guideLoads.append((ticket, scope))
+            case .saveGuides(_, _, let records):
+                for record in records { guides[record.id] = record }
             case .inference(_, _, let model): models.append(model)
             case .waitingForSpeech: waits += 1
             case .recognized(_, let turn, let text):
@@ -2165,6 +2170,71 @@ extension SkydiveSessionTests {
                 .init(ref: ref, role: "button", label: name, states: ["selected"])
             ], complete: true, focusID: focus)
         return .verified(String(decoding: try JSONEncoder().encode(page), as: UTF8.self))
+    }
+
+    func testPracticedTabSelectionRebindsFreshControlsAfterReloadWithoutAskingThePlanner() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog, memory: Data())
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let tab = try XCTUnwrap(SkydiveAffordance(role: "tab", label: "Overview"))
+        let surface = SkydiveSurfaceInfo(
+            scope: SkydiveSurfaceInfo.digest("sample.editor"), name: "Sample", page: "workspace",
+            revision: "1", kind: .desktop, controls: [tab])
+        let plan = #"""
+            ACTION {"tool":"desktop_plan","arguments":{"steps":[
+                {"op":"click","role":"tab","label":"Overview",
+                 "verify":{"role":"tab","label":"Overview","state":"selected"}}
+            ]}}
+            """#
+        func page(_ ref: String, selected: Bool) throws -> SkydiveOutcome {
+            let page = SkydivePlanPage(
+                text: "\(ref) tab Overview" + (selected ? " [selected]" : ""),
+                controls: [.init(ref: ref, role: "tab", label: "Overview", states: selected ? ["selected"] : [])],
+                complete: true, focusID: nil)
+            return .verified(String(decoding: try JSONEncoder().encode(page), as: UTF8.self))
+        }
+
+        for round in 1...4 {
+            // Leave and re-enter the app so the only learned state comes from saved guide events.
+            if round > 1 { session.receive(.context(session.id, epoch: 0, value: nil)) }
+            let context = SkydiveScreenContext(
+                id: UUID(), app: "Sample", bundle: "sample.editor", focus: "group", controls: ["Overview"],
+                controlRoles: ["tab"], appVersion: "1", knowledge: surface)
+            session.receive(.context(session.id, epoch: 0, value: context))
+            XCTAssertEqual(scene.guideLoads.count, round)
+            let load = try XCTUnwrap(scene.guideLoads.last)
+            XCTAssertEqual(load.scope, surface.scope)
+            session.receive(.guides(session.id, epoch: 0, ticket: load.ticket, records: Array(scene.guides.values)))
+            if round <= 3 { scene.planReplies = [plan, "Overview shown"] }
+            let first = scene.calls.count
+            let ref = "@fresh\(round):e1"
+            scene.say("Select the Overview tab")
+            let read = try await scene.action(first)
+            XCTAssertEqual(read.action.target, "desktop_snapshot")
+            session.receive(read.reply(try page(ref, selected: false)))
+            let click = try await scene.action(first + 1)
+            XCTAssertEqual(click.action.target, "desktop_click")
+            XCTAssertEqual(
+                try JSONDecoder().decode([String: String].self, from: XCTUnwrap(click.action.arguments)),
+                ["ref_id": ref])
+            session.receive(click.reply(.delivered("ok")))
+            let check = try await scene.action(first + 2)
+            XCTAssertEqual(check.action.target, "desktop_snapshot")
+            XCTAssertEqual(check.action.planWait?.state, "selected")
+            session.receive(check.reply(try page("@after\(round):e2", selected: true)))
+            try await until { scene.results.count == round || !scene.failed.isEmpty }
+            XCTAssertTrue(scene.failed.isEmpty)
+            XCTAssertEqual(scene.starts, min(round, 3))
+            let skills = scene.guides.values.filter { $0.kind == .skill }
+            XCTAssertEqual(skills.count, 1)
+            let skill = try XCTUnwrap(skills.first)
+            XCTAssertEqual(skill.successes, round)
+            XCTAssertEqual(skill.status, round < 3 ? .verified : .practiced)
+        }
+        XCTAssertEqual(scene.results.last, "Selected Overview.")
+        XCTAssertEqual(scene.models.count, 3)
+        XCTAssertTrue(scene.parallel.contains { $0.kind == .skill && $0.state == .used })
     }
 
     func testPlanBindsEachInputToNewEvidenceInOneHostCall() async throws {

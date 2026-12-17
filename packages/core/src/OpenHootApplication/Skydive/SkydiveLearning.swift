@@ -42,8 +42,12 @@ struct SkydiveLearning {
             let raw = context.focus?.split(separator: " ").first, let focus = SkydiveExperience.role(raw)
         else { return nil }
         let nearby = (context.controlRoles ?? []).prefix(10).compactMap { SkydiveExperience.role($0[...]) }
+        if let source = context.knowledge {
+            guard source.valid, !source.transient, !source.page.hasPrefix("public.") else { return nil }
+        }
+        let identity = context.knowledge.map { $0.scope + "|" + $0.page } ?? app
         return .init(
-            app: memory.digest(app), build: memory.digest(build), focus: focus,
+            app: memory.digest(identity), build: memory.digest(context.knowledge?.revision ?? build), focus: focus,
             nearby: Set(nearby).sorted { $0.rawValue < $1.rawValue })
     }
 

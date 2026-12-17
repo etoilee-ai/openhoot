@@ -9,6 +9,7 @@ package struct SkydiveLearnedRecord: Identifiable, Sendable {
     package enum ID: Hashable, Sendable {
         case route(UUID, SkydiveMemory.Surface, [SkydiveMemory.Step])
         case timing(UUID, SkydiveMemory.Transition)
+        case guide(UUID)
     }
 
     package let id: ID
@@ -26,10 +27,22 @@ package struct SkydiveLearnedRecord: Identifiable, Sendable {
 @MainActor @Observable
 package final class SkydiveLearningPreferences {
     package typealias Applications = [UInt64: (name: String, build: UInt64, version: String)]
-    package private(set) var enabled = false
-    package private(set) var failed = false
+    private struct Guides: Sendable {
+        let read: @Sendable (String) throws -> [SkydiveGuideRecord]
+        let save: @Sendable ([SkydiveGuideRecord]) throws -> Void
+        let search: @Sendable (String) async throws -> [SkydiveGuideRecord]
+        let remove: @Sendable (Set<UUID>) throws -> Void
+        let clear: @Sendable () throws -> Void
+    }
+    private enum Store { case archive, guides }
+    package private(set) var enabled = true
+    package var failed: Bool { !failures.isEmpty }
+    private var failures = Set<Store>()
     package private(set) var cleared = false
     package private(set) var records: [SkydiveLearnedRecord] = []
+    package private(set) var guideRecords: [SkydiveGuideRecord] = []
+    package private(set) var archiveRevision = 0
+    package private(set) var guideRevision = 0
     package var busy: Bool { operations > 0 || refreshID != nil }
     private var operations = 0
     private var refreshID: UUID?
@@ -39,13 +52,16 @@ package final class SkydiveLearningPreferences {
     @ObservationIgnored private var delete: (@Sendable () throws -> Void)?
     @ObservationIgnored private var resolve: @Sendable (SkydiveMemory) -> Applications = { _ in [:] }
     @ObservationIgnored private var applications: (salt: UUID, names: Applications)?
+    @ObservationIgnored private var library: Guides?
+    @ObservationIgnored private var loadedScopes = Set<String>()
+    @ObservationIgnored private var searchID: UUID?
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var writable = false
     @ObservationIgnored private var loadID: UUID?
 
     func loadPreferences(from defaults: UserDefaults) {
         self.defaults = defaults
-        enabled = defaults.bool(forKey: AppPreferences.skydiveMemoryKey)
+        enabled = defaults.object(forKey: AppPreferences.skydiveMemoryKey) as? Bool ?? true
     }
 
     package func connect(
@@ -60,6 +76,16 @@ package final class SkydiveLearningPreferences {
         self.resolve = resolve
     }
 
+    package func connectGuides(
+        read: @escaping @Sendable (String) throws -> [SkydiveGuideRecord],
+        save: @escaping @Sendable ([SkydiveGuideRecord]) throws -> Void,
+        search: @escaping @Sendable (String) async throws -> [SkydiveGuideRecord],
+        remove: @escaping @Sendable (Set<UUID>) throws -> Void,
+        clear: @escaping @Sendable () throws -> Void
+    ) {
+        library = Guides(read: read, save: save, search: search, remove: remove, clear: clear)
+    }
+
     package func setEnabled(_ value: Bool) {
         enabled = value
         invalidateWriter()
@@ -68,10 +94,10 @@ package final class SkydiveLearningPreferences {
 
     package func load() async -> Data? {
         guard enabled, let read, !Task.isCancelled else { return nil }
+        invalidateWriter()
         let id = UUID()
         loadID = id
-        writable = false
-        let data = await enqueue(read).value
+        let data = await enqueue(.archive, read).value
         guard loadID == id, enabled, !Task.isCancelled else { return nil }
         writable = data != nil
         return data
@@ -80,17 +106,62 @@ package final class SkydiveLearningPreferences {
     package func save(_ data: Data) {
         guard enabled, writable, let write else { return }
         refreshID = nil
-        enqueue({ try write(data) }, commit: { _ in self.cleared = false })
+        enqueue(
+            .archive, { try write(data) },
+            commit: { _ in
+                self.cleared = false
+                self.archiveRevision += 1
+            })
+    }
+
+    /// A management query must never authorize learning. Each listening session
+    /// can only update scopes it has successfully opened for that session.
+    package func guides(for scope: String) async -> [SkydiveGuideRecord] {
+        guard enabled, writable, let library, let id = loadID, !Task.isCancelled else { return [] }
+        let rows = await enqueue(.guides, { try library.read(scope) }).value
+        guard id == loadID, !Task.isCancelled else { return [] }
+        guard let rows else {
+            loadedScopes.remove(scope)
+            return []
+        }
+        loadedScopes.insert(scope)
+        return rows
+    }
+
+    package func saveGuides(_ records: [SkydiveGuideRecord]) {
+        guard enabled, writable, let library, !records.isEmpty,
+            records.allSatisfy({ loadedScopes.contains($0.scope) })
+        else { return }
+        searchID = nil
+        enqueue(
+            .guides, { try library.save(records) },
+            commit: { _ in
+                self.cleared = false
+                self.guideRevision += 1
+            })
+    }
+
+    package func searchGuides(_ query: String) async {
+        guard let library, !Task.isCancelled else { return }
+        let id = UUID()
+        searchID = id
+        guard let rows = await enqueue(.guides, { try await library.search(query) }).value, id == searchID,
+            !Task.isCancelled
+        else { return }
+        guideRecords = rows
+        if !rows.isEmpty { cleared = false }
     }
 
     /// Application lookup is display-only. Never make listening or disk writes
     /// wait for the local app inventory, even if the user leaves the page.
-    package func refresh() async {
+    package func refresh(query: String = "") async {
         guard let read else { return }
         let id = UUID()
         refreshID = id
         defer { if refreshID == id { refreshID = nil } }
-        guard let memory = await enqueue({ try Self.archive(read()) }).value,
+        await searchGuides(query)
+        guard refreshID == id, !Task.isCancelled else { return }
+        guard let memory = await enqueue(.archive, { try Self.archive(read()) }).value,
             refreshID == id, !Task.isCancelled
         else { return }
         let names: Applications
@@ -106,10 +177,19 @@ package final class SkydiveLearningPreferences {
 
     package func remove(_ ids: Set<SkydiveLearnedRecord.ID>) {
         let selected = ids.intersection(records.map(\.id))
-        guard !selected.isEmpty, let read, let write else { return }
+        let guides = Set(guideRecords.lazy.map(\.id).filter { ids.contains(.guide($0)) })
+        guard !selected.isEmpty || !guides.isEmpty else { return }
         invalidateWriter()
-        refreshID = nil
+        if let library, !guides.isEmpty {
+            enqueue(
+                .guides, { try library.remove(guides) },
+                commit: { _ in
+                    self.guideRecords.removeAll { guides.contains($0.id) }
+                })
+        }
+        guard !selected.isEmpty, let read, let write else { return }
         enqueue(
+            .archive,
             {
                 var memory = try Self.archive(read())
                 let salt = memory.salt
@@ -127,17 +207,23 @@ package final class SkydiveLearningPreferences {
     package func clear() {
         guard let delete else { return }
         invalidateWriter()
-        refreshID = nil
-        enqueue(delete) { _ in
+        cleared = false
+        if let library {
+            enqueue(.guides, library.clear) { _ in self.guideRecords = [] }
+        }
+        enqueue(.archive, delete) { _ in
             self.applications = nil
             self.records = []
-            self.cleared = true
+            self.cleared = !self.failed
         }
     }
 
     private func invalidateWriter() {
         loadID = nil
         writable = false
+        loadedScopes.removeAll()
+        refreshID = nil
+        searchID = nil
     }
 
     private nonisolated static func archive(_ data: Data) throws -> SkydiveMemory {
@@ -173,15 +259,21 @@ package final class SkydiveLearningPreferences {
 
     @discardableResult
     private func enqueue<Value: Sendable>(
-        _ operation: @escaping @Sendable () throws -> Value,
+        _ store: Store,
+        _ operation: @escaping @Sendable () async throws -> Value,
         commit: @escaping @MainActor (Value) -> Void = { _ in }
     ) -> Task<Value?, Never> {
         operations += 1
         let task = Task { [pending] () -> Value? in
             await pending?.value
-            let result = await Task.detached { try? operation() }.value
-            failed = result == nil
-            if let result { commit(result) }
+            let result = await Task.detached { try? await operation() }.value
+            if let result {
+                failures.remove(store)
+                commit(result)
+            } else {
+                failures.insert(store)
+                if store == .guides { loadedScopes.removeAll() }
+            }
             operations -= 1
             return result
         }

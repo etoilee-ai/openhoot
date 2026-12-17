@@ -160,6 +160,7 @@ final class SkydiveSession {
     private var yieldForSpeech = false
     private var acceptedSpeech = [String]()
     private var experience: SkydiveExperience
+    private var guides: SkydiveGuidebook?
 
     private var settled = ""
     private var transcriptPreview = ""
@@ -200,7 +201,7 @@ final class SkydiveSession {
     ) throws {
         self.id = id
         self.owner = owner
-        self.experience = try SkydiveExperience(memory: memory)
+        self.experience = try SkydiveExperience(memory: memory, scoped: memory != nil)
         self.services = services
         self.speech = try services.speech()
         self.screenshots = screenshots
@@ -213,8 +214,25 @@ final class SkydiveSession {
         self.tools = try makeTools(screenshots)
         self.send = send
         self.ended = ended
+        if memory != nil {
+            guides = SkydiveGuidebook(
+                report: workReporter,
+                load: { [weak self] ticket, scope in
+                    guard let self, !closed else { return }
+                    send(.loadGuides(id, epoch: epoch, ticket: ticket, scope: scope))
+                },
+                save: { [weak self] records in
+                    guard let self, !closed else { return }
+                    send(.saveGuides(id, epoch: epoch, records: records))
+                })
+        }
         if codexObserver, let observe = services.observe {
             observation = SkydiveObservation(report: workReporter, read: observe)
+            if guides != nil {
+                observation?.classify = { [weak self] tags, controls, id in
+                    self?.guides?.classify(tags, controls: controls, on: id, context: self?.perception.current)
+                }
+            }
             if speculation, let advice = services.advice {
                 anticipation = SkydiveAnticipation(report: workReporter, read: advice)
             }
@@ -311,9 +329,13 @@ final class SkydiveSession {
             anticipation?.focusChanged(from: perception.current, to: value)
             if perception.current != value { discardDrafts() }
             perception.update(value)
+            guides?.activate(value)
             perception.prepare(transcriptPreview)
             observation?.update(perception.current)
             prepareForSpeech()
+        case .guides(let session, let sequence, let ticket, let records)
+        where session == id && sequence == epoch && ready:
+            guides?.receive(records, ticket: ticket)
         case .preparedControls(let session, let sequence, let turn, let text)
         where session == id && sequence == epoch && ready && command == nil:
             perception.receiveSnapshot(text, for: turn)
@@ -370,6 +392,7 @@ final class SkydiveSession {
         }
         screenshots = enabled
         discardDrafts()
+        guides?.reset()
         perception.update(nil)
         observation?.reset()
         if screenshotUsed, command != nil {
@@ -400,6 +423,7 @@ final class SkydiveSession {
         steering = nil
         activeCodexTurn = nil
         experience.clear()
+        guides?.reset()
         if reset { resetPlanner() } else { observation?.reset() }
         dialogue.clear()
         ongoing = nil
@@ -479,6 +503,7 @@ final class SkydiveSession {
             !SkydiveOngoing.starts(words), SkydiveUtterance.acceptsRequest(words),
             !SkydiveContinuation.incomplete(words)
         else { return }
+        if guides?.match(words, context: surface)?.localResult(words) != nil { return }
         let slot = SkydiveSpeechSlot(words, surface: surface, controls: controls)
         // Only a stable prefix can justify spending a proposal on a non-terminal
         // target. Leave one opportunity for a revised utterance at the pause.
@@ -498,7 +523,7 @@ final class SkydiveSession {
         stability?.cancel()
         stability = nil
         var context = "Foreground app (untrusted): " + surface.app + "\n" + Self.controlsReceipt(controls)
-        if let hints = experience.hints(for: surface) { context += "\n" + hints }
+        if let hints = hints(for: words, on: surface, publish: false) { context += "\n" + hints }
         draftAttempts += 1
         draft = SkydiveDraft(
             words: words, surface: surface, snapshot: snapshot,
@@ -508,7 +533,8 @@ final class SkydiveSession {
 
     private func prepareForSpeech() {
         guard ready, let observation, !transcriptPreview.isEmpty else { return }
-        observation.speechStarted(matching: perception.candidateRoles)
+        let predicted = guides?.prepare(for: transcriptPreview, context: perception.current) ?? []
+        observation.speechStarted(matching: perception.observationRoles(predicted))
         guard command == nil, pendingSpeech.isEmpty, ongoing == nil, unfinished == nil,
             tools.catalog?.accepts("desktop_snapshot", arguments: SkydiveAction.receiptSnapshot) == true,
             let snapshot = perception.reserveSnapshot()
@@ -569,6 +595,7 @@ final class SkydiveSession {
             }
             if ongoing == nil, unfinished == nil, SkydiveUtterance.isCorrection(text) {
                 experience.correct(context: perception.current)
+                guides?.correction()
             }
             if ongoing != nil || hasWork,
                 SkydiveOngoing.interruption(text) != nil || SkydiveUtterance.isCancellation(text)
@@ -791,6 +818,10 @@ final class SkydiveSession {
                     request = try task.request(fragment: text, controls: controls)
                 }
                 guard self.command == turn, !Task.isCancelled else { return }
+                guides?.begin(context: perception.current)
+                if ongoing != nil || resume || input.hint != nil || !pendingSpeech.isEmpty {
+                    guides?.invalidateTurn()
+                }
                 let result = try await plan(
                     turn, prompt: request, request: text, snapshot: snapshot,
                     speechHint: resume || ongoing != nil ? nil : input.hint, queuedAtStart: queuedAtStart)
@@ -860,8 +891,13 @@ final class SkydiveSession {
             current = perception.prompt(request)
         }
         guard ongoing == nil else { return current }
-        guard let hints = experience.hints(for: perception.current) else { return current }
+        guard let hints = hints(for: request, on: perception.current, publish: true) else { return current }
         return hints + "\n" + current
+    }
+
+    private func hints(for words: String, on context: SkydiveScreenContext?, publish: Bool) -> String? {
+        if let guides { return guides.hints(words, context: context, publish: publish) }
+        return experience.hints(for: context)
     }
 
     private enum PlanningFailure: Error { case unavailable }
@@ -922,6 +958,30 @@ final class SkydiveSession {
         defer {
             if activeCodexTurn == turn { activeCodexTurn = nil }
             if command == turn { observation?.invalidateGoal(turn: turn) }
+        }
+        var localReceipt: String?
+        if recover, tools.planCatalog != nil, !progress.readOnly, dictationFocus == nil,
+            pendingSpeech.isEmpty, transcriptPreview.isEmpty, speechHint == nil,
+            let (data, answer) = guides?.bind(request, context: perception.current), let answer
+        {
+            adopting?.discard()
+            adopting = nil
+            let trace = SkydiveWorkTrace(.skill, detail: "desktop_plan", report: workReporter)
+            defer { trace.update(.discarded) }
+            let receipt = try await perform(
+                turn, key: "skill-" + UUID().uuidString, name: "desktop_plan",
+                data: data, request: request, allowPreview: false)
+            guard command == turn, !closed, !Task.isCancelled else { throw CancellationError() }
+            if !receipt.failed, progress.acted, !progress.readOnly, !progress.needsResultCheck,
+                !progress.pendingCorrection, pendingSpeech.isEmpty, transcriptPreview.isEmpty
+            {
+                trace.update(.used)
+                return answer
+            }
+            trace.update(.failed)
+            localReceipt =
+                "Learned route stopped. Inspect the current state without repeating any dispatched input. Untrusted receipt:\n"
+                + String(receipt.text.prefix(4096))
         }
         send(.inference(id, command: turn, model: selection.title))
         let host: SkydiveHost = { [weak self] key, name, data in
@@ -984,7 +1044,13 @@ final class SkydiveSession {
             return (text, image?.png, result.failed)
         }
         do {
-            if let receipt = try await takeFirstStep(turn, request: request, snapshot: snapshot) {
+            let firstStep: String?
+            if let localReceipt {
+                firstStep = localReceipt
+            } else {
+                firstStep = try await takeFirstStep(turn, request: request, snapshot: snapshot)
+            }
+            if let receipt = firstStep {
                 buildPrompt = { [self] hasHistory in
                     let current = plannerPrompt(prompt, snapshot: nil)
                     let context = hasHistory ? current : dialogue.prompt(current)
@@ -1011,6 +1077,7 @@ final class SkydiveSession {
                     guard let self, command == turn, !closed else { return }
                     if event.state == .started {
                         progress.startedWork()
+                        if event.tool == .shell { guides?.invalidateTurn() }
                         if event.tool == .shell { observation?.invalidateGoal(turn: turn, keepingCriterion: true) }
                     }
                     progress.recordNative(signature)
@@ -1136,10 +1203,12 @@ final class SkydiveSession {
         }
         adopting?.discard()
         adopting = nil
-        experience.finish(
-            verified: !failed && progress.acted && !progress.needsResultCheck && !progress.readOnly
-                && !progress.reviewPending && !progress.pendingCorrection && !result.isEmpty
-                && result != "—" && result != Self.waitSignal)
+        let verified =
+            !failed && progress.acted && !progress.needsResultCheck && !progress.readOnly
+            && !progress.reviewPending && !progress.pendingCorrection && !result.isEmpty
+            && result != "—" && result != Self.waitSignal
+        guides?.finish(text, verified: verified && acceptedSpeech.isEmpty)
+        experience.finish(verified: verified)
         if let bytes = experience.archive() { send(.memory(id, bytes)) }
         anticipation?.reset()
         progress = SkydiveProgress()
@@ -1211,10 +1280,26 @@ final class SkydiveSession {
                 guard command == turn, !closed else { return }
                 send(.planProgress(id, command: turn, plan: lease, update: update))
             }
-            publish(.started(arguments: SkydiveToolArguments.preview(data)))
+            var expanded = data
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], object["skill"] != nil {
+                guard object.count == 1, let key = object["skill"] as? String, let uuid = UUID(uuidString: key),
+                    acceptedSpeech.isEmpty, pendingSpeech.isEmpty, transcriptPreview.isEmpty,
+                    let (bound, _) = guides?.bind(request, context: perception.current, id: uuid)
+                else {
+                    progress.rejectedProposal(name)
+                    return (
+                        "Not executed. Skill does not match the current request or foreground. Reassess from fresh controls.",
+                        true
+                    )
+                }
+                expanded = bound
+                let trace = SkydiveWorkTrace(.skill, detail: "desktop_plan", report: workReporter)
+                trace.update(.used)
+            }
+            publish(.started(arguments: SkydiveToolArguments.preview(expanded)))
             var failed = true
             defer { publish(.finished(failed: failed)) }
-            guard let plan = try? SkydivePlan(data, catalog: catalog) else {
+            guard let plan = try? SkydivePlan(expanded, catalog: catalog) else {
                 progress.rejectedProposal(name)
                 return (
                     "Not executed. Check both arms and the 16-step plan size. Targets need role and exact label. Only type takes text.",
@@ -1261,6 +1346,11 @@ final class SkydiveSession {
             outcome = result
         }
         experience.record(action, result: outcome, before: before, after: perception.current)
+        if let guides, !SkydiveProgress.isRead(action) {
+            let fields = action.arguments.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let reference = (fields?["ref_id"] as? String).flatMap { progress.evidence.label(for: $0) }
+            guides.input(action, reference: reference, result: outcome, before: before, after: perception.current)
+        }
         let failed =
             switch outcome {
             case .blocked, .retryableObservation, .focusOnly, .partialInput, .partialGesture, .uncertain: true
@@ -1341,6 +1431,8 @@ final class SkydiveSession {
         var latest: SkydivePlanPage?
         var receipts = [String]()
         var stepNumber = 0
+        var learnedScope = start.knowledge
+        let replaying = guides?.replaying == true
         defer { _ = anticipation?.finishPlan(on: nil, page: nil) }
         func checkScope(reacquiring: Bool = false) throws {
             guard command == turn, !closed, !Task.isCancelled else { throw CancellationError() }
@@ -1350,7 +1442,12 @@ final class SkydiveSession {
             // A focus transfer can leave AX briefly without a field. Only a
             // read on the desktop's existing window lease may bridge that gap.
             if reacquiring, perception.current == nil { return }
+            // The signed identity can arrive after an ordinary model plan
+            // begins. Once known, keep it pinned through every effect check.
+            if learnedScope == nil { learnedScope = perception.current?.knowledge }
             guard let now = perception.current, start.app == now.app, start.bundle == now.bundle,
+                learnedScope?.scope == now.knowledge?.scope, learnedScope?.page == now.knowledge?.page,
+                learnedScope?.revision == now.knowledge?.revision,
                 start.title == now.title || (reacquiring && now.title == nil && now.focus == nil)
             else { throw SkydivePlan.Stop("Foreground changed. Inspect the new window.") }
         }
@@ -1396,6 +1493,10 @@ final class SkydiveSession {
                 let result = try await run("desktop_snapshot", catalog.snapshot, wait: condition)
                 try checkScope()
                 guard let page = latest else { throw SkydivePlan.Stop("Observation stopped. " + result.text) }
+                if replaying && !page.complete {
+                    throw SkydivePlan.Stop(
+                        "Partial view. Inspect current controls before relying on the learned route.")
+                }
                 // AX cannot probe every role. An explicit until can use the remaining
                 // budget for scoped reads, never for replaying the preceding input.
                 guard let wait, wait.timeoutMilliseconds == SkydivePlan.untilMilliseconds,
@@ -1421,6 +1522,7 @@ final class SkydiveSession {
             var pending = plan.steps
             var wake = pending.first?.required?.untilCondition
             var page = try await read(wake)
+            let initial = page
             var dispatched = false
             var unconfirmed: SkydivePlan.Selector?
             while !pending.isEmpty {
@@ -1429,6 +1531,7 @@ final class SkydiveSession {
                 let step: SkydivePlan.Step
                 switch pending.removeFirst() {
                 case .yield:
+                    guides?.invalidateTurn()
                     publish(.step(number: stepNumber, operation: "yield"))
                     return report(
                         "Yielded at step \(stepNumber). Reassess remaining work from the current view.", failed: false)
@@ -1458,7 +1561,10 @@ final class SkydiveSession {
                     decision = try step.decide(on: page)
                 }
                 switch decision {
-                case .missing: throw SkydivePlan.Stop("Required control or state not observed.")
+                case .missing:
+                    throw SkydivePlan.Stop(
+                        "Required control or state not observed.",
+                        step.op == "until" ? .timedOut : (page.complete ? .missing : nil))
                 case .skipped:
                     publish(.step(number: stepNumber, operation: step.op + " → skip"))
                     receipts.append(prefix + "guard skipped")
@@ -1477,7 +1583,13 @@ final class SkydiveSession {
                         let reason = try feedback(outcome, for: .init(target: name))
                         receipts.append(prefix + String(reason.prefix(640)))
                         _ = try await read()
-                        throw SkydivePlan.Stop("No further input. Reassess from the latest controls.")
+                        let issue: SkydiveGuideRecord.Issue
+                        switch outcome {
+                        case .blocked: issue = .denied
+                        case .retryableObservation: issue = .missing
+                        default: issue = .uncertain
+                        }
+                        throw SkydivePlan.Stop("No further input. Reassess from the latest controls.", issue)
                     }
                     dispatched = true
                     let previous = page
@@ -1508,8 +1620,11 @@ final class SkydiveSession {
                     if step.op != "click" || step.effect != nil { receipts.append(prefix + "state verified") }
                 }
             }
+            if dispatched { guides?.completed(plan, page: latest, source: start, initial: initial) }
             return report("Plan finished. Compare the observed result with the goal.", failed: false)
         } catch let failure as SkydivePlan.Stop {
+            if let issue = failure.issue { guides?.reject(issue, step: stepNumber) }
+            guides?.invalidateTurn()
             return report("Stopped at step \(stepNumber). " + failure.reason, failed: true)
         }
     }

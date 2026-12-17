@@ -67,6 +67,7 @@ package enum SkydiveRequest: Codable, Sendable {
     case vision(UUID, screenshots: Bool)
     /// Transient front-window observations. A nil value invalidates the previous surface.
     case context(UUID, epoch: UInt64, value: SkydiveScreenContext?)
+    case guides(UUID, epoch: UInt64, ticket: UUID, records: [SkydiveGuideRecord]?)
     /// A read-only snapshot reserved for a possible next command. Never a tool completion.
     case preparedControls(UUID, epoch: UInt64, command: UUID, text: String)
     case audio(UUID, epoch: UInt64, pcm: Data)
@@ -151,6 +152,7 @@ package typealias SkydivePreviewHandler = @MainActor (SkydiveCodexPreview) -> Vo
 package struct SkydiveWorkActivity: Codable, Sendable, Equatable {
     package enum Kind: String, Codable, Sendable {
         case prefetch, surface, review, prediction, anticipation, recovery, continuation
+        case guide, skill, learn, repair
     }
     package enum State: String, Codable, Sendable { case started, ready, used, discarded, failed }
     package let id: UUID
@@ -184,6 +186,8 @@ package enum SkydiveEvent: Codable, Sendable {
     case prepared(UUID, ready: Bool)
     case listening(UUID, epoch: UInt64)
     case memory(UUID, Data)
+    case loadGuides(UUID, epoch: UInt64, ticket: UUID, scope: String)
+    case saveGuides(UUID, epoch: UInt64, records: [SkydiveGuideRecord])
     case audioProgress(UUID, epoch: UInt64)
     case began(UUID, epoch: UInt64, command: UUID)
     /// Only a later began with the same command can activate the reserved references.
