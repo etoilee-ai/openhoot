@@ -81,6 +81,44 @@ struct SkydiveMCPClientTests {
         } catch { return error }
     }
 
+    @MainActor @Test func protectedShortcutOnlyReopensPlanningForAnExactPreflightRefusal() {
+        func press(
+            tool: String = "desktop_press", combo: String = "cmd+q", force: Bool = false,
+            changes: [String: Any] = [:]
+        ) -> SkydiveOutcome {
+            var failure: [String: Any] = [
+                "code": "POLICY_DENIED", "message": "Key combo 'cmd+q' is blocked for safety; pass --force to override",
+                "suggestion": "Pass --force only if the user asked for this key combo",
+                "recovery": ["strategy": "request_explicit_policy_then_retry_original"],
+                "disposition": ["delivery": "not_delivered", "retry": "safe"],
+            ]
+            failure.merge(changes) { _, new in new }
+            let body: [String: Any] = ["ok": false, "version": "2.7", "command": "press", "error": failure]
+            do {
+                _ = try SkydiveMCPResponse.envelope(
+                    ["isError": true, "structuredContent": body], tool: tool,
+                    arguments: ["combo": combo, "force": force])
+                Issue.record("Accepted a failed shortcut")
+                return .verified("")
+            } catch { return SkydiveDesktopServer.inputFailure(error, action: .init(target: tool)) }
+        }
+        guard case .retryableObservation(let reason) = press() else {
+            Issue.record("A blocked keyboard shortcut must leave room for another permitted action")
+            return
+        }
+        #expect(reason.hasPrefix("SHORTCUT_BLOCKED ") && !reason.contains("cmd+q") && !reason.contains("--force"))
+        let denied = SkydiveOutcome.blocked(MCPRefusal.policy.message)
+        #expect(press(tool: "desktop_batch") == denied)
+        #expect(press(combo: "return") == denied)
+        #expect(press(force: true) == denied)
+        #expect(press(changes: ["message": "private policy"]) == denied)
+        #expect(press(changes: ["suggestion": "private suggestion"]) == denied)
+        #expect(press(changes: ["details": ["physical_delivery_started": true]]) == denied)
+        #expect(press(changes: ["disposition": ["delivery": "not_delivered", "retry": "unsafe"]]) == denied)
+        #expect(press(changes: ["code": "PERM_DENIED"]) == .blocked(MCPRefusal.permission.message))
+        #expect(!(rejected("SHORTCUT_BLOCKED") is MCPRefusal))
+    }
+
     @MainActor @Test func typingPreflightCanOnlyBeRecoveredForTheOriginalUnpacedCommand() throws {
         let message = "Target element did not become focused before keyboard delivery"
         func receipt(

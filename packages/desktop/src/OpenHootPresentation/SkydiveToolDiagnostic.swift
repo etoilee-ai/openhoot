@@ -96,6 +96,7 @@ enum SkydiveToolDiagnostic {
         case "INVALID_ARGS": L10n.text("工具不支持这组参数。", "The tool rejected the arguments.")
         case "PERM_DENIED": permission
         case "POLICY_DENIED": policy
+        case "SHORTCUT_BLOCKED": L10n.text("受保护的快捷键未发送。", "A protected keyboard shortcut was not sent.")
         case "APP_NOT_FOUND": L10n.text("找不到目标应用。", "The app was not found.")
         case "ELEMENT_NOT_FOUND": L10n.text("找不到匹配的控件。", "No matching control was found.")
         case "WINDOW_NOT_FOUND": L10n.text("找不到匹配的窗口。", "No matching window was found.")

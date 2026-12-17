@@ -34,6 +34,11 @@ struct SpeechSegmenter {
 
     var hearingSpeech: Bool { utteranceStart != nil || candidateStart != nil }
 
+    /// Share the detector's speech clock. This hint never shortens the endpoint silence.
+    var approachingEndpoint: Bool {
+        skydive && utteranceStart != nil && analyzed - lastSpeech >= AudioClip.sampleRate * 64 / 1_000
+    }
+
     var active: Range<Int>? {
         guard utteranceStart != nil, lastSpeech > windowStart else { return nil }
         return windowStart..<analyzed

@@ -56,15 +56,25 @@ struct SkydiveNativeTools {
     private static let primary: Set<String> = [
         "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_click", "desktop_type",
         "desktop_set_value", "desktop_press", "desktop_scroll", "desktop_mouse_click", "desktop_drag",
-        "desktop_launch", "desktop_list_windows", "desktop_focus_window", "desktop_batch",
+        "desktop_launch", "desktop_close_app", "desktop_list_windows", "desktop_focus_window", "desktop_batch",
     ]
 
     let definitions: [[String: Any]]
+    let proposalDefinitions: [[String: Any]]
     private let names: Set<String>
     private let deferredNames: Set<String>
     private var seen = Set<String>()
     private(set) var waiting: Call?
     private var queued = [Call]()
+
+    /// A read can arrive while the desktop is still executing its preceding
+    /// action. Only the immediate successor can observe the same result.
+    func hasQueuedSnapshot(after token: String) -> Bool {
+        guard waiting?.token == token, let next = queued.first, next.name == "desktop_snapshot",
+            let options = try? JSONSerialization.jsonObject(with: next.arguments) as? [String: Any]
+        else { return false }
+        return options.keys.allSatisfy { $0 == "include_bounds" || $0 == "timeout_ms" }
+    }
 
     struct Call {
         let requestID: Any
@@ -75,6 +85,7 @@ struct SkydiveNativeTools {
 
     init(_ catalog: Data, deferred: Bool = false) throws {
         let tools = try SkydiveCodexPolicy.nativeTools(definitions: catalog)
+        proposalDefinitions = SkydiveMCPCatalog.proposalTools(tools)
         names = Set(tools.compactMap { $0["name"] as? String })
         let extras = names.subtracting(Self.primary)
         // Native search itself adds a schema and a discovery round trip. Keep

@@ -62,7 +62,8 @@ package enum SkydiveRequest: Codable, Sendable {
     case release
     case start(
         UUID, catalog: Data? = nil, screenshots: Bool = false, codexVision: Bool = false,
-        codexObserver: Bool = false, effort: SkydiveReasoningEffort = .low, model: String? = nil, fast: Bool? = nil)
+        codexObserver: Bool = false, effort: SkydiveReasoningEffort = .low, model: String? = nil, fast: Bool? = nil,
+        speculation: Bool? = nil)
     case vision(UUID, screenshots: Bool)
     /// Transient front-window observations. A nil value invalidates the previous surface.
     case context(UUID, epoch: UInt64, value: SkydiveScreenContext?)
@@ -110,6 +111,20 @@ package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
 /// may have exited while the next utterance was being transcribed.
 package typealias SkydivePlanPrompt = @MainActor (_ hasHistory: Bool) throws -> String
 
+/// An unexecuted native tool RPC. This value cannot be constructed from model reply text.
+package struct SkydiveProposal: Sendable {
+    package static let tools: Set<String> = [
+        "desktop_batch", "desktop_click", "desktop_type", "desktop_set_value", "desktop_launch",
+    ]
+    package let name: String
+    package let arguments: Data
+
+    package init(name: String, arguments: Data) {
+        self.name = name
+        self.arguments = arguments
+    }
+}
+
 /// Only app-server RPCs can request a host operation. Assistant text is never parsed as a tool call.
 package typealias SkydiveHost =
     @MainActor (_ key: String, _ name: String, _ arguments: Data) async throws -> (
@@ -119,8 +134,9 @@ package typealias SkydiveHost =
 /// The process-local signature is for progress detection only. It never reaches the desktop or storage.
 package typealias SkydiveCodexReporter = @MainActor (SkydiveCodexActivity, _ signature: Int?) -> Void
 
-/// Public, ephemeral display updates. Neither variant can dispatch an action.
+/// Ephemeral turn lifecycle and public display updates, never tool calls.
 package enum SkydiveCodexPreview: Equatable, Sendable {
+    case readyForSpeech
     case thinking(String)
     case reply(String)
 }
@@ -172,6 +188,9 @@ package enum SkydiveOutcome: Codable, Sendable, Equatable {
     /// Text echo stopped or the native postcondition failed. Counts are UTF-16 units.
     /// A missing confirmed count means the editor returned a different value.
     case partialInput(confirmed: Int?, requested: Int)
+    /// The local player released the button after a known prefix. These are
+    /// posted paths, not verified effects. Recovery requires a bound observation.
+    case partialGesture(completed: Int, started: Int, total: Int)
     /// A fresh snapshot verified the requested text in the previously empty, same focused editor.
     /// The string is the ordinary controls summary, never the editor value.
     case inputObserved(String)

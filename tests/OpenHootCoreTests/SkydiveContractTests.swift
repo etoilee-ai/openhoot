@@ -219,6 +219,11 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertEqual(
             try tools.parse("desktop_batch", data: steps).arguments,
             try tools.parse("desktop_batch", data: native).arguments)
+        let bare = Data(#"{"commands_json":[["type","a:e1","a:e1"],["select","a:e2","e1"]]}"#.utf8)
+        let expected = Data(#"{"commands_json":[["type","@a:e1","a:e1"],["select","a:e2","e1"]]}"#.utf8)
+        XCTAssertEqual(
+            try tools.parse("desktop_batch", data: bare, references: ["@a:e1", "@b:e2"]).arguments,
+            try tools.parse("desktop_batch", data: expected).arguments)
         for invalid in [
             #"["type","@a:e1"]"#, #"["type","@a:e1",true]"#, #"["type",{"ref_id":"@a:e1"},"more"]"#,
             #"["select","@a:e1",{}]"#, #"["type",{"ref_id":"@a:e1","other":"private"}]"#,
@@ -283,7 +288,7 @@ final class SkydiveContractTests: XCTestCase {
         let start = try JSONEncoder().encode(SkydiveRequest.start(id))
         guard
             case .prepare(_, _, false, false, .low, nil, nil) = try decoder.decode(SkydiveRequest.self, from: prepare),
-            case .start(_, _, false, false, false, .low, nil, nil) = try decoder.decode(
+            case .start(_, _, false, false, false, .low, nil, nil, nil) = try decoder.decode(
                 SkydiveRequest.self, from: start)
         else { return XCTFail("Default effort must be low, without any implicit screenshot sharing.") }
         let unknown = Data(#"{"prepare":{"_0":"\#(id)","effort":"unknown"}}"#.utf8)
@@ -338,6 +343,7 @@ final class SkydiveContractTests: XCTestCase {
             .reply(session, command: turn, call: call, result: .verified("Notes")),
             .reply(session, command: turn, call: call, result: .focusOnly("Focus requested")),
             .reply(session, command: turn, call: call, result: .partialInput(confirmed: 3, requested: 5)),
+            .reply(session, command: turn, call: call, result: .partialGesture(completed: 1, started: 2, total: 3)),
             .reply(session, command: turn, call: call, result: .inputObserved("@abc:e2 textfield")),
             .reply(session, command: turn, call: call, result: .delivered("Dispatched")),
             .reply(session, command: turn, call: call, result: .retryableObservation("No match")),

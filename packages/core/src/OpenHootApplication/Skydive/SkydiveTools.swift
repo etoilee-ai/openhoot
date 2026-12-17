@@ -42,10 +42,11 @@ struct SkydiveTools: Sendable {
             + String(signature.prefix(640))
     }
 
-    func parse(_ name: String, data: Data) throws -> SkydiveAction {
+    func parse(_ name: String, data: Data, references: Set<String> = []) throws -> SkydiveAction {
         guard let catalog, name.hasPrefix("desktop_") else { throw Invalid.tool }
         let input = try nativeInput(name, data: data)
-        guard let wire = catalog.wireArguments(name, arguments: input.arguments) else { throw Invalid.arguments }
+        guard let wire = catalog.wireArguments(name, arguments: input.arguments, references: references)
+        else { throw Invalid.arguments }
         var action = SkydiveAction(target: name, arguments: wire)
         action.frameID = input.frameID
         return action

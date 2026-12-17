@@ -6,6 +6,8 @@ package struct SpeechToken: Equatable, Sendable {
     /// A local dictation turn. Draft turns are delivered together and may be replaced.
     package let isDictationParagraph: Bool
     package let isFinal: Bool
+    /// A short acoustic pause, before the recognizer has sealed its current draft.
+    package let isSpeechPause: Bool
     package let speaker: String?
     package let startMS: Double?
     package let endMS: Double?
@@ -13,11 +15,13 @@ package struct SpeechToken: Equatable, Sendable {
     package let utteranceRangeMS: Range<Double>?
     package init(
         text: String, isFinal: Bool, speaker: String? = nil, startMS: Double? = nil,
-        endMS: Double? = nil, utteranceRangeMS: Range<Double>? = nil, isDictationParagraph: Bool = false
+        endMS: Double? = nil, utteranceRangeMS: Range<Double>? = nil, isDictationParagraph: Bool = false,
+        isSpeechPause: Bool = false
     ) {
         self.text = text
         self.isDictationParagraph = isDictationParagraph
         self.isFinal = isFinal
+        self.isSpeechPause = isSpeechPause
         self.speaker = speaker
         self.startMS = startMS
         self.endMS = endMS

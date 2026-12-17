@@ -50,7 +50,7 @@ final class SkydivePerception {
             .filter { $0.isLetter || $0.isNumber }
     }
 
-    func prepare(_ draft: String, at now: ContinuousClock.Instant = .now) {
+    func prepare(_ draft: String, at now: ContinuousClock.Instant = .now, refreshLead: Duration = .zero) {
         if draft.isEmpty {
             snapshot = nil
             requestedSnapshot = false
@@ -64,7 +64,7 @@ final class SkydivePerception {
             prepared = (words.hashValue, matches(words))
             // A longer utterance can outlive a successful read. Only new words
             // naming a nearby control can refresh it, never a timer or heartbeat.
-            if let snapshot, snapshot.text != nil, snapshot.expires <= now, !candidateRoles.isEmpty {
+            if let snapshot, snapshot.text != nil, snapshot.expires <= now + refreshLead, !candidateRoles.isEmpty {
                 self.snapshot = nil
                 requestedSnapshot = false
             }
@@ -93,6 +93,27 @@ final class SkydivePerception {
             !consumeMatches(for: request).isEmpty
         else { return nil }
         return snapshot
+    }
+
+    var draftSnapshot: Snapshot? {
+        guard let snapshot, snapshot.text != nil, snapshot.expires > .now,
+            snapshot.surface == current, !candidateRoles.isEmpty
+        else { return nil }
+        return snapshot
+    }
+
+    /// A short command or a completed final clause naming a control can
+    /// precede the acoustic pause. Never use normalized words for adoption.
+    func endsInControl(_ draft: String) -> Bool {
+        let clause = draft.trimmingCharacters(in: .punctuationCharacters)
+        let sealed = draft.last.map { ".。!?！？".contains($0) } == true
+        let short =
+            !clause.contains(where: \.isPunctuation)
+            && clause.split(whereSeparator: \.isWhitespace).count <= 6
+            && clause.unicodeScalars.filter({ $0.properties.isIdeographic }).count <= 10
+        guard !candidateRoles.isEmpty, short || sealed else { return false }
+        let words = Self.normalize(draft)
+        return labels.contains { words.hasSuffix($0.0) && words != $0.0 }
     }
 
     private func matches(_ words: String) -> [String] {

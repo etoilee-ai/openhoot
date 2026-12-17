@@ -212,8 +212,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             observer,
             description: L10n.text(
-                "说话时在本机预读控件，指令定稿并匹配后将控件列表交给主模型。另一个只读 Codex 会话分析应用、窗口、焦点和附近控件的辅助功能文本。只有共享预览时，它才会收到转写完成的指令和主模型收到的同一张工作区裁剪图。它不会额外截图或接收音频，会额外消耗 Codex 额度。",
-                "Skydive reads controls locally as you speak and shares the list with the main model when your final command matches. A second read-only Codex thread analyzes Accessibility text for the app, window, focus and nearby controls. Only when a preview is shared can it receive the finalized command and the same cropped workspace preview as the main model. It takes no extra screenshots, receives no audio and uses extra Codex quota."
+                "说话时在本机预读控件，指令定稿并匹配后交给主模型。Codex 分析应用、窗口、焦点和附近控件的辅助功能文本。另一个只读会话可同时核对结果。只有共享预览时，它才会收到转写完成的指令和主模型收到的同一张工作区裁剪图。两项观察都不会额外截图或接收音频，会消耗额外 Codex 额度。",
+                "Skydive reads controls locally as you speak and shares the list with the main model when your final command matches. Codex analyzes Accessibility text for the app, window, focus and nearby controls. A separate read-only thread can check results in parallel. Only when a preview is shared can it receive the finalized command and the same cropped workspace preview as the main model. Each observer takes no extra screenshots, receives no audio and uses extra Codex quota."
             )
         ) {
             Toggle(
@@ -221,6 +221,22 @@ struct SkydiveVisionControls: View {
                 isOn: Binding(get: { session.usesCodexObserver }, set: { session.setCodexObserverEnabled($0) })
             )
             .labelsHidden().toggleStyle(MainSwitchStyle()).accessibilityIdentifier("skydive.codex.observer")
+        }
+        SettingsDivider()
+        let speculation = L10n.text("说话时提前推理", "Plan while I speak")
+        SettingsControlRow(
+            speculation,
+            description: L10n.text(
+                "需开启并行观察。Skydive 可将未定稿的语音文字、近期对话、应用名和匹配的控件发给只读 Codex，提前规划第一步。只有最终指令和当前窗口都匹配，才会执行。会额外消耗 Codex 额度。更改设置会停止监听。",
+                "Requires parallel observation. A read-only Codex session can use unfinished speech transcripts, recent dialogue, the app name and matching controls to plan the first step. Skydive acts only if the final command and window match. Uses extra Codex quota. Changes stop listening."
+            )
+        ) {
+            Toggle(
+                speculation,
+                isOn: Binding(get: { session.usesCodexSpeculation }, set: { session.setCodexSpeculationEnabled($0) })
+            )
+            .labelsHidden().toggleStyle(MainSwitchStyle()).disabled(!session.usesCodexObserver)
+            .accessibilityIdentifier("skydive.codex.speculation")
         }
     }
 }
@@ -326,8 +342,8 @@ struct SkydiveListeningControls: View {
 
     private var description: String {
         L10n.text(
-            "语音由本机 Qwen3-ASR 识别。Codex 会收到指令、相关对话、前台应用信息和工具结果。监听时，Codex 拥有最高权限（YOLO），可以直接操作电脑、发送消息、运行 Shell 命令和联网搜索，无需确认。按 Esc 可中断。",
-            "Qwen3-ASR recognizes speech on this Mac. Codex receives commands, relevant dialogue, foreground app context and tool results. While listening, Codex has full access (YOLO) to control your Mac, send messages, run Shell commands and search the web without confirmation. Press Esc to interrupt."
+            "语音由本机 Qwen3-ASR 识别。Codex 会收到指令、相关对话、前台应用信息和工具结果。默认开启「说话时提前推理」，会向 Codex 发送未定稿的文字。监听时，Codex 拥有最高权限（YOLO），可以直接操作电脑、发送消息、运行 Shell 命令和联网搜索，无需确认。按 Esc 可中断。",
+            "Qwen3-ASR recognizes speech on this Mac. Codex receives commands, relevant dialogue, foreground app context and tool results. Plan while I speak is on by default and sends draft text to Codex. While listening, Codex has full access (YOLO) to control your Mac, send messages, run Shell commands and search the web without confirmation. Press Esc to interrupt."
         )
     }
 

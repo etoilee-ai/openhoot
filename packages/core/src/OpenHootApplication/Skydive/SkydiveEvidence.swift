@@ -33,18 +33,32 @@ struct SkydiveEvidence {
 
     func label(for reference: String) -> String? { controls[reference] }
 
-    /// Only refresh a control the model saw on this surface. A batch ending
-    /// in its own observation already has a result, even if that read failed.
+    /// A batch stopped before dispatch never reached its own final read. If
+    /// it used a superseded reference, return fresh controls with the refusal.
     func needsControlRead(_ action: SkydiveAction, result: SkydiveOutcome, on id: UUID?) -> Bool {
         guard let id, id == surface, !controls.isEmpty, !SkydiveProgress.isRead(action),
             let data = action.arguments
         else { return false }
+        typealias Object = [String: Any]
+        var refusedControl: Int?
         switch result {
-        case .delivered: break
-        case .retryableObservation where action.target != "desktop_batch": break
+        case .retryableObservation(let reason)
+        where reason.hasPrefix("STALE_REF ") || reason.hasPrefix("SNAPSHOT_NOT_FOUND "):
+            return true
+        case .delivered(let text), .retryableObservation(let text):
+            if action.target == "desktop_batch" {
+                let report = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object
+                guard report?["controls"] == nil else { return false }
+                switch (result, report?["status"] as? String) {
+                case (.delivered, "partial"), (.retryableObservation, "failed"):
+                    guard let index = report?["refused_control_index"] as? Int else { return false }
+                    refusedControl = index
+                case (.delivered, "dispatched"), (.delivered, nil): break
+                default: return false
+                }
+            }
         default: return false
         }
-        typealias Object = [String: Any]
         guard let fields = try? JSONSerialization.jsonObject(with: data) as? Object else { return false }
         func known(_ args: Object?) -> Bool {
             guard let ref = args?["ref_id"] as? String else { return false }
@@ -52,11 +66,20 @@ struct SkydiveEvidence {
         }
         guard action.target == "desktop_batch" else { return known(fields) }
         guard let wire = fields["commands_json"] as? String,
-            let steps = try? JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [Object],
-            let last = steps.last?["command"] as? String,
+            let steps = try? JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [Object]
+        else { return false }
+        if let refusedControl {
+            return steps.indices.contains(refusedControl) && known(steps[refusedControl]["args"] as? Object)
+        }
+        guard let last = steps.last?["command"] as? String,
             !SkydiveAction.readOnlyTools.contains("desktop_" + last.replacingOccurrences(of: "-", with: "_"))
         else { return false }
         return steps.contains { known($0["args"] as? Object) }
+    }
+
+    func references(on id: UUID?) -> Set<String> {
+        guard let id, id == surface else { return [] }
+        return Set(controls.keys)
     }
 
     private mutating func indexControls(_ text: String) {
@@ -110,6 +133,9 @@ struct SkydiveEvidence {
         case .focusOnly(let text):
             status = "focus requested, no physical input"
             detail = text
+        case .partialGesture(let completed, let started, let total):
+            status = "interrupted, \(completed)/\(total) paths posted in full, \(started) started"
+            detail = ""
         case .partialInput(let confirmed, let requested):
             status =
                 confirmed.map { "typing stopped, \($0)/\(requested) UTF-16 units confirmed" }

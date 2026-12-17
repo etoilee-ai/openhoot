@@ -27,7 +27,41 @@ final class SkydiveProgressTests: XCTestCase {
             let batch = SkydiveAction(
                 target: "desktop_batch", arguments: try JSONEncoder().encode(["commands_json": wire]))
             XCTAssertEqual(evidence.needsControlRead(batch, result: dispatched, on: scope.id), last == "click")
+            let stale = SkydiveOutcome.retryableObservation("STALE_REF Read the window again.")
+            XCTAssertTrue(evidence.needsControlRead(batch, result: stale, on: scope.id))
+            XCTAssertFalse(evidence.needsControlRead(batch, result: stale, on: UUID()))
+            XCTAssertFalse(
+                evidence.needsControlRead(batch, result: .retryableObservation("Invalid steps"), on: scope.id))
         }
+    }
+
+    func testStoppedBatchUsesTheActualRefusalInsteadOfItsPlannedFinalRead() throws {
+        let scope = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
+        let wire = #"[{"command":"click","args":{"ref_id":"@s1:e7"}},{"command":"snapshot"}]"#
+        let batch = SkydiveAction(target: "desktop_batch", arguments: try JSONEncoder().encode(["commands_json": wire]))
+        var progress = SkydiveProgress()
+        _ = progress.record(snapshot, result: .verified("@s1:e7 button Expand"), context: scope)
+        let failed = SkydiveOutcome.retryableObservation(#"{"status":"failed","refused_control_index":0}"#)
+        XCTAssertTrue(progress.evidence.needsControlRead(batch, result: failed, on: scope.id))
+        XCTAssertFalse(progress.evidence.needsControlRead(batch, result: failed, on: UUID()))
+        for receipt in [
+            SkydiveOutcome.delivered(#"{"status":"partial"}"#),
+            .delivered(#"{"status":"partial","refused_control_index":1}"#),
+            .delivered(#"{"status":"partial","refused_control_index":0,"controls":"@s2:e8 button Next"}"#),
+            .uncertain(#"{"status":"partial","refused_control_index":0}"#),
+        ] {
+            XCTAssertFalse(progress.evidence.needsControlRead(batch, result: receipt, on: scope.id))
+        }
+        let partial = SkydiveOutcome.delivered(#"{"status":"partial","refused_control_index":0}"#)
+        XCTAssertTrue(progress.evidence.needsControlRead(batch, result: partial, on: scope.id))
+        XCTAssertNil(progress.refusal(batch))
+        _ = progress.record(batch, result: partial, context: scope)
+        XCTAssertTrue(progress.needsObservation)
+        _ = progress.record(snapshot, result: .verified("@s2:e8 button Next"), context: scope)
+        XCTAssertFalse(progress.needsObservation)
+        XCTAssertTrue(progress.needsResultCheck)
+        XCTAssertNotNil(progress.refusal(batch))
+        XCTAssertNil(progress.refusal(next))
     }
 
     func testOnlyNewResultEvidenceCanSettleAReviewAndNoReviewCanReleaseAnUncertainWrite() {
@@ -75,6 +109,34 @@ final class SkydiveProgressTests: XCTestCase {
             XCTAssertNotNil(progress.refusal(fresh, context: focus.id))
             XCTAssertNotNil(progress.refusal(batch, context: focus.id))
             XCTAssertNil(progress.refusal(fresh, context: UUID()))
+        }
+    }
+
+    func testReleasedGestureRequiresBoundReadAndRejectsRepackedStartedPaths() throws {
+        let focus = SkydiveScreenContext(id: UUID(), app: "Fixture", focus: "group")
+        let bound = SkydiveAction(target: "desktop_snapshot", focusID: focus.id)
+        func drag(_ indices: [Int], duration: Int = 30) throws -> SkydiveAction {
+            let arguments = try JSONSerialization.data(
+                withJSONObject: [
+                    "paths": indices.map { [[$0, 5], [$0, 10]] }, "duration": duration,
+                ] as [String: Any])
+            return .init(target: "desktop_drag", arguments: arguments)
+        }
+        let all = try drag([1, 2, 3])
+        let partial = SkydiveOutcome.partialGesture(completed: 1, started: 2, total: 3)
+        for result in [partial, .uncertain("Transport failed"), .partialGesture(completed: 1, started: 3, total: 3)] {
+            var progress = SkydiveProgress()
+            XCTAssertNil(progress.refusal(all, context: focus.id))
+            _ = progress.record(all, result: result, context: focus, inputFocus: focus.id)
+            _ = progress.record(snapshot, result: .verified("Window"), context: focus)
+            _ = progress.record(bound, result: .verified("Window"), context: .init(id: UUID(), app: "Fixture"))
+            _ = progress.record(bound, result: .verified(""), context: focus)
+            XCTAssertNotNil(try progress.refusal(drag([3]), context: focus.id))
+            _ = progress.record(bound, result: .verified("@new:e1 group"), context: focus)
+            XCTAssertTrue(progress.needsResultCheck || progress.readOnly)
+            XCTAssertNotNil(try progress.refusal(drag([1, 2, 3], duration: 90), context: focus.id))
+            XCTAssertNotNil(try progress.refusal(drag([2]), context: focus.id))
+            XCTAssertEqual(try progress.refusal(drag([3]), context: focus.id) == nil, result == partial)
         }
     }
 

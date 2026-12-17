@@ -1,7 +1,7 @@
 import Foundation
 import OpenHootContracts
 
-/// One changing surface, one outstanding observation. Intermediate surfaces are superseded.
+/// Window descriptions and visual checks run independently. Each keeps just the newest pending input.
 /// Keep the main request independent of the optional observer, including during connection faults.
 @MainActor
 final class SkydiveObservation {
@@ -9,8 +9,10 @@ final class SkydiveObservation {
     private let read: Reader
     private let settle: Duration
     private let minimumInterval: Duration
-    private var next = ContinuousClock.Instant.now
-    private var worker: Task<Void, Never>?
+    private var nextSurface = ContinuousClock.Instant.now
+    private var nextReview = ContinuousClock.Instant.now
+    private var surfaceWorker: Task<Void, Never>?
+    private var reviewWorker: Task<Void, Never>?
     private var debouncingSurface = false
     private var preparingRoles: [String]?
     private var surface: SkydiveScreenContext?
@@ -81,10 +83,13 @@ final class SkydiveObservation {
     }
 
     func reset() {
-        worker?.cancel()
-        worker = nil
+        surfaceWorker?.cancel()
+        surfaceWorker = nil
+        reviewWorker?.cancel()
+        reviewWorker = nil
         debouncingSurface = false
-        next = .now
+        nextSurface = .now
+        nextReview = .now
         goal = nil
         criterion = nil
         update(nil)
@@ -112,21 +117,25 @@ final class SkydiveObservation {
         published = nil
         // A queued or in-flight image must never be associated with a different surface.
         goal = nil
-        schedule()
+        scheduleSurface()
     }
 
-    /// Speech can advance a pending surface read. It never supplies words, queues
-    /// another read for the same revision or takes a slot from a visual check.
+    /// Advance a pending surface read without supplying any words to the observer.
     func speechStarted(matching roles: [String] = []) {
         // The desktop publishes focus before scanning controls. Let the first
-        // labels arrive before spending the shared observation slot early.
+        // labels arrive before starting an early surface read.
         guard let surface, surface.controlRoles != nil || !surface.controls.isEmpty, freshUntil > .now,
-            interpreted != revision, goal == nil
+            interpreted != revision
         else { return }
         let first = preparingRoles == nil
         preparingRoles = roles.filter { SkydivePerception.allowedRoles.contains($0) }
         guard first else { return }
-        expedite()
+        if debouncingSurface {
+            surfaceWorker?.cancel()
+            surfaceWorker = nil
+            debouncingSurface = false
+        }
+        scheduleSurface()
     }
 
     /// Reuse only a crop already approved for the main thread. Keep at most the latest
@@ -144,20 +153,11 @@ final class SkydiveObservation {
         if let goal, goal.objective == objective, goal.fingerprint == fingerprint { return }
         if criterion?.objective != objective { criterion = nil }
         goal = Goal(objective: objective, fingerprint: fingerprint, preview: preview)
-        expedite()
-    }
-
-    /// Skip only the settling delay. Never interrupt an in-flight request or
-    /// bypass the rate limit shared by passive reads and visual checks.
-    private func expedite() {
-        if debouncingSurface {
-            worker?.cancel()
-            worker = nil
-            debouncingSurface = false
+        guard reviewWorker == nil else { return }
+        reviewWorker = Task(priority: .utility) { [weak self] in
+            await self?.reviewLatest()
         }
-        schedule()
     }
-
     /// A read can carry the assessment once without consuming the final check.
     func takeCriteria(turn: UUID) -> String? {
         guard freshUntil > .now, goal?.objective.turn == turn, let value = goal?.assessment,
@@ -195,10 +195,10 @@ final class SkydiveObservation {
         if !keepingCriterion, criterion?.objective.turn == turn { criterion = nil }
     }
 
-    private func schedule() {
-        guard surface != nil, worker == nil else { return }
-        worker = Task(priority: .utility) { [weak self] in
-            await self?.drain()
+    private func scheduleSurface() {
+        guard surface != nil, surfaceWorker == nil else { return }
+        surfaceWorker = Task(priority: .utility) { [weak self] in
+            await self?.describeLatest()
         }
     }
 
@@ -206,66 +206,69 @@ final class SkydiveObservation {
         let description: String
     }
 
-    private func drain() async {
-        defer { if !Task.isCancelled { worker = nil } }
-        while !Task.isCancelled, surface != nil {
+    private func describeLatest() async {
+        defer {
+            if !Task.isCancelled {
+                surfaceWorker = nil
+                debouncingSurface = false
+            }
+        }
+        while !Task.isCancelled, surface != nil, interpreted != revision {
             let generation = revision
-            let awaitingSurface = goal?.preview == nil
-            guard !awaitingSurface || interpreted != generation else { return }
             do {
-                let due = awaitingSurface && preparingRoles == nil ? max(.now + settle, next) : next
-                debouncingSurface = due > next
+                let due = preparingRoles == nil ? max(.now + settle, nextSurface) : nextSurface
+                debouncingSurface = due > nextSurface
                 try await Task.sleep(until: due, clock: .continuous)
                 try Task.checkCancellation()
                 debouncingSurface = false
                 guard freshUntil > .now, let current = surface else { return }
-                // A finalized goal can arrive while the shared rate limit is in effect.
-                // Pick the latest eligible work only when this slot becomes available.
-                let target = goal?.preview == nil ? nil : goal?.generation
+                guard generation == revision else { continue }
+                interpreted = generation
+                guard let input = Self.observation(current, summary: nil, preparing: preparingRoles) else { return }
+                nextSurface = .now + minimumInterval
+                let output = try await read(input, nil)
+                guard !Task.isCancelled, generation == revision, freshUntil > .now else { continue }
+                let parsed = try JSONDecoder().decode(Description.self, from: Data(output.utf8))
+                let text = parsed.description.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, text.count <= 320, !text.utf8.contains(0) { summary = text }
+            } catch {
+                if Task.isCancelled { return }
+            }
+        }
+    }
+
+    /// A busy window reader must never hold up a review. Recheck eligibility
+    /// after the rate limit, then consume this preview exactly once.
+    private func reviewLatest() async {
+        defer { if !Task.isCancelled { reviewWorker = nil } }
+        while !Task.isCancelled, goal?.preview != nil {
+            do {
+                try await Task.sleep(until: nextReview, clock: .continuous)
+                try Task.checkCancellation()
+                guard freshUntil > .now, surface != nil, let target = goal?.generation,
+                    let objective = goal?.objective, let preview = goal?.preview
+                else { return }
+                goal?.preview = nil
+                goal?.review = AsyncStream<Void>.makeStream()
                 defer {
-                    if let target, target == goal?.generation {
+                    if target == goal?.generation {
                         goal?.review?.continuation.finish()
                         goal?.review = nil
                     }
                 }
-                let input: String
-                let preview = goal?.preview
-                if let objective = goal?.objective, preview != nil {
-                    goal?.preview = nil
-                    var content: [String: Any] = ["finalizedRequest": objective.request]
-                    if !objective.corrections.isEmpty {
-                        content["laterInstructions"] = objective.corrections
-                    }
-                    content["priorCriterion"] = criterion?.text
-                    let payload = try JSONSerialization.data(withJSONObject: content, options: [.sortedKeys])
-                    input = String(decoding: payload, as: UTF8.self)
-                    goal?.review = AsyncStream<Void>.makeStream()
-                } else {
-                    guard awaitingSurface, generation == revision else { continue }
-                    interpreted = generation
-                    guard let view = Self.observation(current, summary: nil, preparing: preparingRoles) else { return }
-                    input = view
-                }
-                next = .now + minimumInterval
-                let output = try await read(input, preview)
-                try Task.checkCancellation()
-                if let target {
-                    guard target == goal?.generation, freshUntil > .now, let objective = goal?.objective,
-                        let result = try Assessment.parse(output)
-                    else { continue }
-                    // Keep only the original standard across operations. A later preview can
-                    // change the verdict, but never lower the bar or supply an instruction.
-                    if criterion == nil, !result.criterion.isEmpty { criterion = (objective, result.criterion) }
-                    goal?.assessment = result
-                } else if generation == revision, freshUntil > .now {
-                    let parsed = try JSONDecoder().decode(Description.self, from: Data(output.utf8))
-                    let text = parsed.description.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty, text.count <= 320, !text.utf8.contains(0) {
-                        summary = text
-                    }
-                }
+                var content: [String: Any] = ["finalizedRequest": objective.request]
+                if !objective.corrections.isEmpty { content["laterInstructions"] = objective.corrections }
+                content["priorCriterion"] = criterion?.text
+                let payload = try JSONSerialization.data(withJSONObject: content, options: [.sortedKeys])
+                nextReview = .now + minimumInterval
+                let output = try await read(String(decoding: payload, as: UTF8.self), preview)
+                guard !Task.isCancelled, target == goal?.generation, freshUntil > .now,
+                    let result = try Assessment.parse(output)
+                else { continue }
+                // Keep the original standard across actions, even as the verdict changes.
+                if criterion == nil, !result.criterion.isEmpty { criterion = (objective, result.criterion) }
+                goal?.assessment = result
             } catch {
-                // One failed interpretation never starts a retry loop or cancels the user's turn.
                 if Task.isCancelled { return }
             }
         }

@@ -84,6 +84,7 @@ extension SkydiveDesktopServer {
         var unverified = false
         var uncertain = false
         var notDelivered = false
+        var refusedControl: Int?
         var results = [[Any]]()
         var observations = [String: Object]()
         for (index, entry) in entries.enumerated() {
@@ -131,7 +132,22 @@ extension SkydiveDesktopServer {
                 if name == "wait" { report["failed_condition_index"] = index }
                 guard let code = fields?["code"] as? String, code.wholeMatch(of: #/[A-Z][A-Z_0-9]{0,31}/#) != nil
                 else { return invalid }
-                result.append(code)
+                // A refused control can stop the batch before its planned read.
+                // Preserve the failed step, never substitute a new input for it.
+                if failed == 1, !read, execution == "completed", delivery == "not_delivered",
+                    disposition?["retry"] as? String == "safe", let fields,
+                    let refusal = MCPRefusal(failure: fields), refusal.canReviseProposal(batch: true)
+                {
+                    refusedControl = index
+                }
+                if execution == "completed", let fields, MCPRefusal.isProtectedShortcut(entry, failure: fields) {
+                    // Annotate only this step. Earlier input may already have
+                    // landed, so never convert the whole batch to a refusal.
+                    result.append(MCPRefusal.shortcutBlocked.rawValue)
+                    report["shortcut_policy"] = MCPRefusal.shortcutBlocked.message
+                } else {
+                    result.append(code)
+                }
             } else if read {
                 // Never include a whole AX tree, stale references, a typed value or an
                 // error message. Large early results must not hide later failures.
@@ -154,6 +170,9 @@ extension SkydiveDesktopServer {
             report["status"] = "uncertain"
         } else if partial {
             report["status"] = written ? "partial" : "failed"
+            if let refusedControl, refusedControl + 1 == completed {
+                report["refused_control_index"] = refusedControl
+            }
         } else {
             report["status"] = written ? "dispatched" : "no_write"
         }

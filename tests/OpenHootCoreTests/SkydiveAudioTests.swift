@@ -32,11 +32,14 @@ final class SkydiveAudioTests: XCTestCase {
         let pause = [Float](repeating: 0, count: 2)
         let samples = phrase + pause
         XCTAssertTrue(live.accept(samples, through: samples.count * frame).isEmpty)
+        XCTAssertTrue(live.approachingEndpoint)
         let one = live.accept([0], through: 15 * frame)
+        XCTAssertFalse(live.approachingEndpoint)
         XCTAssertEqual(one, [.window(0..<15 * frame), .utteranceEnded(0..<12 * frame)])
         let two = live.accept(samples + [0], through: 30 * frame)
         XCTAssertEqual(two, [.window(15 * frame..<30 * frame), .utteranceEnded(15 * frame..<27 * frame)])
         XCTAssertTrue(original.accept(samples + [0], through: 15 * frame).isEmpty)
+        XCTAssertFalse(original.approachingEndpoint)
     }
 
     func testAFalseStartAndAShortHesitationKeepTheTurnOpen() {

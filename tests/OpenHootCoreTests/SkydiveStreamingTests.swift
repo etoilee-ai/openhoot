@@ -139,8 +139,10 @@ final class SkydiveStreamingTests: XCTestCase {
         defer { client.close() }
         var previews = [String]()
         var summaries = [String]()
+        var readyCount = 0
         client.reportPreview = {
             switch $0 {
+            case .readyForSpeech: readyCount += 1
             case .reply(let text): previews.append(text)
             case .thinking(let text): summaries.append(text)
             }
@@ -164,6 +166,7 @@ final class SkydiveStreamingTests: XCTestCase {
         let answer = try await pending.value
         XCTAssertEqual(answer, final)
         XCTAssertEqual(previews, ["Working", "Working now"])
+        XCTAssertEqual(readyCount, 1)
         XCTAssertEqual(summaries, ["Checking", ""])
         let after = try await client.steerSkydive("late")
         XCTAssertFalse(after)

@@ -147,7 +147,7 @@ struct SkydiveGesturePlayerTests {
                 await SkydiveGesturePlayer.play([[a, b]], durationMS: 0, bounds: bounds, driver: sink.driver)
             }
             let outcome = await task.value
-            #expect(outcome == .interrupted(0))
+            #expect(outcome == .interrupted(completed: 0, started: 1))
             #expect(sink.positions(.leftMouseDown) == [a])
             #expect(sink.positions(.leftMouseDragged).isEmpty)
             #expect(sink.positions(.leftMouseUp) == [a])
@@ -178,17 +178,28 @@ struct SkydiveGesturePlayerTests {
         }
         let result = await SkydiveGesturePlayer.play(
             [[a, b], [b, c, a], [c, b]], durationMS: 0, bounds: bounds, driver: sink.driver)
-        #expect(result == .interrupted(1))
+        #expect(result == .interrupted(completed: 1, started: 2))
         #expect(sink.positions(.leftMouseDown) == [a, b])
         #expect(sink.positions(.leftMouseDragged) == [b, c])
         #expect(sink.positions(.leftMouseUp) == [b, c])
+    }
+
+    @Test func failureBetweenPathsDoesNotConsumeTheNextPress() async {
+        let sink = Sink()
+        sink.accepts = { [weak sink] type in
+            type != .leftMouseDown || sink?.positions(.leftMouseDown).isEmpty == true
+        }
+        let result = await SkydiveGesturePlayer.play(
+            [[a, b], [b, c]], durationMS: 0, bounds: bounds, driver: sink.driver)
+        #expect(result == .interrupted(completed: 1, started: 1))
+        #expect(sink.positions(.leftMouseUp) == [b])
     }
 
     @Test func failedDragEventReleasesEvenBeforeAnyMotion() async {
         let sink = Sink()
         sink.accepts = { $0 != .leftMouseDragged }
         let result = await SkydiveGesturePlayer.play([[a, b, c]], durationMS: nil, bounds: bounds, driver: sink.driver)
-        #expect(result == .interrupted(0))
+        #expect(result == .interrupted(completed: 0, started: 1))
         #expect(sink.positions(.leftMouseUp) == [a])
         #expect(sink.events.last?.type == .leftMouseUp)
     }
@@ -203,7 +214,7 @@ struct SkydiveGesturePlayerTests {
             await SkydiveGesturePlayer.play([[a, b, c]], durationMS: nil, bounds: bounds, driver: sink.driver)
         }
         let result = await task.value
-        #expect(result == .interrupted(0))
+        #expect(result == .interrupted(completed: 0, started: 1))
         #expect(sink.positions(.leftMouseDragged).isEmpty)
         #expect(sink.positions(.leftMouseUp) == [a])
     }

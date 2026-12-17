@@ -273,6 +273,7 @@ enum MCPTypingFailure: Error {
 /// Only throw this type when the server explicitly reports non-delivery.
 enum MCPRefusal: String, Error {
     case policy = "POLICY_DENIED"
+    case shortcutBlocked = "SHORTCUT_BLOCKED"
     case missingApp = "APP_NOT_FOUND"
     case permission = "PERM_DENIED"
     case missingElement = "ELEMENT_NOT_FOUND"
@@ -296,9 +297,9 @@ enum MCPRefusal: String, Error {
     case targetActionUnsupported = "TARGET_ACTION_UNSUPPORTED"
 
     init?(failure: [String: Any]) {
-        // TARGET_* are local diagnoses, never authoritative wire error codes.
+        // Local diagnoses are never authoritative wire error codes.
         guard let code = failure["code"] as? String, !code.hasPrefix("TARGET_"),
-            let reason = Self(rawValue: code), reason != .unreadable
+            let reason = Self(rawValue: code), reason != .unreadable, reason != .shortcutBlocked
         else { return nil }
         let details = failure["details"] as? [String: Any]
         // v1.4.1 reports an incomplete locator walk as TIMEOUT even when it finished quickly.
@@ -309,6 +310,21 @@ enum MCPRefusal: String, Error {
             self = details.flatMap(Self.targetFailure) ?? reason
         default: self = reason
         }
+    }
+
+    /// v1.4.1 rejects protected chords before targeting or focusing an app.
+    /// Recognize only that refusal, never a general policy or permission denial.
+    /// The native message contains the key combo and must not be returned.
+    static func isProtectedShortcut(_ body: [String: Any], failure: [String: Any]) -> Bool {
+        guard body["version"] as? String == "2.7", body["command"] as? String == "press", body["data"] == nil,
+            failure["code"] as? String == Self.policy.rawValue, failure["details"] == nil,
+            failure["suggestion"] as? String == "Pass --force only if the user asked for this key combo",
+            let recovery = failure["recovery"] as? [String: Any],
+            recovery["strategy"] as? String == "request_explicit_policy_then_retry_original",
+            let disposition = failure["disposition"] as? [String: Any],
+            disposition["delivery"] as? String == "not_delivered", disposition["retry"] as? String == "safe"
+        else { return false }
+        return true
     }
 
     /// Only use named checks and their outcomes. Reasons, suggestions and occluder labels can contain UI text.
@@ -352,6 +368,11 @@ enum MCPRefusal: String, Error {
         switch self {
         case .missingApp: L10n.text("agent-desktop 未找到该应用", "agent-desktop couldn’t find the app.")
         case .policy: L10n.text("agent-desktop 策略拒绝了这次操作", "agent-desktop blocked this action by policy.")
+        case .shortcutBlocked:
+            L10n.text(
+                "受保护的快捷键未发送。可在用户要求的范围内选择其他允许的操作。不要强制发送。",
+                "Protected shortcut not sent. Choose another allowed action within the user's requested scope. Do not force the shortcut."
+            )
         case .permission: L10n.text("macOS 拒绝了这次操作，请检查系统权限", "macOS denied the action. Check permissions.")
         case .missingElement: L10n.text("未找到匹配的控件", "No matching control was found.")
         case .missingWindow: L10n.text("未找到目标窗口", "No matching window was found.")
@@ -381,7 +402,8 @@ enum MCPRefusal: String, Error {
         case .invalidArguments, .missingApp, .missingWindow, .missingElement, .ambiguous,
             .staleRef, .missingSnapshot, .unsupported:
             true
-        case .actionFailed, .unresponsive, .timeout, .treeTooLarge, .unreadable, .targetOccluded, .targetHitUnknown,
+        case .shortcutBlocked, .actionFailed, .unresponsive, .timeout, .treeTooLarge, .unreadable, .targetOccluded,
+            .targetHitUnknown,
             .targetHidden, .targetUnstable, .targetDisabled, .targetNotEditable, .targetActionUnsupported:
             !batch
         case .permission, .policy: false
@@ -586,6 +608,14 @@ enum SkydiveMCPResponse {
                             reason == .timeout && disposition?["delivery"] as? String == "delivered_unverified"
                             && details?["kind"] as? String == "focus_verification" && noInput && !conflictingProgress
                         throw MCPUnconfirmedFailure(reason: reason, focusOnly: focusOnly)
+                    }
+                    if tool == "desktop_press", reason == .policy, arguments["force"] as? Bool != true,
+                        let combo = arguments["combo"] as? String, !combo.isEmpty,
+                        failure["message"] as? String
+                            == "Key combo '\(combo)' is blocked for safety; pass --force to override",
+                        MCPRefusal.isProtectedShortcut(body, failure: failure)
+                    {
+                        throw MCPRefusal.shortcutBlocked
                     }
                     // A conflicting delivery signal must never re-arm the input.
                     if reason.canReviseProposal(batch: false),

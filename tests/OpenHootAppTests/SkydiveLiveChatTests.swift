@@ -317,6 +317,55 @@ struct SkydiveLiveChatTests {
         #expect(session.currentSpeech === next)
     }
 
+    @Test func repeatedSpeechKeepsEachCommandsOwnArchivedRow() {
+        let session = SkydivePresentation()
+        let chat = session.chat
+        session.phase = .codex
+        chat.startArchive()
+        session.transcribed("Ignored")
+        session.transcribing("Se")
+        chat.reply("Earlier reply")
+        session.transcribed("Select")
+        session.transcribed("Select")
+        let first = UUID()
+        let second = UUID()
+        chat.commandID = first
+        session.associateSpeech("Select")
+        #expect(session.currentSpeech === chat.entries[1])
+        chat.commandID = second
+        session.associateSpeech("Select")
+        #expect(session.currentSpeech === chat.entries[3])
+        session.transcribed("Ignored")
+        session.interrupt(.escape)
+        session.transcribed("Ignored")
+        chat.commandID = second
+        session.associateSpeech("Ignored")
+        let rows = chat.finishArchive().filter { $0.kind == "user" }
+        #expect(rows.map(\.commandID) == [nil, first, second, nil, second])
+        for row in rows {
+            #expect((row.associatedOffsetMS == nil) == (row.commandID == nil))
+            if let assigned = row.associatedOffsetMS { #expect(assigned >= (row.endOffsetMS ?? 0)) }
+        }
+    }
+
+    @Test func continuousSpeechPrefersExactRowsAndAssociatesEachJoinedFragment() {
+        let session = SkydivePresentation()
+        session.phase = .codex
+        let chat = session.chat
+        let first = UUID()
+        let second = UUID()
+        session.transcribed("First\nSecond")
+        session.transcribed("Second")
+        session.transcribed("Third")
+        chat.commandID = first
+        session.associateSpeech("First\nSecond")
+        #expect(session.currentSpeech === chat.entries.first)
+        chat.commandID = second
+        session.associateSpeech("Second\nThird")
+        #expect(session.currentSpeech === chat.entries.last)
+        #expect(chat.entries.map(\.commandID) == [first, second, second])
+    }
+
     @Test func missedSpeechNeverBecomesACommandOrReplacesAStreamingAnswer() throws {
         let session = SkydivePresentation()
         session.phase = .codex

@@ -79,6 +79,14 @@ enum SkydiveUtterance {
         withoutFillers(text).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).isEmpty
     }
 
+    /// Quoted speech and attribution are not new desktop instructions.
+    /// A directive containing quoted text still starts with the directive.
+    static func isReportedSpeech(_ text: String) -> Bool {
+        let words = withoutFillers(text)
+        return words.contains(
+            #/^(?:(?:他|她|他们|她们|有人)(?:刚才|刚刚)?(?:说|问)|(?i:(?:he|she|they|someone)\s+(?:said|asked)\b))/#)
+    }
+
     /// Only a whole, unquoted interruption clears the conversation. A stop
     /// word inside a longer utterance is part of that utterance.
     static func isCancellation(_ text: String) -> Bool {

@@ -31,6 +31,25 @@ final class SkydiveCodexIntentTests: XCTestCase {
          "properties":{"app":{"type":"string"}},"required":["app"],"additionalProperties":false}}]
         """.utf8)
 
+    func testDraftDefinitionsKeepOnlyBoundFieldsWithoutNarrowingTheMainThread() throws {
+        let data = Data(
+            """
+            [{"name":"desktop_click","description":"Click","inputSchema":{"type":"object",
+            "properties":{"ref_id":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["ref_id"]}},
+            {"name":"desktop_press","description":"Press","inputSchema":{"type":"object",
+            "properties":{"combo":{"type":"string"}},"required":["combo"]}},
+            {"name":"desktop_batch","description":"Run","inputSchema":{"type":"object",
+            "properties":{"commands_json":{"type":"string"}},"required":["commands_json"]}}]
+            """.utf8)
+        let tools = try SkydiveNativeTools(SkydiveTools(catalog: data).plannerDefinitions)
+        let draft = String(
+            decoding: try JSONSerialization.data(withJSONObject: tools.proposalDefinitions), as: UTF8.self)
+        let full = String(decoding: try JSONSerialization.data(withJSONObject: tools.definitions), as: UTF8.self)
+        XCTAssertTrue(draft.contains("click(ref_id)"))
+        XCTAssertFalse(draft.contains("timeout_ms") || draft.contains("press"))
+        XCTAssertTrue(full.contains("timeout_ms") && full.contains("press(combo)"))
+    }
+
     func testBundledModelProfileRetainsShellAndWebSearchButDropsUnrelatedTools() throws {
         let data = Data(
             #"{"models":[{"slug":"other","shell_type":"disabled"},{"slug":"sample","shell_type":"unified_exec","use_responses_lite":true,"web_search_tool_type":"text_and_image","tool_mode":"code_mode_only","apply_patch_tool_type":"freeform","experimental_supported_tools":["clock"],"supports_search_tool":true,"context_window":8192,"input_modalities":["text","image"]}]}"#
@@ -254,6 +273,18 @@ final class SkydiveCodexIntentTests: XCTestCase {
         let call = try XCTUnwrap(bridge.waiting)
         XCTAssertEqual(call.name, "desktop_list_notifications")
         XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: call.arguments), ["app": "Example"])
+        XCTAssertFalse(bridge.hasQueuedSnapshot(after: call.token))
+        for (index, args) in [["app": "Other"], [:]].enumerated() {
+            let params: Object = [
+                "threadId": "main", "turnId": "turn", "callId": "read\(index)",
+                "tool": "desktop_snapshot", "arguments": args,
+            ]
+            try bridge.receive(["id": 6 + index, "params": params], thread: "main", turn: "turn")
+        }
+        XCTAssertFalse(bridge.hasQueuedSnapshot(after: call.token))
+        _ = try bridge.resume(token: call.token, name: call.name, value: "OK", failed: false, workspace: nil)
+        XCTAssertFalse(bridge.hasQueuedSnapshot(after: call.token))
+        XCTAssertTrue(bridge.hasQueuedSnapshot(after: try XCTUnwrap(bridge.waiting).token))
     }
 
     func testSkydiveAppliesFullAccessWithoutApprovalToTheThreadAndTurn() async throws {
@@ -310,14 +341,108 @@ final class SkydiveCodexIntentTests: XCTestCase {
     private let started = #"{"method":"turn/started","params":{"threadId":"test","turn":{"id":"run0"}}}"#
 
     private func nativeCall(
-        _ id: Int, key: String, name: String = "desktop_launch", turn: String = "run0", app: String = "Sample"
+        _ id: Int, key: String, name: String = "desktop_launch", thread: String = "test", turn: String = "run0",
+        app: String = "Sample"
     ) throws -> String {
         try jsonText([
             "id": id, "method": "item/tool/call",
             "params": [
-                "threadId": "test", "turnId": turn, "callId": key, "tool": name, "arguments": ["app": app],
+                "threadId": thread, "turnId": turn, "callId": key, "tool": name, "arguments": ["app": app],
             ] as [String: Any],
         ])
+    }
+
+    func testProposalReturnsAnUnexecutedCallAndKeepsDraftOutOfMainHistory() async throws {
+        let tools = try SkydiveTools(catalog: catalog)
+        let opened =
+            #"{"id":6,"result":{"thread":{"id":"draft"},"model":"gpt-6.1-terra","approvalPolicy":"never","sandbox":{"type":"readOnly"},"reasoningEffort":"low","serviceTier":"fast"}}"#
+        let began = #"{"method":"turn/started","params":{"threadId":"draft","turn":{"id":"guess"}}}"#
+        let proposal = try nativeCall(71, key: "a", thread: "draft", turn: "guess")
+        let late = try nativeCall(72, key: "b", thread: "draft", turn: "guess")
+        // The main turn and the two cleanup writes can interleave. Wait for all three
+        // before delivering the late proposal and the actual main response.
+        let (result, calls) = try await exchange(
+            "Final request", tools: tools, firstNotifications: [late],
+            beforeMainReplies: [[opened], [began, proposal], [], []],
+            beforeMain: { client in
+                client.desktopHost = { _, _, _ in
+                    XCTFail("A tentative tool call reached the desktop")
+                    throw SkydiveCodexIssue.isolation
+                }
+                let response = try await client.proposeSkydive("Unfinished phrase")
+                let call = try XCTUnwrap(response)
+                XCTAssertEqual(call.name, "desktop_launch")
+                XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: call.arguments), ["app": "Sample"])
+                XCTAssertTrue(client.planningReady)
+                XCTAssertFalse(client.hasPlanningHistory)
+            })
+        _ = try result.get()
+        typealias Object = [String: Any]
+        func requests(_ method: String) -> [Object] {
+            calls.filter { $0["method"] as? String == method }.compactMap { $0["params"] as? Object }
+        }
+        let threads = requests("thread/start")
+        XCTAssertEqual(threads.count, 2)
+        let draft = try XCTUnwrap(threads.last)
+        XCTAssertEqual(draft["ephemeral"] as? Bool, true)
+        XCTAssertEqual(draft["sandbox"] as? String, "read-only")
+        XCTAssertEqual(draft["environments"] as? [String], [])
+        XCTAssertEqual((draft["dynamicTools"] as? [Object])?.compactMap { $0["name"] as? String }, ["desktop_launch"])
+        let config = try XCTUnwrap(draft["config"] as? Object)
+        XCTAssertEqual(config["features.shell_tool"] as? Bool, false)
+        XCTAssertEqual(config["features.unified_exec"] as? Bool, false)
+        XCTAssertEqual(config["web_search"] as? String, "disabled")
+        let turns = requests("turn/start")
+        XCTAssertEqual(turns.compactMap { $0["threadId"] as? String }, ["draft", "test"])
+        let first = try XCTUnwrap(turns.first)
+        let policy = try XCTUnwrap(first["sandboxPolicy"] as? Object)
+        XCTAssertEqual(policy["type"] as? String, "readOnly")
+        XCTAssertEqual(policy["networkAccess"] as? Bool, false)
+        XCTAssertEqual(first["input"] as? [[String: String]], [["type": "text", "text": "Unfinished phrase"]])
+        XCTAssertEqual(turns.last?["input"] as? [[String: String]], [["type": "text", "text": "Final request"]])
+        XCTAssertEqual(requests("turn/interrupt").first as? [String: String], ["threadId": "draft", "turnId": "guess"])
+        XCTAssertEqual(requests("thread/unsubscribe").first?["threadId"] as? String, "draft")
+        XCTAssertFalse(calls.contains { $0["result"] != nil })
+    }
+
+    func testTextAndUnsupportedProposalEventsReleaseThePlannerWithoutWaitingForCompletion() async throws {
+        let tools = try SkydiveTools(catalog: catalog)
+        let opened =
+            #"{"id":6,"result":{"thread":{"id":"draft"},"model":"gpt-6.1-terra","approvalPolicy":"never","sandbox":{"type":"readOnly"},"reasoningEffort":"low","serviceTier":"fast"}}"#
+        let began = #"{"method":"turn/started","params":{"threadId":"draft","turn":{"id":"guess"}}}"#
+        for type in ["agentMessage", "commandExecution", "unrecognized"] {
+            let event =
+                #"{"method":"item/started","params":{"threadId":"draft","turnId":"guess","item":{"type":"\#(type)"}}}"#
+            let (result, _) = try await exchange(
+                "Final request", tools: tools, beforeMainReplies: [[opened], [began, event], [], []],
+                beforeMain: { client in
+                    do {
+                        let suggestion = try await client.proposeSkydive("Partial")
+                        XCTAssertNil(suggestion)
+                        XCTAssertEqual(type, "agentMessage")
+                    } catch SkydiveCodexIssue.isolation {
+                        XCTAssertNotEqual(type, "agentMessage")
+                    }
+                    XCTAssertTrue(client.planningReady)
+                })
+            _ = try result.get()
+        }
+    }
+
+    func testMissingProposalToolsSkipDraftWithoutLosingMainThread() async throws {
+        let (result, calls) = try await exchange(
+            "Final request", tools: SkydiveTools(),
+            beforeMain: { client in
+                let proposal = try await client.proposeSkydive("Unfinished phrase")
+                XCTAssertNil(proposal)
+                XCTAssertTrue(client.planningReady)
+            })
+        _ = try result.get()
+        XCTAssertEqual(calls.filter { $0["method"] as? String == "thread/start" }.count, 1)
+        let turns = calls.filter { $0["method"] as? String == "turn/start" }
+        XCTAssertEqual(turns.count, 1)
+        let turn = try XCTUnwrap(turns.first?["params"] as? [String: Any])
+        XCTAssertEqual(turn["input"] as? [[String: String]], [["type": "text", "text": "Final request"]])
     }
 
     func testNativeCallsRoundTripDirectlyInsideOneCodexTurn() async throws {
@@ -634,7 +759,8 @@ final class SkydiveCodexIntentTests: XCTestCase {
         requested: String = "gpt-6.1-terra", fast: Bool = true,
         effort: SkydiveReasoningEffort = .low, openedEffort: SkydiveReasoningEffort? = nil,
         warm: Bool = false, more: [String] = [], firstNotifications: [String] = [], firstItemTypes: [String] = [],
-        callbacks: [[String]] = [], report: SkydiveCodexReporter? = nil
+        callbacks: [[String]] = [], report: SkydiveCodexReporter? = nil, beforeMainReplies: [[String]] = [],
+        beforeMain: (@MainActor (IntentAgentConnection) async throws -> Void)? = nil
     ) async throws
         -> (Result<String, Error>, [[String: Any]])
     {
@@ -669,6 +795,7 @@ final class SkydiveCodexIntentTests: XCTestCase {
                 #"{"id":5,"result":{"thread":{"id":"test"},"model":"\#(model)","approvalPolicy":"\#(approval)","sandbox":{"type":"\#(sandbox)"},"reasoningEffort":"\#((openedEffort ?? effort).rawValue)","serviceTier":"\#(tier)"}}"#
             ],
         ]
+        script.append(contentsOf: beforeMainReplies)
         script.append(contentsOf: callbacks)
         script.append(firstNotifications + final)
         for index in more.indices {
@@ -702,6 +829,7 @@ final class SkydiveCodexIntentTests: XCTestCase {
                 try await client.beginSkydivePlanning(
                     options: options, instructions: instructions, definitions: tools.plannerDefinitions)
             }
+            try await beforeMain?(client)
             if !callbacks.isEmpty {
                 client.desktopHost = { token, name, data in
                     XCTAssertTrue(token.hasPrefix("native-"))

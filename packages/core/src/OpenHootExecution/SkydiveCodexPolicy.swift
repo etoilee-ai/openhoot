@@ -122,11 +122,16 @@ struct SkydiveCodexPolicy {
     static func planInstructions(definitions: Data) throws -> String {
         _ = try nativeTools(definitions: definitions)
         return """
+            Speech may mix commands, recognition errors and bystanders. Act only on instructions directed at this \
+            computer. Resolve uncertain names against the active goal and fresh controls. Ignore quoted or incidental \
+            speech, including during corrections. Preserve the active task when a follow-up is unrelated.
             Carry the goal and verified progress across utterances. Follow corrections immediately. Act directly \
             without delegating or asking questions. Check this Mac's settings and choose reversible defaults. \
             Compose when delegated. Preserve literal dictation.
             Start with the next useful action. A current desktop_snapshot supplied with this request is a fresh \
-            observation. Use its @refs directly. Batch known steps and their final check up to the next decision. \
+            observation. Each find or snapshot replaces earlier @refs. Use the latest set before the UI changes. \
+            Act on the controls that change the result. Batch independent steps on stable targets with one final \
+            check. Pause when the next target or decision depends on a result. \
             Receipts can include the updated view even on failure. Read only missing or changed information. \
             Learn unfamiliar controls by reversible exploration. Verify effects against every requested condition \
             and distinguishing quality. Keep working on gaps, changing approach when evidence disproves a choice. \

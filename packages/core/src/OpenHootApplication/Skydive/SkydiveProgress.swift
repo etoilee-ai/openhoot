@@ -8,12 +8,23 @@ struct SkydiveProgress {
     private(set) var evidence = SkydiveEvidence()
     private(set) var acted = false
     private var previouslyActed = false
-    private var unresolved: (tool: String, context: UUID?)?
+    private enum PendingEffect {
+        case typing(UUID?)
+        case releasedGesture(UUID)
+        case unknown
+    }
+    private var unresolved: PendingEffect?
+    /// The original press may have had an effect even on an incomplete path.
+    /// Repacking paths or changing duration must not authorize a replay.
+    private var protectedPaths = Set<[[Double]]>()
     /// Snapshot references change on each read. Keep a separate insertion
     /// fingerprint for the focused editor across receipt reconciliation.
     private var protectedInsertion: (context: UUID, fingerprint: Int)?
     var readOnly: Bool { unresolved != nil }
-    var needsTextConfirmation: Bool { unresolved?.tool == "desktop_type" }
+    var needsTextConfirmation: Bool {
+        if case .typing = unresolved { return true }
+        return false
+    }
     private(set) var needsObservation = false
     // A read can establish what ran, but a missed write still needs a decision
     // against the goal. An alternative input or a review with evidence resolves it.
@@ -221,7 +232,7 @@ struct SkydiveProgress {
         switch result {
         case .inputObserved(let text) where action.target == "desktop_snapshot" && !text.isEmpty:
             recordControls(text)
-            if needsTextConfirmation, let editor = unresolved?.context, editor == context?.id {
+            if case .typing(let editor?) = unresolved, editor == context?.id {
                 unresolved = nil
                 receipts.insert("observed text insertion".hashValue)
             }
@@ -230,6 +241,13 @@ struct SkydiveProgress {
             // They are useful for targeting but do not establish new task progress.
             if action.isScreenshot && text.contains(#""frame_id""#) { break }
             guard !text.isEmpty else { break }
+            // Only the desktop's fresh read of the original window, attached
+            // to the interrupted input, can permit a new decision.
+            if case .releasedGesture(let focus) = unresolved, action.target == "desktop_snapshot",
+                action.focusID == focus, context?.id == focus
+            {
+                unresolved = nil
+            }
             if action.target == "desktop_snapshot" || action.target == "desktop_find" {
                 recordControls(text)
             } else {
@@ -288,8 +306,21 @@ struct SkydiveProgress {
             needsObservation = batch?["status"] as? String != "dispatched"
             if needsObservation { missingAction = .unobserved }
             unobservedInput = (batch?["controls"] as? String)?.isEmpty != false
+        case .partialGesture(let completed, let started, let total):
+            unresolved = .unknown
+            unobservedInput = true
+            if action.target == "desktop_drag", let inputFocus, inputFocus == context?.id, context?.focus != nil,
+                let data = action.arguments,
+                let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let paths = SkydiveDragPaths(fields), total == paths.points.count, (0..<total).contains(completed),
+                (1...total).contains(started), started == completed || started == completed + 1
+            {
+                protectedPaths.formUnion(paths.points.prefix(started))
+                unresolved = .releasedGesture(inputFocus)
+                missingAction = .unobserved
+            }
         case .uncertain:
-            unresolved = (action.target, context?.id)
+            unresolved = action.target == "desktop_type" ? .typing(context?.id) : .unknown
             unobservedInput = true
         case .delivered:
             unobservedInput = true
@@ -369,6 +400,11 @@ struct SkydiveProgress {
         pendingSignature = nil
         if let bytes = action.arguments, var fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] {
             fields.removeValue(forKey: "timeout_ms")
+            if action.target == "desktop_drag", !protectedPaths.isEmpty, let paths = SkydiveDragPaths(fields),
+                !protectedPaths.isDisjoint(with: paths.points)
+            {
+                return "A path in this group already started. Inspect the result and act only on the remaining gap."
+            }
             // Parse the native batch once for insertion protection and both replay keys.
             if action.target == "desktop_batch", let raw = fields["commands_json"] as? String,
                 var steps = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]]

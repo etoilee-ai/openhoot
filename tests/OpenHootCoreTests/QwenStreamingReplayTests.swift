@@ -71,6 +71,7 @@ final class QwenStreamingReplayTests: XCTestCase {
             for event in events {
                 let text: String
                 switch event {
+                case .speechPause: continue
                 case .partial(_, let value):
                     text = value
                     result.drafts += 1

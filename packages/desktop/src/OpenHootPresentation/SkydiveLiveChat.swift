@@ -19,6 +19,7 @@ package final class SkydiveLiveChat {
         package fileprivate(set) var text: String
         @ObservationIgnored fileprivate let start = ContinuousClock.now
         @ObservationIgnored fileprivate var finish: ContinuousClock.Instant?
+        @ObservationIgnored fileprivate var associated: ContinuousClock.Instant?
         @ObservationIgnored var commandID: UUID?
         package fileprivate(set) var state: State {
             didSet { if oldValue == .running && state != .running { finish = .now } }
@@ -60,6 +61,7 @@ package final class SkydiveLiveChat {
     // The island follows this row even while later tool and response rows are appended.
     private var draft: Entry?
     var draftText: String? { draft?.text }
+    @ObservationIgnored private var pendingSpeech = [Entry]()
     @ObservationIgnored private var response: Entry?
 
     /// Bound the live viewport during long listening sessions. Never evict a pending operation.
@@ -68,7 +70,8 @@ package final class SkydiveLiveChat {
         entries.append(entry)
         archive?.append(entry)
         if entries.count > 200, let oldest = entries.firstIndex(where: { $0.state != .running }) {
-            entries.remove(at: oldest)
+            let evicted = entries.remove(at: oldest)
+            if archive == nil, evicted.kind == .user { pendingSpeech.removeAll { $0 === evicted } }
         }
     }
 
@@ -76,8 +79,40 @@ package final class SkydiveLiveChat {
         draft = update(draft, kind: .user, text: text, final: false)
     }
 
-    package func recognized(_ text: String) {
+    package func recognized(_ text: String, replacingPending: Bool = false) {
+        let current = draft
         draft = update(draft, kind: .user, text: text, final: true)
+        guard !text.isEmpty, let row = current ?? entries.last else { return }
+        if replacingPending { pendingSpeech.removeAll() }
+        pendingSpeech.append(row)
+    }
+
+    /// Acknowledgements are ordered. Retire any ignored rows ahead of a match,
+    /// and never reassign an earlier occurrence of the same words.
+    func associateSpeech(_ text: String) -> Entry? {
+        func claim(_ index: Int, count: Int = 1) -> Entry {
+            let stop = index + count
+            let now = ContinuousClock.now
+            for row in pendingSpeech[index..<stop] {
+                row.commandID = commandID
+                if commandID != nil { row.associated = now }
+            }
+            let last = pendingSpeech[stop - 1]
+            pendingSpeech.removeFirst(stop)
+            return last
+        }
+        if let index = pendingSpeech.firstIndex(where: { $0.text == text }) { return claim(index) }
+        // Continuous dictation can join several finalized utterances. A single
+        // multiline transcript above takes precedence over a matching suffix.
+        guard text.contains("\n") else { return nil }
+        let parts = text.components(separatedBy: "\n")
+        for index in pendingSpeech.indices where pendingSpeech[index].text == parts[0] {
+            if pendingSpeech[index...].prefix(parts.count).map(\.text) == parts {
+                return claim(index, count: parts.count)
+            }
+        }
+        guard let index = pendingSpeech.firstIndex(where: { text.hasSuffix("\n" + $0.text) }) else { return nil }
+        return claim(index)
     }
 
     /// A failed endpoint is display-only. Detach it from both streaming rows.
@@ -157,6 +192,8 @@ package final class SkydiveLiveChat {
     }
 
     package func cancel(preservingDraft: Bool = false, notice: String? = nil) {
+        // A superseding command is already transcribed before the old one is cancelled.
+        pendingSpeech = preservingDraft ? Array(pendingSpeech.suffix(1)) : []
         if !preservingDraft { transcribing("") }
         response = nil
         for entry in entries where entry.state == .running && entry !== draft {
@@ -172,6 +209,7 @@ package final class SkydiveLiveChat {
 
     package func clear() {
         draft = nil
+        pendingSpeech.removeAll()
         response = nil
         entries.removeAll()
         commandID = nil
@@ -185,7 +223,8 @@ extension SkydiveLiveChat.Entry {
             id: id, kind: kind.rawValue, text: text, detail: nil, state: state.rawValue,
             activity: activity?.rawValue, status: status, diagnostic: diagnostic, taskFailed: taskFailed,
             milliseconds: milliseconds, startOffsetMS: Int((start - origin) / .milliseconds(1)),
-            endOffsetMS: Int(((finish ?? start) - origin) / .milliseconds(1)), commandID: commandID)
+            endOffsetMS: Int(((finish ?? start) - origin) / .milliseconds(1)),
+            associatedOffsetMS: associated.map { Int(($0 - origin) / .milliseconds(1)) }, commandID: commandID)
     }
 
     convenience init(record: SkydiveChatRecord.Row) {

@@ -6,7 +6,7 @@ enum SkydiveGesturePlayer {
     enum Result: Equatable {
         case delivered(Int)
         case rejected
-        case interrupted(Int)
+        case interrupted(completed: Int, started: Int)
     }
 
     struct Driver {
@@ -120,7 +120,7 @@ enum SkydiveGesturePlayer {
         let deadline = start + .seconds(32)
         var offset = 0.0
         cursor = driver.origin
-        var started = false
+        var started = 0
         var completed = 0
         func send(_ type: CGEventType, position: (ContinuousClock.Instant) -> CGPoint) async throws {
             guard !Task.isCancelled, driver.now() < deadline, await driver.ready(type)
@@ -129,7 +129,7 @@ enum SkydiveGesturePlayer {
             let point = position(now)
             guard !Task.isCancelled, now < deadline, driver.post(type, point)
             else { throw CancellationError() }
-            started = true
+            if type == .leftMouseDown { started += 1 }
             cursor = point
             if type != .leftMouseDown { pointer?(.init(.move, at: point)) }
         }
@@ -181,7 +181,9 @@ enum SkydiveGesturePlayer {
             }
             return .delivered(completed)
         } catch {
-            return started ? .interrupted(completed) : .rejected
+            // The path's defer has already posted mouse-up. Approaching the
+            // next path without pressing must not mark that path as started.
+            return started > 0 ? .interrupted(completed: completed, started: started) : .rejected
         }
     }
 

@@ -113,6 +113,43 @@ package struct SkydiveMCPCatalog: Sendable {
         ]
     }
 
+    /// Prepare the read-only predictor's view once, from the same schemas used
+    /// to validate execution. Most native options cannot be bound to a draft.
+    package static func proposalTools(_ tools: [[String: Any]]) -> [[String: Any]] {
+        let signatures = batchSignatures(tools).filter {
+            $0.value.contains("ref_id") || $0.key == "snapshot"
+        }
+        return tools.compactMap { tool in
+            guard let name = tool["name"] as? String, SkydiveProposal.tools.contains(name),
+                var schema = tool["inputSchema"] as? Object, var fields = schema["properties"] as? [String: Object]
+            else { return nil }
+            let description: String
+            switch name {
+            case "desktop_batch":
+                guard fields["commands_json"]?["type"] as? String == "array",
+                    signatures.values.contains(where: { $0.contains("ref_id") })
+                else { return nil }
+                fields = ["commands_json": batchSteps(signatures, conditions: nil)]
+                description = "Group steps on stable observed controls with one final check. Stop on failure."
+            case "desktop_launch":
+                fields = fields.filter { $0.key == "app" }
+                description = "Launch or activate the explicitly named application."
+            default:
+                guard fields["ref_id"] != nil else { return nil }
+                fields = fields.filter { ["ref_id", "text", "value"].contains($0.key) }
+                description = "Use an exact current @snapshot:eN reference."
+            }
+            let required = schema["required"] as? [String] ?? []
+            guard !fields.isEmpty, required.allSatisfy({ fields[$0] != nil }) else { return nil }
+            schema["properties"] = fields
+            schema["additionalProperties"] = false
+            var result = tool
+            result["description"] = description
+            result["inputSchema"] = schema
+            return result
+        }
+    }
+
     package init(_ data: Data, screenshots: Bool = true, previewCoordinates: Bool = false) throws {
         guard data.count <= 512 * 1024,
             let entries = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
@@ -155,9 +192,25 @@ package struct SkydiveMCPCatalog: Sendable {
             if name == "desktop_launch", properties["app"]?["type"] as? String == "string" {
                 var adapted = properties
                 adapted["app"]?["description"] =
-                    "Name, bundle ID, or a bare URL scheme ending in a colon or MIME type for the system default. Opens no resource."
+                    "Name, bundle ID, bare scheme with colon or MIME type for default handler. No resource opened."
+                adapted["args"]?["description"] =
+                    "Ordered launch arguments. Running instances forward them or refuse before delivery."
+                adapted["no_attach"]?["description"] = "Require fresh instance. Refuse without delivery if running."
+                adapted["timeout"]?["description"] = "Launch deadline in ms. 0 uses 5000."
                 hostSchema["properties"] = adapted
                 hostDescription = "Launch or activate an application. With cdp, verify the DevTools endpoint."
+            }
+            if name == "desktop_press", properties["combo"] != nil {
+                hostDescription = "Send a key combo. Protected shortcuts can be refused. Prefer a scoped native action."
+                var adapted = properties
+                adapted["app"]?["description"] = "Focus this app before pressing."
+                adapted["window_id"]?["description"] = "Instance owning this window from list-windows."
+                adapted["combo"]?["description"] = "Keys joined by +. Prefix a modifier with l or r for one side."
+                adapted["force"]?["description"] = "Only for a specific key combo explicitly requested by the user."
+                hostSchema["properties"] = adapted
+            }
+            if name == "desktop_close_app" {
+                hostDescription = "Quit an app gracefully. This affects the entire app, not just a tab or window."
             }
             if name == "desktop_drag", supportsPaths {
                 var adapted = properties
@@ -182,8 +235,8 @@ package struct SkydiveMCPCatalog: Sendable {
             }
             if name == "desktop_batch", properties["commands_json"]?["type"] as? String == "string", !commands.isEmpty {
                 hostDescription = """
-                    Run known steps sequentially, non-atomically. Finish with snapshot or find for fresh controls. \
-                    Use only observed refs. Stop before new decisions or uncertain effects. Max 64 steps, 16 KiB encoded.
+                    Sequential, non-atomic. Use latest refs. Only a final snapshot or find returns fresh controls. \
+                    Stop before targets change or effects become uncertain. Max 64 steps, 16 KiB encoded.
                     """
                 var adapted = properties
                 adapted["commands_json"] = Self.batchSteps(commands, conditions: conditions)
@@ -220,9 +273,30 @@ package struct SkydiveMCPCatalog: Sendable {
             withJSONObject: native, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
-    package func wireArguments(_ name: String, arguments: Data) -> Data? {
-        if name == "desktop_batch" { return try? batchWire(arguments, native: false) }
+    package func wireArguments(_ name: String, arguments: Data, references: Set<String> = []) -> Data? {
+        if name == "desktop_batch" { return try? batchWire(arguments, native: false, references: references) }
+        if !references.isEmpty, parameters[name]?.fields["ref_id"] != nil, arguments.count <= 16_384,
+            var fields = try? JSONSerialization.jsonObject(with: arguments) as? Object,
+            Self.restorePrefix(&fields, references: references)
+        {
+            guard
+                let wire = try? JSONSerialization.data(
+                    withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes]),
+                acceptsAction(name, arguments: wire)
+            else { return nil }
+            return wire
+        }
         return acceptsAction(name, arguments: arguments) ? arguments : nil
+    }
+
+    /// Models sometimes omit the sigil. Never infer a snapshot, renumber
+    /// controls or rewrite literal text, even when it resembles a reference.
+    private static func restorePrefix(_ fields: inout Object, references: Set<String>) -> Bool {
+        guard let ref = fields["ref_id"] as? String, !ref.hasPrefix("@"), ref.contains(":e"),
+            references.contains("@" + ref)
+        else { return false }
+        fields["ref_id"] = "@" + ref
+        return true
     }
 
     private struct InvalidBatch: Error {
@@ -267,7 +341,7 @@ package struct SkydiveMCPCatalog: Sendable {
 
     /// Check the original steps before expansion so indices match the model's
     /// proposal. At the MCP boundary only the encoded, native form is accepted.
-    private func batchWire(_ arguments: Data, native: Bool) throws -> Data {
+    private func batchWire(_ arguments: Data, native: Bool, references: Set<String> = []) throws -> Data {
         let size = InvalidBatch("Maximum 16 KiB including JSON escaping.")
         guard arguments.count <= 16_384 else { throw size }
         guard var fields = try JSONSerialization.jsonObject(with: arguments) as? Object else {
@@ -304,6 +378,10 @@ package struct SkydiveMCPCatalog: Sendable {
             guard var values = (step["args"] ?? Object()) as? Object,
                 !values.keys.contains(where: { $0.contains("screenshot") || $0.contains("trace") })
             else { throw InvalidBatch("\(path).args requires a native object without capture or trace fields.") }
+            if !native, Self.restorePrefix(&values, references: references) {
+                step["args"] = values
+                changed = true
+            }
             if !native, snapshotBounds, index == steps.count - 1, after == nil, command == "snapshot",
                 values["include_bounds"] == nil
             {

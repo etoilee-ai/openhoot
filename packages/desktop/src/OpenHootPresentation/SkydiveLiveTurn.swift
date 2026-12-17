@@ -69,6 +69,12 @@ package final class SkydiveLiveTurn {
             if let pendingTyping, phase.name == "desktop_snapshot" { chat.confirmTyping(pendingTyping) }
             pendingTyping = nil
             complete(L10n.text("输入框内容已核实", "Field content verified"), state: .observed, activity: .observation)
+        case .partialGesture(let completed, _, let total):
+            complete(
+                L10n.text(
+                    "拖动中断，已下发 \(completed)/\(total) 段", "Drag interrupted, \(completed)/\(total) paths dispatched"),
+                state: .dispatched, activity: .action,
+                diagnostic: L10n.text("鼠标已释放，需要重新核对窗口。", "Button released. The window needs another check."))
         case .partialInput(let confirmed, _):
             pendingTyping = phase.id
             complete(

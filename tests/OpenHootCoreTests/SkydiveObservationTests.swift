@@ -72,7 +72,7 @@ final class SkydiveObservationTests: XCTestCase {
         try await until { observer.context(for: updated, starting: true)?.contains("Reply 2") == true }
     }
 
-    func testSpeechAdvancesOnlyTheLatestPendingSurfaceAndKeepsTheSharedRateLimit() async throws {
+    func testSpeechAdvancesOnlyTheLatestPendingSurfaceAndKeepsItsRateLimit() async throws {
         var inputs = [String]()
         var times = [ContinuousClock.Instant]()
         let interval = Duration.milliseconds(60)
@@ -124,36 +124,55 @@ final class SkydiveObservationTests: XCTestCase {
         XCTAssertNil(observer.takeAssessment(turn: turn))
     }
 
-    func testNewestGoalTakesTheNextSharedSlotBeforeAPendingSurface() async throws {
-        let interval = Duration.milliseconds(80)
-        var inputs = [String]()
+    func testVisualCheckStartsAndFinishesWhileWindowDescriptionIsStillBusy() async throws {
+        var pending: CheckedContinuation<String, Never>?
+        var images = [Data]()
+        let observer = SkydiveObservation(settle: .zero) { _, preview in
+            if let preview {
+                images.append(preview)
+                return Self.met
+            }
+            return await withCheckedContinuation { pending = $0 }
+        }
+        defer {
+            observer.reset()
+            pending?.resume(returning: #"{"description":"Late"}"#)
+        }
+        let turn = UUID()
+        observer.update(.init(id: UUID(), app: "Demo", focus: "group"))
+        try await until { pending != nil }
+        observer.visualGoal("Review changes", turn: turn, preview: Data([1]))
+        observer.visualGoal("Review changes", turn: turn, preview: Data([1]))
+        var criterion: String?
+        try await until {
+            criterion = criterion ?? observer.takeCriteria(turn: turn)
+            return criterion != nil
+        }
+        XCTAssertNotNil(pending)
+        XCTAssertEqual(images, [Data([1])])
+        XCTAssertEqual(observer.takeAssessment(turn: turn)?.verdict, .met)
+    }
+
+    func testReviewsCoalesceIndependentlyOfTheWindowRateLimit() async throws {
+        let interval = Duration.milliseconds(60)
+        var images = [Data]()
         var times = [ContinuousClock.Instant]()
-        let observer = SkydiveObservation(settle: .zero, minimumInterval: interval) { input, preview in
+        let observer = SkydiveObservation(settle: .zero, minimumInterval: interval) { _, preview in
+            guard let preview else { return #"{"description":"Ready"}"# }
+            images.append(preview)
             times.append(.now)
-            inputs.append(input)
-            return preview == nil ? #"{"description":"Ready"}"# : Self.met
+            return Self.met
         }
         defer { observer.reset() }
-        let id = UUID()
-        observer.update(.init(id: id, app: "Demo", focus: "group", controls: ["First"]))
-        try await until(timeout: 0.5) { inputs.count == 1 }
-        observer.update(.init(id: id, app: "Demo", focus: "group", controls: ["Second"]))
-        try await Task.sleep(for: .milliseconds(5))
-        let obsolete = UUID()
-        observer.visualGoal("Obsolete", turn: obsolete, preview: Data([1]))
-        observer.invalidateGoal(turn: obsolete)
-        let current = UUID()
-        observer.visualGoal("Review changes", turn: current, preview: Data([1]))
-        observer.visualGoal("Review changes", turn: current, preview: Data([1]))
-        try await until(timeout: 0.5) { inputs.count == 3 }
-        XCTAssertEqual(inputs.count, 3)
-        XCTAssertEqual(try XCTUnwrap(inputs.dropFirst().first), #"{"finalizedRequest":"Review changes"}"#)
-        XCTAssertTrue(try XCTUnwrap(inputs.last).contains("Second"))
-        XCTAssertNil(observer.takeCriteria(turn: obsolete))
-        XCTAssertNotNil(observer.takeCriteria(turn: current))
-        for (start, end) in zip(times, times.dropFirst()) {
-            XCTAssertGreaterThanOrEqual(end - start, interval - .milliseconds(1))
-        }
+        let turn = UUID()
+        observer.update(.init(id: UUID(), app: "Demo", focus: "group"))
+        observer.visualGoal("Review changes", turn: turn, preview: Data([1]))
+        try await until { images.count == 1 }
+        observer.visualGoal("Review changes", turn: turn, preview: Data([2]))
+        observer.visualGoal("Review changes", turn: turn, preview: Data([3]))
+        try await until { images.count == 2 }
+        XCTAssertEqual(images, [Data([1]), Data([3])])
+        XCTAssertGreaterThanOrEqual(times[1] - times[0], interval - .milliseconds(1))
     }
 
     func testVisualGoalUsesOnlyTheChosenCropAndIsSupersededBySteering() async throws {
@@ -360,28 +379,27 @@ final class SkydiveObservationTests: XCTestCase {
         XCTAssertEqual(fields["verdict"]?["enum"] as? [String], ["met", "mismatch", "unknown"])
     }
 
-    func testObserverIsAnIsolatedEphemeralThreadWithNoToolsOnSameConnection() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let cli = root.appending(path: "observer-fixture")
-        func thread(_ id: Int, _ name: String, _ mode: String, _ effort: String) -> String {
-            #"{"id":\#(id),"result":{"thread":{"id":"\#(name)"},"model":"alternate-vision","approvalPolicy":"never","sandbox":{"type":"\#(mode)"},"reasoningEffort":"\#(effort)","serviceTier":"fast"}}"#
-        }
-        func completed(_ name: String, _ turn: String, _ text: String) -> [String] {
-            [
-                #"{"method":"item/completed","params":{"threadId":"\#(name)","turnId":"\#(turn)","item":{"type":"agentMessage","text":"\#(text)"}}}"#,
-                #"{"method":"turn/completed","params":{"threadId":"\#(name)","turn":{"id":"\#(turn)","status":"completed","items":[]}}}"#,
-            ]
-        }
-        let frames = [
-            [#"{"id":1,"result":{}}"#], [],
-            [thread(2, "main", "dangerFullAccess", "high")],
-            [thread(3, "eyes", "readOnly", "low")],
-            [#"{"method":"turn/started","params":{"threadId":"eyes","turn":{"id":"first"}}}"#],
-            completed("main", "work", "Done") + completed("eyes", "first", "One"),
-            completed("eyes", "second", "Two"),
+    private func thread(_ id: Int, _ name: String, _ mode: String = "readOnly", _ effort: String = "low") -> String {
+        #"{"id":\#(id),"result":{"thread":{"id":"\#(name)"},"model":"alternate-vision","approvalPolicy":"never","sandbox":{"type":"\#(mode)"},"reasoningEffort":"\#(effort)","serviceTier":"fast"}}"#
+    }
+
+    private func completed(_ name: String, _ turn: String, _ text: String) -> [String] {
+        [
+            #"{"method":"item/completed","params":{"threadId":"\#(name)","turnId":"\#(turn)","item":{"type":"agentMessage","text":"\#(text)"}}}"#,
+            #"{"method":"turn/completed","params":{"threadId":"\#(name)","turn":{"id":"\#(turn)","status":"completed","items":[]}}}"#,
         ]
+    }
+
+    private func connection(at root: URL, responses: [[String]]) async throws -> IntentAgentConnection {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let cli = root.appending(path: "observer-fixture")
+        let frames =
+            [
+                [#"{"id":1,"result":{}}"#], [],
+                [thread(2, "main", "dangerFullAccess", "high")],
+                [thread(3, "eyes")],
+                [#"{"method":"turn/started","params":{"threadId":"eyes","turn":{"id":"first"}}}"#],
+            ] + responses
         try IntentAgentFixture.install(at: cli, responses: frames)
         let client = IntentAgentConnection(
             kind: .codex, process: AgentProcess(wrapper: coreHelperURL()), timeout: 5, cwd: root
@@ -391,41 +409,74 @@ final class SkydiveObservationTests: XCTestCase {
                 expire()
             }
         }
-        defer { client.close() }
         try client.start(
             launch: .init(executable: cli.path, node: nil, searchPath: "/usr/bin:/bin"),
             environment: ["HOME": root.path, "PATH": "/usr/bin:/bin"],
             skydive: .init(configTools: .dedicated, servers: []), onExit: {})
         let options = SkydiveCodexSession.options(for: .init(model: "alternate-vision", effort: .high))
         try await client.beginSkydivePlanning(options: options, instructions: "Check", definitions: Data("[]".utf8))
+        return client
+    }
+
+    func testObserversOverlapMainAndReuseIndependentReadOnlyHistories() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Neither reader can finish before the planner starts. Turn IDs can overlap across threads.
+        let client = try await connection(
+            at: root,
+            responses: [
+                [thread(5, "surface")],
+                [#"{"method":"turn/started","params":{"threadId":"surface","turn":{"id":"first"}}}"#],
+                completed("surface", "first", "Surface") + completed("main", "work", "Done")
+                    + completed("eyes", "first", "One"),
+                completed("eyes", "first", "Stale") + completed("eyes", "work", "Reviewed"),
+                completed("surface", "second", "Two"),
+            ])
+        defer { client.close() }
+        let options = SkydiveCodexSession.options(for: .init(model: "alternate-vision", effort: .high))
         let goal = #"{"finalizedRequest":"Review window one"}"#
         let preview = Data([137, 80, 78, 71, 13, 10, 26, 10, 0, 5])
         let reader = Task { try await client.observeSkydive(goal, preview: preview) }
         defer { reader.cancel() }
         let calls = root.appending(path: "calls")
         try await until { (try? String(contentsOf: calls, encoding: .utf8).contains("Review window one")) == true }
+        let surface = Task { try await client.observeSkydive("Window one") }
+        defer { surface.cancel() }
+        try await until { (try? String(contentsOf: calls, encoding: .utf8).contains("Window one")) == true }
+        for image: Data? in [nil, preview] {
+            do {
+                _ = try await client.observeSkydive(goal, preview: image)
+                XCTFail("A busy observer accepted another turn")
+            } catch {
+                XCTAssertEqual(error as? SkydiveCodexIssue, .connection)
+            }
+        }
         let answer = try await client.complete(options: options, instructions: "Check", messages: ["Speech"])
         let first = try await reader.value
+        let state = try await surface.value
+        let review = try await client.observeSkydive(goal, preview: preview)
         let next = try await client.observeSkydive("Window two")
-        XCTAssertEqual([answer.text, first, next], ["Done", "One", "Two"])
+        XCTAssertEqual([answer.text, first, state, review, next], ["Done", "One", "Surface", "Reviewed", "Two"])
         client.close()
         await client.finished?.value
         let requests = try Data(contentsOf: calls).split(separator: 10).map { try jsonObject(Data($0)) }
         let starts = requests.filter { $0["method"] as? String == "thread/start" }
-        XCTAssertEqual(starts.count, 2)
+        XCTAssertEqual(starts.count, 3)
         XCTAssertEqual(
             starts.compactMap { ($0["params"] as? [String: Any])?["model"] as? String },
-            ["alternate-vision", "alternate-vision"])
-        let configuration = try XCTUnwrap(starts.last?["params"] as? [String: Any])
-        XCTAssertEqual(configuration["ephemeral"] as? Bool, true)
-        XCTAssertEqual(configuration["sandbox"] as? String, "read-only")
-        XCTAssertEqual(configuration["environments"] as? [String], [])
-        XCTAssertEqual((configuration["dynamicTools"] as? [Any])?.count, 0)
-        let config = try XCTUnwrap(configuration["config"] as? [String: Any])
-        XCTAssertEqual(config["model_reasoning_effort"] as? String, "low")
-        XCTAssertEqual(config["features.shell_tool"] as? Bool, false)
-        XCTAssertEqual(config["features.unified_exec"] as? Bool, false)
-        XCTAssertEqual(config["web_search"] as? String, "disabled")
+            ["alternate-vision", "alternate-vision", "alternate-vision"])
+        for start in starts.dropFirst() {
+            let configuration = try XCTUnwrap(start["params"] as? [String: Any])
+            XCTAssertEqual(configuration["ephemeral"] as? Bool, true)
+            XCTAssertEqual(configuration["sandbox"] as? String, "read-only")
+            XCTAssertEqual(configuration["environments"] as? [String], [])
+            XCTAssertEqual((configuration["dynamicTools"] as? [Any])?.count, 0)
+            let config = try XCTUnwrap(configuration["config"] as? [String: Any])
+            XCTAssertEqual(config["model_reasoning_effort"] as? String, "low")
+            XCTAssertEqual(config["features.shell_tool"] as? Bool, false)
+            XCTAssertEqual(config["features.unified_exec"] as? Bool, false)
+            XCTAssertEqual(config["web_search"] as? String, "disabled")
+        }
         let turns = requests.filter { $0["method"] as? String == "turn/start" }
         let firstTurn = try XCTUnwrap(turns.first?["params"] as? [String: Any])
         let sandbox = try XCTUnwrap(firstTurn["sandboxPolicy"] as? [String: Any])
@@ -440,8 +491,97 @@ final class SkydiveObservationTests: XCTestCase {
         let lastTurn = try XCTUnwrap(turns.last?["params"] as? [String: Any])
         XCTAssertEqual(lastTurn["input"] as? [[String: String]], [["type": "text", "text": "Window two"]])
         XCTAssertEqual(
-            turns.compactMap { ($0["params"] as? [String: Any])?["effort"] as? String }, ["low", "high", "low"])
+            turns.compactMap { ($0["params"] as? [String: Any])?["effort"] as? String },
+            ["low", "low", "high", "low", "low"])
         XCTAssertEqual(
-            turns.compactMap { ($0["params"] as? [String: Any])?["threadId"] as? String }, ["eyes", "main", "eyes"])
+            turns.compactMap { ($0["params"] as? [String: Any])?["threadId"] as? String },
+            ["eyes", "surface", "main", "eyes", "surface"])
+    }
+
+    func testObserverCollisionsAndUnexpectedToolsDoNotRetireSiblingOrPlanner() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await connection(
+            at: root,
+            responses: [
+                [thread(5, "eyes")],
+                [thread(6, "surface")],
+                [#"{"id":"blocked","method":"item/tool/call","params":{"threadId":"surface"}}"#],
+                [#"{"method":"thread/closed","params":{"threadId":"surface"}}"#],
+                [thread(8, "new")],
+                [#"{"id":"late","method":"item/tool/call","params":{"threadId":"surface"}}"#]
+                    + completed("new", "second", "Fresh") + completed("eyes", "first", "Still running"),
+                [
+                    #"{"method":"item/started","params":{"threadId":"new","turnId":"third","item":{"type":"commandExecution"}}}"#
+                ],
+                [],  // thread/unsubscribe
+                completed("main", "work", "Done"),
+            ])
+        defer { client.close() }
+        let reader = Task {
+            try await client.observeSkydive(
+                #"{"finalizedRequest":"Review"}"#, preview: Data([137, 80, 78, 71, 13, 10, 26, 10, 0, 5]))
+        }
+        defer { reader.cancel() }
+        let calls = root.appending(path: "calls")
+        try await until { (try? String(contentsOf: calls, encoding: .utf8).contains("finalizedRequest")) == true }
+        for expected in [SkydiveCodexIssue.isolation, .connection] {
+            do {
+                _ = try await client.observeSkydive("Window")
+                XCTFail("An invalid observer must not return a result")
+            } catch {
+                XCTAssertEqual(error as? SkydiveCodexIssue, expected)
+            }
+        }
+        let next = try await client.observeSkydive("Window")
+        let review = try await reader.value
+        XCTAssertEqual([next, review], ["Fresh", "Still running"])
+        do {
+            _ = try await client.observeSkydive("Window")
+            XCTFail("Observers cannot use Shell")
+        } catch {
+            XCTAssertEqual(error as? SkydiveCodexIssue, .isolation)
+        }
+        try await until { (try? String(contentsOf: calls, encoding: .utf8).contains("unsubscribe")) == true }
+        let options = SkydiveCodexSession.options(for: .init(model: "alternate-vision", effort: .high))
+        let answer = try await client.complete(options: options, instructions: "Check", messages: ["Speech"])
+        XCTAssertEqual(answer.text, "Done")
+        let requests = try Data(contentsOf: calls).split(separator: 10).map { try jsonObject(Data($0)) }
+        let rejected = try XCTUnwrap(requests.first { $0["id"] as? String == "blocked" })
+        XCTAssertEqual((rejected["error"] as? [String: Any])?["code"] as? Int, -32601)
+        XCTAssertFalse(requests.contains { $0["id"] as? String == "late" })
+    }
+
+    func testCancellingOneObserverDoesNotBlockReuseWhileItsInterruptIsUnacknowledged() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await connection(
+            at: root,
+            responses: [
+                [thread(5, "surface")], completed("surface", "first", "Ready"),
+                [],  // turn/interrupt
+                [],  // thread/unsubscribe
+                [thread(9, "replacement")],
+                completed("eyes", "first", "Stale") + completed("replacement", "first", "Fresh"),
+            ])
+        defer { client.close() }
+        let goal = #"{"finalizedRequest":"Review"}"#
+        let preview = Data([137, 80, 78, 71, 13, 10, 26, 10, 0, 5])
+        let reader = Task { try await client.observeSkydive(goal, preview: preview) }
+        defer { reader.cancel() }
+        let calls = root.appending(path: "calls")
+        try await until { (try? String(contentsOf: calls, encoding: .utf8).contains("finalizedRequest")) == true }
+        // The surface round-trip guarantees the earlier turn/started reached the reader.
+        let state = try await client.observeSkydive("Window")
+        XCTAssertEqual(state, "Ready")
+        reader.cancel()
+        do {
+            _ = try await reader.value
+            XCTFail("Cancelled analysis must not return a result")
+        } catch is CancellationError {}
+        XCTAssertTrue(client.planningReady)
+        try await until { (try? String(contentsOf: calls, encoding: .utf8).contains("unsubscribe")) == true }
+        let review = try await client.observeSkydive(goal, preview: preview)
+        XCTAssertEqual(review, "Fresh")
     }
 }

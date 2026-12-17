@@ -73,6 +73,32 @@ struct SkydiveBatchTests {
         #expect(some.contains(#""status":"partial""#))
     }
 
+    @Test func shortcutDenialLeavesTheAlreadyDeliveredBatchPrefixIntact() throws {
+        let first = step(0, "click", delivery: "delivered_verified")
+        var refused = step(1, "press", delivery: "not_delivered", error: "POLICY_DENIED")
+        var error = try #require(refused["error"] as? Object)
+        error["message"] = "Key combo 'cmd+q' is blocked for safety; pass --force to override"
+        error["suggestion"] = "Pass --force only if the user asked for this key combo"
+        error["recovery"] = ["strategy": "request_explicit_policy_then_retry_original"]
+        refused["error"] = error
+        let batch = receipt([first, refused], total: 3, stop: "stop_on_error")
+        guard case .delivered(let text) = try SkydiveDesktopServer.batchResult(batch).receipt else {
+            Issue.record("A protected shortcut must not erase a delivered click")
+            return
+        }
+        #expect(text.contains(#""status":"partial""#) && text.contains("delivered_verified"))
+        #expect(text.contains(#"[1,"press","not_delivered","SHORTCUT_BLOCKED"]"#))
+        #expect(!text.contains("cmd+q") && !text.contains("--force"))
+        error["disposition"] = ["delivery": "delivery_uncertain", "retry": "unsafe"]
+        refused["error"] = error
+        guard case .uncertain(let uncertain) = try SkydiveDesktopServer.batchResult(receipt([first, refused])).receipt
+        else {
+            Issue.record("Uncertain delivery must remain uncertain")
+            return
+        }
+        #expect(uncertain.contains("POLICY_DENIED") && !uncertain.contains("SHORTCUT_BLOCKED"))
+    }
+
     @Test func earlyStopDistinguishesDeliveredFailedAndSkippedEntries() throws {
         let failure = step(1, "type", delivery: "not_delivered", error: "STALE_REF")
         let partial = receipt(
@@ -86,6 +112,7 @@ struct SkydiveBatchTests {
         #expect(report["completed"] as? Int == 2)
         #expect(report["not_started"] as? Int == 2)
         #expect(report["failed"] as? Int == 1)
+        #expect(report["refused_control_index"] as? Int == 1)
         #expect(text.contains("STALE_REF") && !text.contains("private error"))
         let skipped = step(0, "type", delivery: "not_delivered", error: "TIMEOUT", skipped: true)
         guard
@@ -97,6 +124,33 @@ struct SkydiveBatchTests {
             return
         }
         #expect(reason.contains("deadline") && reason.contains("not_started"))
+    }
+
+    @Test func onlyALastUndeliveredControlRefusalCanRequestFreshControls() throws {
+        let miss = step(0, "click", delivery: "not_delivered", error: "STALE_REF")
+        guard
+            case .retryableObservation(let refusal) = try SkydiveDesktopServer.batchResult(
+                receipt([miss], total: 2, stop: "stop_on_error")
+            ).receipt
+        else {
+            Issue.record("The first input never ran")
+            return
+        }
+        #expect(refusal.contains(#""refused_control_index":0"#))
+        for entries in [
+            [miss, step(1, "snapshot")],
+            [step(0, "click", delivery: "not_delivered", error: "PERM_DENIED")],
+            [step(0, "click", delivery: "not_delivered", error: "POLICY_DENIED")],
+            [step(0, "click", delivery: "unknown", error: "STALE_REF")],
+            [step(0, "click", delivery: "delivered_unverified"), step(1, "snapshot", error: "STALE_REF")],
+        ] {
+            let result = try SkydiveDesktopServer.batchResult(receipt(entries)).receipt
+            switch result {
+            case .retryableObservation(let text), .delivered(let text), .uncertain(let text):
+                #expect(!text.contains("refused_control_index"))
+            default: Issue.record("Unexpected batch outcome")
+            }
+        }
     }
 
     @Test func unknownDeliveryAndBrokenAccountingCannotBeReportedAsSuccess() throws {

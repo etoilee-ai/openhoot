@@ -82,6 +82,8 @@ package final class SkydivePresentation {
     package private(set) var codexSelection = SkydiveCodexSelection()
     package var reasoningEffort: SkydiveReasoningEffort { codexSelection.effort }
     package private(set) var usesCodexObserver = true
+    private var codexSpeculationEnabled = true
+    package var usesCodexSpeculation: Bool { usesCodexObserver && codexSpeculationEnabled }
     package private(set) var codexVisionEnabled = true
     package var usesCodexVision: Bool { screenshotsEnabled && codexVisionEnabled }
     package private(set) var liveWindowEnabled = true
@@ -277,6 +279,7 @@ package final class SkydivePresentation {
                 .flatMap(SkydiveReasoningEffort.init(rawValue:)) ?? .low,
             fast: defaults.object(forKey: AppPreferences.skydiveCodexFastKey) as? Bool)
         usesCodexObserver = defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) as? Bool ?? true
+        codexSpeculationEnabled = defaults.object(forKey: AppPreferences.skydiveCodexSpeculationKey) as? Bool ?? true
         codexVisionEnabled = AppPreferences.skydiveCodexPreviewsEnabled(in: defaults)
         liveWindowEnabled = defaults.object(forKey: AppPreferences.skydiveLiveWindowKey) as? Bool ?? true
         screenshotsEnabled = AppPreferences.skydiveScreenshotsEnabled(in: defaults)
@@ -343,6 +346,13 @@ package final class SkydivePresentation {
         defaults?.set(value, forKey: AppPreferences.skydiveCodexObserverKey)
     }
 
+    package func setCodexSpeculationEnabled(_ value: Bool) {
+        guard value != codexSpeculationEnabled, !value || usesCodexObserver else { return }
+        if active { onStop?() }
+        codexSpeculationEnabled = value
+        defaults?.set(value, forKey: AppPreferences.skydiveCodexSpeculationKey)
+    }
+
     package func setCodexVisionEnabled(_ value: Bool) {
         guard value != codexVisionEnabled, !value || screenshotsEnabled else { return }
         if active { onStop?() }
@@ -361,7 +371,7 @@ package final class SkydivePresentation {
         .start(
             id, catalog: catalog, screenshots: screenshotsEnabled, codexVision: usesCodexVision,
             codexObserver: usesCodexObserver, effort: reasoningEffort, model: codexSelection.model,
-            fast: codexSelection.fast)
+            fast: codexSelection.fast, speculation: usesCodexSpeculation ? true : nil)
     }
 
     package func interrupt(_ reason: Interruption) {
@@ -392,7 +402,7 @@ package final class SkydivePresentation {
     package func transcribed(_ text: String) {
         guard !text.isEmpty else { return }
         if phase == .listening && (detail != nil || question != nil) { resetStatus() }
-        chat.recognized(text)
+        chat.recognized(text, replacingPending: phase == .listening)
     }
 
     /// Acknowledgements can trail the next draft. Ongoing dictation may join several endpoints.
@@ -401,10 +411,11 @@ package final class SkydivePresentation {
         toolResult = nil
         thinkingSummary = nil
         streamedReply = nil
-        commandSpeech = chat.entries.last {
-            $0.kind == .user && $0.state == .completed && ($0.text == text || text.hasSuffix("\n" + $0.text))
+        if let row = chat.associateSpeech(text) {
+            commandSpeech = row
+        } else if commandSpeech?.text != text {
+            commandSpeech = nil
         }
-        commandSpeech?.commandID = chat.commandID
     }
 
     package func speechMissed() {

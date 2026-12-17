@@ -87,7 +87,7 @@ struct SkydiveExperience {
         case .blocked, .retryableObservation:
             guard before.id == after.id, source == destination else { return }
             roles = []
-        case .delivered, .uncertain, .focusOnly, .partialInput, .inputObserved, .screenshot:
+        case .delivered, .uncertain, .focusOnly, .partialInput, .partialGesture, .inputObserved, .screenshot:
             return
         }
         history.removeAll { $0.expires <= now }

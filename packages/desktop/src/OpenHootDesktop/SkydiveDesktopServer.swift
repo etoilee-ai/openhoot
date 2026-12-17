@@ -350,7 +350,9 @@ package final class SkydiveDesktopServer {
         let referenced = references.all
         guard referenced.allSatisfy({ previous?.labels[$0] != nil && pid != nil && pid == previous?.pid }) else {
             // No MCP call has been sent. A fresh observation can safely replace the target.
-            if fields["ref_id"] != nil, let window = previous?.targets?.window ?? recovery, window.pid == pid {
+            if let window = previous?.targets?.window ?? recovery, window.pid == pid,
+                let focus = observationFocus, focus == live.current?.id
+            {
                 inspectionWindow = window
             }
             return .retryableObservation(MCPRefusal.staleRef.rawValue + " " + MCPRefusal.staleRef.message)
@@ -438,7 +440,7 @@ package final class SkydiveDesktopServer {
                 observed = nil
             }
             if let paths, let window = pathWindow {
-                return recordInput(await perform(paths, in: window, baseline: baseline))
+                return recordInput(await perform(paths, in: window, source: source, baseline: baseline))
             }
             let bytes = try await client.call(name, arguments: args, focusedEditor: focusedEditor)
             returnedAt = .now
@@ -566,9 +568,9 @@ package final class SkydiveDesktopServer {
         }
         if let window, window.pid == pid {
             switch outcome {
-            case .delivered: inspectionWindow = window
+            case .delivered, .partialGesture: inspectionWindow = window
             case .retryableObservation:
-                if fields["ref_id"] != nil { inspectionWindow = window }
+                if fields["ref_id"] != nil || name == "desktop_batch" { inspectionWindow = window }
             default: break
             }
         }
@@ -629,7 +631,7 @@ package final class SkydiveDesktopServer {
     /// The bundled MCP supports endpoint drags only. Keep a multipoint gesture
     /// atomic in the foreground adapter, with the same lifecycle and live evidence.
     private func perform(
-        _ paths: SkydiveDragPaths, in window: SkydiveLiveFrames.Window,
+        _ paths: SkydiveDragPaths, in window: SkydiveLiveFrames.Window, source: UUID?,
         baseline: SkydiveLiveObserver.InputBaseline?
     ) async -> SkydiveOutcome {
         let points = paths.points.map { $0.map { CGPoint(x: $0[0], y: $0[1]) } }
@@ -644,9 +646,12 @@ package final class SkydiveDesktopServer {
         case .rejected:
             finish?(false, elapsed)
             return .retryableObservation("No gesture started. Check foreground, points, duration and input access.")
-        case .interrupted(let count):
+        case .interrupted(let count, let started):
             finish?(false, elapsed)
-            return .uncertain("Interrupted after \(count) complete gestures. The next gesture may be partial.")
+            guard !Task.isCancelled, let source, await live.matches(source), !Task.isCancelled,
+                SkydiveLiveFrames.isFront(window), !CGEventSource.buttonState(.combinedSessionState, button: .left)
+            else { return .uncertain("Interrupted after \(count) complete gestures. The next gesture may be partial.") }
+            return .partialGesture(completed: count, started: started, total: points.count)
         case .delivered(let count):
             finish?(true, elapsed)
             let change = await live.inputChange(since: baseline)

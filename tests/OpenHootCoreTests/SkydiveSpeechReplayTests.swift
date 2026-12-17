@@ -27,6 +27,8 @@ final class SkydiveSpeechReplayTests: XCTestCase {
         var transcript = ""
         var interimUpdates = 0
         var firstDraft: ContinuousClock.Instant?
+        var lastDraft: (text: String, time: ContinuousClock.Instant)?
+        var pauseDraft: (text: String, time: ContinuousClock.Instant)?
         var recognized: [String] = []
         var endpoint: ContinuousClock.Instant?
         var plannerInput = ""
@@ -39,6 +41,7 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             case .transcribing(_, _, let text) where !text.isEmpty:
                 if endpoint == nil {
                     if firstDraft == nil { firstDraft = .now }
+                    lastDraft = (text, .now)
                     interimUpdates += 1
                 }
             case .recognized(_, _, let text): recognized.append(text)
@@ -56,6 +59,8 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             transcript = ""
             interimUpdates = 0
             firstDraft = nil
+            lastDraft = nil
+            pauseDraft = nil
             recognized = []
             endpoint = nil
             calls = []
@@ -118,7 +123,11 @@ final class SkydiveSpeechReplayTests: XCTestCase {
         session.start()
         let forward = stream.onTokens
         stream.onTokens = { tokens in
-            for token in tokens where token.isFinal {
+            for token in tokens {
+                if token.isSpeechPause, let latest = probe.lastDraft, probe.pauseDraft == nil {
+                    probe.pauseDraft = (latest.text, .now)
+                }
+                guard token.isFinal else { continue }
                 if token.isEndpoint { probe.endpoint = .now } else { probe.transcript += token.text }
             }
             forward(tokens)
@@ -136,6 +145,8 @@ final class SkydiveSpeechReplayTests: XCTestCase {
         var matches = 0
         var timings = [Double]()
         var draftLeads = [Double]()
+        var matchedLeads = [Double]()
+        var pauseLeads = [Double]()
         for clip in clips {
             probe.reset()
             let start = clock.now
@@ -162,6 +173,14 @@ final class SkydiveSpeechReplayTests: XCTestCase {
                     + "simulated_tool_ms=\(actionMS) interim_updates=\(probe.interimUpdates) draft_lead_ms=\(lead ?? 0)"
             )
             let recognized = probe.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let end = probe.endpoint {
+                if let draft = probe.lastDraft, draft.text.utf8.elementsEqual(recognized.utf8) {
+                    matchedLeads.append((end - draft.time) / .milliseconds(1))
+                }
+                if let pause = probe.pauseDraft, pause.text.utf8.elementsEqual(recognized.utf8) {
+                    pauseLeads.append((end - pause.time) / .milliseconds(1))
+                }
+            }
             if normalized(recognized) == normalized(clip.phrase) { matches += 1 }
             XCTAssertFalse(recognized.isEmpty)
             XCTAssertEqual(probe.recognized, [recognized])
@@ -181,6 +200,10 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             print("Skydive speech draft_lead p50_ms=\(draftLeads.sorted()[draftLeads.count / 2])")
         }
         print("Skydive speech normalized_exact_matches=\(matches) total=\(clips.count)")
+        for (stage, leads) in [("last_draft", matchedLeads), ("pause", pauseLeads)] {
+            let median = leads.isEmpty ? 0 : leads.sorted()[leads.count / 2]
+            print("Skydive speech \(stage) matches=\(leads.count)/\(clips.count) lead_p50_ms=\(median)")
+        }
         let sorted = timings.sorted()
         if !sorted.isEmpty {
             print(

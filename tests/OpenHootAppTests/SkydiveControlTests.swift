@@ -172,7 +172,7 @@ struct SkydiveControlTests {
         let saved = SkydivePresentation()
         saved.load(from: defaults)
         guard case .prepare(_, _, _, _, .low, "alternate", false) = saved.prepareRequest(UUID(), catalog: Data()),
-            case .start(_, _, _, _, _, .low, "alternate", false) = saved.startRequest(
+            case .start(_, _, _, _, _, .low, "alternate", false, _) = saved.startRequest(
                 UUID(), catalog: Data())
         else {
             Issue.record("Both requests must use the saved selection")
@@ -196,7 +196,7 @@ struct SkydiveControlTests {
                 case .prepare(let start, let data, let prepareCapture, let preparePreviews, let preparedEffort, _, _) =
                     session.prepareRequest(id, catalog: catalog),
                 case .start(
-                    let run, let tools, let capture, let previews, let observer, let effort, _, _) =
+                    let run, let tools, let capture, let previews, let observer, let effort, _, _, let prediction) =
                     session.startRequest(id, catalog: catalog)
             else {
                 Issue.record("Unexpected Skydive requests")
@@ -204,7 +204,7 @@ struct SkydiveControlTests {
             }
             #expect(start == id && run == id)
             #expect(data == catalog && tools == catalog)
-            #expect(capture == screenshots && previews == screenshots && observer)
+            #expect(capture == screenshots && previews == screenshots && observer && prediction == true)
             #expect(prepareCapture == capture && preparePreviews == previews)
             #expect(preparedEffort == .low && effort == preparedEffort)
         }
@@ -239,7 +239,7 @@ struct SkydiveControlTests {
         restored.load(from: defaults)
         func check(_ expected: SkydiveReasoningEffort) {
             guard case .prepare(_, _, _, _, let prepared, _, _) = restored.prepareRequest(UUID(), catalog: Data()),
-                case .start(_, _, _, _, let observer, let started, _, _) =
+                case .start(_, _, _, _, let observer, let started, _, _, _) =
                     restored.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected Skydive requests")
@@ -265,7 +265,7 @@ struct SkydiveControlTests {
         session.setEnabled(true)
         func check(_ expected: Bool, sharing: Bool) {
             guard
-                case .start(_, _, _, let previews, let observer, _, _, _) =
+                case .start(_, _, _, let previews, let observer, _, _, _, _) =
                     session.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected a start request")
@@ -305,6 +305,51 @@ struct SkydiveControlTests {
         check(false, sharing: false)
     }
 
+    @Test func draftPlanningDefaultsOnRequiresObservationAndPreservesOptOut() throws {
+        let suite = "openhoot.skydive.speculation.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        func check(_ enabled: Bool) {
+            guard
+                case .start(_, _, _, _, _, _, _, _, let speculation) =
+                    session.startRequest(UUID(), catalog: Data())
+            else {
+                Issue.record("Expected a start request")
+                return
+            }
+            #expect(session.usesCodexSpeculation == enabled)
+            #expect((speculation == true) == enabled)
+        }
+        check(true)
+        #expect(defaults.object(forKey: AppPreferences.skydiveCodexSpeculationKey) == nil)
+        var priorChoices = [Bool]()
+        session.onStop = { [weak session] in
+            guard let session else { return }
+            priorChoices.append(session.usesCodexSpeculation)
+            session.phase = .off
+        }
+        session.phase = .listening
+        session.setCodexSpeculationEnabled(true)
+        #expect(session.active && priorChoices.isEmpty)
+        session.setCodexSpeculationEnabled(false)
+        #expect(!session.active && priorChoices == [true])
+        session.load(from: defaults)
+        check(false)
+        session.setCodexObserverEnabled(false)
+        session.setCodexObserverEnabled(true)
+        check(false)
+        session.phase = .listening
+        session.setCodexSpeculationEnabled(true)
+        #expect(!session.active && priorChoices == [true, false])
+        session.setCodexObserverEnabled(false)
+        session.load(from: defaults)
+        check(false)
+        session.setCodexObserverEnabled(true)
+        check(true)
+    }
+
     @Test func savedVisionChoicesOverrideDefaultsWithoutRewritingLegacyPreferences() throws {
         let suite = "openhoot.skydive.existing-vision.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -337,7 +382,7 @@ struct SkydiveControlTests {
         session.load(from: defaults)
         func check(_ expected: Bool) {
             guard
-                case .start(_, _, _, let previews, let observer, _, _, _) =
+                case .start(_, _, _, let previews, let observer, _, _, _, _) =
                     session.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected a start request")
@@ -701,7 +746,7 @@ struct SkydiveControlTests {
         let host = NSHostingView(rootView: view)
         host.sizingOptions = []
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 486, height: 670), styleMask: [.borderless],
+            contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
             backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
@@ -730,9 +775,19 @@ struct SkydiveControlTests {
                 in: host))
         #expect(displays(L10n.text("不会额外截图或接收音频", "no extra screenshots, receives no audio"), in: host))
         #expect(session.usesCodexObserver)
+        let speculation = try #require(accessibilityNode("skydive.codex.speculation", in: host))
+        #expect(displays(L10n.text("未定稿的语音文字、近期对话", "unfinished speech transcripts, recent dialogue"), in: host))
+        #expect(session.usesCodexSpeculation)
+        try #require(speculation.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { !session.usesCodexSpeculation }
+        let disabledPlan = try #require(accessibilityNode("skydive.codex.speculation", in: host))
+        try #require(disabledPlan.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { session.usesCodexSpeculation }
         try #require(observer.accessibilityPerformPress?() == true)
-        try await waitForLayout(in: host) { !session.usesCodexObserver }
-        #expect(!session.usesCodexVision)
+        try await waitForLayout(in: host) {
+            accessibilityNode("skydive.codex.speculation", in: host)?.isAccessibilityEnabled?() == false
+        }
+        #expect(!session.usesCodexVision && !session.usesCodexObserver && !session.usesCodexSpeculation)
     }
 
     @Test func screenshotControlsUpdateLiveAndKeepPreviewSharingOff() async throws {
@@ -853,6 +908,7 @@ struct SkydiveControlTests {
         #expect(displays(L10n.text("操作电脑、发送消息", "control your Mac, send messages"), in: host))
         #expect(displays(L10n.text("按 Esc 可中断", "Press Esc to interrupt"), in: host))
         #expect(displays(L10n.text("Codex 会收到指令", "Codex receives commands"), in: host))
+        #expect(displays(L10n.text("向 Codex 发送未定稿的文字", "sends draft text to Codex"), in: host))
         #expect(displays(L10n.text("最高权限（YOLO）", "full access (YOLO)"), in: host))
         #expect(displays(L10n.text("语音由本机 Qwen3-ASR 识别", "Qwen3-ASR recognizes speech on this Mac"), in: host))
         #expect(accessibilityNode("skydive.toggle", in: host) == nil)

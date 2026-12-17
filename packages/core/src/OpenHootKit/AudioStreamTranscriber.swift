@@ -107,6 +107,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
     }
 
     private func process(_ probabilities: [Float], through end: Int, finishing: Bool) throws -> [LiveSegmentEvent] {
+        let pausing = segmenter.approachingEndpoint
         var segments = segmenter.accept(probabilities, through: end)
         if finishing { segments += segmenter.finish() }
         var events: [LiveSegmentEvent] = []
@@ -134,6 +135,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
             let seam = Self.separator(after: previousText, before: text)
             events.append(.partial(startSample: active.lowerBound, text: seam + text))
         }
+        if !pausing, segmenter.approachingEndpoint { events.append(.speechPause) }
         let keep = finishing ? end : segmenter.retainFrom
         buffer.removeFirst(keep - bufferStart)
         bufferStart = keep

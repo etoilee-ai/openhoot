@@ -240,6 +240,8 @@ final class LocalSpeechStream: TranscriptionStream {
 
     nonisolated static func token(_ event: LiveSegmentEvent) -> SpeechToken {
         switch event {
+        case .speechPause:
+            SpeechToken(text: "", isFinal: false, isSpeechPause: true)
         case .partial(let start, let text):
             SpeechToken(text: text, isFinal: false, startMS: Double(start) / 16)
         case .final(let samples, let text):

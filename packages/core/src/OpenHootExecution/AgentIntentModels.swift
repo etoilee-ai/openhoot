@@ -267,6 +267,15 @@ package final class AgentIntentModels {
         return try await client.observeSkydive(input, preview: preview)
     }
 
+    package func skydiveSnapshotQueued(after token: String) -> Bool {
+        skydive.client?.hasQueuedSnapshot(after: token) == true
+    }
+
+    package func proposeSkydive(_ input: String) async throws -> SkydiveProposal? {
+        guard !closed, let client = skydive.client else { return nil }
+        return try await client.proposeSkydive(input)
+    }
+
     /// Reuse the listening thread. Never retry a submitted turn.
     package func skydivePlan(
         _ prompt: SkydivePlanPrompt, _ definitions: Data, selection: SkydiveCodexSelection, host: @escaping SkydiveHost,

@@ -17,6 +17,7 @@ package enum AppPreferences {
     /// Older installations could enable listening without consenting to Codex.
     package static let skydiveCodexKey = "openhoot.skydive.codexFallback"
     package static let skydiveCodexObserverKey = "openhoot.skydive.codexObserver"
+    package static let skydiveCodexSpeculationKey = "openhoot.skydive.codexSpeculation"
     package static let skydiveCodexPreviewKey = "openhoot.skydive.codexPreview"
     /// Legacy settings are read only to preserve earlier local setups and preview opt-outs.
     package static let skydiveCodexFallbackVisionKey = "openhoot.skydive.codexFallbackVision"

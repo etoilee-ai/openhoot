@@ -16,12 +16,15 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
         /// Monotonic offsets since listening started. Nested calls can overlap.
         package let startOffsetMS: Int?
         package let endOffsetMS: Int?
+        /// When the app linked a finalized phrase to a command. Older or
+        /// unassigned rows have no value. This is not a tool execution time.
+        package let associatedOffsetMS: Int?
         package let commandID: UUID?
 
         package init(
             id: UUID, kind: String, text: String, detail: String?, state: String, activity: String?,
             status: String?, diagnostic: String?, taskFailed: Bool, milliseconds: Int?,
-            startOffsetMS: Int? = nil, endOffsetMS: Int? = nil, commandID: UUID? = nil
+            startOffsetMS: Int? = nil, endOffsetMS: Int? = nil, associatedOffsetMS: Int? = nil, commandID: UUID? = nil
         ) {
             self.id = id
             self.kind = kind
@@ -35,6 +38,7 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
             self.milliseconds = milliseconds
             self.startOffsetMS = startOffsetMS
             self.endOffsetMS = endOffsetMS
+            self.associatedOffsetMS = associatedOffsetMS
             self.commandID = commandID
         }
     }
