@@ -331,7 +331,7 @@ extension AppController {
                 // A later focus change must never relax the original field's privacy.
                 let sensitive = await origin.privacy.requiresPrivateDictation
                 guard generation == captureGeneration, dictating else { return }
-                sensitiveDictation = sensitive ? self.dictation.id : nil
+                privateDictation = sensitive ? (self.dictation.id, origin) : nil
                 dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
                 client.send(.dictationStart(id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio))
                 if systemAudio {

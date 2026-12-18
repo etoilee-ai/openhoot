@@ -1,15 +1,14 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Only a confirmed ordinary field permits automatic delivery or retaining dictation.
+/// Only a confirmed ordinary field permits retaining dictation.
 package enum FieldPrivacy: Sendable {
     case standard, sensitive, unknown
 
     package var requiresPrivateDictation: Bool { self != .standard }
 }
 
-/// Capture the app and element before a permission prompt or delayed shortcut can move
-/// focus. Only the inspection of that particular element runs in the background.
+/// Bind focus before a permission prompt or delayed shortcut can move it.
 package struct CaptureOrigin: Sendable, Equatable {
     package let pid: pid_t?
     let field: Task<TextInsertion.FocusedField, Never>
@@ -23,14 +22,15 @@ package struct CaptureOrigin: Sendable, Equatable {
         pid: pid_t? = NSWorkspace.shared.frontmostApplication?.processIdentifier,
         secure: Bool = IsSecureEventInputEnabled()
     ) -> Self {
-        capture(pid: pid, secure: secure, initial: TextInsertion.initialElement)
+        let trusted = AXIsProcessTrusted()
+        return capture(pid: pid, secure: secure) { element, names, timeout in
+            trusted ? element.attributeValues(names, timeout: timeout) : nil
+        }
     }
 
     @MainActor
-    static func capture(
-        pid: pid_t?, secure: Bool, initial: @Sendable (pid_t) -> AXUIElement?
-    ) -> Self {
-        let field = TextInsertion.FocusedField(pid: pid, secure: secure, initial: initial)
+    static func capture(pid: pid_t?, secure: Bool, read: @escaping WindowPasteTarget.Read) -> Self {
+        let field = TextInsertion.FocusedField(pid: pid, secure: secure, capture: read)
         return Self(
             pid: pid,
             field: Task.detached {

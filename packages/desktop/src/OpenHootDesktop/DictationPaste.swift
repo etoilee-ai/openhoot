@@ -5,6 +5,11 @@ import Carbon.HIToolbox
 /// change after the last focus check. A Voice Assistant reply must never use this path.
 @MainActor
 enum DictationPaste {
+    enum Check {
+        case destination
+        case beforePosting
+    }
+
     /// Chrome and Electron can expose an editor without making AXSelectedText writable.
     /// A page alone can also read paste events, so require evidence of a text destination.
     nonisolated static func acceptsText(_ element: AXUIElement) -> Bool {
@@ -28,17 +33,17 @@ enum DictationPaste {
 
     static func send(
         _ text: String, to pid: pid_t, app: String, board: NSPasteboard, ifStill previous: Int,
-        active: () -> Bool, verified: () async -> Bool,
+        privateOrigin: Bool, active: () -> Bool, verified: (Check) async -> Bool,
         post: (pid_t) -> Bool = { postPaste(to: $0) },
         timing: PasteRead.Timing = .standard, restoreDelay: Duration = .milliseconds(250),
         answers: @escaping @Sendable (pid_t) async -> Bool = PasteRead.answers
     ) async -> TextInsertion.Outcome {
-        func sameDestination() async -> Bool {
-            guard active(), await verified() else { return false }
+        func sameDestination(_ check: Check = .destination) async -> Bool {
+            guard active(), await verified(check) else { return false }
             return active() && !Task.isCancelled
         }
-        func current(_ count: Int) async -> Bool {
-            guard board.changeCount == count, await sameDestination() else { return false }
+        func current(_ count: Int, check: Check = .destination) async -> Bool {
+            guard board.changeCount == count, await sameDestination(check) else { return false }
             return board.changeCount == count
         }
         func fallback(_ count: Int) -> TextInsertion.Outcome {
@@ -49,13 +54,19 @@ enum DictationPaste {
 
         // Reading a promised item can take time. Recheck both focus and clipboard ownership.
         let saved = Clipboard.snapshot(from: board)
-        guard saved.complete else { return .copyFailed(concealed: true) }
+        guard saved.complete else {
+            // Private dictation has no History entry. Preserve its manual copy when
+            // we cannot safely borrow and restore every representation.
+            return privateOrigin ? fallback(previous) : .copyFailed(concealed: true)
+        }
         guard await current(previous) else { return fallback(previous) }
         let read = PasteRead(text: text)
         guard read.write(to: board), let posted = read.changeCount else {
             return fallback(read.changeCount ?? previous)
         }
-        guard await current(posted), read.beginPosting(), post(pid) else { return fallback(posted) }
+        guard await current(posted, check: .beforePosting), read.beginPosting(), post(pid) else {
+            return fallback(posted)
+        }
 
         let verdict = await read.verdict(timing: timing) { await answers(pid) }
         switch verdict {
