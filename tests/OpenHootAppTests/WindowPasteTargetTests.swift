@@ -87,7 +87,7 @@ struct WindowPasteTargetTests {
         var posts = 0
         let outcome = await DictationPaste.send(
             "明天三点见", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
-            active: { true }, verified: { await field.windowPasteStillCurrent(for: $0) },
+            privateOrigin: true, active: { true }, verified: { await field.windowPasteStillCurrent(for: $0) },
             post: { pid in
                 #expect(pid == 11)
                 #expect(board.string(forType: .string) == "明天三点见")
@@ -108,7 +108,7 @@ struct WindowPasteTargetTests {
         var posts = 0
         let result = await DictationPaste.send(
             "sample", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
-            active: { true },
+            privateOrigin: true, active: { true },
             verified: { check in
                 let available = board.types?.contains(.string) == true
                 editor.state.withLock { $0.enabled = available }
@@ -132,7 +132,7 @@ struct WindowPasteTargetTests {
         var checkedWithText = false
         let result = await DictationPaste.send(
             "sample", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
-            active: { true },
+            privateOrigin: true, active: { true },
             verified: { check in
                 if check == .beforePosting { checkedWithText = board.types?.contains(.string) == true }
                 return await field.windowPasteStillCurrent(for: check)
@@ -196,7 +196,7 @@ struct WindowPasteTargetTests {
             var checks = 0
             let result = await DictationPaste.send(
                 "sample", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
-                active: { true },
+                privateOrigin: true, active: { true },
                 verified: { check in
                     checks += 1
                     if check == .beforePosting { editor.state.withLock { $0 = change } }

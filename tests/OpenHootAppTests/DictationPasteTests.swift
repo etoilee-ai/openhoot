@@ -13,7 +13,7 @@ struct DictationPasteTests {
     ) async -> TextInsertion.Outcome {
         await DictationPaste.send(
             "你好 🌱", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
-            active: active, verified: { _ in await verified() }, post: post,
+            privateOrigin: false, active: active, verified: { _ in await verified() }, post: post,
             timing: .init(
                 minimumWait: .zero, answeringSpan: .zero, maximumWait: .seconds(1), probe: .zero, poll: .zero),
             restoreDelay: .zero, answers: { _ in true })
@@ -59,6 +59,26 @@ struct DictationPasteTests {
         #expect(outcome == .inserted(app: "Editor"))
         #expect(board.pasteboardItems?.compactMap { $0.string(forType: .string) } == ["one", "two"])
         #expect(board.string(forType: .html) == "<b>one</b>")
+    }
+
+    @Test(arguments: [false, true])
+    func anIncompleteSnapshotOnlyFallsBackToCopyForAPrivateOrigin(privateOrigin: Bool) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.declareTypes([.string, .init("org.openhoot.tests.unavailable")], owner: nil)
+        #expect(board.setString("previous", forType: .string))
+        try #require(!Clipboard.snapshot(from: board).complete)
+        let outcome = await DictationPaste.send(
+            "sample", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
+            privateOrigin: privateOrigin, active: { true }, verified: { _ in true },
+            post: { _ in
+                Issue.record("Never post when a previous representation is unavailable")
+                return false
+            })
+        #expect(outcome == (privateOrigin ? .copiedPrivately : .copyFailed(concealed: true)))
+        #expect(board.string(forType: .string) == (privateOrigin ? "sample" : "previous"))
+        #expect((board.types?.contains(TextPasteboard.concealedType) == true) == privateOrigin)
+        #expect(board.types?.contains(PasteRead.generatedType) != true)
     }
 
     @Test func aChangeDuringTheFinalCheckPreventsBothKeyEvents() async {

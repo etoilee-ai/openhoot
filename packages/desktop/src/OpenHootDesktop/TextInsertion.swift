@@ -190,6 +190,7 @@ package enum TextInsertion {
         }
         let result = await DictationPaste.send(
             text, to: pid, app: app.localizedName ?? "", board: board, ifStill: count,
+            privateOrigin: privateOrigin != nil,
             active: {
                 !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
                     && AXIsProcessTrusted() && !IsSecureEventInputEnabled()

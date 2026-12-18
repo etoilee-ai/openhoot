@@ -33,7 +33,7 @@ enum DictationPaste {
 
     static func send(
         _ text: String, to pid: pid_t, app: String, board: NSPasteboard, ifStill previous: Int,
-        active: () -> Bool, verified: (Check) async -> Bool,
+        privateOrigin: Bool, active: () -> Bool, verified: (Check) async -> Bool,
         post: (pid_t) -> Bool = { postPaste(to: $0) },
         timing: PasteRead.Timing = .standard, restoreDelay: Duration = .milliseconds(250),
         answers: @escaping @Sendable (pid_t) async -> Bool = PasteRead.answers
@@ -54,7 +54,11 @@ enum DictationPaste {
 
         // Reading a promised item can take time. Recheck both focus and clipboard ownership.
         let saved = Clipboard.snapshot(from: board)
-        guard saved.complete else { return .copyFailed(concealed: true) }
+        guard saved.complete else {
+            // Private dictation has no History entry. Preserve its manual copy when
+            // we cannot safely borrow and restore every representation.
+            return privateOrigin ? fallback(previous) : .copyFailed(concealed: true)
+        }
         guard await current(previous) else { return fallback(previous) }
         let read = PasteRead(text: text)
         guard read.write(to: board), let posted = read.changeCount else {
