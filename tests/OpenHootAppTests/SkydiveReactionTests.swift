@@ -110,7 +110,7 @@ struct SkydiveReactionTests {
         let command = UUID()
         let reply = SkydiveRequest.reply(session, command: command, call: UUID(), result: outcome)
         guard
-            case .reply(_, _, _, .verified(let summary), _) = try decoder.decode(
+            case .reply(_, _, _, .verified(let summary), _, _, _) = try decoder.decode(
                 SkydiveRequest.self, from: encoder.encode(reply)),
             let point = Self.target(in: summary),
             let wire = catalog.wireArguments("desktop_mouse_click", arguments: try encoder.encode(["xy": point]))

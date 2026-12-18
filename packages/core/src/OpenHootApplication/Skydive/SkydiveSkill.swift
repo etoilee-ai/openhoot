@@ -8,6 +8,15 @@ struct SkydiveSkill {
     let steps: [Record.Step]
     let value: String?
     let effect: String
+    private var advisory = false
+
+    init?(observed workflow: SkydiveWorkflow) {
+        guard workflow.confirmed, let effect = workflow.effect else { return nil }
+        steps = workflow.steps
+        value = workflow.value
+        self.effect = effect
+        advisory = true
+    }
 
     init?(
         _ plan: SkydivePlan, page: SkydivePlanPage, source: SkydiveSurfaceInfo, initial: SkydivePlanPage? = nil,
@@ -92,6 +101,7 @@ struct SkydiveSkill {
         steps = first.steps + next.steps
         value = next.value ?? first.value
         effect = next.effect
+        advisory = first.advisory || next.advisory
     }
 
     func record(for request: String, on source: SkydiveSurfaceInfo, id: UUID) -> Record? {
@@ -100,6 +110,7 @@ struct SkydiveSkill {
         var row = Record(
             id: id, scope: source.scope, name: source.name, page: source.page, revision: source.revision,
             kind: .skill, control: first.control, steps: steps, effect: effect)
+        if advisory { row.advisory = true }
         if let value {
             guard !value.isEmpty, let range = words.range(of: value), !words[range.upperBound...].contains(value)
             else { return nil }
@@ -160,7 +171,8 @@ extension SkydiveGuideRecord {
     /// a named edit control or a selected, read-only view. Typing, arbitrary
     /// buttons, shortcuts and external effects require a fresh model decision.
     func localResult(_ request: String) -> String? {
-        guard status == .practiced, successes >= 3, issue == nil, steps.count == 2, steps[0].operation == "click",
+        guard canBind, status == .practiced, successes >= 3, issue == nil, steps.count == 2,
+            steps[0].operation == "click",
             steps[1].control == control, steps[0].control == control,
             ["expect", "until"].contains(steps[1].operation),
             SkydiveSkill.words(request).localizedCaseInsensitiveContains(control.label),

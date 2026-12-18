@@ -58,7 +58,9 @@ Turn on **Enable Skydive Beta**. Listening starts only when you press **⌃⇧Sp
 
 **While listening, desktop actions run immediately.** Skydive can switch apps, click, type, send messages, capture screenshots and export event traces without asking again. macOS permissions still apply. Press **Esc** to cancel the current command and keep listening. Press the shortcut again to stop. Neither can undo work already delivered. Locking the Mac, sleeping or losing the helper connection stops listening.
 
-If you pause mid-command, the island can show **Listening for more…**. Continue within 12 seconds. If a word such as “type” signals missing text, Skydive can wait up to 45 seconds. Keep the intended field focused. Press **Esc** to discard an unfinished request.
+When you start speaking, Skydive holds pending desktop inputs while it listens. It can still read the screen. An action already sent may finish. If you change your mind, say the new instruction directly.
+
+If you pause mid-command, the island and live chat can show **Listening for more…**. Continue within 12 seconds or restate the full instruction. The island switches back to **Listening…** when it detects your voice. If a word such as “type” signals missing text, Skydive can wait up to 45 seconds. Keep the intended field focused. Press **Esc** to discard an unfinished request.
 
 You can add details while Codex works. Skydive waits for each phrase to finish before adding it to the active request. If that turn has ended, the next phrase can start another turn. Press **Esc** to stop an action immediately. A spoken correction cannot undo input already delivered.
 
@@ -92,13 +94,15 @@ Codex can continue an unfinished task across several stages when new tool result
 
 Codex reuses a temporary conversation while you listen. After a reset, Skydive can supply a brief summary of up to four recent exchanges. The summary lasts for three minutes after a command with tool results or 45 seconds after a reply without tools. You can follow up with the name of an app, the intended contact or the text you want to enter. If speech recognition misses a name, try the spelling shown in the app.
 
-During listening, Skydive can remember which tools found controls or preceded changes in focus. It checks the current screen again before relying on a target. These hints stay in memory for up to five minutes and clear when you cancel or stop listening.
+**Local learning → Learn apps and websites** is on by default and respects your saved choice. To compare results, stop listening, turn learning off and start a new session. Skydive keeps your records but skips loading, using and updating them. It can still use the current screen and conversation. **Chat history** has separate settings and can include private text.
 
-**Local learning → Learn apps and websites** is on by default. While listening, Skydive remembers controls, shortcuts and verified steps between sessions. If you previously turned learning off, it stays off. Skydive keeps the browser’s own controls separate from the websites you visit. If Skydive can verify a public HTTPS site but cannot confirm the browser profile or browsing mode, it remembers only static controls. Less certain sites can provide temporary hints. Skydive skips detected private windows.
+While listening with learning on, Skydive remembers controls, shortcuts and steps that led to visible changes. For example, it can learn which button reveals a search field without saving the search term. Your demonstrations and verified agent steps can give Codex hints next time. A correction or changed interface can put a skill in **Needs review**. If another approach works, Skydive can link it to the failed one.
 
-A guide can include app and site names, static control labels, shortcuts, action types and results. It excludes raw URLs, field values, spoken or typed text, screen images, audio and pointer positions. Codex can receive relevant hints. With **Parallel observation** on, Codex can also classify nearby controls. **Chat history** has its own settings and can include private text.
+With **Allow screenshots** and **Live window context** on, Skydive also looks for toolbar commands locally. A visual entry can include the label, its approximate area and a short signature of its appearance. Guides exclude raw URLs, field values, transcripts, images, audio and exact click locations. **Parallel observation** lets Codex classify controls. Screenshot sharing has its own switch.
 
-After verifying the same action in three separate requests, Skydive can focus a named field or select a tab locally when your final command and the current controls match. It checks the result. A changed interface or a correction can put a skill in **Needs review**. Skydive also learns wait times after two verified transitions and proceeds as soon as a control is ready. Turning learning off keeps your records and stops using them.
+Skydive keeps browser controls separate from websites. If it verifies a public HTTPS site but cannot confirm the browser profile or browsing mode, it remembers only static controls. Less certain sites can provide temporary hints. Skydive skips detected private windows.
+
+After verifying the same action in three separate requests, Skydive can focus a named field or select a tab locally when your final command and the current controls match. It checks the result. Skydive also learns wait times after two verified transitions and proceeds as soon as a control is ready.
 
 After listening stops, choose **Manage…** under **Local learning**. The list refreshes when Skydive saves new records. Search by app, site or action. An installed app’s localized names also match its records. Filter by **Controls**, **Demonstrations**, **Skills** or **Needs review**. **All records** also includes older action patterns and wait times. You can delete selected items or clear all records even with learning off. Deleting learned records leaves chat history intact.
 
@@ -108,12 +112,13 @@ After listening stops, choose **Manage…** under **Local learning**. The list r
 
 **Screenshots & vision**
 
-**Allow screenshots**, **Live window context** and **Send screenshot previews to Codex** start on. Skydive keeps your saved choices. If you previously turned off previews, they stay off until you turn them back on.
+All six settings start on. Skydive keeps your saved choices. Turn off **Share the active native app window** to limit shared images to verified document areas.
 
 - **Allow screenshots** lets Skydive request an image to locate controls or check a result. Grant macOS access under **Permissions → Screen & System Audio Recording**. Turning this off also disables live images and previews while preserving those choices.
-- **Live window context** lets Skydive compare the front window before and after an action. A change alone cannot confirm success. With live context off, explicit screenshots still work.
-- **Send screenshot previews to Codex** lets an active request share a verified crop of the visible document, web page or editor. It may contain private information. With live context enabled, supported inspections, mouse actions and batches can also include a preview. Changing this setting stops listening.
-- If sharing is off or the app cannot verify a crop, Codex can still use Accessibility data, text recognized locally in an authorized screenshot, positions and measured changes.
+- **Live window context** lets Skydive compare the front window before and after an action. Skydive can prepare a cropped preview or recognize text locally while you speak and throughout active commands. A change alone cannot confirm success. With live context off, explicit screenshots still work.
+- **Send screenshot previews to Codex** lets an active request share a verified crop of the visible document, web page or editor. It may contain private information. With live context enabled, supported inspections, mouse actions, key presses and batches can also include a preview. Changing this setting stops listening.
+- **Share the active native app window** requires the three settings above. When no focused control is available, inspections and action results can share the entire front window of a native app. This may expose private chats. Browser windows and other apps are excluded. Changes stop listening.
+- If sharing is off or the app cannot verify a preview, Codex can still use Accessibility data, text recognized locally in an authorized screenshot, positions and measured changes.
 
 Skydive removes temporary images. Request a new PNG path explicitly to keep a screenshot. Skydive never saves a video.
 
@@ -121,13 +126,13 @@ Skydive removes temporary images. Request a new PNG path explicitly to keep a sc
 
 **Plan while I speak** is on by default and requires **Parallel observation**. To keep drafts on this Mac, turn it off under **Screenshots & vision**. Skydive remembers this choice. When your words match controls in the current window, a separate read-only Codex conversation can plan the first step while you speak. It may receive unfinished words, recent dialogue, the app name and matching controls, even if you later change your mind. It receives no audio or images. This uses extra Codex quota. Skydive waits for the final words and checks the window and controls before acting. If they no longer match, it discards the suggestion. Changing the setting stops listening.
 
-With both settings on, Skydive can use a second prediction if the transcript changes. For a named field, it can prepare the action while you dictate a quoted value. It fills the value only from your final speech. During a slow operation or a failed call, read-only Codex conversations can look for the next step or missing evidence using your final instruction, corrections, app name, control types and recent tool names. While a multi-step plan runs, a read-only conversation can also use an outline of its actions and control types to suggest what comes next. Skydive checks the suggestion against the current window before passing it to the main conversation. These checks use extra quota and receive no screenshots or audio.
+With both settings on, Skydive can use a second prediction if the transcript changes. For a named field, it can prepare the action while you dictate a quoted value. It fills the value only from your final speech. During the first decision, an action or recovery from a failed call, read-only Codex conversations can look for the next step or missing evidence using your final instruction, corrections, app name, control types and recent tool names. While a multi-step plan runs, a read-only conversation can also use an outline of its actions and control types to suggest what comes next. Skydive checks the suggestion against the current window before passing it to the main conversation. These checks use extra quota and receive no screenshots or audio.
 
 Skydive compares each phrase with recent command volume and changes in the recognition draft. It keeps the transcript visible even when it skips likely background speech. An uncertain phrase can still reach the main model for interpretation against the current task. This check cannot identify who is speaking. Stop listening before a private conversation.
 
 Skydive also prepares a local list of controls while you speak. When your final instruction names a nearby control on the same window, the main model can receive this list with your request. Live chat marks the read as **Prefetched**. If the list is missing or out of date, the model can inspect the window as usual.
 
-When previews are shared, a separate read-only conversation can check the finalized request against the same verified workspace crop the main conversation receives. It can run while Codex analyzes window text. With sharing off, only the text analysis runs. Neither observer can control the Mac, take extra screenshots or receive audio. The main conversation keeps working during review. If the observer identifies a visible discrepancy or missing evidence, Skydive can check the result and continue in the same conversation.
+When previews are shared, a separate read-only conversation can check the finalized request against the same authorized preview the main conversation receives. It can run while Codex analyzes window text. With sharing off, only the text analysis runs. Neither observer can control the Mac, take extra screenshots or receive audio. The main conversation keeps working during review. If the observer identifies a visible discrepancy or missing evidence, Skydive can check the result and continue in the same conversation.
 
 **Event traces** are off by default. You can request an events-only session, inspect the temporary timeline with `desktop_trace_show` or export a new HTML file with `desktop_trace_export`. Traces can contain sensitive action details. Stopping listening removes the temporary trace. An export stays on your Mac.
 

@@ -6,13 +6,16 @@ import OpenHootContracts
 struct SkydiveProgress {
     private(set) var names = [String]()
     private(set) var evidence = SkydiveEvidence()
+    mutating func expireControls() { evidence.expireControls() }
     private(set) var acted = false
     private var previouslyActed = false
     private enum PendingEffect {
         case typing(UUID?)
         case releasedGesture(UUID)
+        case focus
         case unknown
     }
+    private var uncertainFocusTarget: String?
     private var unresolved: PendingEffect?
     /// The original press may have had an effect even on an incomplete path.
     /// Repacking paths or changing duration must not authorize a replay.
@@ -241,6 +244,14 @@ struct SkydiveProgress {
             // They are useful for targeting but do not establish new task progress.
             if action.isScreenshot && text.contains(#""frame_id""#) { break }
             guard !text.isEmpty else { break }
+            // Focus changes have no application payload. A fresh foreground
+            // observation permits a different decision, never another blind
+            // activation of the same window. Keep ordinary writes protected.
+            if case .focus = unresolved, context != nil,
+                action.target == "desktop_snapshot" || action.target == "desktop_list_windows"
+            {
+                unresolved = nil
+            }
             // Only the desktop's fresh read of the original window, attached
             // to the interrupted input, can permit a new decision.
             if case .releasedGesture(let focus) = unresolved, action.target == "desktop_snapshot",
@@ -320,7 +331,14 @@ struct SkydiveProgress {
                 missingAction = .unobserved
             }
         case .uncertain:
-            unresolved = action.target == "desktop_type" ? .typing(context?.id) : .unknown
+            if action.target == "desktop_focus_window" {
+                unresolved = .focus
+                uncertainFocusTarget = Self.focusTarget(action)
+                evidence.expireControls()
+                missingAction = .unobserved
+            } else {
+                unresolved = action.target == "desktop_type" ? .typing(context?.id) : .unknown
+            }
             unobservedInput = true
         case .delivered:
             unobservedInput = true
@@ -388,10 +406,20 @@ struct SkydiveProgress {
         }
     }
 
+    private static func focusTarget(_ action: SkydiveAction) -> String {
+        let fields = action.arguments.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        return fields?["window_id"] as? String ?? ""
+    }
+
     mutating func refusal(_ action: SkydiveAction, context: UUID? = nil) -> String? {
         if Self.isRead(action) { return nil }
         if readOnly {
             return "Delivery was uncertain. Only observe the result or explain the uncertainty."
+        }
+        if action.target == "desktop_focus_window", let uncertainFocusTarget,
+            uncertainFocusTarget.isEmpty || uncertainFocusTarget == Self.focusTarget(action)
+        {
+            return "Focus was already requested. Use the observed foreground instead of repeating activation."
         }
         if needsObservation {
             return "Partial execution. A current observation is required before another action."

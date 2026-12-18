@@ -8,11 +8,35 @@ struct SkydiveSurfaceInventory: Sendable {
     struct Hit: Sendable {
         let command: SkydiveAffordance
         let bounds: CGRect
+        var field: SkydiveFocusContext.Anchor?
+    }
+
+    /// A hardware click can open an editor directly. Accept only a new, unique
+    /// native field in the same window, never an unrelated existing input.
+    struct Activation {
+        let source: SkydiveSurfaceInfo
+        let time: ContinuousClock.Instant
+
+        func accepts(
+            _ command: SkydiveAffordance, in surface: SkydiveSurfaceInfo, now: ContinuousClock.Instant = .now
+        ) -> Bool {
+            guard now >= time, now - time < .seconds(2), !source.transient, !surface.transient,
+                let window = source.windowID, window == surface.windowID,
+                source.scope == surface.scope, source.kind == surface.kind, source.revision == surface.revision,
+                source.page == surface.page
+                    || (source.kind == .desktop && source.page == SkydiveSurfaceInfo.visualPage),
+                ["searchfield", "textfield"].contains(command.role), command.visual == nil,
+                !source.controls.contains(where: { $0.label == command.label && $0.role == command.role })
+            else { return false }
+            let candidates = surface.controls.filter { $0.label == command.label && $0.role == command.role }
+            return candidates == [command]
+        }
     }
 
     let commands: [SkydiveAffordance]
     let hits: [Hit]
     let sampled: ContinuousClock.Instant
+    var inputBounds: [CGRect] = []
 
     func demonstration(at point: CGPoint, now: ContinuousClock.Instant = .now) -> SkydiveAffordance? {
         guard now >= sampled, now - sampled < .milliseconds(1200) else { return nil }
@@ -49,7 +73,7 @@ struct SkydiveSurfaceInventory: Sendable {
 
     /// A bounded, read-only pass. Never open a menu to populate its children.
     @concurrent static func capture(
-        _ info: SkydiveFocusContext.Info, browser: Bool, menu: [SkydiveAffordance]?
+        _ info: SkydiveFocusContext.Info, browser: Bool, menu: [SkydiveAffordance]?, visual: Bool = false
     ) async -> Self? {
         guard !info.secure, !Task.isCancelled else { return nil }
         let deadline = ContinuousClock.now + .milliseconds(150)
@@ -67,6 +91,7 @@ struct SkydiveSurfaceInventory: Sendable {
         guard let anchor = info.anchor, let expected = info.location else { return nil }
         guard let source = reader.surfaceRoot(app: app, anchor: anchor), source.address == expected else { return nil }
         var hits = [Hit]()
+        var inputBounds = [CGRect]()
         var seen = Set<SkydiveAffordance>()
         var commands = [SkydiveAffordance]()
         var queue = reader.children(source.root).map { ($0, "") }
@@ -75,7 +100,13 @@ struct SkydiveSurfaceInventory: Sendable {
         while index < min(queue.count, 60), commands.count < 32, !Task.isCancelled, .now < reader.deadline {
             let (node, region) = queue[index]
             index += 1
-            guard let role = reader.role(node), !role.hidden, !role.secure else { continue }
+            guard let role = reader.role(node), !role.hidden else { continue }
+            let editable = visual && (role.secure || ["search_field", "text_field", "text_area"].contains(role.kind))
+            let fieldBounds = editable ? reader.frameBounds(node) : nil
+            // Exclude even fields that have no stable label. If a protected
+            // field cannot be located, withhold visual discovery entirely.
+            if editable { inputBounds.append(fieldBounds ?? .infinite) }
+            guard !role.secure else { continue }
             if role.container || (native && role.kind == "tabgroup") {
                 let zone = ["toolbar", "navigation", "tabgroup"].contains(role.kind) ? role.kind : region
                 if queue.count < 60 { queue.append(contentsOf: reader.children(node).map { ($0, zone) }) }
@@ -98,7 +129,13 @@ struct SkydiveSurfaceInventory: Sendable {
                     region: region.isEmpty ? (expected.site == nil ? "window" : "webarea") : region)
             else { continue }
             if seen.insert(command).inserted { commands.append(command) }
-            if let bounds = reader.hitBounds(node) { hits.append(Hit(command: command, bounds: bounds)) }
+            if let bounds = fieldBounds ?? reader.frameBounds(node), bounds.width <= 1024, bounds.height <= 360 {
+                var hit = Hit(command: command, bounds: bounds)
+                if ["searchfield", "textfield"].contains(command.role) {
+                    hit.field = .init(window: anchor.window, field: node)
+                }
+                hits.append(hit)
+            }
         }
         // Browser menus belong to the host, never to the site.
         if expected.site == nil {
@@ -107,12 +144,12 @@ struct SkydiveSurfaceInventory: Sendable {
         }
         let check = SkydiveFocusContext.Reader(app: info, deadline: deadline)
         guard check.surfaceRoot(app: app, anchor: anchor)?.address == expected, !Task.isCancelled else { return nil }
-        return Self(commands: commands, hits: hits, sampled: .now)
+        return Self(commands: commands, hits: hits, sampled: .now, inputBounds: inputBounds)
     }
 }
 
 extension SkydiveFocusContext.Reader {
-    fileprivate func surfaceRoot(app: AXUIElement, anchor: SkydiveFocusContext.Anchor)
+    func surfaceRoot(app: AXUIElement, anchor: SkydiveFocusContext.Anchor)
         -> (address: SkydiveLocation, root: AXUIElement)?
     {
         guard let values = attributes(app, [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
@@ -129,14 +166,21 @@ extension SkydiveFocusContext.Reader {
         return value.wholeMatch(of: #/[A-Za-z_][A-Za-z_.-]{1,63}/#) != nil
     }
 
-    fileprivate func hitBounds(_ node: AXUIElement) -> CGRect? {
+    func hasCharacters(_ node: AXUIElement) -> Bool? {
+        guard let count = attributes(node, [kAXNumberOfCharactersAttribute])?.first as? Int, count >= 0
+        else { return nil }
+        return count > 0
+    }
+
+    func frameBounds(_ node: AXUIElement) -> CGRect? {
         var origin = CGPoint.zero
         var size = CGSize.zero
         guard let values = attributes(node, [kAXPositionAttribute, kAXSizeAttribute]),
             CFGetTypeID(values[0]) == AXValueGetTypeID(), CFGetTypeID(values[1]) == AXValueGetTypeID(),
             AXValueGetValue(values[0] as! AXValue, .cgPoint, &origin),
             AXValueGetValue(values[1] as! AXValue, .cgSize, &size),
-            origin.x.isFinite, origin.y.isFinite, (1...1024).contains(size.width), (1...360).contains(size.height)
+            origin.x.isFinite, origin.y.isFinite, size.width.isFinite, size.height.isFinite,
+            size.width >= 1, size.height >= 1
         else { return nil }
         return CGRect(origin: origin, size: size)
     }

@@ -19,6 +19,8 @@ package struct SkydiveMCPCatalog: Sendable {
     private let conditions: SkydiveBatchConditions?
     private let snapshotBounds: Bool
     private let supportsPaths: Bool
+    package let supportsWindowTyping: Bool
+    package let supportsWindowClose: Bool
 
     package func contains(_ name: String) -> Bool { parameters[name] != nil }
 
@@ -116,6 +118,20 @@ package struct SkydiveMCPCatalog: Sendable {
     /// Prepare the read-only predictor's view once, from the same schemas used
     /// to validate execution. Most native options cannot be bound to a draft.
     package static func proposalTools(_ tools: [[String: Any]]) -> [[String: Any]] {
+        // Only the main planner may target a native window. Restore the
+        // original ref requirement before deriving draft batch signatures.
+        let tools = tools.map { tool -> Object in
+            guard let name = tool["name"] as? String, name == "desktop_type" || name == "desktop_click",
+                var schema = tool["inputSchema"] as? Object,
+                let fields = schema["properties"] as? [String: Object],
+                fields["window_id"] != nil, fields["ref_id"] != nil,
+                let required = schema["required"] as? [String], !required.contains("ref_id")
+            else { return tool }
+            var result = tool
+            schema["required"] = ["ref_id"] + required
+            result["inputSchema"] = schema
+            return result
+        }
         let signatures = batchSignatures(tools).filter {
             $0.value.contains("ref_id") || $0.key == "snapshot"
         }
@@ -157,6 +173,8 @@ package struct SkydiveMCPCatalog: Sendable {
         else { throw Problem.invalid }
         var native = [[String: Any]]()
         var schemas = [String: Schema]()
+        var windowTyping = false
+        var windowClose = false
         var explained = [String: Set<String>]()
         let commands = Self.batchSignatures(entries)
         batchCommands = commands
@@ -211,6 +229,37 @@ package struct SkydiveMCPCatalog: Sendable {
             }
             if name == "desktop_close_app" {
                 hostDescription = "Quit an app gracefully. This affects the entire app, not just a tab or window."
+            }
+            if name == "desktop_click", required == ["ref_id"], properties["ref_id"]?["type"] as? String == "string",
+                properties["window_id"] == nil, properties["window_control"] == nil
+            {
+                windowClose = true
+                var adapted = properties
+                adapted["window_id"] = ["type": "string", "pattern": "^w-[1-9][0-9]{0,9}$"]
+                adapted["window_control"] = ["type": "string", "enum": ["close"]]
+                hostSchema["properties"] = adapted
+                hostSchema["required"] = [String]()
+                hostDescription = """
+                    Click a current ref_id, or use only window_id and window_control=close for the observed front \
+                    window's native close button. Window controls require a standalone call.
+                    """
+            }
+            if name == "desktop_type", properties["ref_id"] != nil {
+                hostDescription =
+                    "Insert text at a current editor ref. Establish focus first. A focus request alone does not deliver text."
+                if required.contains("ref_id"), properties["ref_id"]?["type"] as? String == "string",
+                    properties["text"]?["type"] as? String == "string", properties["window_id"] == nil
+                {
+                    windowTyping = true
+                    var adapted = properties
+                    adapted["window_id"] = ["type": "string", "pattern": "^w-[1-9][0-9]{0,9}$"]
+                    hostSchema["properties"] = adapted
+                    hostSchema["required"] = required.filter { $0 != "ref_id" }
+                    hostDescription = """
+                        Type at a focused ref_id. If unavailable, only after clicking the editor in that window, \
+                        use window_id + text alone (1–512 UTF-16 units, one line, no Enter).
+                        """
+                }
             }
             if name == "desktop_drag", supportsPaths {
                 var adapted = properties
@@ -268,6 +317,8 @@ package struct SkydiveMCPCatalog: Sendable {
                         stringItems: ($0["items"] as? Object)?["type"] as? String == "string")
                 })
         }
+        supportsWindowTyping = windowTyping
+        supportsWindowClose = windowClose
         parameters = schemas
         nativeDefinitions = try JSONSerialization.data(
             withJSONObject: native, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -428,13 +479,28 @@ package struct SkydiveMCPCatalog: Sendable {
         return ["command": "wait", "args": values]
     }
 
-    /// Only a top-level host call may use a gesture extension. Never forward
+    /// Only top-level calls can use host extensions. Never forward
     /// the extended arguments to tools/call or accept them in a native batch.
     package func acceptsAction(_ name: String, arguments: Data) -> Bool {
         if name == "desktop_drag", supportsPaths, arguments.count <= 16_384,
             let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any], fields["paths"] != nil
         {
             return SkydiveDragPaths(fields) != nil
+        }
+        if (name == "desktop_type" && supportsWindowTyping) || (name == "desktop_click" && supportsWindowClose) {
+            guard arguments.count <= 16_384,
+                let fields = try? JSONSerialization.jsonObject(with: arguments) as? Object
+            else { return false }
+            if fields["window_id"] == nil { return argumentIssue(name, fields: fields) == nil }
+            guard fields.count == 2, let id = fields["window_id"] as? String,
+                let number = UInt32(id.dropFirst(2)), number > 0, id == "w-\(number)"
+            else { return false }
+            if name == "desktop_click" { return fields["window_control"] as? String == "close" }
+            guard let text = fields["text"] as? String, (1...512).contains(text.utf16.count),
+                !text.trimmingCharacters(in: .whitespaces).isEmpty,
+                text.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil
+            else { return false }
+            return true
         }
         return accepts(name, arguments: arguments)
     }
@@ -448,6 +514,9 @@ package struct SkydiveMCPCatalog: Sendable {
 
     private func argumentIssue(_ name: String, fields args: Object) -> String? {
         guard let schema = parameters[name] else { return "Unavailable command." }
+        if name == "desktop_click", args["window_control"] != nil {
+            return "Window controls require a standalone desktop_click."
+        }
         if !schema.required.isSubset(of: args.keys) {
             return "Missing " + schema.required.subtracting(args.keys).sorted().joined(separator: ", ") + "."
         }

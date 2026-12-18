@@ -57,7 +57,7 @@ struct SkydiveNativeTools {
         "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_click", "desktop_type",
         "desktop_set_value", "desktop_press", "desktop_scroll", "desktop_mouse_click", "desktop_drag",
         "desktop_launch", "desktop_close_app", "desktop_list_windows", "desktop_focus_window", "desktop_batch",
-        "desktop_plan",
+        "desktop_plan", "desktop_mouse_wheel",
     ]
 
     let definitions: [[String: Any]]
@@ -162,7 +162,9 @@ struct SkydiveNativeTools {
         else { throw SkydiveCodexIssue.isolation }
         var content = [["type": "inputText", "text": value]]
         if let workspace {
-            guard call.name == "desktop_screenshot" || SkydiveActionPreview.tools.contains(call.name),
+            guard
+                call.name == "desktop_screenshot"
+                    || SkydiveAction(target: call.name, arguments: call.arguments).supportsPreview,
                 !failed
             else { throw SkydiveCodexIssue.isolation }
             content.append(["type": "inputImage", "imageUrl": try Self.workspaceURL(workspace)])

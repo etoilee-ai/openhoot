@@ -1,6 +1,7 @@
 /// Detect utterances on the original PCM sample clock, independently of upload size.
 struct SpeechSegmenter {
     enum Event: Equatable {
+        case speechBegan(Int)
         case window(Range<Int>)
         case utteranceEnded(Range<Int>)
     }
@@ -59,6 +60,9 @@ struct SpeechSegmenter {
                     let start = candidateStart ?? frameStart
                     candidateStart = start
                     if analyzed - start >= onset {
+                        // The decoder needs pre-roll. An interruption belongs to
+                        // the first voiced frame, not to the preceding silence.
+                        if skydive { events.append(.speechBegan(start)) }
                         windowStart = max(lastBoundary, start - preRoll)
                         utteranceStart = windowStart
                         lastSpeech = analyzed

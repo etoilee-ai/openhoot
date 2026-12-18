@@ -1,7 +1,8 @@
 import AppKit
 import Vision
 
-/// Labels live for a single decision. They never become model instructions or history entries.
+/// Raw labels live for a single decision. Visual learning accepts only recognized
+/// static actions and discards the rest on this Mac.
 struct SkydiveWindowText: Sendable {
     struct Label: Sendable {
         let text: String
@@ -10,12 +11,16 @@ struct SkydiveWindowText: Sendable {
     }
     let size: CGSize
     let labels: [Label]
+    var overlay: SkydiveLiveFrames.Window?
 
     @concurrent static func read(_ frame: SkydiveLiveFrames.Frame, hints: [String]) async throws -> Self {
-        let image = frame.image
-        let size = frame.bounds.size
-        let sx = CGFloat(frame.image.width) / size.width
-        let sy = CGFloat(frame.image.height) / size.height
+        try await read(image: frame.image, size: frame.bounds.size, hints: hints, confidence: 0.45)
+    }
+
+    @concurrent static func read(image: CGImage, size: CGSize, hints: [String], confidence: Float) async throws -> Self
+    {
+        let sx = CGFloat(image.width) / size.width
+        let sy = CGFloat(image.height) / size.height
         guard sx > 0, sy > 0, abs(sx - sy) < 0.04 else { throw SkydiveAccessibility.Problem.stale }
         try Task.checkCancellation()
         let w = image.width
@@ -30,7 +35,9 @@ struct SkydiveWindowText: Sendable {
         let visible = CGRect(origin: .zero, size: size)
         var labels = [Label]()
         for observation in request.results ?? [] {
-            guard let candidate = observation.topCandidates(1).first, candidate.confidence >= 0.45 else { continue }
+            guard let candidate = observation.topCandidates(1).first, candidate.confidence >= confidence else {
+                continue
+            }
             let box = observation.boundingBox
             let rect = CGRect(
                 x: box.minX * CGFloat(w) / sx,

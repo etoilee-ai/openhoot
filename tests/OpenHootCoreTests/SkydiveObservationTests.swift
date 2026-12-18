@@ -85,6 +85,71 @@ final class SkydiveObservationTests: XCTestCase {
         XCTAssertNotEqual(events.first?.id, events.last?.id)
     }
 
+    func testFocuslessWindowReviewsOnlyASharedCropWithoutPassiveReads() async throws {
+        var inputs = [String]()
+        var events = [SkydiveWorkActivity]()
+        let crop = Data([12, 34])
+        let report: SkydiveWorkTrace.Report = { events.append($0) }
+        let observer = SkydiveObservation(settle: .zero, minimumInterval: .zero, report: report) { input, preview in
+            inputs.append(input)
+            XCTAssertEqual(preview, crop)
+            return Self.mismatch
+        }
+        defer { observer.reset() }
+        let turn = UUID()
+        let window = SkydiveScreenContext(
+            id: UUID(), app: "Editor", bundle: "example.editor", title: "Private title", controls: ["Private label"])
+        observer.update(window)
+        observer.speechStarted()
+        XCTAssertNil(observer.context(for: window, starting: true))
+        observer.visualGoal("Compare versions", turn: turn, preview: Data())
+        await Task.yield()
+        XCTAssertTrue(inputs.isEmpty)
+        observer.visualGoal("Compare versions", turn: turn, preview: crop)
+        observer.update(window)
+        observer.visualGoal("Compare versions", turn: turn, preview: crop)
+        try await until { events.last?.state == .ready }
+        XCTAssertEqual(observer.takeAssessment(turn: turn)?.verdict, .mismatch)
+        observer.update(nil)
+        observer.visualGoal("Other", turn: turn, preview: crop)
+        await Task.yield()
+        XCTAssertEqual(inputs, [#"{"finalizedRequest":"Compare versions"}"#])
+        XCTAssertTrue(events.allSatisfy { $0.kind == .review })
+        XCTAssertEqual(events.map(\.state), [.started, .ready, .used])
+    }
+
+    func testFocuslessWindowChangeDropsBusyReviewAndItsQueuedCrop() async throws {
+        var frames = [Data]()
+        var pending: CheckedContinuation<String, Never>?
+        let observer = SkydiveObservation(settle: .zero, minimumInterval: .zero) { _, preview in
+            guard let preview else { return #"{"description":"unexpected"}"# }
+            frames.append(preview)
+            if frames.count == 1 { return await withCheckedContinuation { pending = $0 } }
+            return Self.met
+        }
+        defer {
+            observer.reset()
+            pending?.resume(returning: Self.mismatch)
+        }
+        let turn = UUID()
+        observer.update(.init(id: UUID(), app: "Editor"))
+        observer.visualGoal("Compare versions", turn: turn, preview: Data([1]))
+        try await until { pending != nil }
+        observer.visualGoal("Compare versions", turn: turn, preview: Data([2]))
+        observer.update(.init(id: UUID(), app: "Editor"))
+        pending?.resume(returning: Self.mismatch)
+        pending = nil
+        await Task.yield()
+        XCTAssertNil(observer.takeAssessment(turn: turn))
+        observer.visualGoal("Compare versions", turn: turn, preview: Data([3]))
+        var current: SkydiveObservation.Assessment?
+        try await until {
+            current = current ?? observer.takeAssessment(turn: turn)
+            return current?.verdict == .met
+        }
+        XCTAssertEqual(frames, [Data([1]), Data([3])])
+    }
+
     func testLocalOnlyChangesDoNotTriggerInferenceAndExpiredInterpretationsCannotReturn() async throws {
         var reads = 0
         let observer = SkydiveObservation(settle: .zero, minimumInterval: .zero) { _, _ in

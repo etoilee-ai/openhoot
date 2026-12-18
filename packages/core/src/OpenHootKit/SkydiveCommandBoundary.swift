@@ -8,6 +8,9 @@ struct SkydiveCommandBoundary {
     private var pending: (range: Range<Int>, input: String?)?
     private var hasNewWords = false
 
+    /// A held prefix and its continuation share the original speech onset.
+    var awaitingContinuation: Bool { pending != nil }
+
     /// A long utterance can span multiple decoder windows and audio packets.
     /// A silent last window must not hide words confirmed in an earlier window.
     mutating func record(_ event: LiveSegmentEvent) {

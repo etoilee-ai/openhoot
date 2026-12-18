@@ -32,6 +32,7 @@ final class SkydiveRuntime {
         screenshotRequested = false
         self.command = nil
         server.live.agentActive = false
+        server.live.commandActive = false
         prefetch = nil
         action?.cancel()
         action = nil
@@ -47,7 +48,8 @@ extension AppController {
     private func observeSkydive(_ session: UUID, epoch: UInt64) {
         let state = model.skydive
         skydiveRuntime.server.live.start(
-            session: session, epoch: epoch, visual: state.usesLiveWindow, preparePreviews: state.usesCodexVision
+            session: session, epoch: epoch, visual: state.usesLiveWindow, preparePreviews: state.usesCodexVision,
+            shareNativeWindow: state.sharesNativeWindow
         ) { [weak self] request in
             guard let self, skydiveRuntime.session == session, skydiveRuntime.epoch == epoch else { return }
             client.send(.skydive(request))
@@ -145,7 +147,7 @@ extension AppController {
             }
             let memory = await state.learning.load()
             guard runtime.session == session, !Task.isCancelled else { return }
-            runtime.server.live.learningEnabled = memory != nil
+            runtime.server.live.learningEnabled = state.learning.enabled && memory != nil
             client.send(.skydive(state.startRequest(session, catalog: catalog, memory: memory)))
             do {
                 try listenSkydive(audio, session: session)
@@ -295,10 +297,16 @@ extension AppController {
         runtime.server.live.agentActive = true
         live.begin(operation, arguments: action.arguments ?? Data("{}".utf8))
         state.showAction(action, call: call)
+        var observedControl: SkydiveAffordance?
         runtime.server.client.onPointer = { [weak runtime] event in
             guard let runtime, runtime.session == id, runtime.command == turn,
                 state.activeCall == call, !Task.isCancelled
             else { return }
+            if operation == "desktop_mouse_click", event.kind == .click, event.clickCount == 1,
+                let point = event.point, observedControl == nil
+            {
+                observedControl = runtime.server.live.observedClick(at: point)
+            }
             state.showPointerAction(event.kind)
             runtime.pointer.show(event)
         }
@@ -323,7 +331,12 @@ extension AppController {
                 }
             }
             if case .screenshot = outcome { return }
-            client.send(.skydive(.reply(id, command: turn, call: call, result: outcome, preview: actionPreview)))
+            client.send(
+                .skydive(
+                    .reply(
+                        id, command: turn, call: call, result: outcome, preview: actionPreview,
+                        control: state.learning.enabled ? observedControl : nil, recovery: runtime.server.targetRecovery
+                    )))
         }
         if action.target == "desktop_screenshot" {
             guard state.screenshotsEnabled else {
@@ -336,6 +349,10 @@ extension AppController {
             guard runtime?.session == id, runtime?.command == turn,
                 state.activeCall == call, !Task.isCancelled
             else { return { _, _ in } }
+            // MCP receives screen points after the desktop has converted any preview coordinates.
+            if operation == name, name == "desktop_mouse_click", let arguments {
+                observedControl = runtime?.server.live.observedClick(arguments: arguments)
+            }
             state.showTool(name, call: call)
             let nested =
                 name != operation ? chat.begin(name, arguments: arguments.flatMap(SkydiveToolArguments.preview)) : nil
@@ -365,9 +382,16 @@ extension AppController {
                 runtime.session == id && runtime.command == turn && !Task.isCancelled
             }
             guard runtime.session == id, runtime.command == turn, !Task.isCancelled else { return }
+            if action.target == "desktop_screenshot", workspace != nil, case .verified = result,
+                !state.screenshotsEnabled || !state.usesCodexVision || !state.usesLiveWindow
+                    || source == nil || source != runtime.server.live.current?.id || state.activeCall != call
+            {
+                finish(.retryableObservation("Window or capture permissions changed. No text returned."))
+                return
+            }
             if case .screenshot(let png) = result {
                 do {
-                    // A stream read already contains just the authorized document.
+                    // A stream read already contains just the authorized region.
                     // Never reinterpret it as a full window or a local OCR input.
                     let preview: (png: Data, evidence: String)?
                     if let liveEvidence {
@@ -393,6 +417,7 @@ extension AppController {
                 }
             }
             if sharePreview, state.usesLiveWindow, action.acceptsPreview(result),
+                action.target != "desktop_press" || origin != nil,
                 let source,
                 let preview = await runtime.server.actionPreview(
                     since: action.target == "desktop_snapshot" ? nil : began, origin: origin),
@@ -401,6 +426,12 @@ extension AppController {
                 state.usesCodexVision, state.usesLiveWindow, !Task.isCancelled
             {
                 actionPreview = preview
+            }
+            if actionPreview == nil, sharePreview, state.usesLiveWindow, state.usesCodexVision,
+                action.target != "desktop_snapshot", action.acceptsPreview(result),
+                runtime.session == id, runtime.command == turn, state.activeCall == call, !Task.isCancelled
+            {
+                runtime.server.live.prepareFeedback()
             }
             finish(result)
         }
@@ -423,6 +454,7 @@ extension AppController {
         case .loadGuides(let id, let epoch, let ticket, let scope)
         where runtime.session == id && runtime.epoch == epoch && state.learning.enabled:
             Task { [weak self] in
+                guard runtime.session == id, runtime.epoch == epoch, state.learning.enabled else { return }
                 let records = await state.learning.guides(for: scope)
                 guard let self, runtime.session == id, runtime.epoch == epoch, state.learning.enabled else { return }
                 client.send(
@@ -439,7 +471,7 @@ extension AppController {
         case .planProgress(let id, let command, let plan, let update)
         where id == runtime.session && command == runtime.command:
             runtime.live?.updatePlan(plan, update)
-        case .memory(let id, let data) where id == runtime.session:
+        case .memory(let id, let data) where id == runtime.session && state.learning.enabled:
             state.learning.save(data)
         case .codexIssue(let id, let issue)
         where id == runtime.session || (runtime.session == nil && id == runtime.preparation):
@@ -457,6 +489,9 @@ extension AppController {
         case .audioProgress(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
             runtime.audioMonitor.processed()
             if state.restoringSpeech { skydiveAudioResumed(id, epoch: epoch) }
+        case .speechBegan(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
+            runtime.audioMonitor.receivedSpeechEvent()
+            state.speechBegan()
         case .transcribing(let id, let epoch, let text) where id == runtime.session && epoch == runtime.epoch:
             if !text.isEmpty { runtime.audioMonitor.receivedSpeechEvent() }
             runtime.server.live.preview(text)
@@ -498,6 +533,7 @@ extension AppController {
             runtime.revoke(adopting: state.usesCodexObserver ? command : nil)
             state.resetStatus()
             runtime.command = command
+            runtime.server.live.commandActive = true
             state.chat.commandID = command
             if let prefetch {
                 let used = prefetch == command && runtime.server.adoptedPreparedControls
@@ -523,11 +559,14 @@ extension AppController {
             state.responding(text)
         case .waitingForSpeech(let id, let command, let message)
         where id == runtime.session && command == runtime.command:
+            let notice = L10n.text("等你继续说…", "Listening for more…")
+            if state.speaking == nil { runtime.audioMonitor.expectReply() }
+            state.chat.waitingForSpeech(notice)
             runtime.live?.finish("")
             runtime.revoke()
             state.phase = .listening
             let seconds = message == true ? SkydiveEvent.questionSeconds : SkydiveEvent.continuationSeconds
-            state.showQuestion(L10n.text("等你继续说…", "Listening for more…"), seconds: seconds)
+            state.showQuestion(notice, seconds: seconds)
         case .busy(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
             let text = L10n.text("请稍后重复下一条指令", "Please repeat the next command later.")
             let notice = state.chat.begin(L10n.text("正在处理上一条指令", "Still working"))

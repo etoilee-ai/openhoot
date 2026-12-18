@@ -46,6 +46,25 @@ struct SkydiveWorkspaceImageTests {
         }
     }
 
+    @Test func nativePreviewExcludesObscuredPixelsAndRejectsAnotherWindow() async throws {
+        let frame = SkydiveLiveFrames.Frame(
+            image: try bitmap(width: 400, height: 240), pid: window.pid, windowID: window.id,
+            bounds: window.bounds, capturedAt: .now)
+        let mask = CGRect(x: -285, y: 26, width: 60, height: 34)
+        let prepared = await SkydiveWorkspaceImage.nativePreview(frame, window: window, masks: [mask])
+        let image = try #require(prepared)
+        let bitmap = try #require(NSBitmapImageRep(data: image.png))
+        let x = image.pixels[0] + image.pixels[2] / 3
+        let top = image.pixels[1] + image.pixels[3] / 4
+        let hidden = try #require(bitmap.colorAt(x: x, y: top)?.usingColorSpace(.deviceRGB))
+        let visible = try #require(bitmap.colorAt(x: x, y: top + image.pixels[3] / 2)?.usingColorSpace(.deviceRGB))
+        #expect(hidden.redComponent < 0.02 && hidden.blueComponent < 0.02 && hidden.greenComponent < 0.02)
+        #expect(visible.blueComponent > 0.95)
+        let replaced = SkydiveLiveFrames.Window(pid: window.pid, id: window.id + 1, bounds: window.bounds)
+        let stale = await SkydiveWorkspaceImage.nativePreview(frame, window: replaced, masks: [])
+        #expect(stale == nil)
+    }
+
     @Test func retinaContentExcludesChromeAndShadowsOnNegativeOriginDisplay() async throws {
         for inset in [0, 8] {
             let png = try image(width: 400 + inset * 2, height: 240 + inset * 2, inset: inset)
@@ -341,6 +360,9 @@ extension SkydiveWorkspaceImageTests {
         let prepared = SkydiveLiveObserver.PreparedFrame(
             context: id, area: area, capturedAt: now, imageID: ObjectIdentifier(image), expires: now + .seconds(3),
             preview: .init(png: Data([1]), bounds: body, pixels: [0, 0, 20, 20]))
+        let published = prepared.publish()
+        #expect(published.png == prepared.preview.png && published.pixels == prepared.preview.pixels)
+        #expect(published.id != prepared.publish().id)
         let replaced = SkydiveLiveFrames.Frame(
             image: try bitmap(width: 200, height: 120), pid: window.pid, windowID: window.id, bounds: window.bounds,
             capturedAt: now)

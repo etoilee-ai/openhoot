@@ -111,8 +111,14 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
         var segments = segmenter.accept(probabilities, through: end)
         if finishing { segments += segmenter.finish() }
         var events: [LiveSegmentEvent] = []
+        var beganCommand = false
         for segment in segments {
             switch segment {
+            case .speechBegan(let start):
+                if commandBoundary?.awaitingContinuation == false {
+                    events.append(.speechBegan(startSample: start))
+                    beganCommand = true
+                }
             case .window(let range):
                 if let event = try seal(range) {
                     commandBoundary?.record(event)
@@ -130,7 +136,9 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
             events.append(.utteranceEnded(samples: range))
             previousText = ""
         }
-        if !finishing, let active = segmenter.active, try updateDraft(in: active) {
+        // Pre-roll can make a first decode due on the very packet that
+        // confirms speech. Publish the onset first and feed all PCM next time.
+        if !beganCommand, !finishing, let active = segmenter.active, try updateDraft(in: active) {
             let text = draft.displayed
             let seam = Self.separator(after: previousText, before: text)
             events.append(.partial(startSample: active.lowerBound, text: seam + text))

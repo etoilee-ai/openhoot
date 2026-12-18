@@ -44,6 +44,9 @@ package struct SkydivePlanWait: Codable, Sendable, Equatable {
 /// name can never forge a state, a second row, or another action's reference.
 package struct SkydivePlanPage: Codable, Sendable {
     package struct Control: Codable, Sendable {
+        package static let editorRoles: Set<String> = ["textfield", "textarea", "combobox", "searchfield"]
+        package static let scrollRoles: Set<String> = ["scrollarea", "list", "table", "outline"]
+
         package let ref: String
         package let role: String
         package let label: String

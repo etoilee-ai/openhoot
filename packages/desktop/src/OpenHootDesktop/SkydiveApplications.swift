@@ -152,22 +152,69 @@ struct SkydiveApplications {
         return match
     }
 
-    /// MCP expects a running app name. Only a unique exact local alias can replace a model-supplied name.
+    /// Resolve against processes, not installed copies. Two instances of the
+    /// same bundle or an alias shared with a different app are both ambiguous.
+    struct Owner {
+        let pid: pid_t
+        let name: String?
+        let identifier: String?
+        private let aliases: Set<String>
+
+        init(_ pid: pid_t, _ name: String?, identifier: String? = nil, candidate: Candidate? = nil) {
+            self.pid = pid
+            self.name = name
+            self.identifier = identifier
+            var aliases = Set<String>()
+            if let candidate, candidate.identifier == identifier {
+                aliases = candidate.aliases
+                // Bundle identifiers must match in full, including a trailing ".app".
+                if let token = key(candidate.identifier) { aliases.remove(token) }
+            }
+            if let token = name.flatMap(key) { aliases.insert(token) }
+            self.aliases = aliases
+        }
+
+        static func unique(_ target: String, in owners: [Self]) -> Self? {
+            guard let token = key(target), token != "*" else { return nil }
+            let requested = known[token] ?? target
+            var match: Self?
+            for owner in owners
+            where owner.aliases.contains(token)
+                || owner.identifier?.caseInsensitiveCompare(requested) == .orderedSame
+            {
+                guard match == nil else { return nil }
+                match = owner
+            }
+            return match
+        }
+    }
+
+    /// Read bundle strings once per running application. NSRunningApplication
+    /// equality tracks a process lifetime, including when macOS recycles a PID.
+    @MainActor private static var running = [NSRunningApplication: Owner]()
+
+    @MainActor static func owners() -> [Owner] {
+        var current = [NSRunningApplication: Owner]()
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated {
+            current[app] =
+                running[app]
+                ?? Owner(
+                    app.processIdentifier, app.localizedName, identifier: app.bundleIdentifier,
+                    candidate: app.bundleURL.flatMap(Candidate.init))
+        }
+        running = current
+        return Array(current.values)
+    }
+
+    /// MCP expects a running app name. Confirm that the replacement still
+    /// identifies the same process, even when a bundle ID was unambiguous.
     @MainActor
     static func runningName(for target: String) -> String? {
-        guard let token = key(target), token != "*" else { return nil }
-        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
-        let requested = known[token] ?? target
-        let exact = apps.filter {
-            $0.bundleIdentifier?.caseInsensitiveCompare(requested) == .orderedSame
-                || $0.localizedName.flatMap(key) == token
-        }
-        if !exact.isEmpty { return exact.count == 1 ? exact.first?.localizedName : nil }
-        let candidates = apps.filter {
-            guard let url = $0.bundleURL else { return false }
-            return Candidate(url)?.aliases.contains(token) == true
-        }
-        return candidates.count == 1 ? candidates.first?.localizedName : nil
+        let apps = owners()
+        guard let owner = Owner.unique(target, in: apps), let name = owner.name,
+            Owner.unique(name, in: apps)?.pid == owner.pid
+        else { return nil }
+        return name
     }
 
     @MainActor

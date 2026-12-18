@@ -2,6 +2,7 @@ import Foundation
 
 /// Times are positions on the 16 kHz input clock. A final model window can be part of a longer utterance.
 package enum LiveSegmentEvent: Sendable {
+    case speechBegan(startSample: Int)
     case speechPause
     case partial(startSample: Int, text: String)
     case final(samples: Range<Int>, text: String)

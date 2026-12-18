@@ -254,3 +254,131 @@ struct SkydiveGuidebookTests {
         #expect(rebound.steps.first?.required?.text == "another!")
     }
 }
+
+extension SkydiveGuidebookTests {
+    private func visual(_ column: Int, fingerprint: String = "a535fe34cd3413f1") -> Control {
+        Control(
+            role: "button", label: "Settings", region: "visual",
+            visual: .init(column: column, row: 0, fingerprint: fingerprint))!
+    }
+
+    private func sample(
+        _ window: UUID, _ controls: [Control], focus: String? = "group", click: Control? = nil,
+        edited: Control? = nil
+    ) -> SkydiveScreenContext {
+        let info = Surface(
+            scope: Surface.digest("app"), name: "Sample", page: focus == nil ? Surface.visualPage : "home",
+            revision: "1", kind: .desktop, controls: controls, demonstration: click, windowID: window, edited: edited)
+        return .init(id: UUID(), app: "Sample", focus: focus, knowledge: info)
+    }
+
+    @Test func visualToNativeDemonstrationFollowsTheCurrentButtonAndOnlyHints() throws {
+        let store = Storage()
+        let window = UUID()
+        let book = store.book
+        let control = visual(1)
+        try store.open(sample(window, [control], focus: nil))
+        book.activate(sample(window, [control], focus: nil, click: control))
+        // The fast focus notification arrives before inventory discovery.
+        book.activate(sample(window, [], focus: "search_field Catalog"))
+        book.activate(sample(window, [field], focus: "search_field Catalog", click: field))
+        book.activate(sample(window, [field], focus: "search_field Catalog", edited: field))
+        let row = try #require(store.items.values.first { $0.kind == .demonstration && $0.steps.count == 3 })
+        #expect(row.steps.map(\.operation) == ["click", "click", "type"])
+        #expect(row.page == Surface.visualPage)
+        #expect(row.validated() && !row.canBind)
+        let reloaded = Storage()
+        let moved = sample(UUID(), [visual(6)], focus: nil)
+        try reloaded.open(moved, data: Array(store.items.values))
+        let hints = try #require(reloaded.book.hints("Catalog", context: moved, publish: true))
+        #expect(hints.contains("click Settings → click Catalog → type current input in Catalog"))
+        #expect(hints.contains("column 7") && !hints.contains("column 2"))
+        #expect(hints.contains("no Accessibility selector"))
+        #expect(hints.components(separatedBy: "liveRegion").count == 2)
+        #expect(!hints.contains(row.id.uuidString) && !hints.contains("a535fe34cd3413f1"))
+        #expect(reloaded.book.records.filter { $0.kind == .capability && $0.control.visual != nil }.count == 1)
+        let hidden = sample(window, [], focus: nil)
+        reloaded.book.activate(hidden)
+        #expect(reloaded.book.hints("Settings", context: hidden) == nil)
+        #expect(control.located(in: [visual(0), visual(7)]) == nil)
+        #expect(control.located(in: [visual(0, fingerprint: "0000eeee2222aaaa"), visual(7)]) == visual(7))
+    }
+
+    @Test func unrelatedClicksWindowsAndUnobservedEditsAreNotAWorkflow() throws {
+        let storage = Storage()
+        let window = UUID()
+        let book = storage.book
+        let controls = [alternate, field]
+        try storage.open(sample(window, controls))
+        book.activate(sample(window, controls, edited: field))
+        book.activate(sample(window, controls, click: alternate))
+        book.activate(sample(UUID(), controls, focus: "search_field Catalog"))
+        #expect(!storage.items.values.contains { $0.kind == .demonstration })
+        book.activate(sample(window, controls, click: alternate))
+        book.activate(sample(window, controls, focus: "button Find"))
+        book.activate(sample(window, controls, focus: "button Find", click: field))
+        book.activate(sample(window, controls, focus: "search_field Catalog"))
+        #expect(!storage.items.values.contains { $0.steps.count > 1 })
+        var flow = SkydiveWorkflow()
+        let before = sample(window, controls)
+        let now = ContinuousClock.now
+        let started = flow.start(alternate, on: before, now: now)
+        let late = flow.observe(sample(window, controls, focus: "button Find"), now: now + .seconds(5))
+        #expect(started && !late)
+        #expect(!flow.confirmed)
+    }
+
+    @Test func aVerifiedToolSequenceLearnsOneSlotWithoutSavingUserTextOrReplayingClicks() throws {
+        let storage = Storage()
+        let book = storage.book
+        let window = UUID()
+        let before = sample(window, [visual(3)])
+        let after = sample(window, [field], focus: "search_field Catalog")
+        try storage.open(before)
+        for verified in [false, true] {
+            book.activate(before)
+            book.begin(context: before)
+            book.activate(after)
+            book.input(
+                .init(target: "desktop_mouse_click"), reference: nil, result: .delivered("ok"),
+                before: before, after: after, observedClick: visual(3))
+            let type = SkydiveAction(target: "desktop_type", arguments: Data(#"{"text":"Violet"}"#.utf8))
+            book.input(type, reference: nil, result: .verified("ok"), before: after, after: after)
+            book.finish("Look up Violet", verified: verified)
+            #expect(book.records.filter { $0.kind == .skill }.count == (verified ? 1 : 0))
+        }
+        let learned = try #require(storage.items.values.first { $0.kind == .skill })
+        #expect(learned.match("Look up Indigo") == "Indigo")
+        #expect(learned.steps.map(\.operation) == ["click", "type"])
+        let archive = String(decoding: try JSONEncoder().encode(Array(storage.items.values)), as: UTF8.self)
+        #expect(!archive.contains("Violet") && !archive.contains(window.uuidString))
+        book.activate(before)
+        let hints = try #require(book.hints("Look up Indigo", context: before, publish: true))
+        #expect(!hints.contains(learned.id.uuidString) && !hints.contains("Violet"))
+        #expect(book.match("Look up Indigo", context: before) == nil)
+    }
+
+    @Test func onlyFailureBeforeInputCanLearnAnAlternativeDuringTheSameGoal() throws {
+        for clean in [true, false] {
+            let db = Storage()
+            let book = db.book
+            let before = screen()
+            let item = try practiced(before)
+            try db.open(before, data: [item])
+            book.begin(context: before)
+            #expect(book.bind(request, context: before) != nil)
+            book.stoppedPlan(.missing, step: 1, beforeInput: clean, context: before)
+            #expect(book.bind(request, context: before) == nil)
+            let after = screen(focus: "search_field Catalog")
+            book.activate(after)
+            book.input(
+                .init(target: "desktop_click"), reference: "button Find", result: .delivered("ok"),
+                before: before, after: after)
+            book.finish(request, verified: true)
+            let retired = try #require(db.items[item.id])
+            #expect(retired.status == .review && retired.issue == .missing)
+            #expect((retired.alternativeID != nil) == clean)
+            #expect((book.hints(request, context: after)?.contains("possibleAlternative") == true) == clean)
+        }
+    }
+}

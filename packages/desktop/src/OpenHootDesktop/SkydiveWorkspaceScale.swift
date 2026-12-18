@@ -16,11 +16,11 @@ struct SkydiveWorkspaceScale {
     let horizontal: [Tick]
     let vertical: [Tick]
 
-    init(bounds: CGRect, pixels: CGSize, edge: Int) {
+    init(bounds: CGRect, pixels: CGSize, edge: Int, rulers: Bool = true) {
         let limit = CGFloat(edge)
         let fit = min(1, limit / max(pixels.width, pixels.height))
         let marked =
-            pixels.width * fit >= 500 && pixels.height * fit >= 300
+            rulers && pixels.width * fit >= 500 && pixels.height * fit >= 300
             && !bounds.isEmpty
             && [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].allSatisfy {
                 Int32(exactly: $0.rounded()) != nil

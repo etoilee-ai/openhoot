@@ -122,7 +122,7 @@ struct SkydiveLocation: Equatable, Sendable {
 
     func info(
         app: SkydiveSurfaceIdentity, name: String, version: String, window: UUID,
-        controls: [SkydiveAffordance], demonstration: SkydiveAffordance?
+        controls: [SkydiveAffordance], demonstration: SkydiveAffordance?, edited: SkydiveAffordance? = nil
     ) -> SkydiveSurfaceInfo? {
         guard privateMode != true else { return nil }
         if let site {
@@ -143,7 +143,8 @@ struct SkydiveLocation: Equatable, Sendable {
             return .init(
                 scope: scope, name: site.host, page: shared ? "public." + site.page : site.page, revision: "",
                 kind: .web,
-                controls: controls, demonstration: shared ? nil : demonstration, transient: ephemeral)
+                controls: controls, demonstration: shared ? nil : demonstration, transient: ephemeral,
+                windowID: shared ? nil : window, edited: shared || ephemeral ? nil : edited)
         }
         // Partial web hierarchies can end at a native window before a WebArea
         // appears. Only learn host shortcuts in a proven native browser region.
@@ -152,7 +153,7 @@ struct SkydiveLocation: Equatable, Sendable {
             scope: app.app, name: String(name.prefix(72)),
             page: SkydiveSurfaceInfo.digest("window/" + windowRole), revision: String(version.prefix(96)),
             kind: app.browser ? .browser : .desktop,
-            controls: controls, demonstration: demonstration)
+            controls: controls, demonstration: demonstration, windowID: window, edited: edited)
     }
 }
 

@@ -13,6 +13,24 @@ import Testing
 
 @MainActor
 struct SkydiveControlTests {
+    @Test func speechOnsetClearsTheWaitingCaptionBeforeRecognition() {
+        let state = SkydivePresentation()
+        state.phase = .listening
+        state.chat.waitingForSpeech("Listening for more…")
+        state.showQuestion("Listening for more…", seconds: 12)
+        state.speechBegan()
+        #expect(state.speaking != nil && state.question == nil)
+        #expect(state.chat.entries.map(\.kind) == [.notice])
+        state.transcribing("Start")
+        #expect(state.speaking == "Start")
+        state.transcribed("Start again")
+        #expect(state.speaking == nil)
+        #expect(state.chat.entries.map(\.kind) == [.notice, .user])
+        state.speechBegan()
+        state.speechMissed()
+        #expect(state.speaking == nil)
+    }
+
     @Test func sessionFeedbackFollowsTheInterfaceLanguageAndPreservesFreeText() {
         let notice = SkydiveNotice.unconfirmedText.rawValue
         #expect(SkydiveNotice.display(notice, language: .chinese).contains("重复输入"))
@@ -106,10 +124,13 @@ struct SkydiveControlTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = SkydivePresentation()
         state.load(from: defaults)
-        #expect(!state.enabled && !state.active && state.usesCodexObserver)
+        #expect(!state.enabled && !state.active)
+        #expect(state.usesCodexObserver && state.usesCodexSpeculation)
         #expect(defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) == nil)
         #expect(state.reasoningEffort == .low && defaults.object(forKey: AppPreferences.skydiveCodexEffortKey) == nil)
         #expect(state.screenshotsEnabled && state.usesLiveWindow && state.usesCodexVision)
+        #expect(state.canShareNativeWindow && state.sharesNativeWindow)
+        #expect(defaults.object(forKey: AppPreferences.skydiveShareNativeWindowKey) == nil)
         #expect(defaults.object(forKey: AppPreferences.skydiveCodexPreviewKey) == nil)
         #expect(defaults.object(forKey: AppPreferences.skydiveCodexVisionKey) == nil)
         #expect(defaults.object(forKey: AppPreferences.skydiveCodexFallbackVisionKey) == nil)
@@ -117,7 +138,7 @@ struct SkydiveControlTests {
         state.setEnabled(true)
         let restored = SkydivePresentation()
         restored.load(from: defaults)
-        #expect(restored.enabled && !restored.active && restored.usesCodexVision)
+        #expect(restored.enabled && !restored.active && restored.sharesNativeWindow)
     }
 
     @Test func localOnlySetupsMustExplicitlyEnableCodexBeforeTheShortcutOrPreparation() throws {
@@ -348,6 +369,56 @@ struct SkydiveControlTests {
         check(false)
         session.setCodexObserverEnabled(true)
         check(true)
+    }
+
+    @Test func nativeWindowSharingHonorsOptOutAndRequiresAllThreeVisionSettings() throws {
+        let suite = "openhoot.skydive.native-window.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: AppPreferences.skydiveCodexPreviewKey)
+        defaults.set(true, forKey: AppPreferences.skydiveLiveWindowKey)
+        defaults.set(true, forKey: AppPreferences.skydiveScreenshotsKey)
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        #expect(session.sharesNativeWindow)
+        session.setNativeWindowSharingEnabled(false)
+        session.load(from: defaults)
+        #expect(!session.sharesNativeWindow)
+        session.setLiveWindowEnabled(false)
+        session.setNativeWindowSharingEnabled(true)
+        session.setLiveWindowEnabled(true)
+        #expect(!session.sharesNativeWindow)
+
+        var priorChoices = [Bool]()
+        session.onStop = { [weak session] in
+            guard let session else { return }
+            priorChoices.append(session.sharesNativeWindow)
+            session.phase = .off
+        }
+        session.phase = .listening
+        session.setNativeWindowSharingEnabled(true)
+        #expect(!session.active && priorChoices == [false])
+        session.load(from: defaults)
+        #expect(session.sharesNativeWindow)
+        session.phase = .listening
+        session.setNativeWindowSharingEnabled(true)
+        #expect(session.active)
+        session.setLiveWindowEnabled(false)
+        #expect(!session.active && priorChoices == [false, true])
+        #expect(!session.canShareNativeWindow && !session.sharesNativeWindow)
+        session.setLiveWindowEnabled(true)
+        session.setCodexVisionEnabled(false)
+        #expect(!session.canShareNativeWindow && !session.sharesNativeWindow)
+        session.setCodexVisionEnabled(true)
+        session.setScreenshotsEnabled(false)
+        #expect(!session.canShareNativeWindow && !session.sharesNativeWindow)
+        session.setScreenshotsEnabled(true)
+        #expect(session.sharesNativeWindow)
+        session.phase = .listening
+        session.setNativeWindowSharingEnabled(false)
+        session.load(from: defaults)
+        #expect(!session.active && priorChoices == [false, true, true])
+        #expect(session.canShareNativeWindow && !session.sharesNativeWindow)
     }
 
     @Test func savedVisionChoicesOverrideDefaultsWithoutRewritingLegacyPreferences() throws {
@@ -798,11 +869,24 @@ struct SkydiveControlTests {
         defer { window.contentView = nil }
         try await waitForLayout(in: host) { accessibilityNode("skydive.vision.enabled", in: host) != nil }
         #expect(accessibilityNode("skydive.vision.codex", in: host) != nil)
-        let toggle = try #require(accessibilityNode("skydive.vision.codex", in: host))
         #expect(displays(L10n.text("工作区预览可能包含隐私", "Workspace previews may show private information"), in: host))
         #expect(session.usesCodexVision && session.usesLiveWindow)
+        let native = try #require(accessibilityNode("skydive.vision.nativeWindow", in: host))
+        #expect(displays(L10n.text("私密聊天", "private chats"), in: host))
+        #expect(displays(L10n.text("浏览器除外", "Excludes browsers"), in: host))
+        #expect(session.sharesNativeWindow)
+        try #require(native.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { !session.sharesNativeWindow }
+        let off = try #require(accessibilityNode("skydive.vision.nativeWindow", in: host))
+        try #require(off.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { session.sharesNativeWindow }
+        let toggle = try #require(accessibilityNode("skydive.vision.codex", in: host))
         try #require(toggle.accessibilityPerformPress?() == true)
-        try await waitForLayout(in: host) { !session.usesCodexVision }
+        try await waitForLayout(in: host) {
+            !session.usesCodexVision
+                && accessibilityNode("skydive.vision.nativeWindow", in: host)?.isAccessibilityEnabled?() == false
+        }
+        #expect(!session.sharesNativeWindow)
         let disabled = try #require(accessibilityNode("skydive.vision.codex", in: host))
         try #require(disabled.accessibilityPerformPress?() == true)
         try await waitForLayout(in: host) { session.usesCodexVision }

@@ -35,13 +35,17 @@ struct SkydiveEvidence {
 
     /// A batch stopped before dispatch never reached its own final read. If
     /// it used a superseded reference, return fresh controls with the refusal.
-    func needsControlRead(_ action: SkydiveAction, result: SkydiveOutcome, on id: UUID?) -> Bool {
-        guard let id, id == surface, !controls.isEmpty, !SkydiveProgress.isRead(action),
+    func needsControlRead(
+        _ action: SkydiveAction, result: SkydiveOutcome, on id: UUID?, recovery: SkydiveTargetRecovery? = nil
+    ) -> Bool {
+        guard recovery != .expired, let id, id == surface, !controls.isEmpty, !SkydiveProgress.isRead(action),
             let data = action.arguments
         else { return false }
         typealias Object = [String: Any]
         var refusedControl: Int?
         switch result {
+        case .retryableObservation where action.target == "desktop_press" && recovery == .refresh:
+            return true
         case .retryableObservation(let reason)
         where reason.hasPrefix("STALE_REF ") || reason.hasPrefix("SNAPSHOT_NOT_FOUND "):
             return true
@@ -75,6 +79,11 @@ struct SkydiveEvidence {
             !SkydiveAction.readOnlyTools.contains("desktop_" + last.replacingOccurrences(of: "-", with: "_"))
         else { return false }
         return steps.contains { known($0["args"] as? Object) }
+    }
+
+    mutating func expireControls() {
+        controls.removeAll()
+        selected = nil
     }
 
     func references(on id: UUID?) -> Set<String> {

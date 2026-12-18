@@ -33,7 +33,10 @@ enum SkydiveObserverPolicy {
         }
         let job =
             mode == .anticipate
-            ? "An action is in flight. Identify the next unmet dependency and its observable success condition."
+            ? """
+            With tool=goal the first decision is pending. Otherwise an input is in flight. Predict the next \
+            dependency and the observable condition that would enable it. Tool names do not establish success.
+            """
             : "A call failed. Identify a different source of evidence that can resolve the blocker without replaying input."
         return """
             \(job) Return a short conditional suggestion in description, or an empty string if unclear. \

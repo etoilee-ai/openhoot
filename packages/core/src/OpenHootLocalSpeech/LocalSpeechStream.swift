@@ -164,8 +164,8 @@ final class LocalSpeechStream: TranscriptionStream {
                     let events = try await timed { try await self.provider.push(pcm, to: id) }
                     bufferedBytes -= pcm.count
                     try Task.checkCancellation()
-                    if skydive { onAudioProcessed(pcm.count) }
                     deliver(events)
+                    if skydive { onAudioProcessed(pcm.count) }
                 }
                 try Task.checkCancellation()
                 let tail = try await timed { try await self.provider.finish(id) }
@@ -240,6 +240,8 @@ final class LocalSpeechStream: TranscriptionStream {
 
     nonisolated static func token(_ event: LiveSegmentEvent) -> SpeechToken {
         switch event {
+        case .speechBegan(let start):
+            SpeechToken(text: "", isFinal: false, startMS: Double(start) / 16, isSpeechBegan: true)
         case .speechPause:
             SpeechToken(text: "", isFinal: false, isSpeechPause: true)
         case .partial(let start, let text):

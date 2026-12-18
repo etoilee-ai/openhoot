@@ -4,6 +4,7 @@ import Foundation
 /// when several endpoints are waiting for one desktop operation to finish.
 struct SkydiveSpeechInput {
     var text: String
+    var onset: SkydiveHearing.Moment?
     let level: Double?
     let quiet: Bool
     let revised: Bool

@@ -2,8 +2,8 @@ import AppKit
 import ImageIO
 import OpenHootContracts
 
-/// Optional model input for a validated front window. Never substitute a
-/// display, an entire window or guessed margins when a document cannot be located.
+/// A document crop and a separately authorized native-window read have distinct
+/// entry points. Neither uses a display image or guessed window margins.
 @MainActor
 enum SkydiveWorkspaceImage {
     typealias Window = SkydiveLiveFrames.Window
@@ -14,6 +14,17 @@ enum SkydiveWorkspaceImage {
         /// Rectangle of the image excluding scale labels, in top-left PNG pixel coordinates.
         let pixels: [Int]
         let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12))
+    }
+
+    @concurrent static func nativePreview(
+        _ frame: SkydiveLiveFrames.Frame, window: Window, masks: [CGRect], explicit: Bool = true
+    ) async -> Preview? {
+        guard !Task.isCancelled, frame.pid == window.pid, frame.windowID == window.id,
+            frame.bounds == window.bounds, !frame.bounds.isEmpty,
+            abs(CGFloat(frame.image.width) / frame.bounds.width - CGFloat(frame.image.height) / frame.bounds.height)
+                < 0.04
+        else { return nil }
+        return redraw(frame.image, bounds: window.bounds, explicit: explicit, masks: masks)
     }
 
     static func crop(_ png: Data, window: Window) async -> Preview? {
@@ -207,7 +218,9 @@ enum SkydiveWorkspaceImage {
         return redraw(cropped, bounds: visible, explicit: explicit)
     }
 
-    nonisolated private static func redraw(_ cropped: CGImage, bounds: CGRect, explicit: Bool) -> Preview? {
+    nonisolated private static func redraw(_ cropped: CGImage, bounds: CGRect, explicit: Bool, masks: [CGRect]? = nil)
+        -> Preview?
+    {
         // Explicit reads keep the same resolution and transfer budget regardless
         // of the capture source. Action receipts have to fit a single chunk.
         let edges = explicit ? [1280, 896, 640, 480] : [1024, 768, 512, 320, 256]
@@ -216,9 +229,10 @@ enum SkydiveWorkspaceImage {
         // metadata, thumbnails, transparent channels or sibling regions survive.
         for edge in edges {
             guard !Task.isCancelled else { return nil }
-            let scale = SkydiveWorkspaceScale(
-                bounds: bounds,
-                pixels: CGSize(width: cropped.width, height: cropped.height), edge: edge)
+            // Window previews start at the native origin. Keep one point per
+            // image pixel where possible to avoid a second ruler/Retina offset.
+            let pixels = masks == nil ? CGSize(width: cropped.width, height: cropped.height) : bounds.size
+            let scale = SkydiveWorkspaceScale(bounds: bounds, pixels: pixels, edge: edge, rulers: masks == nil)
             let w = Int(scale.size.width)
             let h = Int(scale.size.height)
             let output = NSMutableData()
@@ -232,6 +246,21 @@ enum SkydiveWorkspaceImage {
             scale.draw(in: bitmap)
             bitmap.interpolationQuality = .high
             bitmap.draw(cropped, in: scale.content)
+            // The single-window stream never includes other windows. Also
+            // conceal the pixels underneath them, in bottom-left bitmap space.
+            if let masks, !masks.isEmpty {
+                let area = scale.content
+                let sx = area.width / bounds.width
+                let sy = area.height / bounds.height
+                bitmap.setFillColor(CGColor(gray: 0, alpha: 1))
+                for box in masks {
+                    let rect = CGRect(
+                        x: area.minX + (box.minX - bounds.minX) * sx,
+                        y: area.minY + (bounds.maxY - box.maxY) * sy,
+                        width: box.width * sx, height: box.height * sy)
+                    bitmap.fill(rect.integral.insetBy(dx: -2, dy: -2).intersection(area))
+                }
+            }
             guard let preview = bitmap.makeImage() else { return nil }
             CGImageDestinationAddImage(writer, preview, nil)
             if CGImageDestinationFinalize(writer), output.length <= limit {

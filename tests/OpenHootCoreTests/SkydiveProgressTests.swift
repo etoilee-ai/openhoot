@@ -11,6 +11,25 @@ final class SkydiveProgressTests: XCTestCase {
         target: "desktop_click", arguments: Data(#"{"ref_id":"@s2:e8"}"#.utf8))
     private let snapshot = SkydiveAction(target: "desktop_snapshot")
 
+    func testLostFocusReceiptPermitsAnotherApproachOnlyAfterObservingTheWindow() {
+        let scope = SkydiveScreenContext(id: UUID(), app: "Editor")
+        let focus = SkydiveAction(target: "desktop_focus_window", arguments: Data(#"{"window_id":"w-42"}"#.utf8))
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(focus))
+        _ = progress.record(focus, result: .uncertain("Timeout"), context: scope)
+        XCTAssertTrue(progress.readOnly)
+        _ = progress.record(snapshot, result: .blocked("No target"), context: scope)
+        XCTAssertNotNil(progress.refusal(next))
+        _ = progress.record(snapshot, result: .verified("@s2:e8 button Next"), context: scope)
+        XCTAssertFalse(progress.readOnly)
+        XCTAssertNotNil(progress.refusal(focus))
+        XCTAssertNil(progress.refusal(next))
+        _ = progress.record(next, result: .uncertain("No reply"), context: scope)
+        _ = progress.record(snapshot, result: .verified("@s3:e8 button Next"), context: scope)
+        XCTAssertTrue(progress.readOnly)
+        XCTAssertNotNil(progress.refusal(click))
+    }
+
     func testInlineFeedbackUsesOnlyCurrentControlsAndSkipsExistingChecks() throws {
         var evidence = SkydiveEvidence()
         let scope = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")

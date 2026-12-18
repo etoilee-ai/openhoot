@@ -89,6 +89,9 @@ package final class SkydivePresentation {
     package var usesCodexVision: Bool { screenshotsEnabled && codexVisionEnabled }
     package private(set) var liveWindowEnabled = true
     package var usesLiveWindow: Bool { screenshotsEnabled && liveWindowEnabled }
+    private var nativeWindowSharingEnabled = true
+    package var canShareNativeWindow: Bool { usesLiveWindow && usesCodexVision }
+    package var sharesNativeWindow: Bool { canShareNativeWindow && nativeWindowSharingEnabled }
     package private(set) var screenshotsEnabled = true
     package var codexReady: Bool?
     package var codexIssue: SkydiveCodexIssue?
@@ -198,7 +201,7 @@ package final class SkydivePresentation {
     /// The next utterance can arrive before the previous assistant row finishes.
     package var speaking: String? {
         guard active, phase != .preparing else { return nil }
-        return chat.draftText
+        return chat.draftText ?? (chat.hearing ? L10n.text("正在听…", "Listening…") : nil)
     }
 
     package var streamedCaption: String? {
@@ -284,11 +287,21 @@ package final class SkydivePresentation {
         codexSpeculationEnabled = defaults.object(forKey: AppPreferences.skydiveCodexSpeculationKey) as? Bool ?? true
         codexVisionEnabled = AppPreferences.skydiveCodexPreviewsEnabled(in: defaults)
         liveWindowEnabled = defaults.object(forKey: AppPreferences.skydiveLiveWindowKey) as? Bool ?? true
+        nativeWindowSharingEnabled =
+            defaults.object(forKey: AppPreferences.skydiveShareNativeWindowKey) as? Bool ?? true
         screenshotsEnabled = AppPreferences.skydiveScreenshotsEnabled(in: defaults)
+    }
+
+    package func setNativeWindowSharingEnabled(_ value: Bool) {
+        guard value != nativeWindowSharingEnabled, !value || canShareNativeWindow else { return }
+        if active { onStop?() }
+        nativeWindowSharingEnabled = value
+        defaults?.set(value, forKey: AppPreferences.skydiveShareNativeWindowKey)
     }
 
     package func setLiveWindowEnabled(_ value: Bool) {
         guard value != liveWindowEnabled else { return }
+        if active && usesCodexVision && nativeWindowSharingEnabled { onStop?() }
         liveWindowEnabled = value
         defaults?.set(value, forKey: AppPreferences.skydiveLiveWindowKey)
         onVisionChange?()
@@ -348,6 +361,14 @@ package final class SkydivePresentation {
         defaults?.set(value, forKey: AppPreferences.skydiveCodexObserverKey)
     }
 
+    package func setLearningEnabled(_ value: Bool) {
+        guard value != learning.enabled else { return }
+        // Retire the observer, planner thread and any in-flight guide requests
+        // before changing which knowledge the next listening session receives.
+        if active { onStop?() }
+        learning.setEnabled(value)
+    }
+
     package func setCodexSpeculationEnabled(_ value: Bool) {
         guard value != codexSpeculationEnabled, !value || usesCodexObserver else { return }
         if active { onStop?() }
@@ -395,6 +416,11 @@ package final class SkydivePresentation {
         operation = nil
         activeCall = nil
         actionLabel = nil
+    }
+
+    package func speechBegan() {
+        if phase == .listening { resetStatus() }
+        chat.speechBegan()
     }
 
     package func transcribing(_ text: String) {

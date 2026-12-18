@@ -54,6 +54,67 @@ struct SkydiveLearningPreferencesTests {
         _ = await learning.load()
     }
 
+    @Test func disablingStopsTheSessionAndSkipsAutomaticArchiveAndGuideAccess() async throws {
+        let model = SkydivePresentation()
+        let learning = model.learning
+        let calls = Mutex([String]())
+        let control = try #require(SkydiveAffordance(role: "button", label: "Library"))
+        let row = SkydiveGuideRecord(
+            scope: SkydiveSurfaceInfo.digest("sample"), name: "Example", page: "home", revision: "1",
+            kind: .capability, control: control)
+        learning.connect(
+            load: {
+                calls.withLock { $0.append("archive read") }
+                return Data()
+            },
+            save: { _ in calls.withLock { $0.append("archive write") } }, clear: {})
+        learning.connectGuides(
+            read: { _ in
+                calls.withLock { $0.append("guide read") }
+                return [row]
+            },
+            save: { _ in calls.withLock { $0.append("guide write") } },
+            search: { _ in
+                calls.withLock { $0.append("search") }
+                return [row]
+            }, remove: { _ in }, clear: {})
+        model.onStop = { [weak model] in model?.phase = .off }
+        model.phase = .listening
+        _ = await learning.load()
+        #expect(await learning.guides(for: row.scope) == [row])
+        // These are enqueued on the main actor but have not started.
+        learning.save(Data())
+        learning.saveGuides([row])
+        model.setLearningEnabled(false)
+        #expect(!model.active)
+        model.setLearningEnabled(true)
+        try await eventually("retire queued writes") { !learning.busy }
+        model.setLearningEnabled(false)
+        #expect(await learning.load() == nil)
+        #expect(await learning.guides(for: row.scope).isEmpty)
+        learning.save(Data())
+        learning.saveGuides([row])
+        guard
+            case .start(_, _, _, _, _, _, _, _, _, let archive) =
+                model.startRequest(UUID(), catalog: Data(), memory: Data([1]))
+        else {
+            Issue.record("Missing listening request")
+            return
+        }
+        #expect(archive == nil)
+        #expect(calls.withLock { $0 } == ["archive read", "guide read"])
+        #expect(!learning.busy && !learning.failed && learning.archiveRevision == 0 && learning.guideRevision == 0)
+        await learning.searchGuides("Example")
+        #expect(learning.guideRecords == [row])
+        #expect(calls.withLock { $0 } == ["archive read", "guide read", "search"])
+        model.setLearningEnabled(true)
+        learning.saveGuides([row])
+        #expect(!learning.busy)
+        #expect(await learning.load() == Data())
+        #expect(await learning.guides(for: row.scope) == [row])
+        #expect(calls.withLock { $0 }.suffix(2) == ["archive read", "guide read"])
+    }
+
     private func sample() -> SkydiveMemory {
         let form = SkydiveMemory.Surface(app: 1, build: 2, focus: .textfield, nearby: [.button])
         let menu = SkydiveMemory.Surface(app: 3, build: 4, focus: .menu, nearby: [.menuitem])
@@ -108,6 +169,7 @@ struct SkydiveLearningPreferencesTests {
         memory.routes[1].support = 5
         memory.timings = nil
         learning.save(try memory.encoded())
+        try await eventually("finish authorized save") { !learning.busy }
         learning.setEnabled(false)
         learning.remove([rows[0].id])
         try await eventually("selective removal") { !learning.busy }

@@ -6,6 +6,30 @@ import Testing
 @testable import OpenHootDesktop
 
 struct SkydiveMCPClientTests {
+    @MainActor @Test func keyTargetNarrowingPreservesArgumentsAndRespectsTheNativeSchema() throws {
+        let window = SkydiveLiveFrames.Window(pid: 42, id: 38, bounds: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let fields: [String: Any] = ["app": "Editor", "combo": "cmd+f", "force": false]
+        func catalog(supportsWindow: Bool) throws -> SkydiveMCPCatalog {
+            var properties = ["combo": ["type": "string"], "app": ["type": "string"], "force": ["type": "boolean"]]
+            if supportsWindow { properties["window_id"] = ["type": "string"] }
+            let schema: [String: Any] = ["type": "object", "properties": properties, "required": ["combo"]]
+            let data = try JSONSerialization.data(withJSONObject: [
+                ["name": "desktop_press", "description": "Press", "inputSchema": schema] as [String: Any]
+            ])
+            return try SkydiveMCPCatalog(data)
+        }
+        let current = try catalog(supportsWindow: true)
+        let old = try catalog(supportsWindow: false)
+        let data = try #require(SkydiveDesktopServer.focusedKeyArguments(fields, window: window, catalog: current))
+        let args = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(args["window_id"] as? String == "w-38" && args["app"] == nil)
+        #expect(args["combo"] as? String == "cmd+f" && args["force"] as? Bool == false)
+        #expect(SkydiveDesktopServer.focusedKeyArguments(fields, window: window, catalog: old) == nil)
+        var explicit = fields
+        explicit["window_id"] = "w-99"
+        #expect(SkydiveDesktopServer.focusedKeyArguments(explicit, window: window, catalog: current) == nil)
+    }
+
     @Test func escapeRequiresAnExactExecutableAndTheCurrentServerFamily() {
         let cli = URL(fileURLWithPath: "/Bundle/Contents/MacOS/agent-desktop")
         let helper = "/Bundle/Contents/MacOS/agent-desktop-macos-helper"
@@ -117,6 +141,61 @@ struct SkydiveMCPClientTests {
         #expect(press(changes: ["disposition": ["delivery": "not_delivered", "retry": "unsafe"]]) == denied)
         #expect(press(changes: ["code": "PERM_DENIED"]) == .blocked(MCPRefusal.permission.message))
         #expect(!(rejected("SHORTCUT_BLOCKED") is MCPRefusal))
+    }
+
+    @Test func processFocusRequiresAnExactUndeliveredPressReceipt() {
+        typealias Object = [String: Any]
+        func classify(
+            tool: String? = "desktop_press", body: Object = [:], failure: Object = [:],
+            details: Object = [:], disposition: Object = [:]
+        ) -> (any Error) {
+            let checks: Object = ["check": "process_focus", "physical_delivery_started": false]
+            let delivery: Object = ["delivery": "not_delivered", "retry": "safe"]
+            let rejection: Object = [
+                "code": "ACTION_FAILED", "message": "Application has no verified focused element for keyboard delivery",
+                "details": checks.merging(details) { _, new in new },
+                "disposition": delivery.merging(disposition) { _, new in new },
+            ]
+            let receipt: Object = [
+                "version": "2.7", "ok": false, "command": "press",
+                "error": rejection.merging(failure) { _, new in new },
+            ]
+            let reply = Result {
+                try SkydiveMCPResponse.envelope(
+                    ["isError": true, "structuredContent": receipt.merging(body) { _, new in new }], tool: tool)
+            }
+            if case .failure(let reason) = reply { return reason }
+            Issue.record("A refused press must not succeed")
+            return CancellationError()
+        }
+        #expect(classify() as? MCPRefusal == .processFocus)
+        #expect(classify(failure: ["suggestion": "Check focus"]) as? MCPRefusal == .processFocus)
+        #expect(MCPRefusal(rawValue: MCPRefusal.processFocus.rawValue) == nil)
+        #expect(MCPRefusal(failure: ["code": MCPRefusal.processFocus.rawValue]) == nil)
+        for batch in [false, true] {
+            #expect(
+                MCPRefusal.processFocus.canReviseProposal(batch: batch)
+                    == MCPRefusal.actionFailed.canReviseProposal(batch: batch))
+        }
+        for other in [
+            classify(tool: nil), classify(tool: "desktop_batch"), classify(tool: "desktop_type"),
+            classify(body: ["version": "2.8"]), classify(body: ["command": "type"]), classify(body: ["data": [:]]),
+            classify(failure: ["message": "Other"]), classify(failure: ["code": "TIMEOUT"]),
+            classify(failure: ["code": MCPRefusal.processFocus.rawValue]), classify(failure: ["nested": true]),
+            classify(failure: ["details": ["check": "process_focus"]]), classify(details: ["check": "focus"]),
+            classify(failure: ["disposition": ["delivery": "not_delivered"]]),
+            classify(disposition: ["extra": "unknown"]), classify(details: ["extra": true]),
+        ] {
+            #expect(other as? MCPRefusal != .processFocus)
+        }
+        for conflict in [
+            classify(disposition: ["delivery": "delivered_unverified"]), classify(disposition: ["retry": "unsafe"]),
+            classify(details: ["physical_delivery_started": true]), classify(details: ["physical_delivery_started": 0]),
+            classify(details: ["typed_keystrokes": 1]), classify(details: ["after_action": ["action": "press"]]),
+        ] {
+            #expect(conflict is MCPUnconfirmedFailure)
+            #expect((conflict as? MCPUnconfirmedFailure)?.reason == .actionFailed)
+        }
     }
 
     @MainActor @Test func typingPreflightCanOnlyBeRecoveredForTheOriginalUnpacedCommand() throws {
@@ -717,10 +796,27 @@ private final class ScreenshotFixture {
     var afterLookup: (() -> Void)?
     var includeWindowBounds = false
     var lookup: SkydiveScreenshot.AreaLookup = { _ in nil }
+    var readText: SkydiveScreenshot.ReadText = { _ in
+        Issue.record("Unexpected text recognition")
+        throw CancellationError()
+    }
     lazy var operation = SkydiveScreenshot(
         front: { [unowned self] in pid }, allowed: { [unowned self] in permission },
         accessible: { [unowned self] in accessibility }, binding: { _ in nil },
-        frontWindow: { [unowned self] in window }, area: { [unowned self] in await lookup($0) })
+        frontWindow: { [unowned self] in window }, area: { [unowned self] in await lookup($0) },
+        readText: { [unowned self] in try await readText($0) })
+
+    func liveFrame(at time: ContinuousClock.Instant = .now) throws -> SkydiveLiveFrames.Frame {
+        // A scaled stream image, with the window on a secondary display.
+        let context = try #require(
+            CGContext(
+                data: nil, width: 600, height: 450, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let bounds = CGRect(x: -300, y: 20, width: 400, height: 300)
+        window = .init(pid: pid, id: 5, bounds: bounds)
+        return .init(image: try #require(context.makeImage()), pid: pid, windowID: 5, bounds: bounds, capturedAt: time)
+    }
+
     static var sample: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "docs/images/how-it-works.png")
@@ -830,7 +926,7 @@ extension SkydiveMCPClientTests {
         let preview = try #require(encoded)
         var delivered = [String]()
         let stream = SkydiveScreenshot.LiveRead(
-            window: window, current: { true }, read: { preview },
+            window: window, current: { true }, read: { .document(preview) },
             deliver: { image in
                 delivered.append(image.id)
                 return true
@@ -848,6 +944,108 @@ extension SkydiveMCPClientTests {
         #expect(fallback == .screenshot(source))
         #expect(scene.calls == ["desktop_list_windows", "desktop_list_windows", "desktop_screenshot"])
         #expect(delivered == [preview.id])
+    }
+
+    @Test @MainActor func liveWindowTextReturnsOnlyCurrentCoordinatesWithoutImageOrMCP() async throws {
+        for fields in [["app": "example"], ["window_id": "w-5"]] {
+            let scene = ScreenshotFixture()
+            let frame = try scene.liveFrame()
+            let window = try #require(scene.window)
+            let first = SkydiveWindowText(
+                size: window.bounds.size,
+                labels: [.init(text: "First", rect: CGRect(x: 10, y: 5, width: 40, height: 20))])
+            scene.readText = { _ in first }
+            let stream = SkydiveScreenshot.LiveRead(
+                window: window, current: { true }, read: { .localText(frame) },
+                deliver: { _ in
+                    Issue.record("Shared whole-window pixels")
+                    return false
+                }, app: "Example")
+            let result = await scene.run(fields, stream: stream)
+            guard case .verified(let observation) = result else {
+                Issue.record("Missing text-only result")
+                continue
+            }
+            #expect(scene.calls.isEmpty && scene.tempFile == nil)
+            #expect(observation.contains(#"["-270,35","First"]"#))
+            let capture = scene.operation
+            #expect(capture.previewSource == nil)
+            #expect(capture.canUseCoordinates(["xy": "-270,35"]))
+            capture.invalidatePoints()
+            #expect(capture.registerText(first, from: frame) == nil)
+            let next = try scene.liveFrame()
+            let second = SkydiveWindowText(
+                size: window.bounds.size,
+                labels: [.init(text: "Second", rect: CGRect(x: 50, y: 5, width: 40, height: 20))])
+            let response = try #require(capture.registerText(second, from: next))
+            #expect(response.contains(#"["-230,35","Second"]"#))
+            #expect(!capture.canUseCoordinates(["xy": "-270,35"]))
+            #expect(capture.canUseCoordinates(["xy": "-230,35"]))
+            scene.window = nil
+            #expect(!capture.canUseCoordinates(["xy": "-230,35"]))
+        }
+    }
+
+    @Test @MainActor func localPreparationIsBoundToPixelsAndDoesNotRepeatRecognition() async throws {
+        let scene = ScreenshotFixture()
+        let frame = try scene.liveFrame()
+        let window = try #require(scene.window)
+        let id = UUID()
+        let text = SkydiveWindowText(
+            size: window.bounds.size,
+            labels: [.init(text: "Toolbar", rect: CGRect(x: 10, y: 20, width: 35, height: 12))])
+        let prepared = SkydiveLiveObserver.PreparedText(
+            context: id, window: window, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
+            expires: .now + .seconds(3), text: text)
+        #expect(prepared.matches(frame, context: id))
+        #expect(!prepared.matches(frame, context: UUID()))
+        #expect(!prepared.matches(frame, context: id, now: prepared.expires))
+        let differentPixels = try scene.liveFrame(at: frame.capturedAt)
+        #expect(!prepared.matches(differentPixels, context: id))
+        scene.readText = { _ in
+            Issue.record("Repeated local recognition for a prepared frame")
+            return text
+        }
+        let stream = SkydiveScreenshot.LiveRead(
+            window: window, current: { true }, read: { .localText(frame, prepared: prepared.text) },
+            deliver: { _ in false }, app: "Editor")
+        let result = await scene.run(["app": "Editor"], stream: stream)
+        guard case .verified(let output) = result else {
+            Issue.record("Prepared text did not reach the model")
+            return
+        }
+        #expect(output.contains("Toolbar") && scene.calls.isEmpty)
+    }
+
+    @Test @MainActor func liveTextRechecksAfterRecognitionAndPinsAppFallbackToTheSameWindow() async throws {
+        for reason in ["permission", "context", "window", "expired", "wrong app"] {
+            let scene = ScreenshotFixture()
+            let frame = try scene.liveFrame(at: .now - (reason == "expired" ? .seconds(15) : .zero))
+            let window = try #require(scene.window)
+            var current = true
+            scene.readText = { [unowned scene] _ in
+                switch reason {
+                case "permission": scene.permission = false
+                case "context": current = false
+                case "window": scene.window = nil
+                default: Issue.record("Read a stale or unrelated frame")
+                }
+                return .init(
+                    size: window.bounds.size,
+                    labels: [.init(text: "Private", rect: CGRect(x: 1, y: 1, width: 30, height: 10))])
+            }
+            let stream = SkydiveScreenshot.LiveRead(
+                window: window, current: { current }, read: { .localText(frame) }, deliver: { _ in false },
+                app: "Example")
+            scene.windowID = "w-9"
+            let result = await scene.run(["app": reason == "wrong app" ? "Other" : "Example"], stream: stream)
+            guard case .blocked = result else {
+                Issue.record("Accepted \(reason)")
+                continue
+            }
+            #expect(scene.calls == (reason == "expired" ? ["desktop_list_windows"] : []))
+            #expect(scene.operation.evidenceText == nil && scene.captured == nil)
+        }
     }
 
     @Test @MainActor func liveReadCannotOutliveItsFocusPermissionOrTurn() async {
@@ -1085,6 +1283,43 @@ extension SkydiveMCPClientTests {
 }
 
 extension SkydiveMCPClientTests {
+    @Test func planBindingsProveUniquenessBeforeShorteningTheControlList() throws {
+        var children: [[String: Any]] = [
+            ["role": "button", "name": "Filter", "ref_id": "@abc:e1"],
+            ["role": "scrollarea", "ref_id": "@abc:e2"],
+            [
+                "role": "textfield", "value": "", "states": ["focused"], "ref_id": "@abc:e3",
+                "bounds": ["x": 10, "y": 10, "width": 80, "height": 20],
+            ],
+            ["role": "textfield", "value": "", "ref_id": "@abc:e4"],
+        ]
+        func page() throws -> SkydivePlanPage {
+            let data: [String: Any] = [
+                "window": ["id": "w-23"], "complete": true, "snapshot_id": "abc",
+                "tree": ["role": "window", "children": children] as [String: Any],
+            ]
+            let raw = try JSONSerialization.data(withJSONObject: ["ok": true, "command": "snapshot", "data": data])
+            let window = SkydiveLiveFrames.Window(pid: 17, id: 23, bounds: CGRect(x: 0, y: 0, width: 600, height: 400))
+            let result = try SkydiveMCPControls(raw, command: "snapshot", pid: 17, frontWindow: window, forPlan: true)
+            return try #require(result.planPage)
+        }
+        let initial = try page()
+        #expect(initial.controls.contains { $0.label.isEmpty && $0.states.contains("uniqueScroll") })
+        #expect(
+            initial.controls.contains {
+                $0.label.isEmpty && $0.states.contains("empty") && !$0.states.contains("ambiguous")
+            })
+        for index in 5...80 {
+            children.append(["role": "button", "name": "Action \(index)", "ref_id": "@abc:e\(index)"])
+        }
+        children.append(["role": "link", "name": "Filter", "ref_id": "@abc:e81"])
+        children.append(["role": "table", "ref_id": "@abc:e82"])
+        let shortened = try page()
+        #expect(!shortened.complete)
+        #expect(shortened.controls.first { $0.label == "Filter" }?.states.contains("uniqueLabel") == false)
+        #expect(!shortened.controls.contains { $0.states.contains("uniqueScroll") })
+    }
+
     @Test func planBindingsUseTheFullTreeAndSeparateAXStatesFromVisibleLabels() throws {
         var rows: [[String: Any]] = [
             ["role": "button", "name": "Apply", "ref_id": "@abc:e1"],
@@ -1110,7 +1345,8 @@ extension SkydiveMCPClientTests {
         let page = try #require(result.planPage)
         #expect(!page.complete)
         #expect(page.controls.first { $0.label == "Apply" }?.states.contains("ambiguous") == true)
-        #expect(page.controls.first { $0.label == "Next [checked]" }?.states == [])
+        #expect(page.controls.first { $0.label == "Next [checked]" }?.states == ["uniqueLabel"])
+        #expect(page.controls.first { $0.label == "Apply" }?.states.contains("uniqueLabel") == false)
         #expect(page.controls.first { $0.label == "Title" }?.states.contains("valueMatched") == true)
         #expect(!page.controls.contains { $0.label == "Hidden" })
         #expect(!String(decoding: try JSONEncoder().encode(page), as: UTF8.self).contains("confidential"))

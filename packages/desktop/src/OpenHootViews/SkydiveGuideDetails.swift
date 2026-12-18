@@ -43,7 +43,8 @@ struct SkydiveGuideDetails: View {
 
 extension SkydiveGuideRecord {
     var details: String {
-        let path = [control.region, control.label].compactMap { $0 }.joined(separator: " › ")
+        let area = control.visual == nil ? control.region : L10n.text("视觉识别", "Visual")
+        let path = [area, control.label].compactMap { $0 }.joined(separator: " › ")
         guard let semantic, let category = SkydiveControlTag.Category(rawValue: semantic),
             control.label.localizedCaseInsensitiveCompare(category.displayName) != .orderedSame
         else { return path }
@@ -67,6 +68,14 @@ extension SkydiveGuideRecord {
             case .demonstration: L10n.text("你的示范", "Your demonstration")
             }
         var parts = [source]
+        if let cue = control.visual {
+            parts.append(
+                L10n.text(
+                    "上次位置为 8×8 网格第 \(cue.row + 1) 行、第 \(cue.column + 1) 列",
+                    "Last seen in 8×8 grid at row \(cue.row + 1), column \(cue.column + 1)"))
+        }
+        if !steps.isEmpty && !canBind { parts.append(L10n.text("仅作提示", "Hint only")) }
+        if alternativeID != nil { parts.append(L10n.text("已找到替代操作", "Alternative found")) }
         if let role = SkydiveMemory.Role(rawValue: control.role) { parts.append(role.label) }
         if revision.wholeMatch(of: #/[0-9]+(?:\.[0-9]+){0,4}/#) != nil, revision.count <= 18 {
             parts.append(L10n.text("版本 \(revision)", "Version \(revision)"))
@@ -142,6 +151,7 @@ extension SkydiveGuideRecord.Step {
         let action =
             switch operation {
             case "click": L10n.text("点击「\(label)」", "Click “\(label)”")
+            case "shortcut": L10n.text("按 \(control.shortcut ?? label)", "Press \(control.shortcut ?? label)")
             case "check": L10n.text("勾选「\(label)」", "Check “\(label)”")
             case "type": L10n.text("在「\(label)」输入本次内容", "Enter current input in “\(label)”")
             case "until": L10n.text("等待「\(label)」", "Wait for “\(label)”")

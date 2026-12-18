@@ -18,7 +18,7 @@ package final class SkydiveLiveChat {
         package let id: UUID
         package let kind: Kind
         package fileprivate(set) var text: String
-        @ObservationIgnored fileprivate let start = ContinuousClock.now
+        @ObservationIgnored fileprivate var start = ContinuousClock.now
         @ObservationIgnored fileprivate var finish: ContinuousClock.Instant?
         @ObservationIgnored fileprivate var associated: ContinuousClock.Instant?
         package fileprivate(set) var commandID: UUID?
@@ -64,6 +64,8 @@ package final class SkydiveLiveChat {
 
     // The island follows this row even while later tool and response rows are appended.
     private var draft: Entry?
+    private var onset: ContinuousClock.Instant?
+    var hearing: Bool { onset != nil }
     var draftText: String? { draft?.text }
     @ObservationIgnored private var pendingSpeech = [Entry]()
     @ObservationIgnored private var response: Entry?
@@ -77,6 +79,14 @@ package final class SkydiveLiveChat {
             let evicted = entries.remove(at: oldest)
             if archive == nil, evicted.kind == .user { pendingSpeech.removeAll { $0 === evicted } }
         }
+    }
+
+    func speechBegan() {
+        if onset == nil, draft == nil { onset = .now }
+    }
+
+    package func waitingForSpeech(_ notice: String) {
+        append(Entry(.notice, text: notice, state: .observed))
     }
 
     package func transcribing(_ text: String) {
@@ -121,6 +131,7 @@ package final class SkydiveLiveChat {
 
     /// A failed endpoint is display-only. Detach it from both streaming rows.
     package func speechMissed(_ notice: String) {
+        onset = nil
         if let draft {
             self.draft = nil
             draft.status = L10n.text("未确认，未执行", "Unconfirmed · Not executed")
@@ -153,6 +164,11 @@ package final class SkydiveLiveChat {
             return final ? nil : current
         }
         let row = Entry(kind, text: text, state: final ? .completed : .running)
+        if kind == .user, let onset {
+            row.start = onset
+            self.onset = nil
+            if final { row.finish = .now }
+        }
         append(row)
         return final ? nil : row
     }
@@ -246,7 +262,10 @@ package final class SkydiveLiveChat {
     package func cancel(preservingDraft: Bool = false, notice: String? = nil) {
         // A superseding command is already transcribed before the old one is cancelled.
         pendingSpeech = preservingDraft ? Array(pendingSpeech.suffix(1)) : []
-        if !preservingDraft { transcribing("") }
+        if !preservingDraft {
+            onset = nil
+            transcribing("")
+        }
         response = nil
         for row in entries where row.kind == .parallel && (row.state == .running || row.state == .completed) {
             if row.milliseconds == nil { row.milliseconds = Int((ContinuousClock.now - row.start) / .milliseconds(1)) }
@@ -265,6 +284,7 @@ package final class SkydiveLiveChat {
     }
 
     package func clear() {
+        onset = nil
         draft = nil
         pendingSpeech.removeAll()
         response = nil

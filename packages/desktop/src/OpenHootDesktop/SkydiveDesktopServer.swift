@@ -14,7 +14,9 @@ package final class SkydiveDesktopServer {
     private var primed = false
     private var prepared: SkydiveMCPControls?
     private var observationFocus: UUID?
+    private var listedWindow: SkydiveWindowControl?
     private var inspectionWindow: SkydiveLiveFrames.Window?
+    package private(set) var targetRecovery: SkydiveTargetRecovery?
     private var planWindow: (id: UUID, window: SkydiveLiveFrames.Window)?
     private var targetRevision = UUID()
     private var controlPoints: SkydiveObservedPoints?
@@ -23,8 +25,10 @@ package final class SkydiveDesktopServer {
         let text: String
         let window: SkydiveLiveFrames.Window?
         var pendingFocus: UUID?
+        var keyboard: SkydiveWindowTyping?
     }
     private var lastInput: LastInput?
+    private var windowTyping: SkydiveWindowTyping?
     private var continuous: (id: UUID, pid: pid_t, focus: SkydiveFocus)?
     private let capture = SkydiveScreenshot()
     private var previewWindow: SkydiveLiveFrames.Window?
@@ -62,10 +66,12 @@ package final class SkydiveDesktopServer {
     private func register(_ image: SkydiveWorkspaceImage.Preview, in source: SkydiveLiveFrames.Window) -> String? {
         let box = image.bounds
         guard image.png.count <= SkydiveRequest.maximumWorkspaceBytes, !box.isEmpty, source.bounds.contains(box),
-            box.minY > source.bounds.minY, image.png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
+            box.minY > source.bounds.minY || (box == source.bounds && live.permitsNativePreview(source)),
+            image.png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
         else { return nil }
         let geometry: [String: Any] = [
-            "frame_id": image.id, "image_content_xywh": image.pixels, "ruler_units": "screen points",
+            "frame_id": image.id, "image_content_xywh": image.pixels,
+            "ruler_units": image.pixels.first == 0 ? "no margins" : "screen points",
             "window_id": "w-\(source.id)", "preview_screen_bounds": [box.minX, box.minY, box.width, box.height],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: geometry, options: .sortedKeys),
@@ -79,10 +85,12 @@ package final class SkydiveDesktopServer {
 
     private func invalidateScreenshotPoints() {
         targetRevision = UUID()
+        listedWindow = nil
         inspectionWindow = nil
         target = nil
         observationFocus = nil
         capture.invalidatePoints()
+        live.invalidateSample()
         controlPoints?.invalidate()
     }
 
@@ -156,13 +164,17 @@ package final class SkydiveDesktopServer {
     }
 
     package func resetTurn(adopting command: UUID? = nil) {
+        if command == nil { live.endFeedback() }
+        targetRecovery = nil
         planWindow = nil
         let candidate = prepared
         prepared = nil
         targetRevision = UUID()
+        listedWindow = nil
         observationFocus = nil
         inspectionWindow = nil
         lastInput = nil
+        windowTyping = nil
         observed = nil
         controlPoints = nil
         previewWindow = nil
@@ -241,7 +253,9 @@ package final class SkydiveDesktopServer {
         let name = action.target
         let recovery = inspectionWindow
         inspectionWindow = nil
+        targetRecovery = nil
         let observing = name == "desktop_find" || name == "desktop_snapshot"
+        if observing || name == "desktop_list_windows" { listedWindow = nil }
         let previous = observed
         // A new observation supersedes the old target even when the new read times out or fails.
         if observing {
@@ -280,11 +294,22 @@ package final class SkydiveDesktopServer {
                 let allowed = name == "desktop_snapshot" ? ["timeout_ms", "include_bounds"] : ["text", "timeout"]
                 guard Set(fields.keys).isSubset(of: allowed) else { return invalid }
                 fields["window_id"] = "w-\(front.id)"
-            case "desktop_click", "desktop_check", "desktop_type":
-                let allowed = name == "desktop_type" ? ["ref_id", "text"] : ["ref_id"]
+            case "desktop_click", "desktop_check", "desktop_type", "desktop_scroll":
+                let allowed: [String]
+                switch name {
+                case "desktop_scroll":
+                    guard let direction = fields["direction"] as? String,
+                        ["up", "down", "left", "right"].contains(direction),
+                        let amount = fields["amount"] as? Int, (1...30).contains(amount)
+                    else { return invalid }
+                    allowed = ["ref_id", "direction", "amount"]
+                case "desktop_type": allowed = ["ref_id", "text"]
+                default: allowed = ["ref_id"]
+                }
                 guard Set(fields.keys) == Set(allowed), let ref = fields["ref_id"] as? String,
-                    previous?.planPage?.controls.contains(where: { $0.ref == ref && !$0.states.contains("ambiguous") })
-                        == true,
+                    let control = previous?.planPage?.controls.first(where: { $0.ref == ref }),
+                    !control.states.contains("ambiguous"),
+                    !control.label.isEmpty || name == "desktop_type" || name == "desktop_scroll",
                     name != "desktop_type" || previous?.focusedEditor == ref && previous?.editorValue == .empty
                 else { return invalid }
             default: return invalid
@@ -383,14 +408,16 @@ package final class SkydiveDesktopServer {
         }
         if name == "desktop_screenshot" {
             var stream: SkydiveScreenshot.LiveRead?
-            if action.prefersWorkspace == true, fields.isEmpty || (fields.count == 1 && fields["window_id"] != nil) {
+            if action.prefersWorkspace == true, fields.count <= 1 {
                 let front = SkydiveLiveFrames.front()
                 if fields.isEmpty {
                     guard let front else { return .retryableObservation("Foreground window unavailable.") }
                     fields["window_id"] = "w-\(front.id)"
                 }
-                if let workspace, let window = front, fields["window_id"] as? String == "w-\(window.id)",
-                    let context = live.current?.id
+                let app = fields["app"] as? String
+                if let workspace, let window = front, let context = live.current?.id,
+                    fields["window_id"] as? String == "w-\(window.id)"
+                        || app.map({ SkydiveLiveFrames.matchesForeground($0, window: window) }) == true
                 {
                     stream = SkydiveScreenshot.LiveRead(
                         window: window, current: { [live] in live.current?.id == context },
@@ -399,7 +426,7 @@ package final class SkydiveDesktopServer {
                             guard let evidence = register(image, in: window) else { return false }
                             workspace(evidence)
                             return true
-                        })
+                        }, app: app)
                 }
             }
             return await capture.perform(
@@ -423,6 +450,7 @@ package final class SkydiveDesktopServer {
             {
                 inspectionWindow = window
             }
+            targetRecovery = inspectionWindow == nil ? .expired : .refresh
             return .retryableObservation(MCPRefusal.staleRef.rawValue + " " + MCPRefusal.staleRef.message)
         }
         if let previous, !previous.nonTextControls.isDisjoint(with: references.typing) {
@@ -434,6 +462,40 @@ package final class SkydiveDesktopServer {
         let read = SkydiveAction.readOnlyTools.contains(name) || (name == "desktop_permissions" && fields.isEmpty)
         if name == "desktop_trace_export" {
             return await exportTrace(fields, isCurrent: isCurrent)
+        }
+        if name == "desktop_focus_window", action.planID == nil, action.continuousID == nil,
+            action.focusID == nil, action.frameID == nil,
+            let result = SkydiveWindowControl.focused(
+                fields, front: SkydiveLiveFrames.front(), focusedBounds: SkydiveLiveFrames.focusedWindowBounds,
+                isFront: SkydiveLiveFrames.isFront)
+        {
+            return result
+        }
+        if name == "desktop_click", fields["window_control"] != nil {
+            guard catalog.supportsWindowClose, action.planID == nil, action.continuousID == nil,
+                action.focusID == nil, action.frameID == nil,
+                let context = live.current?.id, let front = SkydiveLiveFrames.front(), front.pid == pid,
+                lastInput?.pendingFocus == nil
+            else { return invalid }
+            let seen =
+                (observationFocus == context && previous?.targets?.fresh(in: front) == true)
+                || listedWindow?.current(in: front, context: context) == true
+                || target.map { $0.current($0.id, front: front, context: context) } == true
+            guard let window = SkydiveWindowControl.destination(fields, observed: seen, front: front) else {
+                return .retryableObservation(
+                    "No input delivered. Inspect the current foreground window and verify its ID before closing.")
+            }
+            invalidateScreenshotPoints()
+            let revision = targetRevision
+            observed = nil
+            previewWindow = nil
+            windowTyping = nil
+            lastInput = nil
+            return await SkydiveWindowControl.close(
+                window,
+                valid: {
+                    isCurrent() && !Task.isCancelled && revision == targetRevision && context == live.current?.id
+                }, pointer: client.onPointer)
         }
         // A plan already requires a native snapshot after every input.
         let baseline = !read && !local && action.planID == nil && activation == nil ? await live.inputBaseline() : nil
@@ -469,21 +531,51 @@ package final class SkydiveDesktopServer {
             inputWindow = pathWindow ?? baseline?.before.window ?? SkydiveLiveFrames.front()
         }
         var consumed: UUID?
+        var keyWindow: SkydiveLiveFrames.Window?
+        let keyboardInput = name == "desktop_press" ? lastInput : nil
+        let typedPoint: CGPoint?
+        if name == "desktop_mouse_click", let inputWindow,
+            capture.hasFreshEvidence(in: inputWindow)
+                || target.map({ $0.current($0.id, front: inputWindow, context: source) }) == true
+        {
+            typedPoint = SkydiveWindowTyping.click(fields, in: inputWindow)
+        } else {
+            typedPoint = nil
+        }
         func recordInput(_ outcome: SkydiveOutcome) -> SkydiveOutcome {
             if consumed == targetRevision, isCurrent(), !Task.isCancelled {
                 trackInput(
                     outcome, name: name, fields: fields, pid: pid, window: inputWindow,
+                    typedPoint: typedPoint,
                     emptyEditor: focusedEditor && previous?.editorValue == .empty ? source : nil)
+                if case .retryableObservation = outcome {
+                    // Never restore references or pixels. A single read of the original
+                    // window can return replacement controls with the refusal.
+                    if let keyWindow, keyWindow == inputWindow, sameScope,
+                        previous?.targets?.fresh(in: keyWindow) == true, source == live.current?.id,
+                        SkydiveLiveFrames.isFront(keyWindow)
+                    {
+                        inspectionWindow = keyWindow
+                    }
+                    targetRecovery = inspectionWindow == nil ? .expired : .refresh
+                }
             }
             return outcome
         }
         do {
             if !read {
+                if let target, target.screen == target.window.bounds,
+                    Self.physical.contains(name) || name == "desktop_batch" || name == "desktop_click"
+                        || action.frameID != nil,
+                    !live.permitsNativePreview(target.window, input: fields)
+                {
+                    return .retryableObservation("Window changed or point is obscured. No input delivered.")
+                }
                 // Image pixels have been translated to screen points above. Recheck
                 // their document at dispatch. Ordinary coordinates only need this
                 // extra AX read if an older point record would otherwise veto them.
                 if action.frameID != nil || !capture.canUseCoordinates(fields, tool: name, controls: controlPoints) {
-                    guard let target, let document = await SkydiveWorkspaceImage.document(in: target.window),
+                    guard let target, let document = await live.previewBounds(target),
                         self.target?.id == target.id,
                         capture.canUsePreview(
                             target, requestedID: action.frameID, context: live.current?.id,
@@ -509,15 +601,52 @@ package final class SkydiveDesktopServer {
                 }
                 // The desktop rejects duplicate call IDs at dispatch. Equal
                 // arguments can represent distinct actions on a changed surface.
+                let typingTarget = windowTyping
+                windowTyping = nil
                 invalidateScreenshotPoints()
                 consumed = targetRevision
                 lastInput = nil
                 observed = nil
+                if name == "desktop_type", catalog.supportsWindowTyping, let id = fields["window_id"] as? String {
+                    guard action.continuousID == nil, action.planID == nil, action.frameID == nil,
+                        action.focusID == nil,
+                        let text = fields["text"] as? String, let typingTarget, typingTarget.window == inputWindow
+                    else {
+                        return .retryableObservation(
+                            "No text delivered. Select the intended editor in this window first.")
+                    }
+                    let result = await typingTarget.insert(text, id: id) {
+                        isCurrent() && !Task.isCancelled && consumed == targetRevision && source == live.current?.id
+                    }
+                    returnedAt = .now
+                    let receipt = recordInput(result)
+                    if case .delivered = result, let returnedAt, consumed == targetRevision, isCurrent() {
+                        lastInput?.keyboard = .init(
+                            window: typingTarget.window, clicked: returnedAt, position: typingTarget.position)
+                        client.onPointer?(.init(.typing))
+                    }
+                    return receipt
+                }
             }
             if let paths, let window = pathWindow {
                 return recordInput(await perform(paths, in: window, source: source, baseline: baseline))
             }
-            let bytes = try await client.call(name, arguments: args, focusedEditor: focusedEditor)
+            // Resolve a named key destination once, immediately before dispatch.
+            // An explicit destination always wins. Never resend a key on failure.
+            var wire = args
+            if name == "desktop_press", fields["window_id"] == nil, let app = fields["app"] as? String,
+                let window = SkydiveLiveFrames.front(), window.pid == pid,
+                SkydiveLiveFrames.matchesForeground(app, window: window),
+                let scoped = Self.focusedKeyArguments(fields, window: window, catalog: catalog)
+            {
+                wire = scoped
+                keyWindow = window
+            } else if name == "desktop_press", let inputWindow, fields["app"] == nil,
+                fields["window_id"] as? String == "w-\(inputWindow.id)"
+            {
+                keyWindow = inputWindow
+            }
+            let bytes = try await client.call(name, arguments: wire, focusedEditor: focusedEditor)
             returnedAt = .now
             if name == "desktop_focus_window" || name == "desktop_launch" { previewWindow = nil }
             if observing {
@@ -621,6 +750,9 @@ package final class SkydiveDesktopServer {
             guard let result = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                 result["ok"] as? Bool == true, let body = result["data"]
             else { return invalid }
+            if name == "desktop_list_windows", source == live.current?.id, isCurrent(), !Task.isCancelled {
+                listedWindow = SkydiveWindowControl(listed: body, front: SkydiveLiveFrames.front(), context: source)
+            }
             if let activation {
                 guard let title = try await SkydiveDesktop.waitForActivation(activation.foregroundName) else {
                     return .uncertain(L10n.text("未能确认应用已置前", "Couldn’t verify the foreground app."))
@@ -643,6 +775,20 @@ package final class SkydiveDesktopServer {
                 return .blocked(L10n.text("没有可读取的临时操作记录。", "No temporary event trace is available."))
             }
             if read { return Self.readFailure(error, action: action) }
+            if error as? MCPRefusal == .processFocus, let keyboardInput, let binding = keyboardInput.keyboard,
+                keyWindow == binding.window, inputWindow == binding.window, action.planID == nil,
+                action.continuousID == nil, action.focusID == nil, action.frameID == nil,
+                await binding.submit(
+                    fields, text: keyboardInput.text, live: live,
+                    valid: {
+                        isCurrent() && !Task.isCancelled && consumed == targetRevision && source == live.current?.id
+                    })
+            {
+                returnedAt = .now
+                live.invalidateSample()
+                return recordInput(
+                    .delivered("Foreground key dispatched after local text verification. Check the effect."))
+            }
             // A rejected capability does not invalidate a still-visible control's
             // position. Keep its original expiry. Never restore refs or images.
             if let refusal = error as? MCPRefusal, let previous, sameScope, consumed == targetRevision,
@@ -655,15 +801,35 @@ package final class SkydiveDesktopServer {
         }
     }
 
+    static func focusedKeyArguments(
+        _ fields: [String: Any], window: SkydiveLiveFrames.Window, catalog: SkydiveMCPCatalog
+    ) -> Data? {
+        guard fields["window_id"] == nil, fields["app"] is String else { return nil }
+        var scoped = fields
+        scoped.removeValue(forKey: "app")
+        scoped["window_id"] = "w-\(window.id)"
+        guard let data = try? JSONSerialization.data(withJSONObject: scoped, options: .sortedKeys),
+            catalog.accepts("desktop_press", arguments: data)
+        else { return nil }
+        return data
+    }
+
     private func trackInput(
         _ outcome: SkydiveOutcome, name: String, fields: [String: Any], pid: pid_t?,
-        window: SkydiveLiveFrames.Window?, emptyEditor: UUID?
+        window: SkydiveLiveFrames.Window?, typedPoint: CGPoint?, emptyEditor: UUID?
     ) {
         if case .focusOnly = outcome {
             inspectionWindow = window
             return
         }
         if let window, window.pid == pid {
+            if let typedPoint, let returnedAt, SkydiveLiveFrames.isFront(window) {
+                switch outcome {
+                case .delivered, .verified:
+                    windowTyping = .init(window: window, clicked: returnedAt, position: typedPoint)
+                default: break
+                }
+            }
             switch outcome {
             case .delivered, .partialGesture: inspectionWindow = window
             case .retryableObservation:
@@ -976,6 +1142,9 @@ struct SkydiveMCPControls: Sendable {
         var seenLabels = Set<String>()
         var repeatedLabels = Set<String>()
         var planLabels = [String: Int]()
+        var planNames = [String: Int]()
+        let scrollRoles = SkydivePlanPage.Control.scrollRoles
+        var scrollCount = 0
         var planControls = [SkydivePlanPage.Control]()
         var groups = [[Item]](repeating: [], count: Priority.allCases.count)
         let source = frontWindow.flatMap { observation.window?.id == "w-\($0.id)" && $0.pid == pid ? $0 : nil }
@@ -994,7 +1163,7 @@ struct SkydiveMCPControls: Sendable {
             // A focused container may have no reference. Carry its scope through
             // passive wrappers, without giving its descendants a focused state.
             let focused = node.hasAny(["focused"])
-            if focused, ["textfield", "textarea", "combobox"].contains(node.role) {
+            if focused, SkydivePlanPage.Control.editorRoles.contains(node.role) {
                 editorCount += 1
             }
             let scoped = insideFocus || (focused && node.role != "window" && node.role != "application")
@@ -1021,7 +1190,11 @@ struct SkydiveMCPControls: Sendable {
                 priority = editor ? .editor : .other
             }
             let title = SkydiveObservation.Node.rowLabel(node) ?? node.name ?? ""
-            if forPlan, !title.isEmpty { planLabels[node.role + "\0" + title, default: 0] += 1 }
+            if forPlan {
+                planLabels[node.role + "\0" + title, default: 0] += 1
+                if scrollRoles.contains(node.role) { scrollCount += 1 }
+                if !title.isEmpty { planNames[title, default: 0] += 1 }
+            }
             guard groups[priority.rawValue].count < 60 else {
                 partial = true
                 continue
@@ -1106,7 +1279,7 @@ struct SkydiveMCPControls: Sendable {
             }
             labels[ref] = label
             pointerTargets[ref] = point
-            if editorCount == 1, node.hasAny(["focused"]), ["textfield", "textarea", "combobox"].contains(node.role),
+            if editorCount == 1, node.hasAny(["focused"]), SkydivePlanPage.Control.editorRoles.contains(node.role),
                 point != nil
             {
                 focusedEditor = ref
@@ -1114,11 +1287,18 @@ struct SkydiveMCPControls: Sendable {
                     editorValue = value.isEmpty ? .empty : value == expectedInput ? .matchesInput : .other
                 }
             }
-            if forPlan, !label.isEmpty, label == (SkydiveObservation.Node.rowLabel(node) ?? node.name),
+            if forPlan, !label.isEmpty || focusedEditor == ref || scrollRoles.contains(node.role),
+                label == (SkydiveObservation.Node.rowLabel(node) ?? node.name ?? ""),
                 node.sourceWindowId == nil || node.sourceWindowId == observation.window?.id
             {
                 var flags = states
-                if planLabels[node.role + "\0" + label] != 1 { flags.append("ambiguous") }
+                if planLabels[node.role + "\0" + label] != 1, !label.isEmpty || focusedEditor != ref {
+                    flags.append("ambiguous")
+                }
+                if !missingSubtree, observation.truncated != true {
+                    if planNames[label] == 1 { flags.append("uniqueLabel") }
+                    if scrollCount == 1, scrollRoles.contains(node.role) { flags.append("uniqueScroll") }
+                }
                 if focusedEditor == ref {
                     if editorValue == .empty { flags.append("empty") }
                     if editorValue == .matchesInput { flags.append("valueMatched") }

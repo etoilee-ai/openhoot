@@ -24,6 +24,7 @@ package enum AppPreferences {
     package static let skydiveCodexVisionKey = "openhoot.skydive.codexVision"
     package static let skydiveScreenshotsKey = "openhoot.skydive.screenshotsEnabled"
     package static let skydiveLiveWindowKey = "openhoot.skydive.liveWindow"
+    package static let skydiveShareNativeWindowKey = "openhoot.skydive.shareNativeWindow"
     package static let skydiveSaveChatsKey = "openhoot.skydive.saveChats"
     package static let skydiveCodexModelKey = "openhoot.skydive.codexModel"
     package static let skydiveMemoryKey = "openhoot.skydive.memory"

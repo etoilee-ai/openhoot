@@ -38,9 +38,14 @@ struct SkydivePlanTests {
         }
     }
 
-    private func tools(withRead: Bool = true) throws -> SkydiveTools {
+    private func tools(withRead: Bool = true, withScroll: Bool = false) throws -> SkydiveTools {
+        let scroll = """
+            {"name":"desktop_scroll","description":"Scroll","inputSchema":{"type":"object","required":["ref_id"],
+             "properties":{"ref_id":{"type":"string"},"direction":{"type":"string"},"amount":{"type":"integer"}}}},
+            """
         let catalog = """
             [
+             \(withScroll ? scroll : "")
              {"name":"desktop_snapshot","description":"Read","inputSchema":{"type":"object","properties":{
                "window_id":{"type":"string"},"include_bounds":{"type":"boolean"},"timeout_ms":{"type":"integer"}}}},
              {"name":"desktop_type","description":"Insert","inputSchema":{"type":"object","properties":{
@@ -94,7 +99,38 @@ struct SkydivePlanTests {
                 .init(ref: "@two:e5", role: "button", label: "Unrelated")
             ], complete: true)
         #expect(!step.change(from: initial, to: refresh).targetChanged)
+        let tagged = SkydivePlanPage(
+            text: "Tagged",
+            controls: [
+                .init(ref: "@two:e9", role: "button", label: "Continue", states: ["uniqueLabel"], center: [1, 1])
+            ], complete: true)
+        #expect(!step.change(from: initial, to: tagged).targetChanged)
         #expect(step.change(from: initial, to: page("@two:e4", position: 2)).targetChanged)
+    }
+
+    @Test func existingControlNeedsAFreshSnapshotButNoArrivalWait() throws {
+        let plan = try SkydivePlan(
+            Data(
+                #"""
+                {"steps":[
+                    {"op":"click","role":"tab","label":"Options"},
+                    {"op":"click","role":"button","label":"Next"},
+                    {"op":"until","role":"button","label":"Next"}
+                ]}
+                """#.utf8),
+            catalog: #require(try tools().planCatalog))
+        let first = try #require(plan.steps.first?.required)
+        let next = SkydivePlanPage.Control(ref: "@a:e1", role: "button", label: "Next")
+        let before = SkydivePlanPage(text: "controls", controls: [next], complete: true)
+        #expect(SkydivePlan.wake(after: first, next: plan.steps[1], milliseconds: 750, before: before) == nil)
+        let explicit = SkydivePlan.wake(after: first, next: plan.steps[2], milliseconds: 750, before: before)
+        #expect(explicit?.timeoutMilliseconds == SkydivePlan.untilMilliseconds)
+        let after = SkydivePlanPage(text: "changed", controls: [], complete: true)
+        let second = try #require(plan.steps[1].required)
+        guard case .missing = try second.decide(on: after) else {
+            Issue.record("An earlier binding cannot be reused")
+            return
+        }
     }
 
     @Test func rejectsUnsafeOrOversizedArmsBeforeEvaluatingConditions() throws {
@@ -162,7 +198,7 @@ struct SkydivePlanTests {
             .init(text: "controls", controls: items, complete: complete)
         }
         guard case .skipped = try step.decide(on: page([review])),
-            case .input(let data) = try step.decide(on: page([field]))
+            case .input(let data, _) = try step.decide(on: page([field]))
         else {
             Issue.record("Expected distinct branches")
             return
@@ -174,5 +210,115 @@ struct SkydivePlanTests {
         }
         #expect(throws: SkydivePlan.Stop.self) { try step.verify(on: page([field])) }
         try step.verify(on: page([filled]))
+    }
+
+    @Test func uniqueLabelCanBindAcrossRolesWithoutGuessingOrUsingTruncatedEvidence() throws {
+        let catalog = try #require(try tools().planCatalog)
+        let click = try SkydivePlan.Step(["op": "click", "label": "Edit"], catalog: catalog)
+        let editor = SkydivePlanPage.Control(ref: "@one:e1", role: "textfield", label: "Edit")
+        let button = SkydivePlanPage.Control(ref: "@one:e2", role: "button", label: "Edit")
+        for page in [
+            SkydivePlanPage(text: "partial", controls: [editor], complete: false),
+            SkydivePlanPage(text: "duplicates", controls: [editor, button], complete: true),
+        ] {
+            #expect(throws: SkydivePlan.Stop.self) { _ = try click.decide(on: page) }
+        }
+        let unique = SkydivePlanPage.Control(ref: "@two:e7", role: "textfield", label: "Edit", states: ["uniqueLabel"])
+        for page in [
+            SkydivePlanPage(text: "all", controls: [editor], complete: true),
+            SkydivePlanPage(text: "partial", controls: [unique], complete: false),
+        ] {
+            guard case .input(_, let control) = try click.decide(on: page) else {
+                Issue.record("Expected a fresh binding")
+                return
+            }
+            #expect(control.ref == page.controls.first?.ref)
+        }
+        for invalid in [
+            #"{"op":"click"}"#, #"{"op":"click","role":"button"}"#, #"{"op":"click","label":""}"#,
+            #"{"op":"click","role":false,"label":"Edit"}"#, #"{"op":"until","label":"Edit"}"#,
+            #"{"op":"type","label":null,"text":"Title"}"#, #"{"op":"click","label":"Edit","amount":3}"#,
+            #"{"op":"type","role":"button","text":"Title"}"#,
+        ] {
+            #expect(throws: SkydiveTools.Invalid.self) {
+                _ = try SkydivePlan(Data("{\"steps\":[\(invalid)]}".utf8), catalog: catalog)
+            }
+        }
+    }
+
+    @Test func focusedInsertionRequiresNativeStateAndCannotFollowAnUnrelatedClick() throws {
+        let catalog = try #require(try tools().planCatalog)
+        let plan = try SkydivePlan(
+            Data(#"{"steps":[{"op":"click","label":"Subject"},{"op":"type","text":"Heading"}]}"#.utf8),
+            catalog: catalog)
+        let click = try #require(plan.steps.first?.required)
+        let type = try #require(plan.steps.last?.required)
+        let editor = SkydivePlanPage.Control(ref: "@one:e3", role: "textfield", label: "Subject")
+        let wake = try #require(SkydivePlan.wake(after: click, next: plan.steps.last, milliseconds: 250, bound: editor))
+        #expect(wake.isValid && wake.state == "focused" && wake.role == "textfield")
+        let field = SkydivePlanPage.Control(
+            ref: "@two:e1", role: "textarea", label: "", states: ["focused", "empty"])
+        let page = SkydivePlanPage(text: "field", controls: [field], complete: true)
+        guard case .input(let data, let bound) = try type.decide(on: page) else {
+            Issue.record("Expected the current editor")
+            return
+        }
+        let arguments = try JSONDecoder().decode([String: String].self, from: data)
+        #expect(arguments == ["ref_id": field.ref, "text": "Heading"])
+        let other = SkydivePlanPage.Control(ref: "@one:e1", role: "button", label: "Expand")
+        #expect(throws: SkydivePlan.Stop.self) { try type.checkFocus(bound, afterClick: other, before: page) }
+        #expect(throws: SkydivePlan.Stop.self) { try type.checkFocus(bound, afterClick: editor, before: page) }
+        try type.checkFocus(bound, afterClick: other, before: .init(text: "before", controls: [other], complete: true))
+        let written = SkydivePlanPage.Control(
+            ref: "@three:e2", role: "textarea", label: "", states: ["focused", "valueMatched"])
+        let after = SkydivePlanPage(text: "after", controls: [written], complete: true)
+        try type.verify(on: after, bound: bound)
+        #expect(throws: SkydivePlan.Stop.self) { try type.verify(on: after, bound: editor) }
+        #expect(throws: SkydivePlan.Stop.self) { _ = try type.decide(on: after) }
+        #expect(throws: SkydivePlan.Stop.self) {
+            _ = try type.decide(on: .init(text: "multiple", controls: [field, field], complete: true))
+        }
+    }
+
+    @Test func scrollingRebindsEachDirectionAndRejectsAmbiguousOrInvalidGestures() throws {
+        let catalog = try #require(try tools(withScroll: true).planCatalog)
+        let data = Data(
+            #"{"steps":[{"op":"scroll","direction":"down"},{"op":"scroll","direction":"up","amount":6}]}"#.utf8)
+        let unsupported = try #require(try tools().planCatalog)
+        #expect(throws: SkydiveTools.Invalid.self) { _ = try SkydivePlan(data, catalog: unsupported) }
+        let plan = try SkydivePlan(data, catalog: catalog)
+        for (index, instruction) in plan.steps.enumerated() {
+            let step = try #require(instruction.required)
+            let region = SkydivePlanPage.Control(ref: "@page\(index):e2", role: "scrollarea", label: "")
+            guard case .input(let raw, _) = try step.decide(on: .init(text: "page", controls: [region], complete: true))
+            else {
+                Issue.record("Expected a scroll binding")
+                return
+            }
+            let fields = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            #expect(fields["ref_id"] as? String == region.ref)
+            #expect(fields["direction"] as? String == (index == 0 ? "down" : "up"))
+            #expect(fields["amount"] as? Int == (index == 0 ? 3 : 6))
+            #expect(throws: SkydivePlan.Stop.self) {
+                _ = try step.decide(on: .init(text: "partial", controls: [region], complete: false))
+            }
+            let certified = SkydivePlanPage.Control(
+                ref: "@summary:e1", role: "outline", label: "", states: ["uniqueScroll"])
+            guard
+                case .input(_, let bound) = try step.decide(
+                    on: .init(text: "partial", controls: [certified], complete: false))
+            else {
+                Issue.record("A unique host-certified region can survive display truncation")
+                return
+            }
+            #expect(bound.ref == certified.ref)
+            #expect(throws: SkydivePlan.Stop.self) {
+                _ = try step.decide(on: .init(text: "two regions", controls: [region, region], complete: true))
+            }
+        }
+        for invalid in ["true", "0", "-2", "1.5", "31", "\"1\""] {
+            let input = Data("{\"steps\":[{\"op\":\"scroll\",\"direction\":\"up\",\"amount\":\(invalid)}]}".utf8)
+            #expect(throws: SkydiveTools.Invalid.self) { _ = try SkydivePlan(input, catalog: catalog) }
+        }
     }
 }

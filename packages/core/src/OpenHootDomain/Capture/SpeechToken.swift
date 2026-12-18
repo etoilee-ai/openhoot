@@ -6,6 +6,8 @@ package struct SpeechToken: Equatable, Sendable {
     /// A local dictation turn. Draft turns are delivered together and may be replaced.
     package let isDictationParagraph: Bool
     package let isFinal: Bool
+    /// First confirmed voice frame of a Skydive utterance. Its startMS excludes decoder pre-roll.
+    package let isSpeechBegan: Bool
     /// A short acoustic pause, before the recognizer has sealed its current draft.
     package let isSpeechPause: Bool
     package let speaker: String?
@@ -16,11 +18,12 @@ package struct SpeechToken: Equatable, Sendable {
     package init(
         text: String, isFinal: Bool, speaker: String? = nil, startMS: Double? = nil,
         endMS: Double? = nil, utteranceRangeMS: Range<Double>? = nil, isDictationParagraph: Bool = false,
-        isSpeechPause: Bool = false
+        isSpeechPause: Bool = false, isSpeechBegan: Bool = false
     ) {
         self.text = text
         self.isDictationParagraph = isDictationParagraph
         self.isFinal = isFinal
+        self.isSpeechBegan = isSpeechBegan
         self.isSpeechPause = isSpeechPause
         self.speaker = speaker
         self.startMS = startMS

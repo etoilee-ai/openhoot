@@ -58,10 +58,11 @@ package final class SkydiveLearningPreferences {
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var writable = false
     @ObservationIgnored private var loadID: UUID?
+    @ObservationIgnored private var learningGeneration = UUID()
 
     func loadPreferences(from defaults: UserDefaults) {
         self.defaults = defaults
-        enabled = defaults.object(forKey: AppPreferences.skydiveMemoryKey) as? Bool ?? true
+        applyEnabled(defaults.object(forKey: AppPreferences.skydiveMemoryKey) as? Bool ?? true)
     }
 
     package func connect(
@@ -86,10 +87,16 @@ package final class SkydiveLearningPreferences {
         library = Guides(read: read, save: save, search: search, remove: remove, clear: clear)
     }
 
-    package func setEnabled(_ value: Bool) {
-        enabled = value
-        invalidateWriter()
+    func setEnabled(_ value: Bool) {
+        applyEnabled(value)
         defaults?.set(value, forKey: AppPreferences.skydiveMemoryKey)
+    }
+
+    private func applyEnabled(_ value: Bool) {
+        guard enabled != value else { return }
+        enabled = value
+        learningGeneration = UUID()
+        invalidateWriter()
     }
 
     package func load() async -> Data? {
@@ -97,7 +104,7 @@ package final class SkydiveLearningPreferences {
         invalidateWriter()
         let id = UUID()
         loadID = id
-        let data = await enqueue(.archive, read).value
+        let data = await enqueue(.archive, read, learning: true).value
         guard loadID == id, enabled, !Task.isCancelled else { return nil }
         writable = data != nil
         return data
@@ -107,7 +114,7 @@ package final class SkydiveLearningPreferences {
         guard enabled, writable, let write else { return }
         refreshID = nil
         enqueue(
-            .archive, { try write(data) },
+            .archive, { try write(data) }, learning: true,
             commit: { _ in
                 self.cleared = false
                 self.archiveRevision += 1
@@ -118,7 +125,7 @@ package final class SkydiveLearningPreferences {
     /// can only update scopes it has successfully opened for that session.
     package func guides(for scope: String) async -> [SkydiveGuideRecord] {
         guard enabled, writable, let library, let id = loadID, !Task.isCancelled else { return [] }
-        let rows = await enqueue(.guides, { try library.read(scope) }).value
+        let rows = await enqueue(.guides, { try library.read(scope) }, learning: true).value
         guard id == loadID, !Task.isCancelled else { return [] }
         guard let rows else {
             loadedScopes.remove(scope)
@@ -134,7 +141,7 @@ package final class SkydiveLearningPreferences {
         else { return }
         searchID = nil
         enqueue(
-            .guides, { try library.save(records) },
+            .guides, { try library.save(records) }, learning: true,
             commit: { _ in
                 self.cleared = false
                 self.guideRevision += 1
@@ -261,12 +268,18 @@ package final class SkydiveLearningPreferences {
     private func enqueue<Value: Sendable>(
         _ store: Store,
         _ operation: @escaping @Sendable () async throws -> Value,
+        learning: Bool = false,
         commit: @escaping @MainActor (Value) -> Void = { _ in }
     ) -> Task<Value?, Never> {
         operations += 1
-        let task = Task { [pending] () -> Value? in
+        // A rapid off/on switch must not revive queued automatic reads or
+        // writes. Explicit management and deletion work in either mode.
+        let task = Task { [pending, learningGeneration] () -> Value? in
+            defer { operations -= 1 }
             await pending?.value
+            guard !learning || (enabled && self.learningGeneration == learningGeneration) else { return nil }
             let result = await Task.detached { try? await operation() }.value
+            guard !learning || (enabled && self.learningGeneration == learningGeneration) else { return nil }
             if let result {
                 failures.remove(store)
                 commit(result)
@@ -274,7 +287,6 @@ package final class SkydiveLearningPreferences {
                 failures.insert(store)
                 if store == .guides { loadedScopes.removeAll() }
             }
-            operations -= 1
             return result
         }
         pending = Task { _ = await task.value }

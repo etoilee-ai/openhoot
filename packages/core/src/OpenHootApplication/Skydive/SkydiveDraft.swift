@@ -65,7 +65,7 @@ final class SkydiveDraft {
     }
 
     func matches(_ text: String, surface: SkydiveScreenContext?, snapshot: SkydivePerception.Snapshot?) -> Bool {
-        !prediction.isCancelled && expires > .now && self.surface == surface
+        !prediction.isCancelled && expires > .now && surface?.preservesPreparedTargets(from: self.surface) == true
             && (slot?.accepts(text, final: true) ?? words.utf8.elementsEqual(text.utf8))
             && reservation == snapshot?.command
     }

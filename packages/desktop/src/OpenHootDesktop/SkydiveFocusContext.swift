@@ -14,7 +14,7 @@ package enum SkydiveFocusContext {
         }
     }
 
-    /// A window without a focused element is evidence for static menus only.
+    /// A window without a focused element permits static, advisory evidence only.
     /// Keep it separate from the anchor used for input and workspace captures.
     struct MenuWindow: @unchecked Sendable, Equatable {
         let window: AXUIElement
@@ -33,6 +33,9 @@ package enum SkydiveFocusContext {
         var anchor: Anchor?
         var menuWindow: MenuWindow?
         var location: SkydiveLocation?
+        var monitoredFieldHasText: Bool?
+
+        var window: AXUIElement? { anchor?.window ?? menuWindow?.window }
 
         func sameFocus(as other: Info) -> Bool {
             pid == other.pid && title == other.title && focus == other.focus
@@ -93,6 +96,10 @@ package enum SkydiveFocusContext {
     }
 
     package static func read(includeNearby: Bool, learning: Bool = false) async -> Info? {
+        await read(includeNearby: includeNearby, learning: learning, watching: nil)
+    }
+
+    static func read(includeNearby: Bool, learning: Bool, watching: Anchor?, checkWindow: Bool = false) async -> Info? {
         guard !Task.isCancelled, let front = NSWorkspace.shared.frontmostApplication, front.isActive,
             !front.isTerminated, front.processIdentifier != getpid(),
             let name = front.localizedName ?? front.bundleIdentifier
@@ -103,7 +110,7 @@ package enum SkydiveFocusContext {
         guard !app.secure, AXIsProcessTrusted() else { return app }
         let reader = Reader(app: app, deadline: .now + .milliseconds(80))
         let job = Task.detached(priority: .userInitiated) {
-            reader.read(includeNearby: includeNearby, learning: learning)
+            reader.read(includeNearby: includeNearby, learning: learning, watching: watching, checkWindow: checkWindow)
         }
         let result = await withTaskCancellationHandler {
             await job.value
@@ -243,14 +250,19 @@ package enum SkydiveFocusContext {
             return nearby
         }
 
-        func read(includeNearby: Bool, learning: Bool = false, resampleFocus: Bool = true) -> Info? {
+        func read(
+            includeNearby: Bool, learning: Bool = false, resampleFocus: Bool = true, watching: Anchor? = nil,
+            checkWindow: Bool = false
+        )
+            -> Info?
+        {
             let origin = AXUIElementCreateApplication(app.pid)
             let keys = [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]
             guard let start = attributes(origin, keys), let window = element(start[0]) else { return app }
             let focusRead = SkydiveFocusContext.focusResult(in: origin, batched: start[1])
             guard let focused = focusRead.field else {
                 var result = app
-                if learning, focusRead.missing,
+                if learning || checkWindow, focusRead.missing,
                     let role = role(window), role.kind == "window", !role.secure, !role.hidden,
                     let metadata = attributes(window, [kAXTitleAttribute, kAXDocumentAttribute] + Self.locationFields),
                     Self.allowsNativeMenu(metadata)
@@ -269,6 +281,14 @@ package enum SkydiveFocusContext {
             // state even when the final node exhausts its AX messaging timeout.
             let scan = Reader(app: app, deadline: deadline - .milliseconds(25))
             let location = learning ? scan.location(window: window, focused: focused, metadata: metadata)?.address : nil
+            let hasText: Bool?
+            if learning, location != nil, !kind.hidden, ["text_field", "search_field"].contains(kind.kind),
+                watching == Anchor(window: window, field: focused)
+            {
+                hasText = scan.hasCharacters(focused)
+            } else {
+                hasText = nil
+            }
             let nearby = includeNearby ? scan.nearbyLabels(window: window, focused: focused) : []
             guard let end = attributes(origin, keys) else { return app }
             guard CFEqual(window, end[0]),
@@ -287,6 +307,7 @@ package enum SkydiveFocusContext {
                 pid: app.pid, app: app.app, bundle: app.bundle, title: title,
                 focus: focus, controls: nearby.map(\.label), controlRoles: nearby.map(\.role), secure: latest.secure)
             if !result.secure {
+                result.monitoredFieldHasText = !latest.hidden && latest.kind == kind.kind ? hasText : nil
                 result.anchor = Anchor(window: window, field: focused)
                 result.location = location
             }

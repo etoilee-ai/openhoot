@@ -11,7 +11,23 @@ final class SkydiveAnticipation {
     private var trace: SkydiveWorkTrace?
     private var preparation: Task<Void, Never>?
     private var work: Task<Void, Never>?
-    private var attempted = Set<SkydiveAdviceMode>()
+    private struct Forecast {
+        let tool: String
+        let roles: [String]
+        let outline: [String]?
+        let receipts: Int
+    }
+    private var last = [SkydiveAdviceMode: Forecast]()
+    private var active: SkydiveAdviceMode?
+    private enum Horizon { case firstDecision, input, passed }
+    private var horizon = Horizon.passed
+    private var planning: Bool { active == .continuation }
+    private static let inputs: Set<String> = [
+        "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_mouse_click",
+        "desktop_press", "desktop_key", "desktop_hotkey", "desktop_type", "desktop_set_value",
+        "desktop_check", "desktop_uncheck", "desktop_select", "desktop_scroll", "desktop_scroll_to",
+        "desktop_mouse_wheel", "desktop_batch", "desktop_drag",
+    ]
     private var pending: (surface: UUID, expires: ContinuousClock.Instant, text: String)?
     private var candidate: (surface: UUID, plan: SkydivePlanOutline)?
     private struct Response: Decodable { let description: String }
@@ -31,13 +47,37 @@ final class SkydiveAnticipation {
         self.read = read
     }
 
-    /// Ignore fast actions. Only spend a read-only turn if the input is still
-    /// in flight after an ordinary receipt would have returned.
+    /// Start before the first model decision when there are different kinds of
+    /// controls to coordinate. The first receipt can carry the hint at no wait.
+    func prepareGoal(
+        goal: String, corrections: [String], surface: SkydiveScreenContext?, recent: [String]
+    ) {
+        guard recent.isEmpty, last.isEmpty, let surface, Self.roles(on: surface).count > 1 else { return }
+        start(.anticipate, tool: "goal", goal: goal, corrections: corrections, surface: surface, recent: recent)
+    }
+
+    private static func roles(on surface: SkydiveScreenContext) -> [String] {
+        Set((surface.controlRoles ?? []).filter(SkydivePerception.allowedRoles.contains)).sorted()
+    }
+
+    /// Overlap ordinary inputs immediately. Debounce potentially long compound
+    /// gestures so a short batch doesn't open another speculative turn.
     func prepare(
         tool: String, goal: String, corrections: [String], surface: SkydiveScreenContext?, recent: [String]
     ) {
-        guard attempted.isEmpty, ["desktop_batch", "desktop_drag"].contains(tool) else { return }
+        guard Self.inputs.contains(tool) else { return }
         endInput()
+        if active != nil {
+            // A later input has already decided the next dependency. Drain a
+            // running turn without interrupting its reusable app-server thread.
+            horizon = horizon == .firstDecision ? .input : .passed
+            if horizon == .passed, pending != nil { discardWork() }
+            if active != nil { return }
+        }
+        if tool != "desktop_batch", tool != "desktop_drag" {
+            start(.anticipate, tool: tool, goal: goal, corrections: corrections, surface: surface, recent: recent)
+            return
+        }
         preparation = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             self?.start(.anticipate, tool: tool, goal: goal, corrections: corrections, surface: surface, recent: recent)
@@ -50,27 +90,48 @@ final class SkydiveAnticipation {
     }
 
     func focusChanged(from previous: SkydiveScreenContext?, to next: SkydiveScreenContext?) {
-        guard previous?.id != next?.id else { return }
+        guard next?.preservesPreparedTargets(from: previous) != true else { return }
         // Only a plan can bind a new focus to the original desktop window.
-        if planning, let previous, let next, next.app == previous.app,
-            next.bundle == previous.bundle, next.title == previous.title, next.focus != nil
-        {
-            return
-        }
-        reset()
+        guard let previous, let next, next.app == previous.app, next.bundle == previous.bundle,
+            next.title == previous.title, next.focus != nil
+        else { return reset() }
+        guard !planning else { return }
+        endInput()
+        horizon = .passed
+        if pending != nil { discardWork() }
     }
 
-    /// Start alongside a validated multi-step plan. Do not expose raw selectors, text or AX references.
+    /// Carry only the role and state of a validated dependency. Never share
+    /// selectors, labels, entered text or AX references with the advisor.
     func preparePlan(
         _ plan: SkydivePlan, goal: String, corrections: [String], surface: SkydiveScreenContext, recent: [String]
     ) {
-        guard plan.steps.count > 1, !attempted.contains(.continuation) else { return }
+        if plan.steps.count == 1 {
+            switch plan.steps[0] {
+            case .yield: return
+            case .branch: break
+            case .step(let step):
+                if step.effect == nil, step.when == nil, step.unless == nil {
+                    prepare(
+                        tool: "desktop_" + step.op, goal: goal, corrections: corrections,
+                        surface: surface, recent: recent)
+                    return
+                }
+            }
+        }
+        func condition(_ selector: SkydivePlan.Selector) -> String {
+            let role = SkydivePlanOutline.Role(rawValue: selector.role)?.rawValue ?? "control"
+            return role + (selector.state.map { " " + $0 } ?? "")
+        }
         let outline = plan.steps.map { instruction in
             switch instruction {
             case .step(let step):
-                let role = SkydivePlanOutline.Role(rawValue: step.target.role)?.rawValue ?? "control"
-                return step.op + " " + role + (step.when != nil || step.unless != nil ? " conditional" : "")
-            case .branch: return "branch"
+                var summary = step.op + " " + condition(step.target)
+                if let when = step.when { summary += " when " + condition(when) }
+                if let unless = step.unless { summary += " unless " + condition(unless) }
+                if let effect = step.effect { summary += " verify " + condition(effect) }
+                return summary
+            case .branch(let selector, _, _): return "branch on " + condition(selector)
             case .yield: return "yield"
             }
         }
@@ -98,25 +159,39 @@ final class SkydiveAnticipation {
             + outline.joined(separator: " → ")
     }
 
-    private var planning = false
-
     func start(
         _ mode: SkydiveAdviceMode, tool: String, goal: String, corrections: [String],
         surface: SkydiveScreenContext?, recent: [String], outline: [String]? = nil
     ) {
-        guard let surface, surface.focus?.isEmpty == false,
-            !attempted.contains(mode), !attempted.contains(.recover)
-        else { return }
-        if mode == .anticipate, !["desktop_plan", "desktop_batch", "desktop_drag"].contains(tool) { return }
-        let roles = Set((surface.controlRoles ?? []).filter(SkydivePerception.allowedRoles.contains))
+        if mode == .recover {
+            endInput()
+            discardWork()
+        }
+        guard let surface, surface.focus?.isEmpty == false else { return }
+        if mode == .anticipate {
+            guard active == nil, Self.inputs.contains(tool) || tool == "desktop_plan" || tool == "goal" else {
+                return
+            }
+        }
+        let roles = Self.roles(on: surface)
+        // Roll forward only on a new dependency. Repeated clicks, scrolls and
+        // reads on the same surface don't each warrant their own inference.
+        if let prior = last[mode] {
+            guard recent.count > prior.receipts,
+                prior.tool != tool || prior.roles != roles || prior.outline != outline
+            else { return }
+            if mode == .anticipate, recent.count - prior.receipts < 2 { return }
+        }
         let request = Request(
-            goal: goal, corrections: corrections, app: surface.app, roles: roles.sorted(),
+            goal: goal, corrections: corrections, app: surface.app, roles: roles,
             recentTools: Array(recent.suffix(5)), tool: tool, failed: mode == .recover, outline: outline)
         guard let data = try? JSONEncoder().encode(request), data.count <= 8192 else { return }
-        attempted.insert(mode)
+        last[mode] = Forecast(tool: tool, roles: roles, outline: outline, receipts: recent.count)
         discardWork()
-        planning = mode == .continuation
+        active = mode
+        horizon = tool == "goal" ? .firstDecision : .input
         let id = surface.id
+        let deadline = ContinuousClock.now + .seconds(8)
         work = Task { [weak self, read, report] in
             guard !Task.isCancelled, self != nil else { return }
             let kind: SkydiveWorkActivity.Kind =
@@ -132,38 +207,48 @@ final class SkydiveAnticipation {
                 answer = try await read(String(decoding: data, as: UTF8.self), mode)
             } catch {
                 trace.update(Task.isCancelled || error is CancellationError ? .discarded : .failed)
+                if self?.trace === trace { self?.discardWork() }
                 return
             }
             guard !Task.isCancelled, self?.trace === trace else {
                 trace.update(.discarded)
                 return
             }
-            guard self?.store(answer, mode: mode, on: id) == true else {
-                trace.update(.failed)
+            guard mode == .continuation || (deadline > .now && self?.horizon != .passed) else {
+                self?.discardWork()
                 return
             }
-            trace.update(.ready)
+            let state = self?.store(answer, mode: mode, on: id, until: deadline) ?? .discarded
+            trace.update(state)
+            guard state == .ready else {
+                self?.discardWork()
+                return
+            }
             guard let deadline = self?.pending?.expires else { return }
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             if self?.trace === trace { self?.discardWork() }
         }
     }
 
-    private func store(_ answer: String, mode: SkydiveAdviceMode, on id: UUID) -> Bool {
-        guard answer.utf8.count < 2048 else { return false }
+    private func store(
+        _ answer: String, mode: SkydiveAdviceMode, on id: UUID, until deadline: ContinuousClock.Instant
+    ) -> SkydiveWorkActivity.State {
+        guard answer.utf8.count < 2048 else { return .failed }
         if mode == .continuation {
             guard let plan = try? JSONDecoder().decode(SkydivePlanOutline.self, from: Data(answer.utf8)),
-                (1...3).contains(plan.steps.count),
+                plan.steps.count <= 3,
                 plan.steps.allSatisfy({ $0.state == "any" || SkydivePlanWait.states.contains($0.state) })
-            else { return false }
+            else { return .failed }
+            guard !plan.steps.isEmpty else { return .discarded }
             candidate = (id, plan)
-            return true
+            return .ready
         }
-        guard let reply = try? JSONDecoder().decode(Response.self, from: Data(answer.utf8)) else { return false }
+        guard let reply = try? JSONDecoder().decode(Response.self, from: Data(answer.utf8)) else { return .failed }
         let hint = reply.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !hint.isEmpty, hint.utf8.count <= 640, let quoted = try? JSONEncoder().encode(hint) else { return false }
-        pending = (id, .now + .seconds(8), String(decoding: quoted, as: UTF8.self))
-        return true
+        guard !hint.isEmpty else { return .discarded }
+        guard hint.utf8.count <= 640, let quoted = try? JSONEncoder().encode(hint) else { return .failed }
+        pending = (id, deadline, String(decoding: quoted, as: UTF8.self))
+        return .ready
     }
 
     func take(on current: SkydiveScreenContext?) -> String? {
@@ -181,13 +266,13 @@ final class SkydiveAnticipation {
         trace?.update(.discarded)
         trace = nil
         pending = nil
-        planning = false
+        active = nil
         candidate = nil
     }
 
     func reset() {
         endInput()
         discardWork()
-        attempted.removeAll()
+        last.removeAll()
     }
 }

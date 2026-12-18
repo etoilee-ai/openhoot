@@ -260,7 +260,7 @@ private struct ConversationMessage: View {
                     in: RoundedRectangle(cornerRadius: 16))
             }
         } else if entry.kind == .notice {
-            notice(entry.text, symbol: "stop.circle").font(.system(size: 13))
+            notice(entry.text, symbol: entry.state == .observed ? "waveform" : "stop.circle").font(.system(size: 13))
         } else if entry.state == .noResult {
             notice(entry.text, symbol: "mic.slash").font(.system(size: 13))
         } else {

@@ -9,6 +9,7 @@ struct SkydiveSpeechLevel {
     private var completed = 0
     private var partialCount = 0
     private var partialEnergy: Int64 = 0
+    var milliseconds: Double { Double(completed * Self.samplesPerBlock + partialCount) / 16 }
 
     /// The recognizer accepts whole little-endian PCM16 samples at 16 kHz.
     /// Packets can split a block. Keep only accumulated energy across calls.

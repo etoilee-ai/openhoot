@@ -28,7 +28,7 @@ final class SkydivePerception {
     }
 
     func update(_ value: SkydiveScreenContext?, at now: ContinuousClock.Instant = .now) {
-        let refresh = last?.value != value || last.map { $0.expires <= now } == true
+        let refresh = last.map { $0.expires <= now || value?.preservesPreparedTargets(from: $0.value) != true } ?? true
         last = value.map { ($0, now + .seconds(2)) }
         guard refresh else { return }
         prepared = nil
@@ -89,7 +89,8 @@ final class SkydivePerception {
 
     func receiveSnapshot(_ text: String, for command: UUID) {
         guard let pending = snapshot, pending.command == command, pending.text == nil,
-            pending.expires > .now, pending.surface == current, text.utf8.count <= 16 * 1024,
+            pending.expires > .now, current?.preservesPreparedTargets(from: pending.surface) == true,
+            text.utf8.count <= 16 * 1024,
             text.split(separator: "\n").contains(where: { $0.hasPrefix("@") })
         else { return }
         snapshot?.text = text
@@ -97,7 +98,8 @@ final class SkydivePerception {
 
     func takeSnapshot(for request: String) -> Snapshot? {
         defer { snapshot = nil }
-        guard let snapshot, snapshot.text != nil, snapshot.expires > .now, snapshot.surface == current,
+        guard let snapshot, snapshot.text != nil, snapshot.expires > .now,
+            current?.preservesPreparedTargets(from: snapshot.surface) == true,
             !consumeMatches(for: request).isEmpty
         else { return nil }
         return snapshot
@@ -105,7 +107,7 @@ final class SkydivePerception {
 
     var draftSnapshot: Snapshot? {
         guard let snapshot, snapshot.text != nil, snapshot.expires > .now,
-            snapshot.surface == current, !candidateRoles.isEmpty
+            current?.preservesPreparedTargets(from: snapshot.surface) == true, !candidateRoles.isEmpty
         else { return nil }
         return snapshot
     }
@@ -160,7 +162,10 @@ final class SkydivePerception {
     /// A changed surface supersedes the old one even when its visible role is identical.
     func change() -> String? {
         let value = current
-        guard value != published else { return nil }
+        if value?.preservesPreparedTargets(from: published) ?? (published == nil) {
+            published = value
+            return nil
+        }
         let changedFocus = value?.id != published?.id
         published = value
         guard let value, let view = description(value) else {

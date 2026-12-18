@@ -26,6 +26,8 @@ final class SkydiveSpeechReplayTests: XCTestCase {
         var result = false
         var transcript = ""
         var interimUpdates = 0
+        var onset: (time: ContinuousClock.Instant, ms: Double)?
+        var heardAt: ContinuousClock.Instant?
         var firstDraft: ContinuousClock.Instant?
         var lastDraft: (text: String, time: ContinuousClock.Instant)?
         var pauseDraft: (text: String, time: ContinuousClock.Instant)?
@@ -38,6 +40,7 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             switch event {
             case .listening: ready = true
             case .stopped: stopped = true
+            case .speechBegan: heardAt = .now
             case .transcribing(_, _, let text) where !text.isEmpty:
                 if endpoint == nil {
                     if firstDraft == nil { firstDraft = .now }
@@ -58,6 +61,8 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             result = false
             transcript = ""
             interimUpdates = 0
+            onset = nil
+            heardAt = nil
             firstDraft = nil
             lastDraft = nil
             pauseDraft = nil
@@ -124,6 +129,10 @@ final class SkydiveSpeechReplayTests: XCTestCase {
         let forward = stream.onTokens
         stream.onTokens = { tokens in
             for token in tokens {
+                if token.isSpeechBegan, let ms = token.startMS {
+                    XCTAssertNil(probe.onset)
+                    probe.onset = (.now, ms)
+                }
                 if token.isSpeechPause, let latest = probe.lastDraft, probe.pauseDraft == nil {
                     probe.pauseDraft = (latest.text, .now)
                 }
@@ -147,8 +156,11 @@ final class SkydiveSpeechReplayTests: XCTestCase {
         var draftLeads = [Double]()
         var matchedLeads = [Double]()
         var pauseLeads = [Double]()
+        var onsetDelays = [Double]()
+        var submittedBytes = 0
         for clip in clips {
             probe.reset()
+            let startOffsetMS = Double(submittedBytes) / 32
             let start = clock.now
             let lastVoice = start + clip.voiceEnd
             // Skydive sends 640 bytes every 20 ms, including the trailing silence.
@@ -156,6 +168,7 @@ final class SkydiveSpeechReplayTests: XCTestCase {
                 let end = begin + 640
                 try await clock.sleep(until: start + .milliseconds(end / 32))
                 if probe.stopped || probe.result { break }
+                submittedBytes += 640
                 session.receive(.audio(session.id, epoch: 0, pcm: clip.pcm.subdata(in: begin..<end)))
             }
             let deadline = clock.now + .seconds(8)
@@ -163,6 +176,11 @@ final class SkydiveSpeechReplayTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(20))
             }
             let finalMS = probe.endpoint.map { ($0 - lastVoice) / .milliseconds(1) } ?? -1
+            if let onset = probe.onset, let heard = probe.heardAt {
+                XCTAssertGreaterThanOrEqual(heard, onset.time)
+                XCTAssertLessThanOrEqual(heard, probe.firstDraft ?? probe.endpoint ?? start)
+                onsetDelays.append((heard - start) / .milliseconds(1) - (onset.ms - startOffsetMS))
+            }
             // No interim text means no opportunity to overlap a read with recognition.
             let lead = probe.firstDraft.flatMap { start in probe.endpoint.map { ($0 - start) / .milliseconds(1) } }
             draftLeads.append(lead ?? 0)
@@ -196,6 +214,10 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             }
         }
         XCTAssertTrue(draftLeads.contains { $0 > 0 }, "No speech preview reached live chat before the endpoint")
+        XCTAssertEqual(onsetDelays.count, clips.count)
+        if !onsetDelays.isEmpty {
+            print("Skydive speech onset_from_voice_frame p50_ms=\(onsetDelays.sorted()[onsetDelays.count / 2])")
+        }
         if !draftLeads.isEmpty {
             print("Skydive speech draft_lead p50_ms=\(draftLeads.sorted()[draftLeads.count / 2])")
         }

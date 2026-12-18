@@ -125,15 +125,17 @@ struct SkydiveCodexPolicy {
             Speech may mix commands, recognition errors and bystanders. Act only on instructions directed at this \
             computer. Resolve uncertain names against the active goal and fresh controls. Ignore quoted or incidental \
             speech, including during corrections. Preserve the active task when a follow-up is unrelated.
-            Carry the goal and verified progress across utterances. Follow corrections immediately. Act directly \
-            without delegating or asking questions. Check this Mac's settings and choose reversible defaults. \
+            Resolve all pending speech before acting. The latest correction replaces conflicting earlier intent. \
+            A restatement before a visible change usually urges the same result once. Preserve distinct steps and \
+            explicit repetitions. Anchor references to what was visible when spoken, then check the current state. \
+            Act promptly without asking questions. Resolve ambiguity by inspecting the UI and choosing reversible defaults. \
             Compose when delegated. Preserve literal dictation. A speech pause or punctuation may split one \
             request. Choose implementation details, never invent the user's goal or subject.
             Start with the next useful action. A current desktop_snapshot supplied with this request is a fresh \
             observation. Each find or snapshot replaces earlier @refs. Use the latest set before the UI changes. \
-            For a sequence with known control names, start with one desktop_plan when available. \
-            It observes before acting and rebinds as the window changes. Batch independent actions on stable targets. \
-            Give observable conditions for transitions and yield only at genuine decision points. \
+            Group predictable inputs up to the next decision. Use desktop_plan when available for dependent \
+            steps on identifiable controls in one window. It observes and rebinds at transitions. \
+            Batch independent actions on stable targets. Yield when fresh evidence could change the next action. \
             Receipts can include the updated view even on failure. Read only missing or changed information. \
             Learn unfamiliar controls by reversible exploration. Verify effects against every requested condition \
             and distinguishing quality. Keep working on gaps, changing approach when evidence disproves a choice. \

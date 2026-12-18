@@ -127,6 +127,26 @@ struct SkydiveObservedPoints: Sendable {
         Self.positions(in: fields).contains { points.contains($0) }
     }
 
+    /// The model can aim beside a label, so protect the entire former panel.
+    func touches(_ panel: Window, in fields: [String: Any]) -> Bool {
+        func touches(_ args: [String: Any]) -> Bool {
+            if args["window_id"] as? String == "w-\(panel.id)" { return true }
+            return Self.positions(in: args).contains { point in
+                if let id = point.windowID {
+                    return id == "w-\(window.id)"
+                        && panel.bounds.contains(
+                            CGPoint(x: window.bounds.minX + point.x, y: window.bounds.minY + point.y))
+                }
+                return panel.bounds.contains(CGPoint(x: point.x, y: point.y))
+            }
+        }
+        if touches(fields) { return true }
+        guard let raw = fields["commands_json"] as? String,
+            let batch = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]]
+        else { return false }
+        return batch.contains { touches($0["args"] as? [String: Any] ?? [:]) }
+    }
+
     /// A crop certifies one window, including for raw points that have no AX label.
     /// Reject the entire proposal before the first input if any point misses.
     static func insideWindow(_ window: Window, fields: [String: Any], front: () -> Window?) -> Bool {
@@ -135,7 +155,7 @@ struct SkydiveObservedPoints: Sendable {
             if args["paths"] != nil { return points.isEmpty ? nil : points }
             let specified = coordinateKeys.filter { args[$0] != nil }
             // A malformed value cannot disappear and turn into an untargeted action.
-            guard specified.count == points.count else { return nil }
+            guard specified.count + (args["x"] != nil || args["y"] != nil ? 1 : 0) == points.count else { return nil }
             if args["window_xy"] != nil {
                 guard specified.count == 1, args["window_id"] as? String == "w-\(window.id)" else { return nil }
             } else if !points.isEmpty, args["window_id"] != nil {
@@ -172,36 +192,62 @@ struct SkydiveObservedPoints: Sendable {
         if let paths = SkydiveDragPaths(fields) {
             return paths.points.flatMap { $0.map { Position(x: $0[0], y: $0[1], windowID: nil) } }
         }
-        return coordinateKeys.compactMap { key in
+        var points = coordinateKeys.compactMap { key -> Position? in
             guard let point = PointerGeometry.xy(fields[key]) else { return nil }
             let window = key == "window_xy" ? fields["window_id"] as? String : nil
             guard key != "window_xy" || window != nil else { return nil }
             return Position(x: point.x, y: point.y, windowID: window)
         }
+        if let point = PointerGeometry.point(fields) {
+            points.append(.init(x: point.x, y: point.y, windowID: nil))
+        }
+        return points
     }
 
 }
 
-/// Only an explicit native screenshot can supply these points. The preview stream
-/// has a different lifetime and must never provide pixels for this observation.
+/// A scoped live sample contributes recognized labels only. Native captures
+/// can also supply measured changes from the previous capture.
 struct SkydiveScreenshotEvidence: Sendable {
     typealias Window = SkydiveLiveFrames.Window
 
     var targets: SkydiveObservedPoints
     let text: String
     let frame: SkydiveFrameChange?
+    let panel: Window?
+
+    func permitsPanelInput(_ fields: [String: Any], current: (Window) -> Window?) -> Bool {
+        guard let panel, targets.touches(panel, in: fields) else { return true }
+        return targets.fresh(in: targets.window) && current(targets.window) == panel
+    }
+
+    init?(text: SkydiveWindowText, from sample: SkydiveLiveFrames.Frame) {
+        let window = Window(pid: sample.pid, id: sample.windowID, bounds: sample.bounds)
+        guard !sample.bounds.isEmpty else { return nil }
+        self.init(window: window, text: text, region: sample.bounds, capturedAt: sample.capturedAt)
+    }
 
     init?(
         window: Window, text: SkydiveWindowText, region: CGRect, capturedAt: ContinuousClock.Instant,
         frame: SkydiveFrameChange? = nil, previous: SkydiveFrameChange? = nil
     ) {
         self.frame = frame
+        panel = text.overlay
         guard window.bounds.contains(region), region.size == text.size else { return nil }
         // Keep native xy strings intact. A JSON array preserves repeated names at
         // distinct positions and escapes labels that look like model instructions.
         let bounds = window.bounds
         let box = [bounds.minX, bounds.minY, bounds.width, bounds.height]
         guard let geometry = try? JSONEncoder().encode(box) else { return nil }
+        var overlay = ""
+        if let panel = text.overlay {
+            let rect = panel.bounds
+            guard panel.pid == window.pid, panel.id != window.id, region == bounds, bounds.intersects(rect),
+                let data = try? JSONEncoder().encode([rect.minX, rect.minY, rect.width, rect.height])
+            else { return nil }
+            overlay =
+                "\"overlay\":{\"window_id\":\"w-\(panel.id)\",\"bounds\":\(String(decoding: data, as: UTF8.self))},"
+        }
         let difference = frame?.difference(from: previous).map { "\"change\":\"\($0)\"," } ?? ""
         let fills = frame?.flatRegions ?? ""
         let surfaces = fills.isEmpty ? "" : "\"approx_flat_regions_rgb_xywh\":[\(fills)],"
@@ -214,7 +260,7 @@ struct SkydiveScreenshotEvidence: Sendable {
                     "\"\(Int($0.point.x)),\(Int($0.point.y))\":\"\($0.rgb)\""
                 }.joined(separator: ",") + "},"
         let header =
-            "{\(difference)\(surfaces)\(appearance)\"window_id\":\"w-\(window.id)\",\"bounds\":\(String(decoding: geometry, as: UTF8.self)),\"xy\":["
+            "{\(difference)\(surfaces)\(appearance)\"window_id\":\"w-\(window.id)\",\"bounds\":\(String(decoding: geometry, as: UTF8.self)),\(overlay)\"xy\":["
         var rows = [String]()
         var points = colors.map(\.point)
         var remaining = 1800 - header.count - 2
@@ -237,7 +283,7 @@ struct SkydiveScreenshotEvidence: Sendable {
             remaining -= row.count + 1
             bytesLeft -= data.count + 1
         }
-        guard !rows.isEmpty || frame != nil else { return nil }
+        guard !rows.isEmpty || frame != nil || text.overlay != nil else { return nil }
         targets = SkydiveObservedPoints(window: window, points: points, capturedAt: capturedAt)
         self.text = header + rows.joined(separator: ",") + "]}"
     }

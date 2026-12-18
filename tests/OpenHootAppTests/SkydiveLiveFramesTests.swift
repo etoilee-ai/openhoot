@@ -8,7 +8,85 @@ import Testing
 /// Synthetic Quartz metadata and memory-backed pixel buffers only. Never start a real stream.
 struct SkydiveLiveFramesTests {
     private typealias Window = SkydiveLiveFrames.Window
+    private typealias Owner = SkydiveApplications.Owner
     private let pid = getpid() + 1
+
+    @MainActor @Test func keyboardRequiresOneObservedPointAndMatchingVisibleLine() {
+        let window = Window(pid: pid, id: 8, bounds: CGRect(x: -300, y: 20, width: 300, height: 400))
+        func click(_ fields: [String: Any]) -> CGPoint? { SkydiveWindowTyping.click(fields, in: window) }
+        let point = CGPoint(x: 130, y: 151)
+        #expect(click(["xy": "-170,171"]) == point)
+        #expect(click(["window_xy": "130,151", "window_id": "w-8"]) == point)
+        #expect(click(["window_xy": "130,151", "window_id": "w-9"]) == nil)
+        #expect(click(["xy": "4,171"]) == nil)
+        #expect(click(["xy": "-170,171", "button": "right"]) == nil)
+        #expect(click(["xy": "-170,171", "modifiers": ["cmd"]]) == nil)
+        #expect(click(["xy": "-170,171", "count": 2]) == nil)
+        #expect(click(["ref_id": "@s:e1"]) == nil)
+        let input = SkydiveWindowTyping(window: window, clicked: .now, position: point)
+        var visible = SkydiveWindowText(
+            size: window.bounds.size,
+            labels: [
+                .init(text: "Draft", rect: CGRect(x: 105, y: 144, width: 60, height: 17)),
+                .init(text: "Earlier", rect: CGRect(x: 105, y: 17, width: 60, height: 17)),
+                .init(text: "Beside", rect: CGRect(x: 10, y: 144, width: 50, height: 17)),
+                .init(text: "Repeated", rect: CGRect(x: 105, y: 125, width: 60, height: 17)),
+                .init(text: "Repeated", rect: CGRect(x: 105, y: 162, width: 60, height: 17)),
+            ])
+        #expect(input.contains("Draft", in: visible))
+        #expect(!input.contains("Dra", in: visible))
+        #expect(!input.contains("Earlier", in: visible))
+        #expect(!input.contains("Beside", in: visible))
+        #expect(!input.contains("Repeated", in: visible))
+        visible.overlay = window
+        #expect(!input.contains("Draft", in: visible))
+    }
+
+    @MainActor @Test func literalInputRequiresAnUninterruptedClickInTheSameWindow() {
+        let window = Window(pid: pid, id: 7, bounds: CGRect(x: 1, y: 2, width: 300, height: 400))
+        let now = ContinuousClock.now
+        let target = SkydiveWindowTyping(window: window, clicked: now - .seconds(1))
+        #expect(target.matches("w-7", front: window, now: now, idle: 1.1))
+        #expect(!target.matches("w-8", front: window, now: now, idle: 1.1))
+        #expect(!target.matches("w-7", front: window, now: now, idle: 0.1))
+        #expect(!target.matches("w-7", front: nil, now: now, idle: 1.1))
+        let different = Window(pid: pid + 1, id: 7, bounds: window.bounds)
+        #expect(!target.matches("w-7", front: different, now: now, idle: 1.1))
+        #expect(!target.matches("w-7", front: window, now: now + .seconds(12), idle: 15))
+    }
+
+    @Test func appSelectorRequiresOneOwnerAndIndependentWindowFocus() {
+        let bounds = CGRect(x: -90, y: 10, width: 800, height: 500)
+        let window = Window(pid: pid, id: 7, bounds: bounds)
+        let owners = [Owner(pid, "Editor"), Owner(pid + 1, "Editor Helper")]
+        #expect(window.matches(app: "editor", owners: owners) { bounds })
+        #expect(!window.matches(app: "Edit", owners: owners) { bounds })
+        #expect(!window.matches(app: "Editor Helper", owners: owners) { bounds })
+        #expect(!window.matches(app: "Editor", owners: owners + [Owner(pid + 2, "editor")]) { bounds })
+        #expect(!window.matches(app: "Editor", owners: owners) { bounds.offsetBy(dx: 1, dy: 0) })
+        #expect(!window.matches(app: "Editor", owners: owners) { nil })
+    }
+
+    @Test func localizedSelectorAndBundleIDRequireUniqueProcessAndFocusedBounds() {
+        let bounds = CGRect(x: -90, y: 10, width: 800, height: 500)
+        let window = Window(pid: pid, id: 7, bounds: bounds)
+        let bundle = SkydiveApplications.Candidate(
+            url: URL(fileURLWithPath: "/Applications/Example.app"), identifier: "org.example.editor",
+            title: "Editor", aliases: ["编辑器"])
+        let first = Owner(pid, "Editor", identifier: bundle.identifier, candidate: bundle)
+        let second = Owner(pid + 1, "Other", identifier: bundle.identifier, candidate: bundle)
+        for target in ["编辑器", "Ｅｄｉｔｏｒ.app", "org.EXAMPLE.editor"] {
+            #expect(window.matches(app: target, owners: [first]) { bounds })
+            #expect(!window.matches(app: target, owners: [second]) { bounds })
+            #expect(!window.matches(app: target, owners: [first, second]) { bounds })
+            #expect(!window.matches(app: target, owners: [first]) { bounds.offsetBy(dx: 0, dy: 1) })
+            #expect(!window.matches(app: target, owners: [first]) { nil })
+        }
+        let collision = Owner(pid + 1, "编辑器", identifier: "org.other")
+        #expect(!window.matches(app: "编辑器", owners: [first, collision]) { bounds })
+        let mismatch = Owner(pid, "Other", identifier: "org.other", candidate: bundle)
+        #expect(!window.matches(app: "编辑器", owners: [mismatch]) { bounds })
+    }
 
     private func entry(_ id: CGWindowID, owner: pid_t? = nil, x: CGFloat = -880, width: CGFloat = 800) -> [String: Any]
     {
@@ -134,6 +212,105 @@ struct SkydiveLiveFramesTests {
         output.receive(status: .blank, pixels: nil, now: time + .seconds(2))
         output.receive(status: .idle, pixels: nil, now: time + .seconds(3))
         #expect(output.latest(now: time + .seconds(3)) == nil)
+    }
+
+    @Test func streamCoalescesCompleteFramesAndDoesNotSignalAnIdleHeartbeat() async throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        for _ in 0..<8 { output.receive(status: .complete, pixels: pixels) }
+        var iterator = output.changes.stream.makeAsyncIterator()
+        let first: Void? = await iterator.next()
+        #expect(first != nil)
+        output.receive(status: .idle, pixels: nil)
+        output.close()
+        let next: Void? = await iterator.next()
+        #expect(next == nil)
+    }
+
+    @Test func explicitReadKeepsTheOriginalTimestampAndRequiresTheSameWindowAndRevision() throws {
+        typealias Read = SkydiveLiveFrames.Read
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        let time = ContinuousClock.now
+        let before = time - .milliseconds(1)
+        #expect(output.revision == nil)
+        output.receive(status: .complete, pixels: pixels, now: time)
+        let frame = try #require(output.latest(now: time))
+        let read = try #require(output.read(ifCurrent: frame))
+        output.receive(status: .idle, pixels: nil, now: time + .milliseconds(100))
+        #expect(output.revision == read.revision)
+        #expect(Read.usable(frame, in: window, since: before, now: time))
+        #expect(!Read.usable(frame, in: window, since: time, now: time + .milliseconds(100)))
+        #expect(!Read.usable(frame, in: window, since: before, now: time + SkydiveObservedPoints.lifetime))
+        let other = Window(pid: pid, id: window.id + 1, bounds: window.bounds)
+        #expect(!Read.usable(frame, in: other, since: before, now: time))
+        // A silent window can request a fresh image without reviving the
+        // old one. A blank or suspended stream must retire the read entirely.
+        #expect(output.latest(now: time + .seconds(2)) == nil)
+        #expect(output.read(ifCurrent: frame) == nil && output.revision == read.revision)
+        output.receive(status: .blank, pixels: nil, now: time + .seconds(3))
+        #expect(output.revision == nil)
+        output.receive(status: .complete, pixels: pixels, now: time + .seconds(4))
+        #expect(output.revision != nil && output.revision != read.revision)
+        #expect(output.read(ifCurrent: frame) == nil)
+        output.close()
+        #expect(output.revision == nil)
+    }
+
+    @Test @MainActor func foregroundReadJoinsOnlyItsFrameAndRetiredWorkCannotReplaceIt() async throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        output.receive(status: .complete, pixels: pixels)
+        let first = try #require(output.latest())
+        output.receive(status: .complete, pixels: pixels)
+        let next = try #require(output.latest())
+        let context = UUID()
+        let worker = SkydiveFramePreparation()
+        let gate = AsyncStream<Void>.makeStream()
+        var events = [String]()
+        worker.submit(first, context: context) {
+            for await _ in gate.stream { break }
+            if !Task.isCancelled { events.append("first") }
+        }
+        worker.submit(first, context: context) { events.append("duplicate") }
+        worker.submit(next, context: context) { events.append("queued") }
+        await worker.join(next, context: context)
+        await worker.join(first, context: UUID())
+        #expect(events.isEmpty)
+        gate.continuation.finish()
+        await worker.join(first, context: context)
+        #expect(events == ["first"])
+        worker.reset()
+        worker.submit(first, context: context) { events.append("cancelled") }
+        worker.reset()
+        worker.submit(next, context: context) { events.append("latest") }
+        await worker.join(next, context: context)
+        #expect(events == ["first", "latest"])
+    }
+
+    @Test func localRecognitionSkipsUnchangedPixelsAndIncludesCompleteLinesOnRetinaDisplays() throws {
+        typealias Bands = SkydiveLiveText.Bands
+        let image = try #require(
+            CGContext(
+                data: nil, width: 100, height: 960, bitsPerComponent: 8, bytesPerRow: 400,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let text = SkydiveWindowText(
+            size: CGSize(width: 50, height: 480),
+            labels: [.init(text: "Header", rect: CGRect(x: 1, y: 190, width: 38, height: 15))])
+        func bands() -> Bands? { image.makeImage().flatMap { Bands($0) } }
+        let original = try #require(bands())
+        #expect(original.crop(since: original, text: text) == .zero)
+        image.setFillColor(gray: 1, alpha: 1)
+        image.fill(CGRect(x: 72, y: 510, width: 1, height: 1))
+        let edited = try #require(bands())
+        let crop = try #require(edited.crop(since: original, text: text))
+        #expect(crop.minY == 380 && crop.maxY == 528)
+        image.fill(CGRect(x: 0, y: 0, width: 100, height: 960))
+        let replaced = try #require(bands())
+        #expect(replaced.crop(since: edited, text: text) == nil)
     }
 
     @Test @MainActor func inputFeedbackRequiresNewPixelsInTheSameLiveContext() async throws {

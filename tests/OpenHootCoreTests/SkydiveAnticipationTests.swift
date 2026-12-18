@@ -70,6 +70,88 @@ final class SkydiveAnticipationTests: XCTestCase {
         XCTAssertEqual(events.compactMap(\.detail), ["desktop_drag", "desktop_drag"])
     }
 
+    func testGoalOverlapsFirstDecisionAndOrdinaryInputsRollOnlyOnProgress() async throws {
+        let scene = SkydiveScreenContext(
+            id: UUID(), app: "Editor", title: "Private title", focus: "group",
+            controls: ["Private one", "Private two"], controlRoles: ["button", "text_field"])
+        var tools = [String]()
+        let hints = SkydiveAnticipation { input, mode in
+            XCTAssertEqual(mode, .anticipate)
+            XCTAssertFalse(input.contains("Private"))
+            let payload = try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any]
+            tools.append(try XCTUnwrap(payload?["tool"] as? String))
+            return #"{"description":"Check the newly focused control"}"#
+        }
+        defer { hints.reset() }
+        var history = [String]()
+        func issue(_ name: String) {
+            hints.prepare(tool: name, goal: "Update selection", corrections: [], surface: scene, recent: history)
+            hints.endInput()
+            history.append(name)
+        }
+        hints.prepareGoal(goal: "Update selection", corrections: [], surface: scene, recent: history)
+        try await until { tools == ["goal"] }
+        issue("desktop_click")
+        XCTAssertNotNil(hints.take(on: scene))
+        issue("desktop_snapshot")
+        issue("desktop_type")
+        try await until { tools.count == 2 }
+        XCTAssertNotNil(hints.take(on: scene))
+        issue("desktop_type")
+        issue("desktop_type")
+        issue("desktop_scroll")
+        try await until { tools.count == 3 }
+        XCTAssertNotNil(hints.take(on: scene))
+        issue("desktop_scroll")
+        issue("desktop_scroll")
+        issue("desktop_scroll")
+        await Task.yield()
+        XCTAssertEqual(tools, ["goal", "desktop_type", "desktop_scroll"])
+    }
+
+    func testLateSingleInputHintDrainsWithoutInterruptingTheReadOnlyThread() async throws {
+        let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
+        var waiting: CheckedContinuation<String, Never>?
+        var events = [SkydiveWorkActivity]()
+        let report: SkydiveWorkTrace.Report = { events.append($0) }
+        let hints = SkydiveAnticipation(report: report) { _, mode in
+            XCTAssertEqual(mode, .anticipate)
+            let answer = await withCheckedContinuation { waiting = $0 }
+            XCTAssertFalse(Task.isCancelled)
+            return answer
+        }
+        defer { hints.reset() }
+        hints.prepare(tool: "desktop_press", goal: "Update", corrections: [], surface: scene, recent: [])
+        try await until { waiting != nil }
+        hints.endInput()
+        XCTAssertNil(hints.take(on: scene))
+        hints.prepare(tool: "desktop_click", goal: "Update", corrections: [], surface: scene, recent: ["desktop_press"])
+        waiting?.resume(returning: #"{"description":"Stale"}"#)
+        try await until { events.last?.state == .discarded }
+        XCTAssertNil(hints.take(on: scene))
+        XCTAssertEqual(events.map(\.state), [.started, .discarded])
+    }
+
+    func testGoalRequiresUsefulControlRolesAndRejectsReplacedControls() async throws {
+        let id = UUID()
+        let old = SkydiveScreenContext(
+            id: id, app: "Editor", focus: "group", controls: ["A", "B"], controlRoles: ["button", "unknown"])
+        let current = SkydiveScreenContext(
+            id: id, app: "Editor", focus: "group", controls: ["B", "C"], controlRoles: ["button", "tab"])
+        var calls = 0
+        let hints = SkydiveAnticipation { _, _ in
+            calls += 1
+            return #"{"description":"Handoff"}"#
+        }
+        hints.prepareGoal(goal: "Update", corrections: [], surface: old, recent: [])
+        await Task.yield()
+        XCTAssertEqual(calls, 0)
+        hints.prepareGoal(goal: "Update", corrections: [], surface: current, recent: [])
+        try await until { calls == 1 }
+        hints.focusChanged(from: current, to: old)
+        XCTAssertNil(hints.take(on: old))
+    }
+
     func testContinuationBecomesUsedOnlyWhenTheCurrentPageAcceptsIt() async throws {
         var events = [SkydiveWorkActivity]()
         let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
@@ -90,6 +172,36 @@ final class SkydiveAnticipationTests: XCTestCase {
         XCTAssertEqual(events.compactMap(\.detail), ["desktop_plan", "desktop_plan"])
     }
 
+    func testSingleConditionalPlanHandsOffOnlyRolesAndVerifiedState() async throws {
+        let catalog = """
+            [{"name":"desktop_snapshot","description":"Read","inputSchema":{"type":"object","properties":{
+                "window_id":{"type":"string"},"timeout_ms":{"type":"integer"}}}},
+             {"name":"desktop_click","description":"Click","inputSchema":{"type":"object","properties":{
+                "ref_id":{"type":"string"}}}}]
+            """
+        let tools = try SkydiveTools(catalog: Data(catalog.utf8))
+        let data = """
+            {"steps":[{"op":"click","role":"button","label":"Private target",
+                "when":{"role":"privateRole","label":"Private gate"},
+                "verify":{"role":"tab","label":"Private result","state":"selected"}}]}
+            """
+        let plan = try SkydivePlan(Data(data.utf8), catalog: XCTUnwrap(tools.planCatalog))
+        let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
+        var prepared = false
+        let hints = SkydiveAnticipation { input, mode in
+            XCTAssertEqual(mode, .continuation)
+            XCTAssertTrue(input.contains("click button when control verify tab selected"))
+            XCTAssertFalse(input.lowercased().contains("private"))
+            prepared = true
+            return #"{"steps":[{"op":"expect","role":"tab","state":"selected"}]}"#
+        }
+        hints.preparePlan(plan, goal: "Update", corrections: [], surface: scene, recent: [])
+        try await until { prepared }
+        let page = SkydivePlanPage(
+            text: "Screen data", controls: [.init(ref: "@ref", role: "tab", label: "Private result")], complete: true)
+        XCTAssertNil(hints.finishPlan(on: scene, page: page))
+    }
+
     func testCancelledPreparationsAreSilentAndMalformedAdviceFails() async throws {
         var events = [SkydiveWorkActivity]()
         let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
@@ -102,6 +214,23 @@ final class SkydiveAnticipationTests: XCTestCase {
         hints.reset()
         XCTAssertEqual(events.map(\.state), [.started, .failed])
         XCTAssertTrue(events.allSatisfy { $0.kind == .recovery })
+    }
+
+    func testNoSuggestionReleasesTheLaneWithoutReportingAFailure() async throws {
+        var events = [SkydiveWorkActivity]()
+        let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
+        let report: SkydiveWorkTrace.Report = { events.append($0) }
+        let hints = SkydiveAnticipation(report: report) { _, _ in
+            events.count == 1 ? #"{"description":""}"# : #"{"description":"Check focus"}"#
+        }
+        hints.prepare(tool: "desktop_click", goal: "Update", corrections: [], surface: scene, recent: [])
+        try await until { events.last?.state == .discarded }
+        hints.prepare(
+            tool: "desktop_type", goal: "Update", corrections: [], surface: scene,
+            recent: ["desktop_click", "desktop_snapshot"])
+        try await until { events.last?.state == .ready }
+        XCTAssertNotNil(hints.take(on: scene))
+        XCTAssertEqual(events.map(\.state), [.started, .discarded, .started, .ready, .used])
     }
 
     private func until(_ ready: () -> Bool) async throws {

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OpenHootContracts
 
 /// Coordinates are global Quartz points, measured from the top left of the main display.
 package struct SkydivePointerEvent: Sendable {
@@ -158,6 +159,17 @@ final class SkydivePointerTargets {
     }
 }
 
+extension SkydiveLiveObserver {
+    package func observedClick(arguments: Data) -> SkydiveAffordance? {
+        guard learningEnabled,
+            let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any],
+            (fields["count"] as? Int ?? 1) == 1, fields["window_xy"] == nil,
+            let point = PointerGeometry.xy(fields["xy"])
+        else { return nil }
+        return observedClick(at: point)
+    }
+}
+
 enum PointerGeometry {
     typealias Object = [String: Any]
 
@@ -175,8 +187,11 @@ enum PointerGeometry {
     }
 
     static func point(_ object: Object) -> CGPoint? {
-        guard let x = object["x"] as? Double, let y = object["y"] as? Double, x.isFinite, y.isFinite else { return nil }
-        return CGPoint(x: x, y: y)
+        guard let x = object["x"] as? NSNumber, let y = object["y"] as? NSNumber,
+            CFGetTypeID(x) != CFBooleanGetTypeID(), CFGetTypeID(y) != CFBooleanGetTypeID(),
+            x.doubleValue.isFinite, y.doubleValue.isFinite
+        else { return nil }
+        return CGPoint(x: x.doubleValue, y: y.doubleValue)
     }
 
     static func rect(_ value: Any?) -> CGRect? {

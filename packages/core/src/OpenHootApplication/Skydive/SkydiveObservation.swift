@@ -20,6 +20,14 @@ final class SkydiveObservation {
     private var debouncingSurface = false
     private var preparingRoles: [String]?
     private var surface: SkydiveScreenContext?
+    /// A verified document crop can exist without a focused AX element.
+    /// Keep its identity separate from eligibility for passive text reads.
+    private struct PreviewOwner: Equatable {
+        let id: UUID
+        let app: String
+        let bundle: String?
+    }
+    private var previewOwner: PreviewOwner?
     private var learningControls = [SkydiveAffordance]()
     private var revision = UUID()
     private var freshUntil = ContinuousClock.Instant.now
@@ -120,13 +128,15 @@ final class SkydiveObservation {
     func update(_ value: SkydiveScreenContext?, at now: ContinuousClock.Instant = .now) {
         // A protected field carries no focus role. Never infer one from previous frames.
         let latest = Self.surface(value)
+        let owner = value.map { PreviewOwner(id: $0.id, app: $0.app, bundle: $0.bundle) }
         // A late menu scan or click signal is not a new screen. Do not pay
         // for a second observer turn or invalidate an active visual review.
         learningControls = value?.knowledge?.controls ?? []
         let expired = now >= freshUntil
         freshUntil = now + .seconds(2)
-        guard latest != surface || (expired && latest != nil) else { return }
+        guard latest != surface || owner != previewOwner || (expired && owner != nil) else { return }
         surface = latest
+        previewOwner = owner
         revision = UUID()
         expiry?.cancel()
         expiry = nil
@@ -161,7 +171,7 @@ final class SkydiveObservation {
     /// Reuse only a crop already approved for the main thread. Keep at most the latest
     /// pending frame while another read is in flight, with no delay on the action path.
     func visualGoal(_ request: String, turn: UUID, preview: Data, fingerprint: Int? = nil, corrections: [String] = []) {
-        guard surface != nil, freshUntil > .now, !request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard previewOwner != nil, freshUntil > .now, !request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             request.utf8.count <= 4096,
             !preview.isEmpty, preview.count <= SkydiveRequest.maximumWorkspaceBytes
         else {
@@ -319,7 +329,7 @@ final class SkydiveObservation {
             do {
                 try await Task.sleep(until: nextReview, clock: .continuous)
                 try Task.checkCancellation()
-                guard freshUntil > .now, let current = surface, let target = goal?.generation,
+                guard freshUntil > .now, let current = previewOwner, let target = goal?.generation,
                     let objective = goal?.objective, let preview = goal?.preview
                 else { return }
                 goal?.preview = nil

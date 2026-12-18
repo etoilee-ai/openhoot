@@ -23,6 +23,11 @@ package final class SkydiveLiveFrames {
         let id: CGWindowID
         let bounds: CGRect
 
+        /// An alias may select a process, never a particular window within it.
+        func matches(app: String, owners: [SkydiveApplications.Owner], focused: () -> CGRect?) -> Bool {
+            SkydiveApplications.Owner.unique(app, in: owners)?.pid == pid && focused() == bounds
+        }
+
         static func front(pid: pid_t, windows: [[String: Any]]) -> Self? {
             guard pid > 0, pid != getpid() else { return nil }
             for window in windows {
@@ -85,9 +90,15 @@ package final class SkydiveLiveFrames {
 
     private var monitor: Task<Void, Never>?
     private var opening: Task<Void, Never>?
+    private var updates: Task<Void, Never>?
+    var onChange: (() -> Void)?
     private final class Capture {
         let stream: SCStream
-        init(_ stream: SCStream) { self.stream = stream }
+        let filter: SCContentFilter
+        init(_ stream: SCStream, filter: SCContentFilter) {
+            self.stream = stream
+            self.filter = filter
+        }
         deinit { stream.stopCapture(completionHandler: nil) }
     }
 
@@ -147,6 +158,66 @@ package final class SkydiveLiveFrames {
         return output.latest(updatedAfter: purpose == .screenshot ? receipt : nil)
     }
 
+    /// An explicit request can refresh a quiet stream's exact window. Never
+    /// publish an on-demand image to the stream or renew the age of old pixels.
+    struct Read {
+        let frame: Frame
+        let revision: UUID
+
+        static func usable(
+            _ frame: Frame, in window: Window, since boundary: ContinuousClock.Instant,
+            now: ContinuousClock.Instant = .now
+        ) -> Bool {
+            frame.pid == window.pid && frame.windowID == window.id && frame.bounds == window.bounds
+                && frame.capturedAt > boundary && frame.capturedAt <= now
+                && now - frame.capturedAt < SkydiveObservedPoints.lifetime
+        }
+    }
+
+    func read(in window: Window, since boundary: ContinuousClock.Instant) async -> Read? {
+        guard bound == window, AXIsProcessTrusted(), let output, output.window == window else { return nil }
+        // Waiting for a heartbeat cannot repair a retired frame. Let a
+        // newly opened stream deliver its first sample, though.
+        let wait = output.latest().map { Read.usable($0, in: window, since: boundary) } ?? (output.revision == nil)
+        if wait, let frame = await feedback(after: .now, for: .screenshot),
+            Read.usable(frame, in: window, since: boundary), let read = output.read(ifCurrent: frame)
+        {
+            return read
+        }
+        guard !Task.isCancelled, self.output === output, bound == window, let capture,
+            let revision = output.revision, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(),
+            Self.front() == window, Self.focusedWindowBounds(pid: window.pid) == window.bounds
+        else { return nil }
+        let config = window.configuration(scale: CGFloat(capture.filter.pointPixelScale))
+        let started = ContinuousClock.now
+        let image: CGImage? = await withCheckedContinuation { continuation in
+            SCScreenshotManager.captureImage(contentFilter: capture.filter, configuration: config) { image, error in
+                continuation.resume(returning: error == nil ? image : nil)
+            }
+        }
+        guard self.capture === capture, self.output === output, !Task.isCancelled,
+            AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), Self.front() == window,
+            Self.focusedWindowBounds(pid: window.pid) == window.bounds,
+            let latest = output.revision
+        else { return nil }
+        // If the window moved on, use only a newer complete stream sample.
+        if latest != revision {
+            guard let frame = output.latest(), Read.usable(frame, in: window, since: started) else { return nil }
+            return output.read(ifCurrent: frame)
+        }
+        guard let image, image.width == config.width, image.height == config.height, started > boundary
+        else { return nil }
+        let frame = Frame(
+            image: image, pid: window.pid, windowID: window.id, bounds: window.bounds, capturedAt: started)
+        return Read(frame: frame, revision: revision)
+    }
+
+    func current(_ read: Read) -> Bool {
+        guard !Task.isCancelled, monitor != nil, AXIsProcessTrusted() else { return false }
+        refresh()
+        return capture != nil && output?.revision == read.revision
+    }
+
     private static var frontPID: pid_t? {
         guard !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication,
             app.isActive, !app.isTerminated, app.processIdentifier != getpid()
@@ -175,7 +246,13 @@ package final class SkydiveLiveFrames {
         return Window.focusedFront(pid: pid, windows: info) { focusedWindowBounds(pid: pid) }
     }
 
-    private static func focusedWindowBounds(pid: pid_t) -> CGRect? {
+    static func matchesForeground(_ app: String, window: Window) -> Bool {
+        guard frontPID == window.pid else { return false }
+        return window.matches(app: app, owners: SkydiveApplications.owners()) { focusedWindowBounds(pid: window.pid) }
+            && isFront(window)
+    }
+
+    static func focusedWindowBounds(pid: pid_t) -> CGRect? {
         guard AXIsProcessTrusted() else { return nil }
         let application = AXUIElementCreateApplication(pid)
         var value: CFTypeRef?
@@ -227,7 +304,15 @@ package final class SkydiveLiveFrames {
                     try? await capture.stopCapture()
                     return
                 }
-                self?.capture = Capture(capture)
+                self?.capture = Capture(capture, filter: filter)
+                if self?.onChange != nil {
+                    self?.updates = Task { [weak self] in
+                        for await _ in next.changes.stream {
+                            guard !Task.isCancelled, self?.output === next else { return }
+                            self?.onChange?()
+                        }
+                    }
+                }
             } catch {
                 next.close()
             }
@@ -235,6 +320,8 @@ package final class SkydiveLiveFrames {
     }
 
     private func detach() {
+        updates?.cancel()
+        updates = nil
         output?.close()
         output = nil
         opening?.cancel()
@@ -258,10 +345,13 @@ package final class SkydiveLiveFrames {
     /// Copy pixels on its serial queue so neither the main actor nor OCR holds a stream buffer.
     final class Output: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
         let window: Window
+        // Signal changes without retaining a queue of images or consuming a feedback waiter.
+        let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let queue = DispatchQueue(label: "openhoot.skydive.window", qos: .userInitiated)
         private struct State {
             var closed = false
             var frame: Frame?
+            var revision: UUID?
             var updated = ContinuousClock.Instant.now
             var waiter: (after: ContinuousClock.Instant, purpose: Feedback, signal: AsyncStream<Void>.Continuation)?
 
@@ -274,8 +364,18 @@ package final class SkydiveLiveFrames {
 
         init(window: Window) { self.window = window }
         var closed: Bool { state.withLock { $0.closed } }
+        var revision: UUID? { state.withLock { $0.revision } }
+
+        func read(ifCurrent frame: Frame) -> Read? {
+            state.withLock { value in
+                guard let original = value.frame, original.image === frame.image, let revision = value.revision
+                else { return nil }
+                return Read(frame: original, revision: revision)
+            }
+        }
 
         func close() {
+            changes.continuation.finish()
             let signal = state.withLock { value in
                 defer { value = State(closed: true) }
                 return value.waiter?.signal
@@ -364,7 +464,10 @@ package final class SkydiveLiveFrames {
             }
             guard status != .stopped else { return close() }
             guard status == .complete || status == .started, let pixels, let image = Self.copyImage(pixels) else {
-                state.withLock { $0.frame = nil }
+                state.withLock {
+                    $0.frame = nil
+                    $0.revision = nil
+                }
                 return
             }
             let frame = Frame(
@@ -372,9 +475,11 @@ package final class SkydiveLiveFrames {
             state.withLock {
                 if !$0.closed {
                     $0.frame = frame
+                    $0.revision = UUID()
                     $0.updated = now
                 }
             }
+            changes.continuation.yield()
         }
 
         private static func copyImage(_ pixels: CVPixelBuffer) -> CGImage? {

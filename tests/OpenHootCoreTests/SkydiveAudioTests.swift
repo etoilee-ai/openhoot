@@ -31,15 +31,34 @@ final class SkydiveAudioTests: XCTestCase {
         let phrase = [Float](repeating: 1, count: 12)
         let pause = [Float](repeating: 0, count: 2)
         let samples = phrase + pause
-        XCTAssertTrue(live.accept(samples, through: samples.count * frame).isEmpty)
+        XCTAssertEqual(live.accept(samples, through: samples.count * frame), [.speechBegan(0)])
         XCTAssertTrue(live.approachingEndpoint)
         let one = live.accept([0], through: 15 * frame)
         XCTAssertFalse(live.approachingEndpoint)
         XCTAssertEqual(one, [.window(0..<15 * frame), .utteranceEnded(0..<12 * frame)])
         let two = live.accept(samples + [0], through: 30 * frame)
-        XCTAssertEqual(two, [.window(15 * frame..<30 * frame), .utteranceEnded(15 * frame..<27 * frame)])
+        XCTAssertEqual(
+            two, [.speechBegan(15 * frame), .window(15 * frame..<30 * frame), .utteranceEnded(15 * frame..<27 * frame)])
         XCTAssertTrue(original.accept(samples + [0], through: 15 * frame).isEmpty)
         XCTAssertFalse(original.approachingEndpoint)
+    }
+
+    func testConfirmedSpeechStartsOnTheFirstVoicedFrameWithoutDecoderPreRoll() {
+        var live = SpeechSegmenter(frameSamples: 512, maxSamples: 400_000, skydive: true)
+        let start = 20 * 512
+        let silence = [Float](repeating: 0, count: 20)
+        XCTAssertTrue(live.accept(silence + [1], through: start + 512).isEmpty)
+        XCTAssertEqual(live.accept([1], through: start + 1024), [.speechBegan(start)])
+        XCTAssertTrue(live.accept([1], through: start + 1536).isEmpty)
+        let range = (start - 7200)..<(start + 1536)
+        XCTAssertEqual(live.finish(), [.window(range), .utteranceEnded(range)])
+        XCTAssertTrue(live.finish().isEmpty)
+
+        let token = LocalSpeechStream.token(.speechBegan(startSample: start))
+        XCTAssertTrue(token.isSpeechBegan)
+        XCTAssertEqual(token.startMS, 640)
+        XCTAssertTrue(token.text.isEmpty)
+        XCTAssertFalse(token.isFinal || token.isEndpoint || token.isSpeechPause)
     }
 
     func testAFalseStartAndAShortHesitationKeepTheTurnOpen() {
@@ -123,6 +142,7 @@ final class SkydiveAudioTests: XCTestCase {
             boundary.record(events[0])
             boundary.close(start, previousText: &previous, events: &events)
             XCTAssertEqual(events.count, 1)
+            XCTAssertTrue(boundary.awaitingContinuation)
 
             // The first false start had a draft, the second produced no text at all.
             events = [.final(samples: 12_000..<15_536, text: "")]
@@ -133,8 +153,10 @@ final class SkydiveAudioTests: XCTestCase {
             boundary.close(17_000..<20_000, previousText: &previous, events: &events)
             XCTAssertTrue(events.isEmpty)
             XCTAssertEqual(previous, phrase)
+            XCTAssertTrue(boundary.awaitingContinuation)
             XCTAssertNil(boundary.settled(through: 23_999, hearingSpeech: false))
             XCTAssertEqual(boundary.settled(through: 24_000, hearingSpeech: false), start)
+            XCTAssertFalse(boundary.awaitingContinuation)
             XCTAssertNil(boundary.settled(through: 48_000, hearingSpeech: false))
 
             previous = ""

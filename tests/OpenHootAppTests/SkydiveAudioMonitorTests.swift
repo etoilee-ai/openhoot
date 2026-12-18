@@ -30,6 +30,25 @@ struct SkydiveAudioMonitorTests {
         #expect(monitor.check(at: end + .seconds(6)) == .none)
     }
 
+    @Test func waitingForMoreChecksOnlyTheNextBurstAndDoesNotMaskDecoderFailure() {
+        let start = ContinuousClock.now
+        var monitor = SkydiveAudioMonitor(afterInterruption: true, now: start)
+        audibleBurst(&monitor, endingAt: start + .seconds(1))
+        monitor.receivedSpeechEvent()
+        monitor.expectReply()
+        let quiet = start + .seconds(4)
+        monitor.captured(at: quiet)
+        monitor.processed(at: quiet)
+        #expect(monitor.check(at: quiet) == .none)
+        audibleBurst(&monitor, endingAt: quiet + .seconds(1))
+        let paused = quiet + .seconds(3)
+        monitor.captured(at: paused)
+        monitor.processed(at: paused)
+        #expect(monitor.check(at: paused) == .noTranscript)
+        monitor.expectReply()
+        #expect(monitor.check(at: paused + .seconds(6)) == .stop)
+    }
+
     @Test func continuousSpeechWaitsForAPauseAndAnySpeechEventDisarmsRecovery() {
         let start = ContinuousClock.now
         var monitor = SkydiveAudioMonitor(afterInterruption: true, now: start)

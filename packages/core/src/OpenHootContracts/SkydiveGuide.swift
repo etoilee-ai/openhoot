@@ -1,23 +1,47 @@
 import CryptoKit
 import Foundation
 
+/// A local appearance signature and a coarse region, never an input coordinate.
+package struct SkydiveVisualCue: Codable, Sendable, Hashable {
+    package let column: Int
+    package let row: Int
+    package let fingerprint: String
+
+    package init(column: Int, row: Int, fingerprint: String) {
+        self.column = column
+        self.row = row
+        self.fingerprint = fingerprint
+    }
+
+    package var valid: Bool {
+        (0..<8).contains(column) && (0..<8).contains(row) && fingerprint.utf8.count == 16
+            && fingerprint.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
 /// Local structural evidence. No control values, target references, screenshots or raw URLs.
 package struct SkydiveAffordance: Codable, Sendable, Hashable {
     package let role: String
     package let label: String
     package let shortcut: String?
     package let region: String?
+    package let visual: SkydiveVisualCue?
 
-    package init?(role: String, label: String, shortcut: String? = nil, region: String? = nil) {
+    package init?(
+        role: String, label: String, shortcut: String? = nil, region: String? = nil,
+        visual: SkydiveVisualCue? = nil
+    ) {
         guard SkydiveMemory.Role(rawValue: role) != nil,
             Self.safe(label, limit: 48),
             shortcut.map({ Self.safe($0, limit: 32) }) ?? true,
-            region.map({ Self.safe($0, limit: 32) }) ?? true
+            region.map({ Self.safe($0, limit: 32) }) ?? true, visual?.valid != false,
+            region != "visual" || visual != nil, visual == nil || region != "menu"
         else { return nil }
         self.role = role
         self.label = label
         self.shortcut = shortcut
         self.region = region
+        self.visual = visual
     }
 
     // Loading a guide can validate hundreds of controls. Compile this filter
@@ -35,13 +59,14 @@ package struct SkydiveAffordance: Codable, Sendable, Hashable {
     }
 
     package var valid: Bool {
-        Self(role: role, label: label, shortcut: shortcut, region: region) != nil
+        Self(role: role, label: label, shortcut: shortcut, region: region, visual: visual) != nil
     }
 }
 
 package struct SkydiveSurfaceInfo: Codable, Sendable, Equatable {
     /// App-wide native shortcuts. Never a source of focus or input authority.
     package static let menuPage = "menu"
+    package static let visualPage = "visual"
     package enum Kind: String, Codable, Sendable { case desktop, browser, web }
     package let scope: String
     package let name: String
@@ -51,10 +76,14 @@ package struct SkydiveSurfaceInfo: Codable, Sendable, Equatable {
     package let controls: [SkydiveAffordance]
     package let demonstration: SkydiveAffordance?
     package let transient: Bool
+    /// Volatile, never copied into a guide record.
+    package let windowID: UUID?
+    package let edited: SkydiveAffordance?
 
     package init(
         scope: String, name: String, page: String, revision: String, kind: Kind,
-        controls: [SkydiveAffordance] = [], demonstration: SkydiveAffordance? = nil, transient: Bool = false
+        controls: [SkydiveAffordance] = [], demonstration: SkydiveAffordance? = nil, transient: Bool = false,
+        windowID: UUID? = nil, edited: SkydiveAffordance? = nil
     ) {
         self.scope = scope
         self.name = name
@@ -64,6 +93,8 @@ package struct SkydiveSurfaceInfo: Codable, Sendable, Equatable {
         self.controls = Array(controls.prefix(48))
         self.demonstration = demonstration
         self.transient = transient
+        self.windowID = windowID
+        self.edited = edited
     }
 
     private static let hex = Array("0123456789abcdef".utf8)
@@ -92,8 +123,21 @@ package struct SkydiveSurfaceInfo: Codable, Sendable, Equatable {
 
     package var valid: Bool {
         if page == Self.menuPage {
-            guard kind == .desktop, !transient, demonstration == nil, !controls.isEmpty,
+            guard kind == .desktop, !transient, demonstration == nil, edited == nil, !controls.isEmpty,
                 controls.allSatisfy({ $0.role == "menuitem" && $0.region == "menu" && $0.shortcut != nil })
+            else { return false }
+        }
+        if page == Self.visualPage {
+            guard kind == .desktop, !transient, edited == nil,
+                controls.allSatisfy({
+                    $0.visual != nil || ($0.role == "menuitem" && $0.region == "menu" && $0.shortcut != nil)
+                }),
+                demonstration == nil || demonstration?.visual != nil
+            else { return false }
+        }
+        if let edited {
+            guard demonstration == nil, ["textfield", "searchfield"].contains(edited.role),
+                controls.contains(edited), edited.visual == nil
             else { return false }
         }
         return Self.validIdentity(scope, name, page, revision) && controls.count <= 48
@@ -143,6 +187,14 @@ package struct SkydiveGuideRecord: Codable, Sendable, Identifiable, Equatable {
     package var prefix: Int?
     package var suffix: Int?
     package var previous: String?
+    /// A demonstrated or visually grounded route is guidance for a fresh
+    /// model decision. It cannot be expanded into a local input plan.
+    package var advisory: Bool?
+
+    package var canBind: Bool {
+        kind == .skill && advisory != true && page != SkydiveSurfaceInfo.visualPage
+            && control.visual == nil && steps.allSatisfy { $0.control.visual == nil && $0.operation != "shortcut" }
+    }
 
     package init(
         id: UUID = UUID(), scope: String, name: String, page: String, revision: String, kind: Kind,
@@ -183,7 +235,8 @@ package struct SkydiveGuideRecord: Codable, Sendable, Identifiable, Equatable {
 
     package func validated() -> Bool {
         guard SkydiveSurfaceInfo.validIdentity(scope, name, page, revision), control.valid,
-            (0...16).contains(steps.count), (kind == .skill) == !steps.isEmpty,
+            (0...16).contains(steps.count), kind != .skill || !steps.isEmpty, kind != .capability || steps.isEmpty,
+            kind != .demonstration || (intent == nil && prefix == nil && suffix == nil),
             failedStep.map({ $0 > 0 && $0 <= steps.count && issue != nil }) ?? true,
             alternativeID != id,
             [successes, failures, uses].allSatisfy({ (0...1_000_000).contains($0) }),
@@ -195,7 +248,9 @@ package struct SkydiveGuideRecord: Codable, Sendable, Identifiable, Equatable {
             [prefix, suffix].compactMap({ $0 }).allSatisfy({ (0...256).contains($0) })
         else { return false }
         return steps.allSatisfy {
-            ["click", "check", "type", "expect", "until"].contains($0.operation) && $0.control.valid
+            (["click", "check", "type", "expect", "until"].contains($0.operation)
+                || ($0.operation == "shortcut" && $0.control.region == "menu" && $0.control.shortcut != nil))
+                && $0.control.valid
                 && ($0.state == nil || SkydivePlanWait.states.contains($0.state ?? ""))
         }
     }

@@ -215,6 +215,22 @@ struct SkydiveVisionControls: View {
                 .accessibilityIdentifier("skydive.vision.live")
         }
         SettingsDivider()
+        let nativeWindow = L10n.text("共享前台原生应用窗口", "Share the active native app window")
+        SettingsControlRow(
+            nativeWindow,
+            description: L10n.text(
+                "没有可读取的焦点控件时，Codex 可在查看和操作时看到整个窗口，可能包含私密聊天。浏览器除外。",
+                "When no focused control is available, Codex can see the whole window during inspections and actions, including private chats. Excludes browsers."
+            )
+        ) {
+            Toggle(
+                nativeWindow,
+                isOn: Binding(get: { session.sharesNativeWindow }, set: { session.setNativeWindowSharingEnabled($0) })
+            )
+            .labelsHidden().toggleStyle(MainSwitchStyle()).disabled(!session.canShareNativeWindow)
+            .accessibilityIdentifier("skydive.vision.nativeWindow")
+        }
+        SettingsDivider()
         let observer = L10n.text("并行观察", "Parallel observation")
         SettingsControlRow(
             observer,
@@ -407,8 +423,8 @@ private struct SkydiveLearningControls: View {
         SettingsControlRow(
             title,
             description: L10n.text(
-                "本机记录控件、快捷键和你的操作示范，不保存输入值。Codex 会收到相关提示。关闭后保留记录。",
-                "Save controls, shortcuts and your actions locally, excluding typed values. Codex gets hints. Turning this off keeps records."
+                "本机学习控件和操作，向 Codex 提供提示，不保存输入值。关闭后保留记录，助手不再读取或学习。",
+                "Learn controls and actions locally for Codex hints. Typed values are excluded. When off, the assistant neither reads nor updates saved knowledge."
             )
         ) {
             HStack {
@@ -420,7 +436,7 @@ private struct SkydiveLearningControls: View {
                 Button(L10n.text("管理…", "Manage…"), action: open)
                     .buttonStyle(MainButtonStyle())
                     .accessibilityIdentifier("skydive.learning.open")
-                Toggle(title, isOn: Binding(get: { memory.enabled }, set: { memory.setEnabled($0) }))
+                Toggle(title, isOn: Binding(get: { memory.enabled }, set: { session.setLearningEnabled($0) }))
                     .labelsHidden().toggleStyle(MainSwitchStyle())
                     .disabled(memory.busy)
             }.disabled(session.active)

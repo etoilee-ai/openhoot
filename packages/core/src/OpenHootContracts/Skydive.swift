@@ -75,7 +75,9 @@ package enum SkydiveRequest: Codable, Sendable {
     case restartSpeech(UUID, epoch: UInt64)
     case cancel(UUID, epoch: UInt64)
     case stop(UUID)
-    case reply(UUID, command: UUID, call: UUID, result: SkydiveOutcome, preview: SkydiveActionPreview? = nil)
+    case reply(
+        UUID, command: UUID, call: UUID, result: SkydiveOutcome, preview: SkydiveActionPreview? = nil,
+        control: SkydiveAffordance? = nil, recovery: SkydiveTargetRecovery? = nil)
     /// Keep the existing 1 MiB transport limit. Only a pending screenshot call can receive chunks.
     case screenshotPart(
         UUID, command: UUID, call: UUID, offset: Int, total: Int, bytes: Data, evidence: String? = nil,
@@ -192,6 +194,8 @@ package enum SkydiveEvent: Codable, Sendable {
     case began(UUID, epoch: UInt64, command: UUID)
     /// Only a later began with the same command can activate the reserved references.
     case prepareControls(UUID, epoch: UInt64, command: UUID, focus: UUID)
+    /// Voice activity only. There may be no usable transcription yet.
+    case speechBegan(UUID, epoch: UInt64)
     case transcribing(UUID, epoch: UInt64, text: String)
     /// One finalized utterance, independent of the command queue and model acknowledgements.
     case transcribed(UUID, epoch: UInt64, text: String)
@@ -213,6 +217,12 @@ package enum SkydiveEvent: Codable, Sendable {
     package enum Problem: String, Codable, Sendable {
         case busy, speech, codex, unavailable
     }
+}
+
+/// A refused input can consume its targets without changing the screen.
+/// Only the desktop knows whether the original window is still bound for one read.
+package enum SkydiveTargetRecovery: String, Codable, Sendable {
+    case expired, refresh
 }
 
 package enum SkydiveOutcome: Codable, Sendable, Equatable {
@@ -292,7 +302,7 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     package static let tools: Set<String> = [
         "desktop_snapshot", "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_drag",
         "desktop_mouse_click", "desktop_mouse_move", "desktop_mouse_up", "desktop_mouse_wheel", "desktop_scroll",
-        "desktop_batch",
+        "desktop_batch", "desktop_press",
     ]
 }
 
@@ -324,7 +334,13 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         "desktop_sandbox_status", "desktop_trace_show",
     ]
     package var supportsPreview: Bool {
-        continuousID == nil && planID == nil && SkydiveActionPreview.tools.contains(target)
+        guard continuousID == nil, planID == nil else { return false }
+        if target == "desktop_type", let arguments,
+            let fields = try? JSONDecoder().decode([String: String].self, from: arguments)
+        {
+            return fields.count == 2 && fields["window_id"] != nil && fields["text"] != nil
+        }
+        return SkydiveActionPreview.tools.contains(target)
     }
 
     package func acceptsPreview(_ result: SkydiveOutcome) -> Bool {

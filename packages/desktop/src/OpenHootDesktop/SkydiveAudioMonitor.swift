@@ -27,6 +27,14 @@ package struct SkydiveAudioMonitor {
         lastAudible = now
     }
 
+    /// Arm the next reply without resetting the health clocks or counting
+    /// sound that preceded the request for more speech.
+    package mutating func expectReply() {
+        checkingTranscript = true
+        audibleFrames = 0
+        lastAudible = nil
+    }
+
     package mutating func receivedSpeechEvent() {
         checkingTranscript = false
     }
@@ -38,9 +46,9 @@ package struct SkydiveAudioMonitor {
 
     package mutating func check(at now: ContinuousClock.Instant = .now) -> Action {
         if let recovery { return now - recovery >= .seconds(6) ? .stop : .none }
-        // A decoder can consume PCM without emitting even a draft or a missed
-        // endpoint. Check once per interruption, after the sound has subsided
-        // and the decoder has continued processing. Never replay the input.
+        // Check once per interruption or requested reply, after the sound
+        // subsides and decoding continues. A confirmed onset hands monitoring
+        // to the helper.
         if checkingTranscript, audibleFrames >= 15, let lastAudible,
             now - lastAudible >= .seconds(2), lastProgress - lastAudible >= .seconds(1),
             now - lastFrame < .seconds(1), now - lastProgress < .seconds(2)

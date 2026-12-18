@@ -278,7 +278,7 @@ enum MCPTypingFailure: Error {
 }
 
 /// Only throw this type when the server explicitly reports non-delivery.
-enum MCPRefusal: String, Error {
+enum MCPRefusal: String, Error, CaseIterable {
     case policy = "POLICY_DENIED"
     case shortcutBlocked = "SHORTCUT_BLOCKED"
     case missingApp = "APP_NOT_FOUND"
@@ -291,6 +291,7 @@ enum MCPRefusal: String, Error {
     case invalidArguments = "INVALID_ARGS"
     case unsupported = "ACTION_NOT_SUPPORTED"
     case actionFailed = "ACTION_FAILED"
+    case processFocus = "PROCESS_FOCUS"
     case unresponsive = "APP_UNRESPONSIVE"
     case timeout = "TIMEOUT"
     case treeTooLarge = "TREE_TOO_LARGE"
@@ -302,6 +303,14 @@ enum MCPRefusal: String, Error {
     case targetDisabled = "TARGET_DISABLED"
     case targetNotEditable = "TARGET_NOT_EDITABLE"
     case targetActionUnsupported = "TARGET_ACTION_UNSUPPORTED"
+
+    /// Process focus is a local diagnosis that requires the entire press receipt.
+    init?(rawValue: String) {
+        guard rawValue != Self.processFocus.rawValue,
+            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
+        else { return nil }
+        self = value
+    }
 
     init?(failure: [String: Any]) {
         // Local diagnoses are never authoritative wire error codes.
@@ -388,6 +397,8 @@ enum MCPRefusal: String, Error {
         case .invalidArguments: L10n.text("工具不支持这组参数", "The tool rejected these arguments.")
         case .unsupported: L10n.text("目标不支持此操作", "This target doesn’t support that action.")
         case .actionFailed: L10n.text("agent-desktop 未能完成请求", "agent-desktop couldn’t complete the request.")
+        case .processFocus:
+            L10n.text("未能确认应用的键盘焦点，未发送按键。", "Couldn’t verify keyboard focus in the app. No keys were sent.")
         case .unresponsive: L10n.text("目标应用未响应", "The app isn’t responding.")
         case .timeout: L10n.text("agent-desktop 操作超时", "The agent-desktop request timed out.")
         case .treeTooLarge: L10n.text("窗口控件过多，请缩小查找范围", "Too many controls. Narrow the search.")
@@ -409,7 +420,8 @@ enum MCPRefusal: String, Error {
         case .invalidArguments, .missingApp, .missingWindow, .missingElement, .ambiguous,
             .staleRef, .missingSnapshot, .unsupported:
             true
-        case .shortcutBlocked, .actionFailed, .unresponsive, .timeout, .treeTooLarge, .unreadable, .targetOccluded,
+        case .shortcutBlocked, .actionFailed, .processFocus, .unresponsive, .timeout, .treeTooLarge, .unreadable,
+            .targetOccluded,
             .targetHitUnknown,
             .targetHidden, .targetUnstable, .targetDisabled, .targetNotEditable, .targetActionUnsupported:
             !batch
@@ -630,6 +642,18 @@ enum SkydiveMCPResponse {
                             || (disposition?["retry"] != nil && disposition?["retry"] as? String != "safe")
                     {
                         throw MCPUnconfirmedFailure(reason: reason, focusOnly: false)
+                    }
+                    // Only the complete v2.7 pre-keyboard refusal qualifies. Additional
+                    // fields could describe an earlier action or a different failure.
+                    if tool == "desktop_press", reason == .actionFailed,
+                        body.count == 4, body["version"] as? String == "2.7", body["command"] as? String == "press",
+                        failure.count == 4 || (failure.count == 5 && failure["suggestion"] is String),
+                        failure["message"] as? String
+                            == "Application has no verified focused element for keyboard delivery",
+                        details?.count == 2, details?["check"] as? String == "process_focus", noInput,
+                        disposition?.count == 2, disposition?["retry"] as? String == "safe"
+                    {
+                        throw MCPRefusal.processFocus
                     }
                     throw reason
                 }

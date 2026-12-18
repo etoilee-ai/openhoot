@@ -7,10 +7,12 @@ import Testing
 @MainActor
 struct SkydivePerceptionTests {
     private let id = UUID()
-    private func view(_ controls: [String], _ roles: [String]? = nil) -> SkydiveScreenContext {
+    private func view(
+        _ controls: [String], _ roles: [String]? = nil, knowledge: SkydiveSurfaceInfo? = nil
+    ) -> SkydiveScreenContext {
         .init(
             id: id, app: "Example", title: "Private title", focus: "group Private value",
-            controls: controls, controlRoles: roles)
+            controls: controls, controlRoles: roles, knowledge: knowledge)
     }
 
     @Test func draftCanPrepareHintsButOnlyTheFinalWordsChooseThem() throws {
@@ -67,6 +69,81 @@ struct SkydivePerceptionTests {
         let fresh = try #require(state.reserveSnapshot())
         #expect(fresh.command != first.command)
         #expect(!draft.matches("Press Next", surface: surface, snapshot: fresh))
+    }
+
+    @Test func passiveDiscoveryPreservesTheOriginalReadAndPredictionWithoutNewAuthority() throws {
+        let target = try #require(SkydiveAffordance(role: "button", label: "Next"))
+        let menu = try #require(SkydiveAffordance(role: "menuitem", label: "Copy", shortcut: "⌘C", region: "menu"))
+        let cue = SkydiveVisualCue(column: 1, row: 2, fingerprint: "abcdef0123456789")
+        let visual = try #require(SkydiveAffordance(role: "button", label: "Zoom", region: "visual", visual: cue))
+        let window = UUID()
+        func screen(_ items: [SkydiveAffordance]) -> SkydiveScreenContext {
+            view(
+                ["Next"], ["button"],
+                knowledge: .init(
+                    scope: SkydiveSurfaceInfo.digest("Example"), name: "Example", page: "document", revision: "1",
+                    kind: .desktop, controls: items, windowID: window))
+        }
+        let state = SkydivePerception()
+        let start = screen([target])
+        state.update(start)
+        _ = state.prompt("Press Next")
+        state.prepare("Press Next")
+        let read = try #require(state.reserveSnapshot())
+        state.update(screen([target, menu]))
+        state.receiveSnapshot("@a:e1 button Next", for: read.command)
+        let pending = try #require(state.draftSnapshot)
+        let draft = SkydiveDraft(words: "Press Next", surface: pending.surface, snapshot: pending, input: "") { _ in nil
+        }
+        defer { draft.discard() }
+        let enriched = screen([target, visual, menu])
+        state.update(enriched)
+        #expect(state.current == enriched)
+        #expect(state.change() == nil)
+        #expect(state.draftSnapshot?.expires == read.expires)
+        #expect(!draft.matches("Press Zoom", surface: state.current, snapshot: state.draftSnapshot))
+        let claimed = try #require(state.takeSnapshot(for: "Press Next"))
+        #expect(claimed.command == read.command && claimed.text == "@a:e1 button Next")
+        #expect(draft.matches("Press Next", surface: state.current, snapshot: claimed))
+        #expect(state.takeSnapshot(for: "Press Next") == nil)
+        #expect(!start.preservesPreparedTargets(from: enriched))
+    }
+
+    @Test func passiveDiscoveryCannotMaskRealTargetChangesOrRenewAnExpiredView() throws {
+        let target = try #require(SkydiveAffordance(role: "button", label: "Next"))
+        let menu = try #require(SkydiveAffordance(role: "menuitem", label: "Copy", shortcut: "⌘C", region: "menu"))
+        let other = try #require(SkydiveAffordance(role: "button", label: "Other"))
+        let window = UUID()
+        func knowledge(
+            _ items: [SkydiveAffordance], page: String = "document", revision: String = "1", moved: Bool = false,
+            demonstration: SkydiveAffordance? = nil
+        ) -> SkydiveSurfaceInfo {
+            .init(
+                scope: SkydiveSurfaceInfo.digest("Example"), name: "Example", page: page, revision: revision,
+                kind: .desktop, controls: items, demonstration: demonstration, windowID: moved ? UUID() : window)
+        }
+        let start = view(["Next"], ["button"], knowledge: knowledge([target]))
+        let items = [target, menu]
+        let extra = knowledge(items)
+        for changed in [
+            view(["Other"], ["button"], knowledge: extra), view(["Next"], ["tab"], knowledge: extra),
+            view(["Next"], ["button"], knowledge: knowledge(items, moved: true)),
+            view(["Next"], ["button"], knowledge: knowledge(items, page: "other")),
+            view(["Next"], ["button"], knowledge: knowledge(items, revision: "2")),
+            view(["Next"], ["button"], knowledge: knowledge(items, demonstration: target)),
+            view(["Next"], ["button"], knowledge: knowledge([other, menu])),
+            view(["Next"], ["button"], knowledge: knowledge([target, other, menu])),
+            view(["Next"], ["button"], knowledge: knowledge([target, menu, menu])),
+        ] {
+            #expect(!changed.preservesPreparedTargets(from: start))
+        }
+        let state = SkydivePerception()
+        state.update(start)
+        state.prepare("Press Next")
+        let read = try #require(state.reserveSnapshot())
+        state.update(view(["Next"], ["button"], knowledge: extra), at: read.expires)
+        state.receiveSnapshot("@a:e1 button Next", for: read.command)
+        #expect(state.takeSnapshot(for: "Press Next") == nil)
     }
 
     @Test func longSpeechOnlyRefreshesExpiredControlsWhenNewWordsMatch() throws {

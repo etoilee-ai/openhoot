@@ -51,7 +51,7 @@ enum SkydiveContinuation {
             // Ordinals, relative navigation and copies of an existing object
             // can end in a quantity without an omitted noun.
             if !prefix.isEmpty,
-                !prefix.contains(#/(?:第|上|下|前|后|这|那|另|最后|倒数|分别|各|复制|复印|打印|备份|保存|保留|再来|换|选|选中|删除|移除|增加|减少)$/#)
+                !prefix.contains(#/(?:第|上|下|前|后|这|那|另(?:外)?|最后|倒数|分别|各|复制|复印|打印|备份|保存|保留|再来|换|选|选中|删除|移除|增加|减少)$/#)
             {
                 return true
             }
@@ -105,6 +105,26 @@ enum SkydiveContinuation {
             return true
         }
         return !predicate
+    }
+
+    /// A second complete imperative can replace a false start. Keep the
+    /// boundary for literal text, a location, or the second half of a sequence.
+    static func restarts(_ prefix: String, with fragment: String) -> Bool {
+        let first = SkydiveUtterance.request(prefix).trimmingCharacters(in: pauses)
+        let next = SkydiveUtterance.request(fragment).trimmingCharacters(in: pauses)
+        guard !first.isEmpty, !next.isEmpty, !SkydiveUtterance.needsText(prefix),
+            !first.contains(#/(?:然后|接着|之后|并且|或者|再|→|->|(?i:\b(?:and|then|or|after that)))$/#),
+            !first.contains(#/[，,。；;、]/#), !incomplete(fragment)
+        else { return false }
+        func startsWithVerb(_ text: String) -> Bool {
+            let tagger = NLTagger(tagSchemes: [.lexicalClass])
+            tagger.string = text
+            tagger.setLanguage(
+                text.first?.isASCII == true ? .english : .simplifiedChinese,
+                range: text.startIndex..<text.endIndex)
+            return tagger.tag(at: text.startIndex, unit: .word, scheme: .lexicalClass).0 == .verb
+        }
+        return startsWithVerb(first) && startsWithVerb(next)
     }
 
     /// Audio endpoints may repeat a whole command prefix or its last few words.

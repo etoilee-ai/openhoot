@@ -55,13 +55,13 @@ final class SkydiveDialogueTests: XCTestCase {
         dialogue.remember("previous", reply: "Which one?", app: nil, now: now)
         XCTAssertNotEqual(dialogue.prompt("now", now: now), "now")
         XCTAssertEqual(dialogue.prompt("now", now: now + .seconds(SkydiveEvent.questionSeconds)), "now")
-        for raw in ["取消", "嗯，算了。", "停一下", "先别发了", "请取消这个任务", "Never mind.", "Please stop."] {
+        for raw in ["取消", "嗯，算了。", "停一下", "先别发了", "请取消这个任务", "Never mind.", "Please stop.", "停止！停止。", "Stop, stop!"] {
             XCTAssertTrue(SkydiveUtterance.isCancellation(raw), raw)
             dialogue.remember("previous", reply: "Which one?", app: nil)
             dialogue.remember(raw, reply: "Stopped", app: nil)
             XCTAssertEqual(dialogue.prompt("now"), "now")
         }
-        for raw in ["“取消”", "输入取消", "就说不要发送", "取消明天的会议", "Type stop", "Please cancel the meeting"] {
+        for raw in ["“取消”", "输入取消", "就说不要发送", "取消明天的会议", "Type stop", "Please cancel the meeting", "输入停止，停止。"] {
             XCTAssertFalse(SkydiveUtterance.isCancellation(raw), raw)
         }
         dialogue.remember("previous", reply: "Which one?", app: nil)
