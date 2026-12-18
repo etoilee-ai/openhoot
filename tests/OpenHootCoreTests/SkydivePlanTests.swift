@@ -82,6 +82,71 @@ struct SkydivePlanTests {
         }
     }
 
+    @Test func codexReceivesTypedPlanRequirementsOnlyForAvailableOperations() throws {
+        typealias Object = SkydivePlan.Object
+        let unavailable = try tools(withRead: false)
+        let instructions = try SkydiveCodexPolicy.planInstructions(definitions: unavailable.plannerDefinitions)
+        #expect(!instructions.contains("desktop_plan"))
+        for scroll in [false, true] {
+            let definitions = try tools(withScroll: scroll).plannerDefinitions
+            let prompt = try SkydiveCodexPolicy.planInstructions(definitions: definitions)
+            #expect(prompt.contains("desktop_plan"))
+            let native = try SkydiveNativeTools(definitions, deferred: true)
+            let plan = try #require(native.definitions.first { $0["name"] as? String == "desktop_plan" })
+            let schema = try #require(plan["inputSchema"] as? Object)
+            #expect(schema["minProperties"] as? Int == 1)
+            #expect(schema["maxProperties"] as? Int == 1)
+            let root = try #require(schema["properties"] as? [String: Object])
+            let steps = try #require(root["steps"]?["items"] as? Object)
+            let choices = try #require(steps["anyOf"] as? [Object])
+            let action = try #require(choices.first)
+            #expect(choices.last?["required"] as? [String] == ["op", "when", "then"])
+            let properties = try #require(action["properties"] as? [String: Object])
+            #expect(properties["text"]?["type"] as? String == "string")
+            #expect(properties["amount"]?["type"] as? String == (scroll ? "integer" : nil))
+            let requirements = try #require(action["anyOf"] as? [Object])
+            var required = [String: [String]]()
+            for rule in requirements {
+                let fields = try #require(rule["properties"] as? [String: Object])
+                for op in try #require(fields["op"]?["enum"] as? [String]) {
+                    required[op] = rule["required"] as? [String]
+                }
+            }
+            #expect(required["click"] == ["label"])
+            #expect(required["until"] == ["role", "label"])
+            #expect(required["type"] == ["text"])
+            #expect(required["scroll"] == (scroll ? ["direction"] : nil))
+            #expect(required["check"] == nil)
+        }
+    }
+
+    @Test func rejectionIdentifiesTheInvalidStepWithoutEchoingUntrustedInput() throws {
+        let catalog = try #require(try tools(withScroll: true).planCatalog)
+        let invalid: [(String, String)] = [
+            (#"{"op":"private"}"#, "op string"),
+            (#"{"op":"click","label":"private","private":true}"#, "Unexpected field"),
+            (#"{"op":"type","text":["private"]}"#, "text string"),
+            (#"{"op":"until","label":"private"}"#, "role string"),
+            (#"{"op":"scroll","direction":"private"}"#, "direction string"),
+            (#"{"op":"scroll","direction":"up","amount":true}"#, "integer"),
+            (#"{"op":"expect","label":"private","state":"private"}"#, "state string"),
+        ]
+        for (item, expected) in invalid {
+            let json = """
+                {"steps":[{"op":"branch","when":{"role":"button","label":"private"},
+                "then":[{"op":"yield"}],"otherwise":[\(item)]}]}
+                """
+            do {
+                _ = try SkydivePlan(validating: Data(json.utf8), catalog: catalog)
+                Issue.record("An invalid step in the other arm must stop the entire plan.")
+            } catch {
+                #expect(error.reason.contains("steps[0].otherwise[0]"))
+                #expect(error.reason.contains(expected))
+                #expect(!error.reason.contains("private"))
+            }
+        }
+    }
+
     @Test func newReferencesAndUnrelatedChangesCannotJustifyRepeatingADispatchedClick() throws {
         func page(_ ref: String, position: Int32) -> SkydivePlanPage {
             let target = SkydivePlanPage.Control(

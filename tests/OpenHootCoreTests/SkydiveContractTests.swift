@@ -6,6 +6,26 @@ import XCTest
 @testable import OpenHootExecution
 
 final class SkydiveContractTests: XCTestCase {
+    func testOnlyMatchingPreflightCanAttachARecoveryViewOnTheSameFocus() {
+        let refused = SkydiveOutcome.retryableObservation("PROCESS_FOCUS No key was sent.")
+        var key = SkydiveAction(target: "desktop_press")
+        XCTAssertTrue(key.acceptsPreview(refused))
+        XCTAssertFalse(key.acceptsPreview(refused, focusChanged: true))
+        XCTAssertFalse(key.acceptsPreview(.uncertain("PROCESS_FOCUS No receipt.")))
+        XCTAssertFalse(key.acceptsPreview(.retryableObservation("APP_CHANGED")))
+        let click = SkydiveAction(target: "desktop_click")
+        XCTAssertFalse(click.acceptsPreview(refused))
+        let pointer = SkydiveAction(target: "desktop_mouse_click")
+        XCTAssertTrue(pointer.acceptsPreview(.displacedClick))
+        XCTAssertFalse(pointer.acceptsPreview(.displacedClick, focusChanged: true))
+        XCTAssertFalse(pointer.acceptsPreview(refused))
+        XCTAssertFalse(pointer.acceptsPreview(.retryableObservation("Target changed")))
+        XCTAssertFalse(click.acceptsPreview(.displacedClick))
+        XCTAssertFalse(key.acceptsPreview(.displacedClick))
+        key.planID = UUID()
+        XCTAssertFalse(key.acceptsPreview(refused))
+    }
+
     func testImageFramesRespectTransportLimitAndRejectGapsOrLengthChanges() throws {
         let bytes = Data(repeating: 255, count: SkydiveRequest.screenshotChunkBytes)
         let frame = AppMessage.skydive(

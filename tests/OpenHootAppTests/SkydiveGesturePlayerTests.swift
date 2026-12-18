@@ -12,6 +12,14 @@ struct SkydiveGesturePlayerTests {
     private let b = CGPoint(x: -160, y: 180)
     private let c = CGPoint(x: -100, y: 180)
 
+    @Test func onlyGestureStartsMustClearTheResizeBorder() {
+        let safe = [[-160.0, 120.0], [-299, 150]]
+        #expect(SkydiveGesturePlayer.safeStarts([safe], in: bounds))
+        for edge in [[-299.0, 150.0], [-2, 50], [-100, 2], [-180, 299]] {
+            #expect(!SkydiveGesturePlayer.safeStarts([safe, [edge, [-160, 180]]], in: bounds))
+        }
+    }
+
     @MainActor
     private final class Sink {
         var events = [(type: CGEventType, point: CGPoint)]()

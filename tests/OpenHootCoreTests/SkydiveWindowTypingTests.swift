@@ -39,9 +39,9 @@ struct SkydiveWindowTypingTests {
         let main = try #require(tools.definitions.first?["inputSchema"] as? Object)
         let draft = try #require(tools.proposalDefinitions.first?["inputSchema"] as? Object)
         #expect((main["properties"] as? Object)?["window_id"] != nil)
-        #expect(main["required"] as? [String] == [])
+        #expect(main["required"] as? [String] == ["text"])
         #expect((draft["properties"] as? Object)?["window_id"] == nil)
-        #expect(draft["required"] as? [String] == ["ref_id"])
+        #expect(draft["required"] as? [String] == ["ref_id", "text"])
         let fields = ["window_id": "w-8", "text": "Test"]
         let input = try JSONSerialization.data(withJSONObject: fields)
         #expect(catalog.wireArguments(type, arguments: input) == input)

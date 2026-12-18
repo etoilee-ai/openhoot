@@ -276,6 +276,11 @@ package final class AgentIntentModels {
         skydive.client?.hasQueuedSnapshot(after: token) == true
     }
 
+    package func prepareSkydivePrediction() {
+        guard !closed else { return }
+        skydive.client?.prepareSkydivePrediction()
+    }
+
     package func proposeSkydive(_ input: String) async throws -> SkydiveProposal? {
         guard !closed, let client = skydive.client else { return nil }
         return try await client.proposeSkydive(input)

@@ -159,12 +159,16 @@ final class LocalSpeechStream: TranscriptionStream {
                 session = id
                 try Task.checkCancellation()
                 onReady()
+                var processedBytes = 0
                 for await pcm in packets.stream {
                     try Task.checkCancellation()
                     let events = try await timed { try await self.provider.push(pcm, to: id) }
                     bufferedBytes -= pcm.count
                     try Task.checkCancellation()
-                    deliver(events)
+                    // Timestamp drafts on the decoder's 16 kHz PCM clock. The
+                    // microphone may already be several packets ahead.
+                    processedBytes += pcm.count
+                    deliver(events, through: skydive ? Double(processedBytes) / 32 : nil)
                     if skydive { onAudioProcessed(pcm.count) }
                 }
                 try Task.checkCancellation()
@@ -224,9 +228,9 @@ final class LocalSpeechStream: TranscriptionStream {
         onFailure(problem)
     }
 
-    private func deliver(_ events: [LiveSegmentEvent]) {
+    private func deliver(_ events: [LiveSegmentEvent], through endMS: Double? = nil) {
         guard !events.isEmpty else { return }
-        let tokens = events.map(Self.token)
+        let tokens = events.map { Self.token($0, through: endMS) }
         if tokens.contains(where: { $0.isFinal && !$0.isEndpoint && !$0.text.isEmpty }) { hasConfirmedText = true }
         guard dictationSpeed != nil || skydive else {
             for token in tokens { onTokens([token]) }
@@ -239,13 +243,17 @@ final class LocalSpeechStream: TranscriptionStream {
     }
 
     nonisolated static func token(_ event: LiveSegmentEvent) -> SpeechToken {
+        token(event, through: nil)
+    }
+
+    nonisolated static func token(_ event: LiveSegmentEvent, through endMS: Double?) -> SpeechToken {
         switch event {
         case .speechBegan(let start):
             SpeechToken(text: "", isFinal: false, startMS: Double(start) / 16, isSpeechBegan: true)
         case .speechPause:
             SpeechToken(text: "", isFinal: false, isSpeechPause: true)
         case .partial(let start, let text):
-            SpeechToken(text: text, isFinal: false, startMS: Double(start) / 16)
+            SpeechToken(text: text, isFinal: false, startMS: Double(start) / 16, endMS: endMS)
         case .final(let samples, let text):
             SpeechToken(
                 text: text, isFinal: true, startMS: Double(samples.lowerBound) / 16,

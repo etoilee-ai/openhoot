@@ -142,6 +142,10 @@ package final class SkydiveLiveFrames {
         case action, screenshot
     }
 
+    func unchanged(_ frame: Frame, after receipt: ContinuousClock.Instant) -> Bool {
+        output?.unchanged(frame, after: receipt) == true
+    }
+
     /// An explicit read needs a stream update. An action can still return a
     /// labelled mid-action frame if the next complete image misses the deadline.
     func feedback(
@@ -365,6 +369,13 @@ package final class SkydiveLiveFrames {
         init(window: Window) { self.window = window }
         var closed: Bool { state.withLock { $0.closed } }
         var revision: UUID? { state.withLock { $0.revision } }
+
+        func unchanged(_ frame: Frame, after receipt: ContinuousClock.Instant) -> Bool {
+            state.withLock { value in
+                !value.closed && frame.capturedAt < receipt && value.updated > receipt
+                    && value.frame?.image === frame.image && value.frame?.capturedAt == frame.capturedAt
+            }
+        }
 
         func read(ifCurrent frame: Frame) -> Read? {
             state.withLock { value in

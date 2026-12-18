@@ -5,13 +5,15 @@ import OpenHootInterface
 /// One local MCP connection per listening session, with a fresh set of observed references per command.
 @MainActor
 package final class SkydiveDesktopServer {
+    package internal(set) var input = SkydiveInputPermit()
     package let client: SkydiveMCPClient
     private var descriptors: Data?
     private var catalog: SkydiveMCPCatalog?
     private var observed: SkydiveMCPControls?
     package var adoptedPreparedControls: Bool { observed?.reservation != nil }
     private var preparing = false
-    private var primed = false
+    private var openingRequest: UUID?
+    private var openingView: SkydiveOpeningView?
     private var prepared: SkydiveMCPControls?
     private var observationFocus: UUID?
     private var listedWindow: SkydiveWindowControl?
@@ -34,15 +36,30 @@ package final class SkydiveDesktopServer {
     private var previewWindow: SkydiveLiveFrames.Window?
     private var target: SkydiveFrameTarget?
     private var returnedAt: ContinuousClock.Instant?
+    private var feedback = SkydiveInputFeedback()
 
-    package func actionPreview(since: ContinuousClock.Instant?, origin: SkydiveLiveObserver.PreviewOrigin? = nil) async
+    func resetInputFeedback() {
+        feedback = SkydiveInputFeedback()
+    }
+
+    package func actionPreview(
+        since: ContinuousClock.Instant?, origin: SkydiveLiveObserver.PreviewOrigin? = nil, preparedOnly: Bool = false
+    ) async
         -> SkydiveActionPreview?
     {
         target = nil
-        guard let window = SkydiveLiveFrames.front(),
-            let preview = await live.workspacePreview(
-                since: since, returnedAt: since == nil ? nil : returnedAt, origin: origin),
-            window.id == preview.window, window == SkydiveLiveFrames.front()
+        guard let window = SkydiveLiveFrames.front() else { return nil }
+        let frame: SkydiveActionPreview?
+        if preparedOnly {
+            guard let origin else { return nil }
+            frame = await live.readyPreview(origin: origin)
+        } else if since == nil, origin == nil, let ready = await live.readyPreview() {
+            frame = ready
+        } else {
+            frame = await live.workspacePreview(
+                since: since, returnedAt: since == nil ? nil : returnedAt, origin: origin)
+        }
+        guard let preview = frame, window.id == preview.window, window == SkydiveLiveFrames.front()
         else { return nil }
         previewWindow = window
         if let id = preview.frameID, let pixels = preview.pixelBounds, preview.valid {
@@ -83,14 +100,14 @@ package final class SkydiveDesktopServer {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private func invalidateScreenshotPoints() {
+    private func invalidateScreenshotPoints(displaced: Bool = false) {
         targetRevision = UUID()
         listedWindow = nil
         inspectionWindow = nil
         target = nil
         observationFocus = nil
         capture.invalidatePoints()
-        live.invalidateSample()
+        live.invalidateSample(displaced: displaced)
         controlPoints?.invalidate()
     }
 
@@ -112,23 +129,44 @@ package final class SkydiveDesktopServer {
         return data
     }
 
+    package func observeCommand() {
+        guard live.commandActive, observed == nil, let surface = live.current else { return }
+        primeAccessibility(for: surface)
+    }
+
     /// Called only while listening with parallel observation enabled. Warm the
     /// first local Accessibility read concurrently with speech and planning.
-    /// No labels, targets, screenshots or files from this read leave the client.
+    /// Only a matching plan can adopt its normal scoped snapshot. No speculative model call.
     package func primeAccessibility(for surface: SkydiveScreenContext) {
-        guard !primed, !preparing, observed == nil, prepared == nil,
+        guard openingRequest == nil, !preparing, observed == nil, prepared == nil,
             live.current == surface, surface.focus != nil, let window = SkydiveLiveFrames.front(),
             let arguments = try? JSONSerialization.data(withJSONObject: [
                 "window_id": "w-\(window.id)", "timeout_ms": 450, "include_bounds": true,
             ]), catalog?.accepts("desktop_snapshot", arguments: arguments) == true
         else { return }
-        primed = true
-        let revision = targetRevision
+        let request = UUID()
+        openingRequest = request
         Task { [weak self] in
-            guard let self, await live.matches(surface.id), revision == targetRevision, !preparing,
+            guard let self, await live.matches(surface.id), request == openingRequest, !preparing,
                 live.current?.id == surface.id, SkydiveLiveFrames.isFront(window)
             else { return }
-            await client.primeAccessibility(arguments)
+            let scene = live.sceneRevision
+            let began = ContinuousClock.now
+            guard let bytes = await client.primeAccessibility(arguments),
+                request == openingRequest, scene == live.sceneRevision,
+                let controls = await Task.detached(
+                    priority: .utility,
+                    operation: {
+                        try? SkydiveMCPControls(
+                            bytes, command: "snapshot", pid: window.pid, frontWindow: window, forPlan: true)
+                    }
+                ).value,
+                request == openingRequest, scene == live.sceneRevision, !preparing,
+                live.current?.preservesPreparedTargets(from: surface) == true,
+                SkydiveLiveFrames.isFront(window)
+            else { return }
+            openingView = SkydiveOpeningView(
+                surface: surface, window: window, revision: scene, started: began, controls: controls)
         }
     }
 
@@ -141,6 +179,8 @@ package final class SkydiveDesktopServer {
                 "window_id": "w-\(window.id)", "timeout_ms": 450, "include_bounds": true,
             ]), catalog?.accepts("desktop_snapshot", arguments: arguments) == true
         else { return nil }
+        openingRequest = nil
+        openingView = nil
         preparing = true
         defer { preparing = false }
         prepared = nil
@@ -164,9 +204,12 @@ package final class SkydiveDesktopServer {
     }
 
     package func resetTurn(adopting command: UUID? = nil) {
+        inputSettled(changed: true)
         if command == nil { live.endFeedback() }
         targetRecovery = nil
         planWindow = nil
+        openingRequest = nil
+        openingView = nil
         let candidate = prepared
         prepared = nil
         targetRevision = UUID()
@@ -193,7 +236,6 @@ package final class SkydiveDesktopServer {
 
     package func close() {
         cancelInteraction()
-        primed = false
         descriptors = nil
         catalog = nil
         client.close()
@@ -250,7 +292,13 @@ package final class SkydiveDesktopServer {
     ) async -> SkydiveOutcome {
         guard !Task.isCancelled, isCurrent() else { return .blocked(L10n.text("已取消", "Cancelled.")) }
         returnedAt = nil
+        // Any intervening tool, including another read, consumes the opening view.
+        // A verification after input or an explicit refresh must observe anew.
+        let opening = openingView
+        openingRequest = nil
+        openingView = nil
         let name = action.target
+        let permit = input
         let recovery = inspectionWindow
         inspectionWindow = nil
         targetRecovery = nil
@@ -275,6 +323,7 @@ package final class SkydiveDesktopServer {
             var fields = Self.checked(name, fields: input)
         else { return invalid }
         var readyAt: Int?
+        var initialPlan = false
         if let wait = action.planWait {
             guard action.planID != nil, name == "desktop_snapshot", wait.isValid else { return invalid }
         }
@@ -284,6 +333,7 @@ package final class SkydiveDesktopServer {
             else { return invalid }
             if planWindow?.id != id {
                 guard name == "desktop_snapshot" else { return invalid }
+                initialPlan = true
                 planWindow = (id, front)
             }
             guard planWindow?.window == front else {
@@ -395,11 +445,15 @@ package final class SkydiveDesktopServer {
         let pathWindow = paths == nil ? nil : SkydiveLiveFrames.front()
         if fields["paths"] != nil && name == "desktop_drag" {
             guard action.continuousID == nil else { return invalid }
-            guard paths != nil else {
+            guard let paths else {
                 return .retryableObservation("Invalid pointer paths. No gesture started.")
             }
-            guard pathWindow != nil else {
+            guard let pathWindow else {
                 return .retryableObservation("No unobscured foreground window for the gesture. No input delivered.")
+            }
+            guard SkydiveGesturePlayer.safeStarts(paths.points, in: pathWindow.bounds) else {
+                return .retryableObservation(
+                    "A path starts outside the window interior or on its 5-point resize border. No gesture started.")
             }
         } else if action.planID != nil, !catalog.accepts(name, arguments: args) {
             return invalid
@@ -431,7 +485,7 @@ package final class SkydiveDesktopServer {
             }
             return await capture.perform(
                 fields, isCurrent: isCurrent, temporaryRoot: client.temporaryRoot, samples: previous?.samples,
-                stream: stream
+                stream: stream, writePermit: action.savesScreenshot ? permit : nil
             ) {
                 [client] name, args in
                 try await client.call(name, arguments: args)
@@ -494,11 +548,12 @@ package final class SkydiveDesktopServer {
             return await SkydiveWindowControl.close(
                 window,
                 valid: {
-                    isCurrent() && !Task.isCancelled && revision == targetRevision && context == live.current?.id
+                    permit.allowsInput && isCurrent() && !Task.isCancelled && revision == targetRevision
+                        && context == live.current?.id
                 }, pointer: client.onPointer)
         }
         // A plan already requires a native snapshot after every input.
-        let baseline = !read && !local && action.planID == nil && activation == nil ? await live.inputBaseline() : nil
+        var baseline = !read && !local && action.planID == nil && activation == nil ? await live.inputBaseline() : nil
         guard !Task.isCancelled, isCurrent() else { return invalid }
         guard local || pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else {
             guard action.continuousID == nil, action.focusID == nil else { return invalid }
@@ -530,6 +585,10 @@ package final class SkydiveDesktopServer {
         } else {
             inputWindow = pathWindow ?? baseline?.before.window ?? SkydiveLiveFrames.front()
         }
+        let aim = inputWindow.flatMap {
+            SkydiveInputFeedback.Target(
+                name, fields: fields, window: $0, controls: sameScope ? previous?.pointerTargets ?? [:] : [:])
+        }
         var consumed: UUID?
         var keyWindow: SkydiveLiveFrames.Window?
         let keyboardInput = name == "desktop_press" ? lastInput : nil
@@ -544,6 +603,11 @@ package final class SkydiveDesktopServer {
         }
         func recordInput(_ outcome: SkydiveOutcome) -> SkydiveOutcome {
             if consumed == targetRevision, isCurrent(), !Task.isCancelled {
+                if permit === self.input, case .delivered = outcome, let returnedAt {
+                    feedback.delivered(aim, context: source, before: baseline?.before, at: returnedAt)
+                } else if permit === self.input, case .verified = outcome {
+                    resetInputFeedback()
+                }
                 trackInput(
                     outcome, name: name, fields: fields, pid: pid, window: inputWindow,
                     typedPoint: typedPoint,
@@ -592,7 +656,41 @@ package final class SkydiveDesktopServer {
                         "Point outside the observed window or window changed. Observed global bounds x=\(rect.minX)..<\(rect.maxX), y=\(rect.minY)..<\(rect.maxY)."
                     )
                 }
-                guard !Task.isCancelled, isCurrent() else { return invalid }
+                guard await permit.wait(), isCurrent(),
+                    action.expectedSurface == nil || action.expectedSurface == live.current?.id
+                else {
+                    return .retryableObservation("Instruction changed before input. Nothing dispatched.")
+                }
+                if let aim, let target, name != "desktop_mouse_up", referenced.isEmpty,
+                    target.screen.contains(aim.point),
+                    action.frameID != nil || target.current(target.id, front: inputWindow, context: source)
+                {
+                    // Speech or a document lookup may span new display frames.
+                    // Reuse the published hashes if the display stayed quiet.
+                    baseline = await live.inputBaseline(reusing: baseline)
+                    guard permit.allowsInput, !Task.isCancelled, isCurrent() else {
+                        return .retryableObservation("Instruction changed before input. Nothing dispatched.")
+                    }
+                    guard self.target?.id == target.id,
+                        target.current(target.id, front: SkydiveLiveFrames.front(), context: live.current?.id)
+                    else {
+                        invalidateScreenshotPoints()
+                        return .retryableObservation(
+                            "The visual target changed since the preview. No input sent. Reassess the current view.")
+                    }
+                    if live.displaced(target.id, at: aim.point, current: baseline) {
+                        let click = name == "desktop_mouse_click" && action.supportsPreview && action.focusID == nil
+                        invalidateScreenshotPoints(displaced: click)
+                        return click ? .displacedClick : .retryableObservation("Visual target changed. No input sent.")
+                    }
+                }
+                if let aim, let baseline, let time = baseline.capturedAt, baseline.context == source,
+                    feedback.repeats(aim, context: baseline.context, current: baseline.before, capturedAt: time)
+                {
+                    return .retryableObservation(
+                        "The same spot was clicked and a later frame still looks identical. No second click sent. Check the intended effect or use another approach."
+                    )
+                }
                 if let id = action.planID {
                     guard let lease = planWindow, lease.id == id, source != nil, sameScope,
                         source == live.current?.id, source == observationFocus,
@@ -616,13 +714,15 @@ package final class SkydiveDesktopServer {
                             "No text delivered. Select the intended editor in this window first.")
                     }
                     let result = await typingTarget.insert(text, id: id) {
-                        isCurrent() && !Task.isCancelled && consumed == targetRevision && source == live.current?.id
+                        permit.allowsInput && isCurrent() && !Task.isCancelled && consumed == targetRevision
+                            && source == live.current?.id
                     }
                     returnedAt = .now
                     let receipt = recordInput(result)
                     if case .delivered = result, let returnedAt, consumed == targetRevision, isCurrent() {
                         lastInput?.keyboard = .init(
-                            window: typingTarget.window, clicked: returnedAt, position: typingTarget.position)
+                            window: typingTarget.window, clicked: returnedAt, position: typingTarget.position,
+                            beforeInsertion: baseline?.before)
                         client.onPointer?(.init(.typing))
                     }
                     return receipt
@@ -635,8 +735,9 @@ package final class SkydiveDesktopServer {
             // An explicit destination always wins. Never resend a key on failure.
             var wire = args
             if name == "desktop_press", fields["window_id"] == nil, let app = fields["app"] as? String,
-                let window = SkydiveLiveFrames.front(), window.pid == pid,
-                SkydiveLiveFrames.matchesForeground(app, window: window),
+                let window = SkydiveLiveFrames.front().flatMap({
+                    SkydiveLiveFrames.matchesForeground(app, window: $0) ? $0 : nil
+                }) ?? SkydiveLiveFrames.keyboardWindow(for: app), window.pid == pid,
                 let scoped = Self.focusedKeyArguments(fields, window: window, catalog: catalog)
             {
                 wire = scoped
@@ -646,7 +747,22 @@ package final class SkydiveDesktopServer {
             {
                 keyWindow = inputWindow
             }
-            let bytes = try await client.call(name, arguments: wire, focusedEditor: focusedEditor)
+            let pushed: SkydiveMCPControls?
+            if initialPlan, action.planWait == nil, name == "desktop_snapshot",
+                let window = planWindow?.window, window.pid == pid, let opening,
+                opening.matches(window: window, surface: live.current, revision: live.sceneRevision)
+            {
+                pushed = opening.controls
+            } else {
+                pushed = nil
+            }
+            let bytes: Data?
+            if pushed == nil {
+                bytes = try await client.call(
+                    name, arguments: wire, focusedEditor: focusedEditor, permit: read ? nil : permit)
+            } else {
+                bytes = nil
+            }
             returnedAt = .now
             if name == "desktop_focus_window" || name == "desktop_launch" { previewWindow = nil }
             if observing {
@@ -659,12 +775,20 @@ package final class SkydiveDesktopServer {
                     else { return nil }
                     return input.text
                 }
-                let next = try await Task.detached(priority: .userInitiated) {
-                    try SkydiveMCPControls(
-                        bytes, command: String(name.dropFirst(8)), pid: pid, single: single, expectedInput: expected,
-                        frontWindow: name == "desktop_snapshot" && front?.pid == pid ? front : nil,
-                        forPlan: action.planID != nil)
-                }.value
+                let next: SkydiveMCPControls
+                if let pushed {
+                    next = pushed
+                } else if let bytes {
+                    next = try await Task.detached(priority: .userInitiated) {
+                        try SkydiveMCPControls(
+                            bytes, command: String(name.dropFirst(8)), pid: pid, single: single,
+                            expectedInput: expected,
+                            frontWindow: name == "desktop_snapshot" && front?.pid == pid ? front : nil,
+                            forPlan: action.planID != nil)
+                    }.value
+                } else {
+                    return invalid
+                }
                 try Task.checkCancellation()
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return invalid }
                 if boundRead {
@@ -685,6 +809,13 @@ package final class SkydiveDesktopServer {
                         result = .inputObserved(controls)
                     }
                 }
+                if action.planID == nil, name == "desktop_snapshot", let front, front.pid == pid,
+                    case .verified(let text) = result,
+                    let notice = front.obstruction(focused: SkydiveLiveFrames.focusedWindowBounds(pid: front.pid)),
+                    text.utf8.count + notice.utf8.count < 64 * 1024
+                {
+                    result = .verified(notice + "\n" + text)
+                }
                 if let id = action.planID, let page = next.planPage {
                     guard let lease = planWindow, lease.id == id,
                         next.targets?.window == lease.window,
@@ -692,6 +823,13 @@ package final class SkydiveDesktopServer {
                         SkydiveLiveFrames.isFront(lease.window), source == live.current?.id,
                         isCurrent(), !Task.isCancelled
                     else { return .retryableObservation("Plan window changed during the observation.") }
+                    if pushed != nil {
+                        guard
+                            opening?.matches(window: lease.window, surface: live.current, revision: live.sceneRevision)
+                                == true
+                        else { return .retryableObservation("The observed controls changed. No input delivered.") }
+                        client.resetPointerTargets(next.pointerTargets)
+                    }
                     let response = SkydivePlanPage(
                         text: page.text, controls: page.controls, complete: page.complete, focusID: source,
                         waitMilliseconds: page.verifiedWait(action.planWait, elapsed: readyAt))
@@ -714,11 +852,12 @@ package final class SkydiveDesktopServer {
                 if source == live.current?.id { observationFocus = source }
                 return result
             }
+            guard let bytes else { return invalid }
             if name == "desktop_batch" {
                 let read = BatchRead(fields["commands_json"] as? String)
                 let front = read == nil ? nil : SkydiveLiveFrames.front()
                 let receiptTime = returnedAt
-                let change = await live.inputChange(since: baseline)
+                let change = await live.inputChange(since: baseline, at: aim?.point)
                 let reply = try await Task.detached(priority: .userInitiated) {
                     guard let result = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                         result["command"] as? String == "batch", result["ok"] as? Bool == true,
@@ -763,7 +902,7 @@ package final class SkydiveDesktopServer {
                 guard let summary = Self.traceSummary(body) else { return invalid }
                 return .verified(summary)
             }
-            let change = await live.inputChange(since: baseline)
+            let change = await live.inputChange(since: baseline, at: aim?.point)
             return try recordInput(Self.toolResult(body, change: change))
         } catch {
             if observing {
@@ -781,7 +920,8 @@ package final class SkydiveDesktopServer {
                 await binding.submit(
                     fields, text: keyboardInput.text, live: live,
                     valid: {
-                        isCurrent() && !Task.isCancelled && consumed == targetRevision && source == live.current?.id
+                        permit.allowsInput && isCurrent() && !Task.isCancelled && consumed == targetRevision
+                            && source == live.current?.id
                     })
             {
                 returnedAt = .now
@@ -866,6 +1006,9 @@ package final class SkydiveDesktopServer {
     /// Only a structured refusal certifies that the proposed input never ran.
     /// A transport timeout has no such proof. Leave the next decision to the planner.
     static func inputFailure(_ error: any Error, action: SkydiveAction) -> SkydiveOutcome {
+        if error is SkydiveInputPermit.Withdrawn {
+            return .retryableObservation("Speech changed before dispatch. No input was sent.")
+        }
         let batch = action.target == "desktop_batch"
         if action.target == "desktop_type", let typing = error as? MCPTypingFailure {
             switch typing {
@@ -901,7 +1044,7 @@ package final class SkydiveDesktopServer {
         let began = ContinuousClock.now
         let finish = client.willCall?("desktop_drag", nil)
         let result = await SkydiveGesturePlayer.play(
-            points, durationMS: paths.durationMS, window: window,
+            points, durationMS: paths.durationMS, window: window, permit: input,
             pointer: client.onPointer)
         returnedAt = .now
         let elapsed = Int((ContinuousClock.now - began) / .milliseconds(1))

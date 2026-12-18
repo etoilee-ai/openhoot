@@ -130,6 +130,12 @@ final class SkydivePerception {
         Set(labels.compactMap { words.contains($0.0) ? $0.1 : nil }).sorted()
     }
 
+    func namesControl(_ prefix: String) -> Bool {
+        guard !prefix.isEmpty, current != nil else { return false }
+        let words = Self.normalize(prefix)
+        return labels.contains { words.contains($0.0) }
+    }
+
     func consumeMatches(for request: String) -> [String] {
         defer { prepared = nil }
         guard current != nil, !labels.isEmpty else { return [] }

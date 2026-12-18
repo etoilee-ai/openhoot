@@ -133,7 +133,73 @@ struct SkydiveFrameChange: Sendable {
         return areas.prefix(4).map(\.text).joined(separator: ",")
     }
 
-    func difference(from previous: Self?) -> String? {
+    /// Count changed tiles near the intended screen point, independently of
+    /// distant motion. A single blinking caret or badge isn't enough to retire
+    /// a target. A changed neighborhood still says nothing about goal success.
+    func nearbyChanges(from previous: Self, at point: CGPoint) -> Int? {
+        guard window == previous.window, region == previous.region, region.contains(point) else { return nil }
+        let x = Int((point.x - region.minX) * CGFloat(columns) / region.width)
+        let y = Int((point.y - region.minY) * CGFloat(rows) / region.height)
+        var count = 0
+        for row in max(0, y - 1)...min(rows - 1, y + 1) {
+            for column in max(0, x - 1)...min(columns - 1, x + 1) {
+                let index = row * columns + column
+                if hashes[index] != previous.hashes[index] { count += 1 }
+            }
+        }
+        return count
+    }
+
+    /// The caret alone cannot account for changes across a newly inserted line.
+    func spansNewText(from previous: Self, in line: CGRect) -> Bool {
+        guard window == previous.window, region == previous.region, !line.isEmpty, region.contains(line) else {
+            return false
+        }
+        let width = region.width / CGFloat(columns)
+        let height = region.height / CGFloat(rows)
+        var first: Int?
+        for column in 0..<columns {
+            let x = region.minX + CGFloat(column) * width
+            guard x < line.maxX, x + width > line.minX else { continue }
+            for row in 0..<rows {
+                let y = region.minY + CGFloat(row) * height
+                guard y < line.maxY, y + height > line.minY else { continue }
+                let index = row * columns + column
+                guard hashes[index] != previous.hashes[index] else { continue }
+                if let first, column - first >= 2, CGFloat(column - first) * width >= line.width * 0.5 { return true }
+                first = first ?? column
+                break
+            }
+        }
+        return false
+    }
+
+    /// Report only changes inside the visible workspace. Exclude boundary tiles
+    /// and masked overlays, and ignore a single blinking caret or badge.
+    func changedArea(from previous: Self, inside visible: CGRect, masks: [CGRect]) -> CGRect? {
+        guard window == previous.window, region == previous.region, region.contains(visible) else { return nil }
+        let width = region.width / CGFloat(columns)
+        let height = region.height / CGFloat(rows)
+        var changed = CGRect.null
+        var count = 0
+        for index in hashes.indices where hashes[index] != previous.hashes[index] {
+            let box = CGRect(
+                x: region.minX + CGFloat(index % columns) * width,
+                y: region.minY + CGFloat(index / columns) * height, width: width, height: height)
+            guard visible.contains(box.integral), !masks.contains(where: { $0.intersects(box.integral) }) else {
+                continue
+            }
+            changed = changed.union(box)
+            count += 1
+        }
+        return count > 1 ? changed.integral : nil
+    }
+
+    func unchanged(from previous: Self) -> Bool {
+        window == previous.window && region == previous.region && hashes == previous.hashes
+    }
+
+    func difference(from previous: Self?, at point: CGPoint? = nil) -> String? {
         guard let previous, window == previous.window, region == previous.region else { return nil }
         let width = region.width / CGFloat(columns)
         let height = region.height / CGFloat(rows)
@@ -175,7 +241,12 @@ struct SkydiveFrameChange: Sendable {
             let values = [box.minX, box.minY, box.width, box.height].map { String(Int($0)) }.joined(separator: ",")
             return "[\(values)] x\(item.count)"
         }
-        return "Changed tiles \(total)/\(hashes.count) in \(regions.count) regions, largest bounds and tile counts: "
+        let local =
+            point.flatMap { nearbyChanges(from: previous, at: $0) }.map {
+                $0 == 0 ? "Change only away from input target. " : "Change near input target. "
+            } ?? ""
+        return local
+            + "Changed tiles \(total)/\(hashes.count) in \(regions.count) regions, largest bounds and tile counts: "
             + list.joined(separator: ", ")
     }
 }

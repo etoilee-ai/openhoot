@@ -55,6 +55,7 @@ final class SkydiveSessionTests: XCTestCase {
         var advice: SkydiveAnticipation.Read?
         var predict: SkydiveDraft.Predictor?
         var queuedSnapshotAfter: String?
+        var settledInputs = [Bool]()
         var beforeAnswer: (@MainActor () async throws -> Void)?
         var partial: String?
         var starts = 0
@@ -115,11 +116,20 @@ final class SkydiveSessionTests: XCTestCase {
                         let args = try JSONSerialization.data(withJSONObject: object["arguments"] as Any)
                         let result = try await host(key, name, args)
                         self.hostFailures.append(result.failed)
-                        if let png = result.image {
+                        if let image = result.image {
+                            switch image {
+                            case .refusedKey:
+                                XCTAssertTrue(result.failed)
+                                XCTAssertEqual(name, "desktop_press")
+                            case .displacedClick:
+                                XCTAssertTrue(result.failed)
+                                XCTAssertEqual(name, "desktop_mouse_click")
+                            case .workspace: XCTAssertFalse(result.failed)
+                            }
                             let receipt = try JSONEncoder().encode([
                                 "call": key, "tool": name, "observation": result.text,
                             ])
-                            self.workspacePlans.append((String(decoding: receipt, as: UTF8.self), png))
+                            self.workspacePlans.append((String(decoding: receipt, as: UTF8.self), image.png))
                         } else {
                             self.plans.append((result.text, tools))
                         }
@@ -153,6 +163,7 @@ final class SkydiveSessionTests: XCTestCase {
             case .failed(_, _, let text): failed.append(text)
             case .transcribing(_, let epoch, let text): drafts.append((epoch, text))
             case .transcribed(_, _, let text): transcripts.append(text)
+            case .inputSettled(_, _, let changed): settledInputs.append(changed)
             case .speechMissed(_, let epoch): speechMisses.append(epoch)
             case .audioProgress(_, let epoch): processed.append(epoch)
             case .response(_, let turn, let text): responses.append((turn, text))
@@ -199,6 +210,7 @@ final class SkydiveSessionTests: XCTestCase {
          {"name":"desktop_set_value","description":"Set","inputSchema":{"type":"object","properties":{"value":{"type":"string"},"ref_id":{"type":"string"}},"required":["value","ref_id"]}},
          {"name":"desktop_maximize","description":"Maximize","inputSchema":{"type":"object","properties":{}}},
          {"name":"desktop_press","description":"Press","inputSchema":{"type":"object","properties":{"combo":{"type":"string"}},"required":["combo"]}},
+         {"name":"desktop_mouse_click","description":"Click point","inputSchema":{"type":"object","properties":{"xy":{"type":"string"}},"required":["xy"]}},
          {"name":"desktop_click","description":"Click","inputSchema":{"type":"object",
             "properties":{"ref_id":{"type":"string"}},"required":["ref_id"]}}]
         """.utf8)
@@ -249,6 +261,40 @@ final class SkydiveSessionTests: XCTestCase {
         try await until { scene.results.last == "Opened" }
         XCTAssertTrue(scene.busy.isEmpty)
         XCTAssertEqual(scene.calls.count, 7)
+    }
+
+    func testContinuousNarrationKeepsTheCurrentEditAndQueuesTheNextMaterial() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        scene.say("As I speak, organize a timeline")
+        let initial = try await scene.action(0)
+        session.receive(initial.reply(.verified("Ready")))
+        try await until { scene.results.count == 1 }
+
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@new:e1"}}"#, "Updated", "Added",
+        ]
+        scene.say("First event")
+        let read = try await scene.action(1)
+        scene.speech.onTokens([.init(text: "Second", isFinal: false)])
+        scene.say("Second event")
+        session.receive(read.reply(.verified("@new:e1 button Add")))
+        let edit = try await scene.action(2)
+        XCTAssertEqual(edit.action.target, "desktop_click")
+        scene.speech.onTokens([.init(text: "", isFinal: false, isSpeechBegan: true)])
+        scene.say("Third event")
+        XCTAssertEqual(scene.settledInputs, [false, false])
+        session.receive(edit.reply(.verified("ok")))
+        let check = try await scene.action(3)
+        session.receive(check.reply(.verified("Updated")))
+        let next = try await scene.action(4)
+        XCTAssertEqual(next.action.continuousID, initial.action.continuousID)
+        session.receive(next.reply(.verified("Ready")))
+        try await until { scene.results.last == "Added" }
+        let prompt = try XCTUnwrap(scene.plans.last?.prompt)
+        XCTAssertTrue(prompt.contains("Second event") && prompt.contains("Third event"))
+        XCTAssertTrue(scene.failed.isEmpty)
     }
 
     func testContinuousWorkDoesNotExecuteNarratedCommandsAfterFocusIsLost() async throws {
@@ -700,6 +746,79 @@ final class SkydiveSessionTests: XCTestCase {
         }
     }
 
+    func testDisplacedClickReturnsTheNewObservationWithoutReplayingTheClick() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let context = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
+        session.receive(.context(session.id, epoch: 0, value: context))
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_mouse_click","arguments":{"xy":"100,120"}}"#,
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#,
+            "Done",
+        ]
+        scene.say("Select the highlighted control")
+        let click = try await scene.action(0)
+        XCTAssertEqual(click.action.target, "desktop_mouse_click")
+        let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        let preview = SkydiveActionPreview(
+            png: png, context: context.id, window: 5, bounds: [30, 50, 400, 200])
+        session.receive(
+            .reply(
+                click.session, command: click.turn, call: click.id,
+                result: .displacedClick, preview: preview, recovery: nil))
+        let next = try await scene.action(1)
+        XCTAssertEqual(next.action.target, "desktop_snapshot")
+        XCTAssertNil(next.action.focusID)
+        XCTAssertEqual(scene.hostFailures, [true])
+        XCTAssertEqual(scene.workspacePlans.map(\.png), [png])
+        session.receive(next.reply(.verified("@c:e3 button Enable")))
+    }
+
+    func testRefusedKeyOnlySkipsControlReadWhenThePreviewCanBeShared() async throws {
+        for changedFocus in [false, true] {
+            let scene = Scene()
+            let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] }
+            let context = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
+            session.receive(.context(session.id, epoch: 0, value: context))
+            scene.planReplies = [
+                #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#,
+                #"ACTION {"tool":"desktop_press","arguments":{"combo":"cmd+f"}}"#,
+                #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#,
+                "Done",
+            ]
+            scene.say("Check the available controls")
+            session.receive(try await scene.action(0).reply(.verified("@a:e1 button Options")))
+            let key = try await scene.action(1)
+            let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+            let preview = SkydiveActionPreview(
+                png: png, context: context.id, window: 5, bounds: [30, 50, 400, 200],
+                inputContext: changedFocus ? UUID() : nil)
+            session.receive(
+                .reply(
+                    key.session, command: key.turn, call: key.id,
+                    result: .retryableObservation("PROCESS_FOCUS refused"),
+                    preview: preview, recovery: .refresh))
+            if changedFocus {
+                let read = try await scene.action(2)
+                XCTAssertEqual(read.action.arguments, SkydiveAction.receiptSnapshot)
+                XCTAssertEqual(read.action.focusID, context.id)
+                session.receive(read.reply(.verified("@b:e2 button Tools")))
+            }
+            let next = try await scene.action(changedFocus ? 3 : 2)
+            XCTAssertNil(next.action.focusID)
+            XCTAssertEqual(scene.hostFailures, [false, true])
+            XCTAssertEqual(scene.workspacePlans.map(\.png), changedFocus ? [] : [png])
+            let receipt = try XCTUnwrap(scene.workspacePlans.first?.receipt ?? scene.plans.last?.prompt)
+            XCTAssertTrue(receipt.contains("Not executed. PROCESS_FOCUS"))
+            XCTAssertEqual(receipt.contains("@b:e2"), changedFocus)
+            session.receive(next.reply(.verified("@c:e3 button Enable")))
+        }
+    }
+
     func testControlFeedbackReplacesReferencesWithoutReplayingARejectedInput() async throws {
         let scene = Scene()
         let session = try scene.start(catalog: controlsCatalog)
@@ -1143,6 +1262,30 @@ final class SkydiveSessionTests: XCTestCase {
         XCTAssertTrue(prompt.hasSuffix("打开第四个。"))
     }
 
+    func testFocusChangesWhileDecidingCannotRetargetKeys() async throws {
+        let scene = Scene()
+        let session = try scene.start(catalog: controlsCatalog)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let replacement = UUID()
+        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Editor")))
+        scene.beforeReady = { [weak session] in
+            guard let session else { return }
+            session.receive(.context(session.id, epoch: 0, value: .init(id: replacement, app: "Editor")))
+        }
+        let key = #"ACTION {"tool":"desktop_press","arguments":{"combo":"cmd+f"}}"#
+        scene.planReplies = [key, key, #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, key, "Done"]
+        scene.say("Search this document")
+        let read = try await scene.action(0)
+        XCTAssertEqual(scene.hostFailures, [true, true])
+        XCTAssertEqual(read.action.target, "desktop_snapshot")
+        session.receive(read.reply(.verified("Document")))
+        let fresh = try await scene.action(1)
+        XCTAssertEqual(fresh.action.target, "desktop_press")
+        let action = try JSONDecoder().decode(SkydiveAction.self, from: JSONEncoder().encode(fresh.action))
+        XCTAssertEqual(action.expectedSurface, replacement)
+    }
+
     func testVoiceOnsetHoldsOnlyWritesAndResumesAfterAnEmptyEndpoint() async throws {
         let scene = Scene()
         scene.beforeReady = { [weak scene] in
@@ -1160,6 +1303,7 @@ final class SkydiveSessionTests: XCTestCase {
         try await until { scene.hostFailures.count == 1 }
         XCTAssertEqual(scene.calls.count, 1)
         scene.speech.emit("<end>")
+        XCTAssertEqual(scene.settledInputs, [false])
         let input = try await scene.action(1)
         XCTAssertEqual(input.action.target, "desktop_launch")
         session.receive(input.reply(.verified("Ready")))
@@ -1186,6 +1330,7 @@ final class SkydiveSessionTests: XCTestCase {
         try await until { scene.planReplies.count == 2 }
         XCTAssertTrue(scene.calls.isEmpty)
         scene.say("不不，改成另外一个。")
+        XCTAssertEqual(scene.settledInputs, [true])
         try await until { !scene.results.isEmpty || !scene.failed.isEmpty }
         XCTAssertEqual(accepted, ["不不，改成另外一个。"])
         XCTAssertEqual(scene.hostFailures, [true])
@@ -1482,6 +1627,37 @@ final class SkydiveSessionTests: XCTestCase {
         XCTAssertTrue(prompt.contains("Enable the header") && prompt.contains("desktop_click"))
         XCTAssertTrue(prompt.contains("Header checked"))
         XCTAssertFalse(prompt.contains("Tentative speech") || prompt.contains("@s:e1 checkbox Header"))
+    }
+
+    func testStableTargetStartsReadOnlyPlanningOnTheAudioClockButCannotAuthorizeAChangedFinal() async throws {
+        let scene = Scene()
+        scene.observe = { _, _ in #"{"description":"Panel"}"# }
+        var proposals = [String]()
+        scene.predict = { input in
+            proposals.append(input)
+            return SkydiveProposal(name: "desktop_click", arguments: Data(#"{"ref_id":"s:e1"}"#.utf8))
+        }
+        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let surface = SkydiveScreenContext(
+            id: UUID(), app: "Sample", focus: "group", controls: ["Header"], controlRoles: ["checkbox"])
+        session.receive(.context(session.id, epoch: 0, value: surface))
+        scene.speech.onTokens([.init(text: "Enable the header in", isFinal: false, endMS: 480)])
+        let read = try XCTUnwrap(scene.preparations.first)
+        session.receive(.preparedControls(session.id, epoch: 0, command: read.command, text: "@s:e1 checkbox Header"))
+        scene.speech.onTokens([.init(text: "Enable the header in this", isFinal: false, endMS: 500)])
+        XCTAssertFalse(scene.parallel.contains { $0.kind == .prediction })
+        scene.speech.onTokens([.init(text: "Enable the header in this panel", isFinal: false, endMS: 840)])
+        XCTAssertEqual(scene.parallel.filter { $0.kind == .prediction }.map(\.state), [.started])
+        try await until { !proposals.isEmpty }
+        XCTAssertTrue(proposals[0].hasSuffix("Enable the header in this panel"))
+        XCTAssertTrue(scene.calls.isEmpty && scene.plans.isEmpty)
+        scene.planReplies = ["Ready"]
+        scene.say("Disable the header in this panel")
+        try await until { !scene.plans.isEmpty }
+        XCTAssertTrue(scene.calls.isEmpty)
+        XCTAssertEqual(scene.parallel.last { $0.kind == .prediction }?.state, .discarded)
     }
 
     func testPauseCanPrecedeControlReadButNeverSurvivesARevision() async throws {
@@ -2032,20 +2208,26 @@ final class SkydiveSessionTests: XCTestCase {
         scene.planReplies = [
             #"TOOL native-\#(UUID()) {"tool":"desktop_click","arguments":{"ref_id":"@e5"}}"#,
             #"TOOL native-\#(UUID()) {"tool":"desktop_click","arguments":{"ref_id":"@e6"}}"#,
+            #"TOOL native-\#(UUID()) {"tool":"desktop_click","arguments":{"ref_id":"@e7"}}"#,
             "Done",
         ]
-        scene.say("Select both controls.")
-        for (index, offset) in [-22, 13].enumerated() {
+        scene.say("Select all three controls.")
+        for (index, offset) in [-22, -17, 13].enumerated() {
             let call = try await scene.action(index)
             let frame = SkydiveActionPreview(
                 png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: focus, window: 5,
-                bounds: [30, 50, 400, 200], captureOffsetMS: offset)
+                bounds: [30, 50, 400, 200], captureOffsetMS: offset,
+                unchangedAfterReturn: index == 1 ? true : nil)
             session.receive(
                 .reply(call.session, command: call.turn, call: call.id, result: .delivered("ok"), preview: frame))
         }
         try await until { scene.results == ["Done"] }
-        XCTAssertEqual(scene.workspacePlans.count, 2)
+        XCTAssertEqual(scene.workspacePlans.count, 3)
         XCTAssertTrue(scene.workspacePlans.first?.receipt.contains("22 ms before tool return") == true)
+        let confirmed = try XCTUnwrap(scene.workspacePlans.dropFirst().first?.receipt)
+        XCTAssertTrue(confirmed.contains("17 ms before tool return"))
+        XCTAssertTrue(confirmed.contains("unchanged pixels after return"))
+        XCTAssertFalse(confirmed.contains("may be partial"))
         XCTAssertTrue(scene.workspacePlans.last?.receipt.contains("13 ms after tool return") == true)
     }
 

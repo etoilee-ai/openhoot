@@ -20,9 +20,26 @@ final class SkydiveFramePreparation {
 
     private var last: Key?
     private var worker: Task<Void, Never>?
+    private var wake: Task<Void, Never>?
     private var ticket: UUID?
     private var next = ContinuousClock.now
     var ready: Bool { worker == nil && .now >= next }
+
+    /// A frame can arrive while the encoder is busy or throttled. Re-sample
+    /// the stream once when it is free instead of queuing frames or waiting
+    /// for another AX poll to notice the last change.
+    func whenReady(_ sample: @escaping @MainActor () -> Void) {
+        guard !ready else { return sample() }
+        guard wake == nil else { return }
+        wake = Task { [weak self, worker, next] in
+            await worker?.value
+            guard !Task.isCancelled else { return }
+            do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            wake = nil
+            sample()
+        }
+    }
 
     func submit(
         _ frame: SkydiveLiveFrames.Frame, context: UUID,
@@ -49,6 +66,8 @@ final class SkydiveFramePreparation {
     }
 
     func reset() {
+        wake?.cancel()
+        wake = nil
         worker?.cancel()
         worker = nil
         last = nil

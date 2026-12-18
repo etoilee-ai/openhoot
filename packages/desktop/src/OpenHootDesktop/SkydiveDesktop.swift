@@ -11,17 +11,26 @@ package enum SkydiveDesktop {
 
     package static func perform(
         _ action: SkydiveAction, server: SkydiveDesktopServer,
-        workspace: Workspace? = nil, isCurrent: CurrentTurn
+        workspace: Workspace? = nil, permit: SkydiveInputPermit? = nil, isCurrent: CurrentTurn
     ) async -> SkydiveOutcome {
         let target = action.target
         guard !Task.isCancelled, isCurrent(), !target.isEmpty, !target.utf8.contains(0), target.count <= 4096 else {
             return .blocked(L10n.text("无效请求", "Invalid request."))
         }
+        let input = permit ?? server.input
+        let writes = !action.isObservation
+        if writes {
+            guard await input.wait(), isCurrent(), input === server.input,
+                action.expectedSurface == nil || action.expectedSurface == server.live.current?.id
+            else { return .retryableObservation("Speech or foreground changed. No input dispatched.") }
+        }
         if let focus = action.focusID, !(await server.live.matches(focus)) {
             if target == "desktop_snapshot" { return .blocked("Focus changed. Observation skipped.") }
             return .blocked(L10n.text("输入位置已变，请重新说要输入的内容", "Focus changed. Please repeat the typing request."))
         }
-        return await server.perform(action, workspace: workspace, isCurrent: isCurrent)
+        return await server.perform(action, workspace: workspace) {
+            isCurrent() && (!writes || input === server.input)
+        }
     }
 
     /// AppKit can publish the new frontmost process after MCP has returned. Never repeat the launch.

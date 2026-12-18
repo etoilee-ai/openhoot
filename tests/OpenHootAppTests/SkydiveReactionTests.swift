@@ -9,6 +9,29 @@ import Testing
 /// No screen capture, cross-process AX calls, physical input, model inference or network.
 @MainActor
 struct SkydiveReactionTests {
+    @Test func openingReadExpiresWithItsSceneWindowOrControlGeometry() throws {
+        let window = SkydiveLiveFrames.Window(pid: 1, id: 1, bounds: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let surface = SkydiveScreenContext(
+            id: UUID(), app: "Editor", focus: "toolbar", controls: ["Save"], controlCenters: ["60,40"])
+        let data = Data(
+            """
+            {"command":"snapshot","ok":true,"data":{"snapshot_id":"off","window":{"id":"w-1"},"complete":true,
+              "tree":{"role":"window","children":[{"name":"Save","role":"button","ref_id":"@off:e1",
+              "bounds":{"x":10,"y":20,"width":100,"height":40}}]}}}
+            """.utf8)
+        let controls = try SkydiveMCPControls(data, command: "snapshot", pid: 1, frontWindow: window, forPlan: true)
+        let page = SkydiveOpeningView(surface: surface, window: window, revision: 2, started: .now, controls: controls)
+        #expect(page.matches(window: window, surface: surface, revision: 2))
+        #expect(!page.matches(window: window, surface: surface, revision: 3))
+        #expect(!page.matches(window: window, surface: surface, revision: 2, now: page.started + .seconds(4)))
+        let other = SkydiveLiveFrames.Window(pid: 1, id: 7, bounds: window.bounds)
+        #expect(!page.matches(window: other, surface: surface, revision: 2))
+        let moved = SkydiveScreenContext(
+            id: surface.id, app: surface.app, focus: surface.focus, controls: surface.controls,
+            controlCenters: ["160,40"])
+        #expect(!page.matches(window: window, surface: moved, revision: 2))
+    }
+
     private enum Path: String, CaseIterable {
         case knownPosition, localTree, simulatedPlanner
     }

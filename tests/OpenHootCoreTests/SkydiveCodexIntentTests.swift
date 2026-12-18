@@ -354,14 +354,43 @@ final class SkydiveCodexIntentTests: XCTestCase {
 
     private func nativeCall(
         _ id: Int, key: String, name: String = "desktop_launch", thread: String = "test", turn: String = "run0",
-        app: String = "Sample"
+        app: String = "Sample", arguments: [String: Any]? = nil
     ) throws -> String {
         try jsonText([
             "id": id, "method": "item/tool/call",
             "params": [
-                "threadId": thread, "turnId": turn, "callId": key, "tool": name, "arguments": ["app": app],
+                "threadId": thread, "turnId": turn, "callId": key, "tool": name, "arguments": arguments ?? ["app": app],
             ] as [String: Any],
         ])
+    }
+
+    func testPredictionStandbyIsEmptySingleUseAndDoesNotStartExtraInference() async throws {
+        let tools = try SkydiveTools(catalog: catalog)
+        func opened(_ request: Int, _ id: String) -> String {
+            #"{"id":\#(request),"result":{"thread":{"id":"\#(id)"},"model":"gpt-6.1-terra","approvalPolicy":"never","sandbox":{"type":"readOnly"},"reasoningEffort":"low","serviceTier":"fast"}}"#
+        }
+        let began = #"{"method":"turn/started","params":{"threadId":"draft","turn":{"id":"guess"}}}"#
+        let proposal = try nativeCall(71, key: "a", thread: "draft", turn: "guess")
+        let (result, calls) = try await exchange(
+            "Final request", tools: tools,
+            beforeMainReplies: [[opened(6, "draft")], [began, proposal], [], [], [opened(10, "standby")]],
+            beforeMain: { client in
+                client.prepareSkydivePrediction()
+                await client.prepareSkydivePrediction()?.value
+                XCTAssertNil(client.prepareSkydivePrediction())
+                let suggestion = try await client.proposeSkydive("Partial speech")
+                XCTAssertEqual(suggestion?.name, "desktop_launch")
+                await client.prepareSkydivePrediction()?.value
+                XCTAssertNil(client.prepareSkydivePrediction())
+                XCTAssertFalse(client.hasPlanningHistory)
+            })
+        _ = try result.get()
+        let threads = calls.filter { $0["method"] as? String == "thread/start" }
+        XCTAssertEqual(threads.count, 3)
+        let turns = calls.filter { $0["method"] as? String == "turn/start" }
+        XCTAssertEqual(
+            turns.compactMap { ($0["params"] as? [String: Any])?["threadId"] as? String }, ["draft", "test"])
+        XCTAssertFalse(calls.contains { $0["result"] != nil })
     }
 
     func testProposalReturnsAnUnexecutedCallAndKeepsDraftOutOfMainHistory() async throws {
@@ -542,6 +571,40 @@ final class SkydiveCodexIntentTests: XCTestCase {
             }, ["Observed Sample", "Observed Other"])
     }
 
+    func testOnlySimultaneousIdenticalSnapshotsShareTheirDesktopRead() async throws {
+        let tools = try SkydiveTools(
+            catalog: Data(
+                #"[{"name":"desktop_snapshot","description":"Read","inputSchema":{"type":"object","properties":{"include_bounds":{"type":"boolean"}}}}]"#
+                    .utf8))
+        let duplicate = try nativeCall(72, key: "b", name: "desktop_snapshot", arguments: [:])
+        let changed = try nativeCall(73, key: "c", name: "desktop_snapshot", arguments: ["include_bounds": true])
+        let initial = try nativeCall(71, key: "a", name: "desktop_snapshot", arguments: [:])
+        let fresh = try nativeCall(74, key: "d", name: "desktop_snapshot", arguments: [:])
+        var reads = 0
+        let (result, calls) = try await exchange(
+            "Inspect", tools: tools, callbacks: [[started, initial, duplicate, changed], [], [], [fresh]],
+            beforeMain: { client in
+                client.desktopHost = { [weak client] token, name, _ in
+                    XCTAssertEqual(name, "desktop_snapshot")
+                    reads += 1
+                    if reads == 1 {
+                        let limit = ContinuousClock.now + .milliseconds(300)
+                        while client?.hasQueuedSnapshot(after: token) != true && ContinuousClock.now < limit {
+                            await Task.yield()
+                        }
+                    }
+                    return ("view-\(reads)", nil, false)
+                }
+            })
+        _ = try result.get()
+        let replies = calls.filter { $0["result"] != nil }
+        XCTAssertEqual(replies.compactMap { $0["id"] as? Int }, [71, 72, 73, 74])
+        XCTAssertEqual(
+            replies.compactMap {
+                (($0["result"] as? [String: Any])?["contentItems"] as? [[String: String]])?.first?["text"]
+            }, ["view-1", "view-1", "view-2", "view-3"])
+    }
+
     func testOnlyTheMatchingSuccessfulScreenshotCanReturnOneWorkspaceImage() throws {
         let schema = Data(
             #"[{"name":"desktop_screenshot","description":"Capture","inputSchema":{"type":"object","properties":{"app":{"type":"string"}}}}]"#
@@ -557,7 +620,8 @@ final class SkydiveCodexIntentTests: XCTestCase {
             try bridge.receive(jsonObject(Data(frame.utf8)), thread: "test", turn: "run0")
             let token = try XCTUnwrap(bridge.waiting?.token)
             func resume(_ id: String, _ tool: String, _ image: Data, failed: Bool = false) throws -> [String: Any] {
-                try bridge.resume(token: id, name: tool, value: "Current view", failed: failed, workspace: image)
+                try bridge.resume(
+                    token: id, name: tool, value: "Current view", failed: failed, workspace: .workspace(image))
             }
             if name == "desktop_launch" {
                 XCTAssertThrowsError(try resume(token, name, png))
@@ -584,6 +648,34 @@ final class SkydiveCodexIntentTests: XCTestCase {
             XCTAssertNil(bridge.waiting)
             XCTAssertThrowsError(try resume(token, name, png))
         }
+    }
+
+    func testRefusedKeyCanReturnCurrentImageWithoutReportingSuccess() throws {
+        let schema = Data(
+            """
+            [{"name":"desktop_press","description":"Press","inputSchema":{"type":"object",
+            "properties":{"combo":{"type":"string"}},"required":["combo"]}}]
+            """.utf8)
+        var bridge = try SkydiveNativeTools(SkydiveTools(catalog: schema).plannerDefinitions)
+        let frame = try nativeCall(72, key: "request", name: "desktop_press", arguments: ["combo": "cmd+f"])
+        try bridge.receive(jsonObject(Data(frame.utf8)), thread: "test", turn: "run0")
+        let call = try XCTUnwrap(bridge.waiting)
+        let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        func resume(_ image: SkydiveHostImage, failed: Bool = true) throws -> [String: Any] {
+            try bridge.resume(
+                token: call.token, name: call.name, value: "Not executed. PROCESS_FOCUS refused",
+                failed: failed, workspace: image)
+        }
+        XCTAssertThrowsError(try resume(.workspace(png)))
+        XCTAssertThrowsError(try resume(.refusedKey(png), failed: false))
+        XCTAssertThrowsError(try resume(.refusedKey(Data())))
+        XCTAssertThrowsError(try resume(.displacedClick(png)))
+        let reply = try resume(.refusedKey(png))
+        let body = try XCTUnwrap(reply["result"] as? [String: Any])
+        XCTAssertEqual(body["success"] as? Bool, false)
+        let items = try XCTUnwrap(body["contentItems"] as? [[String: String]])
+        XCTAssertEqual(items.compactMap { $0["type"] }, ["inputText", "inputImage"])
+        XCTAssertNil(bridge.waiting)
     }
 
     func testUnknownAndStaleNativeRequestsNeverReachHost() async throws {
@@ -842,7 +934,7 @@ final class SkydiveCodexIntentTests: XCTestCase {
                     options: options, instructions: instructions, definitions: tools.plannerDefinitions)
             }
             try await beforeMain?(client)
-            if !callbacks.isEmpty {
+            if !callbacks.isEmpty, client.desktopHost == nil {
                 client.desktopHost = { token, name, data in
                     XCTAssertTrue(token.hasPrefix("native-"))
                     XCTAssertEqual(name, "desktop_launch")

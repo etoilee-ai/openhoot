@@ -31,14 +31,3 @@ struct SkydiveScreenshotTransfer {
         return png.count == total ? .complete(png) : .incomplete
     }
 }
-
-extension SkydiveAction {
-    var isScreenshot: Bool { target == "desktop_screenshot" }
-
-    var savesScreenshot: Bool {
-        guard isScreenshot, let arguments,
-            let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
-        else { return false }
-        return fields["output_path"] != nil
-    }
-}

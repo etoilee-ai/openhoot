@@ -21,7 +21,7 @@ struct SkydiveNativeTools {
 
         static let schema = """
             {"type":"object","properties":{
-              "state":{"type":"string","enum":["completed","inProgress","blocked","waitingForSpeech","unrelated"],"description":"Complete only verified goals. Keep acting on gaps or failed attempts. Yield new evidence as inProgress. Block only if no permitted route remains."},
+              "state":{"type":"string","enum":["completed","inProgress","blocked","waitingForSpeech","unrelated"],"description":"Complete only verified goals. Keep acting on gaps or failed attempts in this turn. Block only if no permitted route remains."},
               "barrier":{"type":"string","enum":["clear","access","missingInput","uncertainEffect","exhausted"],"description":"Default clear, including reversible uncertainty. access = permission denied, missingInput = essential information absent, uncertainEffect = irreversible replay risk, exhausted = approach spent."},
               "remaining":{"type":"string","description":"Unmet or unverified requirements after corrections, in the user's language. Empty if none."},
               "message":{"type":"string","description":"Brief verified result and requested facts, progress or specific blocker ruling out alternatives. Use the user's language. Otherwise empty."}
@@ -75,6 +75,17 @@ struct SkydiveNativeTools {
             let options = try? JSONSerialization.jsonObject(with: next.arguments) as? [String: Any]
         else { return false }
         return options.keys.allSatisfy { $0 == "include_bounds" || $0 == "timeout_ms" }
+    }
+
+    /// Only coalesce a duplicate already waiting for this same in-flight read.
+    /// A new request after a reply, a target change or an intervening action
+    /// requires a separate observation and a new set of references.
+    func concurrentSnapshot(after token: String) -> String? {
+        guard let waiting, waiting.name == "desktop_snapshot", !waiting.superseded,
+            let next = queued.first, waiting.arguments == next.arguments,
+            hasQueuedSnapshot(after: token)
+        else { return nil }
+        return next.token
     }
 
     struct Call {
@@ -155,19 +166,25 @@ struct SkydiveNativeTools {
         return "data:image/png;base64," + png.base64EncodedString()
     }
 
-    mutating func resume(token: String, name: String, value: String, failed: Bool, workspace: Data?) throws -> [String:
-        Any]
-    {
+    mutating func resume(
+        token: String, name: String, value: String, failed: Bool, workspace: SkydiveHostImage?
+    ) throws -> [String: Any] {
         guard let call = waiting, call.token == token, call.name == name, value.utf8.count <= 64 * 1024
         else { throw SkydiveCodexIssue.isolation }
         var content = [["type": "inputText", "text": value]]
         if let workspace {
-            guard
-                call.name == "desktop_screenshot"
-                    || SkydiveAction(target: call.name, arguments: call.arguments).supportsPreview,
-                !failed
-            else { throw SkydiveCodexIssue.isolation }
-            content.append(["type": "inputImage", "imageUrl": try Self.workspaceURL(workspace)])
+            switch workspace {
+            case .workspace:
+                guard !failed,
+                    call.name == "desktop_screenshot"
+                        || SkydiveAction(target: call.name, arguments: call.arguments).supportsPreview
+                else { throw SkydiveCodexIssue.isolation }
+            case .refusedKey:
+                guard failed, call.name == "desktop_press" else { throw SkydiveCodexIssue.isolation }
+            case .displacedClick:
+                guard failed, call.name == "desktop_mouse_click" else { throw SkydiveCodexIssue.isolation }
+            }
+            content.append(["type": "inputImage", "imageUrl": try Self.workspaceURL(workspace.png)])
         }
         waiting = queued.isEmpty ? nil : queued.removeFirst()
         let result: [String: Any] = ["success": !failed, "contentItems": content]

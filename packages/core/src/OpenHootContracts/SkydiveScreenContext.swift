@@ -11,6 +11,30 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
     package let controls: [String]
     /// Optional on older peers. Each role corresponds to one nearby label.
     package let controlRoles: [String]?
+    /// Integer desktop point strings aligned with controls. Nil marks an
+    /// ambiguous, obscured or unmeasured center. Never persist these hints.
+    package let controlCenters: [String?]?
+    /// Local stream change, in screen points. A change is not proof of success.
+    package struct Change: Codable, Sendable, Equatable {
+        package let id: UUID
+        package let x: Int32
+        package let y: Int32
+        package let width: Int32
+        package let height: Int32
+
+        package init?(bounds: CGRect) {
+            guard let x = Int32(exactly: bounds.origin.x), let y = Int32(exactly: bounds.origin.y),
+                let width = Int32(exactly: bounds.size.width), let height = Int32(exactly: bounds.size.height),
+                width > 0, height > 0
+            else { return nil }
+            id = UUID()
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
+    package let change: Change?
     /// Local learning metadata, independent of the labels shown to the planner.
     package let knowledge: SkydiveSurfaceInfo?
 
@@ -18,17 +42,20 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
         guard knowledge != nil else { return self }
         return Self(
             id: id, app: app, bundle: bundle, title: title, focus: focus, controls: controls,
-            controlRoles: controlRoles, appVersion: appVersion)
+            controlRoles: controlRoles, controlCenters: controlCenters, change: change, appVersion: appVersion)
     }
 
+    /// A pixel delta supersedes visual evidence independently of AX controls.
     /// Late menu and visual discovery can enrich the same view while a control read
     /// is in flight. Never treat a replacement, removal or new native target as enrichment.
     package func preservesPreparedTargets(from previous: Self?) -> Bool {
         guard let previous else { return false }
-        if self == previous { return true }
         guard id == previous.id, app == previous.app, bundle == previous.bundle, appVersion == previous.appVersion,
             title == previous.title, focus == previous.focus, controls == previous.controls,
-            controlRoles == previous.controlRoles, let old = previous.knowledge, let new = knowledge,
+            controlRoles == previous.controlRoles, controlCenters == previous.controlCenters
+        else { return false }
+        if knowledge == previous.knowledge { return true }
+        guard let old = previous.knowledge, let new = knowledge,
             let window = old.windowID, window == new.windowID, old.scope == new.scope,
             old.name == new.name, old.kind == new.kind, old.page == new.page, old.revision == new.revision,
             !old.transient, !new.transient, old.demonstration == nil, new.demonstration == nil,
@@ -52,7 +79,8 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
 
     package init(
         id: UUID, app: String, bundle: String? = nil, title: String? = nil, focus: String? = nil,
-        controls: [String] = [], controlRoles: [String]? = nil, appVersion: String? = nil,
+        controls: [String] = [], controlRoles: [String]? = nil, controlCenters: [String?]? = nil, change: Change? = nil,
+        appVersion: String? = nil,
         knowledge: SkydiveSurfaceInfo? = nil
     ) {
         self.id = id
@@ -62,7 +90,14 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
         self.title = title.map { String($0.prefix(96)) }
         self.focus = focus.map { String($0.prefix(96)) }
         self.knowledge = knowledge
+        self.change = change
         self.controls = controls.prefix(10).map { String($0.prefix(48)) }
+        self.controlCenters = controlCenters.flatMap { points in
+            guard points.count == controls.count, points.contains(where: { $0 != nil }),
+                points.compactMap({ $0 }).allSatisfy({ $0.wholeMatch(of: #/-?[0-9]{1,7},-?[0-9]{1,7}/#) != nil })
+            else { return nil }
+            return Array(points.prefix(10))
+        }
         self.controlRoles = controlRoles.flatMap { roles in
             roles.count == controls.count ? Array(roles.prefix(10)) : nil
         }

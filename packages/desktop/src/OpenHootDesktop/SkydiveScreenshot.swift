@@ -305,7 +305,8 @@ final class SkydiveScreenshot {
 
     func perform(
         _ fields: [String: Any], isCurrent: SkydiveDesktop.CurrentTurn, temporaryRoot: @MainActor () throws -> URL,
-        samples: SkydiveLayout.Samples? = nil, stream: LiveRead? = nil, call: Call
+        samples: SkydiveLayout.Samples? = nil, stream: LiveRead? = nil, writePermit: SkydiveInputPermit? = nil,
+        call: Call
     ) async -> SkydiveOutcome {
         let blocked = SkydiveOutcome.blocked(
             L10n.text("截屏目标已变化或不明确，请重新指定。", "Select the intended screenshot target again."))
@@ -462,7 +463,11 @@ final class SkydiveScreenshot {
                 }
                 return .screenshot(png)
             }
-            try await destination.save(png)
+            if let writePermit {
+                guard await writePermit.wait() else { return blocked }
+                try await verify()
+            }
+            try await destination.save(png, permit: writePermit)
             guard !Task.isCancelled, isCurrent(), attempt == id else { return blocked }
             return .verified(L10n.text("已保存截屏", "Screenshot saved") + "\n" + destination.url.path)
         } catch Failure.permission {
@@ -555,7 +560,7 @@ private final class ScreenshotDestination: Sendable {
         return fstatat(directory, url.lastPathComponent, &now, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT
     }
 
-    @concurrent func save(_ png: Data) async throws {
+    @concurrent func save(_ png: Data, permit: SkydiveInputPermit?) async throws {
         try Task.checkCancellation()
         guard unchanged() else { throw CocoaError(.fileWriteFileExists) }
         let staging = ".openhoot-\(UUID()).tmp"
@@ -566,6 +571,7 @@ private final class ScreenshotDestination: Sendable {
         try file.write(contentsOf: png)
         try file.close()
         try Task.checkCancellation()
+        guard permit?.allowsInput != false else { throw CancellationError() }
         guard unchanged(), renameatx_np(directory, staging, directory, url.lastPathComponent, UInt32(RENAME_EXCL)) == 0
         else { throw CocoaError(.fileWriteFileExists) }
     }

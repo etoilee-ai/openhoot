@@ -6,6 +6,10 @@ import OpenHootContracts
 @MainActor
 package final class SkydiveLiveObserver {
     private let frames = SkydiveLiveFrames()
+    /// Invalidate speculative targets on real changes, not idle heartbeats.
+    private(set) var sceneRevision: UInt64 = 0
+    private var change: SkydiveScreenContext.Change?
+    private var published: (id: String, sample: InputBaseline)?
     private var monitor: Task<Void, Never>?
     private var activation: NSObjectProtocol?
     private var pause: Task<Void, Never>?
@@ -15,6 +19,7 @@ package final class SkydiveLiveObserver {
     private var nextCatalog = ContinuousClock.Instant.now
     private var focus: SkydiveFocusContext.Info?
     private var world: SkydiveWorldState?
+    private var commandRevision = UUID()
     private var interfaceChanged = false
     private var appVersion: String?
     package var learningEnabled = false {
@@ -38,6 +43,8 @@ package final class SkydiveLiveObserver {
     package var commandActive = false {
         didSet {
             guard oldValue != commandActive else { return }
+            commandRevision = UUID()
+            change = nil
             if commandActive {
                 pause?.cancel()
                 prepareFrame()
@@ -92,6 +99,7 @@ package final class SkydiveLiveObserver {
         let controls: [String]
         let sampled: ContinuousClock.Instant
         var roles: [String]?
+        var centers: [String?]?
 
         func fresh(for id: UUID, now: ContinuousClock.Instant = .now) -> Bool {
             context == id && now - sampled < .milliseconds(1400)
@@ -111,7 +119,12 @@ package final class SkydiveLiveObserver {
         self.visual = visual
         self.preparePreviews = visual && preparePreviews
         self.shareNativeWindow = self.preparePreviews && shareNativeWindow
-        if self.preparePreviews { frames.onChange = { [weak self] in self?.prepareFrame() } }
+        if visual {
+            frames.onChange = { [weak self] in
+                self?.sceneRevision &+= 1
+                self?.prepareFrame()
+            }
+        }
         var heartbeat = ContinuousClock.now
         let publish = { [weak self] in
             guard let self else { return }
@@ -184,7 +197,7 @@ package final class SkydiveLiveObserver {
 
     private func invalidateFocus(wake: Bool) {
         guard monitor != nil else { return }
-        update(nil)
+        update(nil, invalidating: true)
         frames.stop()
         refresh?()
         if wake { pause?.cancel() }
@@ -211,7 +224,9 @@ package final class SkydiveLiveObserver {
             // The scan revalidated the new field on the very same window.
             // Publish the new focus directly, without a spurious nil in between.
             update(sample)
-            nearby = Nearby(context: contextID, controls: sample.controls, sampled: .now, roles: sample.controlRoles)
+            nearby = Nearby(
+                context: contextID, controls: sample.controls, sampled: .now, roles: sample.controlRoles,
+                centers: sample.controlCenters)
             refresh?()
             discover(sample)
         }
@@ -395,7 +410,7 @@ package final class SkydiveLiveObserver {
         monitor?.cancel()
         monitor = nil
         refresh = nil
-        update(nil)
+        update(nil, invalidating: true)
         current = nil
         frames.onChange = nil
         frames.stop()
@@ -405,7 +420,7 @@ package final class SkydiveLiveObserver {
         shareNativeWindow = false
     }
 
-    private func update(_ info: SkydiveFocusContext.Info?) {
+    private func update(_ info: SkydiveFocusContext.Info?, invalidating: Bool = false) {
         let safe = info?.secure == false ? info : nil
         let pid = safe?.anchor == nil ? nil : safe?.pid
         if world?.pid != pid {
@@ -413,7 +428,9 @@ package final class SkydiveLiveObserver {
             interfaceChanged = false
             world = pid.map { pid in
                 SkydiveWorldState(pid: pid) { [weak self] in
-                    guard let self, world?.pid == pid, !interfaceChanged else { return }
+                    guard let self, world?.pid == pid else { return }
+                    sceneRevision &+= 1
+                    guard !interfaceChanged else { return }
                     interfaceChanged = true
                     pause?.cancel()
                 }
@@ -447,6 +464,7 @@ package final class SkydiveLiveObserver {
             focus = safe
             return
         }
+        if invalidating || focus != nil || safe != nil { sceneRevision &+= 1 }
         let sameWindow = focus?.window.flatMap { old in safe?.window.map { CFEqual(old, $0) } } == true
         if !sameWindow {
             windowScope = UUID()
@@ -507,34 +525,61 @@ package final class SkydiveLiveObserver {
         }
     }
 
-    /// A draft can pay the cost of locating and encoding a document, but cannot
-    /// publish pixels, assign a pointer target or trigger a new capture.
+    /// Local preparation never publishes pixels, assigns a pointer target or
+    /// triggers a capture. Both the image and its visibility scope must match.
     struct PreparedFrame {
+        enum Scope: Equatable {
+            case document(SkydiveWorkspaceImage.Area)
+            case native(SkydiveWindowOverlay)
+
+            var masks: [CGRect] {
+                switch self {
+                case .document: []
+                case .native(let layers): layers.masks ?? [layers.host.bounds]
+                }
+            }
+
+            var window: SkydiveLiveFrames.Window {
+                switch self {
+                case .document(let area): area.window
+                case .native(let layers): layers.host
+                }
+            }
+        }
+
         let context: UUID
-        let area: SkydiveWorkspaceImage.Area
+        let scope: Scope
         let capturedAt: ContinuousClock.Instant
         let imageID: ObjectIdentifier
         let expires: ContinuousClock.Instant
         let preview: SkydiveWorkspaceImage.Preview
+        var compact: SkydiveWorkspaceImage.Preview?
+        var baseline: SkydiveFrameChange?
 
         // Each published preview gets an independent frame ID. Reusing the
         // encoding must never resurrect a retired pointer target.
-        func publish() -> SkydiveWorkspaceImage.Preview {
-            .init(png: preview.png, bounds: preview.bounds, pixels: preview.pixels)
+        func publish(explicit: Bool) -> SkydiveWorkspaceImage.Preview? {
+            let limit = explicit ? SkydiveRequest.maximumWorkspaceBytes : SkydiveRequest.screenshotChunkBytes
+            guard let image = preview.png.count <= limit ? preview : compact, image.png.count <= limit else {
+                return nil
+            }
+            return .init(png: image.png, bounds: image.bounds, pixels: image.pixels)
         }
 
         func matches(
-            _ frame: SkydiveLiveFrames.Frame, context: UUID, area: SkydiveWorkspaceImage.Area,
+            _ frame: SkydiveLiveFrames.Frame, context: UUID, scope: Scope,
             now: ContinuousClock.Instant = .now
         ) -> Bool {
-            self.context == context && self.area == area && capturedAt == frame.capturedAt && now < expires
+            self.context == context && self.scope == scope && capturedAt == frame.capturedAt && now < expires
                 && imageID == ObjectIdentifier(frame.image)
-                && area.window.pid == frame.pid && area.window.id == frame.windowID
-                && area.window.bounds == frame.bounds
+                && scope.window.pid == frame.pid && scope.window.id == frame.windowID
+                && scope.window.bounds == frame.bounds
         }
     }
 
     private func clearPreparation() {
+        change = nil
+        published = nil
         preparation.reset()
         prepared = nil
         preparedText = nil
@@ -550,7 +595,13 @@ package final class SkydiveLiveObserver {
 
     /// The input dispatcher consumes point evidence before sending an event.
     /// A heartbeat after that event cannot make the previous image actionable.
-    func invalidateSample() { invalidatedAt = .now }
+    func invalidateSample(displaced: Bool = false) {
+        // A refused click retires the published frame but keeps the newer
+        // observation that stopped it. A real write invalidates both.
+        let boundary = displaced ? published?.sample.capturedAt : nil
+        published = nil
+        invalidatedAt = max(invalidatedAt, boundary ?? .now)
+    }
 
     func endFeedback() {
         feedbackUntil = .now
@@ -579,57 +630,116 @@ package final class SkydiveLiveObserver {
     }
 
     private func prepareFrame() {
-        guard monitor != nil, preparePreviews, preparation.ready,
+        guard monitor != nil, preparePreviews,
             commandActive || agentActive || (speechPreview && .now < activeUntil) || .now < feedbackUntil,
-            let focus, !focus.secure, AXIsProcessTrusted(),
-            focus.anchor != nil || (commandActive && focus.menuWindow != nil && identity?.browser == false),
-            let frame = frames.latest(), frame.pid == focus.pid, frame.capturedAt > contextSince
+            let focus, !focus.secure,
+            focus.anchor != nil
+                || ((commandActive || shareNativeWindow) && focus.menuWindow != nil && identity?.browser == false)
+        else { return }
+        guard preparation.ready else {
+            preparation.whenReady { [weak self] in self?.prepareFrame() }
+            return
+        }
+        guard AXIsProcessTrusted(), let frame = frames.latest(), frame.pid == focus.pid,
+            frame.capturedAt > max(contextSince, invalidatedAt)
         else { return }
         let id = contextID
         preparation.submit(frame, context: id) { [weak self] in
             let window = SkydiveLiveFrames.Window(pid: frame.pid, id: frame.windowID, bounds: frame.bounds)
-            // A native toolkit can report only its window. Precompute local
-            // text then, but never infer a shareable document from a window.
-            var area: SkydiveWorkspaceImage.Area?
+            var scope: PreparedFrame.Scope?
             if let anchor = focus.anchor {
-                area = await SkydiveWorkspaceImage.area(in: window, anchor: anchor)
+                scope = await SkydiveWorkspaceImage.area(in: window, anchor: anchor).map(PreparedFrame.Scope.document)
             } else {
                 guard SkydiveLiveFrames.focusedWindowBounds(pid: frame.pid) == window.bounds else { return }
+                if self?.shareNativeWindow == true, let layers = SkydiveWindowOverlay.current(in: window),
+                    layers.masks != nil
+                {
+                    scope = .native(layers)
+                }
             }
-            guard !Task.isCancelled, self?.contextID == id, AXIsProcessTrusted(),
-                self?.frames.latest()?.image === frame.image
-            else { return }
-            guard let area else {
-                let previous = self?.preparedText?.previous(in: window, context: id)
-                guard let result = try? await SkydiveLiveText.read(frame, previous: previous),
-                    !Task.isCancelled, self?.contextID == id, AXIsProcessTrusted(),
-                    self?.frames.latest()?.image === frame.image
+            guard let self, isLatest(frame, context: id) else { return }
+            if let scope {
+                async let baseline = InputBaseline.measure(frame)
+                guard let image = await Self.encode(frame, scope: scope, explicit: true),
+                    isLatest(frame, context: id)
                 else { return }
-                self?.prepared = nil
-                self?.preparedText = PreparedText(
-                    context: id, window: window, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
-                    expires: .now + .seconds(3), text: result.text, bands: result.bands)
-                return
+                let compact =
+                    image.png.count > SkydiveRequest.screenshotChunkBytes
+                    ? await Self.encode(frame, scope: scope, explicit: false) : nil
+                let measured = await baseline
+                guard isLatest(frame, context: id) else { return }
+                if case .native(let layers) = scope {
+                    guard shareNativeWindow, SkydiveWindowOverlay.current(in: window) == layers else { return }
+                }
+                let prior = prepared
+                prepared = PreparedFrame(
+                    context: id, scope: scope, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
+                    expires: .now + .seconds(3), preview: image, compact: compact, baseline: measured)
+                // This is a context update, never an input or an extra model
+                // request. Keep only the latest revision until the next receipt.
+                if commandActive, let prior, prior.scope == scope, prior.context == id,
+                    prior.expires > .now, let before = prior.baseline, let measured,
+                    let bounds = measured.changedArea(from: before, inside: image.bounds, masks: scope.masks),
+                    let event = SkydiveScreenContext.Change(bounds: bounds)
+                {
+                    change = event
+                    refresh?()
+                }
+                if case .document = scope {
+                    preparedText = nil
+                    return
+                }
             }
-            guard let image = await SkydiveWorkspaceImage.encode(frame, bounds: area.bounds, explicit: true),
-                !Task.isCancelled, self?.contextID == id, AXIsProcessTrusted(),
-                self?.frames.latest()?.image === frame.image
+            // Local text remains available for verification of a prior input.
+            // Publish the masked image first so readers never wait for OCR.
+            guard commandActive || focus.anchor != nil else { return }
+            let previous = preparedText?.previous(in: window, context: id)
+            guard let result = try? await SkydiveLiveText.read(frame, previous: previous),
+                isLatest(frame, context: id)
             else { return }
-            self?.preparedText = nil
-            let expires = ContinuousClock.now + .seconds(3)
-            self?.prepared = PreparedFrame(
-                context: id, area: area, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
-                expires: expires, preview: image)
+            preparedText = PreparedText(
+                context: id, window: window, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
+                expires: .now + .seconds(3), text: result.text, bands: result.bands)
+        }
+    }
+
+    private func isLatest(_ frame: SkydiveLiveFrames.Frame, context id: UUID) -> Bool {
+        !Task.isCancelled && monitor != nil && preparePreviews && id == contextID && AXIsProcessTrusted()
+            && frame.capturedAt > max(contextSince, invalidatedAt) && frames.latest()?.image === frame.image
+    }
+
+    private static func encode(
+        _ frame: SkydiveLiveFrames.Frame, scope: PreparedFrame.Scope, explicit: Bool
+    ) async -> SkydiveWorkspaceImage.Preview? {
+        switch scope {
+        case .document(let area):
+            return await SkydiveWorkspaceImage.encode(frame, bounds: area.bounds, explicit: explicit)
+        case .native(let layers):
+            guard let masks = layers.masks else { return nil }
+            return await SkydiveWorkspaceImage.nativePreview(
+                frame, window: layers.host, masks: masks, explicit: explicit)
         }
     }
 
     private func encodeRead(
-        _ frame: SkydiveLiveFrames.Frame, area: SkydiveWorkspaceImage.Area
+        _ frame: SkydiveLiveFrames.Frame, scope: PreparedFrame.Scope, explicit: Bool
     ) async -> SkydiveWorkspaceImage.Preview? {
-        if let prepared, prepared.matches(frame, context: contextID, area: area) {
-            return prepared.publish()
+        if let prepared, frame.capturedAt > max(contextSince, invalidatedAt),
+            prepared.matches(frame, context: contextID, scope: scope),
+            let image = prepared.publish(explicit: explicit)
+        {
+            return image
         }
-        return await SkydiveWorkspaceImage.encode(frame, bounds: area.bounds, explicit: true)
+        return await Self.encode(frame, scope: scope, explicit: explicit)
+    }
+
+    private func measure(_ frame: SkydiveLiveFrames.Frame) async -> SkydiveFrameChange? {
+        if let prepared, prepared.matches(frame, context: contextID, scope: prepared.scope),
+            let baseline = prepared.baseline
+        {
+            return baseline
+        }
+        return await InputBaseline.measure(frame)
     }
 
     /// Retain only hashes across a native input. An idle stream can provide a
@@ -638,6 +748,7 @@ package final class SkydiveLiveObserver {
         let context: UUID
         let before: SkydiveFrameChange
         let boundary: ContinuousClock.Instant
+        var capturedAt: ContinuousClock.Instant?
 
         @concurrent static func measure(_ frame: SkydiveLiveFrames.Frame) async -> SkydiveFrameChange? {
             guard !Task.isCancelled else { return nil }
@@ -645,23 +756,56 @@ package final class SkydiveLiveObserver {
             return SkydiveFrameChange(window: window, region: frame.bounds, image: frame.image)
         }
 
-        @concurrent func change(in frame: SkydiveLiveFrames.Frame, context: UUID) async -> String? {
+        @concurrent func change(
+            in frame: SkydiveLiveFrames.Frame, context: UUID, at point: CGPoint? = nil
+        ) async -> String? {
             guard self.context == context, frame.capturedAt > boundary else { return nil }
-            return await Self.measure(frame)?.difference(from: before)
+            return await Self.measure(frame)?.difference(from: before, at: point)
+        }
+
+        func displaced(from published: Self, at point: CGPoint) -> Bool {
+            guard context == published.context, let changes = before.nearbyChanges(from: published.before, at: point)
+            else { return true }
+            guard let capturedAt, let previous = published.capturedAt, capturedAt > previous else { return false }
+            return changes >= 2
         }
     }
 
-    func inputBaseline() async -> InputBaseline? {
-        let id = contextID
-        guard visual, focus?.anchor != nil, let frame = frames.latest(), frame.pid == focus?.pid,
-            let before = await InputBaseline.measure(frame), id == contextID, valid(frame)
-        else { return nil }
-        return InputBaseline(context: id, before: before, boundary: .now)
+    /// Bind only the exact stream image used for the preview. A one-shot
+    /// capture from another source must never inherit this image's signature.
+    private func bind(_ id: String, to frame: SkydiveLiveFrames.Frame, measured: SkydiveFrameChange?) {
+        guard let measured else { return }
+        published = (
+            id, InputBaseline(context: contextID, before: measured, boundary: .now, capturedAt: frame.capturedAt)
+        )
     }
 
-    func inputChange(since baseline: InputBaseline?) async -> String? {
+    func displaced(_ id: String, at point: CGPoint, current: InputBaseline?) -> Bool {
+        guard let published, published.id == id else { return false }
+        // A quiet stream may have no new frame. It cannot veto a still-valid
+        // one-shot capture or replace the independent geometry and AX checks.
+        return current?.displaced(from: published.sample, at: point) ?? false
+    }
+
+    func inputBaseline(reusing current: InputBaseline? = nil) async -> InputBaseline? {
+        let id = contextID
+        guard visual, focus?.secure == false, let frame = frames.latest(), frame.pid == focus?.pid,
+            focus?.anchor != nil
+                || (shareNativeWindow && commandActive && focus?.menuWindow != nil && identity?.browser == false)
+        else { return nil }
+        let window = SkydiveLiveFrames.Window(pid: frame.pid, id: frame.windowID, bounds: frame.bounds)
+        if let sample = current ?? published?.sample, sample.context == id, sample.capturedAt == frame.capturedAt,
+            sample.before.window == window
+        {
+            return InputBaseline(context: id, before: sample.before, boundary: .now, capturedAt: frame.capturedAt)
+        }
+        guard let before = await measure(frame), id == contextID, valid(frame) else { return nil }
+        return InputBaseline(context: id, before: before, boundary: .now, capturedAt: frame.capturedAt)
+    }
+
+    func inputChange(since baseline: InputBaseline?, at point: CGPoint? = nil) async -> String? {
         guard let baseline, visual, baseline.context == contextID, let frame = frames.latest(),
-            let change = await baseline.change(in: frame, context: contextID),
+            let change = await baseline.change(in: frame, context: contextID, at: point),
             baseline.context == contextID, valid(frame)
         else { return nil }
         return change
@@ -716,10 +860,14 @@ package final class SkydiveLiveObserver {
             let text = preparedText.flatMap { $0.matches(frame, context: id) ? $0.text : nil }
             return .localText(frame, prepared: text)
         }
-        guard let image = await encodeRead(frame, area: area),
+        async let measurement = measure(frame)
+        guard let image = await encodeRead(frame, scope: .document(area), explicit: true),
             await SkydiveWorkspaceImage.area(in: window, anchor: anchor) == area,
             id == contextID, frames.current(read), frame.capturedAt > invalidatedAt
         else { return nil }
+        let measured = await measurement
+        guard id == contextID, frames.current(read), frame.capturedAt > invalidatedAt else { return nil }
+        bind(image.id, to: frame, measured: measured)
         return .document(image)
     }
 
@@ -749,17 +897,25 @@ package final class SkydiveLiveObserver {
             id == contextID, focus.sameFocus(as: before), frames.current(read),
             let layers = SkydiveWindowOverlay.current(in: window)
         else { return nil }
-        if !textOnly, shareNativeWindow, commandActive, let masks = layers.masks,
-            let preview = await SkydiveWorkspaceImage.nativePreview(read.frame, window: window, masks: masks),
+        let canPreview = !textOnly && shareNativeWindow && commandActive
+        async let measurement = canPreview ? measure(read.frame) : nil
+        if canPreview, layers.masks != nil,
+            let preview = await encodeRead(read.frame, scope: .native(layers), explicit: true),
             let after = await SkydiveFocusContext.read(
                 includeNearby: false, learning: false, watching: nil, checkWindow: true),
             id == contextID, focus.sameFocus(as: after), !after.secure, frames.current(read),
             read.frame.capturedAt > invalidatedAt, shareNativeWindow, commandActive,
             SkydiveWindowOverlay.current(in: window) == layers
         {
+            let measured = await measurement
+            guard id == contextID, frames.current(read), read.frame.capturedAt > invalidatedAt,
+                SkydiveWindowOverlay.current(in: window) == layers
+            else { return nil }
+            bind(preview.id, to: read.frame, measured: measured)
             return .document(preview)
         }
-        async let floating = layers.recognize()
+        async let floating = textOnly ? nil : layers.recognize()
+        async let accessory = textOnly ? layers.verificationAccessory() : nil
         await preparation.join(read.frame, context: id)
         guard !Task.isCancelled, id == contextID else { return nil }
         let previous = preparedText?.previous(in: window, context: id)
@@ -771,6 +927,8 @@ package final class SkydiveLiveObserver {
             result = fresh
         }
         let panel = await floating
+        // Join both reads before the final focus and frame checks.
+        let mask = await accessory
         guard
             let latest = await SkydiveFocusContext.read(
                 includeNearby: false, learning: false, watching: nil, checkWindow: true),
@@ -787,9 +945,10 @@ package final class SkydiveLiveObserver {
             else { return nil }
             visible = stable
         }
+        let filtered = textOnly ? layers.hostText(visible, accessory: mask) : layers.merge(visible, with: panel)
         guard id == contextID, SkydiveWindowOverlay.current(in: window) == layers,
             SkydiveLiveFrames.Read.usable(read.frame, in: window, since: max(invalidatedAt, contextSince)),
-            let text = layers.merge(visible, with: panel)
+            let text = filtered
         else { return nil }
         if preparedText.map({ $0.capturedAt < read.frame.capturedAt }) ?? true {
             preparedText = PreparedText(
@@ -800,6 +959,44 @@ package final class SkydiveLiveObserver {
         return .localText(read.frame, prepared: text)
     }
 
+    /// This path only publishes an existing local encoding. No capture,
+    /// encoder, OCR or stream waiter can delay the caller on a cache miss.
+    package func readyPreview(origin: PreviewOrigin? = nil) async -> SkydiveActionPreview? {
+        let command = commandRevision
+        let id = contextID
+        guard commandActive, preparePreviews, let focus, !focus.secure,
+            let prepared, let frame = frames.latest(), frame.pid == focus.pid,
+            prepared.matches(frame, context: id, scope: prepared.scope),
+            SkydiveLiveFrames.Read.usable(frame, in: prepared.scope.window, since: max(invalidatedAt, contextSince)),
+            AXIsProcessTrusted(), let measured = prepared.baseline
+        else { return nil }
+        let window = prepared.scope.window
+        if let origin {
+            guard origin.id == id, origin.title == focus.title, origin.window == window else { return nil }
+            switch prepared.scope {
+            case .document(let area): guard origin.area == area else { return nil }
+            case .native: guard origin.area == nil else { return nil }
+            }
+        }
+        switch prepared.scope {
+        case .document(let area):
+            guard let anchor = focus.anchor,
+                await SkydiveWorkspaceImage.area(in: window, anchor: anchor) == area
+            else { return nil }
+        case .native(let layers):
+            guard shareNativeWindow, focus.anchor == nil, focus.menuWindow != nil, identity?.browser == false,
+                let latest = await SkydiveFocusContext.read(
+                    includeNearby: false, learning: learningEnabled, watching: nil, checkWindow: true),
+                focus.sameFocus(as: latest), layers.masks != nil, SkydiveWindowOverlay.current(in: window) == layers
+            else { return nil }
+        }
+        guard commandActive, commandRevision == command, isLatest(frame, context: id),
+            self.prepared?.preview.id == prepared.preview.id, prepared.expires > .now,
+            let image = prepared.publish(explicit: false)
+        else { return nil }
+        return publish(image, frame: frame, measured: measured, returnedAt: nil, origin: nil)
+    }
+
     /// Reuse only a complete frame that belongs to this focus. Idle heartbeats
     /// confirm stream health but never advance the timestamp of the image.
     package func workspacePreview(
@@ -808,6 +1005,7 @@ package final class SkydiveLiveObserver {
     ) async -> SkydiveActionPreview? {
         guard monitor != nil, visual, !Task.isCancelled else { return nil }
         let candidate: SkydiveLiveFrames.Frame?
+        var refreshed: SkydiveLiveFrames.Read?
         var located: SkydiveWorkspaceImage.Area?
         let initialFocus = contextID
         if let returnedAt, let since, returnedAt >= since {
@@ -826,13 +1024,30 @@ package final class SkydiveLiveObserver {
             // warrants locating the area again with the new AX anchor.
             if origin?.area != nil, initialFocus == contextID, located == nil { return nil }
         } else {
-            candidate = frames.latest()
+            let latest = frames.latest()
+            // A still window may have no stream update after a focus change.
+            // Refresh an explicit observation only, never a receipt for a write.
+            let boundary = max(invalidatedAt, contextSince)
+            if since == nil, origin == nil, preparePreviews, commandActive,
+                let focus, !focus.secure, let window = SkydiveLiveFrames.front(), window.pid == focus.pid,
+                focus.anchor != nil || permitsNativePreview(window),
+                latest.map({ !SkydiveLiveFrames.Read.usable($0, in: window, since: boundary) }) ?? true
+            {
+                refreshed = await frames.read(in: window, since: boundary)
+                guard contextID == initialFocus, commandActive, preparePreviews,
+                    let refreshed, refreshed.frame.capturedAt > invalidatedAt
+                else { return nil }
+                candidate = refreshed.frame
+            } else {
+                candidate = latest
+            }
         }
         let id = contextID
         guard let frame = candidate, let focus, !focus.secure,
             frame.pid == focus.pid, origin == nil || origin?.title == focus.title,
             frame.capturedAt > (origin == nil ? max(contextSince, since ?? contextSince) : since ?? contextSince)
         else { return nil }
+        async let measurement = measure(frame)
         let preview: SkydiveWorkspaceImage.Preview
         if let anchor = focus.anchor {
             guard
@@ -845,9 +1060,8 @@ package final class SkydiveLiveObserver {
             guard shareNativeWindow, commandActive, focus.menuWindow != nil, identity?.browser == false,
                 since == nil || (origin?.window == window && origin?.area == nil && origin?.id == id),
                 frame.capturedAt > max(invalidatedAt, contextSince),
-                let layers = SkydiveWindowOverlay.current(in: window), let masks = layers.masks,
-                let native = await SkydiveWorkspaceImage.nativePreview(
-                    frame, window: window, masks: masks, explicit: false),
+                let layers = SkydiveWindowOverlay.current(in: window), layers.masks != nil,
+                let native = await encodeRead(frame, scope: .native(layers), explicit: false),
                 let latest = await SkydiveFocusContext.read(
                     includeNearby: false, learning: false, watching: nil, checkWindow: true),
                 !latest.secure, focus.sameFocus(as: latest), shareNativeWindow, commandActive,
@@ -855,14 +1069,27 @@ package final class SkydiveLiveObserver {
             else { return nil }
             preview = native
         }
-        guard contextID == id, !Task.isCancelled, valid(frame) else { return nil }
+        let measured = await measurement
+        guard contextID == id, !Task.isCancelled, visual,
+            refreshed.map({ frames.current($0) && frame.capturedAt > invalidatedAt }) ?? valid(frame)
+        else { return nil }
+        return publish(preview, frame: frame, measured: measured, returnedAt: returnedAt, origin: origin)
+    }
+
+    private func publish(
+        _ preview: SkydiveWorkspaceImage.Preview, frame: SkydiveLiveFrames.Frame, measured: SkydiveFrameChange?,
+        returnedAt: ContinuousClock.Instant?, origin: PreviewOrigin?
+    ) -> SkydiveActionPreview {
+        let id = contextID
+        bind(preview.id, to: frame, measured: measured)
         let bounds = preview.bounds
         return SkydiveActionPreview(
             png: preview.png, context: id, window: frame.windowID,
             bounds: [bounds.minX, bounds.minY, bounds.width, bounds.height], frameID: preview.id,
             pixelBounds: preview.pixels,
             captureOffsetMS: returnedAt.map { Int(floor((frame.capturedAt - $0) / .milliseconds(1))) },
-            inputContext: origin?.id == id ? nil : origin?.id)
+            inputContext: origin?.id == id ? nil : origin?.id,
+            unchangedAfterReturn: returnedAt.flatMap { frames.unchanged(frame, after: $0) ? true : nil })
     }
 
     private func receiptPreview(
@@ -873,19 +1100,10 @@ package final class SkydiveLiveObserver {
         guard !Task.isCancelled, AXIsProcessTrusted(), window == SkydiveLiveFrames.front() else { return nil }
         let document = if let located { located } else { await SkydiveWorkspaceImage.area(in: window, anchor: anchor) }
         guard let document, document.window == window, origin == nil || origin?.area == document else { return nil }
-        // A snapshot should never wait for native-window OCR. Only a validated
-        // document can use a prepared encoding, never to verify a write.
-        if since == nil, origin == nil {
-            await preparation.join(frame, context: contextID)
-            if let prepared, prepared.preview.png.count <= SkydiveRequest.screenshotChunkBytes,
-                prepared.matches(frame, context: contextID, area: document), frames.latest()?.image === frame.image,
-                await SkydiveWorkspaceImage.area(in: window, anchor: anchor) == document,
-                frames.latest()?.image === frame.image
-            {
-                return prepared.publish()
-            }
-        }
-        guard let result = await SkydiveWorkspaceImage.encode(frame, bounds: document.bounds),
+        // A receipt only reuses the encoding of the very frame selected by
+        // feedback. Never join the background worker while a write is pending.
+        if since == nil, origin == nil { await preparation.join(frame, context: contextID) }
+        guard let result = await encodeRead(frame, scope: .document(document), explicit: false),
             await SkydiveWorkspaceImage.area(in: window, anchor: anchor) == document,
             !Task.isCancelled, window == SkydiveLiveFrames.front()
         else { return nil }
@@ -918,7 +1136,8 @@ package final class SkydiveLiveObserver {
         return SkydiveScreenContext(
             id: contextID, app: focus.app, bundle: focus.bundle,
             title: focus.title, focus: focus.focus,
-            controls: sample?.controls ?? focus.controls, controlRoles: sample?.roles, appVersion: appVersion,
+            controls: sample?.controls ?? focus.controls, controlRoles: sample?.roles, controlCenters: sample?.centers,
+            change: commandActive ? change : nil, appVersion: appVersion,
             knowledge: knowledge)
     }
 

@@ -362,6 +362,7 @@ extension AppController {
                 if let nested { chat.end(nested, status: status, failed: !returned, milliseconds: elapsed) }
             }
         }
+        let permit = runtime.server.input
         runtime.action = Task { [weak self] in
             guard let self, runtime.session == id, runtime.command == turn, !Task.isCancelled else { return }
             let source = runtime.server.live.current?.id
@@ -377,7 +378,7 @@ extension AppController {
                 workspace = { liveEvidence = $0 }
             }
             let result = await SkydiveDesktop.perform(
-                action, server: runtime.server, workspace: workspace
+                action, server: runtime.server, workspace: workspace, permit: permit
             ) {
                 runtime.session == id && runtime.command == turn && !Task.isCancelled
             }
@@ -420,8 +421,11 @@ extension AppController {
                 action.target != "desktop_press" || origin != nil,
                 let source,
                 let preview = await runtime.server.actionPreview(
-                    since: action.target == "desktop_snapshot" ? nil : began, origin: origin),
-                source == (preview.inputContext ?? preview.context), runtime.session == id, runtime.command == turn,
+                    since: action.target == "desktop_snapshot" ? nil : began, origin: origin,
+                    preparedOnly: result == .displacedClick),
+                source == (preview.inputContext ?? preview.context),
+                action.acceptsPreview(result, focusChanged: preview.inputContext != nil),
+                runtime.session == id, runtime.command == turn,
                 state.activeCall == call,
                 state.usesCodexVision, state.usesLiveWindow, !Task.isCancelled
             {
@@ -491,7 +495,11 @@ extension AppController {
             if state.restoringSpeech { skydiveAudioResumed(id, epoch: epoch) }
         case .speechBegan(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
             runtime.audioMonitor.receivedSpeechEvent()
+            if runtime.command != nil { runtime.server.speechBegan() }
             state.speechBegan()
+        case .inputSettled(let id, let command, let changed)
+        where id == runtime.session && command == runtime.command:
+            runtime.server.inputSettled(changed: changed)
         case .transcribing(let id, let epoch, let text) where id == runtime.session && epoch == runtime.epoch:
             if !text.isEmpty { runtime.audioMonitor.receivedSpeechEvent() }
             runtime.server.live.preview(text)
@@ -534,6 +542,7 @@ extension AppController {
             state.resetStatus()
             runtime.command = command
             runtime.server.live.commandActive = true
+            if state.usesCodexObserver { runtime.server.observeCommand() }
             state.chat.commandID = command
             if let prefetch {
                 let used = prefetch == command && runtime.server.adoptedPreparedControls

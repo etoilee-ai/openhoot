@@ -65,6 +65,8 @@ final class IntentAgentConnection {
     private var observers = [Observation: SkydiveCodexThread]()
     private var activeObservers = Set<Observation>()
     private var proposalThread: String?
+    private var proposalWarmup: Task<Void, Never>?
+    private var keepProposalReady = false
     private var preparingProposal = false
     private var closingThreads = [String]()
     private var supportsLowEffort = true
@@ -482,19 +484,34 @@ final class IntentAgentConnection {
         }
     }
 
-    /// An isolated thread may suggest one desktop RPC, never run it. No drafts,
-    /// tool results or discarded hypotheses enter the reusable planning thread.
-    func proposeSkydive(_ input: String) async throws -> SkydiveProposal? {
-        guard planningReady, let planning, var tools = nativeTools, !preparingProposal,
-            turns[planning.id] == nil, tools.waiting == nil
+    /// Each draft gets an empty, single-use thread. Overlap its setup with listening,
+    /// without opening another app-server, starting inference or sending speech.
+    @discardableResult
+    func prepareSkydivePrediction() -> Task<Void, Never>? {
+        if let proposalWarmup { return proposalWarmup }
+        guard planningReady, let planning, proposalThread == nil, !preparingProposal,
+            nativeTools?.proposalDefinitions.isEmpty == false
         else { return nil }
-        try SkydiveCodexPolicy.validateRequest(input)
-        let offered = tools.proposalDefinitions
-        guard !offered.isEmpty else { return nil }
-        preparingProposal = true
-        defer { preparingProposal = false }
+        keepProposalReady = true
+        proposalWarmup = Task { [weak self] in
+            guard let self else { return }
+            defer { self.proposalWarmup = nil }
+            try? await self.openProposal(planning)
+        }
+        return proposalWarmup
+    }
+
+    private func proposalOptions(_ planning: SkydiveCodexThread) -> IntentModelSettings.Options {
         var options = planning.options
         if supportsLowEffort { options.effort = "low" }
+        return options
+    }
+
+    private func openProposal(_ planning: SkydiveCodexThread) async throws {
+        guard canReuse, self.planning?.id == planning.id, let offered = nativeTools?.proposalDefinitions,
+            !offered.isEmpty, proposalThread == nil
+        else { throw CancellationError() }
+        let options = proposalOptions(planning)
         var params = SkydiveObserverPolicy.thread(cwd: cwd, options: options)
         params["dynamicTools"] = offered
         params["baseInstructions"] = """
@@ -506,12 +523,38 @@ final class IntentAgentConnection {
         // Cancellation releases the speech mailbox immediately. Still collect
         // the server-assigned id so even a late, unused thread gets closed.
         let opened = try await rpc("thread/start", params, openingAuxiliary: true)
-        guard let id = availableThreadID(opened), id != planning.id else { return nil }
+        guard let id = availableThreadID(opened), id != planning.id else { throw SkydiveCodexIssue.isolation }
+        do {
+            try Task.checkCancellation()
+            guard canReuse, self.planning?.id == planning.id else { throw CancellationError() }
+            _ = try SkydiveObserverPolicy.validate(opened, main: planning.id, options: options)
+        } catch {
+            discardThread(id)
+            throw error
+        }
         proposalThread = id
+    }
+
+    /// An isolated thread may suggest one desktop RPC, never run it. No drafts,
+    /// tool results or discarded hypotheses enter the reusable planning thread.
+    func proposeSkydive(_ input: String) async throws -> SkydiveProposal? {
+        await proposalWarmup?.value
+        guard planningReady, let planning, var tools = nativeTools, !preparingProposal, !Task.isCancelled,
+            turns[planning.id] == nil, tools.waiting == nil, !tools.proposalDefinitions.isEmpty
+        else { return nil }
+        try SkydiveCodexPolicy.validateRequest(input)
+        preparingProposal = true
+        defer {
+            preparingProposal = false
+            if keepProposalReady { prepareSkydivePrediction() }
+        }
+        if proposalThread == nil { try await openProposal(planning) }
+        guard let id = proposalThread else { return nil }
         defer { discardThread(id) }
-        _ = try SkydiveObserverPolicy.validate(opened, main: planning.id, options: options)
-        guard canReuse, self.planning?.id == planning.id, !Task.isCancelled else { return nil }
-        var turn = try SkydiveObserverPolicy.turn(thread: id, options: options, input: input)
+        guard canReuse, self.planning?.id == planning.id, turns[planning.id] == nil, !Task.isCancelled else {
+            return nil
+        }
+        var turn = try SkydiveObserverPolicy.turn(thread: id, options: proposalOptions(planning), input: input)
         turn.removeValue(forKey: "outputSchema")
         let request = registerTurn(id: id)
         let frame = try await exchange(
@@ -684,17 +727,32 @@ final class IntentAgentConnection {
         }
         // Only service RPCs here. The same server turn chooses all tools and owns their history.
         var frame = try await exchange(outgoing, key: key, deadline: deadline)
+        var sending: Task<Void, Error>?
+        var shared: (token: String, text: String)?
         while frame["method"] as? String == "item/tool/call" {
             guard id == planning?.id, let call = nativeTools?.waiting, let desktopHost,
                 turns[id]?.key == key, canReuse
             else { throw SkydiveCodexIssue.isolation }
             try Task.checkCancellation()
-            let result: (text: String, image: Data?, failed: Bool)
+            let result: (text: String, image: SkydiveHostImage?, failed: Bool)
             if call.superseded {
                 result = ("Not executed. New speech superseded this call. Reassess the current goal.", nil, true)
+            } else if let shared, shared.token == call.token {
+                result = (shared.text, nil, false)
             } else {
                 result = try await desktopHost(call.token, call.name, call.arguments)
             }
+            // Only calls already queued at the end of a real read can share it.
+            // Never chain the receipt to later requests.
+            if shared == nil, !result.failed, result.image == nil,
+                let token = nativeTools?.concurrentSnapshot(after: call.token)
+            {
+                shared = (token, result.text)
+            } else {
+                shared = nil
+            }
+            try await sending?.value
+            sending = nil
             try Task.checkCancellation()
             guard canReuse, turns[id]?.key == key,
                 let response = try nativeTools?.resume(
@@ -702,8 +760,15 @@ final class IntentAgentConnection {
                     workspace: result.image
                 )
             else { throw SkydiveCodexIssue.isolation }
-            if nativeTools?.waiting != nil {
-                try await process.send(response, trace: false)
+            if let next = nativeTools?.waiting {
+                // Keep a single desktop owner and ordered RPC responses. Start an
+                // independent read while a large previous receipt drains to stdin.
+                // Writes always wait for the preceding reply to leave the pipe.
+                if !next.superseded, shared == nil, SkydiveAction.readOnlyTools.contains(next.name) {
+                    sending = Task { try await process.send(response, trace: false) }
+                } else {
+                    try await process.send(response, trace: false)
+                }
             } else {
                 frame = try await exchange(response, key: key, deadline: deadline)
             }
@@ -824,7 +889,12 @@ final class IntentAgentConnection {
                         return
                     }
                     if id == proposalThread {
-                        guard let turn = turns[id] else { return }
+                        guard let turn = turns[id] else {
+                            if method == "thread/closed" || method == "error" || frame["id"] != nil {
+                                discardThread(id, closed: method == "thread/closed")
+                            }
+                            return
+                        }
                         // Only a native call is useful here. Release the main
                         // planner as soon as a text answer starts. Unexpected
                         // events can invalidate this candidate alone.
@@ -1089,6 +1159,8 @@ final class IntentAgentConnection {
     func close() {
         retiring = true
         planning = nil
+        proposalWarmup?.cancel()
+        proposalThread = nil
         observers.removeAll()
         nativeTools = nil
         startup?.cancel()

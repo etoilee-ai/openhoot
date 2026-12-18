@@ -259,6 +259,41 @@ struct SkydiveLiveFramesTests {
         #expect(output.revision == nil)
     }
 
+    @Test @MainActor func changesWhileBusyWakeOneReadOfTheLatestFrameAndResetCancelsIt() async throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        let captured = ContinuousClock.now
+        output.receive(status: .complete, pixels: pixels, now: captured)
+        let first = try #require(output.latest(now: captured))
+        let context = UUID()
+        let worker = SkydiveFramePreparation()
+        let gate = AsyncStream<Void>.makeStream()
+        let sampled = AsyncStream<Void>.makeStream()
+        var samples = [ObjectIdentifier]()
+        worker.submit(first, context: context) {
+            for await _ in gate.stream { break }
+        }
+        let observation = captured + .milliseconds(3)
+        for offset in 1...3 {
+            output.receive(status: .complete, pixels: pixels, now: captured + .milliseconds(offset))
+            worker.whenReady {
+                if let frame = output.latest(now: observation) { samples.append(ObjectIdentifier(frame.image)) }
+                sampled.continuation.finish()
+            }
+        }
+        let latest = try #require(output.latest(now: observation))
+        #expect(samples.isEmpty)
+        gate.continuation.finish()
+        for await _ in sampled.stream {}
+        #expect(samples == [ObjectIdentifier(latest.image)])
+        worker.submit(latest, context: context) {}
+        worker.whenReady { samples.append(ObjectIdentifier(first.image)) }
+        worker.reset()
+        await Task.yield()
+        #expect(samples.count == 1)
+    }
+
     @Test @MainActor func foregroundReadJoinsOnlyItsFrameAndRetiredWorkCannotReplaceIt() async throws {
         let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
         let output = SkydiveLiveFrames.Output(window: window)
@@ -352,8 +387,11 @@ struct SkydiveLiveFramesTests {
         try fill(pixels, with: 52)
         let receipt = ContinuousClock.now
         output.receive(status: .complete, pixels: pixels, now: receipt - .milliseconds(20))
+        let prior = try #require(output.latest())
+        #expect(!output.unchanged(prior, after: receipt))
         // An idle signal may already have arrived while decoding the receipt.
         output.receive(status: .idle, pixels: nil, now: receipt + .milliseconds(1))
+        #expect(output.unchanged(prior, after: receipt))
         let sample = Task {
             await output.waitForSample(after: receipt, for: .action)
             return output.latest()?.capturedAt
@@ -363,6 +401,7 @@ struct SkydiveLiveFramesTests {
         await Task.yield()
         let next = receipt + .milliseconds(3)
         output.receive(status: .complete, pixels: pixels, now: next)
+        #expect(!output.unchanged(prior, after: receipt))
         #expect(await sample.value == next)
         output.receive(status: .idle, pixels: nil, now: next + .milliseconds(1))
         await output.waitForSample(after: next, for: .screenshot)

@@ -3,6 +3,17 @@ import AppKit
 /// One physical press per path. All coordinates are global Quartz points.
 @MainActor
 enum SkydiveGesturePlayer {
+    /// An edge press can resize the window and displace every subsequent
+    /// point. Check the whole group before pressing. Endpoints may reach an edge.
+    static func safeStarts(_ paths: [[[Double]]], in bounds: CGRect) -> Bool {
+        let interior = bounds.insetBy(dx: 5, dy: 5)
+        return !interior.isEmpty && !paths.isEmpty
+            && paths.allSatisfy { path in
+                guard let start = path.first, start.count == 2 else { return false }
+                return interior.contains(CGPoint(x: start[0], y: start[1]))
+            }
+    }
+
     enum Result: Equatable {
         case delivered(Int)
         case rejected
@@ -44,7 +55,7 @@ enum SkydiveGesturePlayer {
     }
 
     static func play(
-        _ paths: [[CGPoint]], durationMS: Int?, window: SkydiveLiveFrames.Window,
+        _ paths: [[CGPoint]], durationMS: Int?, window: SkydiveLiveFrames.Window, permit: SkydiveInputPermit? = nil,
         pointer: (@MainActor (SkydivePointerEvent) -> Void)?
     ) async -> Result {
         guard !Task.isCancelled, AXIsProcessTrusted(),
@@ -65,6 +76,11 @@ enum SkydiveGesturePlayer {
             ready: { type in
                 guard await access.allows(type, check: { await canPost() }), !Task.isCancelled, AXIsProcessTrusted()
                 else { return false }
+                if let permit, !permit.allowsInput {
+                    // Release a held button immediately. Between paths a filler
+                    // may settle without invalidating the next press.
+                    guard type != .leftMouseDragged, await permit.wait() else { return false }
+                }
                 return SkydiveLiveFrames.isFront(window)
             },
             post: { type, point in

@@ -6,6 +6,32 @@ import Testing
 @testable import OpenHootDesktop
 
 struct SkydiveMCPClientTests {
+    @MainActor @Test func speechParksInputAndRevokesOnlyTheOldWriter() async {
+        let server = SkydiveDesktopServer()
+        let original = server.input
+        server.speechBegan()
+        #expect(!original.allowsInput)
+        let waiting = Task { await original.wait() }
+        await Task.yield()
+        server.inputSettled(changed: false)
+        #expect(await waiting.value)
+        server.speechBegan()
+        let press = Task { await original.wait() }
+        await Task.yield()
+        server.inputSettled(changed: true)
+        #expect(await !press.value)
+        #expect(server.input.allowsInput)
+        let action = SkydiveAction(target: "desktop_press")
+        let result = await SkydiveDesktop.perform(action, server: server, permit: original) { true }
+        guard case .retryableObservation = result else {
+            Issue.record("Expired input reached dispatch")
+            return
+        }
+        let second = server.input
+        server.resetTurn()
+        #expect(!original.allowsInput && !second.allowsInput && server.input.allowsInput)
+    }
+
     @MainActor @Test func keyTargetNarrowingPreservesArgumentsAndRespectsTheNativeSchema() throws {
         let window = SkydiveLiveFrames.Window(pid: 42, id: 38, bounds: CGRect(x: 0, y: 0, width: 300, height: 400))
         let fields: [String: Any] = ["app": "Editor", "combo": "cmd+f", "force": false]
@@ -831,12 +857,12 @@ private final class ScreenshotFixture {
     }
 
     func run(
-        _ fields: JSON = [:], stream: SkydiveScreenshot.LiveRead? = nil,
+        _ fields: JSON = [:], stream: SkydiveScreenshot.LiveRead? = nil, permit: SkydiveInputPermit? = nil,
         isCurrent: SkydiveDesktop.CurrentTurn = { true }
     ) async -> SkydiveOutcome {
         await operation.perform(
             fields, isCurrent: isCurrent, temporaryRoot: { FileManager.default.temporaryDirectory },
-            stream: stream, call: send)
+            stream: stream, writePermit: permit, call: send)
     }
 
     private func send(_ name: String, _ data: Data) async throws -> Data {
@@ -1213,6 +1239,23 @@ extension SkydiveMCPClientTests {
                 #expect(scene.calls.isEmpty)
             }
         }
+    }
+
+    @Test @MainActor func supersedingSpeechPreventsScreenshotPublication() async throws {
+        let target = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(
+            path: UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: target) }
+        let scene = ScreenshotFixture()
+        let permit = SkydiveInputPermit()
+        scene.afterLookup = { permit.resolve(unchanged: false) }
+        let fields = ["app": "Example", "output_path": target.path]
+        let action = SkydiveAction(target: "desktop_screenshot", arguments: try JSONEncoder().encode(fields))
+        #expect(!action.isObservation)
+        guard case .blocked = await scene.run(fields, permit: permit) else {
+            Issue.record("A revoked read must not save a file")
+            return
+        }
+        #expect(!FileManager.default.fileExists(atPath: target.path))
     }
 
     @Test @MainActor func explicitWindowSaveRequiresNewLocalFile() async throws {

@@ -70,6 +70,7 @@ struct SkydiveProgress {
 
     mutating func acceptedCorrection() {
         pendingCorrection = true
+        unsupported.removeAll()
         inspectionFocus = nil
         reviewPending = false
         missingAction = nil
@@ -189,7 +190,7 @@ struct SkydiveProgress {
     ]
 
     static func isRead(_ action: SkydiveAction) -> Bool {
-        return SkydiveAction.readOnlyTools.contains(action.target) || action.isScreenshot && !action.savesScreenshot
+        return action.isObservation
     }
 
     private mutating func recordControls(_ text: String) {
@@ -281,6 +282,7 @@ struct SkydiveProgress {
         if !Self.isRead(action) {
             switch result {
             case .verified, .delivered:
+                unsupported.removeAll()
                 missingAction = nil
                 unfinishedInsertion = false
                 if let lastGesture { mutations.remove(lastGesture) }
@@ -301,7 +303,12 @@ struct SkydiveProgress {
             }
         }
         switch result {
-        case .retryableObservation where !Self.isRead(action):
+        case .retryableObservation(let reason) where !Self.isRead(action):
+            if !pendingCorrection, let pendingControl, pendingControl.scope == context?.id,
+                reason.hasPrefix("TARGET_ACTION_UNSUPPORTED ") || reason.hasPrefix("TARGET_NOT_EDITABLE ")
+            {
+                unsupported.insert(pendingControl)
+            }
             missingAction = .unobserved
         case .focusOnly, .partialInput:
             if action.target != "desktop_type" { missingAction = .unobserved }
@@ -360,6 +367,15 @@ struct SkydiveProgress {
     /// locator for the same control does not by itself indicate a changed result.
     private var pendingSignature: Int?
 
+    /// A stable role, label and position can outlive an AX read. Only explicit
+    /// capability refusals survive renumbering, never transient focus failures.
+    private struct ControlAttempt: Hashable {
+        let scope: UUID
+        let signature: Int
+    }
+    private var pendingControl: ControlAttempt?
+    private var unsupported = Set<ControlAttempt>()
+
     private func inputSignature(_ name: String, fields: [String: Any]) -> Int {
         func stable(_ input: [String: Any]) -> [String: Any] {
             var result = input
@@ -390,6 +406,7 @@ struct SkydiveProgress {
         if let pendingMutation { mutations.remove(pendingMutation) }
         pendingMutation = nil
         pendingSignature = nil
+        pendingControl = nil
         acted = previouslyActed
     }
 
@@ -426,6 +443,7 @@ struct SkydiveProgress {
         }
         var key = Data(action.target.utf8)
         pendingSignature = nil
+        pendingControl = nil
         if let bytes = action.arguments, var fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] {
             fields.removeValue(forKey: "timeout_ms")
             if action.target == "desktop_drag", !protectedPaths.isEmpty, let paths = SkydiveDragPaths(fields),
@@ -453,6 +471,15 @@ struct SkydiveProgress {
                 key.append(canonical)
                 if fields["ref_id"] != nil || action.target == "desktop_batch" {
                     pendingSignature = inputSignature(action.target, fields: fields)
+                }
+                if let context, let pendingSignature, let ref = fields["ref_id"] as? String,
+                    let label = evidence.label(for: ref), label.contains(" [xy "), label.hasSuffix("]")
+                {
+                    let attempt = ControlAttempt(scope: context, signature: pendingSignature)
+                    guard !unsupported.contains(attempt) else {
+                        return "This same control rejected that method, despite its new ID. Use another approach."
+                    }
+                    pendingControl = attempt
                 }
             }
         }

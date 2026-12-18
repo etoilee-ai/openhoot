@@ -7,10 +7,18 @@ struct SkydiveBatchConditions: Sendable {
     private let fields: [String: String]
     private static let modes = ["element", "text", "window", "surface", "event"]
     private static let predicates = ["exists", "enabled", "visible", "actionable", "value"]
+    private static let actions = ["click", "type", "set-value", "clear"]
+    private static let surfaces = ["popover", "sheet", "alert", "menu", "any"]
     private static let events = [
         "window-opened", "window-closed", "app-launched", "app-terminated",
         "focus-changed", "surface-appeared", "surface-dismissed",
     ]
+
+    static func signature(_ fields: [String: String]) -> String {
+        let keys = modes + ["ms", "menu", "menu_closed", "notification"]
+        return keys.compactMap { key in fields[key].map { key + ":" + ($0 == "boolean" ? "true" : $0) } }
+            .joined(separator: "|")
+    }
 
     init?(entries: [Object]) {
         func properties(_ name: String) -> [String: Object]? {
@@ -26,12 +34,21 @@ struct SkydiveBatchConditions: Sendable {
     }
 
     var help: String {
-        let modes = Self.modes.filter { fields[$0] != nil }.joined(separator: "|")
+        let modes = Self.modes.filter { fields[$0] == "string" }.joined(separator: "|")
         var text =
-            " Named fields can include before/after guards. Each adds one wait requiring stop_on_error. "
-            + "Use one of \(modes) and optional timeout 1–5000 ms."
-        if fields["predicate"] != nil { text += " Element predicates: " + Self.predicates.joined(separator: "|") + "." }
-        if fields["event"] != nil { text += " Events (after only): " + Self.events.joined(separator: "|") + "." }
+            " Named before/after: object with one string field (\(modes)) and optional timeout:integer 1–5000 ms. Each adds a wait, stop_on_error=true."
+        if fields["predicate"] != nil {
+            text += " element is a ref. predicate:string " + Self.predicates.joined(separator: "|") + "."
+            if fields["value"] != nil { text += " value requires value:string." }
+            if fields["action"] != nil {
+                text += " actionable allows action:string " + Self.actions.joined(separator: "|") + "."
+            }
+        }
+        if fields["surface"] != nil { text += " surface: " + Self.surfaces.joined(separator: "|") + "." }
+        if fields["event"] != nil {
+            text +=
+                " event (after only): " + Self.events.joined(separator: "|") + ". Surface events require app:string."
+        }
         return text
     }
 
@@ -41,28 +58,9 @@ struct SkydiveBatchConditions: Sendable {
         guard modes.count == 1, let mode = modes.first, let name = args[mode] as? String,
             !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        var allowed: Set<String> = [mode, "timeout"]
-        switch mode {
-        case "element":
-            allowed.insert("predicate")
-            let predicate = args["predicate"] as? String ?? "exists"
-            guard Self.predicates.contains(predicate) else { return nil }
-            if predicate == "value" {
-                guard args["value"] is String else { return nil }
-                allowed.insert("value")
-            } else if predicate == "actionable" {
-                allowed.insert("action")
-                if let action = args["action"] as? String, !["click", "type", "set-value", "clear"].contains(action) {
-                    return nil
-                }
-            }
-        case "text", "surface", "event", "window":
-            if mode == "event", !after || !Self.events.contains(name) { return nil }
-            if mode == "surface", !["popover", "sheet", "alert", "menu", "any"].contains(name) { return nil }
-            allowed.insert("app")
-            if mode != "window", args["app"] == nil { allowed.insert("window_id") }
-        default: return nil
-        }
+        guard after || mode != "event" else { return nil }
+        var allowed: Set<String> = [mode, "timeout", "predicate", "action", "value", "app"]
+        if args["app"] == nil { allowed.insert("window_id") }
         guard Set(args.keys).isSubset(of: allowed), args.keys.allSatisfy({ fields[$0] != nil }) else { return nil }
         if let timeout = args["timeout"] {
             guard let timeout = timeout as? Int, (1...5000).contains(timeout) else { return nil }
@@ -71,5 +69,58 @@ struct SkydiveBatchConditions: Sendable {
         }
         // All native field types and availability are checked again on both sides.
         return args
+    }
+
+    /// Named guards are compiled to desktop_wait. Check that command's mode
+    /// and dependent fields identically for guards, explicit steps and direct RPCs.
+    static func waitIssue(_ args: Object) -> String? {
+        for field in ["ms", "timeout", "count"] {
+            if let number = args[field] as? Int, number < 0 { return "\(field) requires a nonnegative integer." }
+        }
+        let flags = ["menu", "menu_closed", "notification"].filter { args[$0] as? Bool == true }
+        var selected = (modes + ["ms"]).filter { args[$0] != nil } + flags
+        // A window can filter a lifecycle event and text can filter a notification.
+        if args["event"] != nil { selected.removeAll { $0 == "window" } }
+        if flags.contains("notification") { selected.removeAll { $0 == "text" } }
+        guard selected.count == 1, let mode = selected.first else {
+            return
+                "Choose one wait mode: ms:integer, element|text|window|surface|event:string or menu|menu_closed|notification:true."
+        }
+        if mode != "element", args["value"] != nil || args["action"] != nil || args["predicate"] != nil {
+            return "predicate, value and action require element:string."
+        }
+        if mode != "text", args["count"] != nil { return "count:integer requires a text wait." }
+        if ["element", "ms"].contains(mode), args["app"] != nil { return "Omit app for this wait." }
+        if ["element", "ms", "notification", "window"].contains(mode), args["window_id"] != nil {
+            return "Omit window_id for this wait."
+        }
+        switch mode {
+        case "element":
+            let predicate = args["predicate"] as? String ?? "exists"
+            guard predicates.contains(predicate) else {
+                return "predicate must be " + predicates.joined(separator: "|") + "."
+            }
+            if (predicate == "value") != (args["value"] != nil) {
+                return "predicate=value and value:string must be supplied together."
+            }
+            if let action = args["action"] as? String, predicate != "actionable" || !actions.contains(action) {
+                return "action requires predicate=actionable and one of " + actions.joined(separator: "|") + "."
+            }
+        case "surface":
+            guard let surface = args["surface"] as? String, surfaces.contains(surface) else {
+                return "surface must be " + surfaces.joined(separator: "|") + "."
+            }
+        case "event":
+            guard let event = args["event"] as? String, events.contains(event) else {
+                return "event must be " + events.joined(separator: "|") + "."
+            }
+            if event.hasPrefix("surface-"), args["app"] == nil { return "Surface events require app:string." }
+            if !event.hasPrefix("window-"), event != "focus-changed", args["window"] != nil || args["window_id"] != nil
+            {
+                return "Only window and focus events accept window or window_id."
+            }
+        default: break
+        }
+        return nil
     }
 }

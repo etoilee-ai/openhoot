@@ -12,6 +12,7 @@ package final class SkydiveMCPClient {
         let name: String?
         let arguments: Data
         let headed: Bool
+        let permit: SkydiveInputPermit?
         let result: CheckedContinuation<Data, Error>
     }
 
@@ -82,16 +83,18 @@ package final class SkydiveMCPClient {
     }
 
     /// The first AX query starts the desktop worker. Use the existing, idle
-    /// connection only. Its response cannot become a turn's control list.
-    func primeAccessibility(_ arguments: Data) async {
-        guard active == nil, pending.isEmpty, connections[true] != nil else { return }
-        _ = try? await request("desktop_snapshot", arguments: arguments, headed: true)
+    /// connection only. The caller must bind any result to its original scene.
+    func primeAccessibility(_ arguments: Data) async -> Data? {
+        guard active == nil, pending.isEmpty, connections[true] != nil else { return nil }
+        return try? await request("desktop_snapshot", arguments: arguments, headed: true)
     }
 
     package typealias Completion = @MainActor (_ succeeded: Bool, _ milliseconds: Int) -> Void
     package var willCall: (@MainActor (String, Data?) -> Completion)?
 
-    func call(_ name: String, arguments: Data, focusedEditor: Bool = false) async throws -> Data {
+    func call(_ name: String, arguments: Data, focusedEditor: Bool = false, permit: SkydiveInputPermit? = nil)
+        async throws -> Data
+    {
         let start = ContinuousClock.now
         let finish = willCall?(name, arguments)
         var completed = false
@@ -99,7 +102,7 @@ package final class SkydiveMCPClient {
         // A verified foreground editor already has keyboard focus. The ref-addressed
         // transport can type there without AXRaise / AXMain on the containing window.
         let foreground = !(focusedEditor && name == "desktop_type")
-        let output = try await request(name, arguments: arguments, headed: foreground)
+        let output = try await request(name, arguments: arguments, headed: foreground, permit: permit)
         completed = true
         return output
     }
@@ -115,13 +118,22 @@ package final class SkydiveMCPClient {
         return home.url
     }
 
-    private func request(_ name: String?, arguments: Data, headed: Bool) async throws -> Data {
+    func cancelBatch(ownedBy permit: SkydiveInputPermit) {
+        guard active?.name == "desktop_batch", active?.permit === permit else { return }
+        // Already posted entries have an unknown outcome. Never replay them.
+        stop(CancellationError())
+    }
+
+    private func request(_ name: String?, arguments: Data, headed: Bool, permit: SkydiveInputPermit? = nil) async throws
+        -> Data
+    {
         try Task.checkCancellation()
         let id = UUID().uuidString
         let data: Data = try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { result in
-                pending.append(Request(id: id, name: name, arguments: arguments, headed: headed, result: result))
+                pending.append(
+                    Request(id: id, name: name, arguments: arguments, headed: headed, permit: permit, result: result))
                 startNext()
             }
         } onCancel: {
@@ -179,7 +191,8 @@ package final class SkydiveMCPClient {
                     if fresh {
                         do { try server.initialize() } catch { throw MCPError.invalidResponse }
                     }
-                    return try server.execute(request.name, arguments: request.arguments, id: request.id)
+                    return try server.execute(
+                        request.name, arguments: request.arguments, id: request.id, permit: request.permit)
                 }
                 Task { @MainActor in self.finish(request.id, result) }
             }
@@ -191,7 +204,7 @@ package final class SkydiveMCPClient {
     private func finish(_ id: String, _ result: Result<Data, Error>) {
         guard let request = active, request.id == id else { return }
         if case .failure(let error) = result, error as? MCPError != .rejected, !(error is MCPRefusal),
-            !(error is MCPUnconfirmedFailure), !(error is MCPTypingFailure)
+            !(error is MCPUnconfirmedFailure), !(error is MCPTypingFailure), !(error is SkydiveInputPermit.Withdrawn)
         {
             stop(error as? MCPError ?? MCPError.invalidResponse)
             return
@@ -501,7 +514,7 @@ private final class MCPConnection: Sendable {
         try writer.sync { try write(["method": "notifications/initialized"]) }
     }
 
-    func execute(_ name: String?, arguments: Data, id: String) throws -> Data {
+    func execute(_ name: String?, arguments: Data, id: String, permit: SkydiveInputPermit? = nil) throws -> Data {
         guard let name else {
             let list = try request("tools/list", id: id, params: [:])
             guard let tools = list["tools"] as? [[String: Any]], list["nextCursor"] == nil else {
@@ -513,13 +526,17 @@ private final class MCPConnection: Sendable {
             throw MCPError.rejected
         }
         if name == "desktop_snapshot", args["include_bounds"] == nil { args["include_bounds"] = true }
-        let result = try request("tools/call", id: id, params: ["name": name, "arguments": args])
+        let result = try request("tools/call", id: id, params: ["name": name, "arguments": args], permit: permit)
         return try SkydiveMCPResponse.envelope(result, tool: name, arguments: args)
     }
 
-    private func request(_ method: String, id: String, params: [String: Any]) throws -> [String: Any] {
+    private func request(_ method: String, id: String, params: [String: Any], permit: SkydiveInputPermit? = nil) throws
+        -> [String: Any]
+    {
         try writer.sync {
             guard !closing.withLock({ $0 }) else { throw CancellationError() }
+            // Initialization and earlier calls can have outlived the proposal.
+            if let permit, !permit.allowsInput { throw SkydiveInputPermit.Withdrawn() }
             try write(["method": method, "id": id, "params": params])
         }
         var buffer = Data()

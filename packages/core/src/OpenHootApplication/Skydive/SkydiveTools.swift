@@ -27,13 +27,18 @@ struct SkydiveTools: Sendable {
 
     /// Give the planner the actual argument contract without echoing rejected values back into context.
     func rejection(_ name: String, data: Data) -> String {
-        let message = "Not executed. Invalid arguments for " + name + "."
-        if name == "desktop_batch", let catalog {
+        var message = "Not executed. Invalid arguments for " + name + "."
+        if let catalog {
             guard let input = try? nativeInput(name, data: data) else {
-                return message + " Use the latest preview ID at the top level for image coordinates."
+                return message
+                    + " frame_id is the latest 12-character lowercase hex string, top level only. Use image xy or drag pixel endpoints/paths, never window-relative points or refs."
             }
-            if let issue = catalog.batchRejection(input.arguments) {
-                return message + " " + String(issue.prefix(640))
+            if name == "desktop_batch" {
+                if let issue = catalog.batchRejection(input.arguments) {
+                    return message + " " + String(issue.prefix(640))
+                }
+            } else if let issue = catalog.actionRejection(name, arguments: input.arguments) {
+                message += " " + String(issue.prefix(320))
             }
         }
         let schemas = plannerDefinitions
@@ -66,7 +71,9 @@ struct SkydiveTools: Sendable {
             var fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let value = fields.removeValue(forKey: "frame_id")
         else { return (data, nil) }
-        guard let id = value as? String, SkydiveActionPreview.validID(id) else { throw Invalid.arguments }
+        guard let id = value as? String, SkydiveActionPreview.validID(id),
+            fields["window_xy"] == nil, fields["window_id"] == nil, fields["from"] == nil, fields["to"] == nil
+        else { throw Invalid.arguments }
         let arguments = try JSONSerialization.data(
             withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
         return (arguments, id)

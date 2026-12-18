@@ -107,4 +107,13 @@ struct SkydiveFocusContextTests {
         #expect(Role("AXButton").attributes == [kAXTitleAttribute, kAXDescriptionAttribute])
         #expect(Role("AXToolBar").container)
     }
+
+    @Test func centersAreScreenPointsAndMustBeInsideTheSameWindow() {
+        let window = CGRect(x: -600, y: 40, width: 400, height: 300)
+        let item = CGRect(x: -560, y: 70, width: 50, height: 24)
+        typealias Reader = SkydiveFocusContext.Reader
+        #expect(Reader.center(item, in: window) == "-535,82")
+        #expect(Reader.center(item, in: nil) == nil)
+        #expect(Reader.center(item.offsetBy(dx: -42, dy: 0), in: window) == nil)
+    }
 }

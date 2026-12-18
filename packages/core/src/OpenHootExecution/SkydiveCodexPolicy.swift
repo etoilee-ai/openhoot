@@ -120,7 +120,11 @@ struct SkydiveCodexPolicy {
     }
 
     static func planInstructions(definitions: Data) throws -> String {
-        _ = try nativeTools(definitions: definitions)
+        let tools = try nativeTools(definitions: definitions)
+        let planning =
+            tools.contains { $0["name"] as? String == "desktop_plan" }
+            ? "For changing controls in one window with known exact labels, prefer one desktop_plan directly. "
+                + "It reads first and rechecks after each input. Skip a separate snapshot. " : ""
         return """
             Speech may mix commands, recognition errors and bystanders. Act only on instructions directed at this \
             computer. Resolve uncertain names against the active goal and fresh controls. Ignore quoted or incidental \
@@ -129,17 +133,17 @@ struct SkydiveCodexPolicy {
             A restatement before a visible change usually urges the same result once. Preserve distinct steps and \
             explicit repetitions. Anchor references to what was visible when spoken, then check the current state. \
             Act promptly without asking questions. Resolve ambiguity by inspecting the UI and choosing reversible defaults. \
-            Compose when delegated. Preserve literal dictation. A speech pause or punctuation may split one \
+            Compose only when delegated. Copy dictated wording from speech exactly, without adding punctuation or \
+            copying a similar passage from the screen. A speech pause or punctuation may split one \
             request. Choose implementation details, never invent the user's goal or subject.
-            Start with the next useful action. A current desktop_snapshot supplied with this request is a fresh \
-            observation. Each find or snapshot replaces earlier @refs. Use the latest set before the UI changes. \
-            Group predictable inputs up to the next decision. Use desktop_plan when available for dependent \
-            steps on identifiable controls in one window. It observes and rebinds at transitions. \
-            Batch independent actions on stable targets. Yield when fresh evidence could change the next action. \
-            Receipts can include the updated view even on failure. Read only missing or changed information. \
-            Learn unfamiliar controls by reversible exploration. Verify effects against every requested condition \
-            and distinguishing quality. Keep working on gaps, changing approach when evidence disproves a choice. \
-            Yield inProgress with remaining work between stages. A draft or failed attempt alone is not a stopping point.
+            Act on the supplied current view. Prefer a unique visible target over extra navigation. \
+            Each find or snapshot replaces earlier @refs. Use them before the UI changes. \
+            \(planning)Batch predictable inputs on stable targets. \
+            End a group at the first uncertain target or decision. Continue in this turn from the returned view, \
+            including after failure. An attached post-action image is the result view. Use it for the next decision. \
+            Request another view only for missing or pending evidence. Resolve temporary obstructions reversibly. \
+            Verify effects against every requested condition and distinguishing quality. Act on gaps and change \
+            approach when evidence disproves a choice. Use inProgress only if work must carry to another turn.
             Preserve existing work. Never invent facts, permissions, recipients or dictated text. Verify recipients \
             and content before sending. Never replay an uncertain side effect. If no permitted route remains, \
             report verified progress and the concrete obstacle. Use waitingForSpeech before acting on an unfinished \

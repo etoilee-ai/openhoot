@@ -132,10 +132,23 @@ package struct SkydiveProposal: Sendable {
     }
 }
 
+/// Keep the trusted preflight refusal distinct from arbitrary tool receipt text.
+package enum SkydiveHostImage: Sendable {
+    case workspace(Data)
+    case refusedKey(Data)
+    case displacedClick(Data)
+
+    package var png: Data {
+        switch self {
+        case .workspace(let png), .refusedKey(let png), .displacedClick(let png): png
+        }
+    }
+}
+
 /// Only app-server RPCs can request a host operation. Assistant text is never parsed as a tool call.
 package typealias SkydiveHost =
     @MainActor (_ key: String, _ name: String, _ arguments: Data) async throws -> (
-        text: String, image: Data?, failed: Bool
+        text: String, image: SkydiveHostImage?, failed: Bool
     )
 
 /// The process-local signature is for progress detection only. It never reaches the desktop or storage.
@@ -196,6 +209,8 @@ package enum SkydiveEvent: Codable, Sendable {
     case prepareControls(UUID, epoch: UInt64, command: UUID, focus: UUID)
     /// Voice activity only. There may be no usable transcription yet.
     case speechBegan(UUID, epoch: UInt64)
+    /// Release parked desktop input only when the utterance left this command intact.
+    case inputSettled(UUID, command: UUID, changed: Bool)
     case transcribing(UUID, epoch: UInt64, text: String)
     /// One finalized utterance, independent of the command queue and model acknowledgements.
     case transcribed(UUID, epoch: UInt64, text: String)
@@ -226,6 +241,10 @@ package enum SkydiveTargetRecovery: String, Codable, Sendable {
 }
 
 package enum SkydiveOutcome: Codable, Sendable, Equatable {
+    /// Only issued by local preflight before dispatch, with the original focus still current.
+    package static let displacedClick = Self.retryableObservation(
+        "Visual target changed before the click. No input sent. Discard the old coordinates.")
+
     case verified(String)
     case blocked(String)
     /// No usable observation or a proposal certified as never delivered.
@@ -261,15 +280,19 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     package let pixelBounds: [Int]?
     /// Relative to the native input receipt. Negative values are mid-action observations.
     package let captureOffsetMS: Int?
+    /// A later stream heartbeat confirmed the same pixels. Never redate a frame.
+    package let unchangedAfterReturn: Bool?
 
     package init(
         png: Data, context: UUID, window: UInt32, bounds: [Double],
-        frameID: String? = nil, pixelBounds: [Int]? = nil, captureOffsetMS: Int? = nil, inputContext: UUID? = nil
+        frameID: String? = nil, pixelBounds: [Int]? = nil, captureOffsetMS: Int? = nil, inputContext: UUID? = nil,
+        unchangedAfterReturn: Bool? = nil
     ) {
         self.inputContext = inputContext
         self.frameID = frameID
         self.pixelBounds = pixelBounds
         self.captureOffsetMS = captureOffsetMS
+        self.unchangedAfterReturn = unchangedAfterReturn
         self.png = png
         self.context = context
         self.window = window
@@ -324,6 +347,8 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     package static let receiptSnapshot = Data(#"{"timeout_ms":450}"#.utf8)
     /// Issued by the session, never by a model. The desktop binds it to one focused window.
     package let continuousID: UUID?
+    /// Desktop-only binding, never forwarded in model or MCP arguments.
+    package var expectedSurface: UUID?
     /// Internal lease for a sequence of fresh AX bindings on one foreground window.
     package var planID: UUID?
     package var planWait: SkydivePlanWait?
@@ -333,6 +358,19 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         "desktop_skills_get", "desktop_skills_path", "desktop_wait", "desktop_session_list", "desktop_sandbox_list",
         "desktop_sandbox_status", "desktop_trace_show",
     ]
+    package var isScreenshot: Bool { target == "desktop_screenshot" }
+
+    package var savesScreenshot: Bool {
+        guard isScreenshot, let arguments,
+            let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
+        else { return false }
+        return fields["output_path"] != nil
+    }
+
+    package var isObservation: Bool {
+        Self.readOnlyTools.contains(target) || isScreenshot && !savesScreenshot
+    }
+
     package var supportsPreview: Bool {
         guard continuousID == nil, planID == nil else { return false }
         if target == "desktop_type", let arguments,
@@ -343,10 +381,14 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         return SkydiveActionPreview.tools.contains(target)
     }
 
-    package func acceptsPreview(_ result: SkydiveOutcome) -> Bool {
+    package func acceptsPreview(_ result: SkydiveOutcome, focusChanged: Bool = false) -> Bool {
         guard supportsPreview else { return false }
         switch result {
         case .verified, .delivered: return true
+        case .retryableObservation(let reason):
+            guard !focusChanged, focusID == nil else { return false }
+            if target == "desktop_mouse_click" { return result == .displacedClick }
+            return target == "desktop_press" && frameID == nil && reason.hasPrefix("PROCESS_FOCUS ")
         default: return false
         }
     }
@@ -384,6 +426,7 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         target = name
         arguments = try values.decodeIfPresent(Data.self, forKey: .arguments)
         continuousID = try values.decodeIfPresent(UUID.self, forKey: .continuousID)
+        expectedSurface = try values.decodeIfPresent(UUID.self, forKey: .expectedSurface)
         planID = try values.decodeIfPresent(UUID.self, forKey: .planID)
         planWait = try values.decodeIfPresent(SkydivePlanWait.self, forKey: .planWait)
         focusID = try values.decodeIfPresent(UUID.self, forKey: .focusID)

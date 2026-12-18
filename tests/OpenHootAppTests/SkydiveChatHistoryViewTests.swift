@@ -42,7 +42,7 @@ struct SkydiveChatHistoryViewTests {
             if value as? String == text || node.accessibilityLabel?() == text { return true }
             return (node.accessibilityChildren?() ?? []).contains { shows(text, in: $0 as AnyObject) }
         }
-        try await waitForLayout(in: host, timeout: .milliseconds(450)) { shows("Observed", in: host) }
+        try await waitForLayout(in: host) { !history.loading && shows("Observed", in: host) }
         for text in [
             "Inspect the window", "desktop_snapshot", "Observed", "desktop_find", "8 ms", "Window visible",
         ] {

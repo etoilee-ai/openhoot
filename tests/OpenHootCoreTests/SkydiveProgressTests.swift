@@ -11,6 +11,23 @@ final class SkydiveProgressTests: XCTestCase {
         target: "desktop_click", arguments: Data(#"{"ref_id":"@s2:e8"}"#.utf8))
     private let snapshot = SkydiveAction(target: "desktop_snapshot")
 
+    func testUnsupportedMethodFollowsLocatedControlAcrossRefreshButNotTransientErrors() {
+        let scope = SkydiveScreenContext(id: UUID(), app: "Fixture")
+        for failure in ["TARGET_ACTION_UNSUPPORTED", "PROCESS_FOCUS", "STALE_REF"] {
+            var progress = SkydiveProgress()
+            _ = progress.record(snapshot, result: .verified("@s1:e7 button More [xy 110,190]"), context: scope)
+            XCTAssertNil(progress.refusal(click, context: scope.id))
+            _ = progress.record(click, result: .retryableObservation(failure + " unavailable"), context: scope)
+            progress.rejectedBeforeDispatch()
+            _ = progress.record(snapshot, result: .verified("@s2:e8 button More [xy 110,190]"), context: scope)
+            if failure == "TARGET_ACTION_UNSUPPORTED" {
+                XCTAssertNotNil(progress.refusal(next, context: scope.id))
+                _ = progress.record(snapshot, result: .verified("@s2:e8 button More [xy 130,190]"), context: scope)
+            }
+            XCTAssertNil(progress.refusal(next, context: scope.id))
+        }
+    }
+
     func testLostFocusReceiptPermitsAnotherApproachOnlyAfterObservingTheWindow() {
         let scope = SkydiveScreenContext(id: UUID(), app: "Editor")
         let focus = SkydiveAction(target: "desktop_focus_window", arguments: Data(#"{"window_id":"w-42"}"#.utf8))

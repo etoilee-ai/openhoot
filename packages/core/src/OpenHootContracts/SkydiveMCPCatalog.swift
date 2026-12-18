@@ -13,9 +13,14 @@ package struct SkydiveMCPCatalog: Sendable {
         }
         let required: Set<String>
         let fields: [String: Field]
+        let target: SkydiveTargetRule?
     }
     private let parameters: [String: Schema]
-    private let batchCommands: [String: [String]]
+    private struct Signature: Sendable {
+        let positional: [String]
+        let help: String
+    }
+    private let batchCommands: [String: Signature]
     private let conditions: SkydiveBatchConditions?
     private let snapshotBounds: Bool
     private let supportsPaths: Bool
@@ -32,8 +37,8 @@ package struct SkydiveMCPCatalog: Sendable {
             .replacingOccurrences(of: "; requires --headed", with: "")
     }
 
-    /// Keep the complete schema for each tool. Explain identical common fields
-    /// once in the catalog, retaining distinct meanings and per-action warnings.
+    /// A tool may be loaded on its own. Keep the actual input syntax on every
+    /// definition, even when another tool has the same field.
     private static func plannerSchema(_ schema: Object, explained: inout [String: Set<String>]) -> Object {
         guard var properties = schema["properties"] as? [String: [String: Any]] else { return schema }
         for (key, field) in properties {
@@ -51,7 +56,7 @@ package struct SkydiveMCPCatalog: Sendable {
             default: properties[key]?["description"] = plannerHelp(text)
             }
             switch key {
-            case "ref_id", "timeout_ms", "app", "window_id", "xy", "modifiers", "button", "name", "combo":
+            case "timeout_ms", "app", "name":
                 if !explained[key, default: []].insert(text).inserted {
                     properties[key]?.removeValue(forKey: "description")
                 }
@@ -61,6 +66,45 @@ package struct SkydiveMCPCatalog: Sendable {
         var result = schema
         result["properties"] = properties
         return result
+    }
+
+    /// Restore constraints from the native argument parser that tools/list
+    /// omits. Preserve explicit choices supplied by other native versions.
+    private static func normalized(_ entry: Object) -> Object {
+        guard let name = entry["name"] as? String, var schema = entry["inputSchema"] as? Object,
+            var fields = schema["properties"] as? [String: Object],
+            let required = (schema["required"] ?? []) as? [String]
+        else { return entry }
+        func choices(_ key: String, _ values: [String]) {
+            if fields[key]?["type"] as? String == "string", fields[key]?["enum"] == nil {
+                fields[key]?["enum"] = values
+            }
+        }
+        switch name {
+        case "desktop_type", "desktop_set_value":
+            // Only the CLI can take a missing payload from stdin. Keep "" valid.
+            let key = name == "desktop_type" ? "text" : "value"
+            if fields[key]?["type"] as? String == "string" {
+                // The main tool's window alternative removes ref_id. Keep
+                // compact native steps in the same order as ref-only drafts.
+                schema["required"] = required.filter { $0 != key } + [key]
+            }
+        case "desktop_get": choices("property", ["text", "value", "title", "bounds", "role", "states"])
+        case "desktop_is": choices("property", ["visible", "enabled", "checked", "focused", "expanded", "selected"])
+        case "desktop_scroll": choices("direction", ["up", "down", "left", "right"])
+        case "desktop_drag": choices("wait_for_scope", ["from", "to"])
+        case "desktop_mouse_click", "desktop_mouse_down", "desktop_mouse_up":
+            choices("button", ["left", "right", "middle"])
+        default: return entry
+        }
+        schema["properties"] = fields
+        var result = entry
+        result["inputSchema"] = schema
+        return result
+    }
+
+    private static func targetRule(_ name: String, _ fields: [String: Object]) -> SkydiveTargetRule? {
+        SkydiveTargetRule(name, fields: Set(fields.keys.filter { fields[$0]?["type"] as? String == "string" }))
     }
 
     /// MCP function names use underscores. The batch parser consumes CLI names.
@@ -77,37 +121,41 @@ package struct SkydiveMCPCatalog: Sendable {
 
     /// One source of truth for compact step signatures and decoding. Positional
     /// arguments are strings only. All other fields keep their native names and types.
-    private static func batchSignatures(_ entries: [Object]) -> [String: [String]] {
-        var signatures = [String: [String]]()
+    private static func batchSignatures(_ entries: [Object]) -> [String: Signature] {
+        var signatures = [String: Signature]()
         for entry in entries {
-            guard let command = batchCommand(entry), let schema = entry["inputSchema"] as? Object,
+            guard let command = batchCommand(entry), let name = entry["name"] as? String,
+                let schema = entry["inputSchema"] as? Object,
                 let properties = schema["properties"] as? [String: Object]
             else { continue }
             let required = schema["required"] as? [String] ?? []
-            var keys = required.allSatisfy { properties[$0]?["type"] as? String == "string" } ? required : []
-            // Native editors may allow omitted content. A positional edit must
-            // always carry its literal payload, including an explicit empty string.
-            if keys == ["ref_id"] {
-                let payloads = ["text", "value"].filter { properties[$0]?["type"] as? String == "string" }
-                if payloads.count == 1 { keys += payloads }
+            if name == "desktop_wait", required.isEmpty {
+                let fields = properties.compactMapValues { $0["type"] as? String }
+                signatures[command] = Signature(
+                    positional: [], help: "{" + SkydiveBatchConditions.signature(fields) + "}")
+            } else if required.isEmpty, let rule = targetRule(name, properties) {
+                signatures[command] = Signature(positional: [], help: "{\(rule.signature):string}")
+            } else if required.allSatisfy({ properties[$0]?["type"] as? String == "string" }) {
+                let help = required.isEmpty ? "" : "(" + required.joined(separator: ",") + ")"
+                signatures[command] = Signature(positional: required, help: help)
+            } else {
+                let fields = required.map { $0 + ":" + (properties[$0]?["type"] as? String ?? "value") }
+                signatures[command] = Signature(positional: [], help: "{" + fields.joined(separator: ",") + "}")
             }
-            signatures[command] = keys
         }
         return signatures
     }
 
-    private static func batchSteps(_ commands: [String: [String]], conditions: SkydiveBatchConditions?) -> Object {
-        let signatures = Dictionary(grouping: commands.keys, by: { commands[$0] ?? [] })
-            .map { keys, names in
-                names.sorted().joined(separator: "|") + (keys.isEmpty ? "" : "(" + keys.joined(separator: ",") + ")")
-            }.sorted().joined(separator: " ")
+    private static func batchSteps(_ commands: [String: Signature], conditions: SkydiveBatchConditions?) -> Object {
+        let signatures = Dictionary(grouping: commands.keys, by: { commands[$0]?.help ?? "" })
+            .map { help, names in names.sorted().joined(separator: "|") + help }.sorted().joined(separator: " ")
         let step: Object = [
             "type": "array", "minItems": 1,
             "items": ["anyOf": [["type": "string"], ["type": "object", "additionalProperties": true]] as [Object]],
         ]
         let format = """
-            Each step is [command, ...strings] in signature order, or [command, {native fields}] for any \
-            desktop tool options. Omit empty arguments. \(signatures)
+            [command, ...strings] for (positional) or [command, {native fields}] for named arguments and options. \
+            + joins fields, | separates alternatives. xy fields are "x,y" strings. Omit empty arguments. \(signatures)
             """
         return [
             "type": "array", "minItems": 1, "maxItems": 64, "items": step,
@@ -120,7 +168,7 @@ package struct SkydiveMCPCatalog: Sendable {
     package static func proposalTools(_ tools: [[String: Any]]) -> [[String: Any]] {
         // Only the main planner may target a native window. Restore the
         // original ref requirement before deriving draft batch signatures.
-        let tools = tools.map { tool -> Object in
+        let tools = tools.map(normalized).map { tool -> Object in
             guard let name = tool["name"] as? String, name == "desktop_type" || name == "desktop_click",
                 var schema = tool["inputSchema"] as? Object,
                 let fields = schema["properties"] as? [String: Object],
@@ -133,7 +181,7 @@ package struct SkydiveMCPCatalog: Sendable {
             return result
         }
         let signatures = batchSignatures(tools).filter {
-            $0.value.contains("ref_id") || $0.key == "snapshot"
+            $0.value.positional.contains("ref_id") || $0.key == "snapshot"
         }
         return tools.compactMap { tool in
             guard let name = tool["name"] as? String, SkydiveProposal.tools.contains(name),
@@ -143,7 +191,7 @@ package struct SkydiveMCPCatalog: Sendable {
             switch name {
             case "desktop_batch":
                 guard fields["commands_json"]?["type"] as? String == "array",
-                    signatures.values.contains(where: { $0.contains("ref_id") })
+                    signatures.values.contains(where: { $0.positional.contains("ref_id") })
                 else { return nil }
                 fields = ["commands_json": batchSteps(signatures, conditions: nil)]
                 description = "Group steps on stable observed controls with one final check. Stop on failure."
@@ -168,9 +216,10 @@ package struct SkydiveMCPCatalog: Sendable {
 
     package init(_ data: Data, screenshots: Bool = true, previewCoordinates: Bool = false) throws {
         guard data.count <= 512 * 1024,
-            let entries = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-            (1...128).contains(entries.count)
+            let raw = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+            (1...128).contains(raw.count)
         else { throw Problem.invalid }
+        let entries = raw.map(Self.normalized)
         var native = [[String: Any]]()
         var schemas = [String: Schema]()
         var windowTyping = false
@@ -230,6 +279,10 @@ package struct SkydiveMCPCatalog: Sendable {
             if name == "desktop_close_app" {
                 hostDescription = "Quit an app gracefully. This affects the entire app, not just a tab or window."
             }
+            if name == "desktop_wait" {
+                let fields = properties.compactMapValues { $0["type"] as? String }
+                hostDescription = "Wait for one mode: " + SkydiveBatchConditions.signature(fields) + "."
+            }
             if name == "desktop_click", required == ["ref_id"], properties["ref_id"]?["type"] as? String == "string",
                 properties["window_id"] == nil, properties["window_control"] == nil
             {
@@ -256,8 +309,9 @@ package struct SkydiveMCPCatalog: Sendable {
                     hostSchema["properties"] = adapted
                     hostSchema["required"] = required.filter { $0 != "ref_id" }
                     hostDescription = """
-                        Type at a focused ref_id. If unavailable, only after clicking the editor in that window, \
-                        use window_id + text alone (1–512 UTF-16 units, one line, no Enter).
+                        Type text at a focused ref_id (required for browsers). Native apps without an editor ref: \
+                        window_id + text alone only immediately after a single mouse click in that editor \
+                        (1–512 UTF-16 units, one line, no Enter).
                         """
                 }
             }
@@ -267,13 +321,14 @@ package struct SkydiveMCPCatalog: Sendable {
                 adapted["duration"]?["description"] =
                     "Explicit timing in milliseconds. Omit for automatic low-latency movement. For paths the duration covers the entire group."
                 hostSchema["properties"] = adapted
-                hostDescription = "Foreground drag between two endpoints or along one or more continuous pointer paths."
+                hostDescription =
+                    "Foreground drag between endpoints or along paths. Start paths inside the window, clear of its 5-point resize border."
             }
             if name == "desktop_screenshot" {
                 // Describe the host's actual output, including the optional document crop.
                 hostDescription =
                     previewCoordinates
-                    ? "Observe text and geometry. A verified foreground document can include an image preview. A saved capture returns a path only."
+                    ? "Request missing visual evidence. A returned work area image already shows the observed UI. A saved capture returns a path only."
                     : "Observe text and geometry. No image preview is shared. A saved capture returns a path only."
                 var adapted = properties
                 if adapted["output_path"] != nil {
@@ -304,6 +359,12 @@ package struct SkydiveMCPCatalog: Sendable {
                 adapted["frame_id"] = ["type": "string", "pattern": "^[0-9a-f]{12}$", "description": help]
                 hostSchema["properties"] = adapted
             }
+            let target = Self.targetRule(name, properties)
+            if let target {
+                hostDescription +=
+                    " " + target.help
+                    + (name == "desktop_drag" && supportsPaths ? " Or paths alone with optional duration." : "")
+            }
             let function: [String: Any] = [
                 "name": name, "description": hostDescription,
                 "parameters": Self.plannerSchema(hostSchema, explained: &explained),
@@ -315,7 +376,7 @@ package struct SkydiveMCPCatalog: Sendable {
                     .init(
                         type: $0["type"] as? String, choices: $0["enum"] as? [String],
                         stringItems: ($0["items"] as? Object)?["type"] as? String == "string")
-                })
+                }, target: target)
         }
         supportsWindowTyping = windowTyping
         supportsWindowClose = windowClose
@@ -370,7 +431,7 @@ package struct SkydiveMCPCatalog: Sendable {
     /// the same command, argument, condition and size checks as native steps.
     private func expand(_ parts: [Any], index: Int) throws -> Object {
         let path = "commands_json[\(index)]"
-        guard let name = parts.first as? String, let keys = batchCommands[name] else {
+        guard let name = parts.first as? String, let signature = batchCommands[name] else {
             throw InvalidBatch("\(path) must start with a listed command.")
         }
         var step: Object = ["command": name]
@@ -379,6 +440,10 @@ package struct SkydiveMCPCatalog: Sendable {
             step["after"] = options.removeValue(forKey: "after")
             step["args"] = options
         } else if parts.count > 1 {
+            let keys = signature.positional
+            guard !keys.isEmpty else {
+                throw InvalidBatch("\(path) takes one named argument object for \(name)\(signature.help).")
+            }
             guard parts.count == keys.count + 1, let strings = parts as? [String] else {
                 throw InvalidBatch(
                     "\(path) requires \(keys.joined(separator: ", ")) as strings or one native argument object.")
@@ -473,7 +538,7 @@ package struct SkydiveMCPCatalog: Sendable {
         let field = path + (after ? ".after" : ".before")
         guard let conditions else { throw InvalidBatch("\(field) is unavailable for this catalog.") }
         guard let values = conditions.condition(input, after: after) else {
-            throw InvalidBatch("\(field) requires one supported condition, compatible fields and timeout 1–5000 ms.")
+            throw InvalidBatch("\(field) is invalid." + conditions.help)
         }
         if let issue = argumentIssue("desktop_wait", fields: values) { throw InvalidBatch("\(field): \(issue)") }
         return ["command": "wait", "args": values]
@@ -482,27 +547,39 @@ package struct SkydiveMCPCatalog: Sendable {
     /// Only top-level calls can use host extensions. Never forward
     /// the extended arguments to tools/call or accept them in a native batch.
     package func acceptsAction(_ name: String, arguments: Data) -> Bool {
-        if name == "desktop_drag", supportsPaths, arguments.count <= 16_384,
-            let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any], fields["paths"] != nil
-        {
-            return SkydiveDragPaths(fields) != nil
+        if name == "desktop_batch" { return accepts(name, arguments: arguments) }
+        return actionRejection(name, arguments: arguments) == nil
+    }
+
+    package func actionRejection(_ name: String, arguments: Data) -> String? {
+        guard arguments.count <= 16_384, let fields = try? JSONSerialization.jsonObject(with: arguments) as? Object
+        else { return "Expected a JSON object up to 16 KiB." }
+        if name == "desktop_drag", supportsPaths, fields["paths"] != nil {
+            guard SkydiveDragPaths(fields) != nil else {
+                return
+                    "Use only paths (1–64 arrays of at least two [x,y] number pairs, 1024 total) and optional duration (integer 1–30000 ms)."
+            }
+            return nil
         }
         if (name == "desktop_type" && supportsWindowTyping) || (name == "desktop_click" && supportsWindowClose) {
-            guard arguments.count <= 16_384,
-                let fields = try? JSONSerialization.jsonObject(with: arguments) as? Object
-            else { return false }
-            if fields["window_id"] == nil { return argumentIssue(name, fields: fields) == nil }
+            if fields["window_id"] == nil, fields["window_control"] == nil, fields["ref_id"] != nil {
+                return argumentIssue(name, fields: fields)
+            }
+            let hint =
+                name == "desktop_click"
+                ? "Use ref_id or only window_id (w-N) and window_control=close."
+                : "Use ref_id with text, or only window_id (w-N) and text (one line, 1–512 UTF-16 units) after clicking the editor."
             guard fields.count == 2, let id = fields["window_id"] as? String,
                 let number = UInt32(id.dropFirst(2)), number > 0, id == "w-\(number)"
-            else { return false }
-            if name == "desktop_click" { return fields["window_control"] as? String == "close" }
+            else { return hint }
+            if name == "desktop_click" { return fields["window_control"] as? String == "close" ? nil : hint }
             guard let text = fields["text"] as? String, (1...512).contains(text.utf16.count),
                 !text.trimmingCharacters(in: .whitespaces).isEmpty,
                 text.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil
-            else { return false }
-            return true
+            else { return hint }
+            return nil
         }
-        return accepts(name, arguments: arguments)
+        return argumentIssue(name, fields: fields)
     }
 
     package func accepts(_ name: String, arguments: Data) -> Bool {
@@ -518,7 +595,9 @@ package struct SkydiveMCPCatalog: Sendable {
             return "Window controls require a standalone desktop_click."
         }
         if !schema.required.isSubset(of: args.keys) {
-            return "Missing " + schema.required.subtracting(args.keys).sorted().joined(separator: ", ") + "."
+            let missing = schema.required.subtracting(args.keys).sorted()
+            return "Missing " + missing.map { $0 + ":" + (schema.fields[$0]?.type ?? "value") }.joined(separator: ", ")
+                + "."
         }
         for (key, value) in args {
             guard let field = schema.fields[key] else {
@@ -546,7 +625,25 @@ package struct SkydiveMCPCatalog: Sendable {
             default: valid = false
             }
             if !valid { return "\(key) requires type \(field.type ?? "unknown")." }
+            if ["xy", "window_xy", "from_xy", "to_xy"].contains(key), let point = value as? String {
+                let pair = point.components(separatedBy: ",")
+                guard pair.count == 2,
+                    pair.allSatisfy({ Double($0.trimmingCharacters(in: .whitespacesAndNewlines))?.isFinite == true })
+                else { return "\(key) requires a string 'x,y' with two finite numbers." }
+            }
         }
-        return nil
+        switch name {
+        case "desktop_wait": return SkydiveBatchConditions.waitIssue(args)
+        case "desktop_mouse_click":
+            if let count = args["count"] as? Int, !(1...100).contains(count) { return "count requires integer 1–100." }
+        case "desktop_hover":
+            if let duration = args["duration"] as? Int, duration != 0 { return "Omit duration or use integer 0." }
+        case "desktop_type":
+            if let interval = args["interval_ms"] as? Int, !(1...2000).contains(interval) {
+                return "interval_ms requires integer 1–2000."
+            }
+        default: break
+        }
+        return schema.target?.issue(args)
     }
 }

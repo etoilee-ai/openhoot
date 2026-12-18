@@ -15,6 +15,110 @@ final class SkydiveObservationTests: XCTestCase {
     private static let unknown =
         #"{"criterion":"Footer visible","verdict":"unknown","description":"Cropped view","missingEvidence":"Page boundary"}"#
 
+    func testChangesCoalesceWithoutRestartingTheObserverOrLeakingOldPoints() throws {
+        let observer = SkydiveObservation { _, _ in
+            XCTFail("Unexpected inference")
+            return ""
+        }
+        defer { observer.reset() }
+        let id = UUID()
+        func surface(_ point: String?, change: SkydiveScreenContext.Change? = nil) -> SkydiveScreenContext {
+            .init(
+                id: id, app: "App", focus: "group", controls: ["Action", "Other"],
+                controlRoles: ["button", "button"], controlCenters: [point, nil], change: change)
+        }
+        let first = surface("-20,60")
+        observer.update(first)
+        let start = try XCTUnwrap(observer.context(for: first, starting: true))
+        XCTAssertTrue(start.contains("-20,60"))
+        XCTAssertNil(observer.context(for: first, starting: false))
+        let second = surface("110,70", change: .init(bounds: .init(x: 90, y: 50, width: 50, height: 50)))
+        observer.update(second)
+        let delta = try XCTUnwrap(observer.context(for: second, starting: false))
+        XCTAssertTrue(delta.contains("110,70"))
+        XCTAssertFalse(delta.contains("-20,60"))
+        XCTAssertFalse(delta.contains("Other"))
+        XCTAssertNil(observer.context(for: second, starting: false))
+        XCTAssertTrue(try XCTUnwrap(observer.change(on: second)).contains("[90,50,50,50]"))
+        XCTAssertNil(observer.change(on: second))
+        let removed = surface("invalid")
+        observer.update(removed)
+        XCTAssertTrue(try XCTUnwrap(observer.context(for: removed, starting: false)).contains("expired"))
+        observer.update(nil)
+        XCTAssertNil(observer.context(for: second, starting: true))
+    }
+
+    func testSurfaceReadIncludesLatestAlignedCentersWithoutSchedulingGeometryOnlyReads() async throws {
+        var inputs = [String]()
+        let observer = SkydiveObservation(settle: .zero, minimumInterval: .zero) { input, _ in
+            inputs.append(input)
+            return #"{"description":"Two options"}"#
+        }
+        defer { observer.reset() }
+        let id = UUID()
+        func screen(_ point: String) -> SkydiveScreenContext {
+            .init(
+                id: id, app: "App", focus: "group private", controls: ["First", "Second"],
+                controlRoles: ["button", "button"], controlCenters: [nil, point])
+        }
+        observer.update(screen("20,30"))
+        observer.update(screen("30,40"))
+        try await until { observer.context(for: screen("30,40"), starting: true)?.contains("Two options") == true }
+        XCTAssertTrue(inputs[0].contains(#""controlCentersScreenXY":[null,"30,40"]"#))
+        XCTAssertFalse(inputs[0].contains("private"))
+        observer.update(screen("40,50"))
+        let view = try XCTUnwrap(observer.context(for: screen("30,40"), starting: true))
+        XCTAssertTrue(view.contains("40,50") && view.contains("Two options"))
+        XCTAssertEqual(inputs.count, 1)
+    }
+
+    func testPixelChangesRetireReadyAndInFlightVerdictsWithoutRepeatingReviews() async throws {
+        let id = UUID()
+        let turn = UUID()
+        var requests = [String]()
+        var pending: CheckedContinuation<String, Never>?
+        var events = [SkydiveWorkActivity]()
+        let observer = SkydiveObservation(
+            settle: .zero, minimumInterval: .zero, report: { events.append($0) },
+            read: {
+                input, _ in
+                requests.append(input)
+                if requests.count == 2 { return await withCheckedContinuation { pending = $0 } }
+                return Self.mismatch
+            })
+        defer {
+            observer.reset()
+            pending?.resume(returning: Self.met)
+        }
+        func screen() -> SkydiveScreenContext {
+            .init(id: id, app: "Editor", change: .init(bounds: CGRect(x: 20, y: 30, width: 60, height: 40)))
+        }
+        observer.update(screen())
+        observer.visualGoal("Inspect", turn: turn, preview: Data([1]))
+        try await until { events.last?.state == .ready }
+        let next = screen()
+        observer.update(next)
+        XCTAssertNil(observer.takeCriteria(turn: turn))
+        XCTAssertNil(observer.takeAssessment(turn: turn))
+        let standard = try XCTUnwrap(observer.takeStandard(turn: turn, request: "Inspect", corrections: []))
+        XCTAssertTrue(standard.contains("Footer visible") && !standard.contains("Footer missing"))
+        observer.visualGoal("Inspect", turn: turn, preview: Data([1]))
+        await Task.yield()
+        XCTAssertEqual(requests.count, 1)
+        observer.visualGoal("Inspect", turn: turn, preview: Data([2]))
+        try await until { pending != nil }
+        XCTAssertTrue(requests[1].contains(#""priorCriterion":"Footer visible""#))
+        observer.update(next)
+        XCTAssertEqual(events.last?.state, .started)
+        observer.update(screen())
+        XCTAssertEqual(events.last?.state, .discarded)
+        pending?.resume(returning: Self.met)
+        pending = nil
+        await Task.yield()
+        XCTAssertNil(observer.takeAssessment(turn: turn))
+        XCTAssertEqual(requests.count, 2)
+    }
+
     func testCoalescesChangesInvalidatesStaleResultsAndSkipsProtectedFocus() async throws {
         var inputs = [String]()
         var readers = [CheckedContinuation<String, Never>]()
@@ -351,6 +455,27 @@ final class SkydiveObservationTests: XCTestCase {
         try await until { observer.context(for: next, starting: true)?.contains("Surface") == true }
         XCTAssertNil(observer.takeCriteria(turn: turn))
         XCTAssertEqual(frames.count, 2)
+    }
+
+    func testHandoffKeepsOnlyTheGoalStandardOnceAndOnlyForUnchangedSpeech() async throws {
+        var events = [SkydiveWorkActivity]()
+        let observer = SkydiveObservation(
+            settle: .zero, minimumInterval: .zero, report: { events.append($0) }, read: { _, _ in Self.mismatch })
+        defer { observer.reset() }
+        let turn = UUID()
+        observer.update(.init(id: UUID(), app: "Demo"))
+        observer.visualGoal("Inspect", turn: turn, preview: Data([1]))
+        try await until { events.contains { $0.kind == .review && $0.state == .ready } }
+        XCTAssertNil(observer.takeStandard(turn: turn, request: "Inspect", corrections: ["Change"]))
+        XCTAssertNil(observer.takeStandard(turn: UUID(), request: "Inspect", corrections: []))
+        let hint = try XCTUnwrap(observer.takeStandard(turn: turn, request: "Inspect", corrections: []))
+        XCTAssertTrue(hint.contains("Footer visible"))
+        XCTAssertFalse(hint.contains("Footer missing") || hint.contains("mismatch"))
+        observer.invalidateGoal(turn: turn, keepingCriterion: true)
+        XCTAssertNil(observer.takeAssessment(turn: turn))
+        observer.visualGoal("Inspect", turn: turn, preview: Data([2]))
+        try await until { events.filter { $0.kind == .review && $0.state == .ready }.count == 2 }
+        XCTAssertNil(observer.takeStandard(turn: turn, request: "Inspect", corrections: []))
     }
 
     func testOnlyCriterionCarriesAcrossActionsAndNeverAcrossAChangedObjective() async throws {

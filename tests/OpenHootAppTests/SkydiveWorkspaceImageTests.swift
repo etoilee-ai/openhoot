@@ -281,6 +281,12 @@ struct SkydiveWorkspaceImageTests {
 
     @Test @MainActor func inactiveObserverHasNoPreview() async {
         let observer = SkydiveLiveObserver()
+        #expect(await observer.readyPreview() == nil)
+        observer.commandActive = true
+        #expect(await observer.readyPreview() == nil)
+        let revision = observer.sceneRevision
+        observer.stop()
+        #expect(observer.sceneRevision != revision)
         #expect(await observer.workspacePreview(since: nil) == nil)
         #expect(await observer.workspacePreview(since: .now) == nil)
         #expect(await observer.screenshot(in: window) == nil)
@@ -352,29 +358,62 @@ struct SkydiveWorkspaceImageTests {
 }
 
 extension SkydiveWorkspaceImageTests {
+    @MainActor @Test func preparedNativeImageRequiresIdenticalMasksAndFitsTheSelectedTransport() throws {
+        let now = ContinuousClock.now
+        let id = UUID()
+        func row(_ number: CGWindowID, _ rect: CGRect, _ level: Int) -> [String: Any] {
+            [
+                kCGWindowNumber as String: number, kCGWindowOwnerPID as String: window.pid,
+                kCGWindowBounds as String: rect.dictionaryRepresentation,
+                kCGWindowIsOnscreen as String: true, kCGWindowLayer as String: level, kCGWindowAlpha as String: 1.0,
+            ]
+        }
+        let host = row(window.id, window.bounds, 0)
+        let cover = row(12, body, 26)
+        let masked = try #require(SkydiveWindowOverlay(host: window, windows: [cover, host], focused: window.bounds))
+        let bare = try #require(SkydiveWindowOverlay(host: window, windows: [host], focused: window.bounds))
+        let image = try bitmap(width: 200, height: 120)
+        let frame = SkydiveLiveFrames.Frame(
+            image: image, pid: window.pid, windowID: window.id, bounds: window.bounds, capturedAt: now)
+        let full = Data(repeating: 1, count: SkydiveRequest.screenshotChunkBytes + 1)
+        var cache = SkydiveLiveObserver.PreparedFrame(
+            context: id, scope: .native(masked), capturedAt: now, imageID: ObjectIdentifier(image),
+            expires: now + .seconds(3), preview: .init(png: full, bounds: window.bounds, pixels: [0, 0, 200, 120]))
+        #expect(cache.matches(frame, context: id, scope: .native(masked), now: now))
+        #expect(!cache.matches(frame, context: id, scope: .native(bare), now: now))
+        #expect(!cache.matches(frame, context: UUID(), scope: .native(masked), now: now))
+        #expect(cache.publish(explicit: true)?.png == full)
+        #expect(cache.publish(explicit: false) == nil)
+        cache.compact = .init(png: Data([2]), bounds: window.bounds, pixels: [0, 0, 100, 60])
+        let receipt = try #require(cache.publish(explicit: false))
+        #expect(receipt.png == Data([2]) && receipt.pixels == [0, 0, 100, 60])
+        #expect(receipt.id != cache.publish(explicit: false)?.id)
+    }
+
     @MainActor @Test func preparedCropIsBoundToTheOriginalFrameFocusDocumentAndDeadline() throws {
         let now = ContinuousClock.now
         let id = UUID()
         let area = SkydiveWorkspaceImage.Area(window: window, node: AXUIElementCreateApplication(77), bounds: body)
         let image = try bitmap(width: 200, height: 120)
         let prepared = SkydiveLiveObserver.PreparedFrame(
-            context: id, area: area, capturedAt: now, imageID: ObjectIdentifier(image), expires: now + .seconds(3),
+            context: id, scope: .document(area), capturedAt: now, imageID: ObjectIdentifier(image),
+            expires: now + .seconds(3),
             preview: .init(png: Data([1]), bounds: body, pixels: [0, 0, 20, 20]))
-        let published = prepared.publish()
+        let published = try #require(prepared.publish(explicit: true))
         #expect(published.png == prepared.preview.png && published.pixels == prepared.preview.pixels)
-        #expect(published.id != prepared.publish().id)
+        #expect(published.id != prepared.publish(explicit: false)?.id)
         let replaced = SkydiveLiveFrames.Frame(
             image: try bitmap(width: 200, height: 120), pid: window.pid, windowID: window.id, bounds: window.bounds,
             capturedAt: now)
-        #expect(!prepared.matches(replaced, context: id, area: area, now: now))
+        #expect(!prepared.matches(replaced, context: id, scope: .document(area), now: now))
         func frame(_ offset: Duration) -> SkydiveLiveFrames.Frame {
             .init(image: image, pid: window.pid, windowID: window.id, bounds: window.bounds, capturedAt: now + offset)
         }
-        #expect(prepared.matches(frame(.zero), context: id, area: area, now: now))
-        #expect(!prepared.matches(frame(.milliseconds(1)), context: id, area: area, now: now))
-        #expect(!prepared.matches(frame(.zero), context: UUID(), area: area, now: now))
-        #expect(!prepared.matches(frame(.zero), context: id, area: area, now: now + .seconds(3)))
+        #expect(prepared.matches(frame(.zero), context: id, scope: .document(area), now: now))
+        #expect(!prepared.matches(frame(.milliseconds(1)), context: id, scope: .document(area), now: now))
+        #expect(!prepared.matches(frame(.zero), context: UUID(), scope: .document(area), now: now))
+        #expect(!prepared.matches(frame(.zero), context: id, scope: .document(area), now: now + .seconds(3)))
         let other = SkydiveWorkspaceImage.Area(window: window, node: AXUIElementCreateApplication(78), bounds: body)
-        #expect(!prepared.matches(frame(.zero), context: id, area: other, now: now))
+        #expect(!prepared.matches(frame(.zero), context: id, scope: .document(other), now: now))
     }
 }

@@ -35,6 +35,23 @@ struct SkydivePerceptionTests {
         #expect(state.change()?.contains("focus changed") == true)
     }
 
+    @Test func projectedTargetsRespectIdentifierBoundariesAndDoNotOutliveSpeech() {
+        let hearing = SkydiveHearing()
+        let state = SkydivePerception()
+        state.update(view(["Export"], ["button"]))
+        hearing.project(from: "", to: "请打开 Export", through: 400)
+        hearing.project(from: "请打开 Export", to: "请打开Exporter", through: 800)
+        #expect(!state.namesControl(hearing.stablePrefix))
+        hearing.project(from: "请打开Exporter", to: "请打开Export 设置", through: 1200)
+        #expect(!state.namesControl(hearing.stablePrefix))
+        hearing.project(from: "请打开Export 设置", to: "请打开 Export设置面板", through: 1600)
+        #expect(state.namesControl(hearing.stablePrefix))
+        hearing.end()
+        #expect(hearing.stablePrefix.isEmpty)
+        hearing.project(from: "请打开Export 设置", to: "请打开Export 设置", through: 2000)
+        #expect(hearing.stablePrefix.isEmpty)
+    }
+
     @Test func missingRolesProtectedFocusAndExpiredViewsCannotSupplyMatches() {
         let state = SkydivePerception()
         for surface in [
@@ -69,6 +86,29 @@ struct SkydivePerceptionTests {
         let fresh = try #require(state.reserveSnapshot())
         #expect(fresh.command != first.command)
         #expect(!draft.matches("Press Next", surface: surface, snapshot: fresh))
+    }
+
+    @Test func pixelChangesPreserveSpeechAndAXTargetsButMovingControlsRetireThem() throws {
+        func surface(_ center: String) -> SkydiveScreenContext {
+            .init(
+                id: id, app: "Example", focus: "group", controls: ["Next"], controlRoles: ["button"],
+                controlCenters: [center], change: .init(bounds: CGRect(x: 40, y: 10, width: 30, height: 20)))
+        }
+        let state = SkydivePerception()
+        let original = surface("90,30")
+        state.update(original)
+        _ = state.prompt("Press Next")
+        state.prepare("Press Next")
+        let read = try #require(state.reserveSnapshot())
+        let next = surface("90,30")
+        state.update(next)
+        #expect(next != original && state.current == next)
+        #expect(state.change() == nil)
+        state.receiveSnapshot("@a:e1 button Next", for: read.command)
+        #expect(state.draftSnapshot?.expires == read.expires)
+        state.update(surface("98,35"))
+        #expect(state.draftSnapshot == nil)
+        #expect(state.change() != nil)
     }
 
     @Test func passiveDiscoveryPreservesTheOriginalReadAndPredictionWithoutNewAuthority() throws {

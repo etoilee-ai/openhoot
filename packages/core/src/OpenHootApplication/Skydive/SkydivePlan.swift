@@ -7,6 +7,7 @@ import OpenHootContracts
 struct SkydivePlan {
     typealias Object = [String: Any]
     static let untilMilliseconds = 2000
+    static let maxSteps = 16
 
     struct Catalog {
         let operations: [String]
@@ -46,48 +47,74 @@ struct SkydivePlan {
             guard var list = try JSONSerialization.jsonObject(with: native) as? [Object], list.count < 128 else {
                 throw SkydiveTools.Invalid.tool
             }
-            let string = ["type": "string"]
             let selector: Object = [
-                "role": string, "label": string,
+                "role": ["type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$"],
+                "label": ["type": "string", "minLength": 1, "maxLength": 96] as Object,
                 "state": ["type": "string", "enum": Selector.states] as Object,
             ]
             func object(_ properties: Object, required: [String]) -> Object {
                 ["type": "object", "properties": properties, "required": required, "additionalProperties": false]
             }
-            let condition = object(selector, required: ["role", "label"])
+            func variant(_ ops: [String], _ required: [String]) -> Object {
+                ["properties": ["op": ["enum": ops]], "required": required]
+            }
+            let condition = ["$ref": "#/$defs/condition"]
+            let arm = ["$ref": "#/$defs/arm"]
             var step = selector
-            step["op"] = ["type": "string", "enum": operations + ["yield"]] as Object
-            if operations.contains("type") { step["text"] = string }
+            step["op"] = ["type": "string"]
+            var variants = [
+                variant(operations.filter { ["click", "check", "expect"].contains($0) }, ["label"]),
+                variant(["until"], ["role", "label"]),
+            ]
+            if operations.contains("type") {
+                step["text"] = ["type": "string", "minLength": 1, "maxLength": Step.maxTextBytes] as Object
+                variants.append(variant(["type"], ["text"]))
+            }
             if operations.contains("scroll") {
                 step["direction"] = ["type": "string", "enum": Step.directions] as Object
                 step["amount"] = ["type": "integer", "minimum": 1, "maximum": Step.maxAmount] as Object
+                variants.append(variant(["scroll"], ["direction"]))
             }
-            let arm: Object = [
-                "type": "array", "items": object(step, required: ["op"]), "maxItems": 16,
-            ]
+            variants.append(["properties": ["op": ["enum": ["yield"]]], "maxProperties": 1])
+            func action(_ fields: Object) -> Object {
+                var schema = object(fields, required: ["op"])
+                schema["anyOf"] = variants
+                return schema
+            }
+            let nested = action(step)
             for key in ["when", "unless", "verify"] { step[key] = condition }
-            step["op"] = ["type": "string", "enum": operations + ["branch", "yield"]] as Object
-            step["then"] = arm
-            step["otherwise"] = arm
+            let branch = object(
+                [
+                    "op": ["type": "string", "enum": ["branch"]] as Object,
+                    "when": condition, "then": arm, "otherwise": arm,
+                ],
+                required: ["op", "when", "then"])
             let steps: Object = [
-                "type": "array", "minItems": 1, "maxItems": 16,
-                "items": object(step, required: ["op"]),
+                "type": "array", "minItems": 1, "maxItems": maxSteps,
+                "items": ["anyOf": [action(step), branch]],
+            ]
+            var parameters = object(["steps": steps, "skill": ["type": "string", "format": "uuid"]], required: [])
+            parameters["minProperties"] = 1
+            parameters["maxProperties"] = 1
+            parameters["$defs"] = [
+                "condition": object(selector, required: ["role", "label"]),
+                "arm": ["type": "array", "items": nested, "maxItems": maxSteps] as Object,
             ]
             var description =
                 """
-                Up to 16 dependent actions in one window. Reads and rebinds after each input. \
-                Use exact Accessibility labels, role to disambiguate, optional state. No visual-only targets. \
-                expect tests now, until waits (role required). Top-level when/unless guard, verify checks effect, \
-                branch selects then/otherwise by when. yield, ambiguity or uncertain delivery stops input. \
-                Or pass an offered skill ID alone.
+                Pass steps or an offered skill ID alone. One window, \(maxSteps) steps across both arms. \
+                Use exact Accessibility labels. expect checks now, until waits, yield stops. \
+                Only top-level steps allow when or unless, verify after input, or branch.
                 """
-            if operations.contains("type") { description += " type text into the focused empty field. Label optional." }
+            if operations.contains("type") {
+                description +=
+                    " type needs a focused empty editor and text (≤\(Step.maxTextBytes) UTF-8 bytes, no controls)."
+            }
             if operations.contains("scroll") {
-                description += " scroll by direction and amount (default 3) on a named or unique scroll region."
+                description += " scroll needs a named or unique region and direction. amount defaults to 3."
             }
             let function: Object = [
-                "name": "desktop_plan", "description": description,
-                "parameters": object(["steps": steps, "skill": string], required: []),
+                "name": "desktop_plan", "description": description, "parameters": parameters,
             ]
             list.append(["type": "function", "function": function])
             let data = try JSONSerialization.data(
@@ -95,6 +122,12 @@ struct SkydivePlan {
             guard data.count <= 128 * 1024 else { throw SkydiveTools.Invalid.tool }
             return data
         }
+    }
+
+    /// Only trusted schema terms and array offsets may reach a rejection receipt.
+    struct Invalid: Error {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
     }
 
     struct Selector {
@@ -105,16 +138,23 @@ struct SkydivePlan {
         let label: String
         let state: String?
 
-        init(_ fields: Object, operation: String? = nil) throws {
+        init(_ fields: Object, operation: String? = nil) throws(Invalid) {
             let role = fields["role"] as? String
             let label = fields["label"] as? String
-            guard Set(fields.keys).isSubset(of: ["role", "label", "state"]),
-                fields["role"] == nil || role != nil, fields["label"] == nil || label != nil,
-                role != nil || (operation != nil && operation != "until"),
-                fields["state"] == nil || fields["state"] is String,
-                SkydivePlanWait.validSelector(
-                    role: role ?? "control", label: label ?? "_", state: fields["state"] as? String)
-            else { throw SkydiveTools.Invalid.arguments }
+            guard Set(fields.keys).isSubset(of: ["role", "label", "state"]) else {
+                throw Invalid("A condition accepts only role, label and optional state.")
+            }
+            guard fields["role"] == nil || role != nil, role != nil || (operation != nil && operation != "until"),
+                SkydivePlanWait.validSelector(role: role ?? "control", label: "_", state: nil)
+            else { throw Invalid("Use a role string matching the observed control type.") }
+            guard fields["label"] == nil || label != nil,
+                SkydivePlanWait.validSelector(role: "control", label: label ?? "_", state: nil)
+            else { throw Invalid("Use a nonempty label string of up to 96 characters.") }
+            if let state = fields["state"] {
+                guard let value = state as? String, Self.states.contains(value) else {
+                    throw Invalid("Use one state string from " + Self.states.joined(separator: ", ") + ".")
+                }
+            }
             let normalizedRole = role?.lowercased() ?? ""
             if label != nil {
                 target = .named
@@ -124,7 +164,7 @@ struct SkydivePlan {
             {
                 target = .scrollRegion
             } else {
-                throw SkydiveTools.Invalid.arguments
+                throw Invalid("Use an exact label string. Only type on an editor or scroll on a region may omit it.")
             }
             self.role = normalizedRole
             self.label = label ?? ""
@@ -187,6 +227,7 @@ struct SkydivePlan {
     struct Step {
         static let directions = ["up", "down", "left", "right"]
         static let maxAmount = 30
+        static let maxTextBytes = 4096
         let op: String
         let target: Selector
         let when: Selector?
@@ -195,41 +236,54 @@ struct SkydivePlan {
         let text: String?
         let scroll: (direction: String, amount: Int)?
 
-        init(_ fields: Object, catalog: Catalog) throws {
+        init(_ fields: Object, catalog: Catalog) throws(Invalid) {
             let keys: Set<String> = ["label", "role", "state"]
-            guard let op = fields["op"] as? String, catalog.operations.contains(op),
-                keys.union(["op", "text", "when", "unless", "verify", "direction", "amount"]).isSuperset(
-                    of: fields.keys)
-            else { throw SkydiveTools.Invalid.arguments }
+            guard let op = fields["op"] as? String, catalog.operations.contains(op) else {
+                let names = (catalog.operations + ["branch", "yield"]).joined(separator: ", ")
+                throw Invalid("Use a supported op string from \(names).")
+            }
+            guard
+                keys.union(["op", "text", "when", "unless", "verify", "direction", "amount"])
+                    .isSuperset(of: fields.keys)
+            else { throw Invalid("Unexpected field. Select by label, role and state. Omit refs and coordinates.") }
             self.op = op
             target = try Selector(fields.filter { keys.contains($0.key) }, operation: op)
-            func selector(_ key: String) throws -> Selector? {
+            func selector(_ key: String) throws(Invalid) -> Selector? {
                 guard let raw = fields[key] else { return nil }
-                guard let object = raw as? Object else { throw SkydiveTools.Invalid.arguments }
-                return try Selector(object)
+                guard let object = raw as? Object else { throw Invalid("\(key) requires a role and label object.") }
+                do { return try Selector(object) } catch { throw Invalid("\(key). " + error.reason) }
             }
             when = try selector("when")
             unless = try selector("unless")
             effect = try selector("verify")
-            guard !(when != nil && unless != nil), effect == nil || (op != "expect" && op != "until")
-            else { throw SkydiveTools.Invalid.arguments }
+            guard when == nil || unless == nil else { throw Invalid("Choose when or unless, never both.") }
+            guard effect == nil || (op != "expect" && op != "until") else {
+                throw Invalid("Only input steps accept verify.")
+            }
             if op == "type" {
-                guard let value = fields["text"] as? String, (1...4096).contains(value.utf8.count),
+                guard let value = fields["text"] as? String, (1...Self.maxTextBytes).contains(value.utf8.count),
                     value.rangeOfCharacter(from: .controlCharacters) == nil
-                else { throw SkydiveTools.Invalid.arguments }
+                else {
+                    throw Invalid("type requires a text string of 1–\(Self.maxTextBytes) UTF-8 bytes without controls.")
+                }
                 text = value
             } else {
-                guard fields["text"] == nil else { throw SkydiveTools.Invalid.arguments }
+                guard fields["text"] == nil else { throw Invalid("Only type accepts text.") }
                 text = nil
             }
             if op == "scroll" {
-                guard let direction = fields["direction"] as? String, Self.directions.contains(direction),
-                    let number = (fields["amount"] ?? 3) as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                guard let direction = fields["direction"] as? String, Self.directions.contains(direction) else {
+                    throw Invalid(
+                        "scroll requires a direction string from " + Self.directions.joined(separator: ", ") + ".")
+                }
+                guard let number = (fields["amount"] ?? 3) as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                     let amount = number as? Int, (1...Self.maxAmount).contains(amount)
-                else { throw SkydiveTools.Invalid.arguments }
+                else { throw Invalid("scroll amount must be an integer from 1 to \(Self.maxAmount).") }
                 scroll = (direction, amount)
             } else {
-                guard fields["amount"] == nil, fields["direction"] == nil else { throw SkydiveTools.Invalid.arguments }
+                guard fields["amount"] == nil, fields["direction"] == nil else {
+                    throw Invalid("Only scroll accepts direction and amount.")
+                }
                 scroll = nil
             }
         }
@@ -375,33 +429,52 @@ struct SkydivePlan {
     let steps: [Instruction]
 
     init(_ data: Data, catalog: Catalog) throws {
-        guard data.count <= 16_384, let fields = try? JSONSerialization.jsonObject(with: data) as? Object,
-            fields.count == 1, let entries = fields["steps"] as? [Object], (1...16).contains(entries.count)
-        else { throw SkydiveTools.Invalid.arguments }
+        do { try self.init(validating: data, catalog: catalog) } catch { throw SkydiveTools.Invalid.arguments }
+    }
+
+    init(validating data: Data, catalog: Catalog) throws(Invalid) {
+        guard data.count <= 16_384 else { throw Invalid("Plan exceeds 16384 bytes. Use a shorter group.") }
+        guard let fields = try? JSONSerialization.jsonObject(with: data) as? Object,
+            fields.count == 1, let entries = fields["steps"] as? [Object], !entries.isEmpty
+        else { throw Invalid("Pass a nonempty steps array of objects or an offered skill ID alone.") }
         // Both arms are validated before the first read or input, even an arm that never runs.
-        var remaining = 16
-        func parse(_ entries: [Object], nested: Bool) throws -> [Instruction] {
+        var remaining = Self.maxSteps
+        func parse(_ entries: [Object], path: String = "steps") throws(Invalid) -> [Instruction] {
             remaining -= entries.count
-            guard remaining >= 0 else { throw SkydiveTools.Invalid.arguments }
-            return try entries.map { fields in
+            guard remaining >= 0 else { throw Invalid("Limit the plan to \(Self.maxSteps) steps including both arms.") }
+            var instructions = [Instruction]()
+            for (offset, fields) in entries.enumerated() {
+                let location = "\(path)[\(offset)]"
                 switch fields["op"] as? String {
                 case "yield":
-                    guard fields.count == 1 else { throw SkydiveTools.Invalid.arguments }
-                    return .yield
+                    guard fields.count == 1 else { throw Invalid("\(location) yield takes only op.") }
+                    instructions.append(.yield)
                 case "branch":
-                    guard !nested, Set(fields.keys).isSubset(of: ["op", "when", "then", "otherwise"]),
+                    guard path == "steps", Set(fields.keys).isSubset(of: ["op", "when", "then", "otherwise"]),
                         let condition = fields["when"] as? Object, let yes = fields["then"] as? [Object],
                         let no = (fields["otherwise"] ?? [Object]()) as? [Object], !yes.isEmpty || !no.isEmpty
-                    else { throw SkydiveTools.Invalid.arguments }
-                    return try .branch(Selector(condition), parse(yes, nested: true), parse(no, nested: true))
-                default:
-                    guard !nested || Set(fields.keys).isDisjoint(with: ["when", "unless", "verify"]) else {
-                        throw SkydiveTools.Invalid.arguments
+                    else {
+                        throw Invalid(
+                            "\(location) branch requires a when object, then array and optional otherwise array. "
+                                + "No nesting. At least one arm must have steps.")
                     }
-                    return try .step(Step(fields, catalog: catalog))
+                    let test: Selector
+                    do { test = try Selector(condition) } catch { throw Invalid("\(location).when " + error.reason) }
+                    instructions.append(
+                        .branch(
+                            test, try parse(yes, path: location + ".then"), try parse(no, path: location + ".otherwise")
+                        ))
+                default:
+                    guard path == "steps" || Set(fields.keys).isDisjoint(with: ["when", "unless", "verify"]) else {
+                        throw Invalid("\(location) when, unless and verify are top-level only.")
+                    }
+                    do { instructions.append(.step(try Step(fields, catalog: catalog))) } catch {
+                        throw Invalid("\(location) " + error.reason)
+                    }
                 }
             }
+            return instructions
         }
-        steps = try parse(entries, nested: false)
+        steps = try parse(entries)
     }
 }

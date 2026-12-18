@@ -6,6 +6,14 @@ import XCTest
 @testable import OpenHootModelLibrary
 
 final class SkydiveAudioTests: XCTestCase {
+    func testSkydiveDraftEndUsesDecodedAudioWithoutChangingOtherTranscription() {
+        let event = LiveSegmentEvent.partial(startSample: 1600, text: "Open")
+        let token = LocalSpeechStream.token(event, through: 840)
+        XCTAssertEqual(token.startMS, 100)
+        XCTAssertEqual(token.endMS, 840)
+        XCTAssertNil(LocalSpeechStream.token(event).endMS)
+    }
+
     func testSkydiveUsesTheSamePreviewTimingForQwenMetalAndWindowedSpeechOnly() {
         let custom = StreamingPreset(chunkMs: 240, lookaheadMs: 80, firstPreviewMs: 760, minDecodeIntervalMs: 900)
         for mode in [GGUFModel.StreamingMode.qwenMetal, .windowed, .otherNative] {

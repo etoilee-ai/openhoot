@@ -29,6 +29,7 @@ package enum SkydiveFocusContext {
         package let focus: String?
         package let controls: [String]
         let controlRoles: [String]?
+        var controlCenters: [String?]?
         package let secure: Bool
         var anchor: Anchor?
         var menuWindow: MenuWindow?
@@ -228,8 +229,37 @@ package enum SkydiveFocusContext {
             return children.compactMap(element)
         }
 
-        func nearbyLabels(window: AXUIElement, focused: AXUIElement) -> [(label: String, role: String)] {
-            var nearby = [(label: String, role: String)]()
+        struct NearbyLabel {
+            let label: String
+            let role: String
+            var center: String?
+        }
+
+        // Include geometry in the existing label query. Do not add a second AX
+        // traversal or read editable values to obtain a point.
+        static func rect(_ fields: [AnyObject]) -> CGRect? {
+            guard fields.count >= 2 else { return nil }
+            let position = fields[fields.count - 2]
+            let size = fields[fields.count - 1]
+            var p = CGPoint.zero
+            var s = CGSize.zero
+            guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+                AXValueGetValue(position as! AXValue, .cgPoint, &p),
+                AXValueGetValue(size as! AXValue, .cgSize, &s),
+                p.x.isFinite, p.y.isFinite, s.width.isFinite, s.height.isFinite, s.width > 1, s.height > 1
+            else { return nil }
+            return CGRect(origin: p, size: s)
+        }
+
+        static func center(_ box: CGRect?, in window: CGRect?) -> String? {
+            guard let box, let window, window.contains(box),
+                let x = Int32(exactly: box.midX.rounded()), let y = Int32(exactly: box.midY.rounded())
+            else { return nil }
+            return "\(x),\(y)"
+        }
+
+        func nearbyLabels(window: AXUIElement, focused: AXUIElement, bounds: CGRect?) -> [NearbyLabel] {
+            var nearby = [NearbyLabel]()
             var queue = [AXUIElement]()
             if let parent = attributes(focused, [kAXParentAttribute]).flatMap({ element($0[0]) }),
                 !CFEqual(window, parent), role(parent)?.container == true
@@ -243,8 +273,16 @@ package enum SkydiveFocusContext {
                 index += 1
                 guard !CFEqual(node, focused), let semantic = role(node) else { continue }
                 if semantic.container && queue.count < 28 { queue.append(contentsOf: children(node)) }
-                if let text = label(node, role: semantic), !nearby.contains(where: { $0.label == text }) {
-                    nearby.append((text, semantic.kind))
+                let keys = semantic.attributes
+                guard !keys.isEmpty,
+                    let fields = attributes(node, keys + [kAXPositionAttribute, kAXSizeAttribute]),
+                    let text = fields.prefix(keys.count).lazy.compactMap({ Info.brief($0 as? String) }).first
+                else { continue }
+                let point = Self.center(Self.rect(fields), in: bounds)
+                if let index = nearby.firstIndex(where: { $0.label == text }) {
+                    if nearby[index].center != point { nearby[index].center = nil }
+                } else {
+                    nearby.append(.init(label: text, role: semantic.kind, center: point))
                 }
             }
             return nearby
@@ -274,13 +312,19 @@ package enum SkydiveFocusContext {
             guard let kind = role(focused) else { return app }
             guard !kind.secure else { return app.validated(front: app.pid, trusted: true, secureInput: true) }
             let fields = [kAXTitleAttribute, kAXDocumentAttribute]
-            let metadata = attributes(window, learning ? fields + Self.locationFields : fields)
+            let keysForWindow = learning ? fields + Self.locationFields : fields
+            let metadata = attributes(
+                window, keysForWindow + (includeNearby ? [kAXPositionAttribute, kAXSizeAttribute] : []))
             let title = Info.windowTitle(metadata?[0] as? String, document: metadata?[1] as? String)
             let focus = [kind.kind, label(focused, role: kind)].compactMap { $0 }.joined(separator: " ")
             // Reserve time for revalidating the window, field and secure-input
             // state even when the final node exhausts its AX messaging timeout.
             let scan = Reader(app: app, deadline: deadline - .milliseconds(25))
-            let location = learning ? scan.location(window: window, focused: focused, metadata: metadata)?.address : nil
+            let location =
+                learning
+                ? scan.location(
+                    window: window, focused: focused, metadata: metadata.map { Array($0.prefix(keysForWindow.count)) })?
+                    .address : nil
             let hasText: Bool?
             if learning, location != nil, !kind.hidden, ["text_field", "search_field"].contains(kind.kind),
                 watching == Anchor(window: window, field: focused)
@@ -289,7 +333,9 @@ package enum SkydiveFocusContext {
             } else {
                 hasText = nil
             }
-            let nearby = includeNearby ? scan.nearbyLabels(window: window, focused: focused) : []
+            let nearby =
+                includeNearby
+                ? scan.nearbyLabels(window: window, focused: focused, bounds: metadata.flatMap(Self.rect)) : []
             guard let end = attributes(origin, keys) else { return app }
             guard CFEqual(window, end[0]),
                 let current = SkydiveFocusContext.focusedElement(in: origin, batched: end[1])
@@ -307,6 +353,7 @@ package enum SkydiveFocusContext {
                 pid: app.pid, app: app.app, bundle: app.bundle, title: title,
                 focus: focus, controls: nearby.map(\.label), controlRoles: nearby.map(\.role), secure: latest.secure)
             if !result.secure {
+                if result.controlRoles != nil { result.controlCenters = nearby.map(\.center) }
                 result.monitoredFieldHasText = !latest.hidden && latest.kind == kind.kind ? hasText : nil
                 result.anchor = Anchor(window: window, field: focused)
                 result.location = location

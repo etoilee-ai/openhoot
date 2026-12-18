@@ -94,6 +94,7 @@ package enum CoreAssembly {
                 advice: intentModels.adviseSkydive,
                 steer: intentModels.steerSkydive,
                 speculative: intentModels.proposeSkydive,
+                preparePrediction: intentModels.prepareSkydivePrediction,
                 snapshotQueued: intentModels.skydiveSnapshotQueued,
                 codexPlan: intentModels.skydivePlan)
             engine.prepareIntentModel = intentModels.selectionChanged
