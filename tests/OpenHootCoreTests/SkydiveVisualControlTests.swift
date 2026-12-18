@@ -116,6 +116,52 @@ final class SkydiveVisualControlTests: XCTestCase {
         }
     }
 
+    func testMotionUsesFeedbackAndReturnsWithoutReplayingOnAStaticView() async throws {
+        let control = SkydiveVisualControl(surface: surface)
+        let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Move"}"#.utf8)))
+        var steps = [SkydiveKeyHold]()
+        var changed = [String]()
+        let result = try await control.run(
+            mode, initial: frame(first),
+            stream: { instructions, goal, png, _ in
+                XCTAssertEqual(goal, "Move")
+                if steps.isEmpty {
+                    return "up+right 210"
+                }
+                XCTAssertEqual(steps.count, 1)
+                XCTAssertTrue(instructions.contains("up+right 210ms"))
+                XCTAssertEqual(png, self.frame(self.second, content: 1).png)
+                return "right 40"
+            }, permitted: { true }, changed: { changed.append($0) },
+            execute: { name, data in
+                XCTAssertEqual(name, "desktop_hold")
+                steps.append(try XCTUnwrap(SkydiveKeyHold(data: data)))
+                return self.receipt(self.frame(steps.count == 1 ? self.second : self.third, content: 1))
+            })
+        XCTAssertEqual(steps.map(\.durationMS), [210, 40])
+        XCTAssertEqual(changed, ["up+right"])
+        XCTAssertEqual(result.frame?.frameID, third)
+        XCTAssertTrue(result.text.contains("No visible change"))
+        XCTAssertTrue(result.text.contains("up+right 210ms, right 40ms"))
+    }
+
+    func testUnusableRefreshReportsLostFeedbackWithoutReplayingTheHold() async throws {
+        let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Move"}"#.utf8)))
+        let badFrame = frame("invalid")
+        var calls = [String]()
+        let result = try await SkydiveVisualControl(surface: surface).run(
+            mode, initial: frame(first), stream: { _, _, _, _ in "up 150" }, permitted: { true },
+            execute: { tool, _ in
+                calls.append(tool)
+                return self.receipt(badFrame)
+            })
+        XCTAssertEqual(calls, ["desktop_hold", "desktop_snapshot"])
+        XCTAssertTrue(result.failed)
+        XCTAssertNil(result.frame)
+        XCTAssertTrue(result.text.contains("Invalid workspace preview"))
+        XCTAssertTrue(result.text.contains("up 150ms"))
+    }
+
     func testUnchangedViewDropsOneKeyAndChangedViewRestoresAllWithoutAnotherSnapshot() async throws {
         let control = SkydiveVisualControl(surface: surface)
         var menus = [String]()

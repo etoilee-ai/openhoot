@@ -18,7 +18,7 @@ struct SkydiveResponsePolicy {
         "desktop_snapshot", "desktop_find", "desktop_list_windows", "desktop_screenshot",
         "desktop_click", "desktop_mouse_click", "desktop_press", "desktop_type",
         "desktop_launch", "desktop_focus_window", "desktop_scroll", "desktop_mouse_wheel",
-        "desktop_drag", "desktop_batch", "desktop_plan", "desktop_control", "shell",
+        "desktop_drag", "desktop_batch", "desktop_plan", "desktop_control", SkydiveKeyHold.name, "shell",
     ]
 
     init(definitions: Data) throws {
@@ -94,7 +94,7 @@ struct SkydiveResponsePolicy {
         var groups = [String]()
         if tools.contains("desktop_control") {
             groups.append(
-                "Use desktop_control for repeated visual key or path decisions on a prepared surface. Give a goal and stop condition."
+                "Use desktop_control for recurring visual decisions on a prepared surface. Give an objective and observable stop condition. Use motion for continuous steering, keys for discrete steps and paths for drags."
             )
         }
         if tools.contains("desktop_plan") {

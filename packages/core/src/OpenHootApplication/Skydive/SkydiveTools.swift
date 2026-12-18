@@ -27,12 +27,12 @@ struct SkydiveTools: Sendable {
             planCatalog = nil
             base = catalog?.nativeDefinitions ?? Data("[]".utf8)
         }
-        if control, self.previewCoordinates, let catalog, catalog.supportsPaths,
-            ["desktop_snapshot", "desktop_press", "desktop_drag"].allSatisfy(catalog.contains),
+        if control, self.previewCoordinates, let catalog, catalog.supportsVisualControl,
             !catalog.contains(SkydiveControlSpace.name),
             var entries = try JSONSerialization.jsonObject(with: base) as? [[String: Any]]
         {
             entries.append(SkydiveControlSpace.definition)
+            entries.append(SkydiveKeyHold.definition)
             plannerDefinitions = try JSONSerialization.data(withJSONObject: entries, options: [.sortedKeys])
             supportsControl = true
         } else {
@@ -74,6 +74,7 @@ struct SkydiveTools: Sendable {
 
     func parse(_ name: String, data: Data, references: Set<String> = []) throws -> SkydiveAction {
         guard let catalog, name.hasPrefix("desktop_") else { throw Invalid.tool }
+        if name == SkydiveKeyHold.name && !supportsControl { throw Invalid.arguments }
         let input = try nativeInput(name, data: data)
         guard let wire = catalog.wireArguments(name, arguments: input.arguments, references: references)
         else { throw Invalid.arguments }

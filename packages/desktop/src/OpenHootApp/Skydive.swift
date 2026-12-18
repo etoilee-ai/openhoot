@@ -504,7 +504,7 @@ extension AppController {
                 }
             }
             if sharePreview, state.usesLiveWindow, action.acceptsPreview(result),
-                action.target != "desktop_press" || origin != nil,
+                (action.target != "desktop_press" && action.target != SkydiveKeyHold.name) || origin != nil,
                 let source,
                 let preview = await runtime.server.actionPreview(
                     since: action.target == "desktop_snapshot" ? nil : began, origin: origin,

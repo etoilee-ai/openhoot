@@ -60,10 +60,14 @@ final class SkydiveVisualControl {
         var space = original
         var frame = initial
         var previous: Frame?
+        var movements = [String]()
+        var recentInputs: String {
+            movements.isEmpty ? "" : "\nRecent inputs, oldest first: " + movements.joined(separator: ", ")
+        }
         func finish(_ reason: String, failed: Bool = false) -> Receipt {
             let text =
                 "Control returned. Inputs dispatched: \(sent), visual decisions: \(reads), superseded: \(replacements). "
-                + "Dispatch does not establish success. " + reason
+                + "Dispatch does not establish success. " + reason + recentInputs
             return Receipt(text: text, failed: failed, frame: failed || stopped || !permitted() ? nil : frame)
         }
         while !stopped && permitted() {
@@ -75,13 +79,20 @@ final class SkydiveVisualControl {
                 }
                 frame = view
             }
-            guard let view = frame, view.valid, view.context == surface, !stopped, permitted() else { break }
+            guard let view = frame, view.context == surface, !stopped, permitted() else { break }
+            guard view.valid else {
+                return finish(
+                    "Invalid workspace preview. Reassess from a fresh view without replaying inputs.", failed: true)
+            }
             if let previous {
                 guard view.sameSurface(as: previous, matchingPixels: space.isPaths) else {
                     return finish("The visible area changed.")
                 }
                 if let key = lastInput {
                     let different = view.png != previous.png
+                    if space.isMotion && !different {
+                        return finish("No visible change after timed input. Check focus and controls before resuming.")
+                    }
                     space.record(key: key, changed: different)
                     if different { changed(key) }
                 }
@@ -95,7 +106,7 @@ final class SkydiveVisualControl {
                 decision.cancel()
                 pending = nil
             }
-            let updates = decision.start(space: space, stream: route(view) ?? stream)
+            let updates = decision.start(space: space, recentInputs: recentInputs, stream: route(view) ?? stream)
             do {
                 for try await input in updates {
                     try Task.checkCancellation()
@@ -111,6 +122,10 @@ final class SkydiveVisualControl {
                         tool = "desktop_press"
                         arguments = ["combo": key]
                         lastInput = key
+                    case .hold(let hold):
+                        tool = SkydiveKeyHold.name
+                        arguments = ["keys": hold.keys, "duration_ms": hold.durationMS]
+                        lastInput = hold.keys.joined(separator: "+")
                     case .path(let points):
                         guard let id = current.frameID, let pixels = current.pixelBounds else {
                             return finish("Missing coordinate binding. Reinspect before dragging.", failed: true)
@@ -128,6 +143,10 @@ final class SkydiveVisualControl {
                     decision.executing = false
                     guard !receipt.failed else { return finish(String(receipt.text.prefix(1500)), failed: true) }
                     sent += 1
+                    if case .hold(let hold) = input, let lastInput {
+                        movements.append("\(lastInput) \(hold.durationMS)ms")
+                        if movements.count > 4 { movements.removeFirst() }
+                    }
                     guard !stopped, permitted() else { break }
                     if let next = receipt.frame, next.valid,
                         next.sameSurface(as: current, matchingPixels: space.isPaths),
@@ -192,7 +211,7 @@ final class SkydiveVisualControl {
             producer = nil
         }
 
-        func start(space: SkydiveControlSpace, stream: @escaping SkydiveServices.ControlStream)
+        func start(space: SkydiveControlSpace, recentInputs: String, stream: @escaping SkydiveServices.ControlStream)
             -> AsyncThrowingStream<SkydiveControlSpace.Command, Error>
         {
             let output = channel.continuation
@@ -203,7 +222,7 @@ final class SkydiveVisualControl {
                     guard case .enqueued = output.yield(command) else { throw CancellationError() }
                 }
                 do {
-                    let result = try await stream(space.instructions, space.goal, png, parser.append)
+                    let result = try await stream(space.instructions + recentInputs, space.goal, png, parser.append)
                     try Task.checkCancellation()
                     try parser.finish(result)
                     output.finish()

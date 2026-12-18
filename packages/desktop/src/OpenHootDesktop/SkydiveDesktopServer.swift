@@ -733,6 +733,22 @@ package final class SkydiveDesktopServer {
                         previous?.targets?.fresh(in: lease.window) == true, SkydiveLiveFrames.isFront(lease.window)
                     else { return .retryableObservation("Plan focus or window changed. No input delivered.") }
                 }
+                let keyHold: SkydiveKeyHold?
+                if name == SkydiveKeyHold.name {
+                    guard let source, let inputWindow, let target, target.window == inputWindow,
+                        lastInput?.pendingFocus == nil, live.commandActive, await live.matches(source),
+                        !Task.isCancelled, isCurrent(), permit === self.input, permit.allowsInput,
+                        live.current?.id == source, self.target?.id == target.id,
+                        let hold = SkydiveKeyPlayer.binding(
+                            action, surface: live.current, target: target, front: SkydiveLiveFrames.front())
+                    else {
+                        return .retryableObservation(
+                            "No key held. Inspect the focused, non-editable workspace before holding an arrow.")
+                    }
+                    keyHold = hold
+                } else {
+                    keyHold = nil
+                }
                 // The desktop rejects duplicate call IDs at dispatch. Equal
                 // arguments can represent distinct actions on a changed surface.
                 let typingTarget = windowTyping
@@ -741,6 +757,25 @@ package final class SkydiveDesktopServer {
                 consumed = targetRevision
                 lastInput = nil
                 observed = nil
+                if let keyHold, let inputWindow {
+                    let result = await SkydiveKeyPlayer.play(
+                        keyHold, window: inputWindow, permit: permit,
+                        valid: {
+                            permit.allowsInput && isCurrent() && !Task.isCancelled && consumed == targetRevision
+                                && live.commandActive && source == live.current?.id
+                        }, pointer: client.onPointer)
+                    returnedAt = .now
+                    switch result {
+                    case .rejected:
+                        return recordInput(
+                            .retryableObservation("No key held. Check foreground focus and input access."))
+                    case .interrupted:
+                        return recordInput(.uncertain("Key hold interrupted. Keys released. Check the current view."))
+                    case .delivered:
+                        let change = await live.inputChange(since: baseline)
+                        return recordInput(.delivered("Keys released." + (change.map { " " + $0 } ?? "")))
+                    }
+                }
                 if name == "desktop_type", catalog.supportsWindowTyping, let id = fields["window_id"] as? String {
                     guard action.continuousID == nil, action.planID == nil, action.frameID == nil,
                         action.focusID == nil,

@@ -10,12 +10,18 @@ struct SkydiveProgress {
     /// expose text, arguments or prior turns to the independent reviewer.
     private(set) var dispatched = [String]()
     mutating func changedControlView(after key: String) {
-        guard !readOnly, SkydiveControlSpace.navigation.contains(key),
-            let lastGesture, lastGesture.starts(with: "desktop_press".utf8),
-            let fields = try? JSONDecoder().decode(
-                [String: String].self, from: lastGesture.dropFirst("desktop_press".utf8.count)),
-            fields == ["combo": key]
-        else { return }
+        guard !readOnly, let lastGesture else { return }
+        if lastGesture.starts(with: SkydiveKeyHold.name.utf8) {
+            guard let hold = SkydiveKeyHold(data: lastGesture.dropFirst(SkydiveKeyHold.name.utf8.count)),
+                hold.keys.joined(separator: "+") == key
+            else { return }
+        } else {
+            guard SkydiveControlSpace.navigation.contains(key), lastGesture.starts(with: "desktop_press".utf8),
+                let fields = try? JSONDecoder().decode(
+                    [String: String].self, from: lastGesture.dropFirst("desktop_press".utf8.count)),
+                fields == ["combo": key]
+            else { return }
+        }
         mutations.remove(lastGesture)
         self.lastGesture = nil
     }
@@ -201,7 +207,7 @@ struct SkydiveProgress {
     private static let gestures: Set<String> = [
         "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_drag", "desktop_hover",
         "desktop_mouse_click", "desktop_mouse_move", "desktop_mouse_down", "desktop_mouse_up", "desktop_mouse_wheel",
-        "desktop_scroll", "desktop_key", "desktop_press", "desktop_hotkey",
+        "desktop_scroll", "desktop_key", "desktop_press", "desktop_hotkey", SkydiveKeyHold.name,
     ]
 
     static func isRead(_ action: SkydiveAction) -> Bool {

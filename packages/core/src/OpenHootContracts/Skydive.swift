@@ -353,7 +353,7 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     package static let tools: Set<String> = [
         "desktop_snapshot", "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_drag",
         "desktop_mouse_click", "desktop_mouse_move", "desktop_mouse_up", "desktop_mouse_wheel", "desktop_scroll",
-        "desktop_batch", "desktop_press",
+        "desktop_batch", "desktop_press", SkydiveKeyHold.name,
     ]
 }
 
@@ -470,6 +470,15 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         prefersWorkspace = try values.decodeIfPresent(Bool.self, forKey: .prefersWorkspace)
         frameID = try values.decodeIfPresent(String.self, forKey: .frameID)
         previewOnly = try values.decodeIfPresent(Bool.self, forKey: .previewOnly)
+        if target == SkydiveKeyHold.name {
+            guard expectedSurface != nil, prefersWorkspace == true, continuousID == nil, focusID == nil,
+                frameID == nil, planID == nil, planWait == nil,
+                let arguments, SkydiveKeyHold(data: arguments) != nil
+            else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .target, in: values, debugDescription: "Expected a surface-bound timed key gesture.")
+            }
+        }
         if previewOnly == true && !canUsePreviewOnly {
             throw DecodingError.dataCorruptedError(
                 forKey: .previewOnly, in: values, debugDescription: "Expected a surface-bound visual refresh.")

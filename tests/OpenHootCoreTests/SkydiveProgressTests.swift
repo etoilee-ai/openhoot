@@ -36,6 +36,23 @@ final class SkydiveProgressTests: XCTestCase {
         }
     }
 
+    func testOnlyTheLastDeliveredChordCanBeRearmedAfterAChangedView() {
+        let action = SkydiveAction(
+            target: SkydiveKeyHold.name, arguments: Data(#"{"keys":["left","down"],"duration_ms":120}"#.utf8))
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(action))
+        _ = progress.record(action, result: .delivered("Keys released"), context: nil)
+        for other in ["left", "left+up", "right+down"] {
+            progress.changedControlView(after: other)
+            XCTAssertNotNil(progress.refusal(action))
+        }
+        progress.changedControlView(after: "left+down")
+        XCTAssertNil(progress.refusal(action))
+        _ = progress.record(action, result: .uncertain("Lost connection"), context: nil)
+        progress.changedControlView(after: "left+down")
+        XCTAssertNotNil(progress.refusal(action))
+    }
+
     func testUnsupportedMethodFollowsLocatedControlAcrossRefreshButNotTransientErrors() {
         let scope = SkydiveScreenContext(id: UUID(), app: "Fixture")
         for failure in ["TARGET_ACTION_UNSUPPORTED", "PROCESS_FOCUS", "STALE_REF"] {

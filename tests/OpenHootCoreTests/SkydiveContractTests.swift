@@ -47,6 +47,54 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertTrue(shared.supportsControl)
         XCTAssertTrue(String(decoding: shared.plannerDefinitions, as: UTF8.self).contains("desktop_control"))
         XCTAssertFalse(try XCTUnwrap(shared.catalog).contains("desktop_control"))
+
+        let hold = SkydiveKeyHold.name
+        let args = Data(#"{"keys":["left","up"],"duration_ms":160}"#.utf8)
+        for disabled in [
+            try SkydiveTools(catalog: all, control: true),
+            try SkydiveTools(catalog: all, previewCoordinates: true),
+            try SkydiveTools(catalog: all, screenshots: false, previewCoordinates: true, control: true),
+            try SkydiveTools(catalog: catalog(false), previewCoordinates: true, control: true),
+        ] {
+            XCTAssertFalse(String(decoding: disabled.plannerDefinitions, as: UTF8.self).contains(hold))
+            XCTAssertThrowsError(try disabled.parse(hold, data: args))
+        }
+        XCTAssertTrue(String(decoding: shared.plannerDefinitions, as: UTF8.self).contains(hold))
+        let native = try XCTUnwrap(shared.catalog)
+        XCTAssertFalse(native.contains(hold))
+        XCTAssertFalse(native.accepts(hold, arguments: args))
+        XCTAssertTrue(native.acceptsAction(hold, arguments: args))
+        var action = try shared.parse(hold, data: args)
+        XCTAssertFalse(action.isObservation)
+        XCTAssertTrue(action.supportsPreview)
+        func decode() throws -> SkydiveAction {
+            try JSONDecoder().decode(SkydiveAction.self, from: JSONEncoder().encode(action))
+        }
+        XCTAssertThrowsError(try decode())
+        action.prefersWorkspace = true
+        XCTAssertThrowsError(try decode())
+        action.expectedSurface = UUID()
+        XCTAssertEqual(try decode(), action)
+        action.frameID = "aaaaaaaaaaaa"
+        XCTAssertThrowsError(try decode())
+    }
+
+    func testTimedArrowGestureRejectsInvalidChordsDurationsAndExtraFields() {
+        func parse(_ input: String) -> SkydiveKeyHold? { SkydiveKeyHold(data: Data(input.utf8)) }
+        XCTAssertEqual(parse(#"{"keys":["up"],"duration_ms":40}"#)?.durationMS, 40)
+        XCTAssertEqual(parse(#"{"keys":["right","down"],"duration_ms":2500}"#)?.keys, ["right", "down"])
+        for keys in [
+            "", #""enter""#, #""Up""#, #""left","left""#, #""down","up""#, #""right","left""#,
+            #""right","down","left""#, "false",
+        ] {
+            XCTAssertNil(parse(#"{"keys":[\#(keys)],"duration_ms":100}"#), keys)
+        }
+        for value in ["39", "2501", "false", "100.1", "100.0", #""100""#, "null", "[]", "{}"] {
+            XCTAssertNil(parse(#"{"keys":["up"],"duration_ms":\#(value)}"#), value)
+        }
+        XCTAssertNil(parse(#"{"keys":["up"],"duration_ms":100,"window_id":"w-3"}"#))
+        XCTAssertNil(parse(#"{"keys":"up","duration_ms":100}"#))
+        XCTAssertNil(parse(#"{"keys":["right"]}"#))
     }
 
     func testOnlyMatchingPreflightCanAttachARecoveryViewOnTheSameFocus() {

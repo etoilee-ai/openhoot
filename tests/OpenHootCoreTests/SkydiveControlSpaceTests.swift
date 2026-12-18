@@ -1,4 +1,5 @@
 import Foundation
+import OpenHootContracts
 import Testing
 
 @testable import OpenHootApplication
@@ -64,6 +65,21 @@ struct SkydiveControlSpaceTests {
         #expect(controls.exhausted)
         #expect((try? controls.decode("B")) == nil)
         #expect(try controls.decode("!") == .stop)
+    }
+
+    @Test func motionRequiresOneCompleteBoundedChord() throws {
+        let controls = try #require(space(#"{"mode":"motion","goal":"Move to target"}"#))
+        #expect(!controls.isPaths && !controls.exhausted)
+        #expect(space(#"{"mode":"motion","goal":"Move","keys":["tab"]}"#) == nil)
+        let hold = try #require(SkydiveKeyHold(keys: ["right", "down"], durationMS: 2500))
+        #expect(try controls.decode("right+down 2500") == .hold(hold))
+        #expect(try controls.decode("!") == .stop)
+        for invalid in [
+            "up", "up+down 40", "tab 300", "left 39", "down 2501", "up 300\nright 300", "up 1.5",
+            "up +50", "right+ 55", "left+left 50", "left  200", "right 500!",
+        ] {
+            #expect((try? controls.decode(invalid)) == nil)
+        }
     }
 
     @Test func pathsAreCompleteBoundedGestures() throws {

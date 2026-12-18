@@ -1091,7 +1091,7 @@ final class SkydiveSession {
         send(.inference(id, command: turn, model: selection.title))
         // At most one frame can transfer directly to the next tool in this
         // command. Any intervening call, focus change or scene edit expires it.
-        var previousView: (frame: SkydiveActionPreview, change: UUID?, at: ContinuousClock.Instant)?
+        var previousView: (surface: UUID, frame: SkydiveActionPreview?, change: UUID?, at: ContinuousClock.Instant)?
         let host: SkydiveHost = { [weak self] key, name, data in
             guard let self, self.command == turn else { throw CancellationError() }
             let previous = previousView
@@ -1129,11 +1129,22 @@ final class SkydiveSession {
             }
             if name == SkydiveControlSpace.name {
                 let initial = previous.flatMap { item in
-                    item.frame.context == self.perception.current?.id
+                    item.surface == self.perception.current?.id
                         && item.change == self.perception.current?.change?.id
                         && .now - item.at < .seconds(3) ? item.frame : nil
                 }
                 return try await self.control(turn: turn, key: key, data: data, request: request, initial: initial)
+            }
+            if name == SkydiveKeyHold.name {
+                // A moving surface need not retain identical pixels. The desktop
+                // independently verifies the preview's original foreground window.
+                guard let previous, previous.surface == self.perception.current?.id,
+                    .now - previous.at < .seconds(12), self.ongoing == nil, self.dictationFocus == nil
+                else {
+                    return (
+                        "Not executed. A timed hold needs a current shared preview of the focused surface.", nil, true
+                    )
+                }
             }
             let corrections = self.acceptedSpeech
             if recover, self.pendingSpeech.isEmpty, !self.progress.readOnly {
@@ -1153,8 +1164,16 @@ final class SkydiveSession {
             if let image {
                 guard self.codexVision, self.screenshots, image.tool == name, image.key == key
                 else { throw PlanningFailure.unavailable }
-                if image.canReview, !result.failed, let frame = image.frame, self.tools.supportsControl {
-                    previousView = (frame, self.perception.current?.change?.id, .now)
+                if !result.failed, self.tools.supportsControl, let surface = self.perception.current,
+                    image.canReview || image.frame?.unchangedAfterReturn == true
+                {
+                    previousView = (surface.id, image.frame, surface.change?.id, .now)
+                    if name == SkydiveKeyHold.name, let before = previous?.frame, let after = image.frame,
+                        before.context == after.context, before.window == after.window, before.bounds == after.bounds,
+                        before.png != after.png, let hold = SkydiveKeyHold(data: data)
+                    {
+                        self.progress.changedControlView(after: hold.keys.joined(separator: "+"))
+                    }
                 }
                 let fingerprint = SkydiveProgress.fingerprint(image.payload.png)
                 if self.progress.recordPreview(fingerprint, canReview: image.canReview), text.utf8.count < 60 * 1024 {
@@ -1460,7 +1479,7 @@ final class SkydiveSession {
         else {
             progress.rejectedProposal(SkydiveControlSpace.name)
             return (
-                "Not executed. Requires a shared workspace, a goal and either keys mode with a navigation list or paths mode without keys.",
+                "Not executed. Requires a shared workspace and goal. Use keys with a navigation list, motion for timed arrows, or paths for drags.",
                 nil, true
             )
         }
@@ -2083,6 +2102,11 @@ final class SkydiveSession {
     private func dispatch(_ action: SkydiveAction, turn: UUID, allowPreview: Bool = true) async throws -> SkydiveOutcome
     {
         guard command == turn, waiting == nil, !Task.isCancelled else { throw CancellationError() }
+        if action.target == SkydiveKeyHold.name {
+            guard tools.supportsControl, allowPreview, codexVision, screenshots, perception.current != nil,
+                ongoing == nil, dictationFocus == nil
+            else { return .retryableObservation("No active visual control surface. No input delivered.") }
+        }
         if !SkydiveProgress.isRead(action) {
             if ongoing == nil {
                 guard !yieldForSpeech, steering == nil, pendingSpeech.isEmpty, hearing.onset == nil else {

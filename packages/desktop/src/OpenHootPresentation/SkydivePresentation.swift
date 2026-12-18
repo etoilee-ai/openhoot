@@ -259,6 +259,7 @@ package final class SkydivePresentation {
         case "desktop_click", "desktop_mouse_click", "desktop_double_click", "desktop_right_click":
             L10n.text("正在点按", "Clicking")
         case "desktop_type", "desktop_set_value": L10n.text("正在输入", "Typing")
+        case SkydiveKeyHold.name: L10n.text("正在按住方向键", "Holding arrow keys")
         case "desktop_drag": L10n.text("正在拖动", "Dragging")
         case "desktop_batch": L10n.text("正在执行多步操作", "Running actions")
         default:

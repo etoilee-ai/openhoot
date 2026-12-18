@@ -64,6 +64,8 @@ enum SkydiveToolDiagnostic {
             return L10n.text("无法确认未被遮挡的前台窗口。", "No unobscured foreground window could be confirmed.")
         case _ where text.hasPrefix("No gesture started."), _ where text.hasPrefix("Pointer paths require foreground"):
             return L10n.text("手势未开始，无法确认前台输入条件。", "The gesture could not start in the foreground.")
+        case _ where text.hasPrefix("No key held."):
+            return L10n.text("未按下方向键，请检查前台窗口、焦点和输入权限。", "No key was held. Check window focus and input access.")
         case _ where text.hasPrefix("This control cannot accept text."), _ where text.hasPrefix("该控件不可输入文字"):
             return L10n.text("目标控件不支持输入文字。", "The control cannot accept text.")
         case _ where text.hasPrefix("macOS denied"), _ where text.hasPrefix("macOS 拒绝"),

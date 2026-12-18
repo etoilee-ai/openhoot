@@ -29,6 +29,10 @@ package struct SkydiveMCPCatalog: Sendable {
 
     package func contains(_ name: String) -> Bool { parameters[name] != nil }
 
+    package var supportsVisualControl: Bool {
+        supportsPaths && contains("desktop_snapshot") && contains("desktop_press")
+    }
+
     // MCP takes typed JSON in headed mode. The CLI's shell quoting rules don't apply.
     private static func plannerHelp(_ text: String) -> String {
         let content = text.prefix(
@@ -242,7 +246,7 @@ package struct SkydiveMCPCatalog: Sendable {
             return properties["from_xy"] != nil && properties["to_xy"] != nil && properties["paths"] == nil
         }
         for item in entries {
-            guard let name = item["name"] as? String, SkydiveAction.isDesktopTool(name),
+            guard let name = item["name"] as? String, SkydiveAction.isDesktopTool(name), name != SkydiveKeyHold.name,
                 schemas[name] == nil, let description = item["description"] as? String,
                 let schema = item["inputSchema"] as? [String: Any], schema["type"] as? String == "object",
                 let properties = schema["properties"] as? [String: [String: Any]],
@@ -552,6 +556,11 @@ package struct SkydiveMCPCatalog: Sendable {
     }
 
     package func actionRejection(_ name: String, arguments: Data) -> String? {
+        if name == SkydiveKeyHold.name {
+            guard supportsVisualControl else { return "Visual controls unavailable." }
+            return SkydiveKeyHold(data: arguments) == nil
+                ? "Use one arrow or two perpendicular arrows in keys and an integer duration_ms from 40 to 2500." : nil
+        }
         guard arguments.count <= 16_384, let fields = try? JSONSerialization.jsonObject(with: arguments) as? Object
         else { return "Expected a JSON object up to 16 KiB." }
         if name == "desktop_drag", supportsPaths, fields["paths"] != nil {

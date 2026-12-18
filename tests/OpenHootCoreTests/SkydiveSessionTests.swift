@@ -483,20 +483,55 @@ final class SkydiveSessionTests: XCTestCase {
         XCTAssertTrue(scene.results.isEmpty)
     }
 
+    private let visualCatalog = Data(
+        """
+        [{"name":"desktop_drag","description":"Drag","inputSchema":{"type":"object","properties":{
+        "from_xy":{"type":"string"},"to_xy":{"type":"string"}}}},
+        {"name":"desktop_snapshot","description":"Read","inputSchema":{"type":"object","properties":{}}},
+        {"name":"desktop_press","description":"Press","inputSchema":{"type":"object","properties":{"combo":{"type":"string"}}}}]
+        """.utf8)
+
+    func testTimedInputNeedsAPreviewAndCanContinueFromItsChangedReceipt() async throws {
+        let scene = Scene()
+        scene.control = { _, _, _, _ in "!" }
+        let session = try scene.start(catalog: visualCatalog, codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let context = SkydiveScreenContext(id: UUID(), app: "Viewer", focus: "group")
+        session.receive(.context(session.id, epoch: 0, value: context))
+        let hold = #"ACTION {"tool":"desktop_hold","arguments":{"keys":["down","left"],"duration_ms":180}}"#
+        scene.planReplies = [hold, #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, hold, hold, hold, "Done"]
+        scene.say("Move to the lower left")
+        func reply(_ call: Call, _ value: UInt8) {
+            let frame = SkydiveActionPreview(
+                png: Data([137, 80, 78, 71, 13, 10, 26, 10, value]), context: context.id,
+                window: 3, bounds: [30, 50, 400, 200], captureOffsetMS: 8)
+            let result: SkydiveOutcome = call.action.isObservation ? .verified("View") : .delivered("Released")
+            session.receive(.reply(session.id, command: call.turn, call: call.id, result: result, preview: frame))
+        }
+        let view = try await scene.action(0)
+        XCTAssertEqual(view.action.target, "desktop_snapshot")
+        XCTAssertEqual(scene.hostFailures, [true])
+        reply(view, 1)
+        for index in 1...2 {
+            let input = try await scene.action(index)
+            XCTAssertEqual(input.action.target, SkydiveKeyHold.name)
+            XCTAssertEqual(input.action.expectedSurface, context.id)
+            XCTAssertEqual(input.action.prefersWorkspace, true)
+            reply(input, 2)
+        }
+        try await until { scene.hostFailures.count == 5 }
+        XCTAssertEqual(scene.hostFailures, [true, false, false, false, true])
+        XCTAssertEqual(scene.calls.count, 3)
+    }
+
     func testDirectVisualControlRoutesOnlyTheApprovedFrameAndConsumesOneDecision() async throws {
         let scene = Scene()
         scene.control = { _, _, _, _ in
             XCTFail("Unexpected app-server fallback")
             return "!"
         }
-        let catalog = Data(
-            """
-            [{"name":"desktop_drag","description":"Drag","inputSchema":{"type":"object","properties":{
-            "from_xy":{"type":"string"},"to_xy":{"type":"string"}}}},
-            {"name":"desktop_snapshot","description":"Read","inputSchema":{"type":"object","properties":{}}},
-            {"name":"desktop_press","description":"Press","inputSchema":{"type":"object","properties":{"combo":{"type":"string"}}}}]
-            """.utf8)
-        let session = try scene.start(catalog: catalog, codexVision: true, direct: true)
+        let session = try scene.start(catalog: visualCatalog, codexVision: true, direct: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         let context = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
