@@ -22,7 +22,11 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
         package let width: Int32
         package let height: Int32
 
-        package init?(bounds: CGRect) {
+        /// Percentage of unmasked tiles that changed, independent of their bounding box.
+        package let changedPercent: Int?
+
+        package init?(bounds: CGRect, changedPercent: Int? = nil) {
+            self.changedPercent = changedPercent
             guard let x = Int32(exactly: bounds.origin.x), let y = Int32(exactly: bounds.origin.y),
                 let width = Int32(exactly: bounds.size.width), let height = Int32(exactly: bounds.size.height),
                 width > 0, height > 0

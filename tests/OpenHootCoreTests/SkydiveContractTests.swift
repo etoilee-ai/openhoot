@@ -6,6 +6,27 @@ import XCTest
 @testable import OpenHootExecution
 
 final class SkydiveContractTests: XCTestCase {
+    func testVisualControlRequiresSharingAndCompatibleDesktopTools() throws {
+        func catalog(_ coordinates: Bool) -> Data {
+            let fields = coordinates ? #""from_xy":{"type":"string"},"to_xy":{"type":"string"}"# : ""
+            return Data(
+                """
+                [{"name":"desktop_drag","description":"Drag","inputSchema":{"type":"object","properties":{\(fields)}}},
+                {"name":"desktop_snapshot","description":"Read","inputSchema":{"type":"object","properties":{}}},
+                {"name":"desktop_press","description":"Press","inputSchema":{"type":"object","properties":{"combo":{"type":"string"}}}}]
+                """.utf8)
+        }
+        let all = catalog(true)
+        XCTAssertFalse(try SkydiveTools(catalog: all, control: true).supportsControl)
+        XCTAssertFalse(try SkydiveTools(catalog: all, previewCoordinates: true).supportsControl)
+        XCTAssertFalse(
+            try SkydiveTools(catalog: catalog(false), previewCoordinates: true, control: true).supportsControl)
+        let shared = try SkydiveTools(catalog: all, previewCoordinates: true, control: true)
+        XCTAssertTrue(shared.supportsControl)
+        XCTAssertTrue(String(decoding: shared.plannerDefinitions, as: UTF8.self).contains("desktop_control"))
+        XCTAssertFalse(try XCTUnwrap(shared.catalog).contains("desktop_control"))
+    }
+
     func testOnlyMatchingPreflightCanAttachARecoveryViewOnTheSameFocus() {
         let refused = SkydiveOutcome.retryableObservation("PROCESS_FOCUS No key was sent.")
         var key = SkydiveAction(target: "desktop_press")

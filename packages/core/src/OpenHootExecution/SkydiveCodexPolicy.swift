@@ -121,6 +121,10 @@ struct SkydiveCodexPolicy {
 
     static func planInstructions(definitions: Data) throws -> String {
         let tools = try nativeTools(definitions: definitions)
+        let control =
+            tools.contains { $0["name"] as? String == "desktop_control" }
+            ? "Prefer desktop_control directly for repeated visual navigation with a small key set or successive paths on a prepared surface. It reads the view and streams inputs. Specify the goal and stopping condition. "
+            : ""
         let planning =
             tools.contains { $0["name"] as? String == "desktop_plan" }
             ? "For changing controls in one window with known exact labels, prefer one desktop_plan directly. "
@@ -138,10 +142,12 @@ struct SkydiveCodexPolicy {
             request. Choose implementation details, never invent the user's goal or subject.
             Act on the supplied current view. Prefer a unique visible target over extra navigation. \
             Each find or snapshot replaces earlier @refs. Use them before the UI changes. \
-            \(planning)Batch predictable inputs on stable targets. \
+            \(control)\(planning)Batch predictable inputs on stable targets. \
             End a group at the first uncertain target or decision. Continue in this turn from the returned view, \
             including after failure. An attached post-action image is the result view. Use it for the next decision. \
             Request another view only for missing or pending evidence. Resolve temporary obstructions reversibly. \
+            Distinguish a requested new action from an existing state. Matching prior content cannot prove a new \
+            event. Require a current dispatch and fresh evidence. Never duplicate a pending or uncertain action. \
             Verify effects against every requested condition and distinguishing quality. Act on gaps and change \
             approach when evidence disproves a choice. Use inProgress only if work must carry to another turn.
             Preserve existing work. Never invent facts, permissions, recipients or dictated text. Verify recipients \

@@ -57,7 +57,7 @@ struct SkydiveNativeTools {
         "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_click", "desktop_type",
         "desktop_set_value", "desktop_press", "desktop_scroll", "desktop_mouse_click", "desktop_drag",
         "desktop_launch", "desktop_close_app", "desktop_list_windows", "desktop_focus_window", "desktop_batch",
-        "desktop_plan", "desktop_mouse_wheel",
+        "desktop_plan", "desktop_mouse_wheel", "desktop_control",
     ]
 
     let definitions: [[String: Any]]
@@ -176,7 +176,7 @@ struct SkydiveNativeTools {
             switch workspace {
             case .workspace:
                 guard !failed,
-                    call.name == "desktop_screenshot"
+                    call.name == "desktop_screenshot" || call.name == "desktop_control"
                         || SkydiveAction(target: call.name, arguments: call.arguments).supportsPreview
                 else { throw SkydiveCodexIssue.isolation }
             case .refusedKey:

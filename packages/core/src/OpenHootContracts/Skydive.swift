@@ -282,17 +282,21 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     package let captureOffsetMS: Int?
     /// A later stream heartbeat confirmed the same pixels. Never redate a frame.
     package let unchangedAfterReturn: Bool?
+    /// The immediately preceding preview had the same geometry and few changed tiles.
+    /// This neither verifies an input nor renews the prior frame's authority.
+    package let stableSinceFrameID: String?
 
     package init(
         png: Data, context: UUID, window: UInt32, bounds: [Double],
         frameID: String? = nil, pixelBounds: [Int]? = nil, captureOffsetMS: Int? = nil, inputContext: UUID? = nil,
-        unchangedAfterReturn: Bool? = nil
+        unchangedAfterReturn: Bool? = nil, stableSinceFrameID: String? = nil
     ) {
         self.inputContext = inputContext
         self.frameID = frameID
         self.pixelBounds = pixelBounds
         self.captureOffsetMS = captureOffsetMS
         self.unchangedAfterReturn = unchangedAfterReturn
+        self.stableSinceFrameID = stableSinceFrameID
         self.png = png
         self.context = context
         self.window = window
@@ -300,6 +304,9 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     }
 
     package var valid: Bool {
+        if let previous = stableSinceFrameID {
+            guard Self.validID(previous), let frameID, previous != frameID, inputContext == nil else { return false }
+        }
         if let frameID {
             guard Self.validID(frameID), let pixelBounds, pixelBounds.count == 4,
                 pixelBounds.allSatisfy({ (0...1280).contains($0) }),

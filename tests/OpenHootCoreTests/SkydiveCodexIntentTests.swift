@@ -25,6 +25,21 @@ func isolatedSkydiveConfiguration() -> [String: Any] {
 
 @MainActor
 final class SkydiveCodexIntentTests: XCTestCase {
+    func testControlStreamAcceptsOnlyTheMatchedAssistantAnswer() throws {
+        var output = ""
+        var stream = SkydiveControlOutput { output += $0 }
+        func start(_ id: String, _ phase: String) throws {
+            try stream.observe("item/started", ["item": ["type": "agentMessage", "phase": phase, "id": id]])
+        }
+        try start("info", "commentary")
+        try stream.observe("item/agentMessage/delta", ["itemId": "info", "delta": "A"])
+        try start("answer", "final_answer")
+        try stream.observe("item/agentMessage/delta", ["itemId": "other", "delta": "B"])
+        try stream.observe("item/agentMessage/delta", ["itemId": "answer", "delta": "C"])
+        XCTAssertEqual(output, "C")
+        XCTAssertThrowsError(try start("second", "final_answer"))
+    }
+
     private let catalog = Data(
         """
         [{"name":"desktop_launch","description":"Launch app","inputSchema":{"type":"object",

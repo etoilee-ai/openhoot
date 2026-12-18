@@ -1,0 +1,83 @@
+import Foundation
+import Testing
+
+@testable import OpenHootApplication
+
+struct SkydiveControlSpaceTests {
+    private func space(_ json: String) -> SkydiveControlSpace? {
+        SkydiveControlSpace(data: Data(json.utf8))
+    }
+
+    @Test func advertisedKeysAreAcceptedInOrder() throws {
+        let definition = SkydiveControlSpace.definition
+        #expect(JSONSerialization.isValidJSONObject(definition))
+        #expect(definition["type"] as? String == "function")
+        let function = try #require(definition["function"] as? [String: Any])
+        #expect(function["name"] as? String == "desktop_control")
+        let schema = try #require(function["parameters"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: [String: Any]])
+        let items = try #require(properties["keys"]?["items"] as? [String: Any])
+        let keys = try #require(items["enum"] as? [String])
+        #expect(Set(keys) == ["up", "down", "left", "right", "tab", "home", "end", "pageup", "pagedown"])
+        let data = try JSONSerialization.data(withJSONObject: ["mode": "keys", "goal": "Navigate", "keys": keys])
+        let controls = try #require(SkydiveControlSpace(data: data))
+        for (letter, key) in zip("ABCDEFGHI", keys) {
+            #expect(try controls.decode(String(letter)) == .key(key))
+        }
+    }
+
+    @Test func rejectsMissingExtraOrUnsafeArguments() {
+        for input in [
+            #"{}"#, #"{"goal":"Navigate"}"#, #"{"mode":"paths"}"#,
+            #"{"mode":"paths","goal":"  "}"#, #"{"mode":"paths","goal":"a\nb"}"#,
+            #"{"mode":"paths","goal":1}"#, #"{"mode":"paths","goal":"a","keys":[]}"#,
+            #"{"mode":"keys","goal":"a","keys":["up"],"extra":true}"#,
+            #"{"mode":"keys","goal":"a"}"#, #"{"mode":"keys","goal":"a","keys":[]}"#,
+            #"{"mode":"text","goal":"a","keys":["up"]}"#,
+            #"{"mode":"keys","goal":"a","keys":"up"}"#,
+            #"{"mode":"keys","goal":"a","keys":["up","up"]}"#,
+            #"{"mode":"keys","goal":"a","keys":["up",false]}"#,
+            #"{"mode":"keys","goal":"a","keys":["cmd+left"]}"#,
+            #"{"mode":"keys","goal":"a","keys":["return"]}"#,
+            #"{"mode":"keys","goal":"a","keys":["a"]}"#,
+        ] {
+            #expect(space(input) == nil)
+        }
+    }
+
+    @Test func ineffectiveChoicesExpireWithTheImageWithoutRenumbering() throws {
+        var controls = try #require(space(#"{"mode":"keys","goal":" Navigate ","keys":["left","right"]}"#))
+        #expect(controls.goal == "Navigate")
+        #expect(!controls.isPaths)
+        #expect(try controls.decode("A") == .key("left"))
+        controls.record(key: "left", changed: false)
+        #expect(!controls.instructions.contains("A=left"))
+        #expect(controls.instructions.contains("B=right"))
+        #expect(try controls.decode("B") == .key("right"))
+        for invalid in ["A", "C", "b", "right", " B", "B\nA", "B B", "Ｂ", "! next", "P 0,0 1,1"] {
+            #expect((try? controls.decode(invalid)) == nil)
+        }
+        controls.record(key: "right", changed: true)
+        #expect(try controls.decode("A") == .key("left"))
+        controls.record(key: "left", changed: false)
+        controls.record(key: "right", changed: false)
+        #expect(controls.exhausted)
+        #expect((try? controls.decode("B")) == nil)
+        #expect(try controls.decode("!") == .stop)
+    }
+
+    @Test func pathsAreCompleteBoundedGestures() throws {
+        let controls = try #require(space(#"{"mode":"paths","goal":"Trace the outline"}"#))
+        #expect(controls.isPaths)
+        #expect(!controls.exhausted)
+        #expect(try controls.decode("!") == .stop)
+        #expect(try controls.decode("P 0,0 1000,500 0,0") == .path([[0, 0], [1000, 500], [0, 0]]))
+        for invalid in [
+            "", "A", "P 1,1", "P 2,2 2,2", "P 0,0 -1,3", "P 0,0 +1,2", "P 0,0 1001,1", "P 0,0 2,1.5",
+            "P 1,1 1,,2", "P 1,1 2,", "P 1,1  2,2", "P 1,1 2,2\n!", "P 0,0 1,1 move",
+            "P 0,0" + String(repeating: " 1,1", count: 1024),
+        ] {
+            #expect((try? controls.decode(invalid)) == nil)
+        }
+    }
+}

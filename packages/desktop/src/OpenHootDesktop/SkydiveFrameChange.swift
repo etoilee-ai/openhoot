@@ -8,6 +8,7 @@ struct SkydiveFrameChange: Sendable {
     let region: CGRect
     private let columns: Int
     private let rows: Int
+    private let sourceSize: CGSize
     private let hashes: [Int]
 
     struct Appearance: Sendable {
@@ -25,6 +26,7 @@ struct SkydiveFrameChange: Sendable {
         guard !region.isEmpty, window.bounds.contains(region) else { return nil }
         self.window = window
         self.region = region
+        sourceSize = CGSize(width: image.width, height: image.height)
         let columns = min(72, max(1, Int(ceil(region.width / 20))))
         let rows = min(48, max(1, Int(ceil(region.height / 20))))
         self.columns = columns
@@ -174,29 +176,47 @@ struct SkydiveFrameChange: Sendable {
         return false
     }
 
-    /// Report only changes inside the visible workspace. Exclude boundary tiles
-    /// and masked overlays, and ignore a single blinking caret or badge.
-    func changedArea(from previous: Self, inside visible: CGRect, masks: [CGRect]) -> CGRect? {
-        guard window == previous.window, region == previous.region, region.contains(visible) else { return nil }
-        let width = region.width / CGFloat(columns)
-        let height = region.height / CGFloat(rows)
-        var changed = CGRect.null
-        var count = 0
-        for index in hashes.indices where hashes[index] != previous.hashes[index] {
-            let box = CGRect(
-                x: region.minX + CGFloat(index % columns) * width,
-                y: region.minY + CGFloat(index / columns) * height, width: width, height: height)
-            guard visible.contains(box.integral), !masks.contains(where: { $0.intersects(box.integral) }) else {
-                continue
-            }
-            changed = changed.union(box)
-            count += 1
-        }
-        return count > 1 ? changed.integral : nil
-    }
-
     func unchanged(from previous: Self) -> Bool {
         window == previous.window && region == previous.region && hashes == previous.hashes
+    }
+
+    struct VisibleDifference {
+        let bounds: CGRect?
+        let changed: Int
+        let sampled: Int
+        var percent: Int { 100 * changed / sampled }
+    }
+
+    /// The union locates changes but can span the entire window for two
+    /// unrelated animations. Only counted, fully visible tiles measure scope.
+    func visibleDifference(from previous: Self, inside visible: CGRect, masks: [CGRect]) -> VisibleDifference? {
+        guard window == previous.window, region == previous.region, sourceSize == previous.sourceSize,
+            !visible.isEmpty, region.contains(visible)
+        else { return nil }
+        let width = region.width / CGFloat(columns)
+        let height = region.height / CGFloat(rows)
+        var sampled = 0
+        var changed = 0
+        var area = CGRect.null
+        for index in hashes.indices {
+            let box = CGRect(
+                x: region.minX + CGFloat(index % columns) * width,
+                y: region.minY + CGFloat(index / columns) * height, width: width, height: height
+            ).integral
+            guard visible.contains(box), !masks.contains(where: { $0.intersects(box) }) else { continue }
+            sampled += 1
+            if hashes[index] != previous.hashes[index] {
+                changed += 1
+                area = area.union(box)
+            }
+        }
+        guard sampled > 0 else { return nil }
+        return VisibleDifference(bounds: changed > 1 ? area : nil, changed: changed, sampled: sampled)
+    }
+
+    func isStable(from previous: Self, inside visible: CGRect, masks: [CGRect]) -> Bool {
+        guard let difference = visibleDifference(from: previous, inside: visible, masks: masks) else { return false }
+        return difference.changed * 16 <= difference.sampled
     }
 
     func difference(from previous: Self?, at point: CGPoint? = nil) -> String? {

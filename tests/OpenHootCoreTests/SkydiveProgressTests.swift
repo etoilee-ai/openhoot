@@ -11,6 +11,31 @@ final class SkydiveProgressTests: XCTestCase {
         target: "desktop_click", arguments: Data(#"{"ref_id":"@s2:e8"}"#.utf8))
     private let snapshot = SkydiveAction(target: "desktop_snapshot")
 
+    func testReviewUsesOnlyReceiptsForInputsThatRanInThisRequest() {
+        var progress = SkydiveProgress()
+        _ = progress.record(snapshot, result: .verified("Prior content"), context: nil)
+        _ = progress.record(click, result: .blocked("Unavailable"), context: nil)
+        _ = progress.record(.init(target: "desktop_batch"), result: .verified(#"{"status":"no_write"}"#), context: nil)
+        XCTAssertTrue(progress.dispatched.isEmpty)
+        _ = progress.record(click, result: .delivered("Effect unknown"), context: nil)
+        _ = progress.record(.init(target: "desktop_type"), result: .verified("Private content"), context: nil)
+        _ = progress.record(.init(target: "desktop_press"), result: .uncertain("Timeout"), context: nil)
+        XCTAssertEqual(progress.dispatched, ["desktop_click", "desktop_type"])
+    }
+
+    func testChangedViewOnlyRearmsTheMatchedNavigationKey() {
+        for key in ["down", "enter"] {
+            var progress = SkydiveProgress()
+            let action = SkydiveAction(target: "desktop_press", arguments: Data(#"{"combo":"\#(key)"}"#.utf8))
+            XCTAssertNil(progress.refusal(action))
+            _ = progress.record(action, result: .delivered("Effect unknown"), context: nil)
+            progress.changedControlView(after: "left")
+            XCTAssertNotNil(progress.refusal(action))
+            progress.changedControlView(after: key)
+            XCTAssertEqual(progress.refusal(action) == nil, key == "down")
+        }
+    }
+
     func testUnsupportedMethodFollowsLocatedControlAcrossRefreshButNotTransientErrors() {
         let scope = SkydiveScreenContext(id: UUID(), app: "Fixture")
         for failure in ["TARGET_ACTION_UNSUPPORTED", "PROCESS_FOCUS", "STALE_REF"] {

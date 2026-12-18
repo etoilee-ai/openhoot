@@ -1,5 +1,7 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
+import OpenHootContracts
 import Testing
 
 @testable import OpenHootDesktop
@@ -9,11 +11,12 @@ struct SkydiveInputFeedbackTests {
     private let window = SkydiveLiveFrames.Window(
         pid: 44, id: 7, bounds: CGRect(x: -500, y: 40, width: 400, height: 240))
 
-    private func sample(_ edit: CGRect? = nil) throws -> SkydiveFrameChange {
+    private func sample(_ edit: CGRect? = nil, scale: Int = 1) throws -> SkydiveFrameChange {
         let bitmap = try #require(
             CGContext(
-                data: nil, width: 400, height: 240, bitsPerComponent: 8, bytesPerRow: 1600,
+                data: nil, width: 400 * scale, height: 240 * scale, bitsPerComponent: 8, bytesPerRow: 1600 * scale,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         bitmap.setFillColor(gray: 1, alpha: 1)
         bitmap.fill(CGRect(origin: .zero, size: window.bounds.size))
         if let edit {
@@ -91,11 +94,74 @@ struct SkydiveInputFeedbackTests {
         let old = try sample()
         let next = try sample(CGRect(x: 60, y: 60, width: 60, height: 40))
         let visible = window.bounds
-        #expect(old.changedArea(from: old, inside: visible, masks: []) == nil)
-        let changed = try #require(next.changedArea(from: old, inside: visible, masks: []))
+        #expect(old.visibleDifference(from: old, inside: visible, masks: [])?.bounds == nil)
+        let changed = try #require(next.visibleDifference(from: old, inside: visible, masks: [])?.bounds)
         #expect(visible.contains(changed))
-        #expect(next.changedArea(from: old, inside: visible, masks: [changed]) == nil)
+        #expect(next.visibleDifference(from: old, inside: visible, masks: [changed])?.bounds == nil)
         let other = CGRect(x: -260, y: 50, width: 120, height: 210)
-        #expect(next.changedArea(from: old, inside: other, masks: []) == nil)
+        #expect(next.visibleDifference(from: old, inside: other, masks: [])?.bounds == nil)
+    }
+
+    @Test func continuityComparesOnlyVisibleTilesAtTheSameScale() throws {
+        let before = try sample()
+        let local = try sample(CGRect(x: 100, y: 80, width: 36, height: 8))
+        let repaint = try sample(CGRect(x: 10, y: 25, width: 125, height: 190))
+        let resized = try sample(scale: 2)
+        let visible = window.bounds
+        #expect(local.isStable(from: before, inside: visible, masks: []))
+        #expect(!repaint.isStable(from: before, inside: visible, masks: []))
+        #expect(!resized.isStable(from: before, inside: visible, masks: []))
+        #expect(!before.isStable(from: before, inside: visible, masks: [visible]))
+        let hidden = CGRect(x: visible.minX, y: visible.minY, width: 180, height: visible.height)
+        #expect(repaint.isStable(from: before, inside: visible, masks: [hidden]))
+        let right = CGRect(x: hidden.maxX, y: visible.minY, width: 220, height: visible.height)
+        #expect(repaint.isStable(from: before, inside: right, masks: []))
+    }
+
+    @Test @MainActor func previewContinuityRequiresMatchingFocusDocumentAndCrop() throws {
+        typealias Preview = SkydiveLiveObserver.PublishedPreview
+        let id = UUID()
+        let now = ContinuousClock.now
+        let image = try sample()
+        let area = SkydiveWorkspaceImage.Area(
+            window: window, node: AXUIElementCreateApplication(44), bounds: window.bounds)
+        func preview(
+            _ name: String, context: UUID? = nil, document: SkydiveWorkspaceImage.Area? = nil,
+            crop: CGRect? = nil, pixels: [Int] = [0, 0, 400, 240], time: ContinuousClock.Instant? = nil
+        ) -> Preview {
+            Preview(
+                id: name, sample: .init(context: context ?? id, before: image, boundary: now, capturedAt: time ?? now),
+                scope: .document(document ?? area), bounds: crop ?? window.bounds, pixels: pixels)
+        }
+        let prior = preview("aaaaaaaaaaaa")
+        let current = preview("bbbbbbbbbbbb")
+        #expect(current.stableSince(prior) == prior.id)
+        #expect(current.stableSince(nil) == nil)
+        #expect(current.stableSince(current) == nil)
+        #expect(current.stableSince(preview(prior.id, context: UUID())) == nil)
+        #expect(current.stableSince(preview(prior.id, time: now + .milliseconds(1))) == nil)
+        #expect(current.stableSince(preview(prior.id, pixels: [0, 0, 200, 120])) == nil)
+        #expect(current.stableSince(preview(prior.id, crop: window.bounds.insetBy(dx: 1, dy: 1))) == nil)
+        let replaced = SkydiveWorkspaceImage.Area(
+            window: window, node: AXUIElementCreateApplication(45), bounds: window.bounds)
+        #expect(current.stableSince(preview(prior.id, document: replaced)) == nil)
+    }
+
+    @Test func continuityOnlyLinksDistinctValidFrameIDsWithinOneContext() throws {
+        func preview(_ previous: String?, moved: Bool = false) -> SkydiveActionPreview {
+            SkydiveActionPreview(
+                png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: UUID(), window: window.id,
+                bounds: [0, 0, 400, 240], frameID: "bbbbbbbbbbbb", pixelBounds: [0, 0, 400, 240],
+                inputContext: moved ? UUID() : nil, stableSinceFrameID: previous)
+        }
+        for previous in [nil, "aaaaaaaaaaaa"] {
+            let frame = preview(previous)
+            #expect(frame.valid)
+            let data = try JSONEncoder().encode(frame)
+            #expect(try JSONDecoder().decode(SkydiveActionPreview.self, from: data) == frame)
+        }
+        #expect(!preview("bad").valid)
+        #expect(!preview("bbbbbbbbbbbb").valid)
+        #expect(!preview("aaaaaaaaaaaa", moved: true).valid)
     }
 }

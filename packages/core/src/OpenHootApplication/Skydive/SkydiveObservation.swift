@@ -80,6 +80,7 @@ final class SkydiveObservation {
         let objective: Objective
         let generation = UUID()
         let fingerprint: Int
+        let dispatched: [String]
         var preview: Data?
         var assessment: Assessment?
         var trace: SkydiveWorkTrace?
@@ -138,7 +139,8 @@ final class SkydiveObservation {
         // Retire even in-flight verdicts and wake any waiter. Keep the criterion and
         // fingerprint so a duplicate preview cannot start another review.
         if let change = value?.change, change.id != latestChange, let previous = goal {
-            goal = Goal(objective: previous.objective, fingerprint: previous.fingerprint)
+            goal = Goal(
+                objective: previous.objective, fingerprint: previous.fingerprint, dispatched: previous.dispatched)
         }
         latestChange = value?.change?.id
         // A late menu scan or click signal is not a new screen. Do not pay
@@ -183,7 +185,10 @@ final class SkydiveObservation {
 
     /// Reuse only a crop already approved for the main thread. Keep at most the latest
     /// pending frame while another read is in flight, with no delay on the action path.
-    func visualGoal(_ request: String, turn: UUID, preview: Data, fingerprint: Int? = nil, corrections: [String] = []) {
+    func visualGoal(
+        _ request: String, turn: UUID, preview: Data, fingerprint: Int? = nil, corrections: [String] = [],
+        dispatched: [String] = []
+    ) {
         guard previewOwner != nil, freshUntil > .now, !request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             request.utf8.count <= 4096,
             !preview.isEmpty, preview.count <= SkydiveRequest.maximumWorkspaceBytes
@@ -193,9 +198,11 @@ final class SkydiveObservation {
         }
         let objective = Objective(turn: turn, request: request, corrections: corrections)
         let fingerprint = fingerprint ?? SkydiveProgress.fingerprint(preview)
-        if let goal, goal.objective == objective, goal.fingerprint == fingerprint { return }
+        if let goal, goal.objective == objective, goal.fingerprint == fingerprint, goal.dispatched == dispatched {
+            return
+        }
         if criterion?.objective != objective { criterion = nil }
-        goal = Goal(objective: objective, fingerprint: fingerprint, preview: preview)
+        goal = Goal(objective: objective, fingerprint: fingerprint, dispatched: dispatched, preview: preview)
         guard reviewWorker == nil else { return }
         reviewWorker = Task(priority: .utility) { [weak self] in
             await self?.reviewLatest()
@@ -371,6 +378,7 @@ final class SkydiveObservation {
                 var content: [String: Any] = ["finalizedRequest": objective.request]
                 if !objective.corrections.isEmpty { content["laterInstructions"] = objective.corrections }
                 content["priorCriterion"] = criterion?.text
+                if let recent = goal?.dispatched, !recent.isEmpty { content["recentDesktopInputs"] = recent }
                 let payload = try JSONSerialization.data(withJSONObject: content, options: [.sortedKeys])
                 nextReview = .now + minimumInterval
                 let trace = SkydiveWorkTrace(.review, detail: current.app, report: report)

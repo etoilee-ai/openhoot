@@ -60,9 +60,15 @@ final class IntentAgentConnection {
     private var planning: SkydiveCodexThread?
     private enum Observation: Hashable {
         case surface, review
+        case control(UUID)
         case advice(SkydiveAdviceMode)
     }
     private var observers = [Observation: SkydiveCodexThread]()
+    /// Reuse only within one active dynamic tool. The menu and the goal are
+    /// immutable for a lease. In-flight generations are never reusable.
+    private var idleControl: (lane: Observation, menu: String, goal: String)?
+    private var controlLease: UUID?
+    private var controlOutput = [String: SkydiveControlOutput]()
     private var activeObservers = Set<Observation>()
     private var proposalThread: String?
     private var proposalWarmup: Task<Void, Never>?
@@ -440,8 +446,69 @@ final class IntentAgentConnection {
         return id
     }
 
-    /// Independent read-only histories let image checks run while surface analysis is busy.
-    /// Reserve the slot before thread/start, which can race another RPC on this same pipe.
+    private func releaseControl() {
+        if let idleControl, let id = observers[idleControl.lane]?.id { discardThread(id) }
+        idleControl = nil
+    }
+
+    /// Isolate visual decisions from the parent. Keep the prompt cache warm
+    /// across related frames without retaining a history across tool calls.
+    func streamSkydiveControl(
+        _ instructions: String, _ prompt: String, _ png: Data, _ onDelta: @escaping @MainActor (String) throws -> Void
+    ) async throws -> String {
+        try Task.checkCancellation()
+        guard planningReady, let parent = planning else { throw SkydiveCodexIssue.connection }
+        var options = parent.options
+        if supportsLowEffort { options.effort = "low" }
+        let image = try SkydiveNativeTools.workspaceURL(png)
+        let lease = controlLease
+        let id: String
+        let lane: Observation
+        if let idleControl, lease != nil, idleControl.menu == instructions, idleControl.goal == prompt,
+            let thread = observers[idleControl.lane], turns[thread.id] == nil
+        {
+            lane = idleControl.lane
+            id = thread.id
+            self.idleControl = nil
+        } else {
+            releaseControl()
+            var params = SkydiveObserverPolicy.thread(cwd: cwd, options: options)
+            params["baseInstructions"] = instructions
+            let opened = try await rpc("thread/start", params, openingAuxiliary: true)
+            guard let fresh = availableThreadID(opened), fresh != parent.id else { throw SkydiveCodexIssue.isolation }
+            id = fresh
+            lane = .control(UUID())
+            do {
+                try Task.checkCancellation()
+                guard canReuse, planning?.id == parent.id, controlLease == lease else { throw CancellationError() }
+                observers[lane] = try SkydiveObserverPolicy.validate(opened, main: parent.id, options: options)
+            } catch {
+                discardThread(id)
+                throw error
+            }
+        }
+        defer {
+            controlOutput[id] = nil
+            if idleControl?.lane != lane, !closingThreads.contains(id) { discardThread(id) }
+        }
+        controlOutput[id] = SkydiveControlOutput(emit: onDelta)
+        let turn: [String: Any] = [
+            "threadId": id, "input": [["type": "text", "text": prompt], ["type": "image", "url": image]],
+            "effort": options.effort, "serviceTier": options.fast ? "fast" : "default",
+            "approvalPolicy": "never", "sandboxPolicy": ["type": "readOnly", "networkAccess": false] as [String: Any],
+        ]
+        let reply = try await startTurn(id: id, model: options.model, turn: turn, deadline: InferenceDeadline())
+        try Task.checkCancellation()
+        guard observers[lane]?.id == id, planning?.id == parent.id, lease == controlLease else {
+            throw CancellationError()
+        }
+        // Rotate long visual histories, not the task itself.
+        if lease != nil, let tokens = reply.inputTokens, tokens < 16384 {
+            idleControl = (lane, instructions, prompt)
+        }
+        return reply.text
+    }
+
     func observeSkydive(_ input: String, preview: Data? = nil, advice: SkydiveAdviceMode? = nil) async throws -> String
     {
         guard advice == nil || preview == nil else { throw SkydiveCodexIssue.isolation }
@@ -740,6 +807,14 @@ final class IntentAgentConnection {
             } else if let shared, shared.token == call.token {
                 result = (shared.text, nil, false)
             } else {
+                let continuous = call.name == "desktop_control"
+                if continuous { controlLease = UUID() }
+                defer {
+                    if continuous {
+                        controlLease = nil
+                        releaseControl()
+                    }
+                }
                 result = try await desktopHost(call.token, call.name, call.arguments)
             }
             // Only calls already queued at the end of a real read can share it.
@@ -1015,6 +1090,17 @@ final class IntentAgentConnection {
                     return
                 }
                 guard turns[thread]?.state.accepts(method, params: params) == true else { return }
+                if controlOutput[thread] != nil, let active = turns[thread]?.state.turnID,
+                    params["turnId"] as? String == active
+                {
+                    do {
+                        try controlOutput[thread]?.observe(method, params)
+                    } catch {
+                        pending.removeValue(forKey: turn.key)?.resume(throwing: error)
+                        discardThread(thread)
+                        return
+                    }
+                }
                 if let reportPreview, thread == planning?.id, let active = turn.state.turnID,
                     params["turnId"] as? String == active
                 {
@@ -1162,6 +1248,9 @@ final class IntentAgentConnection {
         proposalWarmup?.cancel()
         proposalThread = nil
         observers.removeAll()
+        idleControl = nil
+        controlLease = nil
+        controlOutput.removeAll()
         nativeTools = nil
         startup?.cancel()
         failPending(CancellationError())
@@ -1172,5 +1261,30 @@ final class IntentAgentConnection {
         let waiters = pending.values
         pending.removeAll()
         for waiter in waiters { waiter.resume(throwing: error) }
+    }
+}
+
+/// Stream only a matched assistant item in a dedicated control thread.
+@MainActor
+struct SkydiveControlOutput {
+    let emit: @MainActor (String) throws -> Void
+    private var itemID: String?
+
+    init(emit: @escaping @MainActor (String) throws -> Void) { self.emit = emit }
+
+    mutating func observe(_ method: String, _ params: [String: Any]) throws {
+        if method == "item/started", let item = params["item"] as? [String: Any],
+            item["type"] as? String == "agentMessage",
+            item["phase"] == nil || item["phase"] is NSNull
+                || item["phase"] as? String == "final_answer"
+        {
+            guard itemID == nil else { throw SkydiveCodexIssue.isolation }
+            itemID = item["id"] as? String
+        }
+        if method == "item/agentMessage/delta", let itemID, params["itemId"] as? String == itemID,
+            let delta = params["delta"] as? String
+        {
+            try emit(delta)
+        }
     }
 }

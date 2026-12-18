@@ -5,6 +5,19 @@ import OpenHootContracts
 /// refined, but no tool result can authorize a repeat of an uncertain write.
 struct SkydiveProgress {
     private(set) var names = [String]()
+    /// Only dispatch receipts, never proposed inputs or observations. Do not
+    /// expose text, arguments or prior turns to the independent reviewer.
+    private(set) var dispatched = [String]()
+    mutating func changedControlView(after key: String) {
+        guard !readOnly, SkydiveControlSpace.navigation.contains(key),
+            let lastGesture, lastGesture.starts(with: "desktop_press".utf8),
+            let fields = try? JSONDecoder().decode(
+                [String: String].self, from: lastGesture.dropFirst("desktop_press".utf8.count)),
+            fields == ["combo": key]
+        else { return }
+        mutations.remove(lastGesture)
+        self.lastGesture = nil
+    }
     private(set) var evidence = SkydiveEvidence()
     mutating func expireControls() { evidence.expireControls() }
     private(set) var acted = false
@@ -282,6 +295,8 @@ struct SkydiveProgress {
         if !Self.isRead(action) {
             switch result {
             case .verified, .delivered:
+                dispatched.append(action.target)
+                if dispatched.count > 8 { dispatched.removeFirst() }
                 unsupported.removeAll()
                 missingAction = nil
                 unfinishedInsertion = false

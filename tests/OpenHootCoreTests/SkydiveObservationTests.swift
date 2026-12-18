@@ -189,6 +189,27 @@ final class SkydiveObservationTests: XCTestCase {
         XCTAssertNotEqual(events.first?.id, events.last?.id)
     }
 
+    func testUnchangedCropCanBeReviewedAfterNewDispatchButDoesNotInheritEarlierInputs() async throws {
+        var inputs = [String]()
+        let observer = SkydiveObservation(settle: .seconds(10), minimumInterval: .zero) { input, _ in
+            inputs.append(input)
+            return Self.mismatch
+        }
+        defer { observer.reset() }
+        let turn = UUID()
+        observer.update(.init(id: UUID(), app: "Demo", title: "Window", focus: "group", controls: ["Label"]))
+        let preview = Data([1])
+        observer.visualGoal("Submit", turn: turn, preview: preview)
+        try await until { inputs.count == 1 }
+        observer.visualGoal("Submit", turn: turn, preview: preview, dispatched: ["desktop_press"])
+        try await until { inputs.count == 2 }
+        observer.visualGoal("Submit", turn: UUID(), preview: preview)
+        try await until { inputs.count == 3 }
+        XCTAssertEqual(inputs.first, inputs.last)
+        XCTAssertFalse(inputs.first?.contains("recentDesktopInputs") == true)
+        XCTAssertTrue(inputs.contains { $0.contains(#""recentDesktopInputs":["desktop_press"]"#) })
+    }
+
     func testFocuslessWindowReviewsOnlyASharedCropWithoutPassiveReads() async throws {
         var inputs = [String]()
         var events = [SkydiveWorkActivity]()

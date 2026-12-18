@@ -23,7 +23,7 @@ package struct SkydiveMCPCatalog: Sendable {
     private let batchCommands: [String: Signature]
     private let conditions: SkydiveBatchConditions?
     private let snapshotBounds: Bool
-    private let supportsPaths: Bool
+    package let supportsPaths: Bool
     package let supportsWindowTyping: Bool
     package let supportsWindowClose: Bool
 

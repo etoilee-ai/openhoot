@@ -9,19 +9,35 @@ struct SkydiveTools: Sendable {
     private let previewCoordinates: Bool
     enum Invalid: Error { case tool, arguments }
 
-    init(catalog data: Data? = nil, screenshots: Bool = true, previewCoordinates: Bool = false) throws {
+    let supportsControl: Bool
+    init(catalog data: Data? = nil, screenshots: Bool = true, previewCoordinates: Bool = false, control: Bool = false)
+        throws
+    {
         self.previewCoordinates = screenshots && previewCoordinates
         catalog = try data.map {
             try SkydiveMCPCatalog($0, screenshots: screenshots, previewCoordinates: previewCoordinates)
         }
+        let base: Data
         if let catalog, let plan = SkydivePlan.Catalog(catalog),
             let definitions = try? plan.addingDefinition(to: catalog.nativeDefinitions)
         {
             planCatalog = plan
-            plannerDefinitions = definitions
+            base = definitions
         } else {
             planCatalog = nil
-            plannerDefinitions = catalog?.nativeDefinitions ?? Data("[]".utf8)
+            base = catalog?.nativeDefinitions ?? Data("[]".utf8)
+        }
+        if control, self.previewCoordinates, let catalog, catalog.supportsPaths,
+            ["desktop_snapshot", "desktop_press", "desktop_drag"].allSatisfy(catalog.contains),
+            !catalog.contains(SkydiveControlSpace.name),
+            var entries = try JSONSerialization.jsonObject(with: base) as? [[String: Any]]
+        {
+            entries.append(SkydiveControlSpace.definition)
+            plannerDefinitions = try JSONSerialization.data(withJSONObject: entries, options: [.sortedKeys])
+            supportsControl = true
+        } else {
+            plannerDefinitions = base
+            supportsControl = false
         }
     }
 

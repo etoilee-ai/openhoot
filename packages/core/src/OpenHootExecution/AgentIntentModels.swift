@@ -262,6 +262,14 @@ package final class AgentIntentModels {
     }
 
     /// Observation can borrow an already warm process, but can never create or replace a main thread.
+    package func streamSkydiveControl(
+        instructions: String, prompt: String, png: Data,
+        onDelta: @escaping @MainActor (String) throws -> Void
+    ) async throws -> String {
+        guard !closed, let client = skydive.client else { throw SkydiveCodexIssue.connection }
+        return try await client.streamSkydiveControl(instructions, prompt, png, onDelta)
+    }
+
     package func observeSkydive(_ input: String, preview: Data? = nil) async throws -> String {
         guard !closed, let client = skydive.client, client.planningReady else { throw SkydiveCodexIssue.connection }
         return try await client.observeSkydive(input, preview: preview)

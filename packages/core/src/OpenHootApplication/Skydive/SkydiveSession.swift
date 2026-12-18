@@ -21,6 +21,9 @@ package struct SkydiveServices {
     let steer: (@MainActor (String, String?) async throws -> Bool)?
     let speculative: SkydiveDraft.Predictor?
     let preparePrediction: @MainActor () -> Void
+    package typealias ControlStream =
+        @MainActor (String, String, Data, @escaping @MainActor (String) throws -> Void) async throws -> String
+    let control: ControlStream?
     let snapshotQueued: (String) -> Bool
     let codexPlan: CodexPlanner
 
@@ -35,6 +38,7 @@ package struct SkydiveServices {
         steer: (@MainActor (String, String?) async throws -> Bool)? = nil,
         speculative: (@MainActor (String) async throws -> SkydiveProposal?)? = nil,
         preparePrediction: @escaping @MainActor () -> Void = {},
+        control: ControlStream? = nil,
         snapshotQueued: @escaping (String) -> Bool = { _ in false },
         codexPlan: @escaping CodexPlanner
     ) {
@@ -48,6 +52,7 @@ package struct SkydiveServices {
         self.steer = steer
         self.speculative = speculative
         self.preparePrediction = preparePrediction
+        self.control = control
         self.snapshotQueued = snapshotQueued
         self.codexPlan = codexPlan
     }
@@ -86,7 +91,9 @@ extension CoreEngine {
                 await skydiveCleanup?.value
                 guard !Task.isCancelled else { return }
                 async let speech: Void = services.prepareSpeech()
-                let tools = try? SkydiveTools(catalog: catalog, screenshots: screenshots, previewCoordinates: share)
+                let tools = try? SkydiveTools(
+                    catalog: catalog, screenshots: screenshots, previewCoordinates: share,
+                    control: services.control != nil)
                 let issue = await services.preparePlanner(tools, selection: selection)
                 await speech
                 guard !Task.isCancelled else { return }
@@ -179,7 +186,9 @@ final class SkydiveSession {
     private let selection: SkydiveCodexSelection
     private let codexVision: Bool
     private var croppedTransfer = false
-    private var workspaceImage: (key: String, tool: String, payload: SkydiveHostImage, canReview: Bool)?
+    private var workspaceImage:
+        (key: String, tool: String, payload: SkydiveHostImage, canReview: Bool, frame: SkydiveActionPreview?)?
+    private var visualControl: SkydiveVisualControl?
     private var actionPreview: SkydiveActionPreview?
     private var targetRecovery: SkydiveTargetRecovery?
     private var observedClick: SkydiveAffordance?
@@ -220,7 +229,8 @@ final class SkydiveSession {
         self.selection = selection
         self.codexVision = codexVision
         self.makeTools = {
-            try SkydiveTools(catalog: catalog, screenshots: $0, previewCoordinates: codexVision)
+            try SkydiveTools(
+                catalog: catalog, screenshots: $0, previewCoordinates: codexVision, control: services.control != nil)
         }
         self.tools = try makeTools(screenshots)
         self.send = send
@@ -351,6 +361,7 @@ final class SkydiveSession {
             let value = guides == nil ? incoming?.withoutLearning : incoming
             anticipation?.focusChanged(from: perception.current, to: value)
             if value?.preservesPreparedTargets(from: perception.current) != true { discardDrafts() }
+            visualControl?.observe(value)
             perception.update(value)
             note { $0.surface = value?.id }
             guides?.activate(value)
@@ -416,6 +427,7 @@ final class SkydiveSession {
             close(.unavailable)
             return
         }
+        visualControl?.stop()
         screenshots = enabled
         discardDrafts()
         guides?.reset()
@@ -443,6 +455,7 @@ final class SkydiveSession {
     }
 
     private func cancel(reset: Bool = true) {
+        visualControl?.stop()
         hearing.end()
         note { $0 = .init() }
         anticipation?.reset()
@@ -586,6 +599,7 @@ final class SkydiveSession {
         }
         for token in tokens {
             if token.isSpeechBegan {
+                visualControl?.stop()
                 if ready && hearing.onset == nil { send(.speechBegan(id, epoch: epoch)) }
                 hearing.begin(at: token.startMS)
                 continue
@@ -601,6 +615,7 @@ final class SkydiveSession {
                 let words = settled + token.text
                 if !words.isEmpty {
                     if ready, hearing.onset == nil { send(.speechBegan(id, epoch: epoch)) }
+                    visualControl?.stop()
                     hearing.begin(at: nil)
                     transcribe(words, through: token.endMS)
                 }
@@ -1055,8 +1070,13 @@ final class SkydiveSession {
                 + String(receipt.text.prefix(4096))
         }
         send(.inference(id, command: turn, model: selection.title))
+        // At most one frame can transfer directly to the next tool in this
+        // command. Any intervening call, focus change or scene edit expires it.
+        var previousView: (frame: SkydiveActionPreview, change: UUID?, at: ContinuousClock.Instant)?
         let host: SkydiveHost = { [weak self] key, name, data in
             guard let self, self.command == turn else { throw CancellationError() }
+            let previous = previousView
+            previousView = nil
             // Park a proposed action before parsing or reserving a replay
             // key. The model can keep reading while speech is unsettled.
             if self.ongoing == nil, self.hearing.onset != nil, !SkydiveAction.readOnlyTools.contains(name) {
@@ -1088,6 +1108,14 @@ final class SkydiveSession {
                         + (update ?? "Inspect the current foreground before acting."), nil, true
                 )
             }
+            if name == SkydiveControlSpace.name {
+                let initial = previous.flatMap { item in
+                    item.frame.context == self.perception.current?.id
+                        && item.change == self.perception.current?.change?.id
+                        && .now - item.at < .seconds(3) ? item.frame : nil
+                }
+                return try await self.control(turn: turn, key: key, data: data, request: request, initial: initial)
+            }
             let corrections = self.acceptedSpeech
             if recover, self.pendingSpeech.isEmpty, !self.progress.readOnly {
                 self.anticipation?.prepare(
@@ -1106,14 +1134,23 @@ final class SkydiveSession {
             if let image {
                 guard self.codexVision, self.screenshots, image.tool == name, image.key == key
                 else { throw PlanningFailure.unavailable }
+                if image.canReview, !result.failed, let frame = image.frame, self.tools.supportsControl {
+                    previousView = (frame, self.perception.current?.change?.id, .now)
+                }
                 let fingerprint = SkydiveProgress.fingerprint(image.payload.png)
                 if self.progress.recordPreview(fingerprint, canReview: image.canReview), text.utf8.count < 60 * 1024 {
                     text += "\nSame visible pixels as the last comparable preview. Reassess if a change was expected."
                 }
+                if text.utf8.count < 60 * 1024 {
+                    let history = self.progress.dispatched.suffix(8).joined(separator: ", ")
+                    text +=
+                        "\nRecent desktop inputs dispatched for this request (effects unverified): "
+                        + (history.isEmpty ? "none" : history)
+                }
                 if image.canReview, !result.failed, self.ongoing == nil, corrections == self.acceptedSpeech {
                     self.observation?.visualGoal(
                         request, turn: turn, preview: image.payload.png, fingerprint: fingerprint,
-                        corrections: corrections)
+                        corrections: corrections, dispatched: self.progress.dispatched)
                 }
             }
             if text.utf8.count < 60 * 1024, self.pendingSpeech.isEmpty, corrections == self.acceptedSpeech,
@@ -1379,6 +1416,58 @@ final class SkydiveSession {
 
     private enum UpdateFailure: Error { case stopped(String) }
 
+    private func control(turn: UUID, key: String, data: Data, request: String, initial: SkydiveActionPreview?)
+        async throws
+        -> (String, SkydiveHostImage?, Bool)
+    {
+        guard let stream = services.control, tools.supportsControl, let surface = perception.current,
+            visualControl == nil, ongoing == nil, completed.insert(key).inserted,
+            let space = SkydiveControlSpace(data: data)
+        else {
+            progress.rejectedProposal(SkydiveControlSpace.name)
+            return (
+                "Not executed. Requires a shared workspace, a goal and either keys mode with a navigation list or paths mode without keys.",
+                nil, true
+            )
+        }
+        let controller = SkydiveVisualControl(surface: surface)
+        visualControl = controller
+        defer {
+            controller.stop()
+            if visualControl === controller { visualControl = nil }
+        }
+        let corrections = acceptedSpeech
+        func permitted() -> Bool {
+            !closed && command == turn && screenshots && codexVision && !progress.readOnly
+                && perception.current?.id == surface.id && acceptedSpeech == corrections && !yieldForSpeech
+                && pendingSpeech.isEmpty && steering == nil && hearing.onset == nil && !Task.isCancelled
+        }
+        let result = try await controller.run(
+            space, initial: initial, stream: stream, permitted: permitted,
+            changed: { self.progress.changedControlView(after: $0) },
+            execute: { name, args in
+                guard permitted() else { return .init(text: "Focus or speech changed.", failed: true, frame: nil) }
+                let token = "native-" + UUID().uuidString
+                let step = try await self.perform(turn, key: token, name: name, data: args, request: request)
+                guard command == turn, !closed, !Task.isCancelled else { throw CancellationError() }
+                let image = workspaceImage
+                workspaceImage = nil
+                let frame = image?.key == token && image?.tool == name && permitted() ? image?.frame : nil
+                return .init(text: step.text, failed: step.failed, frame: frame)
+            })
+        guard command == turn, !closed, !Task.isCancelled else { throw CancellationError() }
+        if let frame = result.frame, permitted(), !result.failed {
+            decisionSurface = frame.context
+            let fingerprint = SkydiveProgress.fingerprint(frame.png)
+            _ = progress.recordPreview(fingerprint, canReview: true)
+            observation?.visualGoal(
+                request, turn: turn, preview: frame.png, fingerprint: fingerprint,
+                corrections: corrections, dispatched: progress.dispatched)
+            return (result.text, .workspace(frame.png), false)
+        }
+        return (result.text, nil, result.failed)
+    }
+
     private func perform(
         _ turn: UUID, key: String, name: String, data: Data, request: String, allowPreview: Bool = true
     ) async throws
@@ -1535,7 +1624,7 @@ final class SkydiveSession {
                 case .retryableObservation: .refusedKey(preview.png)
                 default: .workspace(preview.png)
                 }
-            workspaceImage = (key, name, image, canReview)
+            workspaceImage = (key, name, image, canReview, preview)
             var evidence = "Work area in w-\(preview.window), screen x,y,width,height \(preview.bounds)."
             if let frame = preview.frameID, let pixels = preview.pixelBounds {
                 evidence += " Image pixels (top left) use frame_id=\(frame), content xywh \(pixels)."
@@ -1929,7 +2018,7 @@ final class SkydiveSession {
             guard codexVision, key.hasPrefix("native-"), !observation.isEmpty,
                 captured != nil, !Task.isCancelled, command == turn
             else { return .retryableObservation("Workspace preview no longer current.") }
-            workspaceImage = (key, action.target, .workspace(png), true)
+            workspaceImage = (key, action.target, .workspace(png), true, nil)
             return .verified(observation)
         }
         let status =
