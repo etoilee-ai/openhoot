@@ -381,8 +381,7 @@ package final class AgentRunner: TaskExecuting {
     var failedCopies: [ExecutorID: [String: CLIFileIdentity]] = [:]
 
     /// Tasks, login, model discovery and prewarming follow the same desktop preference as setup.
-    package func launch(_ id: ExecutorID, settings: Result<ExecutorSettings, Error>, requireSignature: Bool = false)
-        async throws
+    package func launch(_ id: ExecutorID, settings: Result<ExecutorSettings, Error>) async throws
         -> ExecutorLaunch
     {
         let saved: ExecutorSettings
@@ -392,9 +391,7 @@ package final class AgentRunner: TaskExecuting {
         let failures = failedCopies[id] ?? saved[id]?.failedCopies ?? [:]
         try Task.checkCancellation()
         let locator = locator
-        let lookup = Task.detached {
-            try locator.resolve(id, settings: saved, failures: failures, requireSignature: requireSignature)
-        }
+        let lookup = Task.detached { try locator.resolve(id, settings: saved, failures: failures) }
         var launch = try await withTaskCancellationHandler {
             try await lookup.value
         } onCancel: {

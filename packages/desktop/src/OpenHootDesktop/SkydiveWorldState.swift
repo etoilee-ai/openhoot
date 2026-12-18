@@ -40,7 +40,7 @@ final class SkydiveWorldState {
         isCurrent: SkydiveDesktop.CurrentTurn
     ) async -> Int? {
         guard let focus, focus.pid == pid, pid == window.pid, !focus.secure, focus.anchor != nil,
-            Self.supported.contains(condition.role)
+            condition.waitsForEditor || Self.supported.contains(condition.role)
         else { return nil }
         let deadline = ContinuousClock.now + .milliseconds(condition.timeoutMilliseconds)
         return await signal.wait(until: deadline, subscribed: subscription != nil) {
@@ -166,10 +166,22 @@ extension SkydiveFocusContext.Reader {
         let origin = AXUIElementCreateApplication(app.pid)
         guard !IsSecureEventInputEnabled(), let anchor = app.anchor,
             let start = attributes(origin, [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
-            let window = element(start[0]), CFEqual(window, anchor.window),
-            let focused = SkydiveFocusContext.focusedElement(in: origin, batched: start[1]),
-            let current = role(focused), !current.secure
+            let window = element(start[0]), CFEqual(window, anchor.window)
         else { return .unavailable }
+        guard let focused = SkydiveFocusContext.focusedElement(in: origin, batched: start[1]) else {
+            // A window can briefly have no field while focus transfers.
+            return condition.waitsForEditor ? .pending : .unavailable
+        }
+        guard let current = role(focused), !current.secure else { return .unavailable }
+        if condition.waitsForEditor {
+            guard !current.hidden, SkydivePlanPage.Control.editorRoles.contains(current.nativeName) else {
+                return .pending
+            }
+            // The notification may have arrived before this probe. Compare with
+            // the pre-click snapshot, not the observer's current focus anchor.
+            let name = label(focused, role: current) ?? ""
+            return condition.matchesEditor(role: current.nativeName, label: name) ? .ready : .pending
+        }
 
         var nodes = [focused]
         let focusOnly = condition.state == "focused"

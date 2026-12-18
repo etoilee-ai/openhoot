@@ -10,6 +10,21 @@ struct SkydiveWindowControlTests {
     private let front = SkydiveLiveFrames.Window(
         pid: 900, id: 56, bounds: CGRect(x: -500, y: 100, width: 320, height: 550))
 
+    @Test func longWindowListsKeepCompleteRecordsAndPrioritizeTheForeground() throws {
+        var rows: [[String: Any]] = (1...40).map {
+            ["id": "w-\($0)", "pid": 901, "title": String(repeating: "a", count: 80)]
+        }
+        rows.append(["id": "w-56", "pid": front.pid, "title": String(repeating: "\"长标题", count: 800)])
+        let summary = try Control.summary(rows, front: front)
+        #expect(summary.count <= 2200)
+        let decoded = try #require(try JSONSerialization.jsonObject(with: Data(summary.utf8)) as? [[String: Any]])
+        #expect(decoded.first?["id"] as? String == "w-56")
+        #expect((decoded.first?["title"] as? String)?.last == "…")
+        #expect(decoded.count > 1 && decoded.count < rows.count)
+        #expect(decoded.dropFirst().compactMap { $0["id"] as? String } == (1..<decoded.count).map { "w-\($0)" })
+        #expect(try Control.summary([], front: nil) == "[]")
+    }
+
     @Test func focusNeedsTheExactIDAndAgreementOfBothWindowSystems() {
         func check(_ fields: [String: String], _ bounds: CGRect?, stillFront: Bool = true) -> SkydiveOutcome? {
             Control.focused(

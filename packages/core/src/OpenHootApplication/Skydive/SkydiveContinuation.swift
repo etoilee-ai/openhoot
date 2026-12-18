@@ -6,9 +6,18 @@ import NaturalLanguage
 enum SkydiveContinuation {
     private static let pauses = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,。.!！?？；;：:、…"))
 
-    static func incomplete(_ instruction: String) -> Bool {
+    static func incomplete(_ instruction: String, canReferBack: Bool = false) -> Bool {
         let text = instruction.trimmingCharacters(in: pauses)
         guard !text.isEmpty, text.utf8.count <= 4096, !SkydiveUtterance.isNoise(text) else { return false }
+        // An omitted object can refer to the active task. Only the planner can
+        // resolve it against current evidence. Never infer literal text here.
+        if canReferBack,
+            SkydiveUtterance.request(text).wholeMatch(
+                of: #/(?:点(?:击)?|打开|选[择中]|发送)(?:一下)?|(?i:click|open|select|send)/#
+            ) != nil
+        {
+            return false
+        }
         // A verb in a literal is data, even if it occurs right at the endpoint.
         if SkydiveUtterance.needsText(text) { return true }
         if text.contains(

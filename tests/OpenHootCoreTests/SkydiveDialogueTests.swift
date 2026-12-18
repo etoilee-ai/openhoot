@@ -43,6 +43,17 @@ final class SkydiveDialogueTests: XCTestCase {
         XCTAssertLessThanOrEqual(dialogue.prompt("next").count, 850 + "next".count)
     }
 
+    func testShortReferencesExpireAndCannotCrossApplicationsOrCancellation() {
+        let now = ContinuousClock.now
+        var dialogue = SkydiveDialogue()
+        dialogue.remember("Find Orchard", reply: "Found", app: "Index", tools: ["desktop_find"], now: now)
+        XCTAssertTrue(dialogue.canReferBack(in: "Index", now: now))
+        XCTAssertFalse(dialogue.canReferBack(in: "Notes", now: now))
+        XCTAssertFalse(dialogue.canReferBack(in: "Index", now: now + .seconds(SkydiveEvent.continuationSeconds)))
+        dialogue.clear()
+        XCTAssertFalse(dialogue.canReferBack(in: "Index", now: now))
+    }
+
     func testSilenceWaitCancellationAndExpiryCarryNoStaleWork() {
         var dialogue = SkydiveDialogue()
         for raw in ["嗯。", "嗯，呃。", "…", "Um."] {

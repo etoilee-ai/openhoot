@@ -184,11 +184,8 @@ package struct MainWindowView: View {
                 SkydiveSettingsView(
                     model: model, inputDevices: inputDevices, hotkey: hotkey,
                     speechModels: speechModels, permissions: permissions,
-                    fetchCatalog: intentModels.fetchCatalog,
-                    openPage: { state.openSettings($0) },
                     openExperiment: { state.openExperiment($0) }
                 )
-                .id(model.executorSessionID)
             case .skydiveHistory:
                 SkydiveChatHistoryView(history: model.skydive.history)
             case .skydiveLearning:

@@ -2,7 +2,7 @@ import Foundation
 import OpenHootContracts
 import Testing
 
-@testable import OpenHootExecution
+@testable import OpenHootApplication
 
 struct SkydiveWindowTypingTests {
     private typealias Object = [String: Any]
@@ -33,11 +33,11 @@ struct SkydiveWindowTypingTests {
         return try SkydiveMCPCatalog(JSONSerialization.data(withJSONObject: tools))
     }
 
-    @Test func onlyMainThreadCanRequestWindowTypingAndItNeverReachesMCP() throws {
+    @MainActor @Test func onlyMainThreadCanRequestWindowTypingAndItNeverReachesMCP() throws {
         let catalog = try catalog()
-        let tools = try SkydiveNativeTools(catalog.nativeDefinitions)
-        let main = try #require(tools.definitions.first?["inputSchema"] as? Object)
-        let draft = try #require(tools.proposalDefinitions.first?["inputSchema"] as? Object)
+        let tools = try SkydiveResponsePolicy(definitions: catalog.nativeDefinitions)
+        let main = try #require(tools.mainFunctions.first?["parameters"] as? Object)
+        let draft = try #require(tools.predictionFunctions.first?["parameters"] as? Object)
         #expect((main["properties"] as? Object)?["window_id"] != nil)
         #expect(main["required"] as? [String] == ["text"])
         #expect((draft["properties"] as? Object)?["window_id"] == nil)

@@ -20,11 +20,11 @@ final class SkydiveVisualControlTests: XCTestCase {
     }
 
     private func frame(
-        _ id: String, content: UInt8 = 0, previous: String? = nil, offset: Int = 0, window: UInt32 = 7
+        _ id: String, content: UInt8 = 0, previous: String? = nil, offset: Int = 0, window: UInt32 = 7, width: Int = 201
     ) -> SkydiveActionPreview {
         SkydiveActionPreview(
             png: Data([137, 80, 78, 71, 13, 10, 26, 10, content]), context: surface.id, window: window,
-            bounds: [-100, 40, 200, 100], frameID: id, pixelBounds: [10, 20, 201, 101],
+            bounds: [-100, 40, 200, 100], frameID: id, pixelBounds: [10, 20, width, 101],
             captureOffsetMS: offset, stableSinceFrameID: previous)
     }
 
@@ -101,7 +101,7 @@ final class SkydiveVisualControlTests: XCTestCase {
     func testQueuedGesturesNeedTheExactPriorFrameAndPostInputEvidence() async throws {
         let replies: [SkydiveActionPreview?] = [
             nil, frame(second), frame(second, previous: third), frame(second, previous: first, offset: -1),
-            frame(second, previous: first, window: 8),
+            frame(second, previous: first, window: 8), frame(second, previous: first, width: 100),
         ]
         for reply in replies {
             let control = SkydiveVisualControl(surface: surface)
@@ -142,6 +142,31 @@ final class SkydiveVisualControlTests: XCTestCase {
         XCTAssertEqual(actions, ["left", "right"])
         XCTAssertEqual(menus.map { $0.contains("A=left") }, [true, false, true])
         XCTAssertTrue(menus.allSatisfy { $0.contains("B=right") })
+    }
+
+    func testRoutesEachKeyDecisionUsingTheLatestFrameEvenWhenPreviewScaleChanges() async throws {
+        let control = SkydiveVisualControl(surface: surface)
+        var frames: [String] = []
+        var actions: [String] = []
+        _ = try await control.run(
+            space(paths: false), initial: frame(first),
+            stream: { _, _, _, _ in
+                XCTFail("Unexpected app-server decision")
+                return "!"
+            },
+            route: { view in
+                frames.append(view.frameID ?? "")
+                return { _, _, png, _ in
+                    XCTAssertEqual(png, view.png)
+                    return view.frameID == self.first ? "A" : "!"
+                }
+            }, permitted: { true },
+            execute: { name, _ in
+                actions.append(name)
+                return self.receipt(self.frame(self.second, content: 1, width: 128))
+            })
+        XCTAssertEqual(frames, [first, second])
+        XCTAssertEqual(actions, ["desktop_press"])
     }
 
     func testStopFocusLossOrRevocationDropsBufferedInput() async throws {

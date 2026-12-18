@@ -5,6 +5,7 @@ import OpenHootContracts
 /// refined, but no tool result can authorize a repeat of an uncertain write.
 struct SkydiveProgress {
     private(set) var names = [String]()
+    private(set) var onlyObservations = true
     /// Only dispatch receipts, never proposed inputs or observations. Do not
     /// expose text, arguments or prior turns to the independent reviewer.
     private(set) var dispatched = [String]()
@@ -167,6 +168,7 @@ struct SkydiveProgress {
 
     mutating func recordNative(_ signature: Int?) {
         inspectionFocus = nil
+        onlyObservations = false
         if let signature { receipts.insert(signature) }
     }
 
@@ -222,6 +224,7 @@ struct SkydiveProgress {
         _ action: SkydiveAction, result: SkydiveOutcome, context: SkydiveScreenContext?, inputFocus: UUID? = nil
     ) -> String {
         names.append(action.target)
+        if !Self.isRead(action) { onlyObservations = false }
         inspectionFocus = nil
         if case .delivered = result, !Self.isRead(action), context?.focus != nil, context?.id == inputFocus {
             inspectionFocus = inputFocus

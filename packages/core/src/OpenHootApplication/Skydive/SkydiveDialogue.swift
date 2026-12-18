@@ -1,7 +1,7 @@
 import Foundation
 import OpenHootContracts
 
-/// Recover recent speech and outcomes if the Codex thread is replaced.
+/// Recover recent speech and outcomes when a Responses connection is replaced.
 /// Omit reusable references, AX trees, command lines and raw tool results.
 struct SkydiveDialogue {
     private struct Turn: Encodable {
@@ -17,6 +17,23 @@ struct SkydiveDialogue {
 
     private var recent = [Turn]()
     private var expires = ContinuousClock.Instant.now
+    private var referenceExpires = ContinuousClock.Instant.now
+
+    /// A brief reference to prior work may need model resolution. This never
+    /// grants permission to reuse a target, or to bypass the speech gate.
+    func canReferBack(in app: String?, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let last = recent.last, now < referenceExpires, last.untrustedApp == app else { return false }
+        return last.tools != nil || last.awaitingSpeech == true || last.unfinished == true
+    }
+
+    mutating func begin(_ speech: String, app: String?) {
+        // A no-action wait is a hypothesis, not an instruction to carry out later.
+        if let last = recent.last, last.awaitingSpeech == true, last.tools == nil,
+            .now >= expires || last.untrustedApp != app || SkydiveContinuation.restarts(last.speech, with: speech)
+        {
+            recent.removeLast()
+        }
+    }
 
     // Older work can explain a reference but cannot relax the speech gate.
     private var workExpires = ContinuousClock.Instant.now
@@ -42,7 +59,10 @@ struct SkydiveDialogue {
         let names = tools.filter { $0.wholeMatch(of: #/[a-z][a-z0-9_]{0,47}/#) != nil }.suffix(4)
         let answer = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = ["", "—", "WAIT_FOR_SPEECH"].contains(answer) ? nil : Self.brief(answer, limit: 160)
-        guard summary != nil || !names.isEmpty else { return }
+        guard
+            summary != nil || !names.isEmpty
+                || (answer == "WAIT_FOR_SPEECH" && !SkydiveContinuation.incomplete(speech))
+        else { return }
         if now >= workExpires { clear() }
         recent.append(
             Turn(
@@ -54,6 +74,7 @@ struct SkydiveDialogue {
                 awaitingSpeech: answer == "WAIT_FOR_SPEECH" ? true : nil))
         if recent.count > 4 { recent.removeFirst() }
         expires = now + .seconds(SkydiveEvent.questionSeconds)
+        referenceExpires = now + .seconds(SkydiveEvent.continuationSeconds)
         workExpires = outcome == nil ? expires : now + .seconds(180)
     }
 

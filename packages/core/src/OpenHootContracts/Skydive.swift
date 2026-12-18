@@ -1,6 +1,6 @@
 import Foundation
 
-/// One native Codex turn can end while its spoken task is still running.
+/// One model turn can end while its spoken task is still running.
 package enum SkydivePlanResult: Equatable, Sendable {
     case answer(String)
     case inProgress(String)
@@ -19,7 +19,7 @@ package struct SkydiveCodexSelection: Equatable, Sendable {
     package let effort: SkydiveReasoningEffort
     package let fast: Bool
 
-    package init(model: String? = nil, effort: SkydiveReasoningEffort = .low, fast: Bool? = nil) {
+    package init(model: String? = nil, effort: SkydiveReasoningEffort = .none, fast: Bool? = nil) {
         self.model = model ?? Self.defaultModel
         self.effort = effort
         self.fast = fast ?? true
@@ -28,9 +28,16 @@ package struct SkydiveCodexSelection: Equatable, Sendable {
     package var title: String { model == Self.defaultModel ? "GPT-6.1 Terra" : model }
 }
 
-/// Applies to the main Codex thread. Parallel observation prefers low when supported.
+/// The main thread keeps the selected level. Auxiliary threads prefer None, then Low.
 package enum SkydiveReasoningEffort: String, Codable, CaseIterable, Sendable {
-    case low, medium, high, xhigh
+    case none, low, medium, high, xhigh
+
+    package static func available(for model: IntentModelOption) -> [Self] {
+        guard let efforts = model.efforts else { return [] }
+        // Preserve the Terra None option for cached catalogs that list Low as the minimum.
+        let terra = model.id == SkydiveCodexSelection.defaultModel && efforts.contains("low")
+        return allCases.filter { efforts.contains($0.rawValue) || ($0 == .none && terra) }
+    }
 }
 
 /// The WebSocket is authenticated by the parent's private token. These messages are unicast.
@@ -42,7 +49,8 @@ package enum SkydiveNotice: String, Sendable {
     case repeatRequest = "Please repeat the full request."
     case stopped = "Stopped. Still listening."
     case following = "Following along in this window. Say “stop” to finish."
-    case codexUnavailable = "Codex is unavailable. Check its connection."
+    case usageLimit = "ChatGPT plan usage limit reached. Check usage or wait for the limit to reset."
+    case codexUnavailable = "ChatGPT is unavailable. Check your connection."
     case failed = "Couldn’t finish the command."
     case checkingCorrection = "Checking the latest instruction"
     case checkingResult = "Checking the result against the request"
@@ -56,14 +64,16 @@ package enum SkydiveNotice: String, Sendable {
 }
 
 package enum SkydiveRequest: Codable, Sendable {
+    case inferenceReply(UUID, epoch: UInt64, ticket: UUID, part: SkydiveWireReply)
     case prepare(
         UUID, catalog: Data? = nil, screenshots: Bool = false, codexVision: Bool = false,
-        effort: SkydiveReasoningEffort = .low, model: String? = nil, fast: Bool? = nil)
+        effort: SkydiveReasoningEffort = .none, model: String? = nil, fast: Bool? = nil)
     case release
     case start(
         UUID, catalog: Data? = nil, screenshots: Bool = false, codexVision: Bool = false,
-        codexObserver: Bool = false, effort: SkydiveReasoningEffort = .low, model: String? = nil, fast: Bool? = nil,
-        speculation: Bool? = nil, memory: Data? = nil)
+        codexObserver: Bool = false, effort: SkydiveReasoningEffort = .none, model: String? = nil, fast: Bool? = nil,
+        speculation: Bool? = nil, memory: Data? = nil, directVision: Bool? = nil)
+    case visualReply(UUID, epoch: UInt64, command: UUID, ticket: UUID, part: SkydiveVisualPart)
     case vision(UUID, screenshots: Bool)
     /// Transient front-window observations. A nil value invalidates the previous surface.
     case context(UUID, epoch: UInt64, value: SkydiveScreenContext?)
@@ -89,10 +99,10 @@ package enum SkydiveRequest: Codable, Sendable {
 }
 
 package enum SkydiveCodexIssue: String, Error, Sendable, Codable {
-    case installation, signIn, model, isolation, connection
+    case installation, signIn, model, isolation, connection, usageLimit
 }
 
-/// Only a bounded, sanitized input preview leaves the Codex thread. Never include output.
+/// Live chat accepts only a bounded, sanitized input preview. Never include output.
 package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
     package enum Tool: String, Codable, Sendable {
         case shell = "Shell"
@@ -145,7 +155,7 @@ package enum SkydiveHostImage: Sendable {
     }
 }
 
-/// Only app-server RPCs can request a host operation. Assistant text is never parsed as a tool call.
+/// Only native function calls can request a host operation. Assistant text is never parsed as a tool call.
 package typealias SkydiveHost =
     @MainActor (_ key: String, _ name: String, _ arguments: Data) async throws -> (
         text: String, image: SkydiveHostImage?, failed: Bool
@@ -193,7 +203,18 @@ package enum SkydivePlanProgress: Codable, Sendable, Equatable {
     case finished(failed: Bool)
 }
 
+package enum SkydiveVisualPart: Codable, Sendable, Equatable {
+    case delta(String)
+    case completed
+    case unavailable
+    case interrupted
+}
+
 package enum SkydiveEvent: Codable, Sendable {
+    case inferenceIO(UUID, epoch: UInt64, ticket: UUID, lane: SkydiveLane, command: SkydiveWireCommand)
+    case visualDecision(
+        UUID, epoch: UInt64, command: UUID, ticket: UUID, frameID: String, instructions: String, goal: String)
+    case cancelVisualDecision(UUID, epoch: UInt64, ticket: UUID)
     case planProgress(UUID, command: UUID, plan: UUID, update: SkydivePlanProgress)
     case parallel(UUID, epoch: UInt64, activity: SkydiveWorkActivity)
     case codexActivity(UUID, command: UUID, activity: SkydiveCodexActivity)
@@ -343,8 +364,15 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     }
 
     package let target: String
-    /// Only a Codex operation with sharing enabled may request a verified workspace preview.
+    /// Only an active command with sharing enabled may request a verified workspace preview.
     package var prefersWorkspace: Bool?
+    /// Only the internal visual controller may substitute a current preview for an unscoped read.
+    package var previewOnly: Bool?
+    package var canUsePreviewOnly: Bool {
+        target == "desktop_snapshot" && arguments == Data("{}".utf8) && prefersWorkspace == true
+            && expectedSurface != nil && frameID == nil && planID == nil && planWait == nil && continuousID == nil
+            && focusID == nil
+    }
     /// Optional preview pixel space. Consumed by the desktop before it calls MCP.
     package var frameID: String?
     package let arguments: Data?
@@ -359,6 +387,8 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     /// Internal lease for a sequence of fresh AX bindings on one foreground window.
     package var planID: UUID?
     package var planWait: SkydivePlanWait?
+    /// No file outputs, user input or blocking waits before response.completed.
+    package static let streamableReads: Set<String> = ["desktop_snapshot", "desktop_list_windows", "desktop_find"]
     package static let readOnlyTools: Set<String> = [
         "desktop_snapshot", "desktop_find", "desktop_get", "desktop_is", "desktop_list_apps", "desktop_list_displays",
         "desktop_list_windows", "desktop_list_surfaces", "desktop_status", "desktop_version", "desktop_skills_list",
@@ -439,6 +469,11 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         focusID = try values.decodeIfPresent(UUID.self, forKey: .focusID)
         prefersWorkspace = try values.decodeIfPresent(Bool.self, forKey: .prefersWorkspace)
         frameID = try values.decodeIfPresent(String.self, forKey: .frameID)
+        previewOnly = try values.decodeIfPresent(Bool.self, forKey: .previewOnly)
+        if previewOnly == true && !canUsePreviewOnly {
+            throw DecodingError.dataCorruptedError(
+                forKey: .previewOnly, in: values, debugDescription: "Expected a surface-bound visual refresh.")
+        }
         if let planWait {
             guard target == "desktop_snapshot", planID != nil, continuousID == nil, focusID == nil,
                 frameID == nil, prefersWorkspace != true, planWait.isValid

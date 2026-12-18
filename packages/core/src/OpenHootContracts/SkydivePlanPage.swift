@@ -18,7 +18,16 @@ package struct SkydivePlanWait: Codable, Sendable, Equatable {
     package let role: String
     package let label: String
     package let state: String?
-    package let timeoutMilliseconds: Int
+    package private(set) var timeoutMilliseconds: Int
+
+    /// A button may reveal a new editor without exposing its name in advance.
+    /// Keep only the old selector, never a stale reference or the field's value.
+    private struct FocusTransfer: Codable, Sendable, Equatable {
+        let previousRole: String
+        let previousLabel: String
+    }
+    private var transfer: FocusTransfer?
+    package var waitsForEditor: Bool { transfer != nil }
 
     package init(role: String, label: String, state: String?, timeoutMilliseconds: Int) {
         self.role = role
@@ -27,9 +36,38 @@ package struct SkydivePlanWait: Codable, Sendable, Equatable {
         self.timeoutMilliseconds = timeoutMilliseconds
     }
 
+    package init?(editorRole: String, after page: SkydivePlanPage, timeoutMilliseconds: Int) {
+        let editors = page.focusedEditors
+        guard editors.count <= 1, page.complete || !editors.isEmpty else { return nil }
+        self.init(role: editorRole, label: "", state: "focused", timeoutMilliseconds: timeoutMilliseconds)
+        transfer = .init(previousRole: editors.first?.role ?? "", previousLabel: editors.first?.label ?? "")
+        guard isValid else { return nil }
+    }
+
+    package func withTimeout(_ milliseconds: Int) -> Self {
+        var copy = self
+        copy.timeoutMilliseconds = milliseconds
+        return copy
+    }
+
+    package func matchesEditor(role: String, label: String) -> Bool {
+        guard let transfer, SkydivePlanPage.Control.editorRoles.contains(role),
+            self.role.isEmpty || self.role == role
+        else { return false }
+        return transfer.previousRole != role || transfer.previousLabel != label
+    }
+
     package var isValid: Bool {
-        (1...2000).contains(timeoutMilliseconds)
-            && Self.validSelector(role: role, label: label, state: state)
+        guard (1...2000).contains(timeoutMilliseconds) else { return false }
+        if let transfer {
+            let roles = SkydivePlanPage.Control.editorRoles
+            guard label.isEmpty, state == "focused", role.isEmpty || roles.contains(role) else { return false }
+            if transfer.previousRole.isEmpty { return transfer.previousLabel.isEmpty }
+            return roles.contains(transfer.previousRole)
+                && (transfer.previousLabel.isEmpty
+                    || Self.validSelector(role: transfer.previousRole, label: transfer.previousLabel, state: nil))
+        }
+        return Self.validSelector(role: role, label: label, state: state)
     }
 
     package static func validSelector(role: String, label: String, state: String?) -> Bool {
@@ -78,7 +116,18 @@ package struct SkydivePlanPage: Codable, Sendable {
         self.waitMilliseconds = waitMilliseconds
     }
 
+    fileprivate var focusedEditors: [Control] {
+        controls.filter { $0.states.contains("focused") && Control.editorRoles.contains($0.role) }
+    }
+
     package func satisfies(_ wait: SkydivePlanWait) -> Bool {
+        if wait.waitsForEditor {
+            let editors = focusedEditors
+            guard editors.count == 1, let editor = editors.first, editor.states.contains("empty"),
+                !editor.states.contains("ambiguous")
+            else { return false }
+            return wait.matchesEditor(role: editor.role, label: editor.label)
+        }
         let matches = controls.filter { $0.role == wait.role && $0.label == wait.label }
         guard matches.count == 1, let control = matches.first, !control.states.contains("ambiguous") else {
             return false

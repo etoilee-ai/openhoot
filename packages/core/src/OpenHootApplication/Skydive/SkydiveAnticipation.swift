@@ -69,7 +69,7 @@ final class SkydiveAnticipation {
         endInput()
         if active != nil {
             // A later input has already decided the next dependency. Drain a
-            // running turn without interrupting its reusable app-server thread.
+            // running turn without interrupting its main response stream.
             horizon = horizon == .firstDecision ? .input : .passed
             if horizon == .passed, pending != nil { discardWork() }
             if active != nil { return }

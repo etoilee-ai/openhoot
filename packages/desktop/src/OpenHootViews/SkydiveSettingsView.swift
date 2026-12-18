@@ -12,11 +12,6 @@ struct SkydiveSettingsView: View {
     let hotkey: HotkeyMonitor
     let speechModels: TranscriptionModels
     let permissions: SystemPermissions
-    let fetchCatalog: IntentModels.FetchCatalog?
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var catalog = IntentModels.Catalog.idle
-    @State private var refreshID = UUID()
-    let openPage: (SettingsPage) -> Void
     let openExperiment: (ExperimentPage) -> Void
 
     private var session: SkydivePresentation { model.skydive }
@@ -25,9 +20,7 @@ struct SkydiveSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             listening
-            SkydiveCodexControls(session: session, catalog: catalog, refresh: { refreshID = UUID() }) {
-                openPage(.subscription)
-            }
+            SkydiveCodexControls(session: session, plan: .shared)
             SkydiveModelSettings(session: session, speechModels: speechModels) {
                 openExperiment(.skydiveLearning)
             }
@@ -36,27 +29,7 @@ struct SkydiveSettingsView: View {
                 SkydivePermissions(permissions: permissions, session: session)
             }
         }
-        .task(id: refreshID) { await loadModels(refreshID) }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { refreshID = UUID() } }
         .onDisappear { if hotkey.recordingSkydive { hotkey.cancelRecording() } }
-    }
-
-    // Use a separate, read-only catalog even when ordinary tasks use another agent.
-    private func loadModels(_ request: UUID) async {
-        catalog = .loading
-        do {
-            guard let fetchCatalog else { throw URLError(.cannotConnectToHost) }
-            let update: @MainActor ([IntentModelOption]) -> Void = { choices in
-                guard !Task.isCancelled, refreshID == request else { return }
-                catalog = .ready(choices.filter { SkydivePresentation.supportsModel($0) })
-            }
-            let choices = try await fetchCatalog(.codex, update)
-            update(choices)
-        } catch {
-            guard !Task.isCancelled, refreshID == request else { return }
-            if case .ready = catalog { return }
-            catalog = .failed(error.localizedDescription)
-        }
     }
 
     private var listening: some View {
@@ -91,67 +64,196 @@ struct SkydiveModelSettings: View {
 
 struct SkydiveCodexControls: View {
     let session: SkydivePresentation
-    var catalog = IntentModels.Catalog.idle
-    var refresh: () -> Void = {}
-    let openConnection: () -> Void
+    let plan: ChatGPTPlan
+
+    private var usesOpenRouter: Bool { SkydiveInferenceTransport.usesOpenRouter }
+    private var loadingModels: Bool { !usesOpenRouter && plan.busy }
+
+    private var selected: IntentModelOption? {
+        if usesOpenRouter {
+            let terra = SkydiveCodexSelection()
+            return .init(
+                id: terra.model, name: terra.title, efforts: SkydiveReasoningEffort.allCases.map(\.rawValue),
+                supportsFast: true, supportsImages: true)
+        }
+        return plan.modelOptions.first { $0.id == session.codexSelection.model }
+    }
 
     var body: some View {
         SettingsSection(L10n.text("指令模型", "Command model")) {
-            SettingsLinkRow(
-                session.codexSelection.fast ? "Codex app-server · Fast" : "Codex app-server",
-                description: codexDescription, action: openConnection
-            )
-            .accessibilityIdentifier("skydive.codex.status")
-            SettingsDivider()
-            AgentModelPickerRow(
-                agent: .codex, current: session.codexSelection.model, catalog: catalog, refresh: refresh,
-                select: session.setCodexModel, allowsDefault: false, identifier: "skydive.codex.model"
-            )
-            .disabled(session.active)
-            SettingsDivider()
-            effortPicker
+            if usesOpenRouter {
+                SettingsControlRow(
+                    "OpenRouter · \(SkydiveCodexSelection().title)",
+                    description: L10n.text(
+                        "通过 .env.local 中的 API 密钥计费。转写文字和已开启共享的预览经 OpenRouter 发给 OpenAI。正常重启开发版后恢复原设置。",
+                        "Billed to the API key in .env.local. OpenRouter forwards transcripts and shared previews to OpenAI. Restart the dev app normally to restore your settings."
+                    )
+                ) { EmptyView() }
+                .accessibilityIdentifier("skydive.responses.openrouter")
+            } else {
+                SkydiveSubscriptionRow(session: session, plan: plan)
+                    .task { plan.loadIfNeeded() }
+                    .onChange(of: plan.busy) { _, busy in
+                        if !busy, plan.errorMessage == nil, !session.active {
+                            session.codexReady = nil
+                            session.codexIssue = nil
+                        }
+                    }
+                if plan.isConnected {
+                    SettingsDivider()
+                    modelPicker
+                }
+            }
+            if usesOpenRouter || plan.isConnected {
+                SettingsDivider()
+                effortPicker
+                SettingsDivider()
+                fastToggle
+            }
+        }
+        .disabled(session.active)
+    }
+
+    private var modelPicker: some View {
+        let title = L10n.text("模型", "Model")
+        let current = session.codexSelection
+        let name = selected?.name ?? current.title
+        let detail =
+            selected != nil
+            ? L10n.text("可使用当前 ChatGPT 订阅中的视觉模型。", "Vision models available with your ChatGPT plan.")
+            : L10n.text("当前订阅未列出所选模型。请刷新列表或更换模型。", "This model isn’t listed. Refresh the list or choose another model.")
+        return SettingsControlRow(title, description: detail, warning: selected == nil) {
+            HStack(spacing: 8) {
+                Button {
+                    plan.refresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.plain).help(L10n.text("刷新模型列表", "Refresh model list"))
+                .accessibilityLabel(L10n.text("刷新模型列表", "Refresh model list"))
+                .accessibilityIdentifier("skydive.responses.refresh")
+                MainMenuButton(title: name) {
+                    ForEach(plan.modelOptions) { option in
+                        Toggle(
+                            option.name,
+                            isOn: Binding(
+                                get: { option.id == current.model },
+                                set: { if $0 { session.setCodexModel(option) } }))
+                    }
+                }
+                .accessibilityLabel(title)
+                .accessibilityValue(name)
+                .accessibilityIdentifier("skydive.codex.model")
+                .disabled(plan.modelOptions.isEmpty)
+            }
+            .disabled(plan.busy)
         }
     }
 
-    /// A cached catalog is a hint. The helper checks the exact selection during preparation.
     private func supports(_ effort: SkydiveReasoningEffort) -> Bool {
-        if effort == session.reasoningEffort && session.codexReady == true { return true }
-        return catalog.choices.first { $0.id == session.codexSelection.model }?.efforts?.contains(effort.rawValue)
-            ?? true
+        guard let selected else { return false }
+        return SkydiveReasoningEffort.available(for: selected).contains(effort)
     }
 
     private var effortPicker: some View {
         let title = L10n.text("推理强度", "Reasoning effort")
         let description =
-            supports(session.reasoningEffort)
+            selected == nil || supports(session.reasoningEffort)
             ? L10n.text(
-                "低强度通常响应更快。提高强度可让主模型多花时间思考。并行观察优先使用低强度。",
-                "Low usually responds faster. Higher levels give the main model more time to reason. Parallel observation uses Low when available."
+                "默认不额外推理。提高强度可让主模型多花时间思考。并行观察优先选择“无”。",
+                "The default is None. Higher levels give the main model more time to reason. Parallel observation prefers None when available."
             )
             : L10n.text(
                 "当前模型列表不支持已选强度。Skydive 会保留此选择，不会自动降低强度。",
                 "The current catalog doesn’t list this level. Skydive keeps your selection without lowering it.")
-        return SettingsControlRow(title, description: description) {
+        return SettingsControlRow(
+            title, description: description, warning: selected != nil && !supports(session.reasoningEffort)
+        ) {
             MainMenuPicker(
                 title, options: SkydiveReasoningEffort.allCases.map { .init($0, $0.title.text, enabled: supports($0)) },
                 selection: Binding(get: { session.reasoningEffort }, set: { session.setReasoningEffort($0) }),
                 width: 132
             )
-            .disabled(session.active)
+            .disabled(loadingModels || selected == nil)
             .accessibilityValue(session.reasoningEffort.title.text)
             .accessibilityIdentifier("skydive.codex.effort")
         }
     }
 
-    private var codexDescription: String {
-        if let ready = session.codexReady {
-            return ready
-                ? L10n.text("Codex app-server 已就绪。", "Codex app-server is ready.")
-                : session.codexProblem.text
+    private var fastToggle: some View {
+        let supported = selected?.supportsFast != false
+        let detail: String
+        if usesOpenRouter {
+            detail = L10n.text(
+                "请求优先处理，费用可能更高。实际速度由服务端决定。",
+                "Request priority processing when available. Additional charges may apply.")
+        } else if supported {
+            detail = L10n.text(
+                "优先请求更快的响应，可能消耗更多额度。实际速度档位由服务端决定。",
+                "Request faster responses when available. This can use more of your plan allowance.")
+        } else {
+            detail = L10n.text("当前模型不支持 Fast。", "Fast is unavailable for this model.")
         }
-        return session.enabled
-            ? L10n.text("准备监听时会检查 Codex 连接。", "Skydive checks the Codex connection when preparing to listen.")
-            : L10n.text("启用 Skydive 后会连接 Codex app-server。", "Skydive connects to Codex app-server when enabled.")
+        return SettingsControlRow("Fast", description: detail, warning: !supported && session.codexSelection.fast) {
+            Toggle("Fast", isOn: Binding(get: { session.codexSelection.fast }, set: { session.setFast($0) }))
+                .labelsHidden().toggleStyle(MainSwitchStyle())
+                .disabled(loadingModels || selected == nil || (!supported && !session.codexSelection.fast))
+                .accessibilityIdentifier("skydive.codex.fast")
+        }
+    }
+}
+
+private struct SkydiveSubscriptionRow: View {
+    let session: SkydivePresentation
+    let plan: ChatGPTPlan
+
+    private var issue: String? {
+        if let error = plan.errorMessage { return error }
+        guard plan.isConnected, !plan.busy, session.codexReady == false,
+            plan.supports(session.codexSelection)
+        else { return nil }
+        return session.codexProblem.text
+    }
+
+    var body: some View {
+        SettingsControlRow(
+            L10n.text("ChatGPT 订阅", "ChatGPT plan"),
+            description: issue ?? detail, warning: issue != nil
+        ) {
+            if plan.authorizing {
+                Button(L10n.text("取消", "Cancel"), action: { plan.cancelSignIn() }).buttonStyle(MainButtonStyle())
+            } else if plan.busy {
+                ProgressView().controlSize(.small)
+            } else if plan.isConnected {
+                let connected = L10n.text("已连接", "Connected")
+                MainMenuButton(title: connected) {
+                    if let label = plan.accountLabel { Text(label).privacySensitive() }
+                    Button(L10n.text("查看用量", "Manage usage"), action: { plan.manageUsage() })
+                    Button(L10n.text("刷新模型", "Refresh models"), action: { plan.refresh() })
+                    Button(L10n.text("断开连接", "Disconnect"), action: { plan.signOut() })
+                }
+                .accessibilityLabel(L10n.text("ChatGPT 账户", "ChatGPT account"))
+                .accessibilityValue(connected)
+                .accessibilityIdentifier("skydive.responses.account")
+            } else {
+                Button(L10n.text("使用 ChatGPT 登录", "Sign in with ChatGPT"), action: { plan.signIn() })
+                    .buttonStyle(MainButtonStyle(primary: true))
+                    .accessibilityIdentifier("skydive.responses.connect")
+            }
+        }
+    }
+
+    private var detail: String {
+        if plan.authorizing { return L10n.text("请在浏览器中完成授权。", "Finish signing in through your browser.") }
+        if plan.busy { return L10n.text("正在更新账户…", "Updating account…") }
+        if !plan.isConnected {
+            return L10n.text(
+                "登录后，Skydive 使用你的 ChatGPT 订阅额度。",
+                "Sign in to use your ChatGPT plan with Skydive.")
+        }
+        return L10n.text(
+            "Skydive 通过此订阅处理语音指令和已授权的屏幕内容。",
+            "Skydive uses this plan for commands and shared screen context.")
     }
 }
 
@@ -172,6 +274,9 @@ struct SkydiveVisionControls: View {
     let session: SkydivePresentation
 
     var body: some View {
+        let routed = SkydiveInferenceTransport.usesOpenRouter
+        let provider = routed ? "OpenAI" : "ChatGPT"
+        let cost = routed ? L10n.text("额外计费。", "Additional charges apply.") : L10n.text("会额外消耗额度。", "Uses extra quota.")
         let title = L10n.text("允许截图", "Allow screenshots")
         SettingsControlRow(
             title,
@@ -186,12 +291,15 @@ struct SkydiveVisionControls: View {
             .labelsHidden().toggleStyle(MainSwitchStyle()).accessibilityIdentifier("skydive.vision.enabled")
         }
         SettingsDivider()
-        let previews = L10n.text("向 Codex 发送截图预览", "Send screenshot previews to Codex")
+        let previews =
+            routed
+            ? L10n.text("通过 OpenRouter 共享截图预览", "Share screenshot previews via OpenRouter")
+            : L10n.text("向 ChatGPT 发送截图预览", "Send screenshot previews to ChatGPT")
         SettingsControlRow(
             previews,
             description: L10n.text(
-                "工作区预览可能包含隐私。关闭后仍向 Codex 发送文字和控件位置。",
-                "Workspace previews may show private information. When off, Codex still gets text and control positions."
+                "工作区预览可能包含隐私。关闭后仍向 \(provider) 发送文字和控件位置。",
+                "Workspace previews may show private information. When off, \(provider) still gets text and control positions."
             )
         ) {
             Toggle(
@@ -219,8 +327,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             nativeWindow,
             description: L10n.text(
-                "没有可读取的焦点控件时，Codex 可在查看和操作时看到整个窗口，可能包含私密聊天。浏览器除外。",
-                "When no focused control is available, Codex can see the whole window during inspections and actions, including private chats. Excludes browsers."
+                "没有可读取的焦点控件时，\(provider) 可在查看和操作时看到整个窗口，可能包含私密聊天。浏览器除外。",
+                "When no focused control is available, \(provider) can see the whole window during inspections and actions, including private chats. Excludes browsers."
             )
         ) {
             Toggle(
@@ -235,8 +343,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             observer,
             description: L10n.text(
-                "只读 Codex 会话同步检查控件和已共享的预览，不接收音频。会额外消耗额度。",
-                "A read-only Codex session checks controls and shared previews in parallel. Uses extra quota. No audio is sent."
+                "只读 \(provider) 会话同步检查控件和已共享的预览，不接收音频。\(cost)",
+                "A read-only \(provider) session checks controls and shared previews in parallel. \(cost) No audio is sent."
             )
         ) {
             Toggle(
@@ -250,8 +358,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             speculation,
             description: L10n.text(
-                "需开启并行观察。Codex 根据转写草稿和上下文提前规划，指令定稿后才执行。会额外消耗额度。",
-                "With parallel observation, Codex plans from draft text and context. Actions wait for the final command. Uses extra quota."
+                "需开启并行观察。\(provider) 根据转写草稿和上下文提前规划，指令定稿后才执行。\(cost)",
+                "With parallel observation, \(provider) plans from draft text and context. Actions wait for the final command. \(cost)"
             )
         ) {
             Toggle(
@@ -364,9 +472,15 @@ struct SkydiveListeningControls: View {
     let captureBusy: Bool
 
     private var description: String {
-        L10n.text(
-            "语音由本机 Qwen3-ASR 识别。Codex 会收到指令、相关对话、前台应用信息和工具结果。默认开启「说话时提前推理」，会向 Codex 发送未定稿的文字。监听时，Codex 拥有最高权限（YOLO），可以直接操作电脑、发送消息、运行 Shell 命令和联网搜索，无需确认。按 Esc 可中断。",
-            "Qwen3-ASR recognizes speech on this Mac. Codex receives commands, relevant dialogue, foreground app context and tool results. Plan while I speak is on by default and sends draft text to Codex. While listening, Codex has full access (YOLO) to control your Mac, send messages, run Shell commands and search the web without confirmation. Press Esc to interrupt."
+        if SkydiveInferenceTransport.usesOpenRouter {
+            return L10n.text(
+                "语音在本机识别。指令、相关对话、前台应用信息和工具结果经 OpenRouter 发给 OpenAI。提前推理还会发送转写草稿。监听时可直接操作电脑、发消息和运行 Shell 命令，无需确认。按 Esc 中断。",
+                "Speech stays on this Mac. OpenRouter forwards commands, relevant dialogue, app context and tool results to OpenAI. Early planning also shares draft text. While listening, Skydive can control your Mac, send messages and run shell commands without confirmation. Press Esc to interrupt."
+            )
+        }
+        return L10n.text(
+            "语音由本机 Qwen3-ASR 识别。ChatGPT 会收到指令、相关对话、前台应用信息和工具结果。默认开启「说话时提前推理」，会向 ChatGPT 发送未定稿的文字。监听时，Skydive 拥有最高权限（YOLO），可以直接操作电脑、发送消息、运行 Shell 命令和联网搜索，无需确认。按 Esc 可中断。",
+            "Qwen3-ASR recognizes speech on this Mac. ChatGPT receives commands, relevant dialogue, foreground app context and tool results. Plan while I speak is on by default and sends draft text to ChatGPT. While listening, Skydive has full access (YOLO) to control your Mac, send messages, run Shell commands and search the web without confirmation. Press Esc to interrupt."
         )
     }
 
@@ -419,12 +533,13 @@ private struct SkydiveLearningControls: View {
 
     var body: some View {
         let memory = session.learning
+        let provider = SkydiveInferenceTransport.usesOpenRouter ? "OpenAI" : "ChatGPT"
         let title = L10n.text("学习应用和网站的操作", "Learn apps and websites")
         SettingsControlRow(
             title,
             description: L10n.text(
-                "本机学习控件和操作，向 Codex 提供提示，不保存输入值。关闭后保留记录，助手不再读取或学习。",
-                "Learn controls and actions locally for Codex hints. Typed values are excluded. When off, the assistant neither reads nor updates saved knowledge."
+                "本机学习控件和操作，向 \(provider) 提供提示，不保存输入值。关闭后保留记录，助手不再读取或学习。",
+                "Learn controls and actions locally for \(provider) hints. Typed values are excluded. When off, the assistant neither reads nor updates saved knowledge."
             )
         ) {
             HStack {

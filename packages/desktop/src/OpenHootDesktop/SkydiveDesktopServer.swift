@@ -14,7 +14,7 @@ package final class SkydiveDesktopServer {
     private var preparing = false
     private var openingRequest: UUID?
     private var openingView: SkydiveOpeningView?
-    private var prepared: SkydiveMCPControls?
+    private var prepared: SkydiveOpeningView?
     private var observationFocus: UUID?
     private var listedWindow: SkydiveWindowControl?
     private var inspectionWindow: SkydiveLiveFrames.Window?
@@ -40,6 +40,27 @@ package final class SkydiveDesktopServer {
 
     func resetInputFeedback() {
         feedback = SkydiveInputFeedback()
+    }
+
+    package func permitsVisualDecision(_ preview: SkydiveActionPreview) -> Bool {
+        guard live.commandActive, live.current?.id == preview.context,
+            let window = previewWindow, window.id == preview.window,
+            AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()
+        else { return false }
+        return SkydiveLiveFrames.isFront(window)
+    }
+
+    package func controlPreview(for action: SkydiveAction) async -> SkydiveActionPreview? {
+        guard action.previewOnly == true, action.canUsePreviewOnly, live.commandActive,
+            let surface = action.expectedSurface, live.current?.id == surface,
+            let frame = await actionPreview(since: nil), frame.valid, frame.context == surface,
+            live.current?.id == surface, live.commandActive, !Task.isCancelled
+        else { return nil }
+        // This read returns no AX refs. Never let an older observation authorize a later click.
+        beginTool(action.target, observing: true)
+        controlPoints = nil
+        client.resetPointerTargets([:])
+        return frame
     }
 
     package func actionPreview(
@@ -179,27 +200,35 @@ package final class SkydiveDesktopServer {
                 "window_id": "w-\(window.id)", "timeout_ms": 450, "include_bounds": true,
             ]), catalog?.accepts("desktop_snapshot", arguments: arguments) == true
         else { return nil }
-        openingRequest = nil
+        openingRequest = command
         openingView = nil
         preparing = true
-        defer { preparing = false }
+        defer {
+            preparing = false
+            if openingRequest == command { openingRequest = nil }
+        }
         prepared = nil
         let revision = targetRevision
+        let scene = live.sceneRevision
         let reservation = SkydiveMCPControls.Reservation(command: command, focus: focus)
-        guard await live.matches(focus), revision == targetRevision, SkydiveLiveFrames.isFront(window),
+        guard await live.matches(focus), openingRequest == command, revision == targetRevision,
+            scene == live.sceneRevision, SkydiveLiveFrames.isFront(window),
             let bytes = try? await client.call("desktop_snapshot", arguments: arguments),
-            revision == targetRevision, live.current == surface
+            openingRequest == command, revision == targetRevision, scene == live.sceneRevision, live.current == surface
         else { return nil }
         let result = await Task.detached(priority: .userInitiated) {
             try? SkydiveMCPControls(
-                bytes, command: "snapshot", pid: window.pid, frontWindow: window, reservation: reservation)
+                bytes, command: "snapshot", pid: window.pid, frontWindow: window, reservation: reservation,
+                forPlan: true)
         }.value
         guard let result, result.targets?.window == window, !result.labels.isEmpty,
             case .verified(let text) = result.outcome, text.utf8.count <= 16 * 1024,
-            await live.matches(focus), revision == targetRevision, live.current == surface,
+            await live.matches(focus), openingRequest == command, revision == targetRevision,
+            scene == live.sceneRevision, live.current == surface,
             reservation.matches(command, focus: focus), SkydiveLiveFrames.isFront(window)
         else { return nil }
-        prepared = result
+        prepared = SkydiveOpeningView(
+            surface: surface, window: window, revision: scene, started: reservation.created, controls: result)
         return text
     }
 
@@ -224,12 +253,14 @@ package final class SkydiveDesktopServer {
         target = nil
         returnedAt = nil
         capture.resetTurn()
-        if let command, let candidate, candidate.reservation?.matches(command, focus: live.current?.id) == true,
-            let window = candidate.targets?.window, SkydiveLiveFrames.isFront(window)
+        if let command, let candidate,
+            candidate.reserved(for: command, surface: live.current, revision: live.sceneRevision),
+            SkydiveLiveFrames.isFront(candidate.window)
         {
-            observed = candidate
-            controlPoints = candidate.targets
-            observationFocus = candidate.reservation?.focus
+            openingView = candidate
+            observed = candidate.controls
+            controlPoints = candidate.controls.targets
+            observationFocus = candidate.surface.id
         }
         client.resetPointerTargets(observed?.pointerTargets ?? [:])
     }
@@ -287,30 +318,35 @@ package final class SkydiveDesktopServer {
         return args
     }
 
-    func perform(
-        _ action: SkydiveAction, workspace: SkydiveDesktop.Workspace? = nil, isCurrent: SkydiveDesktop.CurrentTurn
-    ) async -> SkydiveOutcome {
-        guard !Task.isCancelled, isCurrent() else { return .blocked(L10n.text("已取消", "Cancelled.")) }
+    private func beginTool(_ name: String, observing: Bool) {
         returnedAt = nil
         // Any intervening tool, including another read, consumes the opening view.
         // A verification after input or an explicit refresh must observe anew.
-        let opening = openingView
         openingRequest = nil
         openingView = nil
-        let name = action.target
-        let permit = input
-        let recovery = inspectionWindow
+        prepared = nil
         inspectionWindow = nil
         targetRecovery = nil
-        let observing = name == "desktop_find" || name == "desktop_snapshot"
         if observing || name == "desktop_list_windows" { listedWindow = nil }
-        let previous = observed
         // A new observation supersedes the old target even when the new read times out or fails.
         if observing {
             targetRevision = UUID()
             observed = nil
             observationFocus = nil
         }
+    }
+
+    func perform(
+        _ action: SkydiveAction, workspace: SkydiveDesktop.Workspace? = nil, isCurrent: SkydiveDesktop.CurrentTurn
+    ) async -> SkydiveOutcome {
+        guard !Task.isCancelled, isCurrent() else { return .blocked(L10n.text("已取消", "Cancelled.")) }
+        let opening = openingView
+        let name = action.target
+        let permit = input
+        let recovery = inspectionWindow
+        let previous = observed
+        let observing = name == "desktop_find" || name == "desktop_snapshot"
+        beginTool(name, observing: observing)
         let invalid = SkydiveOutcome.blocked(L10n.text("工具参数或目标已失效，请重试", "The tool or target is unavailable."))
         guard let data = action.arguments, let catalog else { return invalid }
         guard catalog.acceptsAction(name, arguments: data) else {
@@ -889,8 +925,12 @@ package final class SkydiveDesktopServer {
             guard let result = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                 result["ok"] as? Bool == true, let body = result["data"]
             else { return invalid }
-            if name == "desktop_list_windows", source == live.current?.id, isCurrent(), !Task.isCancelled {
-                listedWindow = SkydiveWindowControl(listed: body, front: SkydiveLiveFrames.front(), context: source)
+            if name == "desktop_list_windows", let rows = body as? [[String: Any]] {
+                let front = SkydiveLiveFrames.front()
+                if source == live.current?.id, isCurrent(), !Task.isCancelled {
+                    listedWindow = SkydiveWindowControl(listed: rows, front: front, context: source)
+                }
+                return .verified(try SkydiveWindowControl.summary(rows, front: front))
             }
             if let activation {
                 guard let title = try await SkydiveDesktop.waitForActivation(activation.foregroundName) else {
@@ -1179,9 +1219,10 @@ struct SkydiveMCPControls: Sendable {
         let command: UUID
         let focus: UUID
         let created = ContinuousClock.now
+        var expires: ContinuousClock.Instant { created + .seconds(2) }
 
         func matches(_ command: UUID, focus: UUID?, now: ContinuousClock.Instant = .now) -> Bool {
-            self.command == command && self.focus == focus && now < created + .seconds(2)
+            self.command == command && self.focus == focus && created <= now && now < expires
         }
     }
 

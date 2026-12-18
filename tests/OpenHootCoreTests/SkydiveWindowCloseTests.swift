@@ -3,7 +3,6 @@ import OpenHootContracts
 import Testing
 
 @testable import OpenHootApplication
-@testable import OpenHootExecution
 
 struct SkydiveWindowCloseTests {
     private typealias Object = [String: Any]
@@ -36,12 +35,12 @@ struct SkydiveWindowCloseTests {
         let tools = try tools()
         let catalog = try #require(tools.catalog)
         #expect(catalog.supportsWindowClose)
-        let definitions = try SkydiveNativeTools(tools.plannerDefinitions)
-        let main = try #require(definitions.definitions.first?["inputSchema"] as? Object)
+        let definitions = try SkydiveResponsePolicy(definitions: tools.plannerDefinitions)
+        let main = try #require(definitions.mainFunctions.first?["parameters"] as? Object)
         let properties = try #require(main["properties"] as? [String: Object])
         #expect(properties["window_control"]?["enum"] as? [String] == ["close"])
         #expect(properties["window_id"]?["type"] as? String == "string")
-        let draft = try #require(definitions.proposalDefinitions.first?["inputSchema"] as? Object)
+        let draft = try #require(definitions.predictionFunctions.first?["parameters"] as? Object)
         #expect(draft["required"] as? [String] == ["ref_id"])
         #expect((draft["properties"] as? Object)?.count == 1)
         let input = try JSONSerialization.data(withJSONObject: close)

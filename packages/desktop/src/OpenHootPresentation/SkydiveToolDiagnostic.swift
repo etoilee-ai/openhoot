@@ -97,6 +97,8 @@ enum SkydiveToolDiagnostic {
         case "PERM_DENIED": permission
         case "POLICY_DENIED": policy
         case "SHORTCUT_BLOCKED": L10n.text("受保护的快捷键未发送。", "A protected keyboard shortcut was not sent.")
+        case "PROCESS_FOCUS":
+            L10n.text("未能确认应用的键盘焦点，未发送按键。", "Couldn’t verify keyboard focus in the app. No keys were sent.")
         case "APP_NOT_FOUND": L10n.text("找不到目标应用。", "The app was not found.")
         case "ELEMENT_NOT_FOUND": L10n.text("找不到匹配的控件。", "No matching control was found.")
         case "WINDOW_NOT_FOUND": L10n.text("找不到匹配的窗口。", "No matching window was found.")

@@ -1,6 +1,10 @@
 import AppKit
 import ScreenCaptureKit
 
+/// Marks the app's display-sized, click-through pointer animation. An ordinary
+/// transparent panel (even one owned by OpenHoot) still counts as a cover.
+@MainActor package protocol SkydivePointerFeedbackPanel: AnyObject {}
+
 /// A nonactivating panel can own the visible controls while AX still reports
 /// the main window. Only an explicit, validated native-window read uses this.
 struct SkydiveWindowOverlay: Sendable, Equatable {
@@ -24,7 +28,10 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
 
     /// Quartz orders windows front-to-back. Mask all overlapping windows, but
     /// only read the first unobscured floating panel owned by the same process.
-    init?(host: Window, windows: [[String: Any]], focused: CGRect?) {
+    init?(
+        host: Window, windows: [[String: Any]], focused: CGRect?,
+        isPointerPanel: (CGWindowID) -> Bool = { _ in false }
+    ) {
         guard focused == host.bounds, host.isFront(through: windows, focus: { focused }) else { return nil }
         // isFront accepts a different layer-zero front window only for the
         // immediate, AX-confirmed title-bar accessory. Keep its full mask.
@@ -47,6 +54,9 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
             guard let pid = row[kCGWindowOwnerPID as String] as? pid_t,
                 let id = row[kCGWindowNumber as String] as? CGWindowID, id != kCGNullWindowID, id != host.id
             else { return nil }
+            // The window-only stream excludes the pointer. Including its full
+            // screen bounds here would erase all OCR labels until it fades.
+            if pid == getpid(), isPointerPanel(id) { continue }
             let window = Window(pid: pid, id: id, bounds: box)
             if panel == nil, pid == host.pid, alpha >= 0.95,
                 row[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.floatingWindow)),
@@ -76,7 +86,15 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
                 [.optionOnScreenAboveWindow, .optionIncludingWindow, .excludeDesktopElements], host.id)
                 as? [[String: Any]]
         else { return nil }
-        return Self(host: host, windows: windows, focused: SkydiveLiveFrames.focusedWindowBounds(pid: host.pid))
+        return Self(host: host, windows: windows, focused: SkydiveLiveFrames.focusedWindowBounds(pid: host.pid)) { id in
+            isPointerFeedback(NSApp?.window(withWindowNumber: Int(id)))
+        }
+    }
+
+    @MainActor static func isPointerFeedback(_ window: NSWindow?) -> Bool {
+        guard let panel = window as? NSPanel, panel is any SkydivePointerFeedbackPanel else { return false }
+        return panel.level == .popUpMenu && panel.ignoresMouseEvents && !panel.isOpaque
+            && !panel.canBecomeKey && !panel.canBecomeMain
     }
 
     /// Single-window pixels never enter the live stream, a tool result or a cache.

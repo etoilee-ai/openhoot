@@ -3,7 +3,6 @@ import OpenHootContracts
 import XCTest
 
 @testable import OpenHootApplication
-@testable import OpenHootExecution
 
 final class SkydiveArgumentTests: XCTestCase {
     typealias Object = [String: Any]
@@ -35,23 +34,22 @@ final class SkydiveArgumentTests: XCTestCase {
         return try SkydiveTools(catalog: JSONSerialization.data(withJSONObject: entries), previewCoordinates: true)
     }
 
-    func testRequiredPayloadAndStandaloneSyntaxSurviveDraftAndDeferredSchemas() throws {
-        let bridge = try SkydiveNativeTools(tools().plannerDefinitions, deferred: true)
+    @MainActor func testRequiredPayloadAndStandaloneSyntaxSurviveDraftAndMainSchemas() throws {
+        let bridge = try SkydiveResponsePolicy(definitions: tools().plannerDefinitions)
         func schema(_ tools: [Object], _ name: String) throws -> Object {
-            try XCTUnwrap(tools.first { $0["name"] as? String == "desktop_" + name }?["inputSchema"] as? Object)
+            try XCTUnwrap(tools.first { $0["name"] as? String == "desktop_" + name }?["parameters"] as? Object)
         }
-        let main = try schema(bridge.definitions, "type")
+        let main = try schema(bridge.mainFunctions, "type")
         XCTAssertEqual(main["required"] as? [String], ["text"])
         for (name, key) in [("type", "text"), ("set_value", "value")] {
-            let draft = try schema(bridge.proposalDefinitions, name)
+            let draft = try schema(bridge.predictionFunctions, name)
             XCTAssertEqual(draft["required"] as? [String], ["ref_id", key])
         }
-        let extras = try XCTUnwrap(bridge.definitions.last?["tools"] as? [Object])
-        for (group, name, key) in [(extras, "hover", "ref_id"), (bridge.definitions, "mouse_click", "xy")] {
-            let fields = try XCTUnwrap(schema(group, name)["properties"] as? [String: Object])
+        for (name, key) in [("hover", "ref_id"), ("mouse_click", "xy")] {
+            let fields = try XCTUnwrap(schema(bridge.mainFunctions, name)["properties"] as? [String: Object])
             XCTAssertNotNil(fields[key]?["description"])
         }
-        let batch = try XCTUnwrap(schema(bridge.definitions, "batch")["properties"] as? [String: Object])
+        let batch = try XCTUnwrap(schema(bridge.mainFunctions, "batch")["properties"] as? [String: Object])
         let help = try XCTUnwrap(batch["commands_json"]?["description"] as? String)
         for part in [
             "type(ref_id,text)", "mouse-click{xy|window_id+window_xy:string}", "mouse-wheel{x:number,y:number}",

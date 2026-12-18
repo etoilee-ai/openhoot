@@ -3,9 +3,31 @@ import OpenHootContracts
 import XCTest
 
 @testable import OpenHootApplication
-@testable import OpenHootExecution
 
 final class SkydiveContractTests: XCTestCase {
+    func testObserverMayOnlyReplacePlainVisualRefreshOnTheExpectedSurface() throws {
+        func decode(_ action: SkydiveAction) throws -> SkydiveAction {
+            try JSONDecoder().decode(SkydiveAction.self, from: JSONEncoder().encode(action))
+        }
+        var refresh = SkydiveAction(target: "desktop_snapshot", arguments: Data("{}".utf8))
+        refresh.expectedSurface = UUID()
+        refresh.prefersWorkspace = true
+        refresh.previewOnly = true
+        XCTAssertEqual(try decode(refresh).previewOnly, true)
+        for var other in [
+            SkydiveAction(target: "desktop_press", arguments: Data("{}".utf8)),
+            SkydiveAction(target: "desktop_snapshot", arguments: SkydiveAction.receiptSnapshot),
+            SkydiveAction(target: "desktop_snapshot", arguments: Data("{}".utf8), focusID: UUID()),
+        ] {
+            other.expectedSurface = UUID()
+            other.prefersWorkspace = true
+            other.previewOnly = true
+            XCTAssertThrowsError(try decode(other))
+        }
+        refresh.expectedSurface = nil
+        XCTAssertThrowsError(try decode(refresh))
+    }
+
     func testVisualControlRequiresSharingAndCompatibleDesktopTools() throws {
         func catalog(_ coordinates: Bool) -> Data {
             let fields = coordinates ? #""from_xy":{"type":"string"},"to_xy":{"type":"string"}"# : ""
@@ -100,7 +122,7 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertThrowsError(try tools.parse("desktop_example", data: Data("{}".utf8)))
     }
 
-    func testSharedCatalogHelpPreservesEverySignatureAndDistinctWarnings() throws {
+    @MainActor func testSharedCatalogHelpPreservesEverySignatureAndDistinctWarnings() throws {
         typealias Object = [String: Any]
         let names = ["desktop_click", "desktop_double_click", "desktop_find"]
         let entries: [Object] = names.map { name in
@@ -117,12 +139,14 @@ final class SkydiveContractTests: XCTestCase {
             ]
         }
         let tools = try SkydiveTools(catalog: JSONSerialization.data(withJSONObject: entries))
-        let definitions = try SkydiveNativeTools(tools.plannerDefinitions).definitions
+        let definitions = try SkydiveResponsePolicy(definitions: tools.plannerDefinitions).mainFunctions.filter {
+            $0["name"] as? String != "shell"
+        }
         XCTAssertEqual(definitions.compactMap { $0["name"] as? String }, names)
         var help = [String]()
         for tool in definitions {
             XCTAssertEqual(tool["description"] as? String, "Native operation")
-            let schema = try XCTUnwrap(tool["inputSchema"] as? Object)
+            let schema = try XCTUnwrap(tool["parameters"] as? Object)
             XCTAssertEqual(schema["required"] as? [String], ["timeout_ms"])
             let properties = try XCTUnwrap(schema["properties"] as? [String: Object])
             XCTAssertEqual(properties["timeout_ms"]?["type"] as? String, "integer")
@@ -322,19 +346,29 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertThrowsError(try tools.parse("desktop_batch", data: compact))
     }
 
-    func testReasoningEffortDefaultsToLowAndRejectsUnsupportedValues() throws {
+    func testReasoningEffortDefaultsToNoneAndRejectsUnsupportedValues() throws {
         let id = UUID()
         let decoder = JSONDecoder()
         let prepare = try JSONEncoder().encode(SkydiveRequest.prepare(id))
         let start = try JSONEncoder().encode(SkydiveRequest.start(id))
         guard
-            case .prepare(_, _, false, false, .low, nil, nil) = try decoder.decode(SkydiveRequest.self, from: prepare),
-            case .start(_, _, false, false, false, .low, nil, nil, nil, nil) = try decoder.decode(
+            case .prepare(_, _, false, false, .none, nil, nil) = try decoder.decode(SkydiveRequest.self, from: prepare),
+            case .start(_, _, false, false, false, .none, nil, nil, nil, nil, nil) = try decoder.decode(
                 SkydiveRequest.self, from: start)
-        else { return XCTFail("Default effort must be low, without any implicit screenshot sharing.") }
+        else { return XCTFail("Default effort must be none, without any implicit screenshot sharing.") }
         let unknown = Data(#"{"prepare":{"_0":"\#(id)","effort":"unknown"}}"#.utf8)
         XCTAssertThrowsError(try decoder.decode(SkydiveRequest.self, from: unknown))
-        XCTAssertEqual(SkydiveReasoningEffort.allCases.map(\.rawValue), ["low", "medium", "high", "xhigh"])
+        XCTAssertEqual(SkydiveReasoningEffort.allCases.map(\.rawValue), ["none", "low", "medium", "high", "xhigh"])
+    }
+
+    func testNoneIsAvailableForTerraEvenWithTheBundledLegacyCatalog() {
+        func levels(_ model: String, _ efforts: [String]?) -> [SkydiveReasoningEffort] {
+            SkydiveReasoningEffort.available(for: .init(id: model, name: model, efforts: efforts))
+        }
+        XCTAssertEqual(levels("gpt-6.1-terra", ["low", "high"]), [.none, .low, .high])
+        XCTAssertEqual(levels("other", ["low", "high"]), [.low, .high])
+        XCTAssertEqual(levels("other", ["low", "none"]), [.none, .low])
+        XCTAssertEqual(levels("gpt-6.1-terra", nil), [])
     }
 
     func testOldLocalOnlyRequestsCannotStartACodexSession() {
@@ -414,29 +448,5 @@ final class SkydiveContractTests: XCTestCase {
             let wire = try encoder.encode(CoreMessage.skydive(event))
             XCTAssertEqual(try encoder.encode(JSONDecoder().decode(CoreMessage.self, from: wire)), wire)
         }
-    }
-
-    func testCodexOverridesAreLimitedToExplicitServerNames() throws {
-        let servers = Data(#"[{"name":"sample-agent","enabled":true}]"#.utf8)
-        XCTAssertEqual(try SkydiveCodexPolicy.disabledServers(servers), ["mcp_servers.sample-agent.enabled=false"])
-        XCTAssertThrowsError(try SkydiveCodexPolicy.disabledServers(Data(#"[{"name":"ignore.enabled=true"}]"#.utf8)))
-        var config = isolatedSkydiveConfiguration()
-        config["mcp_servers"] = ["example": ["enabled": false]]
-        XCTAssertNoThrow(try SkydiveCodexPolicy.validate(config))
-        for (name, enabled) in [("computer_use", true), ("browser_use", true), ("skip_host_skill_discovery", false)] {
-            var changed = config
-            var features = try XCTUnwrap(config["features"] as? [String: Bool])
-            features[name] = enabled
-            changed["features"] = features
-            XCTAssertThrowsError(try SkydiveCodexPolicy.validate(changed))
-        }
-        var skillsOn = config
-        skillsOn["skills"] = ["include_instructions": true]
-        XCTAssertThrowsError(try SkydiveCodexPolicy.validate(skillsOn))
-        config["mcp_servers"] = ["sample": ["enabled": true]]
-        XCTAssertThrowsError(try SkydiveCodexPolicy.validate(config))
-        config["mcp_servers"] = [:]
-        config["features"] = ["shell_tool": true]
-        XCTAssertThrowsError(try SkydiveCodexPolicy.validate(config))
     }
 }

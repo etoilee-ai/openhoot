@@ -95,7 +95,7 @@ package final class SkydiveLiveTurn {
     }
 
     @discardableResult
-    package func completeAction(_ result: SkydiveOutcome) -> SkydiveLiveChat.Entry? {
+    package func completeAction(_ result: SkydiveOutcome, observerRead: Bool = false) -> SkydiveLiveChat.Entry? {
         guard let phase else { return nil }
         let read = SkydiveAction.readOnlyTools.contains(phase.name)
         let batch = phase.name == "desktop_batch"
@@ -121,7 +121,9 @@ package final class SkydiveLiveTurn {
         case .verified(let text):
             // A permissions call can either check or request.
             let receipt = batch ? SkydiveToolDiagnostic.Batch(text) : nil
-            if read || receipt?.observedOnly == true {
+            if observerRead && phase.name == "desktop_snapshot" {
+                complete(L10n.text("使用实时画面", "Live preview"), state: .observed, activity: .observation)
+            } else if read || receipt?.observedOnly == true {
                 complete(L10n.text("已查看", "Observed"), state: .observed, activity: .observation)
             } else if let issue = receipt?.issue {
                 complete(L10n.text("未全部执行", "Not fully executed"), state: .notExecuted, diagnostic: issue)

@@ -22,6 +22,7 @@ struct SkydiveReactionTests {
         let controls = try SkydiveMCPControls(data, command: "snapshot", pid: 1, frontWindow: window, forPlan: true)
         let page = SkydiveOpeningView(surface: surface, window: window, revision: 2, started: .now, controls: controls)
         #expect(page.matches(window: window, surface: surface, revision: 2))
+        #expect(!page.reserved(for: UUID(), surface: surface, revision: 2))
         #expect(!page.matches(window: window, surface: surface, revision: 3))
         #expect(!page.matches(window: window, surface: surface, revision: 2, now: page.started + .seconds(4)))
         let other = SkydiveLiveFrames.Window(pid: 1, id: 7, bounds: window.bounds)
@@ -30,6 +31,25 @@ struct SkydiveReactionTests {
             id: surface.id, app: surface.app, focus: surface.focus, controls: surface.controls,
             controlCenters: ["160,40"])
         #expect(!page.matches(window: window, surface: moved, revision: 2))
+
+        let command = UUID()
+        let reservation = SkydiveMCPControls.Reservation(command: command, focus: surface.id)
+        let prepared = try SkydiveMCPControls(
+            data, command: "snapshot", pid: 1, frontWindow: window, reservation: reservation, forPlan: true)
+        let draft = SkydiveOpeningView(
+            surface: surface, window: window, revision: 2, started: reservation.created, controls: prepared)
+        #expect(draft.reserved(for: command, surface: surface, revision: 2))
+        #expect(!draft.reserved(for: UUID(), surface: surface, revision: 2))
+        #expect(!draft.reserved(for: command, surface: surface, revision: 3))
+        #expect(!draft.reserved(for: command, surface: moved, revision: 2))
+        #expect(!draft.reserved(for: command, surface: nil, revision: 2))
+        #expect(draft.matches(window: window, surface: surface, revision: 2))
+        #expect(!draft.matches(window: other, surface: surface, revision: 2))
+        #expect(!draft.matches(window: window, surface: surface, revision: 2, now: reservation.expires))
+        let plan = try #require(prepared.planPage)
+        #expect(plan.controls.first?.ref == "@off:e1")
+        #expect(plan.controls.first?.center == nil)
+        #expect(!plan.text.contains("[xy "))
     }
 
     private enum Path: String, CaseIterable {

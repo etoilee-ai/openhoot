@@ -12,7 +12,8 @@ extension SkydiveNotice {
         case .repeatRequest: return "请重新说完整指令"
         case .stopped: return "已停下，继续监听"
         case .following: return "我会跟着你说的内容更新当前窗口。说“停一下”即可结束。"
-        case .codexUnavailable: return "Codex 不可用，请检查连接"
+        case .usageLimit: return "ChatGPT 订阅共享额度已用完，请查看用量或等待额度重置。"
+        case .codexUnavailable: return "ChatGPT 不可用，请检查连接"
         case .failed: return "指令未完成"
         case .checkingCorrection: return "正在核对补充要求"
         case .checkingResult: return "正在核对结果和要求是否一致"
@@ -30,6 +31,7 @@ extension SkydiveNotice {
 extension SkydiveReasoningEffort {
     package var title: AppText {
         switch self {
+        case .none: AppText("无", "None")
         case .low: AppText("低", "Low")
         case .medium: AppText("中", "Medium")
         case .high: AppText("高", "High")
@@ -74,12 +76,14 @@ package final class SkydivePresentation {
             case .listening: L10n.text("正在听", "Listening")
             case .understanding: L10n.text("正在理解指令", "Understanding")
             case .acting: L10n.text("正在操作", "Acting")
-            case .codex: L10n.text("正在使用 Codex", "Using Codex")
+            case .codex: L10n.text("正在使用 ChatGPT", "Using ChatGPT")
             }
         }
     }
 
     package private(set) var enabled = false
+    // Keep the user’s preference when switching through a model with no Fast tier.
+    @ObservationIgnored private var preferredFast = true
     package private(set) var codexSelection = SkydiveCodexSelection()
     package var reasoningEffort: SkydiveReasoningEffort { codexSelection.effort }
     package private(set) var usesCodexObserver = true
@@ -97,14 +101,17 @@ package final class SkydivePresentation {
     package var codexIssue: SkydiveCodexIssue?
     package var codexProblem: AppText {
         switch codexIssue {
-        case .installation: AppText("未找到已签名的 Codex", "Signed Codex CLI not found.")
-        case .signIn: AppText("请先登录 Codex", "Sign in to Codex first.")
+        case .installation, .signIn: AppText("请在 Skydive 设置中登录 ChatGPT。", "Sign in to ChatGPT in Skydive settings.")
         case .model:
             AppText(
                 "无法使用所选的 \(codexSelection.title) 和推理强度（\(reasoningEffort.title.chinese)）。",
                 "\(codexSelection.title) is unavailable with \(reasoningEffort.title.english) reasoning effort.")
-        case .isolation: AppText("无法确认 Codex 权限或工具配置", "Couldn’t verify Codex permissions or tools.")
-        case .connection, nil: AppText("无法连接 Codex 服务", "Couldn’t connect to Codex.")
+        case .isolation: AppText("无法确认 Skydive 的权限或工具配置。", "Couldn’t verify Skydive permissions or tools.")
+        case .usageLimit:
+            AppText(
+                SkydiveNotice.display(SkydiveNotice.usageLimit.rawValue, language: .chinese),
+                SkydiveNotice.usageLimit.rawValue)
+        case .connection, nil: AppText("无法连接 ChatGPT，请检查网络。", "Couldn’t connect to ChatGPT. Check your connection.")
         }
     }
     package var microphoneActive = false
@@ -278,11 +285,16 @@ package final class SkydivePresentation {
         history.loadPreferences(from: defaults)
         learning.loadPreferences(from: defaults)
         enabled = AppPreferences.skydiveEnabled(in: defaults)
+        preferredFast = defaults.object(forKey: AppPreferences.skydivePreferredFastKey) as? Bool ?? true
         codexSelection = .init(
             model: defaults.string(forKey: AppPreferences.skydiveCodexModelKey),
             effort: defaults.string(forKey: AppPreferences.skydiveCodexEffortKey)
-                .flatMap(SkydiveReasoningEffort.init(rawValue:)) ?? .low,
+                .flatMap(SkydiveReasoningEffort.init(rawValue:)) ?? .none,
             fast: defaults.object(forKey: AppPreferences.skydiveCodexFastKey) as? Bool)
+        if AppPreferences.skydiveOpenRouterLimit != nil {
+            preferredFast = true
+            codexSelection = .init()
+        }
         usesCodexObserver = defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) as? Bool ?? true
         codexSpeculationEnabled = defaults.object(forKey: AppPreferences.skydiveCodexSpeculationKey) as? Bool ?? true
         codexVisionEnabled = AppPreferences.skydiveCodexPreviewsEnabled(in: defaults)
@@ -301,7 +313,7 @@ package final class SkydivePresentation {
 
     package func setLiveWindowEnabled(_ value: Bool) {
         guard value != liveWindowEnabled else { return }
-        if active && usesCodexVision && nativeWindowSharingEnabled { onStop?() }
+        if active && usesCodexVision { onStop?() }
         liveWindowEnabled = value
         defaults?.set(value, forKey: AppPreferences.skydiveLiveWindowKey)
         onVisionChange?()
@@ -329,14 +341,23 @@ package final class SkydivePresentation {
 
     package static func supportsModel(_ option: IntentModelOption) -> Bool {
         option.id != "default" && !option.id.isEmpty && option.supportsImages != false
-            && SkydiveReasoningEffort.allCases.contains { option.efforts?.contains($0.rawValue) == true }
+            && !SkydiveReasoningEffort.available(for: option).isEmpty
     }
 
     package func setCodexModel(_ option: IntentModelOption) {
         guard Self.supportsModel(option) else { return }
-        let available = SkydiveReasoningEffort.allCases.filter { option.efforts?.contains($0.rawValue) == true }
+        let available = SkydiveReasoningEffort.available(for: option)
         guard let effort = available.contains(reasoningEffort) ? reasoningEffort : available.first else { return }
-        applyCodex(.init(model: option.id, effort: effort, fast: option.supportsFast == true))
+        applyCodex(.init(model: option.id, effort: effort, fast: preferredFast && option.supportsFast == true))
+    }
+
+    package func setFast(_ value: Bool) {
+        guard !active, value != codexSelection.fast else { return }
+        preferredFast = value
+        if AppPreferences.skydiveOpenRouterLimit == nil {
+            defaults?.set(value, forKey: AppPreferences.skydivePreferredFastKey)
+        }
+        applyCodex(.init(model: codexSelection.model, effort: reasoningEffort, fast: value))
     }
 
     package func setReasoningEffort(_ value: SkydiveReasoningEffort) {
@@ -346,9 +367,11 @@ package final class SkydivePresentation {
     private func applyCodex(_ value: SkydiveCodexSelection) {
         guard !active, value != codexSelection else { return }
         codexSelection = value
-        defaults?.set(value.model, forKey: AppPreferences.skydiveCodexModelKey)
-        defaults?.set(value.fast, forKey: AppPreferences.skydiveCodexFastKey)
-        defaults?.set(value.effort.rawValue, forKey: AppPreferences.skydiveCodexEffortKey)
+        if AppPreferences.skydiveOpenRouterLimit == nil {
+            defaults?.set(value.model, forKey: AppPreferences.skydiveCodexModelKey)
+            defaults?.set(value.fast, forKey: AppPreferences.skydiveCodexFastKey)
+            defaults?.set(value.effort.rawValue, forKey: AppPreferences.skydiveCodexEffortKey)
+        }
         codexReady = nil
         codexIssue = nil
         if enabled { onPrepare?() }
@@ -390,12 +413,15 @@ package final class SkydivePresentation {
         )
     }
 
-    package func startRequest(_ id: UUID, catalog: Data, memory: Data? = nil) -> SkydiveRequest {
+    package func startRequest(_ id: UUID, catalog: Data, memory: Data? = nil, directVisionEnabled: Bool = false)
+        -> SkydiveRequest
+    {
         .start(
             id, catalog: catalog, screenshots: screenshotsEnabled, codexVision: usesCodexVision,
             codexObserver: usesCodexObserver, effort: reasoningEffort, model: codexSelection.model,
             fast: codexSelection.fast, speculation: usesCodexSpeculation ? true : nil,
-            memory: learning.enabled ? memory : nil)
+            memory: learning.enabled ? memory : nil,
+            directVision: directVisionEnabled && usesCodexVision && usesLiveWindow ? true : nil)
     }
 
     package func interrupt(_ reason: Interruption) {

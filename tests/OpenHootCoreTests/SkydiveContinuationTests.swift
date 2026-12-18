@@ -12,6 +12,16 @@ final class SkydiveContinuationTests: XCTestCase {
         }
     }
 
+    func testAnActiveTaskCanSupplyAnObjectButNotDictatedWords() {
+        for text in ["点击。", "选中", "发送。", "Open", "Click", "Select", "Send"] {
+            XCTAssertTrue(SkydiveContinuation.incomplete(text), text)
+            XCTAssertFalse(SkydiveContinuation.incomplete(text, canReferBack: true), text)
+        }
+        for text in ["输入。", "就说", "Type", "Say", "Open the"] {
+            XCTAssertTrue(SkydiveContinuation.incomplete(text, canReferBack: true), text)
+        }
+    }
+
     func testRequestNeedsAnActionOrItsObject() {
         for words in [
             "帮我。", "请你帮我", "麻烦你", "先打开…", "请帮我切换到", "打开一下", "点一下", "选择", "搜索", "查找",

@@ -73,6 +73,27 @@ final class SkydiveWorldStateTests: XCTestCase {
         XCTAssertTrue(elapsed != nil && probes == 3)
     }
 
+    func testDelayedEditorWakeCannotVerifyAnOldOrPopulatedEditor() async throws {
+        let before = SkydivePlanPage(
+            text: "before", controls: [.init(ref: "old", role: "textarea", label: "", states: ["focused", "empty"])],
+            complete: true)
+        let hint = try XCTUnwrap(SkydivePlanWait(editorRole: "", after: before, timeoutMilliseconds: 500))
+        let signal = SkydiveWorldState.Signal()
+        var probes = 0
+        let elapsed = await signal.wait(until: .now + .milliseconds(500), subscribed: true) {
+            probes += 1
+            if probes == 1 { signal.wake() }
+            return hint.matchesEditor(role: probes == 1 ? "textarea" : "textfield", label: "") ? .ready : .pending
+        }
+        XCTAssertEqual(probes, 2)
+        XCTAssertNotNil(elapsed)
+        XCTAssertNil(before.verifiedWait(hint, elapsed: elapsed))
+        let occupied = SkydivePlanPage(
+            text: "after", controls: [.init(ref: "new", role: "textfield", label: "", states: ["focused"])],
+            complete: true)
+        XCTAssertNil(occupied.verifiedWait(hint, elapsed: elapsed))
+    }
+
     func testCancellationInvalidatesEvenAReadyControl() async {
         let signal = SkydiveWorldState.Signal()
         let task = Task {

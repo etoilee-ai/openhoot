@@ -127,7 +127,7 @@ struct SkydiveControlTests {
         #expect(!state.enabled && !state.active)
         #expect(state.usesCodexObserver && state.usesCodexSpeculation)
         #expect(defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) == nil)
-        #expect(state.reasoningEffort == .low && defaults.object(forKey: AppPreferences.skydiveCodexEffortKey) == nil)
+        #expect(state.reasoningEffort == .none && defaults.object(forKey: AppPreferences.skydiveCodexEffortKey) == nil)
         #expect(state.screenshotsEnabled && state.usesLiveWindow && state.usesCodexVision)
         #expect(state.canShareNativeWindow && state.sharesNativeWindow)
         #expect(defaults.object(forKey: AppPreferences.skydiveShareNativeWindowKey) == nil)
@@ -173,7 +173,7 @@ struct SkydiveControlTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let session = SkydivePresentation()
         session.load(from: defaults)
-        #expect(session.codexSelection == .init(model: "gpt-6.1-terra", effort: .low, fast: true))
+        #expect(session.codexSelection == .init(model: "gpt-6.1-terra", effort: .none, fast: true))
         session.setEnabled(true)
         session.setReasoningEffort(.high)
         var preparations = 0
@@ -182,7 +182,7 @@ struct SkydiveControlTests {
         for unsupported in [
             IntentModelOption(id: "default", name: "Follow", efforts: ["low"]),
             .init(id: "text-only", name: "Text", efforts: ["low"], supportsImages: false),
-            .init(id: "unsupported", name: "Other", efforts: ["none"]),
+            .init(id: "unsupported", name: "Other", efforts: ["unknown"]),
         ] { session.setCodexModel(unsupported) }
         #expect(preparations == 0 && session.codexReady == true)
         let choice = IntentModelOption(
@@ -193,7 +193,7 @@ struct SkydiveControlTests {
         let saved = SkydivePresentation()
         saved.load(from: defaults)
         guard case .prepare(_, _, _, _, .low, "alternate", false) = saved.prepareRequest(UUID(), catalog: Data()),
-            case .start(_, _, _, _, _, .low, "alternate", false, _, _) = saved.startRequest(
+            case .start(_, _, _, _, _, .low, "alternate", false, _, _, _) = saved.startRequest(
                 UUID(), catalog: Data())
         else {
             Issue.record("Both requests must use the saved selection")
@@ -207,6 +207,47 @@ struct SkydiveControlTests {
         #expect(saved.codexSelection.model == "faster")
     }
 
+    @Test func fastAndDirectVisionFollowSavedChoicesAndLiveSharing() throws {
+        let suite = "openhoot.skydive.visual.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = SkydivePresentation()
+        session.load(from: defaults)
+        func check(_ fast: Bool, connected: Bool = true, direct: Bool) {
+            guard case .prepare(_, _, _, _, _, _, let prepared) = session.prepareRequest(UUID(), catalog: Data()),
+                case .start(_, _, _, _, _, _, _, let started, _, _, let route) =
+                    session.startRequest(UUID(), catalog: Data(), directVisionEnabled: connected)
+            else {
+                Issue.record("Unexpected request")
+                return
+            }
+            #expect(prepared == fast && started == fast)
+            #expect(route == (direct ? true : nil))
+        }
+        check(true, connected: false, direct: false)
+        check(true, direct: true)
+        session.setFast(false)
+        session.load(from: defaults)
+        check(false, direct: true)
+        session.setCodexModel(.init(id: "standard", name: "Standard", efforts: ["low"], supportsFast: false))
+        session.load(from: defaults)
+        session.setCodexModel(.init(id: "both", name: "Both", efforts: ["low"], supportsFast: true))
+        check(false, direct: true)
+        session.setFast(true)
+        session.phase = .listening
+        session.setFast(false)
+        check(true, direct: true)
+        session.phase = .off
+        session.setLiveWindowEnabled(false)
+        check(true, direct: false)
+        session.setLiveWindowEnabled(true)
+        session.setCodexVisionEnabled(false)
+        check(true, direct: false)
+        session.setCodexVisionEnabled(true)
+        session.setScreenshotsEnabled(false)
+        check(true, direct: false)
+    }
+
     @Test func preparationAndStartCarryTheSameCatalogAndOnlyActiveVisionChoices() {
         let session = SkydivePresentation()
         let catalog = Data("[]".utf8)
@@ -217,7 +258,7 @@ struct SkydiveControlTests {
                 case .prepare(let start, let data, let prepareCapture, let preparePreviews, let preparedEffort, _, _) =
                     session.prepareRequest(id, catalog: catalog),
                 case .start(
-                    let run, let tools, let capture, let previews, let observer, let effort, _, _, let prediction, _) =
+                    let run, let tools, let capture, let previews, let observer, let effort, _, _, let prediction, _, _) =
                     session.startRequest(id, catalog: catalog)
             else {
                 Issue.record("Unexpected Skydive requests")
@@ -227,7 +268,7 @@ struct SkydiveControlTests {
             #expect(data == catalog && tools == catalog)
             #expect(capture == screenshots && previews == screenshots && observer && prediction == true)
             #expect(prepareCapture == capture && preparePreviews == previews)
-            #expect(preparedEffort == .low && effort == preparedEffort)
+            #expect(preparedEffort == .none && effort == preparedEffort)
         }
     }
 
@@ -260,7 +301,7 @@ struct SkydiveControlTests {
         restored.load(from: defaults)
         func check(_ expected: SkydiveReasoningEffort) {
             guard case .prepare(_, _, _, _, let prepared, _, _) = restored.prepareRequest(UUID(), catalog: Data()),
-                case .start(_, _, _, _, let observer, let started, _, _, _, _) =
+                case .start(_, _, _, _, let observer, let started, _, _, _, _, _) =
                     restored.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected Skydive requests")
@@ -273,6 +314,12 @@ struct SkydiveControlTests {
         restored.setEnabled(false)
         restored.setEnabled(true)
         check(.xhigh)
+        restored.setReasoningEffort(.low)
+        restored.load(from: defaults)
+        check(.low)
+        restored.setReasoningEffort(.none)
+        restored.load(from: defaults)
+        check(.none)
         restored.setReasoningEffort(.high)
         check(.high)
     }
@@ -286,7 +333,7 @@ struct SkydiveControlTests {
         session.setEnabled(true)
         func check(_ expected: Bool, sharing: Bool) {
             guard
-                case .start(_, _, _, let previews, let observer, _, _, _, _, _) =
+                case .start(_, _, _, let previews, let observer, _, _, _, _, _, _) =
                     session.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected a start request")
@@ -334,7 +381,7 @@ struct SkydiveControlTests {
         session.load(from: defaults)
         func check(_ enabled: Bool) {
             guard
-                case .start(_, _, _, _, _, _, _, _, let speculation, _) =
+                case .start(_, _, _, _, _, _, _, _, let speculation, _, _) =
                     session.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected a start request")
@@ -453,7 +500,7 @@ struct SkydiveControlTests {
         session.load(from: defaults)
         func check(_ expected: Bool) {
             guard
-                case .start(_, _, _, let previews, let observer, _, _, _, _, _) =
+                case .start(_, _, _, let previews, let observer, _, _, _, _, _, _) =
                     session.startRequest(UUID(), catalog: Data())
             else {
                 Issue.record("Expected a start request")
@@ -772,30 +819,54 @@ struct SkydiveControlTests {
         let session = SkydivePresentation()
         session.setEnabled(true)
         session.setScreenshotsEnabled(false)
-        let view = SkydiveCodexControls(
-            session: session,
-            catalog: .ready([
-                .init(id: "gpt-6.1-terra", name: "GPT-6.1 Terra", efforts: ["low", "medium"], supportsFast: true),
-                .init(id: "another", name: "Another model", efforts: ["low"], supportsFast: true),
-            ])
-        ) {
-            Issue.record("Rendering the model card must not open a connection")
-        }
-        .frame(width: 486).environment(\.accessibilityEnabled, true)
+        let profiles = VoiceProfiles(
+            profiles: [
+                .init(
+                    client: "sample", account: .init(subject: "sample", email: nil),
+                    credential: try .init(
+                        .init(
+                            accessToken: "sample", refreshToken: "sample", tokenType: "bearer", expiresIn: 600,
+                            scope: "resource.invoke " + ChatGPTLogin.permission, idToken: nil)),
+                    models: [
+                        .init(
+                            slug: "gpt-6.1-terra", displayName: "GPT-6.1 Terra", visibility: "list",
+                            supportedReasoningLevels: [.init(effort: "low"), .init(effort: "medium")],
+                            inputModalities: ["text", "image"])
+                    ])
+            ], selected: "sample")
+        let plan = ChatGPTPlan(
+            load: { profiles }, save: { _ in },
+            fetch: { _ in
+                Issue.record("Showing the subscription model list should stay offline")
+                throw VoiceServiceError.network
+            })
+        await plan.restored()
+        let view = SkydiveCodexControls(session: session, plan: plan)
+            .frame(width: 486).environment(\.accessibilityEnabled, true)
         let host = NSHostingView(rootView: view)
-        host.sizingOptions = []
         let window = NSWindow(
             contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
             backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
         func shows(_ id: String) -> Bool { accessibilityNode("skydive.codex.\(id)", in: host) != nil }
-        try await waitForLayout(in: host) { shows("status") && shows("effort") }
+        try await waitForLayout(in: host) { shows("model") && shows("effort") }
         #expect(shows("effort") && displays(L10n.text("推理强度", "Reasoning effort"), in: host))
-        session.codexReady = true
-        let ready = L10n.text("Codex app-server 已就绪", "Codex app-server is ready.")
-        try await waitForLayout(in: host) { displays(ready, in: host) }
-        #expect(shows("model") && displays("Codex app-server · Fast", in: host) && displays(ready, in: host))
+        #expect(shows("model") && shows("fast") && !displays("Codex app-server", in: host))
+        #expect(accessibilityNode("skydive.responses.refresh", in: host) != nil)
+        // SwiftUI can expose the title and chevrons as separate elements with
+        // the same menu ID. Compare both edges, independent of title length.
+        func menuBounds(_ id: String, in node: AnyObject) -> CGRect {
+            if node.accessibilityIdentifier?() == id { return node.accessibilityFrame?() ?? .null }
+            return (node.accessibilityChildren?() ?? []).reduce(CGRect.null) {
+                $0.union(menuBounds(id, in: $1 as AnyObject))
+            }
+        }
+        let account = menuBounds("skydive.responses.account", in: host)
+        let picker = menuBounds("skydive.codex.model", in: host)
+        #expect(!account.isEmpty && !picker.isEmpty)
+        #expect(abs(account.minX - picker.minX) <= 1 && abs(account.maxX - picker.maxX) <= 1)
+        #expect(plan.supports(session.codexSelection))
         session.setReasoningEffort(.xhigh)
         let unavailable = L10n.text("当前模型列表不支持已选强度", "The current catalog doesn’t list this level")
         try await waitForLayout(in: host) { displays(unavailable, in: host) }
@@ -803,9 +874,12 @@ struct SkydiveControlTests {
         session.setReasoningEffort(.medium)
         try await waitForLayout(in: host) { !displays(unavailable, in: host) }
         session.codexReady = false
-        session.codexIssue = .signIn
+        session.codexIssue = .connection
         try await waitForLayout(in: host) { displays(session.codexProblem.text, in: host) }
-        #expect(shows("effort") && shows("status") && !window.isVisible)
+        #expect(shows("effort") && !window.isVisible)
+        plan.expired("sample")
+        try await waitForLayout(in: host) { accessibilityNode("skydive.responses.connect", in: host) != nil }
+        #expect(!shows("effort") && !shows("model") && !shows("fast"))
     }
 
     @Test func liveChatReplacesAllSettingsUntilListeningStops() async throws {
@@ -816,10 +890,11 @@ struct SkydiveControlTests {
         let session = SkydivePresentation()
         session.setEnabled(true)
         session.onToggle = { [weak session] in session?.phase = .off }
+        let plan = ChatGPTPlan(load: { VoiceProfiles() }, save: { _ in })
         let view = VStack {
             ExperimentHeader(page: .skydive, session: session, hotkey: hotkey) { _ in }
             ExperimentPanel(page: .skydive, session: session) {
-                SkydiveCodexControls(session: session) {}
+                SkydiveCodexControls(session: session, plan: plan)
             }
         }
         .environment(\.accessibilityEnabled, true)
@@ -1088,8 +1163,8 @@ struct SkydiveControlTests {
         try await waitForLayout(in: host) { accessibilityNode("skydive.enable", in: host) != nil }
         #expect(displays(L10n.text("操作电脑、发送消息", "control your Mac, send messages"), in: host))
         #expect(displays(L10n.text("按 Esc 可中断", "Press Esc to interrupt"), in: host))
-        #expect(displays(L10n.text("Codex 会收到指令", "Codex receives commands"), in: host))
-        #expect(displays(L10n.text("向 Codex 发送未定稿的文字", "sends draft text to Codex"), in: host))
+        #expect(displays(L10n.text("ChatGPT 会收到指令", "ChatGPT receives commands"), in: host))
+        #expect(displays(L10n.text("向 ChatGPT 发送未定稿的文字", "sends draft text to ChatGPT"), in: host))
         #expect(displays(L10n.text("最高权限（YOLO）", "full access (YOLO)"), in: host))
         #expect(displays(L10n.text("语音由本机 Qwen3-ASR 识别", "Qwen3-ASR recognizes speech on this Mac"), in: host))
         #expect(accessibilityNode("skydive.toggle", in: host) == nil)

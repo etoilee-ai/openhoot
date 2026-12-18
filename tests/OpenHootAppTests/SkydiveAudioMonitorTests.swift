@@ -30,23 +30,23 @@ struct SkydiveAudioMonitorTests {
         #expect(monitor.check(at: end + .seconds(6)) == .none)
     }
 
-    @Test func waitingForMoreChecksOnlyTheNextBurstAndDoesNotMaskDecoderFailure() {
+    @Test func waitingAfterARecognizedFragmentIgnoresBackgroundSoundButStillDetectsDecoderStalls() {
         let start = ContinuousClock.now
         var monitor = SkydiveAudioMonitor(afterInterruption: true, now: start)
         audibleBurst(&monitor, endingAt: start + .seconds(1))
+        // Recognition succeeded, but the command needs more speech. No microphone handoff occurred.
         monitor.receivedSpeechEvent()
-        monitor.expectReply()
-        let quiet = start + .seconds(4)
-        monitor.captured(at: quiet)
-        monitor.processed(at: quiet)
-        #expect(monitor.check(at: quiet) == .none)
-        audibleBurst(&monitor, endingAt: quiet + .seconds(1))
-        let paused = quiet + .seconds(3)
-        monitor.captured(at: paused)
-        monitor.processed(at: paused)
-        #expect(monitor.check(at: paused) == .noTranscript)
-        monitor.expectReply()
-        #expect(monitor.check(at: paused + .seconds(6)) == .stop)
+        for second in 1...8 {
+            let now = start + .seconds(second)
+            if second == 6 { audibleBurst(&monitor, endingAt: now) }
+            monitor.captured(at: now)
+            monitor.processed(at: now)
+            #expect(monitor.check(at: now) == .none)
+        }
+        let stalled = start + .seconds(14)
+        monitor.captured(at: stalled)
+        #expect(monitor.check(at: stalled) == .restartSpeech)
+        #expect(monitor.check(at: stalled + .seconds(6)) == .stop)
     }
 
     @Test func continuousSpeechWaitsForAPauseAndAnySpeechEventDisarmsRecovery() {

@@ -95,7 +95,7 @@ struct SkydiveLearningPreferencesTests {
         learning.save(Data())
         learning.saveGuides([row])
         guard
-            case .start(_, _, _, _, _, _, _, _, _, let archive) =
+            case .start(_, _, _, _, _, _, _, _, _, let archive, _) =
                 model.startRequest(UUID(), catalog: Data(), memory: Data([1]))
         else {
             Issue.record("Missing listening request")

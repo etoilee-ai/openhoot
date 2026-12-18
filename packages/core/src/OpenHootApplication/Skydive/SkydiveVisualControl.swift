@@ -54,6 +54,7 @@ final class SkydiveVisualControl {
 
     func run(
         _ original: SkydiveControlSpace, initial: Frame? = nil, stream: @escaping SkydiveServices.ControlStream,
+        route: (Frame) -> SkydiveServices.ControlStream? = { _ in nil },
         permitted: @MainActor () -> Bool, changed: (String) -> Void = { _ in }, execute: Execute
     ) async throws -> Receipt {
         var space = original
@@ -76,7 +77,9 @@ final class SkydiveVisualControl {
             }
             guard let view = frame, view.valid, view.context == surface, !stopped, permitted() else { break }
             if let previous {
-                guard view.sameSurface(as: previous) else { return finish("The visible area changed.") }
+                guard view.sameSurface(as: previous, matchingPixels: space.isPaths) else {
+                    return finish("The visible area changed.")
+                }
                 if let key = lastInput {
                     let different = view.png != previous.png
                     space.record(key: key, changed: different)
@@ -92,7 +95,7 @@ final class SkydiveVisualControl {
                 decision.cancel()
                 pending = nil
             }
-            let updates = decision.start(space: space, stream: stream)
+            let updates = decision.start(space: space, stream: route(view) ?? stream)
             do {
                 for try await input in updates {
                     try Task.checkCancellation()
@@ -126,7 +129,8 @@ final class SkydiveVisualControl {
                     guard !receipt.failed else { return finish(String(receipt.text.prefix(1500)), failed: true) }
                     sent += 1
                     guard !stopped, permitted() else { break }
-                    if let next = receipt.frame, next.valid, next.sameSurface(as: current),
+                    if let next = receipt.frame, next.valid,
+                        next.sameSurface(as: current, matchingPixels: space.isPaths),
                         (next.captureOffsetMS ?? -1) >= 0 || next.unchangedAfterReturn == true
                     {
                         frame = next
@@ -215,8 +219,11 @@ final class SkydiveVisualControl {
 }
 
 extension SkydiveActionPreview {
-    fileprivate func sameSurface(as other: Self) -> Bool {
-        context == other.context && window == other.window && bounds == other.bounds && pixelBounds == other.pixelBounds
+    /// Compression can change the raster size without moving the document.
+    /// Only gestures reuse pixel coordinates across views.
+    fileprivate func sameSurface(as other: Self, matchingPixels: Bool) -> Bool {
+        context == other.context && window == other.window && bounds == other.bounds
+            && (!matchingPixels || pixelBounds == other.pixelBounds)
     }
 }
 

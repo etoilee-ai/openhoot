@@ -9,6 +9,31 @@ struct SkydiveWindowControl {
     let context: UUID
     let observedAt: ContinuousClock.Instant
 
+    /// A character prefix of a large window list is invalid JSON. Keep whole
+    /// records and reserve space for the front window even if it was listed last.
+    static func summary(_ rows: [[String: Any]], front: Window?) throws -> String {
+        var ordered = rows
+        if let front,
+            let index = rows.firstIndex(where: {
+                $0["id"] as? String == "w-\(front.id)" && $0["pid"] as? pid_t == front.pid
+            }), index != 0
+        {
+            ordered.insert(ordered.remove(at: index), at: 0)
+        }
+        var result = "["
+        for var row in ordered {
+            if let title = row["title"] as? String, title.count > 128 {
+                row["title"] = String(title.prefix(127)) + "…"
+            }
+            let data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+            let entry = String(decoding: data, as: UTF8.self)
+            let comma = result == "[" ? "" : ","
+            guard result.count + comma.count + entry.count + 1 <= 2200 else { break }
+            result += comma + entry
+        }
+        return result + "]"
+    }
+
     init?(listed body: Any, front: Window?, context: UUID?, now: ContinuousClock.Instant = .now) {
         guard let front, let context, let rows = body as? [[String: Any]],
             let row = rows.first(where: { $0["id"] as? String == "w-\(front.id)" }),

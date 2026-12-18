@@ -226,6 +226,12 @@ struct SkydiveLiveChatTests {
             live.completeAction(.retryableObservation(code + " " + secret))
         }
         #expect(Set(chat.entries.compactMap(\.diagnostic)).count == codes.count)
+        live.begin("desktop_press")
+        live.completeAction(.retryableObservation("PROCESS_FOCUS " + secret))
+        #expect(chat.entries.last?.state == .notExecuted)
+        #expect(
+            chat.entries.last?.diagnostic
+                == L10n.text("未能确认应用的键盘焦点，未发送按键。", "Couldn’t verify keyboard focus in the app. No keys were sent."))
         live.begin("desktop_mouse_click")
         live.completeAction(.retryableObservation("Invalid image coordinates or mixed spaces. " + secret))
         #expect(

@@ -24,6 +24,39 @@ struct SkydiveWindowOverlayTests {
         return try #require(SkydiveWindowOverlay(host: host, windows: windows, focused: host.bounds))
     }
 
+    @MainActor @Test func pointerFeedbackPreservesTextAndRealCoversStillBlockInput() throws {
+        let display = CGRect(x: -1200, y: 0, width: 1200, height: 900)
+        let layer = NSWindow.Level.popUpMenu.rawValue
+        let pointer = row(42, display, pid: getpid(), layer: layer)
+        let editor = SkydiveWindowTyping(window: host, clicked: .now, position: CGPoint(x: 120, y: 140))
+        let text = SkydiveWindowText(
+            size: host.bounds.size,
+            labels: [.init(text: "Draft", rect: CGRect(x: 100, y: 130, width: 80, height: 18))])
+        let fields = ["window_id": "w-41", "window_xy": "120,140"]
+        func scene(_ top: [[String: Any]]) throws -> SkydiveWindowOverlay {
+            let windows = top + [row(host.id, host.bounds, layer: 0)]
+            return try #require(
+                SkydiveWindowOverlay(host: host, windows: windows, focused: host.bounds, isPointerPanel: { $0 == 42 }))
+        }
+        let visible = try scene([pointer])
+        let unobscured = try stack([])
+        #expect(visible == unobscured)
+        #expect(visible.permits(fields))
+        let draft = try #require(visible.hostText(text, accessory: nil))
+        #expect(editor.contains("Draft", in: draft))
+        #expect(!editor.contains("Other", in: draft))
+        let cover = CGRect(x: -700, y: 220, width: 100, height: 50)
+        for blocked in [
+            try scene([pointer, row(43, cover, pid: getpid(), layer: layer)]),
+            try scene([row(42, display, pid: host.pid + 1, layer: layer)]),
+            try stack([pointer]),
+        ] {
+            #expect(blocked != visible)
+            #expect(!blocked.permits(fields))
+            #expect(blocked.hostText(text, accessory: nil)?.labels.isEmpty == true)
+        }
+    }
+
     @Test func focusedTitleAccessoryMasksOnlyTheObscuredText() throws {
         let box = CGRect(x: -790, y: 104, width: 66, height: 22)
         let scene = try stack([row(42, box, layer: 0)])

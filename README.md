@@ -61,11 +61,11 @@ brew install etoilee-ai/tap/openhoot
 
 On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing [recommended models](#speech-models) from Hugging Face. Dictation and everyday [Skydive Beta](docs/guides/usage.md#skydive-beta) commands work without Screen Recording permission.
 
-**Skydive Beta is optional and requires Codex.** It recognizes speech locally with Qwen3-ASR-1.7B Q4_K_M and leaves your dictation settings alone. Choose a Codex model under **Command model**. The default is GPT-6.1 Terra · Fast. Skydive can control apps, run shell commands and search the web without confirmation. **Chat history** saves transcripts, replies and tool steps locally by default. [Review access and reasoning settings](docs/guides/usage.md#skydive-beta) before listening.
+**Skydive Beta is optional and uses your ChatGPT plan.** In **Experiment → Skydive Beta → Command model**, choose **Sign in with ChatGPT**. Skydive defaults to GPT-6.1 Terra, **None** reasoning and **Fast** when available. Qwen3-ASR-1.7B Q4_K_M recognizes speech locally and leaves your dictation model unchanged. Skydive can control apps, send messages, run shell commands and, where supported, search the web without confirmation. [Review access and model settings](docs/guides/usage.md#skydive-beta) before listening.
 
-Under **Screenshots & vision**, **Allow screenshots**, **Live window context** and **Send screenshot previews to Codex** start on. Skydive respects previous opt-outs. Screen capture requires macOS Screen Recording permission. Codex can receive cropped images of the front document while handling a command. With previews off, Codex can still receive text and positions.
+All six **Screenshots & vision** settings start on and respect saved choices. Screen capture requires macOS Screen Recording permission. ChatGPT can receive a cropped document or, for eligible native apps, the entire active window. Turning off **Send screenshot previews to ChatGPT** still allows text and control positions.
 
-**Parallel observation** is on by default. A second read-only Codex conversation can analyze the app name, window title and nearby controls. With preview sharing enabled it can compare the finalized request with the same verified crop the main conversation receives. It takes no extra screenshots, receives no audio and uses additional Codex quota.
+**Plan while I speak** can send draft transcripts to ChatGPT. **Parallel observation** checks app controls and shared previews. Both use additional plan allowance. Microphone audio and live video stay on your Mac. **Chat history** saves transcripts, replies and tool steps locally by default.
 
 1. On **Try Dictation**, allow **Microphone** and **Accessibility**.
 2. On **Voice Assistant**, skip screen recording or allow **Screen & System Audio Recording** to use Voice Assistant. Choose **Reopen to apply** if prompted.

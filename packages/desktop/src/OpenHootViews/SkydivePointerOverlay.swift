@@ -213,7 +213,7 @@ private final class PointerSurface: NSView {
 }
 
 @MainActor
-final class SkydivePointerPanel: NSPanel {
+final class SkydivePointerPanel: NSPanel, SkydivePointerFeedbackPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }

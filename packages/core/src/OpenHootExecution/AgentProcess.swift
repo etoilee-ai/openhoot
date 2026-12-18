@@ -134,18 +134,18 @@ package final class AgentProcess {
     package func closeInput() {
         try? input.fileHandleForWriting.close()
     }
-    /// Collects both streams by default. Use stdout alone for a machine-readable response.
+    /// Runs a helper command without input and collects stdout and stderr together; `each` sees
+    /// every line as it arrives.
     package func runToEnd(
         _ command: [String], launch: ExecutorLaunch? = nil, cwd: URL, environment: [String: String], seconds: Double?,
-        mergeErrors: Bool = true, each: @escaping (String) -> Void = { _ in }
+        each: @escaping (String) -> Void = { _ in }
     ) async throws -> BoundedCommand.Outcome {
         var lines: [String] = []
         onLine = {
             lines.append($0)
             each($0)
         }
-        try start(
-            command, launch: launch, cwd: cwd, environment: environment, seconds: seconds, mergeErrors: mergeErrors)
+        try start(command, launch: launch, cwd: cwd, environment: environment, seconds: seconds, mergeErrors: true)
         closeInput()
         let status = await wait()
         return .init(status: status, output: lines.joined(separator: "\n"), timedOut: timedOut)

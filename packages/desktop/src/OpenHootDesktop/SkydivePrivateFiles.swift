@@ -1,10 +1,20 @@
 import Darwin
 import Foundation
 
-/// The optional learning file and chat sessions have separate lifetimes.
-/// Keep directory checks and atomic replacements identical for both.
+/// Learning, history and sign-in have separate lifetimes. Share the same
+/// descriptor-relative reads and atomic replacements across all three.
 struct SkydivePrivateFiles: Sendable {
-    enum Area { case memory, history }
+    enum Area {
+        case memory, history, credentials
+
+        var components: [String] {
+            switch self {
+            case .memory: ["skydive"]
+            case .history: ["skydive", "history"]
+            case .credentials: ["skydive", "credentials"]
+            }
+        }
+    }
     let home: URL
     let area: Area
 
@@ -38,7 +48,7 @@ struct SkydivePrivateFiles: Sendable {
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
         var info = stat()
-        guard fstat(fd, &info) == 0, Self.regular(info), info.st_size <= limit else {
+        guard fstat(fd, &info) == 0, regular(info), info.st_size <= limit else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let data = try limit == .max ? file.readToEnd() : file.read(upToCount: limit + 1)
@@ -50,8 +60,9 @@ struct SkydivePrivateFiles: Sendable {
         POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 
-    private static func regular(_ info: stat) -> Bool {
+    private func regular(_ info: stat) -> Bool {
         info.st_mode & S_IFMT == S_IFREG && info.st_nlink == 1 && info.st_uid == getuid()
+            && (area != .credentials || info.st_mode & 0o777 == 0o600)
     }
 
     private func existingFile(_ root: Int32, _ name: String) throws -> Bool {
@@ -60,11 +71,11 @@ struct SkydivePrivateFiles: Sendable {
             if errno == ENOENT { return false }
             throw Self.failure()
         }
-        guard Self.regular(info) else { throw POSIXError(.EPERM) }
+        guard regular(info) else { throw POSIXError(.EPERM) }
         return true
     }
 
-    /// Hold each parent while opening its child. A symlink must never redirect a history operation.
+    /// Hold each parent while opening its child. A symlink must never redirect a private file operation.
     func directory(create: Bool) throws -> Int32? {
         let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
         var root = open(home.path, flags)
@@ -77,7 +88,7 @@ struct SkydivePrivateFiles: Sendable {
             if !create && errno == ENOENT { return nil }
             throw Self.failure()
         }
-        for part in area == .history ? ["skydive", "history"] : ["skydive"] {
+        for part in area.components {
             let parent = root
             defer { close(parent) }
             if create, mkdirat(parent, part, 0o700) != 0, errno != EEXIST { throw Self.failure() }
@@ -87,7 +98,9 @@ struct SkydivePrivateFiles: Sendable {
                 throw Self.failure()
             }
             var info = stat()
-            guard fstat(root, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o022 == 0 else {
+            guard fstat(root, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o022 == 0,
+                area != .credentials || part != "credentials" || info.st_mode & 0o777 == 0o700
+            else {
                 close(root)
                 throw POSIXError(.EPERM)
             }

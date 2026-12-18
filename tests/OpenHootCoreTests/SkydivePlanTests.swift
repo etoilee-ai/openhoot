@@ -3,7 +3,6 @@ import OpenHootContracts
 import Testing
 
 @testable import OpenHootApplication
-@testable import OpenHootExecution
 
 struct SkydivePlanTests {
     @Test func planLeaseIsOptionalOnTheWireAndDoesNotAuthorizePreviews() throws {
@@ -57,7 +56,7 @@ struct SkydivePlanTests {
         return try SkydiveTools(catalog: Data(data.utf8))
     }
 
-    @Test func validatesTheWholePlanBeforeDispatchAndRequiresTheNativePrimitives() throws {
+    @MainActor @Test func validatesTheWholePlanBeforeDispatchAndRequiresTheNativePrimitives() throws {
         let unsupported = try tools(withRead: false)
         #expect(unsupported.planCatalog == nil)
         #expect(unsupported.plannerDefinitions == unsupported.catalog?.nativeDefinitions)
@@ -67,9 +66,9 @@ struct SkydivePlanTests {
         #expect(catalog.operations == ["click", "type", "expect", "until"])
         #expect(String(decoding: supported.plannerDefinitions, as: UTF8.self).contains("desktop_plan"))
         #expect(supported.catalog?.contains("desktop_plan") == false)
-        let native = try SkydiveNativeTools(supported.plannerDefinitions)
-        #expect(native.definitions.contains { $0["name"] as? String == "desktop_plan" })
-        #expect(!native.proposalDefinitions.contains { $0["name"] as? String == "desktop_plan" })
+        let native = try SkydiveResponsePolicy(definitions: supported.plannerDefinitions)
+        #expect(native.mainFunctions.contains { $0["name"] as? String == "desktop_plan" })
+        #expect(!native.predictionFunctions.contains { $0["name"] as? String == "desktop_plan" })
         for invalid in [
             #""op":"check""#, #""op":"click","ref_id":"@old:e1""#, #""op":"type","text":"\n""#,
             #""op":"click","unless":{"label":"x"}"#, #""op":"click","state":"unknown""#,
@@ -82,18 +81,17 @@ struct SkydivePlanTests {
         }
     }
 
-    @Test func codexReceivesTypedPlanRequirementsOnlyForAvailableOperations() throws {
+    @MainActor @Test func codexReceivesTypedPlanRequirementsOnlyForAvailableOperations() throws {
         typealias Object = SkydivePlan.Object
         let unavailable = try tools(withRead: false)
-        let instructions = try SkydiveCodexPolicy.planInstructions(definitions: unavailable.plannerDefinitions)
+        let instructions = try SkydiveResponsePolicy(definitions: unavailable.plannerDefinitions).instructions
         #expect(!instructions.contains("desktop_plan"))
         for scroll in [false, true] {
             let definitions = try tools(withScroll: scroll).plannerDefinitions
-            let prompt = try SkydiveCodexPolicy.planInstructions(definitions: definitions)
-            #expect(prompt.contains("desktop_plan"))
-            let native = try SkydiveNativeTools(definitions, deferred: true)
-            let plan = try #require(native.definitions.first { $0["name"] as? String == "desktop_plan" })
-            let schema = try #require(plan["inputSchema"] as? Object)
+            let native = try SkydiveResponsePolicy(definitions: definitions)
+            #expect(native.instructions.contains("desktop_plan"))
+            let plan = try #require(native.mainFunctions.first { $0["name"] as? String == "desktop_plan" })
+            let schema = try #require(plan["parameters"] as? Object)
             #expect(schema["minProperties"] as? Int == 1)
             #expect(schema["maxProperties"] as? Int == 1)
             let root = try #require(schema["properties"] as? [String: Object])
@@ -343,6 +341,32 @@ struct SkydivePlanTests {
         #expect(throws: SkydivePlan.Stop.self) {
             _ = try type.decide(on: .init(text: "multiple", controls: [field, field], complete: true))
         }
+    }
+
+    @Test func editorWakeExcludesThePreviousFieldAndRequiresFreshEmptyEvidence() throws {
+        typealias Control = SkydivePlanPage.Control
+        let button = Control(ref: "@one:e1", role: "button", label: "Add")
+        let old = Control(ref: "@one:e2", role: "textfield", label: "Notes", states: ["focused", "empty"])
+        let before = SkydivePlanPage(text: "before", controls: [button, old], complete: true)
+        let wait = try #require(SkydivePlanWait(editorRole: "textfield", after: before, timeoutMilliseconds: 750))
+        var read = SkydiveAction(target: "desktop_snapshot")
+        read.planID = UUID()
+        read.planWait = wait.withTimeout(150)
+        let decoded = try JSONDecoder().decode(SkydiveAction.self, from: JSONEncoder().encode(read))
+        let hint = try #require(decoded.planWait)
+        #expect(hint.waitsForEditor && hint.timeoutMilliseconds == 150)
+        #expect(!before.satisfies(hint))
+        #expect(!hint.matchesEditor(role: "textarea", label: "Title"))
+        let empty = Control(ref: "@two:e3", role: "textfield", label: "Title", states: ["focused", "empty"])
+        let filled = Control(ref: "@two:e3", role: "textfield", label: "Title", states: ["focused"])
+        #expect(SkydivePlanPage(text: "after", controls: [empty], complete: true).satisfies(hint))
+        for fields in [[empty, old], [filled], [old], [button]] {
+            #expect(!SkydivePlanPage(text: "after", controls: fields, complete: true).satisfies(hint))
+        }
+        let partial = SkydivePlanPage(text: "partial", controls: [button], complete: false)
+        #expect(SkydivePlanWait(editorRole: "", after: partial, timeoutMilliseconds: 750) == nil)
+        #expect(SkydivePlanWait(editorRole: "button", after: before, timeoutMilliseconds: 750) == nil)
+        #expect(!SkydivePlanWait(role: "", label: "", state: "focused", timeoutMilliseconds: 750).isValid)
     }
 
     @Test func scrollingRebindsEachDirectionAndRejectsAmbiguousOrInvalidGestures() throws {

@@ -138,14 +138,11 @@ package final class AgentIntentModels {
             })
     }
 
-    private func launch(_ agent: ExecutorID, settings: ExecutorSettings? = nil, requireSignature: Bool = false)
-        async throws -> ExecutorLaunch
-    {
+    private func launch(_ agent: ExecutorID, settings: ExecutorSettings? = nil) async throws -> ExecutorLaunch {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         let launch = try await runner.launch(
-            agent, settings: Result { try settings ?? ExecutorStore(home: config.home).load() },
-            requireSignature: requireSignature)
+            agent, settings: Result { try settings ?? ExecutorStore(home: config.home).load() })
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         return launch
@@ -214,135 +211,20 @@ package final class AgentIntentModels {
         }
     }
 
-    private let skydive = SkydiveCodexSession()
-
-    package func releaseSkydive() {
-        skydive.close()
-    }
-
-    package func resetSkydivePlanning() {
-        skydive.close()
-    }
-
-    private func skydiveConnection(definitions: Data, selection: SkydiveCodexSelection) async throws
-        -> IntentAgentConnection
-    {
-        try Task.checkCancellation()
-        guard !closed else { throw CancellationError() }
-        let settings: ExecutorSettings
-        do {
-            settings = try ExecutorStore(home: config.home).load()
-        } catch {
-            releaseSkydive()
-            throw SkydiveCodexIssue.installation
-        }
-        return try await skydive.connection(
-            settings: settings, definitions: definitions, selection: selection,
-            resolve: { [self] in try await launch(.codex, settings: settings, requireSignature: true) },
-            start: { [self] launch in
-                let cwd = config.home.appending(path: "runtime/skydive")
-                try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
-                let policy = try await skydive.discover(
-                    launch: launch, model: selection.model, cwd: cwd, environment: runner.environment(for: launch),
-                    makeProcess: makeProcess)
-                return try open(Target(kind: .codex, launch: launch), skydive: policy)
-            })
-    }
-
-    /// Preparation and listening share a verified thread with the same tools and model settings.
-    package func beginSkydivePlanning(_ definitions: Data, selection: SkydiveCodexSelection) async throws {
-        _ = try await skydiveConnection(definitions: definitions, selection: selection)
-    }
-
-    /// Use the existing listening turn only. A transport failure is ambiguous, so the caller
-    /// may queue a separate turn only on an explicit rejection or when there was no target.
-    package func steerSkydive(_ text: String, context: String? = nil) async throws -> Bool {
-        guard !closed, let client = skydive.client else { return false }
-        return try await client.steerSkydive(text, context: context)
-    }
-
-    /// Observation can borrow an already warm process, but can never create or replace a main thread.
-    package func streamSkydiveControl(
-        instructions: String, prompt: String, png: Data,
-        onDelta: @escaping @MainActor (String) throws -> Void
-    ) async throws -> String {
-        guard !closed, let client = skydive.client else { throw SkydiveCodexIssue.connection }
-        return try await client.streamSkydiveControl(instructions, prompt, png, onDelta)
-    }
-
-    package func observeSkydive(_ input: String, preview: Data? = nil) async throws -> String {
-        guard !closed, let client = skydive.client, client.planningReady else { throw SkydiveCodexIssue.connection }
-        return try await client.observeSkydive(input, preview: preview)
-    }
-
-    package func adviseSkydive(_ input: String, mode: SkydiveAdviceMode) async throws -> String {
-        guard !closed, let client = skydive.client, client.planningReady else { throw SkydiveCodexIssue.connection }
-        return try await client.observeSkydive(input, advice: mode)
-    }
-
-    package func skydiveSnapshotQueued(after token: String) -> Bool {
-        skydive.client?.hasQueuedSnapshot(after: token) == true
-    }
-
-    package func prepareSkydivePrediction() {
-        guard !closed else { return }
-        skydive.client?.prepareSkydivePrediction()
-    }
-
-    package func proposeSkydive(_ input: String) async throws -> SkydiveProposal? {
-        guard !closed, let client = skydive.client else { return nil }
-        return try await client.proposeSkydive(input)
-    }
-
-    /// Reuse the listening thread. Never retry a submitted turn.
-    package func skydivePlan(
-        _ prompt: SkydivePlanPrompt, _ definitions: Data, selection: SkydiveCodexSelection, host: @escaping SkydiveHost,
-        preview: SkydivePreviewHandler? = nil, report: @escaping SkydiveCodexReporter
-    ) async throws -> SkydivePlanResult {
-        try Task.checkCancellation()
-        let client = try await skydiveConnection(definitions: definitions, selection: selection)
-        let text = try prompt(client.hasPlanningHistory)
-        try SkydiveCodexPolicy.validateRequest(text)
-        client.desktopHost = host
-        client.reportActivity = report
-        client.reportPreview = preview
-        defer {
-            client.desktopHost = nil
-            client.reportActivity = nil
-            client.reportPreview = nil
-        }
-        do {
-            typealias Outcome = SkydiveNativeTools.Outcome
-            let response = try await client.complete(
-                options: SkydiveCodexSession.options(for: selection),
-                instructions: skydive.instructions(for: definitions),
-                schema: ("status", Outcome.schema), messages: [text])
-            try Task.checkCancellation()
-            return try JSONDecoder().decode(Outcome.self, from: Data(response.text.utf8)).response()
-        } catch let blocked as SkydivePlannerBlocked {
-            throw blocked
-        } catch {
-            if skydive.client === client { releaseSkydive() }
-            throw error
-        }
-    }
-
-    private func open(_ target: Target, skydive: SkydiveCodexPolicy? = nil) throws -> IntentAgentConnection {
+    private func open(_ target: Target) throws -> IntentAgentConnection {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         let launch = target.launch
-        let cwd = config.home.appending(path: skydive != nil ? "runtime/skydive" : "runtime/intent")
+        let cwd = config.home.appending(path: "runtime/intent")
         try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
         let timeout: Double = if case .catalog = target.kind { 15 } else { config.detectorTimeout }
         let client = IntentAgentConnection(
             kind: target.kind, process: makeProcess(), timeout: timeout, cwd: cwd, scheduleDeadline: scheduleDeadline)
         let id = ObjectIdentifier(client)
         try launch.requireCurrent(target.kind.agent)
-        try client.start(launch: launch, environment: runner.environment(for: launch), skydive: skydive) {
-            [weak self] in
+        try client.start(launch: launch, environment: runner.environment(for: launch)) { [weak self] in
             guard let self else { return }
             if let standby, ObjectIdentifier(standby) == id { self.standby = nil }
-            self.skydive.didExit(id)
             live.removeValue(forKey: id)
         }
         live[id] = client
@@ -376,7 +258,6 @@ package final class AgentIntentModels {
 
     package func shutdown() async {
         closed = true
-        releaseSkydive()
         standby = nil
         preferred = nil
         for request in catalogRequests.values { request.cancel() }

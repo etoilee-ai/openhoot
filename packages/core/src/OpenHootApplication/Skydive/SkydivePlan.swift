@@ -408,8 +408,12 @@ struct SkydivePlan {
         guard let next = next?.required, next.op != "expect" else { return nil }
         if next.op == "type" {
             if next.target.role.isEmpty || next.target.label.isEmpty {
-                guard step.op == "click", let bound, SkydivePlanPage.Control.editorRoles.contains(bound.role),
-                    !bound.label.isEmpty,
+                guard step.op == "click", let bound else { return nil }
+                if !SkydivePlanPage.Control.editorRoles.contains(bound.role) {
+                    guard next.target.label.isEmpty, let before else { return nil }
+                    return .init(editorRole: next.target.role, after: before, timeoutMilliseconds: milliseconds)
+                }
+                guard !bound.label.isEmpty,
                     next.target.role.isEmpty || next.target.role == bound.role,
                     next.target.label.isEmpty || next.target.label == bound.label
                 else { return nil }

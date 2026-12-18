@@ -1,8 +1,8 @@
 import AppKit
-import OpenHootDesktop
 import QuartzCore
 import Testing
 
+@testable import OpenHootDesktop
 @testable import OpenHootViews
 
 /// Synthetic screens and transparent, unordered panels. No mouse input or display capture.
@@ -161,6 +161,10 @@ struct SkydivePointerOverlayTests {
         let frame = CGRect(x: -8000, y: -8000, width: 480, height: 320)
         let panel = SkydivePointerPanel(frame: frame)
         #expect(!panel.isVisible && !panel.canBecomeKey && !panel.canBecomeMain && panel.ignoresMouseEvents)
+        #expect(SkydiveWindowOverlay.isPointerFeedback(panel))
+        panel.ignoresMouseEvents = false
+        #expect(!SkydiveWindowOverlay.isPointerFeedback(panel))
+        panel.ignoresMouseEvents = true
         #expect(panel.styleMask.contains(.nonactivatingPanel))
         #expect(panel.collectionBehavior.contains([.fullScreenAuxiliary, .canJoinAllSpaces, .ignoresCycle]))
         let screen = CGRect(origin: .zero, size: frame.size)

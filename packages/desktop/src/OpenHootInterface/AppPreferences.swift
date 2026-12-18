@@ -2,6 +2,20 @@ import Foundation
 
 package enum AppPreferences {
 
+    /// One explicit development launch. The limit is an absolute key usage
+    /// ceiling in USD. Never put an API key in launch arguments or defaults.
+    package static let skydiveOpenRouterLimit: Double? = {
+        #if DEBUG
+            guard Bundle.main.bundleIdentifier == "ai.adastralab.openhoot.dev",
+                let raw = ProcessInfo.processInfo.environment["OPENHOOT_SKYDIVE_OPENROUTER_USAGE_CEILING"],
+                let limit = Double(raw), limit.isFinite, limit > 0
+            else { return nil }
+            return limit
+        #else
+            return nil
+        #endif
+    }()
+
     package static let dictationSystemAudioKey = "openhoot.dictationSystemAudio"
     package static let microphoneKey = "openhoot.microphoneUID"
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
@@ -28,6 +42,7 @@ package enum AppPreferences {
     package static let skydiveSaveChatsKey = "openhoot.skydive.saveChats"
     package static let skydiveCodexModelKey = "openhoot.skydive.codexModel"
     package static let skydiveMemoryKey = "openhoot.skydive.memory"
+    package static let skydivePreferredFastKey = "openhoot.skydive.preferredFast"
     package static let skydiveCodexFastKey = "openhoot.skydive.codexFast"
     package static let skydiveCodexEffortKey = "openhoot.skydive.codexEffort"
     package static let deferredScreenRecordingKey = "openhoot.onboardingDeferredScreenRecording"

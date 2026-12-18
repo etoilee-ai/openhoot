@@ -27,8 +27,27 @@ final class SkydiveRuntime {
     let server = SkydiveDesktopServer()
     let pointer = SkydivePointerOverlay()
     var discovery: Task<Void, Never>?
+    var inference: SkydiveInferenceTransport?
+    var responses: SkydiveResponsesSocket?
+    var sharedFrame: SkydiveActionPreview?
+    var visualJob: (id: UUID, task: Task<Void, Never>)?
+
+    func cancelVisual() {
+        visualJob?.task.cancel()
+        visualJob = nil
+    }
+
+    func disconnect() {
+        inference?.close()
+        inference = nil
+        responses?.close()
+        responses = nil
+        sharedFrame = nil
+    }
 
     func revoke(adopting command: UUID? = nil) {
+        cancelVisual()
+        sharedFrame = nil
         screenshotRequested = false
         self.command = nil
         server.live.agentActive = false
@@ -80,6 +99,8 @@ extension AppController {
     func prepareSkydive() {
         let settings = model.skydive
         guard settings.enabled, coreConnected, coreProcess != nil, !settings.active else { return }
+        let router = SkydiveInferenceTransport.usesOpenRouter
+        if !router { ChatGPTPlan.shared.loadIfNeeded() }
         let id = UUID()
         skydiveRuntime.preparation = id
         settings.codexReady = nil
@@ -91,6 +112,14 @@ extension AppController {
             do {
                 let catalog = try await runtime.server.discover()
                 guard runtime.preparation == id, runtime.session == nil, !Task.isCancelled else { return }
+                if !router { await ChatGPTPlan.shared.restored() }
+                guard runtime.preparation == id, runtime.session == nil, !Task.isCancelled else { return }
+                guard router || (ChatGPTPlan.shared.isConnected && ChatGPTPlan.shared.supports(settings.codexSelection))
+                else {
+                    settings.codexIssue = ChatGPTPlan.shared.isConnected ? .model : .signIn
+                    settings.codexReady = false
+                    return
+                }
                 client.send(.skydive(settings.prepareRequest(id, catalog: catalog)))
             } catch {
                 if runtime.preparation == id, !Task.isCancelled {
@@ -118,6 +147,9 @@ extension AppController {
             model.inform(AppText("请先准备 Qwen3-ASR 1.7B 语音模型", "Set up Qwen3-ASR 1.7B to start listening."))
             return
         }
+        let plan = ChatGPTPlan.shared
+        let router = SkydiveInferenceTransport.usesOpenRouter
+        if !router { plan.loadIfNeeded() }
         shortcutGesture.cancelPending()
         let session = UUID()
         runtime.session = session
@@ -128,6 +160,29 @@ extension AppController {
         runtime.audio = audio
         runtime.startup = Task { [weak self] in
             guard let self else { return }
+            if router {
+                do { try await SkydiveInferenceTransport.prepareOpenRouter() } catch {
+                    guard runtime.session == session, !Task.isCancelled else { return }
+                    stopSkydive()
+                    model.inform(
+                        AppText(
+                            "OpenRouter 不可用，请检查本地密钥、网络和额度。", "Check the local OpenRouter key, connection and budget."))
+                    return
+                }
+            } else {
+                await plan.restored()
+            }
+            guard runtime.session == session, !Task.isCancelled else { return }
+            guard router || (plan.isConnected && plan.supports(state.codexSelection)) else {
+                stopSkydive()
+                state.codexIssue = plan.isConnected ? .model : .signIn
+                menuSkydiveSettings()
+                model.inform(
+                    plan.isConnected
+                        ? AppText("请检查模型和推理设置", "Check the model and reasoning settings.")
+                        : AppText("请先连接 ChatGPT", "Connect ChatGPT to start listening."))
+                return
+            }
             let allowed = await audio.authorize()
             guard runtime.session == session, !Task.isCancelled else { return }
             guard allowed, audio.isCurrent else {
@@ -148,7 +203,21 @@ extension AppController {
             let memory = await state.learning.load()
             guard runtime.session == session, !Task.isCancelled else { return }
             runtime.server.live.learningEnabled = state.learning.enabled && memory != nil
-            client.send(.skydive(state.startRequest(session, catalog: catalog, memory: memory)))
+            guard router || (plan.isConnected && plan.supports(state.codexSelection)) else { return stopSkydive() }
+            runtime.inference = SkydiveInferenceTransport(selection: state.codexSelection)
+            plan.onDisconnect = { [weak self] in
+                guard let self, skydiveRuntime.session == session else { return }
+                stopSkydive()
+                model.inform(AppText("ChatGPT 连接已断开", "ChatGPT disconnected."))
+            }
+            if !router, state.usesLiveWindow, state.usesCodexVision {
+                runtime.responses = SkydiveResponsesSocket()
+                runtime.responses?.prepare(model: state.codexSelection.model)
+            }
+            client.send(
+                .skydive(
+                    state.startRequest(
+                        session, catalog: catalog, memory: memory, directVisionEnabled: runtime.responses != nil)))
             do {
                 try listenSkydive(audio, session: session)
                 try await Task.sleep(for: .seconds(30))
@@ -242,6 +311,8 @@ extension AppController {
         let runtime = skydiveRuntime
         let session = runtime.session
         runtime.session = nil
+        ChatGPTPlan.shared.onDisconnect = nil
+        runtime.disconnect()
         runtime.server.live.learningEnabled = false
         runtime.pendingInterruption = nil
         runtime.pointer.hide()
@@ -281,6 +352,8 @@ extension AppController {
         model.skydive.restoringSpeech = true
         model.skydive.phase = .listening
         runtime.audioMonitor = SkydiveAudioMonitor(afterInterruption: true)
+        runtime.inference?.close()
+        runtime.inference = SkydiveInferenceTransport(selection: model.skydive.codexSelection)
         runtime.epoch &+= 1
         client.send(.skydive(.cancel(id, epoch: runtime.epoch)))
         do { try listenSkydive(audio, session: id) } catch {
@@ -293,6 +366,7 @@ extension AppController {
         let state = model.skydive
         let runtime = skydiveRuntime
         guard let live = runtime.live, runtime.action == nil, runtime.seen.insert(call).inserted else { return }
+        runtime.sharedFrame = nil
         let operation = action.target
         runtime.server.live.agentActive = true
         live.begin(operation, arguments: action.arguments ?? Data("{}".utf8))
@@ -311,6 +385,7 @@ extension AppController {
             runtime.pointer.show(event)
         }
         var actionPreview: SkydiveActionPreview?
+        var observerRead = false
         let finish: @MainActor (SkydiveOutcome) -> Void = { [weak self, weak runtime] outcome in
             guard let self, let runtime, runtime.session == id, runtime.command == turn, !Task.isCancelled else {
                 return
@@ -321,7 +396,8 @@ extension AppController {
             runtime.server.client.willCall = nil
             // A screenshot's final chunk may already have started the next model step.
             guard state.activeCall == call else { return }
-            let receipt = live.completeAction(outcome)
+            if runtime.responses != nil { runtime.sharedFrame = actionPreview }
+            let receipt = live.completeAction(outcome, observerRead: observerRead)
             state.endCall(call, nativeTool: live.activeNativeTool, receipt: receipt)
             if !runtime.server.client.nativePointerVisible {
                 switch outcome {
@@ -367,6 +443,16 @@ extension AppController {
             guard let self, runtime.session == id, runtime.command == turn, !Task.isCancelled else { return }
             let source = runtime.server.live.current?.id
             let sharePreview = action.prefersWorkspace == true && state.usesCodexVision
+            if sharePreview, state.usesLiveWindow, action.previewOnly == true,
+                let preview = await runtime.server.controlPreview(for: action),
+                runtime.session == id, runtime.command == turn, state.activeCall == call,
+                state.usesCodexVision, state.usesLiveWindow, !Task.isCancelled
+            {
+                actionPreview = preview
+                observerRead = true
+                finish(.verified("Current workspace preview only. No control references."))
+                return
+            }
             let origin =
                 sharePreview && state.usesLiveWindow
                 ? await runtime.server.live.previewOrigin(for: action) : nil
@@ -441,6 +527,76 @@ extension AppController {
         }
     }
 
+    private func decideSkydiveVisual(
+        session id: UUID, epoch: UInt64, command: UUID, ticket: UUID, frameID: String, instructions: String,
+        goal: String
+    ) {
+        let runtime = skydiveRuntime
+        let state = model.skydive
+        runtime.cancelVisual()
+        let job = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, runtime.visualJob?.id == ticket else { return }
+            @MainActor func reply(_ part: SkydiveVisualPart) {
+                guard !Task.isCancelled, runtime.visualJob?.id == ticket,
+                    runtime.session == id, runtime.epoch == epoch, runtime.command == command
+                else { return }
+                client.send(.skydive(.visualReply(id, epoch: epoch, command: command, ticket: ticket, part: part)))
+            }
+            var final = SkydiveVisualPart.interrupted
+            defer {
+                reply(final)
+                if runtime.visualJob?.id == ticket { runtime.visualJob = nil }
+            }
+            guard let socket = runtime.responses else {
+                final = .unavailable
+                return
+            }
+            // Resolve the reference locally. The helper cannot supply an arbitrary image.
+            guard let frame = runtime.sharedFrame, frame.frameID == frameID, frame.valid else { return }
+            let selection = state.codexSelection
+            var emitted = false
+            let authorized: @MainActor @Sendable () -> Bool = {
+                guard runtime.session == id, runtime.epoch == epoch, runtime.command == command,
+                    runtime.visualJob?.id == ticket, socket === runtime.responses,
+                    state.usesLiveWindow, state.usesCodexVision, !IsSecureEventInputEnabled(),
+                    runtime.server.live.current?.id == frame.context
+                else { return false }
+                // A streamed gesture can advance the frame. Subsequent gestures
+                // are bound to fresh geometry by the visual controller.
+                return emitted
+                    || (runtime.sharedFrame?.frameID == frameID && runtime.server.permitsVisualDecision(frame))
+            }
+            guard authorized() else { return }
+            let row = state.chat.begin("Responses · \(selection.title)")
+            var status = L10n.text("已中断", "Interrupted")
+            defer { state.chat.end(row, status: status, failed: final != .completed) }
+            do {
+                _ = try await socket.decide(
+                    model: selection.model, effort: selection.effort.rawValue, fast: selection.fast,
+                    instructions: instructions, goal: goal, png: frame.png, isAuthorized: authorized
+                ) { text in
+                    emitted = true
+                    reply(.delta(text))
+                }
+                final = .completed
+                switch socket.lastServiceTier {
+                case "priority", "fast": status = "Fast"
+                case "default", "standard": status = L10n.text("标准", "Standard")
+                default: status = L10n.text("已返回", "Returned")
+                }
+            } catch SkydiveCodexIssue.usageLimit {
+                status = SkydiveNotice.display(SkydiveNotice.usageLimit.rawValue)
+            } catch {
+                guard !Task.isCancelled, authorized() else { return }
+                if !emitted {
+                    final = .unavailable
+                    status = L10n.text("切换至主会话", "Returning to the main session")
+                }
+            }
+        }
+        runtime.visualJob = (ticket, job)
+    }
+
     private func skydiveAudioResumed(_ id: UUID, epoch: UInt64) {
         let runtime = skydiveRuntime
         model.skydive.restoringSpeech = false
@@ -455,6 +611,27 @@ extension AppController {
         let state = model.skydive
         let runtime = skydiveRuntime
         switch event {
+        case .inferenceIO(let id, let epoch, let ticket, let lane, let operation)
+        where runtime.session == id && runtime.epoch == epoch:
+            guard let transport = runtime.inference else { return }
+            let secure = IsSecureEventInputEnabled()
+            transport.handle(
+                ticket: ticket, lane: lane, command: operation, allowImages: state.usesCodexVision && !secure,
+                allowActions: runtime.command != nil && !secure
+            ) { [weak self, weak transport] part in
+                guard let self, let transport, runtime.session == id, runtime.epoch == epoch,
+                    transport === runtime.inference
+                else { return }
+                client.send(.skydive(.inferenceReply(id, epoch: epoch, ticket: ticket, part: part)))
+            }
+        case .visualDecision(let id, let epoch, let command, let ticket, let frameID, let instructions, let goal)
+        where id == runtime.session && epoch == runtime.epoch && command == runtime.command:
+            decideSkydiveVisual(
+                session: id, epoch: epoch, command: command, ticket: ticket, frameID: frameID,
+                instructions: instructions, goal: goal)
+        case .cancelVisualDecision(let id, let epoch, let ticket)
+        where id == runtime.session && epoch == runtime.epoch && ticket == runtime.visualJob?.id:
+            runtime.cancelVisual()
         case .loadGuides(let id, let epoch, let ticket, let scope)
         where runtime.session == id && runtime.epoch == epoch && state.learning.enabled:
             Task { [weak self] in
@@ -495,6 +672,7 @@ extension AppController {
             if state.restoringSpeech { skydiveAudioResumed(id, epoch: epoch) }
         case .speechBegan(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
             runtime.audioMonitor.receivedSpeechEvent()
+            if runtime.command == nil { runtime.responses?.prepare(model: state.codexSelection.model) }
             if runtime.command != nil { runtime.server.speechBegan() }
             state.speechBegan()
         case .inputSettled(let id, let command, let changed)
@@ -569,7 +747,6 @@ extension AppController {
         case .waitingForSpeech(let id, let command, let message)
         where id == runtime.session && command == runtime.command:
             let notice = L10n.text("等你继续说…", "Listening for more…")
-            if state.speaking == nil { runtime.audioMonitor.expectReply() }
             state.chat.waitingForSpeech(notice)
             runtime.live?.finish("")
             runtime.revoke()

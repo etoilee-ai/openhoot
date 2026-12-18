@@ -142,16 +142,14 @@ package final class DesktopCLITrust: Sendable {
 
     /// Recheck the path before use. Saved paths and PATH aliases into a desktop installation
     /// need the same signature verification as a directly discovered executable.
-    func verifiedIdentity(_ path: String, for id: ExecutorID, claudeRoot: URL, requireSignature: Bool = false)
-        -> VerifiedCLI?
-    {
+    func verifiedIdentity(_ path: String, for id: ExecutorID, claudeRoot: URL) -> VerifiedCLI? {
         let file = URL(fileURLWithPath: path)
         let resolved = file.resolvingSymlinksInPath()
         guard allowsAlias(file, to: resolved, for: id, claudeRoot: claudeRoot),
             let identity = CLIFileIdentity(resolved.path)
         else { return nil }
         let result: VerifiedCLI
-        if !requireSignature && !managed(resolved, for: id, claudeRoot: claudeRoot) {
+        if !managed(resolved, for: id, claudeRoot: claudeRoot) {
             result = VerifiedCLI(file: identity, signature: nil)
         } else if let cached = verified.withLock({ $0[id]?[resolved.path] }), cached.file == identity {
             result = cached
