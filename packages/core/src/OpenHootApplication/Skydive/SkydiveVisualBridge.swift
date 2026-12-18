@@ -56,9 +56,12 @@ final class SkydiveVisualBridge {
         frameID: String?, epoch: UInt64, command: UUID, fallback: @escaping SkydiveServices.ControlStream
     ) -> SkydiveServices.ControlStream {
         guard let frameID, retryAt.map({ $0 <= .now }) ?? true else { return fallback }
-        return { [self] instructions, goal, png, delta in
+        return { [self] instructions, goal, view, delta in
             try Task.checkCancellation()
             cancel()
+            // The direct socket can resolve only the latest frame ID. A visual
+            // comparison travels together on the same provider's control lane.
+            if view.before != nil { return try await fallback(instructions, goal, view, delta) }
             let ticket = UUID()
             let channel = AsyncStream<SkydiveVisualPart>.makeStream(bufferingPolicy: .bufferingOldest(256))
             let timeout = Task { [weak self] in
@@ -81,11 +84,13 @@ final class SkydiveVisualBridge {
                     received += text
                 case .completed where !received.isEmpty:
                     return received
+                case .usageLimit:
+                    throw SkydiveCodexIssue.usageLimit
                 case .unavailable where received.isEmpty:
                     // Only a failure before generation can fall back. A drag
                     // may already have run after the first complete line.
                     retryAt = .now + .seconds(30)
-                    return try await fallback(instructions, goal, png, delta)
+                    return try await fallback(instructions, goal, view, delta)
                 default:
                     throw Interrupted()
                 }

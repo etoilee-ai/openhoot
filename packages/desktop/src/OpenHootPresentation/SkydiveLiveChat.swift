@@ -23,6 +23,8 @@ package final class SkydiveLiveChat {
         @ObservationIgnored fileprivate var associated: ContinuousClock.Instant?
         package fileprivate(set) var commandID: UUID?
         package fileprivate(set) var arguments: String?
+        package fileprivate(set) var outputPreview: String?
+        package fileprivate(set) var outputSummary: String?
         package fileprivate(set) var detail: String?
         package fileprivate(set) var state: State {
             didSet { if oldValue == .running && state != .running { finish = .now } }
@@ -38,6 +40,13 @@ package final class SkydiveLiveChat {
             self.kind = kind
             self.text = text
             self.state = state
+        }
+
+        func receive(_ result: SkydiveOutcome) {
+            guard state != .cancelled else { return }
+            let output = SkydiveToolOutput(result, tool: text)
+            outputPreview = output.preview
+            outputSummary = output.summary
         }
     }
 
@@ -77,6 +86,7 @@ package final class SkydiveLiveChat {
         archive?.append(entry)
         if entries.count > 200, let oldest = entries.firstIndex(where: { $0.state != .running }) {
             let evicted = entries.remove(at: oldest)
+            evicted.outputPreview = nil
             if archive == nil, evicted.kind == .user { pendingSpeech.removeAll { $0 === evicted } }
         }
     }
@@ -192,9 +202,22 @@ package final class SkydiveLiveChat {
         row.diagnostic = path
     }
 
-    /// Background work can start before an utterance has a command ID and
-    /// outlive a foreground tool. It never owns the command's action slot.
+    /// The decision lane can run alongside the observer, but the next input
+    /// actually waits for it. Show this time in sequence, separate from key duration.
     package func parallel(_ event: SkydiveWorkActivity) {
+        if event.kind == .control {
+            switch event.state {
+            case .started:
+                guard !entries.contains(where: { $0.id == event.id }) else { return }
+                append(Entry(.step, text: event.title, state: .running, id: event.id))
+            case .ready: break
+            case .used, .discarded, .failed:
+                let state: Entry.State = event.state == .used ? .observed : event.state == .failed ? .failed : .noResult
+                let label = event.state == .failed ? L10n.text("失败", "Failed") : L10n.text("未采用", "Unused")
+                end(event.id, status: event.context ?? label, state: state, milliseconds: event.milliseconds)
+            }
+            return
+        }
         if event.state == .started {
             guard !entries.contains(where: { $0.id == event.id }) else { return }
             let row = Entry(.parallel, text: event.title, state: .running, id: event.id)
@@ -216,7 +239,10 @@ package final class SkydiveLiveChat {
             row.status = L10n.text("已就绪", "Ready")
             row.state = .completed
         case .used:
-            row.status = L10n.text("主任务已采用", "Used by main task")
+            row.status =
+                event.kind == .review && event.detail == "finding"
+                ? L10n.text("已传给决策模型", "Passed to the decision model")
+                : L10n.text("主任务已采用", "Used by main task")
             row.state = .observed
             if row.commandID == nil { row.commandID = commandID }
         case .discarded:
@@ -228,8 +254,12 @@ package final class SkydiveLiveChat {
         }
     }
 
-    package func end(_ id: UUID, status: String, failed: Bool = false, milliseconds: Int? = nil) {
-        end(id, status: status, state: failed ? .failed : .completed, milliseconds: milliseconds)
+    package func end(
+        _ id: UUID, status: String, failed: Bool = false, milliseconds: Int? = nil, outputSummary: String? = nil
+    ) {
+        end(
+            id, status: status, state: failed ? .failed : .completed, milliseconds: milliseconds,
+            outputSummary: outputSummary)
     }
 
     /// A failed turn does not retroactively change a successful tool receipt.
@@ -249,13 +279,14 @@ package final class SkydiveLiveChat {
 
     func end(
         _ id: UUID, status: String, state: Entry.State, activity: Entry.Activity? = nil,
-        diagnostic: String? = nil, milliseconds: Int?
+        diagnostic: String? = nil, milliseconds: Int?, outputSummary: String? = nil
     ) {
         guard let row = entries.last(where: { $0.id == id }), row.kind == .step, row.state == .running else { return }
         row.status = status
         row.milliseconds = milliseconds
         row.activity = activity
         row.diagnostic = diagnostic
+        row.outputSummary = outputSummary
         row.state = state
     }
 
@@ -302,7 +333,7 @@ extension SkydiveLiveChat.Entry {
             milliseconds: milliseconds, startOffsetMS: Int((start - origin) / .milliseconds(1)),
             endOffsetMS: Int(((finish ?? start) - origin) / .milliseconds(1)),
             associatedOffsetMS: associated.map { Int(($0 - origin) / .milliseconds(1)) }, commandID: commandID,
-            arguments: arguments)
+            arguments: arguments, outputSummary: outputSummary)
     }
 
     convenience init(record: SkydiveChatRecord.Row) {
@@ -321,6 +352,7 @@ extension SkydiveLiveChat.Entry {
         milliseconds = record.milliseconds
         commandID = record.commandID
         arguments = record.arguments
+        outputSummary = record.outputSummary
     }
 }
 
@@ -330,6 +362,7 @@ extension SkydiveWorkActivity {
         case .prefetch: L10n.text("预读窗口控件", "Prefetch controls")
         case .surface: L10n.text("理解当前窗口", "Interpret window")
         case .review: L10n.text("核对工作区预览", "Check workspace preview")
+        case .control: L10n.text("判断下一步", "Choose next action")
         case .prediction: L10n.text("提前规划第一步", "Predict first action")
         case .anticipation: L10n.text("预判下一步", "Anticipate next step")
         case .recovery: L10n.text("分析失败原因", "Analyze failed action")
@@ -342,8 +375,15 @@ extension SkydiveWorkActivity {
     }
 
     fileprivate var context: String? {
-        guard kind == .review else { return detail }
+        guard kind == .review || kind == .control else { return detail }
         switch detail {
+        case "timeout": return L10n.text("判断超时", "Decision timed out")
+        case "superseded": return L10n.text("画面变化，重新判断", "View changed, reassessing")
+        case "handoff": return L10n.text("交回主模型", "Returned to planner")
+        case "reassess": return L10n.text("调整策略", "Reassess strategy")
+        case "input": return L10n.text("已选定操作", "Action selected")
+        case "finding": return L10n.text("已提供新线索", "Observation passed on")
+        case "noFinding": return L10n.text("没有新线索", "No new finding")
         case "met": return L10n.text("画面符合目标", "Preview matches goal")
         case "mismatch": return L10n.text("画面与目标不符", "Preview differs from goal")
         case "unknown": return L10n.text("画面证据不足", "Inconclusive preview")

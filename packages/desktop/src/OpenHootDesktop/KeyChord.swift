@@ -81,7 +81,7 @@ struct KeyChord: Equatable, Sendable {
         }
     }
 
-    private static let modifierNames = [
+    static let modifierNames = [
         "cmd": "cmd", "command": "cmd", "shift": "shift", "option": "option", "opt": "option",
         "alt": "option",
         "ctrl": "ctrl", "control": "ctrl",

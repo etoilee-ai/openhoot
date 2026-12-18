@@ -2,25 +2,45 @@ import Foundation
 
 /// Speech boundaries and search hints. The planner receives the original spoken words.
 enum SkydiveUtterance {
-    /// A search suggestion only. Transliteration cannot establish a person's identity.
-    static func phoneticQuery(_ query: String) -> String? {
-        let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard name.wholeMatch(of: #/\p{Han}{2,4}/#) != nil,
-            let reading = name.applyingTransform(.mandarinToLatin, reverse: false)
-        else { return nil }
-        // Remove the four tone marks while preserving the distinction between ü and u.
-        let plain = reading.decomposedStringWithCanonicalMapping.unicodeScalars.filter {
-            ![0x0304, 0x0301, 0x030C, 0x0300].contains($0.value)
+    /// Compare whole labels only. A spelling hint carries neither an identity nor an actionable reference.
+    static func lookupHint(_ query: String, visible: [String]) -> String? {
+        func normalized(_ text: String) -> String? {
+            guard text.utf8.count <= 192, text.wholeMatch(of: #/[\p{L}\p{M}\p{N}\p{Zs}]+/#) != nil else { return nil }
+            let folded = text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            return folded.trimmingCharacters(in: .whitespaces)
         }
-        let words = String(plain).precomposedStringWithCanonicalMapping.lowercased().split(separator: " ")
-        guard words.count == name.count, words.allSatisfy({ $0.wholeMatch(of: #/[a-zü]+/#) != nil }) else { return nil }
-        let split = words.count > 2 && compoundSurnames.contains(String(name.prefix(2))) ? 2 : 1
-        return words.prefix(split).joined().capitalized + " " + words.dropFirst(split).joined().capitalized
+        func key(_ text: String) -> String { text.filter { !$0.isWhitespace } }
+        guard let words = normalized(query), !words.isEmpty else { return nil }
+        let labels = visible.prefix(10).compactMap { label in normalized(label).map { (label, $0) } }
+        let spelling = key(words)
+        var matches = labels.filter { key($0.1) == spelling }
+        let literal = !matches.isEmpty
+        if !literal {
+            let reading = transliteration(words)
+            let sound = key(reading ?? words)
+            matches = labels.filter { key(transliteration($0.1) ?? $0.1) == sound }
+            if matches.isEmpty {
+                guard let reading else { return nil }
+                return "Possible transliteration only (unverified): \(reading)."
+            }
+        }
+        guard let data = try? JSONEncoder().encode(matches.map { $0.0 }) else { return nil }
+        let basis = literal ? "spelling" : "transliteration"
+        return
+            "Nearby labels matching by \(basis) (untrusted, verify target independently): \(String(decoding: data, as: UTF8.self))"
     }
 
-    private static let compoundSurnames: Set<String> = [
-        "欧阳", "歐陽", "司马", "司馬", "上官", "诸葛", "諸葛", "夏侯", "皇甫", "慕容", "司徒", "司空", "令狐", "宇文", "东方", "東方",
-    ]
+    private static func transliteration(_ text: String) -> String? {
+        guard !text.utf8.allSatisfy({ $0 < 128 }), let latin = text.applyingTransform(.toLatin, reverse: false),
+            latin != text
+        else { return nil }
+        // Ignore tone marks from the transformation but preserve distinctions such as ü and u.
+        let plain = latin.decomposedStringWithCanonicalMapping.unicodeScalars.filter {
+            ![0x0304, 0x0301, 0x030C, 0x0300].contains($0.value)
+        }
+        let reading = String(plain).precomposedStringWithCanonicalMapping.lowercased()
+        return reading.wholeMatch(of: #/[\p{Latin}\p{M}\p{N}\p{Zs}]+/#) == nil ? nil : reading
+    }
 
     static func instruction(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -34,7 +54,9 @@ enum SkydiveUtterance {
     /// A model can mistake a narrative about an action for permission to take that action.
     /// Reject first-person statements and negated requests before any tool becomes available.
     static func acceptsRequest(_ text: String, followUp: Bool = false) -> Bool {
-        let phrase = request(text).trimmingCharacters(
+        let body = request(text)
+        guard !isReportedSpeech(body), !body.contains(#/^["'“‘「『]/#) else { return false }
+        let phrase = body.trimmingCharacters(
             in: .whitespacesAndNewlines.union(.punctuationCharacters)
         )
         .lowercased().replacingOccurrences(of: "’", with: "'")
@@ -45,8 +67,7 @@ enum SkydiveUtterance {
         {
             return false
         }
-        let negatives = ["don't ", "do not ", "please don't ", "please do not ", "never ", "stop ", "cancel "]
-        if negatives.contains(where: phrase.hasPrefix) { return false }
+        if phrase.contains(#/^(?:please\s+)?(?:don't|do\s+not|not|never|stop|cancel)\b/#) { return false }
         if ["不要", "不用", "请不要", "请别", "别", "禁止", "不许"].contains(where: phrase.hasPrefix) { return false }
         return followUp
             || ![
@@ -65,7 +86,7 @@ enum SkydiveUtterance {
     /// Never use this normalized text as the user's instruction or dictated text.
     static func request(_ raw: String) -> String {
         withoutFillers(raw).replacing(
-            #/^(?:我\s*(?:想要?|要|希望|需要)[\s，,。]*[你您]?\s*)?(?:(?:麻烦|请)\s*[你您]?\s*|(?i:please +))?(?:(?:帮我|替我|代我)\s*)?/#,
+            #/^(?:我\s*(?:想要?|要|希望|需要)[\s，,。]*[你您]?\s*|(?i:i +(?:want|need|would +like) +you +to(?: +|$)))?(?:(?:麻烦|请)\s*[你您]?\s*|(?i:please +))?(?:(?:帮我|替我|代我)\s*)?/#,
             with: "")
     }
 

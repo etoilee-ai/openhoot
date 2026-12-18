@@ -54,7 +54,10 @@ package final class SkydiveChatHistory {
     package private(set) var error: String?
     @ObservationIgnored private var defaults: UserDefaults?
     @ObservationIgnored private var storage: (save: Save, load: Load, delete: Delete)?
-    @ObservationIgnored private var current: (id: UUID, start: Date, selection: SkydiveCodexSelection)?
+    @ObservationIgnored private var current:
+        (
+            id: UUID, start: Date, provider: SkydiveChatRecord.Provider, selection: SkydiveCodexSelection
+        )?
     @ObservationIgnored private var unsaved = [SkydiveChatRecord]()
     private let queue = DispatchQueue(label: "OpenHoot.SkydiveChatHistory", qos: .utility)
 
@@ -75,9 +78,11 @@ package final class SkydiveChatHistory {
         if !enabled { current = nil }
     }
 
-    func begin(_ id: UUID, selection: SkydiveCodexSelection, chat: SkydiveLiveChat) {
+    func begin(
+        _ id: UUID, provider: SkydiveChatRecord.Provider, selection: SkydiveCodexSelection, chat: SkydiveLiveChat
+    ) {
         guard savingEnabled, storage != nil else { return }
-        current = (id, .now, selection)
+        current = (id, .now, provider, selection)
         chat.startArchive()
     }
 
@@ -87,7 +92,8 @@ package final class SkydiveChatHistory {
         let rows = chat.finishArchive()
         guard !rows.isEmpty else { return }
         let record = SkydiveChatRecord(
-            id: current.id, startedAt: current.start, endedAt: .now, model: current.selection.model,
+            id: current.id, startedAt: current.start, endedAt: .now, provider: current.provider,
+            model: current.selection.model,
             effort: current.selection.effort.rawValue, fast: current.selection.fast, entries: rows)
         queue.async { [weak self] in
             do {
@@ -161,10 +167,10 @@ package final class SkydiveChatHistory {
         func matches(_ value: String?) -> Bool { value?.localizedStandardContains(term) == true }
         return records.filter { record in
             guard cases.includes(record.id, filter: filter) else { return false }
-            return term.isEmpty || matches(record.model) || matches(record.effort)
+            return term.isEmpty || matches(record.provider?.rawValue) || matches(record.model) || matches(record.effort)
                 || record.entries.contains {
                     matches($0.text) || matches($0.status) || matches($0.detail) || matches($0.diagnostic)
-                        || matches($0.arguments)
+                        || matches($0.arguments) || matches($0.outputSummary)
                 }
         }
     }

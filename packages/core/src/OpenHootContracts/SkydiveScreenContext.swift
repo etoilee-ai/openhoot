@@ -6,6 +6,8 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
     package let app: String
     package let bundle: String?
     package let appVersion: String?
+    /// Signed app metadata, independent of site identity and local learning.
+    package let isBrowser: Bool?
     package let title: String?
     package let focus: String?
     package let controls: [String]
@@ -46,7 +48,8 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
         guard knowledge != nil else { return self }
         return Self(
             id: id, app: app, bundle: bundle, title: title, focus: focus, controls: controls,
-            controlRoles: controlRoles, controlCenters: controlCenters, change: change, appVersion: appVersion)
+            controlRoles: controlRoles, controlCenters: controlCenters, change: change, appVersion: appVersion,
+            isBrowser: isBrowser)
     }
 
     /// A pixel delta supersedes visual evidence independently of AX controls.
@@ -84,12 +87,13 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
     package init(
         id: UUID, app: String, bundle: String? = nil, title: String? = nil, focus: String? = nil,
         controls: [String] = [], controlRoles: [String]? = nil, controlCenters: [String?]? = nil, change: Change? = nil,
-        appVersion: String? = nil,
+        appVersion: String? = nil, isBrowser: Bool? = nil,
         knowledge: SkydiveSurfaceInfo? = nil
     ) {
         self.id = id
         self.app = String(app.prefix(72))
         self.bundle = bundle.map { String($0.prefix(128)) }
+        self.isBrowser = isBrowser
         self.appVersion = appVersion.flatMap { (1...64).contains($0.utf8.count) ? $0 : nil }
         self.title = title.map { String($0.prefix(96)) }
         self.focus = focus.map { String($0.prefix(96)) }

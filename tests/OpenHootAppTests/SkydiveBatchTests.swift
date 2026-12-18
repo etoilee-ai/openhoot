@@ -39,6 +39,27 @@ struct SkydiveBatchTests {
         return body
     }
 
+    @Test func batchedKeycapsReflectOnlyDeliveredPressesFromMatchingCommandArguments() throws {
+        let commands = """
+            [{"command":"press","args":{"combo":"cmd+f"}},
+             {"command":"type","args":{"text":"private"}},
+             {"command":"press","args":{"combo":"1"}},
+             {"command":"press","args":{"combo":"return"}},
+             {"command":"press","args":{"combo":"escape"}}]
+            """
+        let body = receipt(
+            [
+                step(0, "press", delivery: "delivered_verified", data: ["combo": "private"]),
+                step(1, "type", delivery: "delivered_unverified"),
+                step(2, "press", delivery: "delivered_unverified"),
+                step(3, "press", delivery: "not_delivered", error: "STALE_REF"),
+                step(4, "press", delivery: "not_delivered", error: "SKIPPED", skipped: true),
+            ], stop: "stop_on_error")
+        let reply = try SkydiveDesktopServer.batchResult(body, commands: commands)
+        #expect(reply.keyEvents.map(\.keys) == [["⌘", "F"], ["1"]])
+        #expect(try SkydiveDesktopServer.batchResult(body, commands: "[]").keyEvents.isEmpty)
+    }
+
     @Test func completedBatchPreservesTheLeastCertainDelivery() throws {
         let action = step(0, "click", delivery: "delivered_verified")
         let wait = step(1, "wait", data: ["found": true])

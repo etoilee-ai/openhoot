@@ -90,6 +90,7 @@ struct SkydiveProgress {
 
     mutating func acceptedCorrection() {
         pendingCorrection = true
+        recentViews = ViewHistory()
         unsupported.removeAll()
         inspectionFocus = nil
         reviewPending = false
@@ -191,14 +192,33 @@ struct SkydiveProgress {
         if let missingAction { self.missingAction = missingAction == .reviewing ? nil : .observed }
     }
 
+    // A panel can legitimately close. Recognize an already-seen transition
+    // rather than assuming every return to a prior view indicates a loop.
+    struct ViewHistory {
+        private var recent = [Int]()
+        var repeatedTransition: Bool {
+            guard recent.count >= 4 else { return false }
+            return recent.dropLast(2).contains(recent.suffix(2))
+        }
+
+        @discardableResult
+        mutating func record(_ fingerprint: Int) -> Bool {
+            guard recent.last != fingerprint else { return true }
+            recent.append(fingerprint)
+            if recent.count > 8 { recent.removeFirst() }
+            return false
+        }
+    }
+
+    private var recentViews = ViewHistory()
+    var repeatedTransition: Bool { recentViews.repeatedTransition }
+
     /// Mid-action images are useful for targeting but cannot establish the final state.
-    private var previousPreview: Int?
     mutating func recordPreview(_ fingerprint: Int, canReview: Bool) -> Bool {
         guard canReview else { return false }
         if receipts.insert(fingerprint).inserted { reviewPending = false }
         observedResult()
-        defer { previousPreview = fingerprint }
-        return previousPreview == fingerprint
+        return recentViews.record(fingerprint)
     }
 
     private var mutations = Set<Data>()

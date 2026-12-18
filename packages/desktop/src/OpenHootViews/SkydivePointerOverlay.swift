@@ -10,6 +10,7 @@ import SwiftUI
 package final class SkydivePointerOverlay {
     private var panels = [CGRect: SkydivePointerPanel]()
     private var motion = SkydivePointerMotion()
+    private let keyboard = SkydiveKeyOverlay()
     private var dismissal: Task<Void, Never>?
     private var playback = SkydivePointerPlayback()
     private var resume: Task<Void, Never>?
@@ -18,6 +19,10 @@ package final class SkydivePointerOverlay {
 
     package func show(_ event: SkydivePointerEvent) {
         guard event.kind != .hidden else { return hide() }
+        if event.kind == .key || event.kind == .typing {
+            keyboard.show(event)
+            if event.kind == .key { return }
+        }
         guard playback.enqueue(event, located: motion.located) else { return }
         dismissal?.cancel()
         // Sample before the headed command can move the macOS pointer. Build panels only
@@ -50,7 +55,7 @@ package final class SkydivePointerOverlay {
                 for panel in panels.values { panel.dismiss(at: now + hold, duration: fade) }
                 dismissal = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(hold + fade)) } catch { return }
-                    self?.hide()
+                    self?.hidePointer()
                 }
             } else {
                 render(event, at: now, mouse: mouse)
@@ -60,14 +65,14 @@ package final class SkydivePointerOverlay {
 
     private func render(_ event: SkydivePointerEvent, at now: CFTimeInterval, mouse: CGPoint) {
         let screens = NSScreen.screens
-        guard let top = screens.first?.frame.maxY else { return hide() }
+        guard let top = screens.first?.frame.maxY else { return hidePointer() }
         let displays = screens.map { SkydivePointerMotion.quartz($0.frame, top: top) }
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard
             let index = motion.update(
                 event, at: now, displays: displays, mouse: CGPoint(x: mouse.x, y: top - mouse.y), reduced: reduced)
-        else { return hide() }
-        guard motion.located else { return hide() }
+        else { return hidePointer() }
+        guard motion.located else { return hidePointer() }
         let travel = motion.segment.insetBy(dx: -32, dy: -32)
         for (frame, panel) in panels where !displays.contains(frame) || (!travel.intersects(frame) && !panel.rippling) {
             panel.orderOut(nil)
@@ -94,6 +99,11 @@ package final class SkydivePointerOverlay {
     }
 
     package func hide() {
+        keyboard.hide()
+        hidePointer()
+    }
+
+    private func hidePointer() {
         dismissal?.cancel()
         dismissal = nil
         resume?.cancel()
@@ -202,9 +212,13 @@ struct SkydivePointerMotion {
         return index
     }
 
-    /// Mirror the arrow only at the display edges so the hotspot stays visible.
+    /// Face into the display so both the arrow and its identity fit beside the hotspot.
+    static let labelFrame = CGRect(x: 17, y: 21, width: 66, height: 19)
+
     func orientation(in display: CGRect) -> CGAffineTransform {
-        CGAffineTransform(scaleX: to.x + 25 > display.maxX ? -1 : 1, y: to.y + 25 > display.maxY ? -1 : 1)
+        CGAffineTransform(
+            scaleX: to.x + Self.labelFrame.maxX + 3 > display.maxX ? -1 : 1,
+            y: to.y + Self.labelFrame.maxY + 3 > display.maxY ? -1 : 1)
     }
 }
 
@@ -213,16 +227,10 @@ private final class PointerSurface: NSView {
 }
 
 @MainActor
-final class SkydivePointerPanel: NSPanel, SkydivePointerFeedbackPanel {
+class SkydiveFeedbackPanel: NSPanel, SkydivePointerFeedbackPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
-
-    private let canvas = CALayer()
-    private let cursor = CALayer()
-    private let arrow = CALayer()
-    private var rings = [CAShapeLayer]()
-    var rippling: Bool { rings.contains { $0.animation(forKey: "ripple") != nil } }
 
     init(frame: CGRect) {
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -237,17 +245,63 @@ final class SkydivePointerPanel: NSPanel, SkydivePointerFeedbackPanel {
         animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         setAccessibilityElement(false)
+    }
+}
+
+@MainActor
+final class SkydivePointerPanel: SkydiveFeedbackPanel {
+    private let canvas = CALayer()
+    private let cursor = CALayer()
+    private let arrow = CALayer()
+    private var rings = [CAShapeLayer]()
+    var rippling: Bool { rings.contains { $0.animation(forKey: "ripple") != nil } }
+
+    private let label = CAGradientLayer()
+    private let trail = CAShapeLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         let view = PointerSurface(frame: CGRect(origin: .zero, size: frame.size))
         view.wantsLayer = true
         contentView = view
         view.layer?.addSublayer(canvas)
         canvas.frame = view.bounds
+        trail.name = "trail"
+        trail.strokeColor = NSColor(OpenHootTint.mix(0.4)).withAlphaComponent(0.42).cgColor
+        trail.lineWidth = 3
+        trail.lineCap = .round
+        trail.strokeStart = 1
+        canvas.addSublayer(trail)
         canvas.addSublayer(cursor)
         cursor.addSublayer(arrow)
         canvas.name = "overlay"
         cursor.name = "position"
         arrow.name = "arrow"
         buildArrow()
+        buildLabel()
+    }
+
+    private func buildLabel() {
+        label.name = "identity"
+        label.frame = SkydivePointerMotion.labelFrame
+        label.colors = [OpenHootTint.start, OpenHootTint.end].map { NSColor($0.mix(with: .black, by: 0.25)).cgColor }
+        label.startPoint = CGPoint(x: 0, y: 0.5)
+        label.endPoint = CGPoint(x: 1, y: 0.5)
+        label.cornerRadius = label.bounds.height / 2
+        label.shadowColor = NSColor.black.cgColor
+        label.shadowOpacity = 0.2
+        label.shadowRadius = 2
+        label.shadowOffset = CGSize(width: 0, height: 1)
+        let text = CATextLayer()
+        text.string = "OpenHoot"
+        text.foregroundColor = NSColor.white.cgColor
+        text.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        text.fontSize = 10.5
+        text.contentsScale = max(2, backingScaleFactor)
+        text.alignmentMode = .center
+        text.frame = label.bounds.insetBy(dx: 0, dy: 2.5)
+        label.addSublayer(text)
+        cursor.addSublayer(label)
     }
 
     private func availableRing() -> CAShapeLayer {
@@ -310,11 +364,17 @@ final class SkydivePointerPanel: NSPanel, SkydivePointerFeedbackPanel {
             move.fillMode = .backwards
             move.timingFunction = CAMediaTimingFunction(controlPoints: 1 / 3, motion.retargeting ? 2 / 3 : 0, 2 / 3, 1)
             cursor.add(move, forKey: "move")
+            drawTrail(from: local(motion.from), to: local(motion.to), matching: move)
         } else {
             cursor.removeAnimation(forKey: "move")
+            trail.removeAllAnimations()
         }
         arrow.isHidden = !motion.located
-        cursor.setAffineTransform(motion.orientation(in: display))
+        label.isHidden = !motion.located
+        let facing = motion.orientation(in: display)
+        cursor.setAffineTransform(facing)
+        // Counter the parent's reflection around the label's center to keep the text upright.
+        label.setAffineTransform(facing)
         if reduced || !motion.located {
             for ring in rings { ring.removeAllAnimations() }
             arrow.removeAllAnimations()
@@ -330,6 +390,26 @@ final class SkydivePointerPanel: NSPanel, SkydivePointerFeedbackPanel {
             pulse.repeatCount = 2
             pulse.beginTime = max(now, motion.arrival)
             arrow.add(pulse, forKey: "typing")
+        }
+    }
+
+    /// The stroke follows the compositor's exact flight and retracts behind it without a display timer.
+    private func drawTrail(from start: CGPoint, to end: CGPoint, matching move: CABasicAnimation) {
+        let path = CGMutablePath()
+        path.move(to: start)
+        path.addLine(to: end)
+        trail.path = path
+        let distance = hypot(end.x - start.x, end.y - start.y)
+        let lag = min(0.035, move.duration * 62 / max(1, distance))
+        for key in ["strokeStart", "strokeEnd"] {
+            let progress = CABasicAnimation(keyPath: key)
+            progress.fromValue = 0
+            progress.toValue = 1
+            progress.fillMode = .backwards
+            progress.duration = move.duration
+            progress.beginTime = move.beginTime + (key == "strokeStart" ? lag : 0)
+            progress.timingFunction = move.timingFunction
+            trail.add(progress, forKey: key)
         }
     }
 

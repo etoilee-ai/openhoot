@@ -1,3 +1,4 @@
+import OpenHootContracts
 import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
@@ -12,7 +13,8 @@ extension SkydivePresentation {
         case .click: actionLabel = L10n.text("正在点按", "Clicking")
         case .typing: actionLabel = L10n.text("正在输入", "Typing")
         case .scroll: actionLabel = L10n.text("正在滚动", "Scrolling")
-        case .key: actionLabel = L10n.text("正在按键", "Pressing a key")
+        case .key:
+            if operation != SkydiveKeyHold.name { actionLabel = L10n.text("正在按键", "Pressing a key") }
         case .working:
             if actionLabel == nil && operation == nil { actionLabel = L10n.text("正在处理", "Working") }
         case .success, .failure, .hidden: break
@@ -22,13 +24,13 @@ extension SkydivePresentation {
 
 /// A draft takes the task's place while the activity below it keeps updating.
 struct SkydiveStatusLine {
-    enum Source { case status, speech, transcript, thinking, reply }
+    enum Source { case status, speech, transcript, thinking, progress, reply }
     let text: String
     var source: Source = .status
     var failed = false
     var speaking: Bool { source == .speech }
     var thinking: Bool { source == .thinking }
-    var followsLatest: Bool { source != .status }
+    var followsLatest: Bool { source != .status && source != .progress }
 
     @MainActor static func current(_ session: SkydivePresentation, belowTask: Bool = false) -> Self? {
         guard let line = belowTask ? session.activityLine : session.line else { return nil }
@@ -43,6 +45,7 @@ struct SkydiveStatusLine {
             return Self(text: speech.text, source: .transcript)
         }
         if session.isThinking { return Self(text: line, source: .thinking) }
+        if session.stage != nil { return Self(text: line, source: .progress) }
         return Self(text: line, source: session.streamedCaption == nil ? .status : .reply)
     }
 
@@ -83,8 +86,8 @@ struct SkydiveStatusOverlay: View {
 
     private func activity(_ line: SkydiveStatusLine, belowTask: Bool) -> some View {
         HStack(spacing: 5) {
-            if line.thinking {
-                Image(systemName: "brain")
+            if line.thinking || line.source == .progress {
+                Image(systemName: line.thinking ? "brain" : "scope")
                     .font(.system(size: 11, weight: .medium))
                     .fixedSize()
             }
@@ -99,7 +102,9 @@ struct SkydiveStatusOverlay: View {
         .accessibilityValue(
             line.thinking
                 ? L10n.text("正在思考", "Thinking")
-                : line.speaking ? SkydivePresentation.Phase.listening.title : session.phase.title
+                : line.source == .progress
+                    ? L10n.text("阶段目标", "Current objective")
+                    : line.speaking ? SkydivePresentation.Phase.listening.title : session.phaseTitle
         )
         .accessibilityIdentifier("skydive.overlay.caption")
     }

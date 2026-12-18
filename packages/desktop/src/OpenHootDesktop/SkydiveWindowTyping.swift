@@ -29,19 +29,23 @@ struct SkydiveWindowTyping {
         // Identical text in a neighbouring column or a second nearby row
         // cannot establish which control is about to receive the key.
         var found = false
-        for label in visible.labels where label.text == text {
+        for label in visible.labels where label.text.first == text.first {
+            // Vision can segment one line into adjacent runs. Never infer
+            // missing characters, cross lines or accept existing fragments.
+            guard let line = Self.joined(text, from: label, in: visible) else { continue }
             let tolerance = max(16, label.rect.height)
-            if !label.rect.insetBy(dx: -tolerance, dy: -tolerance).contains(position) {
+            if label.text != text || !line.insetBy(dx: -tolerance, dy: -tolerance).contains(position) {
                 // A click in an empty multiline field need not be at its text origin.
                 // Require the exact line and changes across its width since insertion.
                 let extent = min(96, tolerance * 5)
-                guard label.rect.insetBy(dx: -extent, dy: -extent).contains(position),
-                    let beforeInsertion, beforeInsertion.window == window,
-                    after?.spansNewText(
-                        from: beforeInsertion,
-                        in: label.rect.offsetBy(
-                            dx: window.bounds.minX, dy: window.bounds.minY)) == true
-                else { continue }
+                let rect = line.offsetBy(dx: window.bounds.minX, dy: window.bounds.minY)
+                guard let beforeInsertion, beforeInsertion.window == window, let after else { continue }
+                if line.insetBy(dx: -extent, dy: -extent).contains(position) {
+                    guard after.spansNewText(from: beforeInsertion, in: rect) else { continue }
+                } else {
+                    let click = CGPoint(x: position.x + window.bounds.minX, y: position.y + window.bounds.minY)
+                    guard after.sharesEmptyRegion(from: beforeInsertion, line: rect, click: click) else { continue }
+                }
             }
             guard !found else { return false }
             found = true
@@ -49,28 +53,50 @@ struct SkydiveWindowTyping {
         return found
     }
 
-    /// The model requested a single unmodified key separately. Only a certified
-    /// preflight rejection, a still-current window and visible text qualify.
-    func submit(_ fields: [String: Any], text: String, live: SkydiveLiveObserver, valid: () -> Bool) async -> Bool {
+    private static func joined(
+        _ text: String, from first: SkydiveWindowText.Label, in visible: SkydiveWindowText
+    ) -> CGRect? {
+        guard !first.text.isEmpty else { return nil }
+        let peers = visible.labels.filter {
+            $0.rect != first.rect && abs($0.rect.midY - first.rect.midY) < min(first.rect.height, $0.rect.height) / 3
+        }.sorted { $0.rect.minX < $1.rect.minX }
+        var word = first.text
+        var box = first.rect
+        for run in peers {
+            let gap = min(first.rect.height, run.rect.height) / 2
+            if run.rect.maxX < first.rect.minX - gap { continue }
+            if run.rect.minX > box.maxX + gap { break }
+            guard run.rect.minX >= box.maxX, !run.text.isEmpty else { return nil }
+            // At a tight OCR run boundary only, Vision can pad either run
+            // with a space. Never strip punctuation or spaces inside a run.
+            if !text.hasPrefix(word + run.text), !text.contains(" ") {
+                if word.last == " " { word.removeLast() }
+                word += run.text.first == " " ? String(run.text.dropFirst()) : run.text
+            } else {
+                word += run.text
+            }
+            guard text.hasPrefix(word) else { return nil }
+            box = box.union(run.rect)
+        }
+        return word == text ? box : nil
+    }
+
+    enum Verification {
+        case matched, changed, unreadable, mismatch
+    }
+
+    /// A verification must use a new observation of the original editor.
+    func verify(_ text: String, live: SkydiveLiveObserver, valid: () -> Bool) async -> Verification {
         let id = "w-\(window.id)"
-        guard Set(fields.keys).isSubset(of: ["app", "window_id", "combo"]),
-            let combo = fields["combo"] as? String, ["enter", "return"].contains(combo.lowercased()),
-            valid(), current(id), let layers = SkydiveWindowOverlay.current(in: window),
-            case .localText(let frame, let evidence?) = await live.screenshot(in: window, textOnly: true),
+        guard valid(), current(id), let layers = SkydiveWindowOverlay.current(in: window) else { return .changed }
+        guard case .localText(let frame, let evidence?) = await live.screenshot(in: window, textOnly: true),
             frame.capturedAt > clicked
-        else { return false }
+        else {
+            return current(id) && valid() && SkydiveWindowOverlay.current(in: window) == layers ? .unreadable : .changed
+        }
         let after = beforeInsertion == nil ? nil : await SkydiveLiveObserver.InputBaseline.measure(frame)
-        guard contains(text, in: evidence, after: after), current(id), valid(),
-            SkydiveWindowOverlay.current(in: window) == layers,
-            let source = CGEventSource(stateID: .privateState), CGPreflightPostEventAccess(),
-            let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: true),
-            let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: false)
-        else { return false }
-        down.flags = []
-        up.flags = []
-        down.postToPid(window.pid)
-        up.postToPid(window.pid)
-        return true
+        guard current(id), valid(), SkydiveWindowOverlay.current(in: window) == layers else { return .changed }
+        return contains(text, in: evidence, after: after) ? .matched : .mismatch
     }
 
     func matches(_ id: String, front: SkydiveLiveFrames.Window?, now: ContinuousClock.Instant, idle: Double) -> Bool {
@@ -79,13 +105,14 @@ struct SkydiveWindowTyping {
             && idle >= age / .seconds(1)
     }
 
-    private func current(_ id: String) -> Bool {
+    func current(_ id: String) -> Bool {
         guard !Task.isCancelled, !IsSecureEventInputEnabled(), AXIsProcessTrusted(),
             SkydiveLiveFrames.focusedWindowBounds(pid: window.pid) == window.bounds
         else { return false }
+        let front = SkydiveLiveFrames.front()
         let events: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
         let idle = events.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
-        return matches(id, front: SkydiveLiveFrames.front(), now: .now, idle: idle)
+        return matches(id, front: front, now: .now, idle: idle)
     }
 
     func insert(_ text: String, id: String, valid: () -> Bool) async -> SkydiveOutcome {

@@ -688,8 +688,9 @@ struct SkydiveMCPClientTests {
         var progress = [String]()
         client.willCall = { name, _ in
             progress.append(name)
-            return { ok, ms in
+            return { ok, ms, summary in
                 #expect(ms >= 0)
+                #expect(!summary.isEmpty)
                 progress.append(ok ? "returned" : "failed")
             }
         }
@@ -734,7 +735,7 @@ struct SkydiveMCPClientTests {
         var calls = [String]()
         server.client.willCall = { name, _ in
             calls.append(name)
-            return { _, _ in }
+            return nil
         }
         defer { server.client.willCall = nil }
         let start = try action("desktop_session_start", ["no_trace": false])

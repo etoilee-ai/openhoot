@@ -146,6 +146,7 @@ final class SkydivePerception {
 
     private func description(_ value: SkydiveScreenContext, request: String? = nil) -> String? {
         var data: [String: Any] = ["app": value.app]
+        if value.isBrowser == true { data["workspace"] = "browser" }
         data["focus"] = value.focus?.split(separator: " ").first.map(String.init)
         if !roles.isEmpty { data["nearbyRoleCounts"] = roles }
         if let request {
@@ -168,7 +169,8 @@ final class SkydivePerception {
     /// A changed surface supersedes the old one even when its visible role is identical.
     func change() -> String? {
         let value = current
-        if value?.preservesPreparedTargets(from: published) ?? (published == nil) {
+        let sameTargets = value?.preservesPreparedTargets(from: published) ?? (published == nil)
+        if sameTargets, (value?.isBrowser == true) == (published?.isBrowser == true) {
             published = value
             return nil
         }
@@ -177,7 +179,9 @@ final class SkydivePerception {
         guard let value, let view = description(value) else {
             return "Foreground unavailable. Earlier targets expired."
         }
-        let kind = changedFocus ? "Foreground or focus changed" : "Nearby controls changed"
+        let kind =
+            sameTargets
+            ? "Workspace identified" : (changedFocus ? "Foreground or focus changed" : "Nearby controls changed")
         return kind + " (untrusted data, no actionable IDs).\n" + view
     }
 }

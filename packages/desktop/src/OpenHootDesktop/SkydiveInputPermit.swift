@@ -8,35 +8,44 @@ package final class SkydiveInputPermit {
     struct Withdrawn: Error {}
     private let open = Mutex(true)
     private var pending: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
-    private var keyUp: (@MainActor () -> Void)?
+    private var keyUp: (@MainActor (_ speechBegan: Bool) -> Void)?
+    private weak var speechSuccessor: SkydiveInputPermit?
 
     nonisolated var allowsInput: Bool { open.withLock { $0 } }
 
     func hold() {
         guard allowsInput else { return }
         open.withLock { $0 = false }
-        releaseKeys()
+        releaseKeys(speechBegan: true)
         pending = AsyncStream.makeStream()
     }
 
-    func resolve(unchanged: Bool) {
+    func resolve(unchanged: Bool, successor: SkydiveInputPermit? = nil) {
         if !unchanged || pending != nil { open.withLock { $0 = unchanged } }
+        if !unchanged, pending != nil { speechSuccessor = successor }
         if !unchanged { releaseKeys() }
         pending?.continuation.finish()
         pending = nil
     }
 
     /// Revoke a hold synchronously, before the next turn can press the same key.
-    func armKeyRelease(_ release: @escaping @MainActor () -> Void) -> Bool {
+    func armKeyRelease(_ release: @escaping @MainActor (_ speechBegan: Bool) -> Void) -> Bool {
         guard allowsInput, keyUp == nil else { return false }
         keyUp = release
         return true
     }
 
-    func releaseKeys() {
+    func releaseKeys(speechBegan: Bool = false) {
         let release = keyUp
         keyUp = nil
-        release?()
+        release?(speechBegan)
+    }
+
+    /// A speech correction can retire this writer while its key-up receipt
+    /// is in flight. Only that receipt can transfer to the replacement.
+    func acceptsKeyRelease(current: SkydiveInputPermit, isCurrent: Bool, speechBegan: Bool) -> Bool {
+        if self === current { return isCurrent && (allowsInput || (speechBegan && pending != nil)) }
+        return speechBegan && speechSuccessor === current
     }
 
     /// There is one foreground writer. Observations never wait on speech.
@@ -54,11 +63,18 @@ extension SkydiveDesktopServer {
     }
 
     package func inputSettled(changed: Bool) {
-        input.resolve(unchanged: !changed)
         if changed {
-            resetInputFeedback()
-            client.cancelBatch(ownedBy: input)
-            input = SkydiveInputPermit()
+            replaceInput(afterSpeech: true)
+        } else {
+            input.resolve(unchanged: true)
         }
+    }
+
+    func replaceInput(afterSpeech: Bool) {
+        let next = SkydiveInputPermit()
+        input.resolve(unchanged: false, successor: afterSpeech ? next : nil)
+        resetInputFeedback()
+        client.cancelBatch(ownedBy: input)
+        input = next
     }
 }

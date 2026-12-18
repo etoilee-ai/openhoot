@@ -1,3 +1,5 @@
+import ApplicationServices
+import Carbon.HIToolbox
 import CoreFoundation
 import Foundation
 import OpenHootContracts
@@ -26,11 +28,18 @@ package final class SkydiveInferenceTransport {
     private var closed = false
     private var visual = SkydiveResponsesSocket.Stream()
 
-    package static var usesOpenRouter: Bool { AppPreferences.skydiveOpenRouterLimit != nil }
-
-    package convenience init(selection: SkydiveCodexSelection, plan: ChatGPTPlan = .shared) {
+    package static var usesOpenRouter: Bool {
         #if DEBUG
-            if Self.usesOpenRouter {
+            SkydiveRouterAccount.shared.configured
+        #else
+            false
+        #endif
+    }
+
+    package convenience init(selection: SkydiveCodexSelection, plan: ChatGPTPlan = .shared, useOpenRouter: Bool? = nil)
+    {
+        #if DEBUG
+            if useOpenRouter ?? Self.usesOpenRouter, SkydiveRouterAccount.shared.available {
                 self.init(
                     selection: selection, makeLane: { SkydiveRouterLane($0, account: .shared) },
                     run: { try await SkydiveShell().run($0) }, availableEfforts: { [.none] })
@@ -70,8 +79,13 @@ package final class SkydiveInferenceTransport {
         for socket in sockets.values { socket.close(connection: nil) }
     }
 
+    package static func motionAccess() -> Bool {
+        !IsSecureEventInputEnabled() && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
+    }
+
     package func handle(
         ticket: UUID, lane: SkydiveLane, command: SkydiveWireCommand, allowImages: Bool, allowActions: Bool,
+        allowMotion: @escaping @MainActor () -> Bool = { SkydiveInferenceTransport.motionAccess() },
         reply: @escaping @MainActor (SkydiveWireReply) -> Void
     ) {
         guard !closed, jobs[ticket] == nil, let socket = sockets[lane] else { return reply(.failed(.isolation)) }
@@ -94,7 +108,10 @@ package final class SkydiveInferenceTransport {
                 case .open:
                     response = .opened(try await socket.prepare(model: selection.model))
                 case .send(let id, let data):
-                    let payload = try checked(data, lane: lane, allowImages: allowImages, allowActions: allowActions)
+                    let payload = try await checked(
+                        data, lane: lane, allowImages: allowImages, allowActions: allowActions, allowMotion: allowMotion
+                    )
+                    try Task.checkCancellation()
                     try await socket.send(payload, connection: id)
                     response = .done
                 case .read(let id):
@@ -173,9 +190,11 @@ package final class SkydiveInferenceTransport {
         }
     }
 
-    private func checked(_ data: Data, lane: SkydiveLane, allowImages: Bool, allowActions: Bool) throws -> Data {
+    private func checked(
+        _ data: Data, lane: SkydiveLane, allowImages: Bool, allowActions: Bool, allowMotion: @MainActor () -> Bool
+    ) async throws -> Data {
         guard data.count <= 12 * 1024 * 1024, var body = (try? JSONSerialization.jsonObject(with: data)) as? Object,
-            Self.validInput(body["input"], images: allowImages, lookup: lane == .main && allowActions)
+            Self.validInput(body["input"], images: allowImages)
         else { throw SkydiveCodexIssue.isolation }
         switch body["type"] as? String {
         case "response.create":
@@ -188,11 +207,23 @@ package final class SkydiveInferenceTransport {
             } else if lane == .main && !allowActions {
                 throw SkydiveCodexIssue.isolation
             }
+            var adjusted = false
             if lane != .main, var reasoning = body["reasoning"] as? Object,
                 reasoning["effort"] as? String == "none", auxiliaryEffort != .none
             {
                 reasoning["effort"] = auxiliaryEffort.rawValue
                 body["reasoning"] = reasoning
+                adjusted = true
+            }
+            if lane == .control, allowImages, let pair = SkydiveMotionImages(body["input"]) {
+                guard allowMotion() else { throw SkydiveCodexIssue.isolation }
+                body["input"] = try await pair.messages()
+                try Task.checkCancellation()
+                // The command or sharing grant can change while ImageIO runs off the main actor.
+                guard allowMotion() else { throw SkydiveCodexIssue.isolation }
+                adjusted = true
+            }
+            if adjusted {
                 return try JSONSerialization.data(
                     withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
             }
@@ -213,13 +244,6 @@ package final class SkydiveInferenceTransport {
     private static func allowed(_ tool: Object, lane: SkydiveLane) -> Bool {
         switch tool["type"] as? String {
         case "web_search": return lane == .main
-        case "tool_search":
-            guard lane == .main, tool["execution"] as? String == "client",
-                let params = tool["parameters"] as? Object, let properties = params["properties"] as? Object,
-                let names = properties["names"] as? Object, let items = names["items"] as? Object,
-                let options = items["enum"] as? [String], !options.isEmpty
-            else { return false }
-            return options.allSatisfy(SkydiveAction.isDesktopTool)
         case "namespace":
             guard lane == .main || lane == .prediction, tool["name"] as? String == "desktop",
                 let functions = tool["tools"] as? [Object]
@@ -234,21 +258,10 @@ package final class SkydiveInferenceTransport {
     }
 
     /// Workspace images may occur inside both message content and tool outputs.
-    private static func validInput(_ value: Any?, images: Bool, lookup: Bool = false) -> Bool {
-        if let array = value as? [Any] { return array.allSatisfy { validInput($0, images: images, lookup: lookup) } }
+    private static func validInput(_ value: Any?, images: Bool) -> Bool {
+        if let array = value as? [Any] { return array.allSatisfy { validInput($0, images: images) } }
         guard let object = value as? Object else { return value is String }
-        if object["type"] as? String == "tool_search_output" {
-            guard lookup, object["execution"] as? String == "client", object["status"] as? String == "completed",
-                let tools = object["tools"] as? [Object], object["image_url"] == nil
-            else { return false }
-            guard
-                tools.allSatisfy({ tool in
-                    guard tool["type"] as? String == "function", let name = tool["name"] as? String
-                    else { return false }
-                    return SkydiveAction.isDesktopTool(name)
-                })
-            else { return false }
-        }
+        guard object["type"] as? String != "tool_search_output" else { return false }
         if object["type"] as? String == "input_image" || object["image_url"] != nil {
             guard images, object["type"] as? String == "input_image", let url = object["image_url"] as? String,
                 url.hasPrefix("data:image/png;base64,iVBORw0KGgo"), object["file_id"] == nil

@@ -201,7 +201,7 @@ package struct SkydiveMCPCatalog: Sendable {
                 description = "Group steps on stable observed controls with one final check. Stop on failure."
             case "desktop_launch":
                 fields = fields.filter { $0.key == "app" }
-                description = "Launch or activate the explicitly named application."
+                description = "Launch an app. Use app=browser for the system default browser."
             default:
                 guard fields["ref_id"] != nil else { return nil }
                 fields = fields.filter { ["ref_id", "text", "value"].contains($0.key) }
@@ -263,7 +263,7 @@ package struct SkydiveMCPCatalog: Sendable {
             if name == "desktop_launch", properties["app"]?["type"] as? String == "string" {
                 var adapted = properties
                 adapted["app"]?["description"] =
-                    "Name, bundle ID, bare scheme with colon or MIME type for default handler. No resource opened."
+                    "Name, bundle ID, bare scheme with colon or MIME type for default handler. Use browser for the system default web browser. No resource opened."
                 adapted["args"]?["description"] =
                     "Ordered launch arguments. Running instances forward them or refuse before delivery."
                 adapted["no_attach"]?["description"] = "Require fresh instance. Refuse without delivery if running."

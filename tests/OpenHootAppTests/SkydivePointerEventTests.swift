@@ -156,6 +156,42 @@ struct SkydivePointerEventTests {
         #expect(clicks == [1, 2, 3, 2])
     }
 
+    @Test func keyboardHintsShowEveryDiscreteKeyButNeverEchoFreeText() throws {
+        let targets = SkydivePointerTargets()
+        var events = [SkydivePointerEvent]()
+        targets.onPointer = { events.append($0) }
+        func press(_ combo: String) throws -> [String] {
+            let args = try JSONEncoder().encode(["combo": combo, "text": "private draft"])
+            targets.begin("desktop_press", arguments: args)
+            targets.finish("desktop_press", result: nil, home: nil)
+            let event = try #require(events.last)
+            #expect(event.kind == .key && !event.held)
+            return event.keys
+        }
+        #expect(try press("ArrowRight") == ["→"])
+        #expect(try press("Return") == ["↩"])
+        #expect(try press("command+shift+z") == ["⇧", "⌘", "Z"])
+        #expect(try press("ctrl+option+left") == ["⌃", "⌥", "←"])
+        #expect(try press("F12") == ["F12"])
+        #expect(try press("F19") == ["F19"])
+        #expect(try press("w") == ["W"])
+        #expect(try press("1") == ["1"])
+        #expect(try press("Shift+Z") == ["⇧", "Z"])
+        #expect(try press("Option+q") == ["⌥", "Q"])
+        #expect(try press("shift+/") == ["⇧", "/"])
+        #expect(try press("control") == ["⌃"])
+        #expect(try press("rshift+left") == ["R⇧", "←"])
+        #expect(try press("lcmd+ralt+1") == ["L⌘", "R⌥", "1"])
+        #expect(try press("backspace") == ["⌫"])
+        #expect(try press("fn+F4") == ["Fn", "F4"])
+        for value in ["cmd+private", "private text", "", "one+two", "a+b", "shift++w", "F25"] {
+            #expect(try press(value).isEmpty)
+        }
+        #expect(SkydivePointerEvent(.typing, keys: ["up"], held: true).keys.isEmpty)
+        #expect(SkydivePointerEvent(.key, keys: ["private"], held: true).keys.isEmpty)
+        #expect(SkydivePointerEvent(.key, keys: ["↑", "→"], held: true).keys == ["↑", "→"])
+    }
+
     @Test func suppressesCustomPointerOnlyWhenNativeOverlayIsRendered() {
         let targets = SkydivePointerTargets()
         var events = [SkydivePointerEvent]()
@@ -177,6 +213,12 @@ struct SkydivePointerEventTests {
         #expect(targets.nativePointerVisible)
         targets.begin("desktop_snapshot", arguments: Data())
         #expect(events.last?.kind == .hidden)
+        targets.begin("desktop_press", arguments: Data(#"{"combo":"3"}"#.utf8))
+        #expect(events.last?.keys == ["3"])
+        targets.begin("desktop_key_down", arguments: Data(#"{"key":"lctrl"}"#.utf8))
+        #expect(events.last?.keys == ["L⌃"])
+        targets.begin("desktop_key_up", arguments: Data(#"{"key":"alt"}"#.utf8))
+        #expect(events.last?.keys == ["⌥"])
         toggle(false, rendered: false)
         targets.begin("desktop_snapshot", arguments: Data())
         #expect(events.last?.kind == .working)

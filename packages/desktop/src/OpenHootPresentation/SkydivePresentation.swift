@@ -14,6 +14,10 @@ extension SkydiveNotice {
         case .following: return "我会跟着你说的内容更新当前窗口。说“停一下”即可结束。"
         case .usageLimit: return "ChatGPT 订阅共享额度已用完，请查看用量或等待额度重置。"
         case .codexUnavailable: return "ChatGPT 不可用，请检查连接"
+        case .routerCredits: return "OpenRouter 拒绝了请求，请检查账户余额和密钥消费限额。"
+        case .routerRateLimit: return "OpenRouter 请求过于频繁，请稍后再试。"
+        case .routerKey: return "请检查 Skydive 设置中的 OpenRouter 密钥及其权限。"
+        case .routerUnavailable: return "OpenRouter 暂时不可用，请检查网络或稍后重试。"
         case .failed: return "指令未完成"
         case .checkingCorrection: return "正在核对补充要求"
         case .checkingResult: return "正在核对结果和要求是否一致"
@@ -49,7 +53,7 @@ package final class SkydivePresentation {
 
     package func beginSession(_ id: UUID) {
         guard !active else { return }
-        history.begin(id, selection: codexSelection, chat: chat)
+        history.begin(id, provider: usesOpenRouter ? .openRouter : .codex, selection: codexSelection, chat: chat)
         phase = .preparing
     }
 
@@ -82,6 +86,9 @@ package final class SkydivePresentation {
     }
 
     package private(set) var enabled = false
+    package private(set) var usesOpenRouter = false
+    @ObservationIgnored private var alternateSelection = SkydiveCodexSelection()
+    @ObservationIgnored private var alternateFast = true
     // Keep the user’s preference when switching through a model with no Fast tier.
     @ObservationIgnored private var preferredFast = true
     package private(set) var codexSelection = SkydiveCodexSelection()
@@ -99,19 +106,31 @@ package final class SkydivePresentation {
     package private(set) var screenshotsEnabled = true
     package var codexReady: Bool?
     package var codexIssue: SkydiveCodexIssue?
+    package func failureText(_ message: String) -> AppText {
+        let text: String
+        switch SkydiveNotice(rawValue: message) {
+        case .usageLimit where usesOpenRouter: text = SkydiveNotice.routerCredits.rawValue
+        case .codexUnavailable where usesOpenRouter: text = SkydiveNotice.routerUnavailable.rawValue
+        default: text = message
+        }
+        return AppText(SkydiveNotice.display(text, language: .chinese), text)
+    }
+
     package var codexProblem: AppText {
+        if let notice = codexIssue?.failureNotice { return failureText(notice.rawValue) }
         switch codexIssue {
-        case .installation, .signIn: AppText("请在 Skydive 设置中登录 ChatGPT。", "Sign in to ChatGPT in Skydive settings.")
+        case .installation, .signIn:
+            if usesOpenRouter { return failureText(SkydiveNotice.routerKey.rawValue) }
+            return AppText("请在 Skydive 设置中登录 ChatGPT。", "Sign in to ChatGPT in Skydive settings.")
         case .model:
-            AppText(
+            return AppText(
                 "无法使用所选的 \(codexSelection.title) 和推理强度（\(reasoningEffort.title.chinese)）。",
                 "\(codexSelection.title) is unavailable with \(reasoningEffort.title.english) reasoning effort.")
-        case .isolation: AppText("无法确认 Skydive 的权限或工具配置。", "Couldn’t verify Skydive permissions or tools.")
-        case .usageLimit:
-            AppText(
-                SkydiveNotice.display(SkydiveNotice.usageLimit.rawValue, language: .chinese),
-                SkydiveNotice.usageLimit.rawValue)
-        case .connection, nil: AppText("无法连接 ChatGPT，请检查网络。", "Couldn’t connect to ChatGPT. Check your connection.")
+        case .isolation:
+            return AppText("无法确认 Skydive 的权限或工具配置。", "Couldn’t verify Skydive permissions or tools.")
+        default:
+            if usesOpenRouter { return failureText(SkydiveNotice.routerUnavailable.rawValue) }
+            return AppText("无法连接 ChatGPT，请检查网络。", "Couldn’t connect to ChatGPT. Check your connection.")
         }
     }
     package var microphoneActive = false
@@ -127,24 +146,30 @@ package final class SkydivePresentation {
     /// A native turn can resume after several desktop calls without a new inference event.
     private var codexModel: String?
     private var streamedReply: String?
-    private var thinkingSummary: String?
     private var taskText: String?
-    private var toolResult: String? {
+    /// Only the latest public note is eligible. An older objective must not
+    /// reappear when a finding expires or the next action starts.
+    private enum PublicNote {
+        case goal(String)
+        case summary(String)
+    }
+    private var note: PublicNote? {
         didSet {
-            toolTimer?.cancel()
-            toolTimer = nil
+            noteTimer?.cancel()
+            noteTimer = nil
         }
     }
-    @ObservationIgnored private var toolTimer: Task<Void, Never>?
+    private var planStep: Int?
+    private var checkpoint: String?
     @ObservationIgnored package private(set) var activeCall: UUID?
     /// A localized action label, never a tool argument or intermediate model output.
     package var actionLabel: String?
     package var phase: Phase = .off {
         didSet {
             guard oldValue != phase else { return }
-            toolResult = nil
+            checkpoint = nil
             actionLabel = nil
-            thinkingSummary = nil
+            if isThinking { note = nil }
             if phase != .acting {
                 operation = nil
                 activeCall = nil
@@ -153,7 +178,9 @@ package final class SkydivePresentation {
                     streamedReply = nil
                 }
             }
-            if phase == .off || phase == .listening {
+            if phase == .off || phase == .listening || phase == .preparing {
+                note = nil
+                planStep = nil
                 commandSpeech = nil
                 chat.commandID = nil
             }
@@ -191,6 +218,11 @@ package final class SkydivePresentation {
     package var status: String {
         guard enabled else { return L10n.text("未启用", "Disabled") }
         if restoringSpeech { return L10n.text("正在恢复语音", "Restoring speech") }
+        return phaseTitle
+    }
+
+    package var phaseTitle: String {
+        if phase == .codex && usesOpenRouter { return L10n.text("正在使用 OpenRouter", "Using OpenRouter") }
         return phase.title
     }
 
@@ -213,10 +245,29 @@ package final class SkydivePresentation {
 
     package var streamedCaption: String? {
         guard phase == .codex, let codexModel, operation == codexModel else { return nil }
-        return streamedReply ?? thinkingSummary
+        if let streamedReply { return streamedReply }
+        if case .summary(let text) = note { return text }
+        return nil
     }
 
-    package var isThinking: Bool { thinkingSummary != nil }
+    package var isThinking: Bool {
+        if case .summary = note { return true }
+        return false
+    }
+
+    package var stage: String? {
+        guard phase == .acting || phase == .codex, streamedCaption == nil else { return nil }
+        let title: String
+        if case .goal(let text) = note {
+            title = text
+        } else if planStep != nil, phase == .acting, activeCall != nil, let operation {
+            title = actionLabel ?? Self.toolLabels(operation).active
+        } else {
+            return nil
+        }
+        guard let planStep else { return title }
+        return L10n.text("第 \(planStep) 步", "Step \(planStep)") + " · " + title
+    }
 
     /// Keep the owning utterance independent of new (possibly queued) speech.
     package var islandTask: String? {
@@ -232,38 +283,50 @@ package final class SkydivePresentation {
         guard active else { return nil }
         if phase == .listening && restoringSpeech { return status }
         if let streamedCaption { return streamedCaption }
-        if let toolResult { return toolResult }
+        if let stage { return stage }
+        if let checkpoint { return checkpoint }
         if phase == .acting, let actionLabel { return actionLabel }
         if let operation {
             if phase == .acting || (phase == .codex && operation != codexModel) {
-                return Self.toolLabel(operation)
+                return Self.toolLabels(operation).active
             }
-            return "\(phase.title) · \(operation)"
+            return L10n.text("正在判断下一步", "Planning the next step")
         }
         if phase == .listening, detail == nil, let question, !question.isEmpty { return question }
-        guard let detail, !detail.isEmpty else { return phase.title }
+        guard let detail, !detail.isEmpty else { return phaseTitle }
         if phase == .listening { return detail }
-        return "\(phase.title) · \(detail)"
+        return "\(phaseTitle) · \(detail)"
     }
 
     /// Live chat retains exact tool names. The island describes the activity without arguments.
-    private static func toolLabel(_ name: String) -> String {
+    private static func toolLabels(_ name: String) -> (active: String, subject: String) {
         switch name {
-        case "Shell": L10n.text("正在运行命令", "Running a command")
-        case "web_search": L10n.text("正在搜索网页", "Searching the web")
-        case "desktop_launch": L10n.text("正在打开应用", "Opening an app")
-        case "desktop_find": L10n.text("正在查找控件", "Finding controls")
-        case "desktop_get", "desktop_is": L10n.text("正在查看控件", "Checking a control")
-        case "desktop_snapshot", "desktop_list_windows": L10n.text("正在查看窗口", "Checking windows")
-        case "desktop_screenshot": L10n.text("正在查看屏幕", "Checking the screen")
-        case "desktop_click", "desktop_mouse_click", "desktop_double_click", "desktop_right_click":
-            L10n.text("正在点按", "Clicking")
-        case "desktop_type", "desktop_set_value": L10n.text("正在输入", "Typing")
-        case SkydiveKeyHold.name: L10n.text("正在按住方向键", "Holding arrow keys")
-        case "desktop_drag": L10n.text("正在拖动", "Dragging")
-        case "desktop_batch": L10n.text("正在执行多步操作", "Running actions")
+        case "Shell": (L10n.text("正在运行命令", "Running a command"), L10n.text("本地命令", "Command"))
+        case "web_search": (L10n.text("正在搜索网页", "Searching the web"), L10n.text("网页搜索", "Web search"))
+        case "desktop_launch": (L10n.text("正在打开应用", "Opening an app"), L10n.text("打开应用", "App launch"))
+        case "desktop_focus_window": (L10n.text("正在切换窗口", "Switching windows"), L10n.text("切换窗口", "Window switch"))
+        case "desktop_find": (L10n.text("正在查找控件", "Finding controls"), L10n.text("查找控件", "Control search"))
+        case "desktop_get", "desktop_is":
+            (L10n.text("正在查看控件", "Checking a control"), L10n.text("控件信息", "Control details"))
+        case "desktop_snapshot": (L10n.text("正在查看窗口", "Checking windows"), L10n.text("窗口内容", "Window contents"))
+        case "desktop_list_windows": (L10n.text("正在查看窗口", "Checking windows"), L10n.text("窗口列表", "Window list"))
+        case "desktop_screenshot": (L10n.text("正在查看屏幕", "Checking the screen"), L10n.text("屏幕画面", "Screen image"))
+        case "desktop_click", "desktop_mouse_click", "desktop_double_click", "desktop_triple_click",
+            "desktop_right_click":
+            (L10n.text("正在点按", "Clicking"), L10n.text("点按", "Click"))
+        case "desktop_mouse_move": (L10n.text("正在移动指针", "Moving the pointer"), L10n.text("移动指针", "Pointer movement"))
+        case "desktop_scroll", "desktop_mouse_wheel": (L10n.text("正在滚动", "Scrolling"), L10n.text("滚动", "Scroll"))
+        case "desktop_type", "desktop_set_value": (L10n.text("正在输入", "Typing"), L10n.text("文字输入", "Text input"))
+        case "desktop_press", "desktop_key_down", "desktop_key_up":
+            (L10n.text("正在按键", "Pressing a key"), L10n.text("按键", "Key input"))
+        case SkydiveKeyHold.name: (L10n.text("正在按住方向键", "Holding arrow keys"), L10n.text("方向键", "Arrow keys"))
+        case "desktop_drag": (L10n.text("正在拖动", "Dragging"), L10n.text("拖动", "Drag"))
+        case "desktop_batch": (L10n.text("正在执行多步操作", "Running actions"), L10n.text("组合操作", "Action sequence"))
         default:
-            SkydiveAction.readOnlyTools.contains(name) ? L10n.text("正在查看", "Inspecting") : Phase.acting.title
+            (
+                SkydiveAction.readOnlyTools.contains(name) ? L10n.text("正在查看", "Inspecting") : Phase.acting.title,
+                L10n.text("上一步", "Last step")
+            )
         }
     }
 
@@ -271,6 +334,7 @@ package final class SkydivePresentation {
         active ? L10n.text("停止监听", "Stop Listening") : L10n.text("开始监听", "Start Listening")
     }
 
+    @ObservationIgnored private var noteTimer: Task<Void, Never>?
     @ObservationIgnored private var resultTimer: Task<Void, Never>?
     @ObservationIgnored private var questionTimer: Task<Void, Never>?
     @ObservationIgnored private var defaults: UserDefaults?
@@ -281,7 +345,7 @@ package final class SkydivePresentation {
     @ObservationIgnored package var onEnabled: ((Bool) -> Void)?
     @ObservationIgnored package var onVisionChange: (() -> Void)?
 
-    package func load(from defaults: UserDefaults) {
+    package func load(from defaults: UserDefaults, openRouter: Bool = false) {
         self.defaults = defaults
         history.loadPreferences(from: defaults)
         learning.loadPreferences(from: defaults)
@@ -292,10 +356,10 @@ package final class SkydivePresentation {
             effort: defaults.string(forKey: AppPreferences.skydiveCodexEffortKey)
                 .flatMap(SkydiveReasoningEffort.init(rawValue:)) ?? .none,
             fast: defaults.object(forKey: AppPreferences.skydiveCodexFastKey) as? Bool)
-        if AppPreferences.skydiveOpenRouterLimit != nil {
-            preferredFast = true
-            codexSelection = .init()
-        }
+        usesOpenRouter = false
+        alternateSelection = .init()
+        alternateFast = true
+        if openRouter { swapProvider() }
         usesCodexObserver = defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) as? Bool ?? true
         codexSpeculationEnabled = defaults.object(forKey: AppPreferences.skydiveCodexSpeculationKey) as? Bool ?? true
         codexVisionEnabled = AppPreferences.skydiveCodexPreviewsEnabled(in: defaults)
@@ -345,8 +409,22 @@ package final class SkydivePresentation {
             && !SkydiveReasoningEffort.available(for: option).isEmpty
     }
 
+    package func setOpenRouter(_ value: Bool) {
+        guard !active, value != usesOpenRouter else { return }
+        swapProvider()
+        codexReady = nil
+        codexIssue = nil
+        if enabled { onPrepare?() }
+    }
+
+    private func swapProvider() {
+        usesOpenRouter.toggle()
+        (codexSelection, alternateSelection) = (alternateSelection, codexSelection)
+        (preferredFast, alternateFast) = (alternateFast, preferredFast)
+    }
+
     package func setCodexModel(_ option: IntentModelOption) {
-        guard Self.supportsModel(option) else { return }
+        guard !usesOpenRouter, Self.supportsModel(option) else { return }
         let available = SkydiveReasoningEffort.available(for: option)
         guard let effort = available.contains(reasoningEffort) ? reasoningEffort : available.first else { return }
         applyCodex(.init(model: option.id, effort: effort, fast: preferredFast && option.supportsFast == true))
@@ -355,7 +433,7 @@ package final class SkydivePresentation {
     package func setFast(_ value: Bool) {
         guard !active, value != codexSelection.fast else { return }
         preferredFast = value
-        if AppPreferences.skydiveOpenRouterLimit == nil {
+        if !usesOpenRouter {
             defaults?.set(value, forKey: AppPreferences.skydivePreferredFastKey)
         }
         applyCodex(.init(model: codexSelection.model, effort: reasoningEffort, fast: value))
@@ -368,7 +446,7 @@ package final class SkydivePresentation {
     private func applyCodex(_ value: SkydiveCodexSelection) {
         guard !active, value != codexSelection else { return }
         codexSelection = value
-        if AppPreferences.skydiveOpenRouterLimit == nil {
+        if !usesOpenRouter {
             defaults?.set(value.model, forKey: AppPreferences.skydiveCodexModelKey)
             defaults?.set(value.fast, forKey: AppPreferences.skydiveCodexFastKey)
             defaults?.set(value.effort.rawValue, forKey: AppPreferences.skydiveCodexEffortKey)
@@ -432,14 +510,15 @@ package final class SkydivePresentation {
 
     package func resetStatus() {
         taskText = nil
-        toolResult = nil
+        note = nil
+        planStep = nil
+        checkpoint = nil
         commandSpeech = nil
         previousSpeech = chat.entries.last(where: { $0.kind == .user && $0.state != .running })?.id
         question = nil
         detail = nil
         codexModel = nil
         streamedReply = nil
-        thinkingSummary = nil
         operation = nil
         activeCall = nil
         actionLabel = nil
@@ -464,8 +543,9 @@ package final class SkydivePresentation {
     /// Acknowledgements can trail the next draft. Ongoing dictation may join several endpoints.
     package func associateSpeech(_ text: String) {
         taskText = text.isEmpty ? nil : text
-        toolResult = nil
-        thinkingSummary = nil
+        note = nil
+        planStep = nil
+        checkpoint = nil
         streamedReply = nil
         if let row = chat.associateSpeech(text) {
             commandSpeech = row
@@ -499,11 +579,13 @@ package final class SkydivePresentation {
         // A proposed reply can be superseded by verification on the same command.
         // Remove just that draft, preserving speech and completed tool rows.
         chat.responding("")
-        toolResult = nil
+        note = nil
+        planStep = nil
+        // A verification pass on this command still owns the last receipt.
+        if codexModel != model { checkpoint = nil }
         phase = .codex
         codexModel = model
         streamedReply = nil
-        thinkingSummary = nil
         operation = model
         activeCall = nil
     }
@@ -512,19 +594,81 @@ package final class SkydivePresentation {
         guard phase == .codex, let codexModel else { return }
         if name != nil {
             streamedReply = nil
-            thinkingSummary = nil
+            if isThinking { note = nil }
         }
         operation = name ?? codexModel
         showReceipt(name == nil ? receipt : nil)
     }
 
+    /// The helper sends only short, public progress. Never read arguments,
+    /// private reasoning, or tool output to construct the island caption.
+    package func showProgress(_ text: String, for lifetime: Duration = .seconds(4)) {
+        guard phase == .codex || phase == .acting, codexModel != nil, streamedReply == nil else { return }
+        // Visual control has handed the task back. Keep the actual receipt visible.
+        if text.isEmpty {
+            if case .goal = note { note = nil }
+            return
+        }
+        guard let label = publicCaption(text) else { return }
+        showNote(.goal(String(label.prefix(120))), for: lifetime)
+    }
+
+    /// Drop an echo of the first line or a bare phase label. A finding
+    /// containing the same words plus specific information remains eligible.
+    private func publicCaption(_ text: String) -> String? {
+        let label = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        func key(_ value: String) -> String {
+            value.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines)).lowercased()
+        }
+        let normalized = key(label)
+        guard !normalized.isEmpty, normalized != taskText.map(key),
+            normalized.wholeMatch(of: #/(?:preview|review|check|verify)(?:ing)?(?: the)? results?/#) == nil,
+            normalized.wholeMatch(of: #/(?:正在)?(?:预览|检查|核对|查看)(?:操作)?结果/#) == nil
+        else { return nil }
+        for notice in [SkydiveNotice.checkingResult, .checkingAction] {
+            if normalized == key(notice.rawValue)
+                || normalized == key(SkydiveNotice.display(notice.rawValue, language: .chinese))
+            {
+                return nil
+            }
+        }
+        switch normalized {
+        case "in progress", "planning the next step", "进行中", "正在判断下一步": return nil
+        default: return label
+        }
+    }
+
+    private func showNote(_ update: PublicNote, for lifetime: Duration) {
+        note = update
+        let deadline = ContinuousClock.now + lifetime
+        noteTimer = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.note = nil
+        }
+    }
+
+    package func showPlanProgress(_ update: SkydivePlanProgress) {
+        guard phase == .codex || phase == .acting || phase == .understanding else { return }
+        switch update {
+        case .started: planStep = nil
+        case .step(let number, _): planStep = number
+        case .finished:
+            planStep = nil
+            if case .goal = note { note = nil }
+        }
+    }
+
     /// Show the current public summary on the island and in Live Chat only
     /// while inference is active. Keep it out of conversation history.
-    package func thinking(_ text: String) {
+    package func thinking(_ text: String, for lifetime: Duration = .seconds(4)) {
         guard phase == .codex, let codexModel, operation == codexModel, streamedReply == nil else { return }
-        let summary = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !summary.isEmpty { toolResult = nil }
-        thinkingSummary = summary.isEmpty ? nil : summary
+        if text.isEmpty {
+            if isThinking { note = nil }
+            return
+        }
+        guard let summary = publicCaption(text) else { return }
+        showNote(.summary(summary), for: lifetime)
     }
 
     /// Only Codex's decoded user-facing message is eligible for the island.
@@ -533,8 +677,8 @@ package final class SkydivePresentation {
         chat.responding(text)
         if codexModel != nil {
             if !text.isEmpty {
-                thinkingSummary = nil
-                toolResult = nil
+                note = nil
+                checkpoint = nil
             }
             streamedReply = text.isEmpty ? nil : text
         }
@@ -542,7 +686,7 @@ package final class SkydivePresentation {
 
     package func showAction(_ action: SkydiveAction, call: UUID) {
         guard active, phase != .listening else { return }
-        toolResult = nil
+        checkpoint = nil
         streamedReply = nil
         phase = .acting
         activeCall = call
@@ -569,16 +713,48 @@ package final class SkydivePresentation {
         if nativeTool == nil { showReceipt(receipt) }
     }
 
-    /// Surface the same outcome as Live Chat without tool arguments or raw output.
+    /// Tool details stay in Live Chat. Keep an active goal readable across
+    /// successful calls and explain a change of course if a step fails.
     private func showReceipt(_ receipt: SkydiveLiveChat.Entry?) {
-        guard let receipt, let status = receipt.status, receipt.kind == .step else {
-            toolResult = nil
+        guard let receipt, receipt.kind == .step else {
+            checkpoint = nil
             return
         }
-        toolResult = "\(receipt.text) · \(status)"
-        toolTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1250)) } catch { return }
-            self?.toolResult = nil
+        // Only a known tool kind and its structured disposition reach the
+        // island. Status strings, arguments and diagnostics can contain data.
+        let subject = Self.toolLabels(receipt.text).subject
+        switch receipt.state {
+        case .uncertain:
+            note = nil
+            checkpoint = subject + L10n.text(" · 送达情况未知", " · Delivery unknown")
+        case .failed, .notExecuted, .noResult:
+            note = nil
+            let status =
+                switch receipt.state {
+                case .noResult: L10n.text("无可用结果", "No usable result")
+                case .notExecuted:
+                    receipt.text == "desktop_batch"
+                        ? L10n.text("未全部执行", "Not fully executed") : L10n.text("未执行", "Not executed")
+                default: L10n.text("失败", "Failed")
+                }
+            checkpoint = subject + " · " + status
+        case .dispatched:
+            if receipt.diagnostic != nil {
+                note = nil
+                checkpoint = subject + L10n.text(" · 未能确认完整操作", " · Not fully confirmed")
+            } else if receipt.text == SkydiveKeyHold.name {
+                checkpoint = L10n.text("已松开方向键，效果待核实", "Arrow keys released · Effect unverified")
+            } else {
+                checkpoint = subject + L10n.text(" · 已下发，效果待核实", " · Sent, effect unverified")
+            }
+        case .observed:
+            checkpoint = subject + L10n.text(" · 已返回", " · Returned")
+        case .completed:
+            checkpoint =
+                subject
+                + (receipt.activity == .action
+                    ? L10n.text(" · 已执行", " · Executed") : L10n.text(" · 已返回", " · Returned"))
+        case .running, .cancelled: checkpoint = nil
         }
     }
 

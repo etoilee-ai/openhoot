@@ -13,6 +13,177 @@ final class SkydiveObservationTests: XCTestCase {
     private static let unknown =
         #"{"criterion":"Footer visible","verdict":"unknown","description":"Cropped view","missingEvidence":"Page boundary"}"#
 
+    private func frame(_ id: UUID, _ sample: UInt8, age: Int = 0) -> SkydiveActionPreview {
+        .init(
+            png: Data([137, 80, 78, 71, 13, 10, 26, 10, sample]), context: id, window: 9,
+            bounds: [10, 20, 400, 200],
+            capturedUptimeMS: Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) - age)
+    }
+
+    func testWatchCoalescesBusyFramesAndExpiresFromCaptureTime() async throws {
+        let id = UUID()
+        var reads = [UInt8]()
+        var pending: CheckedContinuation<String, Never>?
+        var received = [UInt8]()
+        let observer = SkydiveObservation(minimumInterval: .zero) { _, preview in
+            reads.append(try XCTUnwrap(preview?.last))
+            if reads.count == 1 { return await withCheckedContinuation { pending = $0 } }
+            return #"{"finding":"New option"}"#
+        }
+        defer {
+            observer.reset()
+            pending?.resume(returning: "")
+        }
+        observer.update(.init(id: id, app: "Editor"))
+        func submit(_ value: UInt8, age: Int = 0) {
+            observer.watch("Inspect", frame: frame(id, value, age: age)) { _, _, expiry, trace in
+                received.append(value)
+                XCTAssertGreaterThan(expiry - .now, .seconds(5))
+                XCTAssertLessThanOrEqual(expiry - .now, .seconds(7))
+                trace.update(.used)
+                return true
+            }
+        }
+        submit(1)
+        try await until { pending != nil }
+        submit(2)
+        submit(3, age: 1100)
+        submit(3)
+        submit(4, age: 9000)
+        pending?.resume(returning: #"{"finding":""}"#)
+        pending = nil
+        try await until { received == [3] }
+        submit(3)
+        await Task.yield()
+        XCTAssertEqual(reads, [1, 3])
+    }
+
+    func testSlowWatchCannotBlockTerminalReviewOrReplaceTheNextAdvisory() async throws {
+        let id = UUID()
+        let turn = UUID()
+        var reads = [UInt8]()
+        var pending: CheckedContinuation<String, Never>?
+        var received = [String]()
+        let observer = SkydiveObservation(minimumInterval: .zero, visualTimeout: .milliseconds(80)) { _, preview in
+            let value = try XCTUnwrap(preview?.last)
+            reads.append(value)
+            if value == 1 { return await withCheckedContinuation { pending = $0 } }
+            if value == 3 { return Self.met }
+            return #"{"finding":"Current"}"#
+        }
+        defer {
+            observer.reset()
+            pending?.resume(returning: "")
+        }
+        observer.update(.init(id: id, app: "Editor"))
+        func submit(_ value: UInt8) {
+            observer.watch("Inspect", frame: frame(id, value)) { note, _, _, trace in
+                received.append(note)
+                trace.update(.used)
+                return true
+            }
+        }
+        submit(1)
+        try await until { pending != nil }
+        submit(2)
+        observer.visualGoal("Review", turn: turn, preview: Data([3]))
+        submit(4)
+        try await until(timeout: 0.5) { received == ["Current"] }
+        XCTAssertEqual(observer.takeAssessment(turn: turn)?.verdict, .met)
+        XCTAssertEqual(reads, [1, 3, 4])
+        pending?.resume(returning: #"{"finding":"Expired"}"#)
+        pending = nil
+        await Task.yield()
+        XCTAssertEqual(received, ["Current"])
+    }
+
+    func testStalledReviewReleasesTheLaneAndCannotPublishALateVerdict() async throws {
+        let turn = UUID()
+        var pending: CheckedContinuation<String, Never>?
+        var reads = [Data]()
+        let observer = SkydiveObservation(minimumInterval: .zero, visualTimeout: .milliseconds(80)) { _, image in
+            reads.append(try XCTUnwrap(image))
+            if reads.count == 1 { return await withCheckedContinuation { pending = $0 } }
+            return Self.mismatch
+        }
+        defer {
+            observer.reset()
+            pending?.resume(returning: "")
+        }
+        observer.update(.init(id: UUID(), app: "Editor"))
+        observer.visualGoal("Review", turn: turn, preview: Data([1]))
+        try await until { pending != nil }
+        observer.visualGoal("Review", turn: turn, preview: Data([2]))
+        observer.visualGoal("Review", turn: turn, preview: Data([3]))
+        try await until(timeout: 0.5) { reads.count == 2 }
+        XCTAssertEqual(reads, [Data([1]), Data([3])])
+        pending?.resume(returning: Self.met)
+        pending = nil
+        await Task.yield()
+        XCTAssertEqual(observer.takeAssessment(turn: turn)?.verdict, .mismatch)
+    }
+
+    func testHandoffPreservesActiveWatchAndCancellationDoesNotCancelReview() async throws {
+        let id = UUID()
+        let turn = UUID()
+        var reads = [Data]()
+        var responses = [CheckedContinuation<String, Never>]()
+        var received = [String]()
+        let observer = SkydiveObservation(minimumInterval: .zero) { _, image in
+            reads.append(try XCTUnwrap(image))
+            return await withCheckedContinuation { responses.append($0) }
+        }
+        defer {
+            observer.reset()
+            for response in responses { response.resume(returning: "") }
+        }
+        observer.update(.init(id: id, app: "Editor"))
+        observer.watch("Inspect", frame: frame(id, 1)) { note, _, _, trace in
+            received.append(note)
+            trace.update(.used)
+            return true
+        }
+        try await until { responses.count == 1 }
+        observer.visualGoal("Review", turn: turn, preview: Data([2]))
+        let first = try XCTUnwrap(responses.popLast())
+        first.resume(returning: #"{"finding":"Check status"}"#)
+        try await until { responses.count == 1 }
+        XCTAssertEqual(received, ["Check status"])
+        observer.watch("Inspect", frame: frame(id, 3)) { _, _, _, _ in
+            XCTFail("The previous objective was cancelled")
+            return false
+        }
+        observer.cancelWatch()
+        let second = try XCTUnwrap(responses.popLast())
+        second.resume(returning: Self.met)
+        let review = await observer.finishAssessment(turn: turn)
+        XCTAssertEqual(review?.verdict, .met)
+        XCTAssertEqual(reads, [frame(id, 1).png, Data([2])])
+    }
+
+    func testLateBrowserClassificationEnrichesBothPlannerPathsWithoutInvalidatingTargets() throws {
+        let observer = SkydiveObservation { _, _ in
+            XCTFail("Unexpected inference")
+            return ""
+        }
+        defer { observer.reset() }
+        let state = SkydivePerception()
+        let id = UUID()
+        let first = SkydiveScreenContext(id: id, app: "App", focus: "button")
+        let next = SkydiveScreenContext(id: id, app: "App", focus: "button", isBrowser: true)
+        XCTAssertTrue(next.preservesPreparedTargets(from: first))
+        observer.update(first)
+        state.update(first)
+        XCTAssertFalse(try XCTUnwrap(observer.context(for: first, starting: true)).contains("browser"))
+        XCTAssertFalse(state.prompt("Next").contains("browser"))
+        observer.update(next)
+        state.update(next)
+        XCTAssertTrue(try XCTUnwrap(observer.context(for: next, starting: false)).contains("browser"))
+        XCTAssertTrue(try XCTUnwrap(state.change()).contains("browser"))
+        XCTAssertNil(observer.context(for: next, starting: false))
+        XCTAssertNil(state.change())
+    }
+
     func testChangesCoalesceWithoutRestartingTheObserverOrLeakingOldPoints() throws {
         let observer = SkydiveObservation { _, _ in
             XCTFail("Unexpected inference")
@@ -540,6 +711,16 @@ final class SkydiveObservationTests: XCTestCase {
         XCTAssertFalse(requests[4].contains("priorCriterion"))
         observer.visualGoal("New task", turn: turn, preview: Data())
         XCTAssertNil(observer.takeAssessment(turn: turn))
+    }
+
+    func testImmediatelyRunnableTerminalReadCanFinishWithoutAnActorYieldByTheCaller() async {
+        let turn = UUID()
+        let observer = SkydiveObservation { _, _ in Self.mismatch }
+        defer { observer.reset() }
+        observer.update(.init(id: UUID(), app: "Demo"))
+        observer.visualGoal("Review", turn: turn, preview: Data([1]))
+        let result = await observer.finishAssessment(turn: turn)
+        XCTAssertEqual(result?.verdict, .mismatch)
     }
 
     func testTerminalReviewDoesNotWaitForQueuedFramesOrSurviveCancellationAndReplacement() async throws {

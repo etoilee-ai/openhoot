@@ -6,6 +6,17 @@ import NaturalLanguage
 enum SkydiveContinuation {
     private static let pauses = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,。.!！?？；;：:、…"))
 
+    // A new clause may begin with an object or a preposition instead of an action.
+    private static func lastClause(_ text: String) -> String {
+        let tail = text.replacing(
+            #/^.*(?:然后|接着|之后|并且|或者|→|->|(?i:\b(?:and|then|or)\b)|[，,。；;、])\s*(?=(?:请|帮我|打开|启动|点|按|选择|选中|搜索|查找|给|向|把|将|在|用|输入|键入|就说|内容[是为]|(?i:\b(?:please|type|input|say|send|message|click|press|open|search)\b)))/#,
+            with: ""
+        )
+        return SkydiveUtterance.request(tail).replacing(
+            #/^(?:(?:请|麻烦|能不能|可不可以|可以|能否|能|帮我|替我|你|您|先|再|(?i:(?:(?:can|could|would|will) +you|please|help +me(?: +to)?|first)\b))[\s,，、]*)+/#,
+            with: "")
+    }
+
     static func incomplete(_ instruction: String, canReferBack: Bool = false) -> Bool {
         let text = instruction.trimmingCharacters(in: pauses)
         guard !text.isEmpty, text.utf8.count <= 4096, !SkydiveUtterance.isNoise(text) else { return false }
@@ -28,14 +39,7 @@ enum SkydiveContinuation {
         if text.contains(#/(?:然后|接着|之后|并且|或者|再|→|->|(?i:\b(?:and|then|or|and then|after that)))$/#) {
             return true
         }
-        // A new clause may begin with an object or a preposition instead of an action.
-        let tail = text.replacing(
-            #/^.*(?:然后|接着|之后|并且|或者|→|->|(?i:\b(?:and|then|or)\b)|[，,。；;、])\s*(?=(?:请|帮我|打开|启动|点|按|选择|选中|搜索|查找|给|向|把|将|在|用|输入|键入|就说|内容[是为]|(?i:\b(?:please|type|input|say|send|message|click|press|open|search)\b)))/#,
-            with: ""
-        )
-        let clause = SkydiveUtterance.request(tail).replacing(
-            #/^(?:(?:请|麻烦|能不能|可不可以|可以|能否|能|帮我|替我|你|您|先|再|(?i:(?:(?:can|could|would|will) +you|please|help +me(?: +to)?|first)\b))[\s,，、]*)+/#,
-            with: "")
+        let clause = lastClause(text)
         if clause.isEmpty || SkydiveUtterance.needsText(clause) { return true }
         // A speech endpoint can land between a determiner and the noun it introduces.
         // Don't treat an isolated letter used as a key or label as an article.
@@ -121,7 +125,7 @@ enum SkydiveContinuation {
     static func restarts(_ prefix: String, with fragment: String) -> Bool {
         let first = SkydiveUtterance.request(prefix).trimmingCharacters(in: pauses)
         let next = SkydiveUtterance.request(fragment).trimmingCharacters(in: pauses)
-        guard !first.isEmpty, !next.isEmpty, !SkydiveUtterance.needsText(prefix),
+        guard !first.isEmpty, !next.isEmpty, !SkydiveUtterance.needsText(lastClause(first)),
             !first.contains(#/(?:然后|接着|之后|并且|或者|再|→|->|(?i:\b(?:and|then|or|after that)))$/#),
             !first.contains(#/[，,。；;、]/#), !incomplete(fragment)
         else { return false }
@@ -136,20 +140,26 @@ enum SkydiveContinuation {
         return startsWithVerb(first) && startsWithVerb(next)
     }
 
-    /// Audio endpoints may repeat a whole command prefix or its last few words.
-    /// Match on words and Han characters, then splice the untouched original strings.
+    /// A literal occupies its own speech segment. Keep it intact even when its
+    /// first words repeat the instruction, and quote it before any overlap check.
     static func join(_ prefix: String, _ fragment: String) -> String {
         let start = prefix.trimmingCharacters(in: pauses)
         let end = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
         if !start.isEmpty, SkydiveUtterance.isNoise(end) { return prefix }
         guard !start.isEmpty, !end.isEmpty else { return start + end }
+        if SkydiveUtterance.needsText(lastClause(start)) {
+            guard let literal = try? JSONEncoder().encode(end) else { return prefix }
+            return start + " " + String(decoding: literal, as: UTF8.self)
+        }
+        // For a command continuation, require a repeated phrase or whole word.
+        // A single matching character may just be the start of a different word.
         let token = #/\p{Han}|[\p{Latin}\p{N}]+|[^\s，,。.!！?？；;：:、…]/#
         let old = Array(start.matches(of: token).suffix(128))
         let new = Array(end.matches(of: token).prefix(128))
         for count in stride(from: min(old.count, new.count), through: 1, by: -1) {
             let suffix = old.suffix(count)
-            if suffix.elementsEqual(new.prefix(count), by: { $0.output.lowercased() == $1.output.lowercased() }),
-                let first = suffix.first
+            if let first = suffix.first, count > 1 || first.output.count > 1,
+                suffix.elementsEqual(new.prefix(count), by: { $0.output.lowercased() == $1.output.lowercased() })
             {
                 return start[..<first.range.lowerBound] + end
             }

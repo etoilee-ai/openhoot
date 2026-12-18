@@ -10,7 +10,7 @@ struct SkydiveLiveChatView: View {
     var body: some View {
         if session.active && session.phase != .preparing {
             Group {
-                if session.chat.entries.isEmpty && !session.isThinking {
+                if session.chat.entries.isEmpty && !session.isThinking && session.stage == nil {
                     VStack(spacing: 14) {
                         Image(systemName: "waveform").font(.system(size: 24, weight: .medium))
                             .foregroundStyle(MainTheme.accent)
@@ -224,10 +224,13 @@ private struct LiveProgress: View {
     let session: SkydivePresentation
 
     var body: some View {
-        if session.isThinking, let summary = session.streamedCaption {
+        if let summary = session.isThinking ? session.streamedCaption : session.stage {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Label(L10n.text("思考中", "Thinking"), systemImage: "ellipsis.bubble")
-                    .fixedSize().foregroundStyle(MainTheme.accent)
+                Label(
+                    session.isThinking ? L10n.text("思考中", "Thinking") : L10n.text("进行中", "In progress"),
+                    systemImage: session.isThinking ? "ellipsis.bubble" : "scope"
+                )
+                .fixedSize().foregroundStyle(MainTheme.accent)
                 Text(verbatim: summary).lineLimit(3).truncationMode(.head).textSelection(.enabled)
             }
             .font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
@@ -388,7 +391,8 @@ struct SkydiveConversationSteps: View {
 
     @ViewBuilder
     private func step(_ entry: SkydiveLiveChat.Entry) -> some View {
-        if entry.arguments != nil || entry.diagnostic != nil || SkydiveAction.isDesktopTool(entry.text)
+        if entry.arguments != nil || entry.diagnostic != nil || entry.outputPreview != nil || entry.outputSummary != nil
+            || SkydiveAction.isDesktopTool(entry.text)
             || SkydiveCodexActivity.Tool(rawValue: entry.text) != nil
         {
             let hint = L10n.text("查看工具调用详情", "Show tool call details")
@@ -418,9 +422,35 @@ struct SkydiveToolDetails: View {
     let entry: SkydiveLiveChat.Entry
     @Environment(\.dismiss) private var dismiss
 
-    private var missingArguments: some View {
-        Text(L10n.text("这一步没有记录参数。", "No arguments were recorded for this step."))
-            .foregroundStyle(MainTheme.muted).textSelection(.enabled)
+    private var missingOutput: String {
+        switch entry.state {
+        case .running: L10n.text("等待工具返回…", "Waiting for the tool…")
+        case .cancelled: L10n.text("调用已中断，未收到结果。", "Interrupted before a result arrived.")
+        default: L10n.text("这一步没有记录返回内容。", "No output was recorded for this step.")
+        }
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, value: String?, placeholder: String, copyTitle: String, id: String)
+        -> some View
+    {
+        HStack {
+            Text(verbatim: title).font(.headline)
+            Spacer()
+            if let value {
+                CopyTextButton(text: value, title: copyTitle)
+                    .accessibilityIdentifier("skydive.chat.\(id).copy")
+            }
+        }
+        if let value {
+            Text(verbatim: value).font(.system(size: 12.5, design: .monospaced))
+                .lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("skydive.chat.\(id).text")
+        } else {
+            Text(verbatim: placeholder).foregroundStyle(MainTheme.muted).textSelection(.enabled)
+        }
     }
 
     var body: some View {
@@ -435,31 +465,26 @@ struct SkydiveToolDetails: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let diagnostic = entry.diagnostic {
+                    let preview = entry.outputPreview
+                    let output = preview ?? entry.outputSummary
+                    if let diagnostic = entry.diagnostic, output != nil {
                         Text(verbatim: diagnostic).foregroundStyle(color(entry.state))
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
-                    HStack {
-                        Text(L10n.text("调用参数", "Arguments")).font(.headline)
-                        Spacer()
-                        if let arguments = entry.arguments {
-                            CopyTextButton(text: arguments, title: L10n.text("复制参数", "Copy arguments"))
-                                .accessibilityIdentifier("skydive.chat.arguments.copy")
-                        }
-                    }
-                    if let arguments = entry.arguments {
-                        Text(verbatim: arguments).font(.system(size: 12.5, design: .monospaced))
-                            .lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                            .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 8))
-                    } else {
-                        missingArguments
-                    }
+                    section(
+                        preview == nil ? L10n.text("返回摘要", "Result summary") : L10n.text("返回内容", "Output preview"),
+                        value: output ?? entry.diagnostic, placeholder: missingOutput,
+                        copyTitle: L10n.text("复制结果", "Copy output"), id: "output")
+                    Divider()
+                    section(
+                        L10n.text("调用参数", "Arguments"), value: entry.arguments,
+                        placeholder: L10n.text("这一步没有记录参数。", "No arguments were recorded for this step."),
+                        copyTitle: L10n.text("复制参数", "Copy arguments"), id: "arguments")
                 }
                 .padding(20)
             }
         }
-        .frame(width: 540, height: entry.arguments == nil ? 180 : 360)
+        .frame(width: 540, height: 420)
         .background(MainTheme.panel).foregroundStyle(MainTheme.text)
         .accessibilityIdentifier("skydive.chat.arguments.detail")
     }

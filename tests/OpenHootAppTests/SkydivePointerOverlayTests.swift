@@ -68,6 +68,8 @@ struct SkydivePointerOverlayTests {
                     _ = motion.update(.init(.move, at: point), at: 0, displays: [screen], mouse: .zero, reduced: true)
                     let inset = CGPoint(x: 20, y: 25).applying(motion.orientation(in: screen))
                     #expect(screen.contains(CGPoint(x: x + inset.x, y: y + inset.y)))
+                    let label = SkydivePointerMotion.labelFrame.applying(motion.orientation(in: screen))
+                    #expect(screen.contains(label.offsetBy(dx: x, dy: y)))
                     #expect(motion.duration == 0 && motion.to == point)
                 }
             }
@@ -124,7 +126,7 @@ struct SkydivePointerOverlayTests {
         #expect(playback.pending.count == 3 && playback.pending.allSatisfy { $0.point == .zero })
     }
 
-    @Test func arrowActuallyPaintsAtTheDestinationWithoutACaption() throws {
+    @Test func arrowAndIdentityPaintAtTheDestination() throws {
         let size = CGSize(width: 180, height: 96)
         let screen = CGRect(origin: .zero, size: size)
         let panel = SkydivePointerPanel(frame: screen.offsetBy(dx: -8000, dy: -8000))
@@ -144,17 +146,69 @@ struct SkydivePointerOverlayTests {
         let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)?.cgContext)
         context.clear(screen)
         canvas.render(in: context)
-        var blue = 0
+        var arrow = 0
+        var label = 0
         var outside = 0
         for y in 0..<bitmap.pixelsHigh {
             for x in 0..<bitmap.pixelsWide {
                 guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0.8 else { continue }
-                if !(30...50).contains(x) { outside += 1 }
-                if color.blueComponent > color.redComponent + 0.12 { blue += 1 }
+                if !(30...116).contains(x) { outside += 1 }
+                if color.blueComponent > color.redComponent + 0.12 {
+                    if x < 49 { arrow += 1 } else { label += 1 }
+                }
             }
         }
-        #expect(blue > 30 && outside == 0)
+        #expect(arrow > 30 && label > 150 && outside == 0)
         #expect(!panel.isVisible)
+    }
+
+    @Test func keyFeedbackKeepsTheCurrentChordDuringTapsAndFadesOnRelease() {
+        var state = SkydiveKeyFeedback()
+        state.update(.init(.key, keys: ["up", "left"], held: true))
+        #expect(state.held == ["↑", "←"] && state.tap == nil)
+        state.update(.init(.key, keys: ["escape"]))
+        #expect(state.held == ["↑", "←"] && state.tap == ["Esc"])
+        #expect(state.readableDuration == 1.5)
+        #expect(state.expire(revision: state.revision) == true)
+        #expect(state.held == ["↑", "←"] && state.tap == nil)
+        state.update(.init(.key, keys: ["left"], held: true))
+        #expect(state.held == ["←"])
+        state.update(.init(.key, held: true))
+        #expect(state.held.isEmpty && state.tap == ["←"] && state.readableDuration == 1.5)
+        let released = state.revision
+        state.update(.init(.key, keys: ["left"]))
+        #expect(state.expire(revision: released) == false)
+        #expect(state.tap == ["←"])
+        #expect(state.expire(revision: state.revision) == true)
+        #expect(state.tap == nil && state.held.isEmpty)
+    }
+
+    @Test func rapidTapsStayGroupedUntilExpiryWithoutCollectingTypedText() {
+        var state = SkydiveKeyFeedback()
+        for key in ["1", "2", "3", "4", "shift+z"] { state.update(.init(.key, keys: [key])) }
+        #expect(state.recent == [["2"], ["3"], ["4"]])
+        #expect(state.tap == ["⇧", "Z"])
+        state.update(.init(.key, keys: ["ctrl+option+cmd+t"]))
+        #expect(state.recent == [["⇧", "Z"]])
+        state.update(.init(.typing))
+        #expect(state.recent.isEmpty && state.tap == [])
+        state.update(.init(.key, keys: ["tab"]))
+        state.update(.init(.key, keys: ["return"]))
+        #expect(state.recent == [["⇥"]])
+        #expect(state.expire(revision: state.revision) == true)
+        #expect(state.recent.isEmpty && state.tap == nil)
+    }
+
+    @Test func typingIsPrivateAndKeycapsCanBeCancelledBeforeRendering() {
+        let keyboard = SkydiveKeyOverlay()
+        keyboard.show(.init(.typing, keys: ["secret"]))
+        #expect(keyboard.feedback.tap == [] && keyboard.feedback.readableDuration < 1)
+        keyboard.show(.init(.key, keys: ["a"]))
+        #expect(keyboard.feedback.tap == ["A"] && keyboard.feedback.readableDuration == 1.5)
+        keyboard.show(.init(.key, keys: ["right"], held: true))
+        #expect(keyboard.feedback.held == ["→"])
+        keyboard.hide()
+        #expect(keyboard.feedback.held.isEmpty && keyboard.feedback.tap == nil)
     }
 
     @Test func panelIsClickThroughAndOnlyAnimatesKnownClicks() throws {
@@ -184,14 +238,22 @@ struct SkydivePointerOverlayTests {
         let overlay = try layer("overlay", in: root)
         let cursor = try layer("position", in: overlay)
         let arrow = try layer("arrow", in: cursor)
-        #expect(cursor.sublayers?.count == 1 && overlay.sublayers?.count == 1)
+        let identity = try layer("identity", in: cursor)
+        let trail = try layer("trail", in: overlay)
+        let name = try #require(identity.sublayers?.first as? CATextLayer)
+        #expect(name.string as? String == "OpenHoot")
         render(.click)
-        #expect(arrow.isHidden && !panel.rippling)
+        #expect(arrow.isHidden && identity.isHidden && !panel.rippling)
         render(.move, CGPoint(x: 100, y: 80))
         let target = CGPoint(x: 450, y: 230)
         render(.click, target)
         #expect(!arrow.isHidden && arrow.animation(forKey: "tap") != nil)
         let move = try #require(cursor.animation(forKey: "move"))
+        let leading = try #require(trail.animation(forKey: "strokeEnd"))
+        let trailing = try #require(trail.animation(forKey: "strokeStart"))
+        #expect(leading.beginTime == move.beginTime && trailing.beginTime > leading.beginTime)
+        #expect(!identity.isHidden && cursor.affineTransform().a == -1)
+        #expect(cursor.affineTransform().concatenating(identity.affineTransform()).isIdentity)
         let ring = try layer("ripple", in: overlay)
         let ripple = try #require(ring.animation(forKey: "ripple"))
         let tap = try #require(arrow.animation(forKey: "tap") as? CAKeyframeAnimation)
@@ -211,6 +273,7 @@ struct SkydivePointerOverlayTests {
         #expect(overlay.animation(forKey: "leave") == nil && arrow.animation(forKey: "typing") != nil)
         render(.click, .init(x: 20, y: 30), reduced: true)
         #expect(arrow.animationKeys() == nil && ring.animationKeys() == nil && cursor.animationKeys() == nil)
+        #expect(trail.animationKeys() == nil)
         render(.typing, reduced: true)
         #expect(arrow.animation(forKey: "typing") == nil)
         #expect(!panel.rippling)

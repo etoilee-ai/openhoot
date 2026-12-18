@@ -36,12 +36,12 @@ final class SkydiveVisualBridgeTests: XCTestCase {
             [self] instructions, goal, image, emit in
             XCTAssertEqual(instructions, "Choose")
             XCTAssertEqual(goal, "Navigate")
-            XCTAssertEqual(image, png)
+            XCTAssertEqual(image.current, png)
             fallbacks += 1
             try emit("local")
             return "local"
         }
-        return try await stream("Choose", "Navigate", png) { [self] in deltas.append($0) }
+        return try await stream("Choose", "Navigate", .init(current: png)) { [self] in deltas.append($0) }
     }
 
     private func start() async throws -> (Task<String, Error>, UUID) {
@@ -74,6 +74,16 @@ final class SkydiveVisualBridgeTests: XCTestCase {
         XCTAssertEqual(answer, "AB")
         XCTAssertEqual(deltas, ["A", "B"])
         XCTAssertEqual(cancellations, [stale])
+        XCTAssertEqual(fallbacks, 0)
+    }
+
+    func testSubscriptionLimitIsNotAnInterruptionOrARouteChange() async throws {
+        let (task, ticket) = try await start()
+        reply(ticket, .usageLimit)
+        do {
+            _ = try await task.value
+            XCTFail("Expected the subscription limit")
+        } catch SkydiveCodexIssue.usageLimit {}
         XCTAssertEqual(fallbacks, 0)
     }
 

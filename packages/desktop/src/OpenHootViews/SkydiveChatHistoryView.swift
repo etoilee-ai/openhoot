@@ -213,6 +213,7 @@ private struct SavedConversation: View {
     private var modelTitle: String {
         let model = SkydiveCodexSelection(model: record.model).title
         let effort = SkydiveReasoningEffort(rawValue: record.effort)?.title.text ?? record.effort
-        return [model, effort, record.fast ? "Fast" : nil].compactMap { $0 }.joined(separator: " · ")
+        return [record.provider?.rawValue, model, effort, record.fast ? "Fast" : nil].compactMap { $0 }.joined(
+            separator: " · ")
     }
 }

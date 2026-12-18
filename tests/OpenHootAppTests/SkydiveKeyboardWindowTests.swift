@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Testing
 
 @testable import OpenHootDesktop
@@ -11,6 +12,38 @@ struct SkydiveKeyboardWindowTests {
     private let field = CGRect(x: -980, y: 130, width: 670, height: 30)
     private let list = CGRect(x: -1000, y: 114, width: 720, height: 190)
     private let status = CGRect(x: -1101, y: 780, width: 160, height: 21)
+
+    @Test func localKeyRequiresAnExplicitUnmodifiedKeyAndCertifiedNonDeliveryToTheSameWindow() {
+        let original = Window(pid: pid, id: 3, bounds: host)
+        let other = Window(pid: pid, id: 4, bounds: host)
+        let wrongProcess = Window(pid: pid + 1, id: 3, bounds: host)
+        func key(
+            _ combo: String, _ fields: Row = ["window_id": "w-3"],
+            error: any Error = MCPRefusal.processFocus, target: Window? = nil
+        ) -> CGKeyCode? {
+            var args = fields
+            args["combo"] = combo
+            return SkydiveWindowKey(
+                after: error, fields: args, destination: target ?? original, original: original, insertedIn: original
+            )?.code
+        }
+        #expect(key("Enter") == CGKeyCode(kVK_Return))
+        #expect(key("Return", ["app": "Editor"]) == key("Enter"))
+        #expect(key("Tab") == CGKeyCode(kVK_Tab))
+        #expect(key("left") == CGKeyCode(kVK_LeftArrow))
+        #expect(key("cmd+q") == nil)
+        #expect(key("a") == nil)
+        #expect(key("return", [:]) == nil)
+        #expect(key("return", ["window_id": "w-4"]) == nil)
+        #expect(key("return", ["window_id": "w-3", "app": "Other"]) == nil)
+        #expect(key("return", ["app": "Other", "force": true]) == nil)
+        #expect(key("return", target: other) == nil)
+        #expect(key("return", target: wrongProcess) == nil)
+        #expect(key("return", error: MCPRefusal.actionFailed) == nil)
+        #expect(key("return", error: MCPRefusal.timeout) == nil)
+        #expect(key("return", error: MCPRefusal.policy) == nil)
+        #expect(key("return", error: MCPUnconfirmedFailure(reason: .processFocus, focusOnly: false)) == nil)
+    }
 
     private func row(_ id: CGWindowID, _ box: CGRect, owner: pid_t? = nil) -> Row {
         [

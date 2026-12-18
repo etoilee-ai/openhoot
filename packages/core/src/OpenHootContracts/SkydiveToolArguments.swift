@@ -8,6 +8,52 @@ package enum SkydiveToolArguments {
         "output", "aggregatedoutput", "stdout", "stderr", "result", "results", "image", "images", "imageurl",
         "inputimage", "imagedata", "screenshot", "screenshotdata", "png", "base64", "bytes", "binary", "data",
     ]
+    private static let excludedFromOutput = excluded.subtracting(["result", "results"]).union([
+        "reasoning", "reasoningsummary", "thinking", "chainofthought", "encryptedcontent",
+        "clipboard", "raw", "value", "values", "trace", "path",
+    ])
+
+    /// Live, desktop-only preview. Never pass a model response, a raw MCP envelope
+    /// or a screenshot here. The archive keeps a separate app-generated summary.
+    package static func outputPreview(_ text: String) -> String? {
+        guard text.utf8.count <= 65_536 else { return nil }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return nil }
+        if body.first == "{" || body.first == "[" {
+            // An incomplete object may split a credential from its key. Do not
+            // show malformed JSON as unstructured text.
+            return outputJSON(body)
+        }
+        var preview = ""
+        for line in body.split(separator: "\n") {
+            let value = String(line)
+            let safe: String
+            if value.first == "{" || value.first == "[" {
+                // Some receipts prefix a JSON result with a line of window changes.
+                safe = outputJSON(value) ?? omitted
+            } else {
+                safe =
+                    sensitive(value) || value.contains("/Users/")
+                        || value.rangeOfCharacter(from: .controlCharacters) != nil
+                    ? hidden : value
+            }
+            let separator = preview.isEmpty ? "" : "\n"
+            guard preview.utf8.count + separator.utf8.count + safe.utf8.count <= 4092 else {
+                return preview + "\n" + omitted
+            }
+            preview += separator + safe
+        }
+        return preview
+    }
+
+    private static func outputJSON(_ text: String) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { return nil }
+        for limit in [64, 8, 2] {
+            let safe = sanitize(json, depth: 0, limit: limit, excluding: excludedFromOutput)
+            if let preview = formatted(safe) { return preview }
+        }
+        return nil
+    }
 
     package static func preview(_ data: Data) -> String? {
         guard data.count <= 65_536, let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -37,7 +83,7 @@ package enum SkydiveToolArguments {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func sanitize(_ value: Any, depth: Int, limit: Int) -> Any {
+    private static func sanitize(_ value: Any, depth: Int, limit: Int, excluding: Set<String> = excluded) -> Any {
         guard depth < 10 else { return omitted }
         if let fields = value as? [String: Any] {
             var safe = [String: Any]()
@@ -50,25 +96,25 @@ package enum SkydiveToolArguments {
                 guard key.utf8.count <= 96, key.wholeMatch(of: #/[a-zA-Z0-9_.-]+/#) != nil, let raw = fields[key]
                 else { continue }
                 let name = key.lowercased().filter(\.isLetter)
-                guard !excluded.contains(name) else { continue }
+                guard !excluding.contains(name) else { continue }
                 if secretField(name) || (protectValue && ["text", "value", "content"].contains(name)) {
                     safe[key] = hidden
                 } else if key == "commands_json", let text = raw as? String {
                     // agent-desktop encodes batch steps as a JSON string on the wire.
                     if let steps = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any] {
-                        safe[key] = sanitize(steps, depth: depth + 1, limit: limit)
+                        safe[key] = sanitize(steps, depth: depth + 1, limit: limit, excluding: excluding)
                     } else {
                         safe[key] = hidden
                     }
                 } else {
-                    safe[key] = sanitize(raw, depth: depth + 1, limit: limit)
+                    safe[key] = sanitize(raw, depth: depth + 1, limit: limit, excluding: excluding)
                 }
             }
             if fields.count > limit { safe[omitted] = omitted }
             return safe
         }
         if let items = value as? [Any] {
-            var safe = items.prefix(limit).map { sanitize($0, depth: depth + 1, limit: limit) }
+            var safe = items.prefix(limit).map { sanitize($0, depth: depth + 1, limit: limit, excluding: excluding) }
             if items.count > limit { safe.append(omitted) }
             return safe
         }

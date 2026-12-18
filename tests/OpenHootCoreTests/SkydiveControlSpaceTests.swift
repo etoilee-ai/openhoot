@@ -27,6 +27,18 @@ struct SkydiveControlSpaceTests {
         }
     }
 
+    @Test func evidenceIsOptionalBoundedDataAndCannotExpandTheInputMenu() throws {
+        let mode = try #require(space(#"{"goal":"Move","mode":"motion","evidence":"Up moves two rows"}"#))
+        #expect(mode.evidence == "Up moves two rows")
+        #expect(space(#"{"goal":"Move","mode":"motion","evidence":"note","keys":["right"]}"#) == nil)
+        for invalid in ["", "  ", "rule\nnext", String(repeating: "a", count: 321)] {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "goal": "Move", "mode": "motion", "evidence": invalid,
+            ])
+            #expect(SkydiveControlSpace(data: data) == nil)
+        }
+    }
+
     @Test func rejectsMissingExtraOrUnsafeArguments() {
         for input in [
             #"{}"#, #"{"goal":"Navigate"}"#, #"{"mode":"paths"}"#,
@@ -50,12 +62,13 @@ struct SkydiveControlSpaceTests {
         var controls = try #require(space(#"{"mode":"keys","goal":" Navigate ","keys":["left","right"]}"#))
         #expect(controls.goal == "Navigate")
         #expect(!controls.isPaths)
+        #expect(try controls.decode("! Layout changed") == .reassess("Layout changed"))
         #expect(try controls.decode("A") == .key("left"))
         controls.record(key: "left", changed: false)
         #expect(!controls.instructions.contains("A=left"))
         #expect(controls.instructions.contains("B=right"))
         #expect(try controls.decode("B") == .key("right"))
-        for invalid in ["A", "C", "b", "right", " B", "B\nA", "B B", "Ｂ", "! next", "P 0,0 1,1"] {
+        for invalid in ["A", "C", "b", "right", " B", "B\nA", "B B", "Ｂ", "!  ", "P 0,0 1,1"] {
             #expect((try? controls.decode(invalid)) == nil)
         }
         controls.record(key: "right", changed: true)
@@ -73,10 +86,13 @@ struct SkydiveControlSpaceTests {
         #expect(space(#"{"mode":"motion","goal":"Move","keys":["tab"]}"#) == nil)
         let hold = try #require(SkydiveKeyHold(keys: ["right", "down"], durationMS: 2500))
         #expect(try controls.decode("right+down 2500") == .hold(hold))
+        #expect(try controls.decode("right+down 2500 ms") == .hold(hold))
+        #expect(try controls.decode("right 252ms") == controls.decode("right 252"))
         #expect(try controls.decode("!") == .stop)
         for invalid in [
             "up", "up+down 40", "tab 300", "left 39", "down 2501", "up 300\nright 300", "up 1.5",
             "up +50", "right+ 55", "left+left 50", "left  200", "right 500!",
+            "right 500msms", "up 25ms", "down 3000 ms", "left 50s", "up 500ms more", "left 500.1ms",
         ] {
             #expect((try? controls.decode(invalid)) == nil)
         }

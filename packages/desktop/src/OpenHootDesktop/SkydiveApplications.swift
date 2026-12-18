@@ -104,8 +104,13 @@ struct SkydiveApplications {
 
     private static let browsers: Set<String> = [
         "浏览器", "瀏覽器", "默认浏览器", "預設瀏覽器", "网页浏览器", "系统浏览器", "默认网页浏览器",
-        "browser", "webbrowser", "defaultbrowser", "defaultwebbrowser",
+        "browser", "webbrowser", "defaultbrowser", "defaultwebbrowser", "systembrowser", "systemdefaultbrowser",
+        "系统默认浏览器", "系統預設瀏覽器",
     ]
+
+    static func requestsDefaultBrowser(_ name: String) -> Bool {
+        key(name).map(browsers.contains) == true
+    }
     private static let known: [String: String] = [
         "微信": "com.tencent.xinWeChat", "wechat": "com.tencent.xinWeChat", "weixin": "com.tencent.xinWeChat",
         "飞书": "com.larksuite.larkApp", "飛書": "com.larksuite.larkApp", "lark": "com.larksuite.larkApp",

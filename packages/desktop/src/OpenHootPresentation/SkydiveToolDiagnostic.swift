@@ -2,7 +2,7 @@ import Foundation
 import OpenHootInterface
 
 /// Tool output can contain typed values, paths, window titles and screen contents.
-/// Live Chat retains only app-owned messages and bounded indices from batch receipts.
+/// Diagnostics retain only app-owned messages and bounded indices from batch receipts.
 enum SkydiveToolDiagnostic {
     struct Batch {
         let observedOnly: Bool
@@ -64,6 +64,12 @@ enum SkydiveToolDiagnostic {
             return L10n.text("无法确认未被遮挡的前台窗口。", "No unobscured foreground window could be confirmed.")
         case _ where text.hasPrefix("No gesture started."), _ where text.hasPrefix("Pointer paths require foreground"):
             return L10n.text("手势未开始，无法确认前台输入条件。", "The gesture could not start in the foreground.")
+        case _ where text.hasPrefix("No key held. The preview expired."):
+            return L10n.text("画面已过期，未按下方向键。", "The preview expired before the key press.")
+        case _ where text.hasPrefix("No key held. Another keyboard"):
+            return L10n.text("检测到其他键盘输入，未按下方向键。", "Skipped the hold during other keyboard input.")
+        case _ where text.hasPrefix("No key held. Inspect"):
+            return L10n.text("焦点已变化或位于输入框内，未按下方向键。", "Focus changed or is in an editable field.")
         case _ where text.hasPrefix("No key held."):
             return L10n.text("未按下方向键，请检查前台窗口、焦点和输入权限。", "No key was held. Check window focus and input access.")
         case _ where text.hasPrefix("This control cannot accept text."), _ where text.hasPrefix("该控件不可输入文字"):
@@ -101,6 +107,15 @@ enum SkydiveToolDiagnostic {
         case "SHORTCUT_BLOCKED": L10n.text("受保护的快捷键未发送。", "A protected keyboard shortcut was not sent.")
         case "PROCESS_FOCUS":
             L10n.text("未能确认应用的键盘焦点，未发送按键。", "Couldn’t verify keyboard focus in the app. No keys were sent.")
+        case "KEY_DISPATCH_BLOCKED":
+            L10n.text("前台窗口或键盘访问状态已变化，未发送按键。", "The front window or keyboard access changed. No key was sent.")
+        case "KEY_TARGET_CHANGED":
+            L10n.text("原输入框或焦点已变化，未发送按键。", "The original editor or focus changed. No key was sent.")
+        case "KEY_DRAFT_UNREADABLE":
+            L10n.text("未能读取原输入框的当前画面，未发送按键。", "Couldn’t read the original editor. No key was sent.")
+        case "KEY_DRAFT_MISMATCH":
+            L10n.text(
+                "未能核实原输入框中的完整内容，未发送按键。", "Couldn’t verify the exact text in the original editor. No key was sent.")
         case "APP_NOT_FOUND": L10n.text("找不到目标应用。", "The app was not found.")
         case "ELEMENT_NOT_FOUND": L10n.text("找不到匹配的控件。", "No matching control was found.")
         case "WINDOW_NOT_FOUND": L10n.text("找不到匹配的窗口。", "No matching window was found.")

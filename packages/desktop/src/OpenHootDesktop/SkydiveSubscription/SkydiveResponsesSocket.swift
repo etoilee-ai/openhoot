@@ -119,7 +119,8 @@ package final class SkydiveResponsesSocket {
         lastServiceTier = nil
         guard isAuthorized() else { throw CancellationError() }
         guard !model.isEmpty, SkydiveReasoningEffort(rawValue: effort) != nil,
-            (1...8192).contains(instructions.utf8.count), (1...768).contains(goal.unicodeScalars.count),
+            (1...8192).contains(instructions.utf8.count),
+            (1...SkydiveRequest.maximumControlBriefBytes).contains(goal.utf8.count),
             png.count <= SkydiveRequest.maximumWorkspaceBytes, png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
         else { throw VoiceServiceError.format }
         warming?.cancel()

@@ -99,7 +99,7 @@ extension AppController {
     func prepareSkydive() {
         let settings = model.skydive
         guard settings.enabled, coreConnected, coreProcess != nil, !settings.active else { return }
-        let router = SkydiveInferenceTransport.usesOpenRouter
+        let router = model.skydive.usesOpenRouter
         if !router { ChatGPTPlan.shared.loadIfNeeded() }
         let id = UUID()
         skydiveRuntime.preparation = id
@@ -148,7 +148,7 @@ extension AppController {
             return
         }
         let plan = ChatGPTPlan.shared
-        let router = SkydiveInferenceTransport.usesOpenRouter
+        let router = model.skydive.usesOpenRouter
         if !router { plan.loadIfNeeded() }
         shortcutGesture.cancelPending()
         let session = UUID()
@@ -164,9 +164,8 @@ extension AppController {
                 do { try await SkydiveInferenceTransport.prepareOpenRouter() } catch {
                     guard runtime.session == session, !Task.isCancelled else { return }
                     stopSkydive()
-                    model.inform(
-                        AppText(
-                            "OpenRouter 不可用，请检查本地密钥、网络和额度。", "Check the local OpenRouter key, connection and budget."))
+                    state.codexIssue = error as? SkydiveCodexIssue ?? .connection
+                    model.inform(state.codexProblem)
                     return
                 }
             } else {
@@ -204,9 +203,9 @@ extension AppController {
             guard runtime.session == session, !Task.isCancelled else { return }
             runtime.server.live.learningEnabled = state.learning.enabled && memory != nil
             guard router || (plan.isConnected && plan.supports(state.codexSelection)) else { return stopSkydive() }
-            runtime.inference = SkydiveInferenceTransport(selection: state.codexSelection)
+            runtime.inference = SkydiveInferenceTransport(selection: state.codexSelection, useOpenRouter: router)
             plan.onDisconnect = { [weak self] in
-                guard let self, skydiveRuntime.session == session else { return }
+                guard !router, let self, skydiveRuntime.session == session else { return }
                 stopSkydive()
                 model.inform(AppText("ChatGPT 连接已断开", "ChatGPT disconnected."))
             }
@@ -353,7 +352,8 @@ extension AppController {
         model.skydive.phase = .listening
         runtime.audioMonitor = SkydiveAudioMonitor(afterInterruption: true)
         runtime.inference?.close()
-        runtime.inference = SkydiveInferenceTransport(selection: model.skydive.codexSelection)
+        runtime.inference = SkydiveInferenceTransport(
+            selection: model.skydive.codexSelection, useOpenRouter: model.skydive.usesOpenRouter)
         runtime.epoch &+= 1
         client.send(.skydive(.cancel(id, epoch: runtime.epoch)))
         do { try listenSkydive(audio, session: id) } catch {
@@ -374,15 +374,25 @@ extension AppController {
         var observedControl: SkydiveAffordance?
         runtime.server.client.onPointer = { [weak runtime] event in
             guard let runtime, runtime.session == id, runtime.command == turn,
-                state.activeCall == call, !Task.isCancelled
+                state.activeCall == call
             else { return }
+            if event.held && event.keys.isEmpty {
+                runtime.pointer.show(event)
+                return
+            }
+            guard !Task.isCancelled else { return }
             if operation == "desktop_mouse_click", event.kind == .click, event.clickCount == 1,
                 let point = event.point, observedControl == nil
             {
                 observedControl = runtime.server.live.observedClick(at: point)
             }
             state.showPointerAction(event.kind)
-            runtime.pointer.show(event)
+            // Secure AX fields clear the live context. Mask explicit key taps there, too.
+            if event.kind == .key, !event.held, runtime.server.live.current == nil || IsSecureEventInputEnabled() {
+                runtime.pointer.show(.init(.key))
+            } else {
+                runtime.pointer.show(event)
+            }
         }
         var actionPreview: SkydiveActionPreview?
         var observerRead = false
@@ -424,18 +434,18 @@ extension AppController {
         runtime.server.client.willCall = { [weak runtime, chat = state.chat] name, arguments in
             guard runtime?.session == id, runtime?.command == turn,
                 state.activeCall == call, !Task.isCancelled
-            else { return { _, _ in } }
+            else { return nil }
             // MCP receives screen points after the desktop has converted any preview coordinates.
             if operation == name, name == "desktop_mouse_click", let arguments {
                 observedControl = runtime?.server.live.observedClick(arguments: arguments)
             }
             state.showTool(name, call: call)
-            let nested =
-                name != operation ? chat.begin(name, arguments: arguments.flatMap(SkydiveToolArguments.preview)) : nil
-            return { [weak runtime] returned, elapsed in
+            guard name != operation else { return nil }
+            let nested = chat.begin(name, arguments: arguments.flatMap(SkydiveToolArguments.preview))
+            return { [weak runtime] returned, elapsed, summary in
                 guard runtime?.command == turn, state.activeCall == call else { return }
                 let status = returned ? L10n.text("已返回", "Returned") : L10n.text("失败", "Failed")
-                if let nested { chat.end(nested, status: status, failed: !returned, milliseconds: elapsed) }
+                chat.end(nested, status: status, failed: !returned, milliseconds: elapsed, outputSummary: summary)
             }
         }
         let permit = runtime.server.input
@@ -585,6 +595,7 @@ extension AppController {
                 default: status = L10n.text("已返回", "Returned")
                 }
             } catch SkydiveCodexIssue.usageLimit {
+                final = .usageLimit
                 status = SkydiveNotice.display(SkydiveNotice.usageLimit.rawValue)
             } catch {
                 guard !Task.isCancelled, authorized() else { return }
@@ -617,13 +628,19 @@ extension AppController {
             let secure = IsSecureEventInputEnabled()
             transport.handle(
                 ticket: ticket, lane: lane, command: operation, allowImages: state.usesCodexVision && !secure,
-                allowActions: runtime.command != nil && !secure
-            ) { [weak self, weak transport] part in
-                guard let self, let transport, runtime.session == id, runtime.epoch == epoch,
-                    transport === runtime.inference
-                else { return }
-                client.send(.skydive(.inferenceReply(id, epoch: epoch, ticket: ticket, part: part)))
-            }
+                allowActions: runtime.command != nil && !secure,
+                allowMotion: { [weak runtime, command = runtime.command] in
+                    guard let runtime, let command, runtime.session == id, runtime.epoch == epoch,
+                        runtime.command == command, state.usesLiveWindow, state.usesCodexVision
+                    else { return false }
+                    return SkydiveInferenceTransport.motionAccess()
+                },
+                reply: { [weak self, weak transport] part in
+                    guard let self, let transport, runtime.session == id, runtime.epoch == epoch,
+                        transport === runtime.inference
+                    else { return }
+                    client.send(.skydive(.inferenceReply(id, epoch: epoch, ticket: ticket, part: part)))
+                })
         case .visualDecision(let id, let epoch, let command, let ticket, let frameID, let instructions, let goal)
         where id == runtime.session && epoch == runtime.epoch && command == runtime.command:
             decideSkydiveVisual(
@@ -652,6 +669,7 @@ extension AppController {
         case .planProgress(let id, let command, let plan, let update)
         where id == runtime.session && command == runtime.command:
             runtime.live?.updatePlan(plan, update)
+            state.showPlanProgress(update)
         case .memory(let id, let data) where id == runtime.session && state.learning.enabled:
             state.learning.save(data)
         case .codexIssue(let id, let issue)
@@ -740,6 +758,8 @@ extension AppController {
         where id == runtime.session && command == runtime.command:
             let receipt = runtime.live?.update(activity)
             state.showNativeTool(runtime.live?.activeNativeTool, receipt: receipt)
+        case .progress(let id, let command, let text) where id == runtime.session && command == runtime.command:
+            state.showProgress(text)
         case .thinking(let id, let command, let text) where id == runtime.session && command == runtime.command:
             state.thinking(SkydiveNotice.display(text))
         case .response(let id, let command, let text) where id == runtime.session && command == runtime.command:
@@ -767,7 +787,7 @@ extension AppController {
             if !text.isEmpty, text != "—" { state.showResult(text) }
         case .failed(let id, let command, let message) where id == runtime.session && command == runtime.command:
             guard let live = runtime.live else { return }
-            let text = SkydiveNotice.display(message)
+            let text = state.failureText(message).text
             live.finish(text, failed: true)
             runtime.revoke()
             state.phase = .listening
@@ -780,7 +800,10 @@ extension AppController {
             switch reason {
             case .codex:
                 state.codexReady = false
-                let action = ActivityOverlayModel.IslandAction(label: AppText("检查 Codex", "Check Codex")) {
+                let label =
+                    state.usesOpenRouter
+                    ? AppText("检查 OpenRouter", "Check OpenRouter") : AppText("检查 Codex", "Check Codex")
+                let action = ActivityOverlayModel.IslandAction(label: label) {
                     [weak self] in self?.menuSkydiveSettings()
                 }
                 model.inform(state.codexProblem, action: action)

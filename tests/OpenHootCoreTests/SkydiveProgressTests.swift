@@ -311,6 +311,21 @@ final class SkydiveProgressTests: XCTestCase {
         XCTAssertNotNil(progress.refusal(click))
     }
 
+    func testRepeatedTransitionsAreEvidenceOnlyAndExpireOnCorrection() {
+        var progress = SkydiveProgress()
+        for view in [1, 2, 2, 1] {
+            _ = progress.recordPreview(view, canReview: true)
+            XCTAssertFalse(progress.repeatedTransition)
+        }
+        _ = progress.recordPreview(2, canReview: false)
+        XCTAssertFalse(progress.repeatedTransition)
+        _ = progress.recordPreview(2, canReview: true)
+        XCTAssertTrue(progress.repeatedTransition)
+        XCTAssertNil(progress.refusal(click))
+        progress.acceptedCorrection()
+        XCTAssertFalse(progress.repeatedTransition)
+    }
+
     func testAFrameFromAnOngoingActionCannotCompleteItOrCountAsNewState() {
         var progress = SkydiveProgress()
         XCTAssertFalse(progress.recordPreview(1, canReview: true))

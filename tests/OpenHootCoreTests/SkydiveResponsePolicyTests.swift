@@ -17,7 +17,9 @@ final class SkydiveResponsePolicyTests: XCTestCase {
     private func policy(_ names: [String]) throws -> Policy {
         let definitions: [Object] = names.map { name in
             let schema: Object = [
-                "type": "object", "properties": ["ref_id": ["type": "string"], "window_id": ["type": "string"]],
+                "type": "object",
+                "properties": name == "desktop_launch"
+                    ? ["app": ["type": "string"]] : ["ref_id": ["type": "string"], "window_id": ["type": "string"]],
                 "required": [String](),
             ]
             return ["type": "function", "function": ["name": name, "parameters": schema] as Object]
@@ -37,6 +39,16 @@ final class SkydiveResponsePolicyTests: XCTestCase {
             XCTAssertNil(tool["inputSchema"])
         }
         return tools
+    }
+
+    func testViewportOptionsFollowTheAvailableActions() throws {
+        let launch = try policy(["desktop_launch"])
+        XCTAssertTrue(launch.instructions.contains("app=browser"))
+        XCTAssertTrue((launch.predictionFunctions.first?["description"] as? String)?.contains("app=browser") == true)
+        let visual = try policy(["desktop_screenshot", "desktop_press", "desktop_maximize"]).instructions
+        XCTAssertTrue(visual.contains("If the view is insufficient"))
+        XCTAssertFalse(visual.contains("zoom out") || visual.contains("enlarge the window"))
+        XCTAssertFalse(try policy(["desktop_find"]).instructions.contains("If the view is insufficient"))
     }
 
     func testMainAndDraftExposeDistinctActionContracts() throws {
@@ -61,6 +73,34 @@ final class SkydiveResponsePolicyTests: XCTestCase {
         let target = try XCTUnwrap(draft.first?["parameters"] as? Object)
         XCTAssertEqual(target["required"] as? [String], ["ref_id"])
         XCTAssertNil((target["properties"] as? Object)?["window_id"])
+    }
+
+    func testOnlyLongRunningMainToolsRequireAPublicMilestone() throws {
+        let stages: Set<String> = [
+            "desktop_control", "desktop_batch", "desktop_plan", "desktop_snapshot", "desktop_find",
+            "desktop_screenshot", "desktop_hold", "desktop_click", "desktop_mouse_click", "desktop_press",
+        ]
+        let policy = try policy(stages.sorted() + ["desktop_list_windows"])
+        for function in policy.mainFunctions {
+            let name = try XCTUnwrap(function["name"] as? String)
+            let schema = try XCTUnwrap(function["parameters"] as? Object)
+            let fields = try XCTUnwrap(schema["properties"] as? [String: Object])
+            XCTAssertEqual(fields["progress"] != nil, stages.contains(name))
+            XCTAssertEqual(
+                (schema["required"] as? [String] ?? []).contains("progress"),
+                ["desktop_control", "desktop_batch", "desktop_plan"].contains(name))
+        }
+        for function in policy.predictionFunctions {
+            let schema = try XCTUnwrap(function["parameters"] as? Object)
+            XCTAssertNil((schema["properties"] as? Object)?["progress"])
+        }
+        let data = try JSONSerialization.data(withJSONObject: [SkydiveControlSpace.definition])
+        let control = try Policy(definitions: data)
+        let schema = try XCTUnwrap(control.mainFunctions.first?["parameters"] as? Object)
+        let variants = try XCTUnwrap(schema["anyOf"] as? [Object])
+        XCTAssertEqual(schema["required"] as? [String], ["goal", "mode", "progress"])
+        XCTAssertEqual(variants.compactMap { $0["maxProperties"] as? Int }, [3, 4])
+        XCTAssertEqual(variants.first?["required"] as? [String], ["keys"])
     }
 
     func testRejectsInjectedAndDuplicateFunctionsAndOmitsEmptyDraftNamespace() throws {
@@ -116,6 +156,7 @@ final class SkydiveResponsePolicyTests: XCTestCase {
         }
         XCTAssertEqual(Policy.statusFormat["name"] as? String, "status")
         XCTAssertEqual(try fields(Policy.statusFormat), ["barrier", "message", "remaining", "state"])
+        XCTAssertEqual(try fields(Policy.controlReviewFormat), ["finding", "needsPlanner"])
         let tags = #"{"classify":["Control"]}"#
         XCTAssertEqual(try fields(Policy.observerFormat(hasImage: false, input: "{}")), ["description"])
         XCTAssertEqual(try fields(Policy.observerFormat(hasImage: false, input: tags)), ["description", "functions"])

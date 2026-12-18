@@ -1,6 +1,6 @@
 import Foundation
+import Observation
 import OpenHootContracts
-import OpenHootInterface
 
 extension SkydiveInferenceTransport {
     package static func prepareOpenRouter() async throws {
@@ -13,56 +13,91 @@ extension SkydiveInferenceTransport {
 }
 
 #if DEBUG
-    /// The credential belongs to this development checkout. Nothing is exported
-    /// to the helper, shell, preferences or application bundle.
-    @MainActor final class SkydiveRouterAccount {
-        static let shared = SkydiveRouterAccount()
-        private var key: String?
-        private var remaining = 0.0
-
-        func prepare() async throws {
-            guard let ceiling = AppPreferences.skydiveOpenRouterLimit else { throw SkydiveCodexIssue.isolation }
-            if key != nil {
-                guard remaining >= 1 else { throw VoiceServiceError.limit }
-                return
+    /// A dev-only credential. Never send the key to the helper or save edits to disk.
+    @MainActor @Observable
+    package final class SkydiveRouterAccount {
+        package static let shared: SkydiveRouterAccount = {
+            let environment = ProcessInfo.processInfo.environment
+            let available = Bundle.main.bundleIdentifier == "ai.adastralab.openhoot.dev"
+            guard available, environment["OPENHOOT_DEV_CONSOLE"] != nil else {
+                return SkydiveRouterAccount(available: available)
             }
             let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-            let env = try String(contentsOf: root.appending(path: ".env.local"), encoding: .utf8)
-            let prefix = "OPENROUTER_API_KEY="
-            guard let line = env.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix(prefix) }) else {
-                throw VoiceServiceError.signIn
+            let contents = try? String(contentsOf: root.appending(path: ".env.local"), encoding: .utf8)
+            return SkydiveRouterAccount(contents: contents ?? "")
+        }()
+
+        package let available: Bool
+        package var entry: String {
+            didSet { if entry != oldValue { key = nil } }
+        }
+        var configured: Bool {
+            available && !entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        @ObservationIgnored private var key: String?
+        let session: URLSession
+
+        init(available: Bool = true, contents: String = "", session: URLSession = VoiceHTTP.session) {
+            self.session = session
+            self.available = available
+            var token = ""
+            for line in contents.split(whereSeparator: \.isNewline) {
+                var name = line.trimmingCharacters(in: .whitespaces)
+                if name.hasPrefix("export ") { name.removeFirst(7) }
+                guard let equal = name.firstIndex(of: "=") else { continue }
+                let field = name[..<equal].trimmingCharacters(in: .whitespaces)
+                guard field == "OPENROUTER_API_KEY" else { continue }
+                token = name[name.index(after: equal)...].prefix { $0 != "#" }
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " \t\"'"))
             }
-            let token = String(line.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+            entry = available ? token : ""
+        }
+
+        // Authenticate once per key. Only OpenRouter decides whether a request
+        // fits its spending limits, even when a stream is cancelled mid-response.
+        func prepare() async throws {
+            guard available else { throw SkydiveCodexIssue.isolation }
+            if key != nil { return }
+            let token = entry.trimmingCharacters(in: .whitespacesAndNewlines)
             guard token.count > 16, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
-                throw VoiceServiceError.signIn
+                throw SkydiveCodexIssue.routerKey
             }
             let request = VoiceHTTP.request(URL(string: "https://openrouter.ai/api/v1/key")!, token: token)
-            let result = try await VoiceHTTP.fetch(request)
-            guard let response = try JSONSerialization.jsonObject(with: result) as? [String: Any],
-                let data = response["data"] as? [String: Any], let usage = data["usage"] as? Double, usage >= 0
-            else { throw VoiceServiceError.format }
+            let (data, response) = try await session.data(for: request)
             try Task.checkCancellation()
-            remaining = min(ceiling - usage, data["limit_remaining"] as? Double ?? ceiling)
-            guard remaining >= 1 else { throw VoiceServiceError.limit }
+            guard token == entry.trimmingCharacters(in: .whitespacesAndNewlines) else { throw CancellationError() }
+            try Self.check(response)
+            guard data.count <= 4 * 1024 * 1024,
+                let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                result["data"] is [String: Any]
+            else { throw VoiceServiceError.format }
             key = token
         }
 
-        // Reserve before the first await. A lost or cancelled response retains
-        // the full reservation, including across listening restarts.
+        static func check(_ response: URLResponse) throws {
+            guard let http = response as? HTTPURLResponse else { throw VoiceServiceError.network }
+            if let issue = issue(status: http.statusCode) { throw issue }
+            guard http.statusCode == 200 else { throw VoiceServiceError.status(http.statusCode) }
+        }
+
+        static func issue(status: Int) -> SkydiveCodexIssue? {
+            switch status {
+            case 401, 403: .routerKey
+            case 402: .routerCredits
+            case 429: .routerRateLimit
+            default: nil
+            }
+        }
+
         func request(_ body: Data) throws -> URLRequest {
-            guard let key, remaining >= 1 else { throw VoiceServiceError.limit }
             guard body.count <= 12 * 1024 * 1024 else { throw VoiceServiceError.format }
-            remaining -= 1
+            guard let key else { throw SkydiveCodexIssue.routerKey }
             var request = VoiceHTTP.request(URL(string: "https://openrouter.ai/api/v1/responses")!, token: key)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             request.httpBody = body
             return request
-        }
-
-        func settle(_ cost: Double?) {
-            if let cost, cost.isFinite, cost >= 0 { remaining += 1 - cost }
         }
     }
 
@@ -153,31 +188,27 @@ extension SkydiveInferenceTransport {
                 guard prior == previous else { throw VoiceServiceError.stream }
                 input = history + input
             }
-            let body = try Self.payload(raw, input: input)
-            let request = try account.request(body)
+            let request = try account.request(Self.payload(raw, input: input))
             job = Task { [weak self] in
-                guard let self else { return }
+                guard let self, connection == self.id, !Task.isCancelled else { return }
                 defer { if connection == id { job = nil } }
                 do {
-                    let (bytes, response) = try await VoiceHTTP.session.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else { throw VoiceServiceError.network }
-                    guard http.statusCode == 200 else {
-                        if [402, 429].contains(http.statusCode) { throw VoiceServiceError.limit }
-                        throw VoiceServiceError.status(http.statusCode)
-                    }
+                    let (bytes, response) = try await account.session.bytes(for: request)
+                    try SkydiveRouterAccount.check(response)
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
                         guard id == connection else { throw CancellationError() }
                         guard line.hasPrefix("data:"), line != "data: [DONE]" else { continue }
                         let data = Data(line.dropFirst(5).utf8)
-                        guard let event = try JSONSerialization.jsonObject(with: data) as? Object,
-                            let type = event["type"] as? String
-                        else { throw VoiceServiceError.format }
+                        guard let event = try JSONSerialization.jsonObject(with: data) as? Object else {
+                            throw VoiceServiceError.format
+                        }
+                        if let issue = Self.issue(event: event) { throw issue }
+                        guard let type = event["type"] as? String else { throw VoiceServiceError.format }
                         if type == "response.completed" {
                             guard let answer = event["response"] as? Object, let name = answer["id"] as? String,
                                 let output = answer["output"] as? [Object]
                             else { throw VoiceServiceError.format }
-                            account.settle((answer["usage"] as? Object)?["cost"] as? Double)
                             if lane == .main {
                                 previous = name
                                 history = Self.remember(input, output)
@@ -203,11 +234,25 @@ extension SkydiveInferenceTransport {
             }
         }
 
+        // Streaming providers can also report a failure after HTTP 200.
+        // Only forward typed issues, never a provider's error body.
+        static func issue(event: Object) -> SkydiveCodexIssue? {
+            let response = event["response"] as? Object
+            let error = event["error"] as? Object ?? response?["error"] as? Object
+            guard let code = error?["code"] ?? (event["type"] as? String == "error" ? event["code"] : nil)
+            else { return nil }
+            switch code as? String {
+            case "rate_limit_exceeded": return .routerRateLimit
+            case "insufficient_quota", "insufficient_credits", SkydiveResponsesAPI.usageLimit: return .routerCredits
+            case "invalid_api_key": return .routerKey
+            default: return Int(String(describing: code)).flatMap(SkydiveRouterAccount.issue(status:))
+            }
+        }
+
         static func payload(_ raw: Object, input: [Object]) throws -> Data {
             let fast = raw["service_tier"] as? String == SkydiveResponsesAPI.fastTier
             let tools = (raw["tools"] as? [Object] ?? []).flatMap { item -> [Object] in
                 switch item["type"] as? String {
-                case "tool_search": return [item]
                 case "namespace": return item["tools"] as? [Object] ?? []
                 default: return []
                 }
@@ -226,7 +271,7 @@ extension SkydiveInferenceTransport {
 
         static func remember(_ input: [Object], _ output: [Object]) -> [Object] {
             let items = output.filter {
-                ["function_call", "message", "tool_search_call"].contains($0["type"] as? String ?? "")
+                ["function_call", "message"].contains($0["type"] as? String ?? "")
             }
             return (input + items).map { item in
                 var copy = item

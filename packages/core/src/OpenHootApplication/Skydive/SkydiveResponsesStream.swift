@@ -2,25 +2,33 @@ import Foundation
 import OpenHootContracts
 
 extension SkydiveResponsesAgent {
-    enum WireFailure: Error { case missingHistory, tier, search, toolSearch }
+    enum WireFailure: Error { case missingHistory, tier, search }
 
     struct Call: Equatable {
         let id: String
         let name: String
         let arguments: Data
         let standardSnapshot: Bool
+        let progress: String?
 
-        init(_ item: Object) throws {
+        init(_ item: Object, main: Bool) throws {
             guard let id = item["call_id"] as? String, !id.isEmpty,
                 let name = item["name"] as? String, !name.isEmpty,
                 item["namespace"] == nil || item["namespace"] as? String == "desktop"
                     || (SkydiveAction.isDesktopTool(name) && item["namespace"] as? String == name),
                 let text = item["arguments"] as? String, text.utf8.count <= 512 * 1024,
-                let args = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object
+                var args = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object
             else { throw SkydiveCodexIssue.isolation }
             self.id = id
             self.name = name
-            arguments = Data(text.utf8)
+            if main, Policy.progressTools.contains(name), let note = args.removeValue(forKey: "progress") {
+                progress = Response.caption(note as? String, limit: Policy.progressLimit)
+                arguments = try JSONSerialization.data(
+                    withJSONObject: args, options: [.sortedKeys, .withoutEscapingSlashes])
+            } else {
+                progress = nil
+                arguments = Data(text.utf8)
+            }
             standardSnapshot =
                 name == "desktop_snapshot"
                 && args.keys.allSatisfy {
@@ -29,35 +37,25 @@ extension SkydiveResponsesAgent {
         }
     }
 
-    struct Lookup {
-        let id: String
-        let names: Set<String>
-        init(_ item: Object) throws {
-            guard item["execution"] as? String == "client", item["status"] as? String == "completed",
-                let id = item["call_id"] as? String, !id.isEmpty, let args = item["arguments"] as? Object,
-                args.count == 1, let names = args["names"] as? [String], !names.isEmpty, names.count <= 128
-            else { throw SkydiveCodexIssue.isolation }
-            self.id = id
-            self.names = Set(names)
-        }
-    }
-
     struct Response {
         let id: String
         let tokens: Int
         var superseded = false
         let calls: [Call]
-        let lookups: [Lookup]
         let text: String
+        let update: SkydiveCodexPreview?
 
-        init(_ value: Object) throws {
+        init(_ value: Object, main: Bool) throws {
             guard let id = value["id"] as? String, !id.isEmpty, let items = value["output"] as? [Object]
             else { throw SkydiveCodexIssue.isolation }
             self.id = id
             let usage = value["usage"] as? Object
             tokens = usage?["total_tokens"] as? Int ?? usage?["input_tokens"] as? Int ?? 0
-            calls = try items.filter { $0["type"] as? String == "function_call" }.map(Call.init)
-            lookups = try items.filter { $0["type"] as? String == "tool_search_call" }.map(Lookup.init)
+            calls = try items.filter { $0["type"] as? String == "function_call" }.map { try Call($0, main: main) }
+            guard !items.contains(where: { $0["type"] as? String == "tool_search_call" }) else {
+                throw SkydiveCodexIssue.isolation
+            }
+            update = main ? items.reversed().lazy.compactMap(Self.publicUpdate).first : nil
             let answer = items.last {
                 $0["type"] as? String == "message" && $0["role"] as? String == "assistant"
                     && $0["phase"] as? String != "commentary"
@@ -65,6 +63,39 @@ extension SkydiveResponsesAgent {
             text = (answer?["content"] as? [Object] ?? []).compactMap {
                 $0["type"] as? String == "output_text" ? $0["text"] as? String : nil
             }.joined()
+        }
+
+        // Only explicit public channels can supply captions. A status JSON,
+        // tool argument, or reasoning content block is never a display source.
+        private static func publicUpdate(_ item: Object) -> SkydiveCodexPreview? {
+            guard item["status"] == nil || item["status"] as? String == "completed" else { return nil }
+            if item["type"] as? String == "message", item["role"] as? String == "assistant",
+                item["phase"] as? String == "commentary", let parts = item["content"] as? [Object],
+                parts.allSatisfy({ $0["type"] as? String == "output_text" && $0["text"] is String }),
+                let note = caption(parts.compactMap { $0["text"] as? String }.joined())
+            {
+                return .progress(note)
+            }
+            if item["type"] as? String == "reasoning", let summary = item["summary"] as? [Object],
+                let part = summary.last, part["type"] as? String == "summary_text",
+                let text = caption(part["text"] as? String)
+            {
+                return .thinking(text)
+            }
+            return nil
+        }
+
+        static func caption(_ raw: String?, limit: Int = 512) -> String? {
+            guard let raw, raw.utf8.count <= limit * 4 else { return nil }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= limit,
+                text.rangeOfCharacter(from: .controlCharacters) == nil,
+                text.rangeOfCharacter(from: CharacterSet(charactersIn: "{}[]`<>@=")) == nil,
+                !text.contains("://"), !text.contains("desktop_"),
+                !text.hasPrefix("ACTION "), !text.hasPrefix("TOOL "),
+                (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])) == nil
+            else { return nil }
+            return text
         }
     }
 
@@ -95,6 +126,26 @@ extension SkydiveResponsesAgent {
         return [
             ["type": "input_text", "text": text],
             ["type": "input_image", "image_url": "data:image/png;base64," + image.base64EncodedString()],
+        ]
+    }
+
+    /// Keep one comparison local to the latest tool result. History can drop
+    /// images on any turn, and only the current frame has usable coordinates.
+    func receiptContent(_ text: String, _ image: SkydiveHostImage?, compare: Bool) throws -> Any {
+        guard case .motion(let before, let current) = image else { return content(text, image?.png) }
+        func valid(_ data: Data) -> Bool {
+            data.count <= SkydiveRequest.screenshotChunkBytes && data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
+        }
+        guard valid(current) else { throw SkydiveCodexIssue.isolation }
+        guard compare, before != current, valid(before) else { return content(text, current) }
+        return [
+            ["type": "input_text", "text": "Before the last input. Compare only."],
+            [
+                "type": "input_image", "image_url": "data:image/png;base64," + before.base64EncodedString(),
+                "detail": "low",
+            ],
+            ["type": "input_text", "text": "Current view. " + text],
+            ["type": "input_image", "image_url": "data:image/png;base64," + current.base64EncodedString()],
         ]
     }
 
@@ -147,7 +198,7 @@ extension SkydiveResponsesAgent {
         var body: Object = [
             "type": "response.create", "store": false, "model": choice.model, "input": input,
             "instructions": instructions, "tools": tools,
-            "reasoning": ["effort": lane == .main ? choice.effort.rawValue : "none"],
+            "reasoning": ["effort": lane == .main || lane == .control ? choice.effort.rawValue : "none"],
         ]
         if warm { body["generate"] = false }
         if let format { body["text"] = ["format": format] }
@@ -164,16 +215,12 @@ extension SkydiveResponsesAgent {
             } else {
                 body["service_tier"] = fastUnavailable ? nil : SkydiveResponsesAPI.fastTier
             }
-            let indexed = tools.contains { $0["type"] as? String == "tool_search" }
-            let available = indexed && toolSearchUnavailable ? policy?.eagerTools ?? tools : tools
-            body["tools"] = webUnavailable ? available.filter { $0["type"] as? String != "web_search" } : available
+            body["tools"] = webUnavailable ? tools.filter { $0["type"] as? String != "web_search" } : tools
             do {
                 try await send(body, lane, connection)
                 return try await read(lane, stream, preview, report, onRead, delta)
             } catch WireFailure.tier where body["service_tier"] as? String == SkydiveResponsesAPI.fastTier {
                 fastUnavailable = true
-            } catch WireFailure.toolSearch where indexed && !toolSearchUnavailable {
-                toolSearchUnavailable = true
             } catch WireFailure.search
                 where (body["tools"] as? [Object])?.contains(where: {
                     $0["type"] as? String == "web_search"
@@ -229,10 +276,10 @@ extension SkydiveResponsesAgent {
                 stream.resolve(true)
             case "response.output_item.done":
                 guard lane == .main, let onRead, let id = stream.id, end == nil,
-                    !stream.accepted, stream.pending == nil, event["output_index"] as? Int == 0,
+                    !stream.accepted, stream.pending == nil, corrections.isEmpty, event["output_index"] as? Int == 0,
                     event["response_id"] == nil || event["response_id"] as? String == id,
                     let item = event["item"] as? Object, item["type"] as? String == "function_call",
-                    item["status"] as? String == "completed", let call = try? Call(item),
+                    item["status"] as? String == "completed", let call = try? Call(item, main: true),
                     SkydiveAction.streamableReads.contains(call.name)
                 else { continue }
                 onRead(id, call)
@@ -243,10 +290,13 @@ extension SkydiveResponsesAgent {
                     report?(.init(id: id, tool: .search, state: .started), nil)
                 }
             case "response.reasoning_summary_text.delta":
-                if let text = event["delta"] as? String {
-                    summary = String((summary + text).suffix(512))
-                    preview?(.thinking(summary))
-                }
+                guard lane == .main, self.stream === stream, end == nil,
+                    let id = stream.id, event["response_id"] as? String == id,
+                    stream.pending == nil, !stream.accepted, corrections.isEmpty,
+                    let text = event["delta"] as? String, summary.utf8.count < 2048
+                else { continue }
+                summary += String(text.prefix(2048))
+                if let note = Response.caption(summary) { preview?(.thinking(note)) }
             case "response.output_text.delta":
                 guard let delta, let text = event["delta"] as? String, emitted.utf8.count + text.utf8.count <= 131072
                 else { throw SkydiveCodexIssue.isolation }
@@ -258,13 +308,25 @@ extension SkydiveResponsesAgent {
                     (type == "response.completed" && response["status"] as? String == "completed")
                         || (steered && stream.accepted)
                 else { throw SkydiveCodexIssue.connection }
-                let value = try Response(response)
+                let value = try Response(response, main: lane == .main)
                 guard stream.id == value.id, end == nil else { throw SkydiveCodexIssue.isolation }
                 for item in response["output"] as? [Object] ?? [] {
-                    if let key = item["id"] as? String, let id = searches.removeValue(forKey: key) {
-                        let ok = item["status"] as? String == "completed"
-                        report?(.init(id: id, tool: .search, state: ok ? .returned : .failed), key.hashValue)
+                    guard item["type"] as? String == "web_search_call", let report else { continue }
+                    let key = item["id"] as? String
+                    let started = key.flatMap { searches.removeValue(forKey: $0) }
+                    let id = started ?? UUID()
+                    if started == nil {
+                        // Some providers return only a final item, with no progress event.
+                        report(.init(id: id, tool: .search, state: .started), nil)
                     }
+                    let action = item["action"] as? Object
+                    let sources = action?["sources"] as? [Any] ?? item["sources"] as? [Any]
+                    let ok = item["status"] as? String == "completed"
+                    report(
+                        .init(
+                            id: id, tool: .search, state: ok ? .returned : .failed,
+                            receipt: .search(sources: sources?.count)),
+                        key?.hashValue)
                 }
                 end = value
             case "error", "response.failed":
@@ -277,13 +339,6 @@ extension SkydiveResponsesAgent {
                     }
                     if SkydiveResponsesAPI.rejectedTier(issue) { throw WireFailure.tier }
                     if let param = issue["param"] as? String, param.hasPrefix("tools"),
-                        let message = issue["message"] as? String,
-                        param.contains("defer_loading") || message.contains("defer_loading")
-                            || message.contains("tool_search")
-                    {
-                        throw WireFailure.toolSearch
-                    }
-                    if let param = issue["param"] as? String, param.hasPrefix("tools"),
                         (issue["message"] as? String)?.contains("web_search") == true
                     {
                         throw WireFailure.search
@@ -295,7 +350,7 @@ extension SkydiveResponsesAgent {
             default: continue
             }
             if var value = end, stream.pending == nil {
-                if stream.accepted && value.calls.isEmpty && value.lookups.isEmpty {
+                if stream.accepted && value.calls.isEmpty {
                     // The API itself continues after an accepted steer with no outstanding tool outputs.
                     end = nil
                     stream.id = nil
@@ -306,8 +361,7 @@ extension SkydiveResponsesAgent {
                 // Only calls from the original, superseded response are stale.
                 // A continuation created by the server already sees the new instruction.
                 value.superseded = stream.accepted
-                guard value.calls.isEmpty || lane == .main || lane == .prediction,
-                    value.lookups.isEmpty || (lane == .main && onRead != nil && !toolSearchUnavailable)
+                guard value.calls.isEmpty || lane == .main || lane == .prediction
                 else {
                     throw SkydiveCodexIssue.isolation
                 }

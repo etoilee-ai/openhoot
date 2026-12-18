@@ -784,14 +784,15 @@ package final class SkydiveLiveObserver {
         let bounds: CGRect
         let pixels: [Int]
 
-        func stableSince(_ previous: Self?) -> String? {
+        func comparison(with previous: Self?) -> (id: String, difference: SkydiveFrameChange.VisibleDifference)? {
             guard let previous, id != previous.id, sample.context == previous.sample.context,
                 let captured = sample.capturedAt, let earlier = previous.sample.capturedAt, captured >= earlier,
                 scope == previous.scope, scope.window == sample.before.window,
                 bounds == previous.bounds, pixels == previous.pixels,
-                sample.before.isStable(from: previous.sample.before, inside: bounds, masks: scope.masks)
+                let difference = sample.before.visibleDifference(
+                    from: previous.sample.before, inside: bounds, masks: scope.masks)
             else { return nil }
-            return previous.id
+            return (previous.id, difference)
         }
     }
 
@@ -801,7 +802,7 @@ package final class SkydiveLiveObserver {
     private func bind(
         _ preview: SkydiveWorkspaceImage.Preview, scope: PreparedFrame.Scope,
         to frame: SkydiveLiveFrames.Frame, measured: SkydiveFrameChange?
-    ) -> String? {
+    ) -> (id: String, difference: SkydiveFrameChange.VisibleDifference)? {
         let previous = lastPreview
         published = measured.map {
             let sample = InputBaseline(context: contextID, before: $0, boundary: .now, capturedAt: frame.capturedAt)
@@ -809,7 +810,7 @@ package final class SkydiveLiveObserver {
                 id: preview.id, sample: sample, scope: scope, bounds: preview.bounds, pixels: preview.pixels)
         }
         lastPreview = published
-        return published?.stableSince(previous)
+        return published?.comparison(with: previous)
     }
 
     func displaced(_ id: String, at point: CGPoint, current: InputBaseline?) -> Bool {
@@ -1120,6 +1121,7 @@ package final class SkydiveLiveObserver {
         let previous = bind(preview, scope: scope, to: frame, measured: measured)
         let inputContext = origin?.id == id ? nil : origin?.id
         let bounds = preview.bounds
+        let ageMS = max(0, Int((ContinuousClock.now - frame.capturedAt) / .milliseconds(1)))
         return SkydiveActionPreview(
             png: preview.png, context: id, window: frame.windowID,
             bounds: [bounds.minX, bounds.minY, bounds.width, bounds.height], frameID: preview.id,
@@ -1127,7 +1129,9 @@ package final class SkydiveLiveObserver {
             captureOffsetMS: returnedAt.map { Int(floor((frame.capturedAt - $0) / .milliseconds(1))) },
             inputContext: inputContext,
             unchangedAfterReturn: returnedAt.flatMap { frames.unchanged(frame, after: $0) ? true : nil },
-            stableSinceFrameID: inputContext == nil ? previous : nil)
+            stableSinceFrameID: inputContext == nil && previous?.difference.stable == true ? previous?.id : nil,
+            changedSinceFrameID: inputContext == nil && previous?.difference.bounds != nil ? previous?.id : nil,
+            capturedUptimeMS: Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) - ageMS)
     }
 
     private func receiptPreview(
@@ -1175,7 +1179,7 @@ package final class SkydiveLiveObserver {
             id: contextID, app: focus.app, bundle: focus.bundle,
             title: focus.title, focus: focus.focus,
             controls: sample?.controls ?? focus.controls, controlRoles: sample?.roles, controlCenters: sample?.centers,
-            change: commandActive ? change : nil, appVersion: appVersion,
+            change: commandActive ? change : nil, appVersion: appVersion, isBrowser: identity?.browser,
             knowledge: knowledge)
     }
 

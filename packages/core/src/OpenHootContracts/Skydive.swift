@@ -51,6 +51,10 @@ package enum SkydiveNotice: String, Sendable {
     case following = "Following along in this window. Say “stop” to finish."
     case usageLimit = "ChatGPT plan usage limit reached. Check usage or wait for the limit to reset."
     case codexUnavailable = "ChatGPT is unavailable. Check your connection."
+    case routerCredits = "OpenRouter declined the request. Check account credits and key spending limits."
+    case routerRateLimit = "OpenRouter is rate limiting requests. Try again shortly."
+    case routerKey = "Check the OpenRouter key and its permissions in Skydive settings."
+    case routerUnavailable = "OpenRouter is unavailable. Check your connection or try again later."
     case failed = "Couldn’t finish the command."
     case checkingCorrection = "Checking the latest instruction"
     case checkingResult = "Checking the result against the request"
@@ -93,6 +97,7 @@ package enum SkydiveRequest: Codable, Sendable {
         UUID, command: UUID, call: UUID, offset: Int, total: Int, bytes: Data, evidence: String? = nil,
         workspace: Bool? = nil)
 
+    package static let maximumControlBriefBytes = 32 * 1024
     package static let maximumWorkspaceBytes = 1024 * 1024
     package static let maximumScreenshotBytes = 16 * 1024 * 1024
     package static let screenshotChunkBytes = 320 * 1024
@@ -100,25 +105,71 @@ package enum SkydiveRequest: Codable, Sendable {
 
 package enum SkydiveCodexIssue: String, Error, Sendable, Codable {
     case installation, signIn, model, isolation, connection, usageLimit
+    case routerCredits, routerRateLimit, routerKey
+
+    /// A different action or another call on the same account cannot fix these failures.
+    package var failureNotice: SkydiveNotice? {
+        switch self {
+        case .usageLimit: .usageLimit
+        case .routerCredits: .routerCredits
+        case .routerRateLimit: .routerRateLimit
+        case .routerKey: .routerKey
+        default: nil
+        }
+    }
 }
 
-/// Live chat accepts only a bounded, sanitized input preview. Never include output.
+/// Only bounded argument previews and typed receipts cross into Live Chat.
+/// Never forward command output, search results or provider messages.
 package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
     package enum Tool: String, Codable, Sendable {
         case shell = "Shell"
         case search = "web_search"
     }
     package enum State: String, Codable, Sendable { case started, returned, failed }
+    package enum Receipt: Codable, Sendable, Equatable {
+        package enum Termination: Codable, Sendable, Equatable {
+            case exit(Int)
+            case signal(Int)
+            case timeout
+        }
+        case shell(termination: Termination, outputBytes: Int, truncated: Bool)
+        case search(sources: Int?)
+
+        /// SkydiveShell prefixes the bounded command output with its own status
+        /// line. A command printing another such line must not change its receipt.
+        package init?(shellResult text: String) {
+            guard let newline = text.firstIndex(of: "\n") else { return nil }
+            let header = text[..<newline]
+            let suffix = " (output truncated)"
+            let truncated = header.hasSuffix(suffix)
+            let status = truncated ? header.dropLast(suffix.count) : header
+            let termination: Termination
+            if status == "Timed out. Process group stopped." {
+                termination = .timeout
+            } else if let match = status.wholeMatch(of: #/(Exit code |Signal )([0-9]{1,3})/#),
+                let code = Int(match.2)
+            {
+                termination = match.1 == "Exit code " ? .exit(code) : .signal(code)
+            } else {
+                return nil
+            }
+            self = .shell(
+                termination: termination, outputBytes: text[newline...].utf8.count - 1, truncated: truncated)
+        }
+    }
     package let id: UUID
     package let tool: Tool
     package let state: State
     package let arguments: String?
+    package let receipt: Receipt?
 
-    package init(id: UUID, tool: Tool, state: State, arguments: String? = nil) {
+    package init(id: UUID, tool: Tool, state: State, arguments: String? = nil, receipt: Receipt? = nil) {
         self.id = id
         self.tool = tool
         self.state = state
         self.arguments = arguments
+        self.receipt = receipt
     }
 }
 
@@ -145,12 +196,14 @@ package struct SkydiveProposal: Sendable {
 /// Keep the trusted preflight refusal distinct from arbitrary tool receipt text.
 package enum SkydiveHostImage: Sendable {
     case workspace(Data)
+    /// Earlier pixels are for one motion comparison only. They cannot establish the result or bind a target.
+    case motion(before: Data, current: Data)
     case refusedKey(Data)
     case displacedClick(Data)
 
     package var png: Data {
         switch self {
-        case .workspace(let png), .refusedKey(let png), .displacedClick(let png): png
+        case .workspace(let png), .motion(_, let png), .refusedKey(let png), .displacedClick(let png): png
         }
     }
 }
@@ -167,6 +220,8 @@ package typealias SkydiveCodexReporter = @MainActor (SkydiveCodexActivity, _ sig
 /// Ephemeral turn lifecycle and public display updates, never tool calls.
 package enum SkydiveCodexPreview: Equatable, Sendable {
     case readyForSpeech
+    /// A public milestone, independent of the current request's streamed reply.
+    case progress(String)
     case thinking(String)
     case reply(String)
 }
@@ -176,7 +231,7 @@ package typealias SkydivePreviewHandler = @MainActor (SkydiveCodexPreview) -> Vo
 /// Auxiliary work never carries a tool request, a draft transcript or provider output.
 package struct SkydiveWorkActivity: Codable, Sendable, Equatable {
     package enum Kind: String, Codable, Sendable {
-        case prefetch, surface, review, prediction, anticipation, recovery, continuation
+        case prefetch, surface, review, control, prediction, anticipation, recovery, continuation
         case guide, skill, learn, repair
     }
     package enum State: String, Codable, Sendable { case started, ready, used, discarded, failed }
@@ -206,6 +261,7 @@ package enum SkydivePlanProgress: Codable, Sendable, Equatable {
 package enum SkydiveVisualPart: Codable, Sendable, Equatable {
     case delta(String)
     case completed
+    case usageLimit
     case unavailable
     case interrupted
 }
@@ -239,6 +295,7 @@ package enum SkydiveEvent: Codable, Sendable {
     /// Associates accepted speech with a command. Never append this text to the transcript twice.
     case recognized(UUID, command: UUID, text: String)
     case inference(UUID, command: UUID, model: String)
+    case progress(UUID, command: UUID, text: String)
     case thinking(UUID, command: UUID, text: String)
     case response(UUID, command: UUID, text: String)
     case busy(UUID, epoch: UInt64)
@@ -288,6 +345,19 @@ package enum SkydiveOutcome: Codable, Sendable, Equatable {
     case screenshot(Data)
 }
 
+/// Local key-down and key-up times for one delivered chord. Never includes the keys themselves.
+package struct SkydiveHoldTiming: Codable, Sendable, Equatable {
+    package let startedUptimeMS: Int
+    package let durationMS: Int
+    package let interrupted: Bool
+
+    package init(startedUptimeMS: Int, durationMS: Int, interrupted: Bool) {
+        self.startedUptimeMS = startedUptimeMS
+        self.durationMS = durationMS
+        self.interrupted = interrupted
+    }
+}
+
 /// A single cropped document frame paired with the operation that observed it.
 package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     package let png: Data
@@ -299,6 +369,9 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
 
     package let frameID: String?
     package let pixelBounds: [Int]?
+    /// Monotonic sample time on this Mac. Only elapsed intervals enter model requests.
+    package let capturedUptimeMS: Int?
+    package var holdTiming: SkydiveHoldTiming? = nil
     /// Relative to the native input receipt. Negative values are mid-action observations.
     package let captureOffsetMS: Int?
     /// A later stream heartbeat confirmed the same pixels. Never redate a frame.
@@ -306,18 +379,24 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     /// The immediately preceding preview had the same geometry and few changed tiles.
     /// This neither verifies an input nor renews the prior frame's authority.
     package let stableSinceFrameID: String?
+    /// Multiple fully visible tiles changed since this exact preview. Animation
+    /// can also produce this signal. It is not a receipt of a successful action.
+    package let changedSinceFrameID: String?
 
     package init(
         png: Data, context: UUID, window: UInt32, bounds: [Double],
         frameID: String? = nil, pixelBounds: [Int]? = nil, captureOffsetMS: Int? = nil, inputContext: UUID? = nil,
-        unchangedAfterReturn: Bool? = nil, stableSinceFrameID: String? = nil
+        unchangedAfterReturn: Bool? = nil, stableSinceFrameID: String? = nil, changedSinceFrameID: String? = nil,
+        capturedUptimeMS: Int? = nil
     ) {
         self.inputContext = inputContext
+        self.capturedUptimeMS = capturedUptimeMS
         self.frameID = frameID
         self.pixelBounds = pixelBounds
         self.captureOffsetMS = captureOffsetMS
         self.unchangedAfterReturn = unchangedAfterReturn
         self.stableSinceFrameID = stableSinceFrameID
+        self.changedSinceFrameID = changedSinceFrameID
         self.png = png
         self.context = context
         self.window = window
@@ -325,7 +404,15 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     }
 
     package var valid: Bool {
-        if let previous = stableSinceFrameID {
+        if let holdTiming {
+            // The scheduler can deliver key-up late. Bound the measured interval independently of the request.
+            let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+            guard (0...30_000).contains(holdTiming.durationMS), holdTiming.startedUptimeMS >= 0,
+                holdTiming.startedUptimeMS <= now - holdTiming.durationMS
+            else { return false }
+        }
+        if let previous = stableSinceFrameID ?? changedSinceFrameID {
+            if let changedSinceFrameID, changedSinceFrameID != previous { return false }
             guard Self.validID(previous), let frameID, previous != frameID, inputContext == nil else { return false }
         }
         if let frameID {

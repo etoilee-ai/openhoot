@@ -5,7 +5,23 @@ import OpenHootContracts
 /// the original process, even if another window has since become active.
 @MainActor
 enum SkydiveKeyPlayer {
-    enum Result: Equatable { case rejected, interrupted, delivered }
+    enum Result: Equatable { case rejected, busy, interrupted, releasedForSpeech, delivered }
+
+    // The key-down was posted and its paired key-up has already run. A
+    // focus change inside this window ends the movement, not the whole task.
+    static func interruption(sameTurn: Bool, sameWindow: Bool) -> SkydiveOutcome {
+        guard sameTurn, sameWindow else {
+            return .uncertain("Key hold interrupted. Keys released. Check the current view.")
+        }
+        return .delivered("Keys released early. Inspect the new state before choosing another action.")
+    }
+
+    // A global key bit can outlive its source, even across processes. Only
+    // yield to a recent physical press or auto-repeat. Our own holds use a
+    // private event source and an exclusive release slot on the input permit.
+    static func competingInput(down: Bool, secondsSinceKeyDown: Double) -> Bool {
+        down && secondsSinceKeyDown < 1
+    }
 
     static func binding(
         _ action: SkydiveAction, surface: SkydiveScreenContext?, target: SkydiveFrameTarget?,
@@ -29,7 +45,8 @@ enum SkydiveKeyPlayer {
 
     static func play(
         _ hold: SkydiveKeyHold, window: SkydiveLiveFrames.Window, permit: SkydiveInputPermit,
-        valid: () -> Bool, pointer: (@MainActor (SkydivePointerEvent) -> Void)?
+        valid: () -> Bool, pointer: (@MainActor (SkydivePointerEvent) -> Void)?,
+        timing: (SkydiveHoldTiming) -> Void = { _ in }
     ) async -> Result {
         guard valid(), AXIsProcessTrusted(), CGPreflightPostEventAccess(),
             SkydiveLiveFrames.focusedWindowBounds(pid: window.pid) == window.bounds,
@@ -39,9 +56,14 @@ enum SkydiveKeyPlayer {
         // allocation, focus lookup or permission check can prevent key-up.
         var events = [(down: CGEvent, up: CGEvent)]()
         for key in hold.keys {
-            guard let code = try? KeyChord(key).code,
-                !CGEventSource.keyState(.combinedSessionState, key: code),
-                let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+            guard let code = try? KeyChord(key).code else { return .rejected }
+            if competingInput(
+                down: CGEventSource.keyState(.hidSystemState, key: code),
+                secondsSinceKeyDown: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown))
+            {
+                return .busy
+            }
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
                 let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
             else { return .rejected }
             down.flags = []
@@ -59,13 +81,15 @@ enum SkydiveKeyPlayer {
                 let event = down ? events[index].down : events[index].up
                 event.timestamp = DispatchTime.now().uptimeNanoseconds
                 event.postToPid(window.pid)
-                if down && index == 0 { pointer?(.init(.key)) }
-            })
+            }, pointer: pointer, timing: timing)
     }
 
     static func play(
         _ hold: SkydiveKeyHold, permit: SkydiveInputPermit, ready: () -> Bool,
         post: @escaping @MainActor (Int, Bool) -> Void,
+        pointer: (@MainActor (SkydivePointerEvent) -> Void)? = nil,
+        timing: (SkydiveHoldTiming) -> Void = { _ in },
+        uptimeMS: @escaping @MainActor () -> Int = { Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
         now: () -> ContinuousClock.Instant = { .now },
         wait: @MainActor (ContinuousClock.Instant) async throws -> Void = {
             try await Task.sleep(until: $0, tolerance: .milliseconds(1), clock: .continuous)
@@ -73,29 +97,46 @@ enum SkydiveKeyPlayer {
     ) async -> Result {
         guard permit.allowsInput, ready(), !Task.isCancelled else { return .rejected }
         var pressed = 0
+        var released: Int?
+        var interruption = Result.interrupted
         guard
-            permit.armKeyRelease({
+            permit.armKeyRelease({ speechBegan in
+                // Speech can release the chord synchronously, before this task resumes.
+                if speechBegan { interruption = .releasedForSpeech }
+                released = uptimeMS()
                 while pressed > 0 {
                     pressed -= 1
                     post(pressed, false)
                 }
+                pointer?(.init(.key, held: true))
             })
         else { return .rejected }
-        defer { if pressed > 0 { permit.releaseKeys() } }
+        var interrupted = true
         let deadline = now() + .milliseconds(hold.durationMS)
+        let started = uptimeMS()
+        defer {
+            if pressed > 0 { permit.releaseKeys() }
+            if let released {
+                timing(
+                    .init(startedUptimeMS: started, durationMS: max(0, released - started), interrupted: interrupted))
+            }
+        }
         for index in hold.keys.indices {
             pressed += 1
             post(index, true)
-            if pressed == 0 { return .interrupted }
+            if pressed == 0 { return interruption }
         }
+        pointer?(.init(.key, keys: hold.keys, held: true))
         while now() < deadline {
             do {
                 try await wait(min(deadline, now() + .milliseconds(16)))
             } catch {
                 return .interrupted
             }
-            guard pressed > 0, !Task.isCancelled, permit.allowsInput, ready() else { return .interrupted }
+            guard pressed > 0, !Task.isCancelled, permit.allowsInput, ready() else { return interruption }
         }
+        guard pressed > 0 else { return interruption }
+        interrupted = false
         return .delivered
     }
 }

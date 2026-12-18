@@ -36,6 +36,10 @@ package final class SkydiveDesktopServer {
     private var previewWindow: SkydiveLiveFrames.Window?
     private var target: SkydiveFrameTarget?
     private var returnedAt: ContinuousClock.Instant?
+    private var holdReceipt:
+        (
+            timing: SkydiveHoldTiming, began: ContinuousClock.Instant, source: UUID, window: SkydiveLiveFrames.Window
+        )?
     private var feedback = SkydiveInputFeedback()
 
     func resetInputFeedback() {
@@ -69,6 +73,8 @@ package final class SkydiveDesktopServer {
         -> SkydiveActionPreview?
     {
         target = nil
+        let hold = holdReceipt
+        holdReceipt = nil
         guard let window = SkydiveLiveFrames.front() else { return nil }
         let frame: SkydiveActionPreview?
         if preparedOnly {
@@ -80,8 +86,13 @@ package final class SkydiveDesktopServer {
             frame = await live.workspacePreview(
                 since: since, returnedAt: since == nil ? nil : returnedAt, origin: origin)
         }
-        guard let preview = frame, window.id == preview.window, window == SkydiveLiveFrames.front()
+        guard var preview = frame, window.id == preview.window, window == SkydiveLiveFrames.front()
         else { return nil }
+        if let hold, let since, since <= hold.began, hold.source == origin?.id,
+            hold.window == window, hold.source == (preview.inputContext ?? preview.context)
+        {
+            preview.holdTiming = hold.timing
+        }
         previewWindow = window
         if let id = preview.frameID, let pixels = preview.pixelBounds, preview.valid {
             let bounds = preview.bounds
@@ -233,7 +244,7 @@ package final class SkydiveDesktopServer {
     }
 
     package func resetTurn(adopting command: UUID? = nil) {
-        inputSettled(changed: true)
+        replaceInput(afterSpeech: false)
         if command == nil { live.endFeedback() }
         targetRecovery = nil
         planWindow = nil
@@ -252,6 +263,7 @@ package final class SkydiveDesktopServer {
         previewWindow = nil
         target = nil
         returnedAt = nil
+        holdReceipt = nil
         capture.resetTurn()
         if let command, let candidate,
             candidate.reserved(for: command, surface: live.current, revision: live.sceneRevision),
@@ -320,6 +332,7 @@ package final class SkydiveDesktopServer {
 
     private func beginTool(_ name: String, observing: Bool) {
         returnedAt = nil
+        holdReceipt = nil
         // Any intervening tool, including another read, consumes the opening view.
         // A verification after input or an explicit refresh must observe anew.
         openingRequest = nil
@@ -463,7 +476,9 @@ package final class SkydiveDesktopServer {
             if name == "desktop_launch" {
                 let launch = await SkydiveApplications.Launch.prepare(app)
                 guard !Task.isCancelled else { return invalid }
-                if launch.resolved == nil, SkydiveApplications.Association(app) != nil {
+                if launch.resolved == nil,
+                    SkydiveApplications.requestsDefaultBrowser(app) || SkydiveApplications.Association(app) != nil
+                {
                     return .retryableObservation(
                         "No unique registered application for this association. Nothing launched.")
                 }
@@ -736,6 +751,11 @@ package final class SkydiveDesktopServer {
                 let keyHold: SkydiveKeyHold?
                 if name == SkydiveKeyHold.name {
                     guard let source, let inputWindow, let target, target.window == inputWindow,
+                        target.current(target.id, front: inputWindow, context: source)
+                    else {
+                        return .retryableObservation("No key held. The preview expired. Inspect the current view.")
+                    }
+                    guard
                         lastInput?.pendingFocus == nil, live.commandActive, await live.matches(source),
                         !Task.isCancelled, isCurrent(), permit === self.input, permit.allowsInput,
                         live.current?.id == source, self.target?.id == target.id,
@@ -758,19 +778,34 @@ package final class SkydiveDesktopServer {
                 lastInput = nil
                 observed = nil
                 if let keyHold, let inputWindow {
+                    let began = ContinuousClock.now
+                    var timing: SkydiveHoldTiming?
                     let result = await SkydiveKeyPlayer.play(
                         keyHold, window: inputWindow, permit: permit,
                         valid: {
                             permit.allowsInput && isCurrent() && !Task.isCancelled && consumed == targetRevision
                                 && live.commandActive && source == live.current?.id
-                        }, pointer: client.onPointer)
+                        }, pointer: client.onPointer, timing: { timing = $0 })
                     returnedAt = .now
+                    if let timing, let source, permit === self.input, consumed == targetRevision,
+                        isCurrent(), !Task.isCancelled
+                    {
+                        holdReceipt = (timing, began, source, inputWindow)
+                    }
                     switch result {
+                    case .busy:
+                        return recordInput(.retryableObservation("No key held. Another keyboard input is active."))
                     case .rejected:
                         return recordInput(
                             .retryableObservation("No key held. Check foreground focus and input access."))
-                    case .interrupted:
-                        return recordInput(.uncertain("Key hold interrupted. Keys released. Check the current view."))
+                    case .interrupted, .releasedForSpeech:
+                        let current = permit.acceptsKeyRelease(
+                            current: self.input, isCurrent: isCurrent(), speechBegan: result == .releasedForSpeech)
+                        return recordInput(
+                            SkydiveKeyPlayer.interruption(
+                                sameTurn: current && !Task.isCancelled && live.commandActive
+                                    && consumed == targetRevision,
+                                sameWindow: SkydiveLiveFrames.isFront(inputWindow)))
                     case .delivered:
                         let change = await live.inputChange(since: baseline)
                         return recordInput(.delivered("Keys released." + (change.map { " " + $0 } ?? "")))
@@ -925,7 +960,8 @@ package final class SkydiveDesktopServer {
             }
             guard let bytes else { return invalid }
             if name == "desktop_batch" {
-                let read = BatchRead(fields["commands_json"] as? String)
+                let commands = fields["commands_json"] as? String
+                let read = BatchRead(commands)
                 let front = read == nil ? nil : SkydiveLiveFrames.front()
                 let receiptTime = returnedAt
                 let change = await live.inputChange(since: baseline, at: aim?.point)
@@ -935,8 +971,11 @@ package final class SkydiveDesktopServer {
                         let body = result["data"]
                     else { throw SkydiveMCPCatalog.Problem.invalid }
                     return try Self.batchResult(
-                        body, change: change, read: read, front: front?.pid == pid ? front : nil)
+                        body, change: change, read: read, front: front?.pid == pid ? front : nil, commands: commands)
                 }.value
+                if !Task.isCancelled, isCurrent(), consumed == targetRevision, returnedAt == receiptTime {
+                    for event in reply.keyEvents { client.onPointer?(event) }
+                }
                 guard let observation = reply.observation, let front, !Task.isCancelled, isCurrent(),
                     consumed == targetRevision, returnedAt == receiptTime
                 else { return recordInput(reply.receipt) }
@@ -989,20 +1028,38 @@ package final class SkydiveDesktopServer {
                 return .blocked(L10n.text("没有可读取的临时操作记录。", "No temporary event trace is available."))
             }
             if read { return Self.readFailure(error, action: action) }
-            if error as? MCPRefusal == .processFocus, let keyboardInput, let binding = keyboardInput.keyboard,
-                keyWindow == binding.window, inputWindow == binding.window, action.planID == nil,
-                action.continuousID == nil, action.focusID == nil, action.frameID == nil,
-                await binding.submit(
-                    fields, text: keyboardInput.text, live: live,
-                    valid: {
-                        permit.allowsInput && isCurrent() && !Task.isCancelled && consumed == targetRevision
-                            && source == live.current?.id
-                    })
+            if let keyboardInput, let binding = keyboardInput.keyboard,
+                let key = SkydiveWindowKey(
+                    after: error, fields: fields, destination: keyWindow, original: inputWindow,
+                    insertedIn: binding.window),
+                let source, action.planID == nil, action.continuousID == nil,
+                action.focusID == nil, action.frameID == nil
             {
-                returnedAt = .now
-                live.invalidateSample()
-                return recordInput(
-                    .delivered("Foreground key dispatched after local text verification. Check the effect."))
+                func valid() -> Bool {
+                    permit === self.input && permit.allowsInput && isCurrent() && !Task.isCancelled
+                        && consumed == targetRevision && source == live.current?.id
+                }
+                let reason: String
+                switch await binding.verify(keyboardInput.text, live: live, valid: valid) {
+                case .matched:
+                    if key.post(in: binding, valid: valid) {
+                        returnedAt = .now
+                        live.invalidateSample()
+                        return recordInput(
+                            .delivered("Foreground key dispatched after local text verification. Check the effect."))
+                    }
+                    reason = "KEY_DISPATCH_BLOCKED No key sent. The foreground window or keyboard access changed."
+                case .changed:
+                    reason = "KEY_TARGET_CHANGED No key sent. The original editor or focus is no longer current."
+                case .unreadable:
+                    // No dispatch and no contradictory evidence. A later model
+                    // decision still needs a fresh read within the original expiry.
+                    if valid() { lastInput = keyboardInput }
+                    reason = "KEY_DRAFT_UNREADABLE No key sent. A current view of the original editor was unavailable."
+                case .mismatch:
+                    reason = "KEY_DRAFT_MISMATCH No key sent. Could not verify the exact text in the original editor."
+                }
+                return recordInput(.retryableObservation(reason))
             }
             // A rejected capability does not invalidate a still-visible control's
             // position. Keep its original expiry. Never restore refs or images.
@@ -1125,16 +1182,18 @@ package final class SkydiveDesktopServer {
         let elapsed = Int((ContinuousClock.now - began) / .milliseconds(1))
         switch result {
         case .rejected:
-            finish?(false, elapsed)
+            finish?(false, elapsed, L10n.text("手势未开始。", "No gesture started."))
             return .retryableObservation("No gesture started. Check foreground, points, duration and input access.")
         case .interrupted(let count, let started):
-            finish?(false, elapsed)
+            finish?(
+                false, elapsed,
+                L10n.text("已完成 \(count)/\(points.count) 段。", "\(count)/\(points.count) paths completed."))
             guard !Task.isCancelled, let source, await live.matches(source), !Task.isCancelled,
                 SkydiveLiveFrames.isFront(window), !CGEventSource.buttonState(.combinedSessionState, button: .left)
             else { return .uncertain("Interrupted after \(count) complete gestures. The next gesture may be partial.") }
             return .partialGesture(completed: count, started: started, total: points.count)
         case .delivered(let count):
-            finish?(true, elapsed)
+            finish?(true, elapsed, L10n.text("已下发 \(count) 段。", "\(count) paths dispatched."))
             let change = await live.inputChange(since: baseline)
             return .delivered("\(count) pointer paths released in \(elapsed) ms." + (change.map { " " + $0 } ?? ""))
         }

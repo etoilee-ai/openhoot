@@ -46,16 +46,19 @@ struct SkydiveIslandTests {
         state.phase = .understanding
         state.associateSpeech("Read this page")
         state.showInference("GPT-6.1 Terra")
-        try await expectLine("\(state.phase.title) · GPT-6.1 Terra", task: "Read this page")
+        try await expectLine(L10n.text("正在判断下一步", "Planning the next step"), task: "Read this page")
         let runningLayout = model.layout
         let call = UUID()
         state.showAction(.init(target: "desktop_find"), call: call)
         try await expectLine(L10n.text("正在查找控件", "Finding controls"), task: "Read this page")
         state.showTool("desktop_get", call: call)
         try await expectLine(L10n.text("正在查看控件", "Checking a control"), task: "Read this page")
+        state.showProgress("Locating the main section")
+        state.showPointerAction(.key)
+        try await expectLine("Locating the main section", task: "Read this page")
         state.endCall(call)
         state.showInference("GPT-6.1 Terra")
-        try await expectLine("\(state.phase.title) · GPT-6.1 Terra", task: "Read this page")
+        try await expectLine(L10n.text("正在判断下一步", "Planning the next step"), task: "Read this page")
         state.thinking("Checking the list")
         try await expectLine("Checking the list", task: "Read this page")
         state.transcribing("And count")
@@ -103,7 +106,7 @@ struct SkydiveIslandTests {
             state.endCall(call)
             turn.completeAction(.verified("Private tool result"))
             #expect(state.phase == .codex && state.activeCall == nil && state.actionLabel == nil)
-            #expect(state.line == "\(state.phase.title) · \(model)")
+            #expect(state.line == L10n.text("正在判断下一步", "Planning the next step"))
             #expect(state.chat.entries.first?.milliseconds == duration)
         }
         #expect(state.chat.entries.map(\.text) == [model] + calls.map { $0.0 })
@@ -120,23 +123,22 @@ struct SkydiveIslandTests {
         let turn = SkydiveLiveTurn(chat: state.chat)
         state.phase = .understanding
         state.showInference("GPT-6.1 Terra")
-        let baseline = state.line
         let call = UUID()
         turn.begin("desktop_click")
         state.showAction(.init(target: "desktop_click"), call: call)
         state.transcribing("Next")
         let receipt = try #require(turn.completeAction(.delivered("Private output")))
         state.endCall(call, receipt: receipt)
-        let result = "desktop_click · " + L10n.text("已下发，效果待核实", "Dispatched, effect unverified")
+        let result = L10n.text("点按 · 已下发，效果待核实", "Click · Sent, effect unverified")
         #expect(state.phase == .codex && state.activeCall == nil)
         #expect(state.line == "Next" && state.activityLine == result)
         state.transcribing("")
         #expect(state.line == result)
-        state.thinking("Checking the effect")
+        state.thinking("Two more rows appeared")
         state.endCall(call, receipt: receipt)
-        #expect(state.line == "Checking the effect")
+        #expect(state.line == "Two more rows appeared")
         state.thinking("")
-        #expect(state.line == baseline)
+        #expect(state.line == result)
     }
 
     @Test func overlappingNativeAndDesktopToolsShowOnlyTheLastFinishedReceipt() throws {
@@ -155,11 +157,129 @@ struct SkydiveIslandTests {
         #expect(state.line == L10n.text("正在搜索网页", "Searching the web"))
         let receipt = try #require(turn.update(.init(id: search, tool: .search, state: .returned)))
         state.showNativeTool(turn.activeNativeTool, receipt: receipt)
-        #expect(state.line == "web_search · " + L10n.text("已返回", "Returned"))
+        #expect(state.line == L10n.text("网页搜索 · 已返回", "Web search · Returned"))
         state.responding("Here is the result")
         #expect(state.line == "Here is the result")
         state.phase = .off
         #expect(state.line == nil)
+    }
+
+    @Test func publicGoalsSpanActionsButYieldToCorrectionsAndFailures() {
+        let state = SkydivePresentation()
+        let turn = SkydiveLiveTurn(chat: state.chat)
+        state.phase = .understanding
+        state.associateSpeech("Check the document")
+        state.showInference("Model")
+        state.showProgress("Finding the missing section")
+        let call = UUID()
+        turn.begin("desktop_press")
+        state.showAction(.init(target: "desktop_press"), call: call)
+        state.showPointerAction(.key)
+        #expect(state.islandTask == "Check the document")
+        #expect(SkydiveStatusLine.current(state, belowTask: true)?.source == .progress)
+        #expect(state.activityLine == "Finding the missing section")
+        state.endCall(call, receipt: turn.completeAction(.delivered("Private output")))
+        #expect(state.activityLine == "Finding the missing section")
+        state.showProgress("Comparing the headings")
+        state.showPlanProgress(.step(number: 2, operation: "desktop_find"))
+        #expect(state.activityLine == L10n.text("第 2 步", "Step 2") + " · Comparing the headings")
+        state.showPlanProgress(.finished(failed: false))
+        #expect(state.stage == nil)
+        state.showProgress("Checking the final page")
+        state.associateSpeech("Only check the title")
+        #expect(state.stage == nil && state.islandTask == "Only check the title")
+        state.showProgress("Locating the title")
+        let next = UUID()
+        turn.begin("desktop_click")
+        state.showAction(.init(target: "desktop_click"), call: next)
+        state.endCall(next, receipt: turn.completeAction(.uncertain("Private failure")))
+        #expect(state.stage == nil)
+        #expect(state.activityLine == L10n.text("点按 · 送达情况未知", "Click · Delivery unknown"))
+        state.phase = .listening
+        state.showProgress("Late update")
+        #expect(state.stage == nil)
+        #expect(state.chat.entries.map(\.text) == ["desktop_press", "desktop_click"])
+    }
+
+    @Test func staleStageYieldsToTheLiveGestureAndHandoffRevealsItsReceipt() async throws {
+        let state = SkydivePresentation()
+        let turn = SkydiveLiveTurn(chat: state.chat)
+        state.phase = .understanding
+        state.associateSpeech("Review the entire document")
+        state.showInference("Model")
+        state.showProgress("Locate the next heading", for: .zero)
+        let call = UUID()
+        turn.begin(SkydiveKeyHold.name)
+        state.showAction(.init(target: SkydiveKeyHold.name), call: call)
+        state.showPointerAction(.key)
+        try await eventually("the stale stage to retire") { state.stage == nil }
+        #expect(state.activityLine == L10n.text("正在按住方向键", "Holding arrow keys"))
+        state.showProgress("Check the next page")
+        state.endCall(call, receipt: turn.completeAction(.delivered("Private output")))
+        #expect(state.stage == "Check the next page")
+        state.showProgress("")
+        #expect(state.stage == nil)
+        #expect(state.activityLine == L10n.text("已松开方向键，效果待核实", "Arrow keys released · Effect unverified"))
+        #expect(state.islandTask == "Review the entire document")
+        #expect(SkydiveStatusLine.current(state, belowTask: true)?.source == .status)
+    }
+
+    @Test func renewedStageOwnsItsExpiryAndDoesNotReplaceTheTask() async throws {
+        let state = SkydivePresentation()
+        state.phase = .understanding
+        state.associateSpeech("Inspect the results")
+        state.showInference("Model")
+        state.showProgress("Old stage", for: .zero)
+        state.showProgress("Compare revisions")
+        try await Task.sleep(for: .milliseconds(5))
+        #expect(state.islandTask == "Inspect the results")
+        #expect(state.stage == "Compare revisions")
+        state.showProgress("")
+        #expect(state.activityLine == L10n.text("正在判断下一步", "Planning the next step"))
+        #expect(state.chat.entries.isEmpty)
+    }
+
+    @Test func phaseLabelsAndTaskEchoesDoNotDisplaceSpecificProgressOrAReceipt() async throws {
+        let state = SkydivePresentation()
+        let turn = SkydiveLiveTurn(chat: state.chat)
+        state.phase = .understanding
+        state.associateSpeech("Inspect the results.")
+        state.showInference("Model")
+        state.showProgress("Compare the headings")
+        state.showProgress("Inspect the results")
+        state.thinking("Preview result…")
+        state.showProgress("正在核对操作结果")
+        #expect(state.activityLine == "Compare the headings")
+        let call = UUID()
+        turn.begin("desktop_snapshot")
+        state.showAction(.init(target: "desktop_snapshot"), call: call)
+        state.endCall(call, receipt: turn.completeAction(.verified("Private text")))
+        state.thinking("Preview result: a heading is missing", for: .zero)
+        #expect(state.activityLine == "Preview result: a heading is missing")
+        try await eventually("the finding to expire") { !state.isThinking }
+        state.showInference("Model")
+        state.thinking(SkydiveNotice.display(SkydiveNotice.checkingResult.rawValue))
+        #expect(state.stage == nil)
+        #expect(state.activityLine == L10n.text("窗口内容 · 已返回", "Window contents · Returned"))
+        state.associateSpeech("New command")
+        #expect(state.activityLine == L10n.text("正在判断下一步", "Planning the next step"))
+    }
+
+    @Test func planWithoutPublicGoalDescribesTheActiveGestureAndCannotCoverItsFailure() {
+        let state = SkydivePresentation()
+        let turn = SkydiveLiveTurn(chat: state.chat)
+        state.phase = .understanding
+        state.showInference("Model")
+        state.showPlanProgress(.step(number: 1, operation: "type"))
+        let call = UUID()
+        turn.begin("desktop_type")
+        state.showAction(.init(target: "desktop_type"), call: call)
+        #expect(state.activityLine == L10n.text("第 1 步 · 正在输入", "Step 1 · Typing"))
+        state.endCall(call, receipt: turn.completeAction(.blocked("Private reason")))
+        #expect(state.stage == nil)
+        #expect(state.activityLine == L10n.text("文字输入 · 未执行", "Text input · Not executed"))
+        state.showPlanProgress(.finished(failed: true))
+        #expect(state.activityLine == L10n.text("文字输入 · 未执行", "Text input · Not executed"))
     }
 
     @Test func interruptionClearsOldSpeechAndRecoveryCannotHideTheNextDraft() {
@@ -212,7 +332,7 @@ struct SkydiveIslandTests {
         state.showNativeTool("Shell")
         #expect(state.line == L10n.text("正在运行命令", "Running a command"))
         state.showNativeTool(nil)
-        #expect(state.line == "\(state.phase.title) · GPT-6.1 Terra")
+        #expect(state.line == L10n.text("正在判断下一步", "Planning the next step"))
         let call = UUID()
         state.showAction(.init(target: "desktop_screenshot"), call: call)
         state.showNativeTool("web_search")
@@ -229,12 +349,12 @@ struct SkydiveIslandTests {
         #expect(state.line == state.phase.title && state.chat.entries.count == 1)
         state.phase = .understanding
         state.showInference("GPT-6.1 Terra")
-        #expect(state.line == "\(state.phase.title) · GPT-6.1 Terra")
+        #expect(state.line == L10n.text("正在判断下一步", "Planning the next step"))
         state.responding("New response")
         state.phase = .off
         state.phase = .understanding
         state.showInference("GPT-6.1 Terra")
-        #expect(state.line == "\(state.phase.title) · GPT-6.1 Terra")
+        #expect(state.line == L10n.text("正在判断下一步", "Planning the next step"))
     }
 
     @Test func anotherStageWithdrawsOnlyThePrematureAnswer() {
@@ -248,9 +368,9 @@ struct SkydiveIslandTests {
         state.responding("Finished")
         state.transcribing("Also")
         state.showInference("GPT-6.1 Terra")
-        state.thinking("Checking the result")
+        state.thinking("Checking the revised title")
         #expect(state.chat.entries.map(\.text) == ["Update the document", "desktop_click", "Also"])
-        #expect(state.activityLine == "Checking the result")
+        #expect(state.activityLine == "Checking the revised title")
         state.transcribing("")
         #expect(state.islandTask == "Update the document")
     }

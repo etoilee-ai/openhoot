@@ -17,7 +17,8 @@ struct SkydiveChatHistoryViewTests {
         live.end(live.begin("desktop_find"), status: "Failed", failed: true, milliseconds: 8)
         live.reply("Window visible")
         let saved = SkydiveChatRecord(
-            id: UUID(), startedAt: .now, endedAt: .now, model: "sample-model", effort: "medium", fast: false,
+            id: UUID(), startedAt: .now, endedAt: .now, provider: .openRouter, model: "sample-model", effort: "medium",
+            fast: false,
             entries: live.finishArchive())
         live.clear()
 
@@ -44,7 +45,9 @@ struct SkydiveChatHistoryViewTests {
         }
         try await waitForLayout(in: host) { !history.loading && shows("Observed", in: host) }
         for text in [
-            "Inspect the window", "desktop_snapshot", "Observed", "desktop_find", "8 ms", "Window visible",
+            "OpenRouter · sample-model · " + L10n.text("中", "Medium"), "Inspect the window", "desktop_snapshot",
+            "Observed", "desktop_find", "8 ms",
+            "Window visible",
         ] {
             #expect(shows(text, in: host))
         }

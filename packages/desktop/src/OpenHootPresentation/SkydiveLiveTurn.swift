@@ -20,7 +20,7 @@ package final class SkydiveLiveTurn {
             return
         }
         let id = chat.begin("desktop_context")
-        chat.end(id, status: app, state: .observed, activity: .observation, milliseconds: nil)
+        chat.end(id, status: app, state: .observed, activity: .observation, milliseconds: nil, outputSummary: app)
         lastStep = id
     }
 
@@ -77,7 +77,8 @@ package final class SkydiveLiveTurn {
             chat.end(
                 entry.row, status: failed ? L10n.text("失败", "Failed") : L10n.text("已返回", "Returned"),
                 state: failed ? .failed : (search ? .observed : .completed), activity: search ? .observation : .unknown,
-                milliseconds: Int((ContinuousClock.now - entry.start) / .milliseconds(1)))
+                milliseconds: Int((ContinuousClock.now - entry.start) / .milliseconds(1)),
+                outputSummary: event.outputSummary)
             receipt = chat.entries.last { $0.id == entry.row }
         }
         let latest = activities.values.max(by: { $0.start < $1.start })
@@ -162,7 +163,9 @@ package final class SkydiveLiveTurn {
         case .screenshot:
             complete(L10n.text("已截取一次", "Captured once"), state: .observed, activity: .observation)
         }
-        return chat.entries.last { $0.id == phase.id }
+        let receipt = chat.entries.last { $0.id == phase.id }
+        receipt?.receive(result)
+        return receipt
     }
 
     package func finish(_ text: String, failed: Bool = false) {
@@ -188,5 +191,32 @@ package final class SkydiveLiveTurn {
             phase.id, status: status, state: state, activity: activity, diagnostic: diagnostic,
             milliseconds: Int((ContinuousClock.now - phase.start) / .milliseconds(1)))
         self.phase = nil
+    }
+}
+
+extension SkydiveCodexActivity {
+    fileprivate var outputSummary: String? {
+        switch (tool, receipt) {
+        case (.shell, .shell(let termination, let bytes, let truncated)):
+            let status =
+                switch termination {
+                case .exit(let code): L10n.text("退出码 \(code)", "Exit code \(code)")
+                case .signal(let signal): L10n.text("终止信号 \(signal)", "Signal \(signal)")
+                case .timeout: L10n.text("执行超时", "Timed out")
+                }
+            let count = L10n.text("返回 \(bytes) 字节", bytes == 1 ? "1 byte returned" : "\(bytes) bytes returned")
+            return status + " · " + count + (truncated ? L10n.text(" · 输出已截断", " · Output truncated") : "")
+        case (.shell, nil) where state == .failed:
+            return L10n.text("未收到有效的命令退出状态。", "No valid command exit status was received.")
+        case (.search, .search(let sources)):
+            if let sources, sources > 0 {
+                return L10n.text(
+                    "返回了 \(sources) 个来源。", sources == 1 ? "Returned 1 source." : "Returned \(sources) sources.")
+            }
+            return L10n.text("服务商未返回可展示的来源。", "The provider returned no sources to display.")
+        case (.search, nil) where state == .failed:
+            return L10n.text("未收到搜索结果。", "No search result was received.")
+        default: return nil
+        }
     }
 }

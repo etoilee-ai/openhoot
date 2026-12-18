@@ -153,7 +153,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         resultWindows.prepareTransitions()
         let screen = NSScreen.main ?? NSScreen.screens[0]
         model = ActivityOverlayModel(geometry: .of(screen, forcePill: forcePill))
-        model.skydive.load(from: .standard)
+        model.skydive.load(from: .standard, openRouter: SkydiveInferenceTransport.usesOpenRouter)
         let chats = SkydiveChatStore(home: openHootHome)
         model.skydive.history.connect(save: chats.save, load: chats.loadReport, delete: chats.delete)
         let memory = SkydiveMemoryStore(home: openHootHome)

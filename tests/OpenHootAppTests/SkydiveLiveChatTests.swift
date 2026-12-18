@@ -11,6 +11,21 @@ import Testing
 
 @MainActor
 struct SkydiveLiveChatTests {
+    @Test func decisionTimeIsSeparateFromTheObserverAndActualInput() {
+        let chat = SkydiveLiveChat()
+        let decision = UUID()
+        let review = UUID()
+        chat.parallel(.init(id: decision, kind: .control, state: .started))
+        chat.parallel(.init(id: review, kind: .review, state: .started))
+        chat.parallel(.init(id: decision, kind: .control, state: .used, detail: "reassess", milliseconds: 905))
+        chat.parallel(.init(id: review, kind: .review, state: .discarded, detail: "timeout", milliseconds: 4000))
+        #expect(chat.entries.map(\.kind) == [.step, .parallel])
+        #expect(chat.entries.map(\.milliseconds) == [905, 4000])
+        #expect(chat.entries.first?.status == L10n.text("调整策略", "Reassess strategy"))
+        #expect(chat.entries.last?.detail == L10n.text("判断超时", "Decision timed out"))
+        #expect(chat.entries.allSatisfy { $0.activity == nil })
+    }
+
     @Test func nativeActivityTracksOverlapsAndFinishesOnTheMatchingItem() {
         let chat = SkydiveLiveChat()
         let live = SkydiveLiveTurn(chat: chat)
@@ -150,6 +165,14 @@ struct SkydiveLiveChatTests {
         #expect(chat.entries.allSatisfy { $0.diagnostic == nil && !$0.text.contains("private") })
     }
 
+    @Test func aForwardedObservationDoesNotClaimThePlannerActedOnIt() {
+        let chat = SkydiveLiveChat()
+        let id = UUID()
+        chat.parallel(.init(id: id, kind: .review, state: .started))
+        chat.parallel(.init(id: id, kind: .review, state: .used, detail: "finding"))
+        #expect(chat.entries.first?.status == L10n.text("已传给决策模型", "Passed to the decision model"))
+    }
+
     @Test func onlyAdoptedControlsShowAPrefetchedRead() throws {
         let chat = SkydiveLiveChat()
         let live = SkydiveLiveTurn(chat: chat)
@@ -215,6 +238,7 @@ struct SkydiveLiveChatTests {
 
     @Test func reasonsUseOnlyKnownCodesAndNeverDisplayPayloads() throws {
         let chat = SkydiveLiveChat()
+        chat.startArchive()
         let live = SkydiveLiveTurn(chat: chat)
         let secret = "private body /Users/example/file.txt"
         let codes = [
@@ -232,6 +256,13 @@ struct SkydiveLiveChatTests {
         #expect(
             chat.entries.last?.diagnostic
                 == L10n.text("未能确认应用的键盘焦点，未发送按键。", "Couldn’t verify keyboard focus in the app. No keys were sent."))
+        let keyChecks = ["KEY_DISPATCH_BLOCKED", "KEY_TARGET_CHANGED", "KEY_DRAFT_UNREADABLE", "KEY_DRAFT_MISMATCH"]
+        for code in keyChecks {
+            live.begin("desktop_press")
+            live.completeAction(.retryableObservation(code + " " + secret))
+            #expect(chat.entries.last?.state == .notExecuted)
+        }
+        #expect(Set(chat.entries.suffix(keyChecks.count).compactMap(\.diagnostic)).count == keyChecks.count)
         live.begin("desktop_mouse_click")
         live.completeAction(.retryableObservation("Invalid image coordinates or mixed spaces. " + secret))
         #expect(
@@ -257,6 +288,8 @@ struct SkydiveLiveChatTests {
             let reason = try #require(row.diagnostic)
             #expect(!reason.contains("private") && !reason.contains("/Users") && !row.text.contains("private"))
         }
+        let saved = chat.finishArchive().map(SkydiveLiveChat.Entry.init(record:))
+        #expect(saved.map(\.diagnostic) == chat.entries.map(\.diagnostic))
     }
 
     @Test func streamingReplacesOnlyTheDraftAndKeepsItsRowIdentity() throws {
@@ -720,15 +753,20 @@ struct SkydiveLiveChatTests {
         // Host the real sheet content offscreen. Opening an AppKit sheet would order a window on screen.
         let details = NSHostingView(
             rootView: SkydiveToolDetails(entry: entry).environment(\.accessibilityEnabled, true))
-        window.setContentSize(.init(width: 540, height: 360))
+        window.setContentSize(.init(width: 540, height: 420))
         window.contentView = details
         let missing = L10n.text("这一步没有记录参数。", "No arguments were recorded for this step.")
         let running = L10n.text("进行中", "Running")
+        let waiting = L10n.text("等待工具返回…", "Waiting for the tool…")
         try await waitForLayout(in: details, timeout: .milliseconds(200)) { shows(running, in: details) }
         #expect(shows("desktop_click", in: details) && shows(hasArguments ? args : missing, in: details))
-        chat.end(id, status: "Failed", state: .failed, diagnostic: "Control changed", milliseconds: 21)
+        #expect(shows(waiting, in: details))
+        chat.end(
+            id, status: "Failed", state: .failed, diagnostic: "Control changed", milliseconds: 21,
+            outputSummary: "STALE_REF")
         try await waitForLayout(in: details, timeout: .milliseconds(200)) { shows("Control changed", in: details) }
         #expect(shows("Failed", in: details) && shows("21 ms", in: details))
+        #expect(shows("STALE_REF", in: details) && !shows(waiting, in: details))
         #expect(shows(hasArguments ? args : missing, in: details) && !shows("Other failure", in: details))
         #expect(!window.isVisible)
     }

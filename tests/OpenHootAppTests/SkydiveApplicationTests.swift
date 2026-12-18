@@ -64,7 +64,8 @@ final class SkydiveApplicationTests: XCTestCase {
         let browser = try XCTUnwrap(workspace.urlForApplication(toOpen: scheme))
         let wechat = try XCTUnwrap(workspace.urlForApplication(withBundleIdentifier: "com.tencent.xinWeChat"))
         for (query, expected) in [
-            ("https:", browser), ("浏览器", browser), ("default browser", browser), ("微信", wechat), ("WeChat", wechat),
+            ("https:", browser), ("浏览器", browser), ("default browser", browser), ("browser", browser),
+            ("系统默认浏览器", browser), ("system default browser", browser), ("微信", wechat), ("WeChat", wechat),
         ] {
             guard let app = await SkydiveApplications.resolve(query) else {
                 XCTFail("No unique resolution for \(query)")
@@ -73,5 +74,11 @@ final class SkydiveApplicationTests: XCTestCase {
             XCTAssertEqual(app.url.path, expected.resolvingSymlinksInPath().standardizedFileURL.path)
             print("Resolved \(query) → \(app.identifier)")
         }
+    }
+
+    func testNamedBrowsersDoNotRequestTheSystemHandler() {
+        XCTAssertTrue(SkydiveApplications.requestsDefaultBrowser("system default browser"))
+        XCTAssertFalse(SkydiveApplications.requestsDefaultBrowser("Google Chrome"))
+        XCTAssertFalse(SkydiveApplications.requestsDefaultBrowser("Safari"))
     }
 }

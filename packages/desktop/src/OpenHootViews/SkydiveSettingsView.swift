@@ -66,7 +66,7 @@ struct SkydiveCodexControls: View {
     let session: SkydivePresentation
     let plan: ChatGPTPlan
 
-    private var usesOpenRouter: Bool { SkydiveInferenceTransport.usesOpenRouter }
+    private var usesOpenRouter: Bool { session.usesOpenRouter }
     private var loadingModels: Bool { !usesOpenRouter && plan.busy }
 
     private var selected: IntentModelOption? {
@@ -81,16 +81,14 @@ struct SkydiveCodexControls: View {
 
     var body: some View {
         SettingsSection(L10n.text("指令模型", "Command model")) {
-            if usesOpenRouter {
-                SettingsControlRow(
-                    "OpenRouter · \(SkydiveCodexSelection().title)",
-                    description: L10n.text(
-                        "通过 .env.local 中的 API 密钥计费。转写文字和已开启共享的预览经 OpenRouter 发给 OpenAI。正常重启开发版后恢复原设置。",
-                        "Billed to the API key in .env.local. OpenRouter forwards transcripts and shared previews to OpenAI. Restart the dev app normally to restore your settings."
-                    )
-                ) { EmptyView() }
-                .accessibilityIdentifier("skydive.responses.openrouter")
-            } else {
+            #if DEBUG
+                if SkydiveRouterAccount.shared.available {
+                    providerPicker
+                    SettingsDivider()
+                }
+                if usesOpenRouter { routerKey }
+            #endif
+            if !usesOpenRouter {
                 SkydiveSubscriptionRow(session: session, plan: plan)
                     .task { plan.loadIfNeeded() }
                     .onChange(of: plan.busy) { _, busy in
@@ -113,6 +111,51 @@ struct SkydiveCodexControls: View {
         }
         .disabled(session.active)
     }
+
+    #if DEBUG
+        private var providerPicker: some View {
+            let title = L10n.text("服务商", "Provider")
+            let current = usesOpenRouter ? "OpenRouter" : "Codex"
+            return SettingsControlRow(
+                title,
+                description: L10n.text(
+                    "仅本次启动有效。开发版检测到 .env.local 密钥时默认使用 OpenRouter。",
+                    "For this launch only. Dev defaults to OpenRouter when .env.local has a key.")
+            ) {
+                MainMenuButton(title: current) {
+                    Button("OpenRouter") { session.setOpenRouter(true) }
+                    Button("Codex") { session.setOpenRouter(false) }
+                }
+                .disabled(plan.authorizing)
+                .accessibilityLabel(title)
+                .accessibilityValue(current)
+                .accessibilityIdentifier("skydive.responses.provider")
+            }
+        }
+
+        private var routerKey: some View {
+            @Bindable var account = SkydiveRouterAccount.shared
+            let title = L10n.text("API 密钥", "API key")
+            return SettingsControlRow(
+                "OpenRouter · \(session.codexSelection.title)",
+                description: L10n.text(
+                    "按密钥计费。转写和共享的预览经 OpenRouter 发给 OpenAI。修改或清除密钥仅本次启动有效。",
+                    "Billed to this key. OpenRouter forwards transcripts and shared previews to OpenAI. Key edits last until quit."
+                )
+            ) {
+                HStack(spacing: 8) {
+                    SecureField(title, text: $account.entry)
+                        .privacySensitive()
+                        .frame(width: 164)
+                        .accessibilityIdentifier("skydive.responses.openrouter.key")
+                    Button(L10n.text("清除", "Clear")) { account.entry = "" }
+                        .disabled(account.entry.isEmpty)
+                        .accessibilityIdentifier("skydive.responses.openrouter.clear")
+                }
+            }
+            .accessibilityIdentifier("skydive.responses.openrouter")
+        }
+    #endif
 
     private var modelPicker: some View {
         let title = L10n.text("模型", "Model")
@@ -274,7 +317,7 @@ struct SkydiveVisionControls: View {
     let session: SkydivePresentation
 
     var body: some View {
-        let routed = SkydiveInferenceTransport.usesOpenRouter
+        let routed = session.usesOpenRouter
         let provider = routed ? "OpenAI" : "ChatGPT"
         let cost = routed ? L10n.text("额外计费。", "Additional charges apply.") : L10n.text("会额外消耗额度。", "Uses extra quota.")
         let title = L10n.text("允许截图", "Allow screenshots")
@@ -472,7 +515,7 @@ struct SkydiveListeningControls: View {
     let captureBusy: Bool
 
     private var description: String {
-        if SkydiveInferenceTransport.usesOpenRouter {
+        if session.usesOpenRouter {
             return L10n.text(
                 "语音在本机识别。指令、相关对话、前台应用信息和工具结果经 OpenRouter 发给 OpenAI。提前推理还会发送转写草稿。监听时可直接操作电脑、发消息和运行 Shell 命令，无需确认。按 Esc 中断。",
                 "Speech stays on this Mac. OpenRouter forwards commands, relevant dialogue, app context and tool results to OpenAI. Early planning also shares draft text. While listening, Skydive can control your Mac, send messages and run shell commands without confirmation. Press Esc to interrupt."
@@ -533,7 +576,7 @@ private struct SkydiveLearningControls: View {
 
     var body: some View {
         let memory = session.learning
-        let provider = SkydiveInferenceTransport.usesOpenRouter ? "OpenAI" : "ChatGPT"
+        let provider = session.usesOpenRouter ? "OpenAI" : "ChatGPT"
         let title = L10n.text("学习应用和网站的操作", "Learn apps and websites")
         SettingsControlRow(
             title,

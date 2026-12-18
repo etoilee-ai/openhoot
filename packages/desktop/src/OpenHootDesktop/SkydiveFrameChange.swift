@@ -154,7 +154,9 @@ struct SkydiveFrameChange: Sendable {
 
     /// The caret alone cannot account for changes across a newly inserted line.
     func spansNewText(from previous: Self, in line: CGRect) -> Bool {
-        guard window == previous.window, region == previous.region, !line.isEmpty, region.contains(line) else {
+        guard window == previous.window, region == previous.region, sourceSize == previous.sourceSize,
+            !line.isEmpty, region.contains(line)
+        else {
             return false
         }
         let width = region.width / CGFloat(columns)
@@ -176,6 +178,62 @@ struct SkydiveFrameChange: Sendable {
         return false
     }
 
+    /// Verify that a distant click and new text belong to one previously empty
+    /// editor. Require a visible upper and left edge near the text origin and
+    /// an uninterrupted rectangle of identical tiles through the click. A blank
+    /// screen, separator, existing line or simultaneous unrelated edit fails.
+    func sharesEmptyRegion(from previous: Self, line: CGRect, click: CGPoint) -> Bool {
+        guard region.contains(click), line.minX <= click.x, line.minY <= click.y,
+            spansNewText(from: previous, in: line)
+        else { return false }
+        let width = region.width / CGFloat(columns)
+        let height = region.height / CGFloat(rows)
+        func column(_ x: CGFloat) -> Int { Int((x - region.minX) / width) }
+        func row(_ y: CGFloat) -> Int { Int((y - region.minY) / height) }
+        let x = column(click.x)
+        let y = row(click.y)
+        let last = max(column(line.maxX.nextDown), x)
+        guard last < columns, y < rows else { return false }
+        let blank = previous.hashes[y * columns + x]
+        // Start inside the editor. The edge tile can contain both the border
+        // and the start of the text. OCR bounds also move by a few pixels.
+        var first = x
+        var top = y
+        while first > 0, previous.hashes[y * columns + first - 1] == blank { first -= 1 }
+        while top > 0, previous.hashes[(top - 1) * columns + x] == blank { top -= 1 }
+        let interior = CGRect(
+            x: region.minX + CGFloat(first) * width, y: region.minY + CGFloat(top) * height,
+            width: CGFloat(columns - first) * width, height: CGFloat(rows - top) * height)
+        let dx = line.minX - interior.minX
+        let dy = line.minY - interior.minY
+        guard first > 0, top > 0, dx >= -min(width, line.width / 4), dx <= 2 * width,
+            dy >= -min(height, line.height * 2 / 3), dy <= 2 * height,
+            spansNewText(from: previous, in: line.intersection(interior))
+        else { return false }
+        guard (first...last).allSatisfy({ previous.hashes[(top - 1) * columns + $0] != blank }),
+            (top...y).allSatisfy({ previous.hashes[$0 * columns + first - 1] != blank })
+        else { return false }
+        // A caret can straddle a tile edge just outside the recognized glyphs.
+        let padding = min(6, line.height / 3)
+        let caret = CGRect(x: line.minX, y: line.minY, width: 0, height: line.height)
+            .insetBy(dx: -padding, dy: -padding)
+        for r in top...y {
+            for c in first...last {
+                let i = r * columns + c
+                let insideLine =
+                    c >= column(line.minX) && c <= column(line.maxX)
+                    && r >= row(line.minY) && r <= row(line.maxY)
+                if previous.hashes[i] != blank {
+                    guard c >= column(caret.minX), c <= column(caret.maxX),
+                        r >= row(caret.minY), r <= row(caret.maxY), hashes[i] != previous.hashes[i]
+                    else { return false }
+                }
+                if !insideLine, hashes[i] != blank { return false }
+            }
+        }
+        return true
+    }
+
     func unchanged(from previous: Self) -> Bool {
         window == previous.window && region == previous.region && hashes == previous.hashes
     }
@@ -185,6 +243,7 @@ struct SkydiveFrameChange: Sendable {
         let changed: Int
         let sampled: Int
         var percent: Int { 100 * changed / sampled }
+        var stable: Bool { changed * 16 <= sampled }
     }
 
     /// The union locates changes but can span the entire window for two
@@ -212,11 +271,6 @@ struct SkydiveFrameChange: Sendable {
         }
         guard sampled > 0 else { return nil }
         return VisibleDifference(bounds: changed > 1 ? area : nil, changed: changed, sampled: sampled)
-    }
-
-    func isStable(from previous: Self, inside visible: CGRect, masks: [CGRect]) -> Bool {
-        guard let difference = visibleDifference(from: previous, inside: visible, masks: masks) else { return false }
-        return difference.changed * 16 <= difference.sampled
     }
 
     func difference(from previous: Self?, at point: CGPoint? = nil) -> String? {

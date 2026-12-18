@@ -1,6 +1,49 @@
 import AppKit
 import Carbon.HIToolbox
 
+/// A second transport is eligible only when the first one certifies that it
+/// never started delivery. It cannot broaden the target or reinterpret a chord.
+struct SkydiveWindowKey {
+    typealias Window = SkydiveLiveFrames.Window
+    let window: Window
+    let code: CGKeyCode
+
+    init?(
+        after error: any Error, fields: [String: Any], destination: Window?, original: Window?,
+        insertedIn window: Window
+    ) {
+        guard error as? MCPRefusal == .processFocus, destination == window, original == window,
+            fields.count == 2,
+            fields["window_id"] as? String == "w-\(window.id)" || (fields["app"] as? String)?.isEmpty == false,
+            let combo = fields["combo"] as? String, !combo.contains("+"),
+            let chord = try? KeyChord(combo), chord.modifiers.isEmpty, chord.key.count > 1
+        else { return nil }
+        self.window = window
+        // agent-desktop maps both aliases to the main keyboard's Return.
+        code = chord.isReturn ? CGKeyCode(kVK_Return) : chord.code
+    }
+
+    /// Recheck both the process and the exact keyboard window. No fallible
+    /// work or suspension may separate key-down and key-up.
+    @MainActor func post(in editor: SkydiveWindowTyping, valid: () -> Bool) -> Bool {
+        guard editor.window == window, valid(), CGPreflightPostEventAccess(),
+            let source = CGEventSource(stateID: .privateState),
+            let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+            let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false),
+            SkydiveWindowControl.unique(
+                window, visible: CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]),
+            editor.current("w-\(window.id)"), valid(),
+            CGEventSource.flagsState(.combinedSessionState)
+                .intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
+        else { return false }
+        down.flags = []
+        up.flags = []
+        down.postToPid(window.pid)
+        up.postToPid(window.pid)
+        return true
+    }
+}
+
 extension SkydiveLiveFrames {
     /// A completion panel can be visually in front while the editor still owns
     /// keyboard focus. This association never authorizes a pointer or capture.

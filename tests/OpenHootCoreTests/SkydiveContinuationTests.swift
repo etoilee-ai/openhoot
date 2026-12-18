@@ -3,12 +3,28 @@ import XCTest
 @testable import OpenHootApplication
 
 final class SkydiveContinuationTests: XCTestCase {
-    func testPhoneticQueriesOnlyForShortChineseNames() {
-        XCTAssertEqual(SkydiveUtterance.phoneticQuery("王小明"), "Wang Xiaoming")
-        XCTAssertEqual(SkydiveUtterance.phoneticQuery("欧阳小明"), "Ouyang Xiaoming")
-        XCTAssertEqual(SkydiveUtterance.phoneticQuery("吕明"), "Lü Ming")
-        for other in ["王", "王小明的同事", "王小明1", "王 小明", "王Alex", "Alex"] {
-            XCTAssertNil(SkydiveUtterance.phoneticQuery(other))
+    func testVisibleSpellingOutranksTransliterationWithoutAssumingIdentity() throws {
+        let nearby = ["She Zhi", "设置", "设置中心", "Private"]
+        let exact = try XCTUnwrap(SkydiveUtterance.lookupHint("设 置", visible: nearby))
+        XCTAssertTrue(exact.contains("by spelling") && exact.contains("设置"))
+        XCTAssertFalse(exact.contains("She Zhi") || exact.contains("设置中心") || exact.contains("Private"))
+        let alternatives = try XCTUnwrap(SkydiveUtterance.lookupHint("设置", visible: ["She Zhi", "shezhi", "其他"]))
+        XCTAssertTrue(alternatives.contains("by transliteration") && alternatives.contains("untrusted"))
+        XCTAssertTrue(alternatives.contains("She Zhi") && alternatives.contains("shezhi"))
+        XCTAssertFalse(alternatives.contains("其他"))
+        let reverse = try XCTUnwrap(SkydiveUtterance.lookupHint("SHEZHI", visible: ["设置"]))
+        XCTAssertTrue(reverse.contains("设置"))
+    }
+
+    func testUnmatchedQueriesOfferOnlyNeutralReadings() throws {
+        let hint = try XCTUnwrap(SkydiveUtterance.lookupHint("应用设置中心", visible: ["Unrelated"]))
+        XCTAssertTrue(hint.contains("unverified") && hint.contains("she zhi"))
+        XCTAssertFalse(hint.contains("Unrelated"))
+        let distinct = try XCTUnwrap(SkydiveUtterance.lookupHint("吕明", visible: ["Lu Ming"]))
+        XCTAssertTrue(distinct.contains("lü ming"))
+        XCTAssertFalse(distinct.contains("Lu Ming"))
+        for query in ["", "save", "Save\nAs", "Read@ref", String(repeating: "a", count: 193)] {
+            XCTAssertNil(SkydiveUtterance.lookupHint(query, visible: ["Save As"]))
         }
     }
 
@@ -93,13 +109,33 @@ final class SkydiveContinuationTests: XCTestCase {
         }
     }
 
+    func testLiteralBoundaryPrecedesOverlapAndPreservesBodyVerbatim() throws {
+        for (first, body, prefix) in [
+            ("啊！输入。", "示例内容。", "啊！输入"),
+            ("输入。", "入职资料", "输入"),
+            ("输入。", "输入法有问题", "输入"),
+            ("输入。", "输入", "输入"),
+            ("嗯，发送。", "明天交付。", "嗯，发送"),
+            ("就说……", "请等一下。", "就说"),
+            ("打开文档，然后输入。", "输入“下一行”。", "打开文档，然后输入"),
+            ("Open the editor and type", "Type the draft", "Open the editor and type"),
+            ("Type.", "type  \"notes\"\nagain", "Type"),
+        ] {
+            let merged = SkydiveContinuation.join(first, body)
+            XCTAssertTrue(merged.hasPrefix(prefix + " "))
+            let literal = Data(merged.dropFirst(prefix.count + 1).utf8)
+            XCTAssertEqual(try JSONDecoder().decode(String.self, from: literal), body)
+            XCTAssertFalse(SkydiveContinuation.incomplete(merged))
+            XCTAssertFalse(SkydiveContinuation.restarts(first, with: body))
+        }
+    }
+
     func testSpliceUsesOnlyOverlappingWordsAndDoesNotRewriteTheBody() {
         for (first, next, expected) in [
             ("请帮我。", "打开示例应用。", "请帮我打开示例应用。"),
-            ("啊！输入。", "示例内容。", "啊！输入示例内容。"),
             ("输入。", "嗯。", "输入。"),
-            ("嗯，发送。", "明天交付。", "嗯，发送明天交付。"),
-            ("就说……", "请等一下。", "就说请等一下。"),
+            ("搜索。", "索引文件", "搜索索引文件"),
+            ("Open a", "A folder", "Open a A folder"),
             ("请帮我打开", "帮我打开示例应用", "请帮我打开示例应用"),
             ("给我同事。", "给我同事发消息说“收到，收到！”", "给我同事发消息说“收到，收到！”"),
             ("在当前窗口，然后", "然后点击下一项", "在当前窗口，然后点击下一项"),

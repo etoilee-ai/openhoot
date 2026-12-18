@@ -8,6 +8,108 @@ import Testing
 
 @MainActor
 struct SkydiveChatHistoryTests {
+    @Test func nativeReceiptsPreserveOnlyTerminationAndCounts() throws {
+        typealias Receipt = SkydiveCodexActivity.Receipt
+        #expect(
+            Receipt(shellResult: "Exit code 0\n中") == .shell(termination: .exit(0), outputBytes: 3, truncated: false))
+        #expect(Receipt(shellResult: "Signal 9\n") == .shell(termination: .signal(9), outputBytes: 0, truncated: false))
+        #expect(
+            Receipt(shellResult: "Timed out. Process group stopped.\n")
+                == .shell(termination: .timeout, outputBytes: 0, truncated: false))
+        #expect(Receipt(shellResult: "malformed\nExit code 0\n") == nil)
+        let body = "Exit code 0\nnever record this"
+        let receipt = try #require(Receipt(shellResult: "Exit code 7 (output truncated)\n" + body))
+        #expect(receipt == .shell(termination: .exit(7), outputBytes: body.utf8.count, truncated: true))
+        let chat = SkydiveLiveChat()
+        chat.startArchive()
+        let turn = SkydiveLiveTurn(chat: chat)
+        let shell = UUID()
+        let search = UUID()
+        turn.update(.init(id: shell, tool: .shell, state: .started))
+        turn.update(.init(id: search, tool: .search, state: .started))
+        turn.update(.init(id: search, tool: .search, state: .returned, receipt: .search(sources: 4)))
+        let end = SkydiveCodexActivity(id: shell, tool: .shell, state: .failed, receipt: receipt)
+        let wire = try JSONEncoder().encode(end)
+        #expect(!String(decoding: wire, as: UTF8.self).contains("never record this"))
+        turn.update(try JSONDecoder().decode(SkydiveCodexActivity.self, from: wire))
+        let other = UUID()
+        turn.update(.init(id: other, tool: .search, state: .started))
+        turn.update(.init(id: other, tool: .search, state: .returned, receipt: .search(sources: nil)))
+        let rows = chat.finishArchive()
+        try #require(rows.count == 3)
+        let status = try #require(rows.first?.outputSummary)
+        #expect(status.contains("7") && status.contains(String(body.utf8.count)))
+        #expect(status.contains(L10n.text("输出已截断", "Output truncated")) && !status.contains("never record this"))
+        #expect(rows[1].outputSummary == L10n.text("返回了 4 个来源。", "Returned 4 sources."))
+        #expect(rows[2].outputSummary == L10n.text("服务商未返回可展示的来源。", "The provider returned no sources to display."))
+    }
+
+    @Test func liveToolOutputIsBoundToItsCallAndOnlyMetadataIsArchived() throws {
+        let chat = SkydiveLiveChat()
+        chat.startArchive()
+        let turn = SkydiveLiveTurn(chat: chat)
+        turn.begin("desktop_snapshot")
+        let row = try #require(chat.entries.last)
+        #expect(row.state == .running && row.outputPreview == nil && row.outputSummary == nil)
+        let nested = chat.begin("desktop_list_windows")
+        chat.end(nested, status: "Returned", outputSummary: "2 items")
+        turn.completeAction(.verified("@s3:e5 button Release notes [can click]\n@s3:e6 token=hidden-value"))
+        #expect(row.outputPreview?.contains("Release notes") == true)
+        #expect(row.outputPreview?.contains("hidden-value") == false)
+        #expect(row.outputSummary == L10n.text("返回了 2 个控件引用。", "Returned 2 control references."))
+        turn.begin("desktop_batch")
+        turn.completeAction(
+            .delivered(
+                #"{"status":"partial","results":[[0,"click","delivered_verified"],[1,"click","not_delivered","STALE_REF"]],"controls":"visible label"}"#
+            ))
+        #expect(chat.entries.last?.outputPreview?.contains("STALE_REF") == true)
+        turn.begin("desktop_screenshot")
+        turn.completeAction(.screenshot(Data("binary-body".utf8)))
+        #expect(chat.entries.last?.outputPreview == nil)
+        #expect(chat.entries.last?.outputSummary?.contains("11") == true)
+        turn.begin("desktop_press")
+        turn.completeAction(.retryableObservation("PROCESS_FOCUS never echo this"))
+        #expect(chat.entries.last?.outputSummary == "PROCESS_FOCUS")
+        #expect(chat.entries.last?.outputPreview == nil)
+        turn.begin("desktop_click")
+        chat.cancel()
+        turn.completeAction(.verified("late result"))
+        #expect(chat.entries.last?.outputPreview == nil && chat.entries.last?.outputSummary == nil)
+
+        let data = try JSONEncoder().encode(chat.finishArchive())
+        let encoded = String(decoding: data, as: UTF8.self)
+        for marker in [
+            "Release notes", "hidden-value", "visible label", "binary-body", "never echo this", "late result",
+        ] {
+            #expect(!encoded.contains(marker))
+        }
+        let rows = try JSONDecoder().decode([SkydiveChatRecord.Row].self, from: data)
+        let restored = rows.map(SkydiveLiveChat.Entry.init(record:))
+        #expect(restored.allSatisfy { $0.outputPreview == nil })
+        #expect(restored[1].outputSummary == "2 items")
+        #expect(restored[2].outputSummary == "1. delivered_verified\n2. not_delivered · STALE_REF")
+        #expect(restored.last?.outputSummary == nil)
+    }
+
+    @Test func outputFilteringBoundsUntrustedTextWithoutSavingIt() throws {
+        let chat = SkydiveLiveChat()
+        let turn = SkydiveLiveTurn(chat: chat)
+        turn.begin("desktop_get")
+        let json = #"{"result":{"count":3,"password":"hidden","image":"binary-body","reasoning":"internal"}}"#
+        let output = try #require(turn.completeAction(.verified(json))?.outputPreview)
+        #expect(output.contains("count") && output.contains("3"))
+        #expect(!output.contains("hidden") && !output.contains("binary-body") && !output.contains("internal"))
+        #expect(SkydiveToolArguments.outputPreview("Changed\n" + json)?.contains("binary-body") == false)
+        #expect(SkydiveToolArguments.outputPreview(#"{"token":"truncated"#) == nil)
+        let long = String(repeating: "示例内容\n", count: 500)
+        turn.begin("desktop_snapshot")
+        let limited = try #require(turn.completeAction(.verified(long))?.outputPreview)
+        #expect(limited.utf8.count <= 4096 && limited.hasSuffix("…") && limited.contains("示例内容"))
+        turn.begin("desktop_get")
+        #expect(turn.completeAction(.verified(""))?.outputSummary != nil)
+        #expect(chat.finishArchive().isEmpty)
+    }
+
     @Test func selectedPlanPathPersistsSeparatelyFromNestedCallsAndParallelHints() throws {
         let chat = SkydiveLiveChat()
         chat.startArchive()
@@ -50,6 +152,7 @@ struct SkydiveChatHistoryTests {
         try #require(entries.count == 3)
         #expect(entries[0].arguments?.contains("@s3:e2") == true)
         #expect(entries[1].arguments?.contains("release notes") == true)
+        #expect(entries[1].outputSummary == nil && entries[1].outputPreview == nil)
         #expect(entries[2].arguments == nil)
         let text = String(decoding: bytes, as: UTF8.self)
         #expect(
@@ -94,6 +197,7 @@ struct SkydiveChatHistoryTests {
         let records = try store.load()
         let item = try #require(records.first)
         #expect(records.count == 1 && item.id == session)
+        #expect(item.provider == .codex)
         #expect(item.model == "example-fast" && item.fast && item.effort == "low")
         #expect(item.entries.count == 208)
         #expect(item.entries.first?.text == "核对一份文档")
@@ -122,6 +226,9 @@ struct SkydiveChatHistoryTests {
         restored.history.setSavingEnabled(false)
         restored.beginSession(UUID())
         restored.chat.recognized("Ignored")
+        let transient = SkydiveLiveTurn(chat: restored.chat)
+        transient.begin("desktop_get")
+        #expect(transient.completeAction(.verified("Live only"))?.outputPreview == "Live only")
         restored.phase = .off
         restored.history.flush()
         #expect(try store.load() == records)
@@ -175,10 +282,10 @@ struct SkydiveChatHistoryTests {
         let history = SkydiveChatHistory()
         history.connect(save: { _ in throw CocoaError(.fileWriteNoPermission) }, load: { ([], 0) }, delete: { _ in })
         let state = SkydiveLiveChat()
-        history.begin(UUID(), selection: .init(), chat: state)
+        history.begin(UUID(), provider: .codex, selection: .init(), chat: state)
         history.finish(chat: state)
         state.clear()
-        history.begin(UUID(), selection: .init(), chat: state)
+        history.begin(UUID(), provider: .openRouter, selection: .init(), chat: state)
         state.recognized("Check")
         _ = state.begin("desktop_find")
         history.finish(chat: state)
@@ -187,6 +294,7 @@ struct SkydiveChatHistoryTests {
         #expect(history.error != nil)
         #expect(history.records.count == 1)
         #expect(history.records.first?.entries.last?.state == "cancelled")
+        #expect(history.matching("openrouter").first?.provider == .openRouter)
     }
 
     private func wait(_ condition: () -> Bool) async throws {

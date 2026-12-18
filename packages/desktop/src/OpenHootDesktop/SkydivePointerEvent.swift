@@ -8,11 +8,65 @@ package struct SkydivePointerEvent: Sendable {
     package let kind: Kind
     package let point: CGPoint?
     package let clickCount: Int
+    package let keys: [String]
+    /// A held event with no keys ends the previous chord. A plain key event without caps is private.
+    package let held: Bool
 
-    package init(_ kind: Kind, at point: CGPoint? = nil, clickCount: Int = 1) {
+    package init(
+        _ kind: Kind, at point: CGPoint? = nil, clickCount: Int = 1, keys: [String] = [], held: Bool = false
+    ) {
         self.kind = kind
         self.point = point
         self.clickCount = kind == .click ? min(3, max(1, clickCount)) : 1
+        let caps = kind == .key ? Self.keycaps(keys, held: held) : []
+        self.keys = caps
+        self.held = kind == .key && held && (keys.isEmpty || !caps.isEmpty)
+    }
+
+    private static let symbols = [
+        "up": "↑", "down": "↓", "left": "←", "right": "→",
+        "cmd": "⌘", "shift": "⇧", "ctrl": "⌃", "option": "⌥", "fn": "Fn", "capslock": "⇪",
+        "escape": "Esc", "return": "↩", "enter": "⌤", "tab": "⇥", "space": "␣",
+        "delete": "⌫", "forward_delete": "⌦", "home": "↖", "end": "↘", "page_up": "⇞", "page_down": "⇟",
+    ]
+
+    // Only discrete key names enter the strip. Never render an arbitrary argument as a fallback.
+    private static func keycaps(_ keys: [String], held: Bool) -> [String] {
+        guard (1...5).contains(keys.count), keys.allSatisfy({ $0.utf8.count <= 64 }) else { return [] }
+        let names = keys.map { cap in symbols.first { $0.value == cap }?.key ?? cap.lowercased() }
+        if held {
+            guard names.count <= 2, names.allSatisfy(SkydiveKeyHold.directions.contains) else { return [] }
+            return names.compactMap { symbols[$0] }
+        }
+        let spec = names.joined(separator: "+")
+        if spec == "+" { return ["+"] }
+        let parts = spec.components(separatedBy: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count <= 5, !parts.contains("") else { return [] }
+        if let chord = try? KeyChord(spec) {
+            return chord.name.components(separatedBy: "+").map { symbols[$0] ?? $0.uppercased() }
+        }
+        // The desktop provider also accepts standalone and side-specific modifiers.
+        var caps = [String]()
+        for (index, part) in parts.enumerated() {
+            if let modifier = KeyChord.modifierNames[part], let symbol = symbols[modifier] {
+                caps.append(symbol)
+            } else if part.hasPrefix("l") || part.hasPrefix("r"),
+                let modifier = KeyChord.modifierNames[String(part.dropFirst())], let symbol = symbols[modifier]
+            {
+                caps.append(part.prefix(1).uppercased() + symbol)
+            } else if part == "fn" {
+                caps.append("Fn")
+            } else if index == parts.count - 1, let key = try? KeyChord(part) {
+                caps.append(symbols[key.key] ?? key.key.uppercased())
+            } else if index == parts.count - 1, part == "capslock" || part == "caps_lock" {
+                caps.append("⇪")
+            } else if index == parts.count - 1, part.wholeMatch(of: #/f(?:1[3-9]|2[0-4])/#) != nil {
+                caps.append(part.uppercased())
+            } else {
+                return []
+            }
+        }
+        return caps
     }
 }
 
@@ -52,7 +106,15 @@ final class SkydivePointerTargets {
 
     /// Called when the serialized MCP request starts, after queueing and before writing to stdin.
     func begin(_ name: String?, arguments: Data) {
-        guard let name, let onPointer, !nativePointerVisible else { return }
+        guard let name, let onPointer else { return }
+        // The native cursor replaces only the mouse overlay. Key feedback is a separate panel.
+        if name == "desktop_press" || name == "desktop_key_down" || name == "desktop_key_up" {
+            let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
+            let combo = fields?[name == "desktop_press" ? "combo" : "key"] as? String
+            onPointer(.init(.key, keys: combo.map { [$0] } ?? []))
+            return
+        }
+        guard !nativePointerVisible else { return }
         switch name {
         case "desktop_snapshot", "desktop_find":
             clearObservation()
@@ -69,7 +131,6 @@ final class SkydivePointerTargets {
             "desktop_toggle", "desktop_expand", "desktop_collapse":
             kind = .click
         case "desktop_type", "desktop_set_value", "desktop_clear": kind = .typing
-        case "desktop_press", "desktop_key_down", "desktop_key_up": kind = .key
         case "desktop_scroll", "desktop_scroll_to", "desktop_mouse_wheel": kind = .scroll
         case "desktop_hover", "desktop_mouse_move", "desktop_mouse_up", "desktop_focus", "desktop_drag": kind = .move
         default:

@@ -11,10 +11,31 @@ final class SkydiveObservation {
     var classify: (([SkydiveControlTag], [SkydiveAffordance], UUID) -> Void)?
     private let settle: Duration
     private let minimumInterval: Duration
+    private let visualTimeout: Duration
     private var nextSurface = ContinuousClock.Instant.now
     private var nextReview = ContinuousClock.Instant.now
+    private var nextWatch = ContinuousClock.Instant.now
     private var surfaceWorker: Task<Void, Never>?
-    private var reviewWorker: Task<Void, Never>?
+    private struct VisualWorker {
+        let watching: Bool
+        let task: Task<Void, Never>
+        var trace: SkydiveWorkTrace?
+    }
+    private var reviewWorker: VisualWorker?
+    private struct Watch {
+        struct Key: Equatable {
+            let window: UInt32
+            let fingerprint: Int
+            let brief: Int
+        }
+        let key: Key
+        let brief: String
+        let preview: Data
+        let expires: ContinuousClock.Instant
+        let receive: @MainActor (String, Bool, ContinuousClock.Instant, SkydiveWorkTrace) -> Bool
+    }
+    private var pendingWatch: Watch?
+    private var lastWatch: Watch.Key?
     private var expiry: Task<Void, Never>?
     private var surfaceTrace: SkydiveWorkTrace?
     private var debouncingSurface = false
@@ -35,6 +56,7 @@ final class SkydiveObservation {
     private var freshUntil = ContinuousClock.Instant.now
     private var summary: String?
     private var published: String?
+    private var browser = false
     private var publishedCenters: [String?]?
     private var publishedChange: UUID?
 
@@ -100,22 +122,25 @@ final class SkydiveObservation {
 
     init(
         settle: Duration = .milliseconds(300), minimumInterval: Duration = .seconds(4),
+        visualTimeout: Duration = .seconds(4),
         report: @escaping SkydiveWorkTrace.Report = { _ in }, read: @escaping Reader
     ) {
         self.report = report
         self.read = read
         self.settle = settle
         self.minimumInterval = minimumInterval
+        self.visualTimeout = visualTimeout
     }
 
     func reset() {
         surfaceWorker?.cancel()
         surfaceWorker = nil
-        reviewWorker?.cancel()
-        reviewWorker = nil
+        cancelWatch()
+        cancelReview()
         debouncingSurface = false
         nextSurface = .now
         nextReview = .now
+        nextWatch = .now
         goal = nil
         criterion = nil
         update(nil)
@@ -133,6 +158,12 @@ final class SkydiveObservation {
     func update(_ value: SkydiveScreenContext?, at now: ContinuousClock.Instant = .now) {
         // A protected field carries no focus role. Never infer one from previous frames.
         let latest = Self.surface(value)
+        // App classification may arrive after focus. Enrich only the planner
+        // without invalidating a live review or rerunning inference.
+        if browser != (value?.isBrowser == true) {
+            browser = value?.isBrowser == true
+            published = nil
+        }
         let owner = value.map { PreviewOwner(id: $0.id, app: $0.app, bundle: $0.bundle) }
         surfaceCenters = latest == nil ? nil : value?.controlCenters
         // A changed workspace can invalidate an image without changing a single AX label.
@@ -149,6 +180,10 @@ final class SkydiveObservation {
         let expired = now >= freshUntil
         freshUntil = now + .seconds(2)
         guard latest != surface || owner != previewOwner || (expired && owner != nil) else { return }
+        if owner != previewOwner || expired {
+            cancelWatch()
+            cancelReview()
+        }
         surface = latest
         previewOwner = owner
         revision = UUID()
@@ -203,10 +238,11 @@ final class SkydiveObservation {
         }
         if criterion?.objective != objective { criterion = nil }
         goal = Goal(objective: objective, fingerprint: fingerprint, dispatched: dispatched, preview: preview)
-        guard reviewWorker == nil else { return }
-        reviewWorker = Task(priority: .utility) { [weak self] in
-            await self?.reviewLatest()
-        }
+        // Let an active watch finish within its deadline. A queued sample from
+        // before the terminal request cannot displace that request.
+        pendingWatch = nil
+        if reviewWorker?.watching == true, reviewWorker?.trace == nil { cancelReview() }
+        scheduleReview()
     }
     /// An imminent action supersedes the frame. Carry just the objective's
     /// standard once, never a previous verdict, location or visual description.
@@ -244,6 +280,13 @@ final class SkydiveObservation {
     /// Superseding a goal or cancelling this task wakes the caller without cancelling the reader.
     func finishAssessment(turn: UUID, grace: Duration = .milliseconds(120)) async -> Assessment? {
         guard !Task.isCancelled, freshUntil > .now, goal?.objective.turn == turn else { return nil }
+        // A newly scheduled final frame can be immediately runnable even before
+        // its task gets the actor. Never wait behind an older or throttled read.
+        if grace > .zero, reviewWorker?.watching == false, reviewWorker?.trace == nil,
+            nextReview <= .now, goal?.preview != nil, goal?.review == nil
+        {
+            goal?.review = AsyncStream<Void>.makeStream()
+        }
         if let review = goal?.review, grace > .zero {
             let generation = goal?.generation
             let timeout = Task {
@@ -284,6 +327,8 @@ final class SkydiveObservation {
                     guard freshUntil <= .now else { continue }
                     surfaceTrace?.update(.discarded)
                     goal?.trace?.update(.discarded)
+                    cancelWatch()
+                    cancelReview()
                     expiry = nil
                     return
                 }
@@ -356,51 +401,170 @@ final class SkydiveObservation {
         }
     }
 
-    /// A busy window reader must never hold up a review. Recheck eligibility
-    /// after the rate limit, then consume this preview exactly once.
-    private func reviewLatest() async {
-        defer { if !Task.isCancelled { reviewWorker = nil } }
-        while !Task.isCancelled, goal?.preview != nil {
-            do {
-                try await Task.sleep(until: nextReview, clock: .continuous)
-                try Task.checkCancellation()
-                guard freshUntil > .now, let current = previewOwner, let target = goal?.generation,
-                    let objective = goal?.objective, let preview = goal?.preview
-                else { return }
-                goal?.preview = nil
-                goal?.review = AsyncStream<Void>.makeStream()
-                defer {
-                    if target == goal?.generation {
-                        goal?.review?.continuation.finish()
-                        goal?.review = nil
-                    }
-                }
-                var content: [String: Any] = ["finalizedRequest": objective.request]
-                if !objective.corrections.isEmpty { content["laterInstructions"] = objective.corrections }
-                content["priorCriterion"] = criterion?.text
-                if let recent = goal?.dispatched, !recent.isEmpty { content["recentDesktopInputs"] = recent }
-                let payload = try JSONSerialization.data(withJSONObject: content, options: [.sortedKeys])
-                nextReview = .now + minimumInterval
-                let trace = SkydiveWorkTrace(.review, detail: current.app, report: report)
-                goal?.trace = trace
-                guard
-                    let output = await observe(String(decoding: payload, as: UTF8.self), preview: preview, trace: trace)
-                else { continue }
-                guard !Task.isCancelled, target == goal?.generation, freshUntil > .now else {
-                    trace.update(.discarded)
-                    continue
-                }
-                guard let result = try? Assessment.parse(output) else {
-                    trace.update(.failed)
-                    continue
-                }
-                // Keep the original standard across actions, even as the verdict changes.
-                if criterion == nil, !result.criterion.isEmpty { criterion = (objective, result.criterion, false) }
-                goal?.assessment = result
-                trace.update(.ready, detail: result.verdict.rawValue)
-            } catch {
-                if Task.isCancelled { return }
+    /// Carry only the newest authorized sample while the visual lane is busy.
+    /// A clue may span a movement, but it can never become a completion verdict.
+    func watch(
+        _ brief: String, frame: SkydiveActionPreview,
+        receive: @escaping @MainActor (String, Bool, ContinuousClock.Instant, SkydiveWorkTrace) -> Bool
+    ) {
+        let now = ContinuousClock.now
+        guard now < freshUntil, previewOwner?.id == frame.context, frame.valid,
+            (frame.captureOffsetMS ?? 0) >= 0 || frame.unchangedAfterReturn == true
+        else { return }
+        let uptime = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        let captured = frame.capturedUptimeMS ?? uptime
+        guard captured <= uptime, captured > uptime - 8000 else { return }
+        if let lastWatch, lastWatch.window != frame.window { cancelWatch() }
+        let key = Watch.Key(
+            window: frame.window, fingerprint: SkydiveProgress.fingerprint(frame.png), brief: brief.hashValue)
+        guard lastWatch != key else {
+            pendingWatch = nil
+            return
+        }
+        guard pendingWatch?.key != key else { return }
+        pendingWatch = Watch(
+            key: key, brief: brief, preview: frame.png, expires: now + .milliseconds(8000 - (uptime - captured)),
+            receive: receive)
+        scheduleReview()
+    }
+
+    func cancelWatch() {
+        pendingWatch = nil
+        lastWatch = nil
+        if reviewWorker?.watching == true {
+            cancelReview()
+            if goal?.preview != nil { scheduleReview() }
+        }
+    }
+
+    private func cancelReview() {
+        guard let worker = reviewWorker else { return }
+        reviewWorker = nil
+        worker.task.cancel()
+        worker.trace?.update(.discarded)
+        if let trace = worker.trace, goal?.trace === trace {
+            goal?.review?.continuation.finish()
+            goal?.review = nil
+        }
+    }
+
+    private func scheduleReview() {
+        guard reviewWorker == nil, goal?.preview != nil || pendingWatch != nil else { return }
+        let watching = goal?.preview == nil
+        let due = watching ? max(nextReview, nextWatch) : nextReview
+        let task = Task(priority: .utility) { [weak self] in
+            do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            guard let owner = previewOwner, freshUntil > .now else {
+                reviewWorker = nil
+                pendingWatch = nil
+                return
             }
+            if watching {
+                await watchLatest(owner)
+            } else {
+                await reviewLatest(owner)
+            }
+            guard !Task.isCancelled else { return }
+            reviewWorker = nil
+            scheduleReview()
+        }
+        reviewWorker = VisualWorker(watching: watching, task: task)
+    }
+
+    /// Release the lane without awaiting a transport that ignores cancellation.
+    /// A late read cannot publish a result or retire a replacement worker.
+    private func inspect(
+        _ input: String, preview: Data, trace: SkydiveWorkTrace, expires: ContinuousClock.Instant? = nil
+    ) async -> String? {
+        reviewWorker?.trace = trace
+        let limit = ContinuousClock.now + visualTimeout
+        let deadline = min(limit, expires ?? limit)
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self, reviewWorker?.trace === trace else { return }
+            trace.update(.discarded, detail: "timeout")
+            cancelReview()
+            scheduleReview()
+        }
+        defer { timeout.cancel() }
+        let output = await observe(input, preview: preview, trace: trace)
+        guard !Task.isCancelled, .now < deadline, freshUntil > .now else {
+            trace.update(.discarded)
+            return nil
+        }
+        return output
+    }
+
+    private func watchLatest(_ owner: PreviewOwner) async {
+        guard let sample = pendingWatch else { return }
+        pendingWatch = nil
+        guard sample.expires > .now else { return }
+        lastWatch = sample.key
+        nextWatch = .now + minimumInterval
+        let trace = SkydiveWorkTrace(.review, detail: owner.app, report: report)
+        guard let output = await inspect(sample.brief, preview: sample.preview, trace: trace, expires: sample.expires)
+        else { return }
+        struct Review: Decodable {
+            let finding: String
+            let needsPlanner: Bool?
+        }
+        guard owner == previewOwner, .now < sample.expires else {
+            trace.update(.discarded)
+            return
+        }
+        guard output.utf8.count <= 2048,
+            let review = try? JSONDecoder().decode(Review.self, from: Data(output.utf8)),
+            review.finding.unicodeScalars.count <= 160,
+            review.finding.rangeOfCharacter(from: .controlCharacters) == nil
+        else {
+            trace.update(.failed)
+            return
+        }
+        let note = review.finding.trimmingCharacters(in: .whitespaces)
+        if note.isEmpty {
+            trace.update(.discarded, detail: "noFinding")
+        } else if !sample.receive(note, review.needsPlanner == true, sample.expires, trace) {
+            trace.update(.discarded)
+        }
+    }
+
+    private func reviewLatest(_ owner: PreviewOwner) async {
+        guard let target = goal?.generation, let objective = goal?.objective, let preview = goal?.preview
+        else { return }
+        goal?.preview = nil
+        if goal?.review == nil { goal?.review = AsyncStream<Void>.makeStream() }
+        defer {
+            if target == goal?.generation {
+                goal?.review?.continuation.finish()
+                goal?.review = nil
+            }
+        }
+        var content: [String: Any] = ["finalizedRequest": objective.request]
+        if !objective.corrections.isEmpty { content["laterInstructions"] = objective.corrections }
+        content["priorCriterion"] = criterion?.text
+        if let recent = goal?.dispatched, !recent.isEmpty { content["recentDesktopInputs"] = recent }
+        nextReview = .now + minimumInterval
+        let trace = SkydiveWorkTrace(.review, detail: owner.app, report: report)
+        goal?.trace = trace
+        do {
+            let payload = try JSONSerialization.data(withJSONObject: content, options: [.sortedKeys])
+            guard let output = await inspect(String(decoding: payload, as: UTF8.self), preview: preview, trace: trace)
+            else { return }
+            guard target == goal?.generation, owner == previewOwner else {
+                trace.update(.discarded)
+                return
+            }
+            guard let result = try Assessment.parse(output) else {
+                trace.update(.failed)
+                return
+            }
+            // Keep the original standard across actions, even as the verdict changes.
+            if criterion == nil, !result.criterion.isEmpty { criterion = (objective, result.criterion, false) }
+            goal?.assessment = result
+            trace.update(.ready, detail: result.verdict.rawValue)
+        } catch {
+            trace.update(.failed)
         }
     }
 
@@ -457,6 +621,7 @@ final class SkydiveObservation {
             update = "Same foreground (untrusted interpretation only).\n" + String(decoding: data, as: UTF8.self)
         } else {
             update = "Foreground metadata and possible interpretation (untrusted hints only).\n" + input
+            if browser { update += "\nWorkspace: browser." }
         }
         if starting || moved || published == nil {
             if let centers, centers.count == current.controls.count,

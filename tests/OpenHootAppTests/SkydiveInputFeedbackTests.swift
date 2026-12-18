@@ -11,7 +11,7 @@ struct SkydiveInputFeedbackTests {
     private let window = SkydiveLiveFrames.Window(
         pid: 44, id: 7, bounds: CGRect(x: -500, y: 40, width: 400, height: 240))
 
-    private func sample(_ edit: CGRect? = nil, scale: Int = 1) throws -> SkydiveFrameChange {
+    private func sample(_ edit: CGRect? = nil, scale: Int = 1, fixture: [CGRect] = []) throws -> SkydiveFrameChange {
         let bitmap = try #require(
             CGContext(
                 data: nil, width: 400 * scale, height: 240 * scale, bitsPerComponent: 8, bytesPerRow: 1600 * scale,
@@ -19,7 +19,7 @@ struct SkydiveInputFeedbackTests {
         bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         bitmap.setFillColor(gray: 1, alpha: 1)
         bitmap.fill(CGRect(origin: .zero, size: window.bounds.size))
-        if let edit {
+        for edit in fixture + [edit].compactMap({ $0 }) {
             bitmap.setFillColor(gray: 0, alpha: 1)
             bitmap.fill(CGRect(x: edit.minX, y: 240 - edit.maxY, width: edit.width, height: edit.height))
         }
@@ -42,6 +42,77 @@ struct SkydiveInputFeedbackTests {
         #expect(!target.contains("New", in: visible, after: line))
         target.position.x = 300
         #expect(!target.contains(label.text, in: visible, after: line))
+    }
+
+    @Test @MainActor func distantDraftRequiresOneEmptyFieldAndTheExactNewLine() throws {
+        let edges = [
+            CGRect(x: 0, y: 46, width: 400, height: 8),
+            CGRect(x: 26, y: 46, width: 8, height: 180),
+        ]
+        let line = CGRect(x: 45, y: 63, width: 105, height: 14)
+        let visible = SkydiveWindowText(
+            size: window.bounds.size,
+            labels: [.init(text: "Field.", rect: line)])
+        let initial = try sample(fixture: edges)
+        let changed = try sample(line, fixture: edges)
+        var target = SkydiveWindowTyping(
+            window: window, clicked: .now, position: CGPoint(x: 300, y: 160), beforeInsertion: initial)
+        #expect(target.contains("Field.", in: visible, after: changed))
+        #expect(!target.contains("Field", in: visible, after: changed))
+        #expect(!target.contains("Field.", in: visible, after: initial))
+        let resized = try sample(line, scale: 2, fixture: edges)
+        #expect(!target.contains("Field.", in: visible, after: resized))
+        let adjacent = edges + [CGRect(x: 206, y: 45, width: 5, height: 180)]
+        let neighbour = try sample(line, fixture: adjacent)
+        #expect(!target.contains("Field.", in: visible, after: neighbour))
+        target.beforeInsertion = try sample(fixture: adjacent)
+        #expect(!target.contains("Field.", in: visible, after: neighbour))
+    }
+
+    @Test @MainActor func distantDraftIsIndependentOfTileAlignmentAndCaretPosition() throws {
+        for shift in stride(from: 0, to: 20, by: 2) {
+            let offset = CGFloat(shift)
+            let edges = [
+                CGRect(x: 0, y: 0, width: 400, height: 40 + offset),
+                CGRect(x: 0, y: 0, width: 40 + offset, height: 240),
+            ]
+            let caret = CGRect(x: 54 + offset, y: 54 + offset, width: 1, height: 20)
+            let line = CGRect(x: caret.minX, y: caret.minY + 2, width: 120, height: 16)
+            let text = SkydiveWindowText(
+                size: window.bounds.size, labels: [.init(text: "Revision", rect: line.insetBy(dx: -2, dy: -2))])
+            let divider = CGRect(x: 205, y: 0, width: 1, height: 240)
+            for separated in [false, true] {
+                let layout = separated ? edges + [divider] : edges
+                let before = try sample(caret, scale: 2, fixture: layout)
+                let after = try sample(line, scale: 2, fixture: layout)
+                let target = SkydiveWindowTyping(
+                    window: window, clicked: .now, position: CGPoint(x: 310, y: 165), beforeInsertion: before)
+                #expect(target.contains("Revision", in: text, after: after) == !separated, "Offset \(shift)")
+            }
+        }
+    }
+
+    @Test @MainActor func segmentedDraftCannotLosePunctuationOrJoinDifferentControls() throws {
+        let before = try sample()
+        let after = try sample(CGRect(x: 40, y: 80, width: 120, height: 18))
+        let target = SkydiveWindowTyping(
+            window: window, clicked: .now, position: CGPoint(x: 115, y: 90), beforeInsertion: before)
+        func labels(x: CGFloat = 100, y: CGFloat = 80, left: String = "第二", right: String = "行。") -> SkydiveWindowText {
+            .init(
+                size: window.bounds.size,
+                labels: [
+                    .init(text: left, rect: CGRect(x: 40, y: 80, width: 58, height: 18)),
+                    .init(text: right, rect: CGRect(x: x, y: y, width: 60, height: 18)),
+                ])
+        }
+        #expect(target.contains("第二行。", in: labels(), after: after))
+        #expect(target.contains("第二行。", in: labels(left: "第二 ", right: " 行。"), after: after))
+        #expect(!target.contains("第二行。", in: labels(left: "第 二"), after: after))
+        #expect(!target.contains("第二行", in: labels(left: "第二行", right: "。"), after: after))
+        #expect(!target.contains("第二行。", in: labels(), after: before))
+        #expect(!target.contains("第二行", in: labels(), after: after))
+        #expect(!target.contains("第二行。", in: labels(x: 130), after: after))
+        #expect(!target.contains("第二行。", in: labels(y: 105), after: after))
     }
 
     @Test func preflightIgnoresRemoteMotionButRejectsDisplacedTargetsAndMixedContexts() throws {
@@ -108,14 +179,14 @@ struct SkydiveInputFeedbackTests {
         let repaint = try sample(CGRect(x: 10, y: 25, width: 125, height: 190))
         let resized = try sample(scale: 2)
         let visible = window.bounds
-        #expect(local.isStable(from: before, inside: visible, masks: []))
-        #expect(!repaint.isStable(from: before, inside: visible, masks: []))
-        #expect(!resized.isStable(from: before, inside: visible, masks: []))
-        #expect(!before.isStable(from: before, inside: visible, masks: [visible]))
+        #expect(local.visibleDifference(from: before, inside: visible, masks: [])?.stable == true)
+        #expect(repaint.visibleDifference(from: before, inside: visible, masks: [])?.stable != true)
+        #expect(resized.visibleDifference(from: before, inside: visible, masks: [])?.stable != true)
+        #expect(before.visibleDifference(from: before, inside: visible, masks: [visible])?.stable != true)
         let hidden = CGRect(x: visible.minX, y: visible.minY, width: 180, height: visible.height)
-        #expect(repaint.isStable(from: before, inside: visible, masks: [hidden]))
+        #expect(repaint.visibleDifference(from: before, inside: visible, masks: [hidden])?.stable == true)
         let right = CGRect(x: hidden.maxX, y: visible.minY, width: 220, height: visible.height)
-        #expect(repaint.isStable(from: before, inside: right, masks: []))
+        #expect(repaint.visibleDifference(from: before, inside: right, masks: [])?.stable == true)
     }
 
     @Test @MainActor func previewContinuityRequiresMatchingFocusDocumentAndCrop() throws {
@@ -135,16 +206,17 @@ struct SkydiveInputFeedbackTests {
         }
         let prior = preview("aaaaaaaaaaaa")
         let current = preview("bbbbbbbbbbbb")
-        #expect(current.stableSince(prior) == prior.id)
-        #expect(current.stableSince(nil) == nil)
-        #expect(current.stableSince(current) == nil)
-        #expect(current.stableSince(preview(prior.id, context: UUID())) == nil)
-        #expect(current.stableSince(preview(prior.id, time: now + .milliseconds(1))) == nil)
-        #expect(current.stableSince(preview(prior.id, pixels: [0, 0, 200, 120])) == nil)
-        #expect(current.stableSince(preview(prior.id, crop: window.bounds.insetBy(dx: 1, dy: 1))) == nil)
+        #expect(current.comparison(with: prior)?.id == prior.id)
+        #expect(current.comparison(with: prior)?.difference.changed == 0)
+        #expect(current.comparison(with: nil) == nil)
+        #expect(current.comparison(with: current) == nil)
+        #expect(current.comparison(with: preview(prior.id, context: UUID())) == nil)
+        #expect(current.comparison(with: preview(prior.id, time: now + .milliseconds(1))) == nil)
+        #expect(current.comparison(with: preview(prior.id, pixels: [0, 0, 200, 120])) == nil)
+        #expect(current.comparison(with: preview(prior.id, crop: window.bounds.insetBy(dx: 1, dy: 1))) == nil)
         let replaced = SkydiveWorkspaceImage.Area(
             window: window, node: AXUIElementCreateApplication(45), bounds: window.bounds)
-        #expect(current.stableSince(preview(prior.id, document: replaced)) == nil)
+        #expect(current.comparison(with: preview(prior.id, document: replaced)) == nil)
     }
 
     @Test func continuityOnlyLinksDistinctValidFrameIDsWithinOneContext() throws {

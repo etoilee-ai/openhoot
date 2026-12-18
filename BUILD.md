@@ -74,6 +74,12 @@ OPENHOOT_TRACE_REQUESTS=0 pnpm dev
 
 See [desktop settings](.env.example) and [local records](docs/guides/usage.md#local-data). Keep existing data directories intact.
 
+### Skydive providers in development
+
+If the checkout’s ignored `.env.local` contains `OPENROUTER_API_KEY`, `pnpm dev` selects OpenRouter and fills the masked key field. Otherwise it starts with Codex. Under **Experiment → Skydive Beta → Command model → Provider**, choose OpenRouter to enter a key or Codex to sign in with ChatGPT. Stop listening before switching. The app keeps provider changes and key edits in memory until quit. Clearing the field leaves the file intact.
+
+OpenRouter bills your key. Set spending limits on the OpenRouter dashboard. The development app does not reserve credits or track a local budget.
+
 ### Test onboarding from the beginning
 
 **This resets permissions and settings for every OpenHoot Dev copy on this Mac under your account.** Save your work and quit Dev copies from other checkouts. For routine development, use `pnpm dev` to keep your setup.

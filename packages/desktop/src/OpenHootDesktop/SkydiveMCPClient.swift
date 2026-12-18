@@ -89,22 +89,26 @@ package final class SkydiveMCPClient {
         return try? await request("desktop_snapshot", arguments: arguments, headed: true)
     }
 
-    package typealias Completion = @MainActor (_ succeeded: Bool, _ milliseconds: Int) -> Void
-    package var willCall: (@MainActor (String, Data?) -> Completion)?
+    package typealias Completion = @MainActor (_ succeeded: Bool, _ milliseconds: Int, _ summary: String) -> Void
+    package var willCall: (@MainActor (String, Data?) -> Completion?)?
 
     func call(_ name: String, arguments: Data, focusedEditor: Bool = false, permit: SkydiveInputPermit? = nil)
         async throws -> Data
     {
         let start = ContinuousClock.now
         let finish = willCall?(name, arguments)
-        var completed = false
-        defer { finish?(completed, Int((ContinuousClock.now - start) / .milliseconds(1))) }
+        func elapsed() -> Int { Int((ContinuousClock.now - start) / .milliseconds(1)) }
         // A verified foreground editor already has keyboard focus. The ref-addressed
         // transport can type there without AXRaise / AXMain on the containing window.
         let foreground = !(focusedEditor && name == "desktop_type")
-        let output = try await request(name, arguments: arguments, headed: foreground, permit: permit)
-        completed = true
-        return output
+        do {
+            let output = try await request(name, arguments: arguments, headed: foreground, permit: permit)
+            finish?(true, elapsed(), SkydiveMCPResponse.summary(output))
+            return output
+        } catch {
+            finish?(false, elapsed(), SkydiveMCPResponse.readFailure(error))
+            throw error
+        }
     }
 
     func close() {
@@ -565,6 +569,18 @@ private final class MCPConnection: Sendable {
 
 /// No server-provided text is used for errors. It can contain private arguments or screen contents.
 enum SkydiveMCPResponse {
+    /// Nested identity checks return raw MCP envelopes, not the scoped
+    /// observation shown to the model. Report counts without copying labels.
+    static func summary(_ output: Data) -> String {
+        if output.count <= 65_536,
+            let fields = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
+            let rows = fields["data"] as? [Any]
+        {
+            return L10n.text("返回了 \(rows.count) 项。", "Returned \(rows.count) items.")
+        }
+        return L10n.text("返回了 \(output.count) 字节。", "Returned \(output.count) bytes.")
+    }
+
     /// An inner focus error can describe just the last keystroke of a partially completed operation.
     private static func hasConflictingProgress(_ details: [String: Any]?) -> Bool {
         guard let details else { return false }

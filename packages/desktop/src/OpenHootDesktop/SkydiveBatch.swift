@@ -46,12 +46,14 @@ extension SkydiveDesktopServer {
     struct BatchReceipt: Sendable {
         let receipt: SkydiveOutcome
         var observation: (controls: SkydiveMCPControls, outcome: SkydiveOutcome)?
+        var keyEvents = [SkydivePointerEvent]()
     }
 
     /// The outer MCP reply says only that the batch ran. It is non-atomic. Even a
     /// failed entry can have delivered input, and later entries may still have run.
     nonisolated static func batchResult(
-        _ body: Any, change: String? = nil, read: BatchRead? = nil, front: SkydiveLiveFrames.Window? = nil
+        _ body: Any, change: String? = nil, read: BatchRead? = nil, front: SkydiveLiveFrames.Window? = nil,
+        commands: String? = nil
     ) throws -> BatchReceipt {
         typealias Object = [String: Any]
         let invalid = BatchReceipt(
@@ -87,6 +89,7 @@ extension SkydiveDesktopServer {
         var refusedControl: Int?
         var results = [[Any]]()
         var observations = [String: Object]()
+        var confirmedKeys = [(index: Int, command: String)]()
         for (index, entry) in entries.enumerated() {
             guard count(entry["index"]) == index, let name = entry["command"] as? String,
                 name.wholeMatch(of: #/[a-z][a-z0-9_-]{0,31}/#) != nil,
@@ -111,13 +114,13 @@ extension SkydiveDesktopServer {
                 } else {
                     let retry = disposition?["retry"] as? String
                     switch (delivery, retry) {
-                    case ("delivered_verified", "unsafe"):
+                    case ("delivered_verified", "unsafe"), ("delivered_unverified", "unsafe"):
                         written = true
-                        result.append("delivered_verified")
-                    case ("delivered_unverified", "unsafe"):
-                        written = true
-                        unverified = true
-                        result.append("delivered_unverified")
+                        if delivery == "delivered_unverified" { unverified = true }
+                        result.append(delivery ?? "unknown")
+                        if ["press", "key-down", "key-up", "key_down", "key_up"].contains(name) {
+                            confirmedKeys.append((index, name))
+                        }
                     case ("not_delivered", "safe"):
                         notDelivered = true
                         result.append("not_delivered")
@@ -190,10 +193,26 @@ extension SkydiveDesktopServer {
             return data.count <= 8192 ? String(decoding: data, as: UTF8.self) : nil
         }
         guard let plain = try summary(report) else { return invalid }
-        if uncertain { return BatchReceipt(receipt: .uncertain(plain)) }
-        if partial { return BatchReceipt(receipt: written ? .delivered(plain) : .retryableObservation(plain)) }
+        // The MCP batch emits no live step events. Only expose key names from requested steps
+        // that have matching delivery receipts. Never echo text from the provider's response.
+        var keyEvents = [SkydivePointerEvent]()
+        if !confirmedKeys.isEmpty, let commands,
+            let rows = try? JSONSerialization.jsonObject(with: Data(commands.utf8)) as? [Object], rows.count == total
+        {
+            for (index, name) in confirmedKeys {
+                guard rows[index]["command"] as? String == name, let args = rows[index]["args"] as? Object,
+                    let key = args[name == "press" ? "combo" : "key"] as? String
+                else { continue }
+                keyEvents.append(.init(.key, keys: [key]))
+            }
+        }
+        if uncertain { return BatchReceipt(receipt: .uncertain(plain), keyEvents: keyEvents) }
+        if partial {
+            return BatchReceipt(
+                receipt: written ? .delivered(plain) : .retryableObservation(plain), keyEvents: keyEvents)
+        }
         func outcome(_ text: String) -> SkydiveOutcome { unverified ? .delivered(text) : .verified(text) }
-        var reply = BatchReceipt(receipt: outcome(plain))
+        var reply = BatchReceipt(receipt: outcome(plain), keyEvents: keyEvents)
 
         // In 1.4.1 each completed entry is a standalone envelope. Only the requested
         // final read can still be current. Keep the receipt even if that read is unusable.
