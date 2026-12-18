@@ -60,7 +60,7 @@ actor WindowPasteTarget {
         return children.allSatisfy { child in values.dropFirst(5).contains { CFEqual(child, $0) } }
     }
 
-    /// Find Cut, Copy and enabled Paste in one menu without relying on localized titles.
+    /// Find Cut, Copy and Paste in one menu without relying on localized titles.
     private func pasteCommand() -> AXUIElement? {
         let deadline = ContinuousClock.now + .milliseconds(250)
         func children(_ parent: AXUIElement) -> [AXUIElement] {
@@ -94,17 +94,23 @@ actor WindowPasteTarget {
         return nil
     }
 
-    private func shortcut(_ item: AXUIElement) -> String? {
-        let names = [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute, kAXEnabledAttribute]
+    private func shortcut(_ item: AXUIElement, requireEnabled: Bool = false) -> String? {
+        var names = [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute]
+        if requireEnabled { names.append(kAXEnabledAttribute) }
         guard let values = read(item, names, AppElements.messagingTimeout),
             let key = (values[0] as? String)?.uppercased(), values[1] as? Int == 0,
-            key != "V" || values[2] as? Bool == true
+            !requireEnabled || values[2] as? Bool == true
         else { return nil }
         return key
     }
 
-    func stillCurrent() -> Bool {
-        guard isCustomWindow(), let command, shortcut(command) == "V",
+    func stillCurrent(for check: DictationPaste.Check = .destination) -> Bool {
+        guard isCustomWindow(), let command else { return false }
+        // Some apps validate the menu against the current clipboard. Recheck it only
+        // when our temporary text is available, before sending the single shortcut.
+        let posting = check == .beforePosting
+        guard let currentCommand = posting ? pasteCommand() : command, CFEqual(command, currentCommand),
+            shortcut(currentCommand, requireEnabled: posting) == "V",
             case .window(let current) = Self.focus(pid, timeout: AppElements.messagingTimeout, read: read)
         else { return false }
         return CFEqual(window, current)

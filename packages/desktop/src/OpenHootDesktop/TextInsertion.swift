@@ -83,9 +83,9 @@ package enum TextInsertion {
             }
         }
 
-        func windowPasteStillCurrent() async -> Bool {
+        func windowPasteStillCurrent(for check: DictationPaste.Check = .destination) async -> Bool {
             guard privacy == .unknown, let target = await windowPaste?.value else { return false }
-            return await target.stillCurrent()
+            return await target.stillCurrent(for: check)
         }
 
         func stillCurrent(accepting accepts: @Sendable (AXUIElement) -> Bool = { _ in true }) -> Bool {
@@ -175,18 +175,18 @@ package enum TextInsertion {
         guard AXIsProcessTrusted() else { return copy(text, to: board, concealed: true) }
         let count = board.changeCount
         let pid = app.processIdentifier
-        let verified: () async -> Bool
+        let verified: (DictationPaste.Check) async -> Bool
         if let privateOrigin {
             guard privateOrigin.pid == pid else { return copy(text, to: board, concealed: true) }
             let field = await privateOrigin.field.value
-            verified = {
+            verified = { check in
                 guard field.pid == pid else { return false }
-                return await field.windowPasteStillCurrent()
+                return await field.windowPasteStillCurrent(for: check)
             }
         } else {
             // Dictation targets the editor at delivery. Allow time for slow Electron apps to answer.
             let field = await Task.detached { FocusedField(pid: pid, secure: false) }.value
-            verified = { await field.stillCurrent(accepting: DictationPaste.acceptsText) }
+            verified = { _ in await field.stillCurrent(accepting: DictationPaste.acceptsText) }
         }
         let result = await DictationPaste.send(
             text, to: pid, app: app.localizedName ?? "", board: board, ifStill: count,

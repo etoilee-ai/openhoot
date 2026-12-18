@@ -47,9 +47,12 @@ struct WindowPasteTargetTests {
                 }
             case kAXMenuItemCmdCharAttribute:
                 switch id {
-                case 14: return [cut as NSString, 0 as NSNumber, false as NSNumber]
-                case 15: return [copy as NSString, 0 as NSNumber, false as NSNumber]
-                case 16: return [paste as NSString, modifiers as NSNumber, enabled as NSNumber]
+                case 14: return [cut as NSString, 0 as NSNumber]
+                case 15: return [copy as NSString, 0 as NSNumber]
+                case 16:
+                    var values: [AnyObject] = [paste as NSString, modifiers as NSNumber]
+                    if names.contains(kAXEnabledAttribute) { values.append(enabled as NSNumber) }
+                    return values
                 default: return nil
                 }
             default: return nil
@@ -84,7 +87,7 @@ struct WindowPasteTargetTests {
         var posts = 0
         let outcome = await DictationPaste.send(
             "明天三点见", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
-            active: { true }, verified: { await field.windowPasteStillCurrent() },
+            active: { true }, verified: { await field.windowPasteStillCurrent(for: $0) },
             post: { pid in
                 #expect(pid == 11)
                 #expect(board.string(forType: .string) == "明天三点见")
@@ -95,6 +98,53 @@ struct WindowPasteTargetTests {
         #expect(outcome == .inserted(app: "Editor"))
         #expect(posts == 1)
         #expect(board.string(forType: .string) == "previous")
+    }
+
+    @Test func pasteCanBecomeEnabledOnlyWhileTheTranscriptIsOnTheClipboard() async {
+        let editor = Fixture(Editor(enabled: false))
+        let field = await editor.capture().field.value
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var posts = 0
+        let result = await DictationPaste.send(
+            "sample", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
+            active: { true },
+            verified: { check in
+                let available = board.types?.contains(.string) == true
+                editor.state.withLock { $0.enabled = available }
+                return await field.windowPasteStillCurrent(for: check)
+            },
+            post: { _ in
+                posts += 1
+                #expect(board.string(forType: .string) == "sample")
+                return true
+            }, restoreDelay: .zero)
+        #expect(posts == 1)
+        #expect(result == .inserted(app: "Editor"))
+        #expect(board.types?.contains(.string) != true)
+    }
+
+    @Test func aDisabledPasteCommandWithTextAvailableStillBlocksPosting() async {
+        let editor = Fixture(Editor(enabled: false))
+        let field = await editor.capture().field.value
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var checkedWithText = false
+        let result = await DictationPaste.send(
+            "sample", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
+            active: { true },
+            verified: { check in
+                if check == .beforePosting { checkedWithText = board.types?.contains(.string) == true }
+                return await field.windowPasteStillCurrent(for: check)
+            },
+            post: { _ in
+                Issue.record("Never post when Paste is disabled")
+                return false
+            })
+        #expect(checkedWithText)
+        #expect(result == .copiedPrivately)
+        #expect(board.types?.contains(TextPasteboard.concealedType) == true)
+        #expect(board.string(forType: .string) == "sample")
     }
 
     @Test func anAccessibilityFailureIsNotAnAbsentControl() async {
@@ -124,7 +174,7 @@ struct WindowPasteTargetTests {
         for invalid in [
             Editor(window: 22), Editor(subrole: kAXDialogSubrole), Editor(main: false), Editor(modal: true),
             Editor(minimized: true), Editor(content: true), Editor(cut: "A"), Editor(copy: "A"),
-            Editor(paste: "B"), Editor(modifiers: 1), Editor(enabled: false),
+            Editor(paste: "B"), Editor(modifiers: 1),
         ] {
             let editor = Fixture(invalid)
             let field = await editor.capture().field.value
@@ -135,7 +185,10 @@ struct WindowPasteTargetTests {
     }
 
     @Test func aChangedTargetAtTheLastCheckLeavesAPrivateCopy() async {
-        for change in [Editor(focus: .success), Editor(window: 22), Editor(content: true), Editor(enabled: false)] {
+        for change in [
+            Editor(focus: .success), Editor(window: 22), Editor(content: true), Editor(cut: "A"),
+            Editor(enabled: false),
+        ] {
             let editor = Fixture()
             let field = await editor.capture().field.value
             let board = NSPasteboard.withUniqueName()
@@ -144,10 +197,10 @@ struct WindowPasteTargetTests {
             let result = await DictationPaste.send(
                 "sample", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
                 active: { true },
-                verified: {
+                verified: { check in
                     checks += 1
-                    if checks == 3 { editor.state.withLock { $0 = change } }
-                    return await field.windowPasteStillCurrent()
+                    if check == .beforePosting { editor.state.withLock { $0 = change } }
+                    return await field.windowPasteStillCurrent(for: check)
                 },
                 post: { _ in
                     Issue.record("Must not post after the window, focus or command changes")

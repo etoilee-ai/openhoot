@@ -13,7 +13,7 @@ struct DictationPasteTests {
     ) async -> TextInsertion.Outcome {
         await DictationPaste.send(
             "你好 🌱", to: 11, app: "Editor", board: board, ifStill: board.changeCount,
-            active: active, verified: verified, post: post,
+            active: active, verified: { _ in await verified() }, post: post,
             timing: .init(
                 minimumWait: .zero, answeringSpan: .zero, maximumWait: .seconds(1), probe: .zero, poll: .zero),
             restoreDelay: .zero, answers: { _ in true })
