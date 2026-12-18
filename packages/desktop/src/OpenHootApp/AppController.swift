@@ -46,9 +46,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Ends a dictation whose last words never arrive.
     var dictationDeadline: Task<Void, Never>?
     var dictationRecognitionTimeout: Duration = .seconds(15)
-    /// The dictation that started at a password field or under secure input: the core keeps its
-    /// words out of every file and log, and the dictation history does not list it.
-    var sensitiveDictation: String?
+    /// Keep private dictation out of logs and History. Its original destination must
+    /// survive microphone shutdown until the final transcript arrives.
+    var privateDictation: (id: String, origin: CaptureOrigin)?
     /// A double press keeps the first press's destination when dictation becomes a spoken task.
     var captureOrigin: CaptureOrigin?
     /// Esc during dictation; it sees other apps' keys only with the Accessibility permission.

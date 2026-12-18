@@ -68,7 +68,9 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation, including while you wait for polishing. For compatibility with Chrome, VS Code and other editors, ordinary dictation sends **⌘V** to the verified frontmost app when recognition and polish finish. Keep the cursor in the intended field until the words appear. If you switch fields in that app at the last moment, the text can land in the new field.
 
-If OpenHoot detects secure input or cannot verify the field when you start dictation, it skips polish, automatic pasting, History and statistics for that recording. You can paste the local copy yourself.
+If OpenHoot detects secure input or cannot identify the field when you start dictation, it skips polish, History and statistics for that recording. Secure input always requires manual pasting.
+
+Some apps, including WeChat, draw their own text boxes. When macOS exposes only the window and its editing menu, OpenHoot can paste once if the same window stays active and **Paste** is available. **Keep the same conversation and input box open until the text appears.** OpenHoot cannot detect a change of conversation inside that window.
 
 OpenHoot restores your previous clipboard after a paste unless you copied something new. If the destination becomes sensitive or cannot be verified, or another app reads the clipboard before OpenHoot sends **⌘V**, OpenHoot leaves a local copy for manual pasting and skips History. If you see **Copied to clipboard**, check the field first and press **⌘V** if the words are missing. Clipboard managers may still read the copied text. Avoid dictating passwords or other secrets.
 

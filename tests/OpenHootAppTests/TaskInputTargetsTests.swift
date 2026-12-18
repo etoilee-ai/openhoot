@@ -75,11 +75,11 @@ final class TaskInputTargetsTests: XCTestCase {
             XCTAssertEqual(sensitive, initial != .standard)
             guard sensitive else { continue }
             board.clearContents()
-            let outcome = await TextInsertion.insert("sample", sensitive: sensitive, board: board)
+            let outcome = await TextInsertion.insert("sample", privateOrigin: invocation, board: board)
             XCTAssertEqual(outcome, .copiedPrivately)
             XCTAssertTrue(board.types?.contains(TextPasteboard.concealedType) == true)
             XCTAssertTrue(board.types?.contains(TextPasteboard.transientType) == true)
-            let failed = await TextInsertion.insert("", sensitive: sensitive, board: board)
+            let failed = await TextInsertion.insert("", privateOrigin: invocation, board: board)
             XCTAssertEqual(failed, .copyFailed(concealed: true))
         }
     }
@@ -134,8 +134,10 @@ final class TaskInputTargetsTests: XCTestCase {
     @MainActor
     func testInitialLookupFinishesBeforeTheShortcutReturnsAndCannotBeReplaced() async {
         let reads = Mutex(0)
-        let origin = CaptureOrigin.capture(pid: 11, secure: false) { pid in
-            XCTAssertEqual(pid, 11)
+        let origin = CaptureOrigin.capture(pid: 11, secure: false) { app, names, timeout in
+            XCTAssertTrue(CFEqual(app, AXUIElementCreateApplication(11)))
+            XCTAssertEqual(names, [kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute])
+            XCTAssertEqual(timeout, 0.03)
             XCTAssertTrue(Thread.isMainThread)
             reads.withLock { $0 += 1 }
             return nil
@@ -144,7 +146,7 @@ final class TaskInputTargetsTests: XCTestCase {
         let current = await origin.field.value.stillCurrent()
         XCTAssertFalse(current)
         XCTAssertEqual(reads.withLock { $0 }, 1)
-        _ = CaptureOrigin.capture(pid: 11, secure: true) { _ in
+        _ = CaptureOrigin.capture(pid: 11, secure: true) { _, _, _ in
             XCTFail("Secure input must not inspect the control")
             return nil
         }

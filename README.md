@@ -120,7 +120,7 @@ The website counts visits and download requests without analytics cookies.
 ## Known limitations
 
 - Dictation needs a verified speech model. If polish is unavailable, you get the original transcript.
-- If OpenHoot can’t verify the field, it leaves a local copy. When you see **Copied to clipboard**, check the field before pressing <kbd>⌘V</kbd>. [Troubleshooting](docs/guides/usage.md#troubleshooting)
+- If OpenHoot can’t verify the [dictation destination](docs/guides/usage.md#dictation), it leaves a local copy. When you see **Copied to clipboard**, check the field before pressing <kbd>⌘V</kbd>. [Troubleshooting](docs/guides/usage.md#troubleshooting)
 - OpenHoot leaves older `Voice.app` data and preferences untouched and doesn’t import them.
 
 ## Development

@@ -38,6 +38,7 @@ package enum TextInsertion {
     actor FocusedField {
         nonisolated let pid: pid_t?
         private let original: AXUIElement?
+        private let windowPaste: Task<WindowPasteTarget?, Never>?
         private let read: @Sendable (pid_t) -> AXUIElement?
         private let classify: @Sendable (AXUIElement?) -> Inspection
         private let secure: Bool
@@ -47,8 +48,8 @@ package enum TextInsertion {
         var privacy: FieldPrivacy { inspection.privacy }
 
         init(
-            pid: pid_t?, secure: Bool,
-            initial: @Sendable (pid_t) -> AXUIElement? = initialElement,
+            pid: pid_t?, secure: Bool, capture: WindowPasteTarget.Read? = nil,
+            initial: @Sendable (pid_t) -> AXUIElement? = focusedElement(of:),
             read: @escaping @Sendable (pid_t) -> AXUIElement? = focusedElement(of:),
             classify: @escaping @Sendable (AXUIElement?) -> Inspection = inspect
         ) {
@@ -56,7 +57,35 @@ package enum TextInsertion {
             self.read = read
             self.classify = classify
             self.secure = secure
-            original = secure ? nil : pid.flatMap { $0 > 0 ? initial($0) : nil }
+            guard !secure, let pid, pid > 0 else {
+                original = nil
+                windowPaste = nil
+                return
+            }
+            guard let capture else {
+                original = initial(pid)
+                windowPaste = nil
+                return
+            }
+            switch WindowPasteTarget.focus(pid, timeout: 0.03, read: capture) {
+            case .control(let element):
+                AXUIElementSetMessagingTimeout(element, AppElements.messagingTimeout)
+                original = element
+                windowPaste = nil
+            case .window(let window) where pid != getpid():
+                // Keep the field unknown. The menu scan must not delay microphone startup.
+                original = nil
+                let target = WindowPasteTarget(pid: pid, window: window, read: capture)
+                windowPaste = Task.detached { await target.stillCurrent() ? target : nil }
+            default:
+                original = nil
+                windowPaste = nil
+            }
+        }
+
+        func windowPasteStillCurrent() async -> Bool {
+            guard privacy == .unknown, let target = await windowPaste?.value else { return false }
+            return await target.stillCurrent()
         }
 
         func stillCurrent(accepting accepts: @Sendable (AXUIElement) -> Bool = { _ in true }) -> Bool {
@@ -133,27 +162,40 @@ package enum TextInsertion {
         return result
     }
 
-    package static func insert(_ text: String, sensitive: Bool, board: NSPasteboard = .general) async -> Outcome {
-        guard !sensitive, !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication else {
+    package static func insert(
+        _ text: String, privateOrigin: CaptureOrigin?, board: NSPasteboard = .general
+    ) async -> Outcome {
+        guard !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication else {
             return copy(text, to: board, concealed: true)
         }
         if app.processIdentifier == getpid() {
+            guard privateOrigin == nil else { return copy(text, to: board, concealed: true) }
             return insertHere(text, view: NSApp?.keyWindow?.firstResponder as? NSTextView, board: board)
         }
         guard AXIsProcessTrusted() else { return copy(text, to: board, concealed: true) }
         let count = board.changeCount
         let pid = app.processIdentifier
-        // Dictation targets the editor at delivery. Allow time for slow Electron apps to answer.
-        let field = await Task.detached {
-            FocusedField(pid: pid, secure: false, initial: focusedElement(of:))
-        }.value
+        let verified: () async -> Bool
+        if let privateOrigin {
+            guard privateOrigin.pid == pid else { return copy(text, to: board, concealed: true) }
+            let field = await privateOrigin.field.value
+            verified = {
+                guard field.pid == pid else { return false }
+                return await field.windowPasteStillCurrent()
+            }
+        } else {
+            // Dictation targets the editor at delivery. Allow time for slow Electron apps to answer.
+            let field = await Task.detached { FocusedField(pid: pid, secure: false) }.value
+            verified = { await field.stillCurrent(accepting: DictationPaste.acceptsText) }
+        }
         let result = await DictationPaste.send(
             text, to: pid, app: app.localizedName ?? "", board: board, ifStill: count,
             active: {
                 !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
                     && AXIsProcessTrusted() && !IsSecureEventInputEnabled()
             },
-            verified: { await field.stillCurrent(accepting: DictationPaste.acceptsText) })
+            verified: verified)
+        if privateOrigin != nil { return result }
         InputDiagnostics.record(
             "dictation", "app=\(app.bundleIdentifier ?? "-") length=\(text.count) outcome=\(result)")
         return result
@@ -187,12 +229,6 @@ package enum TextInsertion {
         return .inserted(app: NSRunningApplication.current.localizedName ?? "")
     }
 
-    /// One bounded app query at the press. Never fill in a missing identity on a later tick.
-    nonisolated static func initialElement(_ pid: pid_t) -> AXUIElement? {
-        guard AXIsProcessTrusted() else { return nil }
-        return focusedElement(owner: AXUIElementCreateApplication(pid), pid: pid, timeout: 0.03)
-    }
-
     private nonisolated static func focusedElement(of pid: pid_t) -> AXUIElement? {
         guard AXIsProcessTrusted() else { return nil }
         return focusedElement(owner: AXUIElementCreateApplication(pid), pid: pid)
@@ -200,9 +236,9 @@ package enum TextInsertion {
     }
 
     private nonisolated static func focusedElement(
-        owner: AXUIElement, pid: pid_t, timeout: Float = AppElements.messagingTimeout
+        owner: AXUIElement, pid: pid_t
     ) -> AXUIElement? {
-        guard AXUIElementSetMessagingTimeout(owner, timeout) == .success else { return nil }
+        guard AXUIElementSetMessagingTimeout(owner, AppElements.messagingTimeout) == .success else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &value) == .success,
             let value, CFGetTypeID(value) == AXUIElementGetTypeID()

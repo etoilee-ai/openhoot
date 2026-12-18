@@ -1027,7 +1027,7 @@ final class AppElements: @unchecked Sendable {
         var visited = 0
         while let child = pending.popLast(), visited < 12, texts.joined().count < 160 {
             visited += 1
-            guard let values = values(child, Self.textAttributes) else { continue }
+            guard let values = child.attributeValues(Self.textAttributes) else { continue }
             func text(_ index: Int) -> String? {
                 guard let text = values[index] as? String, !text.isEmpty else { return nil }
                 return text
@@ -1068,8 +1068,8 @@ final class AppElements: @unchecked Sendable {
         // A text area's value can be a whole document, and its text is read by range: after the
         // first read, which tells its role, its value is left out.
         let key = ElementKey(element: element)
-        let full = textAreas.contains(key) ? nil : values(element, Self.attributes)
-        guard let values = full ?? values(element, Self.attributesWithoutValue) else { return nil }
+        let full = textAreas.contains(key) ? nil : element.attributeValues(Self.attributes)
+        guard let values = full ?? element.attributeValues(Self.attributesWithoutValue) else { return nil }
         if values[0] as? String == kAXTextAreaRole {
             if textAreas.count >= Self.capacity { textAreas.removeAll() }
             textAreas.insert(key)
@@ -1090,19 +1090,6 @@ final class AppElements: @unchecked Sendable {
             focused: flag(6), selected: flag(7),
             frame: Self.frame(position: values[8], size: values[9]),
             value: full == nil ? nil : values[10], valueRead: full != nil)
-    }
-
-    /// Several attributes in one request. An attribute the element lacks comes back as an error value,
-    /// which the typed readers skip.
-    private func values(_ element: AXUIElement, _ names: [String]) -> [AnyObject]? {
-        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
-        var values: CFArray?
-        guard
-            AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
-                == .success,
-            let values = values as? [AnyObject], values.count == names.count
-        else { return nil }
-        return values
     }
 
     private func children(_ element: AXUIElement, max: Int) -> [AXUIElement] {

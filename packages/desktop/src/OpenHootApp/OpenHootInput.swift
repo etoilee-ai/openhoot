@@ -112,7 +112,7 @@ extension AppController {
         dictationRecognitionTimeout = speechModels.dictation.liveTextSpeed == .finalOnly ? .seconds(120) : .seconds(15)
         dictation.begin()
         dictationAttempt = nil
-        sensitiveDictation = nil
+        privateDictation = nil
         clearCaptureProblem()
         refreshProblem()
         installEscapeMonitor()
@@ -189,9 +189,10 @@ extension AppController {
         let id = value.id
         let spoken = dictation.speakingTime()
         dictationAttempt = nil
-        let sensitive = sensitiveDictation == id
+        let privateOrigin = privateDictation?.id == id ? privateDictation?.origin : nil
+        let sensitive = privateOrigin != nil
         Task { [weak self] in
-            let outcome = await TextInsertion.insert(text, sensitive: sensitive)
+            let outcome = await TextInsertion.insert(text, privateOrigin: privateOrigin)
             if !sensitive, !outcome.concealed {
                 switch outcome {
                 case .inserted: finish(.inserted)
@@ -208,7 +209,7 @@ extension AppController {
     private func dictationTyped(
         _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, id: String?, sensitive: Bool
     ) {
-        if sensitiveDictation == id { sensitiveDictation = nil }
+        if privateDictation?.id == id { privateDictation = nil }
         if outcome.deliveryConfirmed, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
         }
