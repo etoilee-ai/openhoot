@@ -23,6 +23,7 @@ package final class SkydiveLiveChat {
         @ObservationIgnored fileprivate var associated: ContinuousClock.Instant?
         package fileprivate(set) var commandID: UUID?
         package fileprivate(set) var arguments: String?
+        package internal(set) var requestedScreenPoints: String?
         package fileprivate(set) var outputPreview: String?
         package fileprivate(set) var outputSummary: String?
         package fileprivate(set) var detail: String?
@@ -333,7 +334,7 @@ extension SkydiveLiveChat.Entry {
             milliseconds: milliseconds, startOffsetMS: Int((start - origin) / .milliseconds(1)),
             endOffsetMS: Int(((finish ?? start) - origin) / .milliseconds(1)),
             associatedOffsetMS: associated.map { Int(($0 - origin) / .milliseconds(1)) }, commandID: commandID,
-            arguments: arguments, outputSummary: outputSummary)
+            arguments: arguments, outputSummary: outputSummary, requestedScreenPoints: requestedScreenPoints)
     }
 
     convenience init(record: SkydiveChatRecord.Row) {
@@ -352,6 +353,7 @@ extension SkydiveLiveChat.Entry {
         milliseconds = record.milliseconds
         commandID = record.commandID
         arguments = record.arguments
+        requestedScreenPoints = record.requestedScreenPoints
         outputSummary = record.outputSummary
     }
 }

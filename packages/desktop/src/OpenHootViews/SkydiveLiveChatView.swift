@@ -480,6 +480,19 @@ struct SkydiveToolDetails: View {
                         L10n.text("调用参数", "Arguments"), value: entry.arguments,
                         placeholder: L10n.text("这一步没有记录参数。", "No arguments were recorded for this step."),
                         copyTitle: L10n.text("复制参数", "Copy arguments"), id: "arguments")
+                    if let points = entry.requestedScreenPoints {
+                        section(
+                            L10n.text("请求点击的屏幕坐标", "Requested clicks in screen points"),
+                            value: points, placeholder: "", copyTitle: L10n.text("复制坐标", "Copy coordinates"),
+                            id: "screenPoints")
+                        Text(
+                            L10n.text(
+                                "带 frame_id 的 xy 是预览图像素。请求坐标不能证明点击已执行或命中。",
+                                "With frame_id, xy uses image pixels. Requested points don’t confirm delivery or a hit."
+                            )
+                        )
+                        .font(.caption).foregroundStyle(MainTheme.muted)
+                    }
                 }
                 .padding(20)
             }

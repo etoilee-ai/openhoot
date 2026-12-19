@@ -31,6 +31,11 @@ struct SkydiveControlSpace: Sendable {
     private static let maxEvidenceLength = 320
     private static let maxGoalLength = 768
     private static let maxPoints = 1024
+    static let maxPathBytes = 1 + maxPoints * " 9999,9999".utf8.count
+    private static let pixelRule = """
+        Use integer pixels of the latest full PNG, origin (0,0) at the top left including ruler margins, \
+        x right and y down. Every point must be inside contentPixels (inclusive).
+        """
 
     private static let maxClickScope = 128
 
@@ -93,6 +98,17 @@ struct SkydiveControlSpace: Sendable {
     /// The stage is the planner's proposal, never a replacement for the user's task.
     /// Keep speech and observations in the user payload on both visual transports.
     struct Brief: Codable {
+        struct ContentPixels: Codable {
+            let minX: Int
+            let minY: Int
+            let maxX: Int
+            let maxY: Int
+
+            func contains(_ x: Int, _ y: Int) -> Bool {
+                minX <= x && x <= maxX && minY <= y && y <= maxY
+            }
+        }
+
         /// A possible benefit and a condition to recheck, never a target or input.
         struct Opportunity: Codable, Equatable {
             static let limit = 80
@@ -105,6 +121,7 @@ struct SkydiveControlSpace: Sendable {
         var stage: String
         var evidence: String?
         var inputScope: String?
+        var contentPixels: ContentPixels?
         var repeatedTransition: Bool?
         var earlierObservation: String?
         var observedRules: String?
@@ -239,8 +256,8 @@ struct SkydiveControlSpace: Sendable {
                 clickScope == nil
                 ? ""
                 : """
-                For a stationary visible choice within inputScope, return click x,y alone. Scale each axis \
-                0 to 1000 over the latest content excluding edge rulers. Never submit, purchase, delete, \
+                With contentPixels, return click x,y alone for a stationary visible choice within inputScope. \
+                \(Self.pixelRule) Never submit, purchase, delete, \
                 leave the surface or click from memory. Return control when uncertain.\u{20}
                 """
             let extraChoices =
@@ -275,8 +292,8 @@ struct SkydiveControlSpace: Sendable {
             return """
                 \(rules)
                 Stream complete pointer drags, one per line: P x,y x,y ... \
-                Each drag has 2 to \(Self.maxPoints) integer points. Scale each axis from 0 to 1000 across the content excluding edge labels, \
-                origin top left, x right, y down. End the response when you need an updated view.
+                Each drag has 2 to \(Self.maxPoints) points. \(Self.pixelRule) \
+                End the response when you need an updated view.
                 """
         }
         if exhausted { return "\(rules)\nNo choices remain. Return ! alone." }
@@ -333,7 +350,7 @@ struct SkydiveControlSpace: Sendable {
             guard let choice = menu.first(where: { $0.letter == line }) else { throw InvalidCommand() }
             return .key(choice.key)
         }
-        guard line.utf8.count <= 1 + Self.maxPoints * " 1000,1000".utf8.count else { throw InvalidCommand() }
+        guard line.utf8.count <= Self.maxPathBytes else { throw InvalidCommand() }
         let tokens = line.split(separator: " ", omittingEmptySubsequences: false)
         guard tokens.first == "P", (2...Self.maxPoints).contains(tokens.count - 1) else { throw InvalidCommand() }
         let points = try tokens.dropFirst().map(Self.point)
@@ -346,7 +363,7 @@ struct SkydiveControlSpace: Sendable {
         guard pair.count == 2 else { throw InvalidCommand() }
         return try pair.map { component in
             guard (1...4).contains(component.utf8.count), component.utf8.allSatisfy({ (48...57).contains($0) }),
-                let value = Int(component), value <= 1000
+                let value = Int(component)
             else { throw InvalidCommand() }
             return value
         }

@@ -152,8 +152,7 @@ package final class SkydiveDesktopServer {
         else { return nil }
         let geometry: [String: Any] = [
             "frame_id": image.id, "image_content_xywh": image.pixels,
-            "ruler_units": image.pixels.first == 0 ? "no margins" : "screen points",
-            "window_id": "w-\(source.id)", "preview_screen_bounds": [box.minX, box.minY, box.width, box.height],
+            "window_id": "w-\(source.id)",
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: geometry, options: .sortedKeys),
             let frame = SkydiveFrameTarget(
@@ -482,6 +481,13 @@ package final class SkydiveDesktopServer {
                 )
             }
             fields = translated
+        } else if let window = previewWindow,
+            SkydiveObservedPoints.hasUnboundPointer(
+                name, fields: fields, window: window, sources: [controlPoints, capture.observedPoints])
+        {
+            return .retryableObservation(
+                "No input sent. Unbound coordinates. Use the latest preview's frame_id with top-left image pixels, or a current control reference."
+            )
         }
         if let id = action.continuousID {
             guard Self.inCurrentWindow(name, fields: fields), AXIsProcessTrusted(),

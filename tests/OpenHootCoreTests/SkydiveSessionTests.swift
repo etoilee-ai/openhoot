@@ -633,7 +633,7 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testDisplacedDelegatedClickReturnsNewEvidenceAndDoesNotReplay() async throws {
         let scene = Scene()
-        scene.control = { _, _, _, _ in "click 250,750" }
+        scene.control = { _, _, _, _ in "click 100,150" }
         var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: visualCatalog) as? [[String: Any]])
         entries.append([
             "name": "desktop_mouse_click", "description": "Click",
@@ -663,6 +663,8 @@ final class SkydiveSessionTests: XCTestCase {
         let click = try await scene.action(1)
         XCTAssertEqual(click.action.target, "desktop_mouse_click")
         XCTAssertEqual(click.action.frameID, before.frameID)
+        XCTAssertEqual(
+            try JSONDecoder().decode([String: String].self, from: XCTUnwrap(click.action.arguments)), ["xy": "100,150"])
         session.receive(
             .reply(
                 session.id, command: click.turn, call: click.id, result: .displacedClick, preview: after,
@@ -701,6 +703,8 @@ final class SkydiveSessionTests: XCTestCase {
         let receipt = try XCTUnwrap(scene.workspacePlans.last?.receipt)
         XCTAssertTrue(receipt.contains("w-7"))
         XCTAssertTrue(receipt.contains("frame_id=abc456abc456"))
+        XCTAssertTrue(receipt.contains("image pixels from top left"))
+        XCTAssertFalse(receipt.contains("screen x,y"))
         XCTAssertTrue(receipt.contains("16 ms after tool return"))
         XCTAssertEqual(scene.calls.count, 2)
     }
@@ -2508,7 +2512,8 @@ final class SkydiveSessionTests: XCTestCase {
         func preview(_ id: UUID, _ bytes: Data) -> SkydiveRequest {
             .screenshotPart(
                 capture.session, command: capture.turn, call: id, offset: 0, total: bytes.count, bytes: bytes,
-                evidence: #"{"preview_screen_bounds":[10,20,80,40]}"#, workspace: true)
+                evidence: #"{"frame_id":"abc456abc456","image_content_xywh":[30,22,800,400],"window_id":"w-7"}"#,
+                workspace: true)
         }
         session.receive(preview(UUID(), Data([0])))
         session.receive(preview(capture.id, png))
@@ -2521,7 +2526,9 @@ final class SkydiveSessionTests: XCTestCase {
         let fields = try JSONDecoder().decode([String: String].self, from: Data(receipt.utf8))
         XCTAssertEqual(fields["call"], key)
         XCTAssertEqual(fields["tool"], "desktop_screenshot")
-        XCTAssertTrue(fields["observation"]?.contains("preview_screen_bounds") == true)
+        XCTAssertTrue(fields["observation"]?.contains("image_content_xywh") == true)
+        XCTAssertTrue(fields["observation"]?.contains("including margins") == true)
+        XCTAssertFalse(receipt.contains("Bounds are global"))
         XCTAssertEqual(scene.plans.count, 2)
         for text in scene.plans.map(\.prompt) + [receipt] {
             XCTAssertFalse(text.contains(png.base64EncodedString()) || text.contains("Synthetic workspace pixels"))

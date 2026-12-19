@@ -2090,10 +2090,12 @@ final class SkydiveSession {
     }
 
     private static func previewEvidence(_ preview: SkydiveActionPreview) -> String {
-        var evidence = "Work area in w-\(preview.window), screen x,y,width,height \(preview.bounds)."
+        var evidence = "Work area in w-\(preview.window)."
         if let frame = preview.frameID, let pixels = preview.pixelBounds {
-            evidence += " Image pixels (top left) use frame_id=\(frame), content xywh \(pixels)."
-            if pixels.first != 0 { evidence += " Edge labels are screen points." }
+            evidence +=
+                " Use frame_id=\(frame) with image pixels from top left including margins. Content xywh \(pixels)."
+        } else {
+            evidence += " Screen x,y,width,height \(preview.bounds)."
         }
         if let offset = preview.captureOffsetMS {
             if offset >= 0 {
@@ -2215,19 +2217,14 @@ final class SkydiveSession {
         }
         // A live text read has no PNG transfer. It still expires on a focus change.
         guard case .screenshot(let png) = result else { return result }
-        var observation = ""
-        if let screenshotEvidence {
-            observation =
-                "Frame evidence. Bounds are global x,y,width,height. Each xy pair is [screen point, visible text].\n"
-                + screenshotEvidence + "\n"
-        }
+        let observation = screenshotEvidence ?? ""
         screenshotEvidence = nil
         if croppedTransfer {
             guard codexVision, key.hasPrefix("native-"), !observation.isEmpty,
                 captured != nil, !Task.isCancelled, command == turn
             else { return .retryableObservation("Workspace preview no longer current.") }
             workspaceImage = (key, action.target, .workspace(png), true, nil)
-            return .verified(observation)
+            return .verified("Use frame_id with image pixels from top left including margins.\n" + observation)
         }
         let status =
             codexVision
@@ -2236,7 +2233,10 @@ final class SkydiveSession {
         guard !observation.isEmpty else {
             return .retryableObservation(status + " No text was recognized. Accessibility remains available.")
         }
-        return .verified(status + " Text and geometry only.\n" + observation)
+        return .verified(
+            status
+                + " Text and geometry only. Bounds are global x,y,width,height. Each xy pair is [screen point, visible text].\n"
+                + observation)
     }
 
     private static func needsSurface(_ name: String, data: Data? = nil) -> Bool {

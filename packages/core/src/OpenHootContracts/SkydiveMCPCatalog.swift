@@ -369,12 +369,23 @@ package struct SkydiveMCPCatalog: Sendable {
                 hostSchema["properties"] = adapted
             }
             if screenshots, previewCoordinates, SkydiveActionPreview.pixelTools.contains(name),
-                var adapted = hostSchema["properties"] as? [String: Any], adapted["frame_id"] == nil
+                var adapted = hostSchema["properties"] as? [String: Object], adapted["frame_id"] == nil
             {
+                // The native server only sees mapped screen points. Its absolute-only
+                // descriptions do not describe the image input accepted by the host.
+                if name == "desktop_mouse_click" {
+                    hostDescription = "Click a point. Use xy with frame_id for a preview."
+                } else if name == "desktop_mouse_move" {
+                    hostDescription = "Move to a point. Use xy with frame_id for a preview."
+                }
+                for key in ["xy", "from_xy", "to_xy"] where adapted[key] != nil {
+                    adapted[key]?["description"] =
+                        "x,y string. Image pixels with frame_id, otherwise observed screen points."
+                }
                 let help =
                     name == "desktop_batch"
-                    ? "Latest preview ID for pixel coordinates, top level only. Only mouse-click/mouse-move with xy and drag with from_xy/to_xy. Bounded checks and one final snapshot/find may follow all pointers. No paths or refs."
-                    : "Latest preview ID for image pixel coordinates (origin top left) in xy, from_xy, to_xy or paths. Without it, coordinates are screen points."
+                    ? "Required for preview pixels, top level only. Only mouse-click/mouse-move with xy and drag with from_xy/to_xy. Bounded checks and one final snapshot/find may follow all pointers. No paths or refs."
+                    : "Required for preview points or paths. Use the latest frame ID and pixels from the image's top left, including margins."
                 adapted["frame_id"] = ["type": "string", "pattern": "^[0-9a-f]{12}$", "description": help]
                 hostSchema["properties"] = adapted
             }

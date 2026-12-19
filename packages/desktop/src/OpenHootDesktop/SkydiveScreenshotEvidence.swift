@@ -127,6 +127,30 @@ struct SkydiveObservedPoints: Sendable {
         Self.positions(in: fields).contains { points.contains($0) }
     }
 
+    /// Once an image is visible, a bare xy can fit both the PNG and the screen.
+    /// Only explicitly window-relative or observed screen points have a known space.
+    static func hasUnboundPointer(
+        _ tool: String, fields: [String: Any], window: Window, sources: [SkydiveObservedPoints?]
+    ) -> Bool {
+        guard SkydiveActionPreview.pixelTools.contains(tool) else { return false }
+        let fresh = sources.compactMap { $0 }.filter { $0.fresh(in: window) }
+        func unbound(_ args: [String: Any]) -> Bool {
+            positions(in: args).contains { point in
+                point.windowID == nil && !fresh.contains { $0.points.contains(point) }
+            }
+        }
+        guard tool == "desktop_batch" else { return unbound(fields) }
+        guard let raw = fields["commands_json"] as? String,
+            let rows = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]]
+        else { return true }
+        return rows.contains { row in
+            guard let command = row["command"] as? String, ["mouse-click", "mouse-move", "drag"].contains(command),
+                let args = row["args"] as? [String: Any]
+            else { return false }
+            return unbound(args)
+        }
+    }
+
     /// The model can aim beside a label, so protect the entire former panel.
     func touches(_ panel: Window, in fields: [String: Any]) -> Bool {
         func touches(_ args: [String: Any]) -> Bool {

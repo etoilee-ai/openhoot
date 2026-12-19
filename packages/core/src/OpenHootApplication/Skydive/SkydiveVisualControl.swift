@@ -136,6 +136,7 @@ final class SkydiveVisualControl {
             space.anticipating = true
             var context = brief
             context.inputScope = space.inputScope
+            context.contentPixels = nil
             context.recentInputs = feedback.inputs
             feedback.expireOpportunity(afterInputIn: remainingMS)
             context.earlierObservation = feedback.forecastObservation(for: current)
@@ -301,6 +302,7 @@ final class SkydiveVisualControl {
             brief.stageElapsedMS = Int((ContinuousClock.now - entered) / .milliseconds(1))
             brief.sinceReleaseMS = feedback.idleMS()
             brief.inputScope = space.inputScope
+            brief.contentPixels = space.isPaths || space.clickScope != nil ? view.contentPixels : nil
             // Only consume evidence included in the chosen request. A late advisory
             // remains available to the next decision after a forecast is promoted.
             if let prediction, prediction.finding != feedback.currentFinding(for: view) {
@@ -407,19 +409,23 @@ final class SkydiveVisualControl {
                         lastInput = hold.keys.joined(separator: "+")
                     case .click(let x, let y):
                         guard prediction == nil, !moved, space.clickScope != nil, let id = current.frameID,
-                            let pixels = current.pixelBounds
-                        else { return finish("Click requires a current scoped view.", failed: true) }
+                            current.contentPixels?.contains(x, y) == true
+                        else {
+                            trace.update(.failed)
+                            return finish("Click requires a point inside the current image content.", failed: true)
+                        }
                         tool = "desktop_mouse_click"
-                        let point = Self.pixel(x, y, in: pixels)
-                        arguments = ["frame_id": id, "xy": "\(point[0]),\(point[1])"]
+                        arguments = ["frame_id": id, "xy": "\(x),\(y)"]
                         lastInput = nil
                     case .path(let points):
-                        guard let id = current.frameID, let pixels = current.pixelBounds else {
-                            return finish("Missing coordinate binding. Reinspect before dragging.", failed: true)
+                        guard let id = current.frameID, let pixels = current.contentPixels,
+                            points.allSatisfy({ pixels.contains($0[0], $0[1]) })
+                        else {
+                            trace.update(.failed)
+                            return finish("Drag requires every point inside the latest image content.", failed: true)
                         }
                         tool = "desktop_drag"
-                        let path = points.map { Self.pixel($0[0], $0[1], in: pixels) }
-                        arguments = ["frame_id": id, "paths": [path]]
+                        arguments = ["frame_id": id, "paths": [points]]
                     }
                     if case .hold(let hold) = input, hold.durationMS >= 450, observer != nil,
                         moves + 1 == decision.holds, current.frameID != nil, current.capturedUptimeMS != nil
@@ -571,10 +577,6 @@ final class SkydiveVisualControl {
         return finish("Speech, focus or permission changed. Reassess before any further input.", failed: true)
     }
 
-    private static func pixel(_ x: Int, _ y: Int, in rect: [Int]) -> [Int] {
-        [rect[0] + (x * (rect[2] - 1) + 500) / 1000, rect[1] + (y * (rect[3] - 1) + 500) / 1000]
-    }
-
     private static func median(_ samples: [Int]) -> Int {
         guard !samples.isEmpty else { return 0 }
         let sorted = samples.sorted()
@@ -722,6 +724,13 @@ final class SkydiveVisualControl {
 }
 
 extension SkydiveActionPreview {
+    /// A valid preview stores the drawable rectangle as [x, y, width, height].
+    /// Keep the ruler offset in each image coordinate, including the last pixel.
+    fileprivate var contentPixels: SkydiveControlSpace.Brief.ContentPixels? {
+        guard let p = pixelBounds, p.count == 4 else { return nil }
+        return .init(minX: p[0], minY: p[1], maxX: p[0] + p[2] - 1, maxY: p[1] + p[3] - 1)
+    }
+
     /// Only the paired, masked tile measurement can re-arm a navigation input.
     /// Different PNG encodings, timestamps or a blinking caret are insufficient.
     func showsChange(from previous: Self) -> Bool {
@@ -763,7 +772,7 @@ final class SkydiveControlDecoder {
                 try flush()
             } else {
                 line.append(character)
-                guard line.utf8.count <= 10241 else { throw Invalid() }
+                guard line.utf8.count <= SkydiveControlSpace.maxPathBytes else { throw Invalid() }
             }
         }
     }

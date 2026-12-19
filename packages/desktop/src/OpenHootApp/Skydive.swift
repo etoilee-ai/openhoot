@@ -369,7 +369,7 @@ extension AppController {
         runtime.sharedFrame = nil
         let operation = action.target
         runtime.server.live.agentActive = true
-        live.begin(operation, arguments: action.arguments ?? Data("{}".utf8))
+        live.begin(action)
         state.showAction(action, call: call)
         var observedControl: SkydiveAffordance?
         runtime.server.client.onPointer = { [weak runtime] event in
@@ -436,8 +436,11 @@ extension AppController {
                 state.activeCall == call, !Task.isCancelled
             else { return nil }
             // MCP receives screen points after the desktop has converted any preview coordinates.
-            if operation == name, name == "desktop_mouse_click", let arguments {
-                observedControl = runtime?.server.live.observedClick(arguments: arguments)
+            if operation == name, let arguments {
+                live.requestedClicks(name, arguments: arguments)
+                if name == "desktop_mouse_click" {
+                    observedControl = runtime?.server.live.observedClick(arguments: arguments)
+                }
             }
             state.showTool(name, call: call)
             guard name != operation else { return nil }

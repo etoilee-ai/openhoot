@@ -18,6 +18,8 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
         package let diagnostic: String?
         /// Display-only JSON. Older records have no argument preview.
         package let arguments: String?
+        /// Numeric screen points supplied to MCP. No execution or hit is implied.
+        package let requestedScreenPoints: String?
         /// Generated receipt metadata only. Never the live output preview.
         package let outputSummary: String?
         package let taskFailed: Bool
@@ -34,7 +36,7 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
             id: UUID, kind: String, text: String, detail: String?, state: String, activity: String?,
             status: String?, diagnostic: String?, taskFailed: Bool, milliseconds: Int?,
             startOffsetMS: Int? = nil, endOffsetMS: Int? = nil, associatedOffsetMS: Int? = nil, commandID: UUID? = nil,
-            arguments: String? = nil, outputSummary: String? = nil
+            arguments: String? = nil, outputSummary: String? = nil, requestedScreenPoints: String? = nil
         ) {
             self.id = id
             self.kind = kind
@@ -45,6 +47,7 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
             self.status = status
             self.diagnostic = diagnostic
             self.arguments = arguments
+            self.requestedScreenPoints = requestedScreenPoints
             self.outputSummary = outputSummary
             self.taskFailed = taskFailed
             self.milliseconds = milliseconds

@@ -312,7 +312,7 @@ struct SkydiveWorkspaceImageTests {
         let bytes = try #require(encoded?.png)
         #expect(bytes.count <= 1024 * 1024)
         let decoded = try #require(NSBitmapImageRep(data: bytes))
-        let scale = SkydiveWorkspaceScale(bounds: bounds, pixels: bounds.size, edge: 1280)
+        let scale = SkydiveWorkspaceScale(pixels: bounds.size, edge: 1280)
         #expect(decoded.pixelsWide == 1280 && decoded.pixelsHigh == Int(scale.size.height))
         #expect(abs(scale.content.width * 9 / 16 - scale.content.height) <= 0.5)
         #expect(encoded?.pixels == [30, 22, 1250, 703])
@@ -327,24 +327,74 @@ struct SkydiveWorkspaceImageTests {
         #expect(abs(content.blueComponent - original.blueComponent) < 0.03)
     }
 
-    @Test func scaleUsesGlobalPointsFromTheTopLeftAtEveryResolution() throws {
+    @Test func rulersMarkImagePixelsIncludingBothMarginsAtEveryResolution() throws {
         let bounds = CGRect(x: -199.5, y: -110.5, width: 400, height: 260)
         for edge in [1280, 640] {
-            let scale = SkydiveWorkspaceScale(bounds: bounds, pixels: CGSize(width: 800, height: 520), edge: edge)
+            let scale = SkydiveWorkspaceScale(pixels: CGSize(width: 800, height: 520), edge: edge)
             #expect(scale.content.minX > 0 && scale.content.maxY < scale.size.height)
             #expect(scale.size.width <= CGFloat(edge) && scale.size.height <= CGFloat(edge))
-            let negative = try #require(scale.horizontal.first(where: { $0.value == -100 }))
-            let zero = try #require(scale.horizontal.first(where: { $0.value == 0 }))
-            #expect(negative.offset < zero.offset)
-            #expect(abs(negative.offset - 99.5 * scale.content.width / 400) < 0.001)
-            let top = try #require(scale.vertical.first(where: { $0.value == -100 }))
-            let bottom = try #require(scale.vertical.first(where: { $0.value == 100 }))
-            #expect(top.offset < bottom.offset)
-            #expect(abs(top.offset - 10.5 * scale.content.height / 260) < 0.001)
+            let top = scale.size.height - scale.content.height
+            #expect(!scale.horizontal.isEmpty && !scale.vertical.isEmpty)
+            for tick in scale.horizontal {
+                #expect(CGFloat(tick.value) == scale.content.minX + tick.offset)
+            }
+            for tick in scale.vertical {
+                #expect(CGFloat(tick.value) == top + tick.offset)
+            }
         }
-        let small = SkydiveWorkspaceScale(bounds: bounds, pixels: bounds.size, edge: 1024)
+        let small = SkydiveWorkspaceScale(pixels: bounds.size, edge: 1024)
         #expect(small.content.origin == .zero && small.size == bounds.size)
         #expect(small.horizontal.isEmpty && small.vertical.isEmpty)
+    }
+
+    @Test func windowOffsetAndRetinaScalingDoNotChangeWhichPointTheLabelSelects() throws {
+        for origin in [CGPoint(x: -1600, y: -350), CGPoint(x: 267, y: 112)] {
+            let bounds = CGRect(origin: origin, size: CGSize(width: 1160, height: 760))
+            let front = SkydiveLiveFrames.Window(pid: 77, id: 10, bounds: bounds)
+            let document = bounds.insetBy(dx: 8, dy: 65)
+            for edge in [1280, 1024, 768, 512, 256] {
+                let scale = SkydiveWorkspaceScale(
+                    pixels: CGSize(width: 2 * document.width, height: 2 * document.height), edge: edge)
+                let left = scale.content.minX
+                let top = scale.size.height - scale.content.height
+                let frame = try #require(
+                    SkydiveFrameTarget(
+                        id: "abcdef012345", window: front, context: nil, screen: document,
+                        pixels: [Int(left), Int(top), Int(scale.content.width), Int(scale.content.height)]))
+                for fraction in [0.01, 0.35, 0.5, 0.99] {
+                    let x = (left + fraction * scale.content.width).rounded()
+                    let y = (top + (1 - fraction) * scale.content.height).rounded()
+                    let fields = try #require(frame.translate("desktop_mouse_click", fields: ["xy": "\(x),\(y)"]))
+                    let point = try #require(PointerGeometry.xy(fields["xy"]))
+                    #expect(
+                        abs(point.x - document.minX - fraction * document.width) <= document.width / scale.content.width
+                            / 2 + 0.001)
+                    #expect(
+                        abs(point.y - document.minY - (1 - fraction) * document.height) <= document.height
+                            / scale.content.height / 2 + 0.001)
+                }
+            }
+        }
+    }
+
+    @Test func barePixelsCannotBeMistakenForScreenCoordinatesInAnOverlappingWindow() throws {
+        let front = SkydiveLiveFrames.Window(pid: 77, id: 10, bounds: CGRect(x: 60, y: 70, width: 900, height: 600))
+        let controls = SkydiveObservedPoints(window: front, points: [CGPoint(x: 240, y: 220)])
+        func ambiguous(_ fields: [String: Any], source: SkydiveObservedPoints? = nil) -> Bool {
+            SkydiveObservedPoints.hasUnboundPointer(
+                fields["commands_json"] == nil ? "desktop_mouse_click" : "desktop_batch", fields: fields,
+                window: front, sources: [source])
+        }
+        #expect(ambiguous(["xy": "300,250"], source: controls))
+        #expect(!ambiguous(["window_xy": "300,250", "window_id": "w-10"]))
+        #expect(!ambiguous(["xy": "240,220"], source: controls))
+        var stale = controls
+        stale.invalidate()
+        #expect(ambiguous(["xy": "240,220"], source: stale))
+        let mixed =
+            #"[{"command":"mouse-click","args":{"xy":"240,220"}},{"command":"mouse-click","args":{"xy":"300,250"}}]"#
+        #expect(ambiguous(["commands_json": mixed], source: controls))
+        #expect(!ambiguous(["commands_json": #"[{"command":"click","args":{"ref_id":"@1:e2"}}]"#]))
     }
 
     @Test func framePointsUseContentPixelsAndExpireWithTheObservation() throws {

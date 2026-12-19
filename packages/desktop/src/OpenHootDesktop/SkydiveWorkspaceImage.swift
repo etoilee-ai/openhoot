@@ -253,7 +253,7 @@ enum SkydiveWorkspaceImage {
             // Window previews start at the native origin. Keep one point per
             // image pixel where possible to avoid a second ruler/Retina offset.
             let pixels = masks == nil ? CGSize(width: cropped.width, height: cropped.height) : bounds.size
-            let scale = SkydiveWorkspaceScale(bounds: bounds, pixels: pixels, edge: edge, rulers: masks == nil)
+            let scale = SkydiveWorkspaceScale(pixels: pixels, edge: edge, rulers: masks == nil)
             let w = Int(scale.size.width)
             let h = Int(scale.size.height)
             let output = NSMutableData()

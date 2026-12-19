@@ -90,9 +90,53 @@ package final class SkydiveLiveTurn {
         self.chat = chat
     }
 
+    package func begin(_ action: SkydiveAction) {
+        // The helper separates the image binding from the arguments. Restore it
+        // before the normal redaction boundary, even if validation later fails.
+        var arguments = action.arguments ?? Data("{}".utf8)
+        if let id = action.frameID, SkydiveActionPreview.validID(id), arguments.count <= 65_536,
+            var fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
+        {
+            fields["frame_id"] = id
+            if let data = try? JSONSerialization.data(withJSONObject: fields) { arguments = data }
+        }
+        begin(action.target, arguments: arguments)
+    }
+
     package func begin(_ name: String, arguments: Data? = nil) {
         complete(L10n.text("已返回", "Returned"))
         phase = (chat.begin(name, arguments: arguments.flatMap(SkydiveToolArguments.preview)), name, .now)
+    }
+
+    /// Keep only the numeric xy from the actual MCP request, never a copy of
+    /// the wire payload. Window-relative and semantic targets have no screen xy.
+    package func requestedClicks(_ name: String, arguments: Data) {
+        guard name == "desktop_mouse_click" || name == "desktop_batch",
+            let phase, phase.name == name, let row = chat.entries.last(where: { $0.id == phase.id }),
+            row.state == .running, arguments.count <= 65_536,
+            let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
+        else { return }
+        func point(_ args: [String: Any]) -> String? {
+            guard args["window_xy"] == nil, args["window_id"] == nil, let xy = args["xy"] as? String else { return nil }
+            let parts = xy.split(separator: ",", omittingEmptySubsequences: false)
+            guard parts.count == 2, let x = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+                let y = Double(parts[1].trimmingCharacters(in: .whitespaces)), x.isFinite, y.isFinite
+            else { return nil }
+            return "\(x), \(y)"
+        }
+        if name == "desktop_mouse_click" {
+            row.requestedScreenPoints = point(fields)
+        } else if let batch = fields["commands_json"] as? String,
+            let steps = try? JSONSerialization.jsonObject(with: Data(batch.utf8)) as? [[String: Any]], steps.count <= 64
+        {
+            let clicks = steps.enumerated().compactMap { index, step -> String? in
+                guard step["command"] as? String == "mouse-click", let args = step["args"] as? [String: Any],
+                    let xy = point(args)
+                else { return nil }
+                return "#\(index + 1)  \(xy)"
+            }
+            if !clicks.isEmpty { row.requestedScreenPoints = clicks.joined(separator: "\n") }
+        }
     }
 
     @discardableResult

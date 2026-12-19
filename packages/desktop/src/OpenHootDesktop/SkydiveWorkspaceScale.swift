@@ -2,8 +2,8 @@ import CoreGraphics
 import CoreText
 import Foundation
 
-/// Coordinates belong to the original screen, even when the content is a
-/// Retina crop or a reduced stream frame. Only the preview has a margin.
+/// Rulers use the same top-left pixels as frame-bound input. Moving the
+/// window or changing display scale must never change a pixel's label.
 struct SkydiveWorkspaceScale {
     struct Tick {
         let value: Int
@@ -16,19 +16,11 @@ struct SkydiveWorkspaceScale {
     let horizontal: [Tick]
     let vertical: [Tick]
 
-    init(bounds: CGRect, pixels: CGSize, edge: Int, rulers: Bool = true) {
+    init(pixels: CGSize, edge: Int, rulers: Bool = true) {
         let limit = CGFloat(edge)
         let fit = min(1, limit / max(pixels.width, pixels.height))
-        let marked =
-            rulers && pixels.width * fit >= 500 && pixels.height * fit >= 300
-            && !bounds.isEmpty
-            && [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].allSatisfy {
-                Int32(exactly: $0.rounded()) != nil
-            }
-        func margin(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
-            9 + 7 * CGFloat(max(String(Int(a.rounded())).count, String(Int(b.rounded())).count))
-        }
-        let left = marked ? max(30, margin(bounds.minY, bounds.maxY)) : 0
+        let marked = rulers && pixels.width * fit >= 500 && pixels.height * fit >= 300
+        let left: CGFloat = marked ? (pixels.height * fit >= 1000 ? 37 : 30) : 0
         let top: CGFloat = marked ? 22 : 0
         let scale = min(1, (limit - left) / pixels.width, (limit - top) / pixels.height)
         let width = max(1, (pixels.width * scale).rounded())
@@ -40,23 +32,15 @@ struct SkydiveWorkspaceScale {
             vertical = []
             return
         }
-        let pitch = max(48, margin(bounds.minX, bounds.maxX)) / min(width / bounds.width, height / bounds.height)
-        // A regular 1, 2, 5 sequence keeps numbers short and labels separated.
-        var unit = 1
-        while CGFloat(unit * 5) < pitch { unit *= 10 }
-        let step = [unit, 2 * unit, 5 * unit].first { CGFloat($0) >= pitch } ?? unit * 5
-        func ticks(start: CGFloat, length: CGFloat, span: CGFloat, padding: CGFloat) -> [Tick] {
-            let first = Int(ceil(start / CGFloat(step))) * step
-            return stride(from: first, through: Int(floor(start + length)), by: step).compactMap { value in
-                let offset = (CGFloat(value) - start) * span / length
-                guard offset >= padding && offset <= span - padding else { return nil }
-                return Tick(value: value, offset: offset)
+        func ticks(margin: CGFloat, span: CGFloat, padding: CGFloat) -> [Tick] {
+            let step = span > 850 ? 100 : 50
+            return stride(from: step, through: Int(margin + span - padding), by: step).compactMap { value in
+                let offset = CGFloat(value) - margin
+                return offset < padding ? nil : Tick(value: value, offset: offset)
             }
         }
-        horizontal = ticks(
-            start: bounds.minX, length: bounds.width, span: width,
-            padding: margin(bounds.minX, bounds.maxX) / 2)
-        vertical = ticks(start: bounds.minY, length: bounds.height, span: height, padding: 8)
+        horizontal = ticks(margin: left, span: width, padding: 16)
+        vertical = ticks(margin: top, span: height, padding: 8)
     }
 
     func draw(in bitmap: CGContext) {
@@ -85,10 +69,10 @@ struct SkydiveWorkspaceScale {
             bitmap.fill(CGRect(x: x, y: content.maxY, width: 1, height: 4))
             label(tick.value, at: CGPoint(x: x, y: content.maxY + 8), alignment: 0.5)
         }
-        // Quartz bitmap coordinates increase upward. Screen coordinates increase downward.
+        // Quartz bitmap coordinates increase upward. Image coordinates increase downward.
         for tick in vertical {
             let y = content.maxY - tick.offset.rounded()
-            bitmap.fill(CGRect(x: content.minX - 4, y: y, width: 4, height: 1))
+            bitmap.fill(CGRect(x: content.minX - 4, y: y - 1, width: 4, height: 1))
             label(tick.value, at: CGPoint(x: content.minX - 6, y: y - 4), alignment: 1)
         }
     }

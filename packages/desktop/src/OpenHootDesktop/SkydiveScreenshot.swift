@@ -34,6 +34,7 @@ final class SkydiveScreenshot {
     private let readText: ReadText
     private let frontWindow: @MainActor () -> SkydiveLiveFrames.Window?
     private var evidence: SkydiveScreenshotEvidence?
+    var observedPoints: SkydiveObservedPoints? { evidence?.targets }
     private var invalidatedAt: ContinuousClock.Instant?
     private var windowCapture = false
     var previewSource: SkydiveLiveFrames.Window? {

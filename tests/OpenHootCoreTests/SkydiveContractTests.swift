@@ -302,6 +302,21 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertThrowsError(try shared.parse("desktop_mouse_move", data: invalid))
     }
 
+    func testPreviewPointerSchemaReplacesTheNativeAbsoluteOnlyDescription() throws {
+        let catalog = Data(
+            #"""
+            [{"name":"desktop_mouse_click","description":"Click at absolute screen coordinates",
+            "inputSchema":{"type":"object","properties":{"xy":{"type":"string","description":"Absolute coordinates"}},"required":["xy"]}}]
+            """#.utf8)
+        let shared = try SkydiveTools(catalog: catalog, previewCoordinates: true)
+        let signature = String(decoding: shared.plannerDefinitions, as: UTF8.self)
+        XCTAssertFalse(signature.lowercased().contains("absolute"))
+        XCTAssertTrue(signature.contains("Image pixels with frame_id"))
+        XCTAssertTrue(signature.contains("including margins"))
+        let plain = try SkydiveTools(catalog: catalog, previewCoordinates: false)
+        XCTAssertTrue(String(decoding: plain.plannerDefinitions, as: UTF8.self).contains("absolute screen coordinates"))
+    }
+
     func testContinuousDragIsValidatedOnBothSidesAndNeverForwardedAsNativeArguments() throws {
         let catalog = Data(
             #"""

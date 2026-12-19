@@ -82,14 +82,15 @@ final class SkydiveVisualControlTests: XCTestCase {
         let result = try await control.run(
             space(paths: true),
             stream: { [self] _, goal, images, append in
-                XCTAssertEqual(
-                    try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8)).stage,
-                    "Trace the outline")
+                let brief = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
+                XCTAssertEqual(brief.stage, "Trace the outline")
+                let pixels = try XCTUnwrap(brief.contentPixels)
+                XCTAssertEqual([pixels.minX, pixels.minY, pixels.maxX, pixels.maxY], [10, 20, 210, 120])
                 XCTAssertEqual(images.current, frame(first).png)
-                try append("P 0,0 1000,1000\n")
+                try append("P 10,20 210,120\n")
                 try await until { frames == [first] }
-                try append("P 500,500 0,0")
-                return "P 0,0 1000,1000\nP 500,500 0,0"
+                try append("P 110,70 10,20")
+                return "P 10,20 210,120\nP 110,70 10,20"
             }, permitted: { true },
             execute: { name, data in
                 if name == "desktop_snapshot" { return self.receipt(self.frame(self.first)) }
@@ -114,7 +115,7 @@ final class SkydiveVisualControlTests: XCTestCase {
             let control = SkydiveVisualControl(surface: surface)
             var calls = [String]()
             _ = try await control.run(
-                space(paths: true), stream: { _, _, _, _ in "P 0,0 30,40\nP 40,50 60,70\n" }, permitted: { true },
+                space(paths: true), stream: { _, _, _, _ in "P 10,20 30,40\nP 40,50 60,70\n" }, permitted: { true },
                 execute: { name, _ in
                     calls.append(name)
                     return self.receipt(name == "desktop_snapshot" ? self.frame(self.first) : reply)
@@ -147,11 +148,15 @@ final class SkydiveVisualControlTests: XCTestCase {
         XCTAssertEqual(calls, ["desktop_hold"])
     }
 
-    func testScopedPointerUsesCurrentContentPixelsThenReplansFromTheChangedView() async throws {
-        let mode = try XCTUnwrap(
+    private func pointerSpace() throws -> SkydiveControlSpace {
+        try XCTUnwrap(
             SkydiveControlSpace(
                 data: Data(
                     #"{"mode":"motion","goal":"Inspect","evidence":"Two views","click_scope":"View picker"}"#.utf8)))
+    }
+
+    func testScopedPointerUsesCurrentContentPixelsThenReplansFromTheChangedView() async throws {
+        let mode = try pointerSpace()
         for changed in [true, false] {
             var decisions = 0
             var calls = [String]()
@@ -159,9 +164,10 @@ final class SkydiveVisualControlTests: XCTestCase {
                 mode, initial: frame(first),
                 stream: { _, goal, _, _ in
                     decisions += 1
-                    if decisions == 1 { return "click 250,750" }
                     let brief = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
-                    XCTAssertEqual(brief.recentInputs, ["click 250,750"])
+                    XCTAssertEqual(brief.contentPixels?.maxX, 210)
+                    if decisions == 1 { return "click 60,95" }
+                    XCTAssertEqual(brief.recentInputs, ["click 60,95"])
                     return "!"
                 }, permitted: { true },
                 execute: { name, data in
@@ -175,6 +181,43 @@ final class SkydiveVisualControlTests: XCTestCase {
             XCTAssertFalse(result.failed)
             XCTAssertEqual(calls, ["desktop_mouse_click"])
             XCTAssertEqual(decisions, changed ? 2 : 1)
+        }
+    }
+
+    func testClickUsesLatestPixelRangeWhenPreviewResolutionChangesAfterMovement() async throws {
+        var calls = [String]()
+        let result = try await SkydiveVisualControl(surface: surface).run(
+            pointerSpace(), initial: frame(first),
+            stream: { _, goal, _, _ in
+                let brief = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
+                XCTAssertEqual(brief.contentPixels?.maxX, calls.isEmpty ? 210 : 1279)
+                return calls.isEmpty ? "right 80" : "click 1279,120"
+            }, permitted: { true },
+            execute: { name, data in
+                calls.append(name)
+                if name == "desktop_hold" { return self.receipt(self.frame(self.second, content: 2, width: 1270)) }
+                XCTAssertEqual(
+                    try JSONDecoder().decode([String: String].self, from: data),
+                    ["frame_id": self.second, "xy": "1279,120"])
+                return self.receipt(nil)
+            })
+        XCTAssertFalse(result.failed)
+        XCTAssertEqual(calls, ["desktop_hold", "desktop_mouse_click"])
+    }
+
+    func testRejectsRulerAndOutOfRangePixelsBeforeDispatchingAnyPartOfAGesture() async throws {
+        for mode in try [space(paths: true), pointerSpace()] {
+            for point in ["9,20", "10,19", "211,120", "210,121"] {
+                let result = try await SkydiveVisualControl(surface: surface).run(
+                    mode, initial: frame(first),
+                    stream: { _, _, _, _ in mode.isPaths ? "P 10,20 \(point) 210,120" : "click \(point)" },
+                    permitted: { true },
+                    execute: { _, _ in
+                        XCTFail("Out-of-range image pixels must never be clamped or projected")
+                        return self.receipt(nil)
+                    })
+                XCTAssertTrue(result.failed)
+            }
         }
     }
 
@@ -1067,7 +1110,7 @@ final class SkydiveVisualControlTests: XCTestCase {
             let result = try await control.run(
                 space(paths: true),
                 stream: { _, _, _, append in
-                    let path = "P 0,0 30,40\n"
+                    let path = "P 10,20 30,40\n"
                     try append(path)
                     switch reason {
                     case "stop": control.stop()
@@ -1092,7 +1135,7 @@ final class SkydiveVisualControlTests: XCTestCase {
         let result = try await control.run(
             space(paths: true), initial: frame(first),
             stream: { _, _, _, append in
-                try append("P 1,1 5,5\nP 6,6 7,7\ninvalid\n")
+                try append("P 10,20 15,25\nP 16,26 17,27\ninvalid\n")
                 return ""
             }, permitted: { true },
             execute: { _, _ in
@@ -1114,7 +1157,7 @@ final class SkydiveVisualControlTests: XCTestCase {
                     space(paths: paths), initial: frame(first),
                     stream: { _, _, _, append in
                         decisions += 1
-                        if paths { try append("P 1,1 5,5\nP 6,6 7,7\n") }
+                        if paths { try append("P 10,20 15,25\nP 16,26 17,27\n") }
                         throw issue
                     }, report: { events.append($0) }, permitted: { true },
                     execute: { _, _ in
@@ -1138,7 +1181,7 @@ final class SkydiveVisualControlTests: XCTestCase {
             _ = try await control.run(
                 space(paths: true), initial: frame(first),
                 stream: { [self] _, _, _, append in
-                    try append("P 1,1 5,5\nP 6,6 7,7\n")
+                    try append("P 10,20 15,25\nP 16,26 17,27\n")
                     try await until { dispatched == 1 }
                     rejected = true
                     throw SkydiveCodexIssue.routerCredits
@@ -1183,11 +1226,11 @@ final class SkydiveVisualControlTests: XCTestCase {
             space(paths: true), initial: frame(first),
             stream: { [self] _, _, _, append in
                 decisions += 1
-                try append("P 0,0 30,40\n")
+                try append("P 10,20 30,40\n")
                 try await until { dispatched == 1 }
                 control.observe(change)
-                try append("P 1,1 2,2\n")
-                return "P 0,0 30,40\nP 1,1 2,2\n"
+                try append("P 11,21 12,22\n")
+                return "P 10,20 30,40\nP 11,21 12,22\n"
             }, permitted: { true },
             execute: { _, _ in
                 dispatched += 1

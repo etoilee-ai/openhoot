@@ -147,13 +147,14 @@ struct SkydiveControlSpaceTests {
         let data = #"{"mode":"motion","goal":"Inspect","evidence":"Panel visible","click_scope":"Panel filters"}"#
         var scoped = try #require(space(data))
         #expect(scoped.inputScope.contains("Panel filters"))
-        #expect(try scoped.decode("click 0,1000") == .click(0, 1000))
+        #expect(scoped.instructions.contains("contentPixels"))
+        #expect(try scoped.decode("click 1279,0") == .click(1279, 0))
         let unscoped = try #require(space(#"{"mode":"motion","goal":"Inspect"}"#))
         #expect(throws: SkydiveControlSpace.InvalidCommand.self) { try unscoped.decode("click 1,2") }
         #expect(space(#"{"mode":"motion","goal":"Inspect","click_scope":"Panel filters"}"#) == nil)
         #expect(space(#"{"mode":"paths","goal":"Inspect","evidence":"Panel","click_scope":"Panel filters"}"#) == nil)
         #expect(space(#"{"mode":"motion","goal":"Inspect","evidence":"Panel","click_scope":" "}"#) == nil)
-        for line in ["click 1,2\nup 100", "left 90\nclick 1,2", "click 1,2\nclick 2,3", "click 1,-2", "click 1001,1"] {
+        for line in ["click 1,2\nup 100", "left 90\nclick 1,2", "click 1,2\nclick 2,3", "click 1,-2", "click 10000,1"] {
             let decoder = SkydiveControlDecoder(space: scoped) { _ in Issue.record("Unexpected dispatch") }
             #expect(throws: SkydiveControlSpace.InvalidCommand.self) { try decoder.finish(line) }
         }
@@ -207,9 +208,10 @@ struct SkydiveControlSpaceTests {
         #expect(controls.isPaths)
         #expect(!controls.exhausted)
         #expect(try controls.decode("!") == .stop)
-        #expect(try controls.decode("P 0,0 1000,500 0,0") == .path([[0, 0], [1000, 500], [0, 0]]))
+        #expect(controls.instructions.contains("contentPixels"))
+        #expect(try controls.decode("P 0,0 1279,500 0,0") == .path([[0, 0], [1279, 500], [0, 0]]))
         for invalid in [
-            "", "A", "P 1,1", "P 2,2 2,2", "P 0,0 -1,3", "P 0,0 +1,2", "P 0,0 1001,1", "P 0,0 2,1.5",
+            "", "A", "P 1,1", "P 2,2 2,2", "P 0,0 -1,3", "P 0,0 +1,2", "P 0,0 10000,1", "P 0,0 2,1.5",
             "P 1,1 1,,2", "P 1,1 2,", "P 1,1  2,2", "P 1,1 2,2\n!", "P 0,0 1,1 move",
             "P 0,0" + String(repeating: " 1,1", count: 1024),
         ] {
