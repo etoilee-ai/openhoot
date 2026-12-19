@@ -50,6 +50,13 @@ struct SkydiveBatchConditionsTests {
         #expect(try !accepts(["ms": 38_001]))
         #expect(try accepts(["text": "ready", "timeout": 10_000]))
         #expect(try !accepts(["text": "ready", "timeout": 60_000]))
+        let entries = try #require(JSONSerialization.jsonObject(with: catalog.nativeDefinitions) as? [Object])
+        let wait = try #require(
+            entries.compactMap { $0["function"] as? Object }.first { $0["name"] as? String == "desktop_wait" })
+        let schema = try #require(wait["parameters"] as? Object)
+        let properties = try #require(schema["properties"] as? [String: Object])
+        #expect((properties["ms"]?["description"] as? String)?.contains("user-requested delay") == true)
+        #expect((wait["description"] as? String)?.contains("condition") == true)
     }
 
     @Test func nativeGuardsAndBoundsInOneCall() throws {

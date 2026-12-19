@@ -1,45 +1,139 @@
 import AppKit
 import Carbon.HIToolbox
+import OpenHootContracts
 
-/// A second transport is eligible only when the first one certifies that it
-/// never started delivery. It cannot broaden the target or reinterpret a chord.
+/// Bind a simple key to one foreground process or window before dispatch.
 struct SkydiveWindowKey {
     typealias Window = SkydiveLiveFrames.Window
-    let window: Window
+    static let escapeTag = Int64.random(in: 1...Int64.max)
+    private enum Target {
+        case process(pid_t)
+        case window(String)
+    }
+    private let target: Target
     let code: CGKeyCode
+    let flags: CGEventFlags
+    let combo: String
 
     init?(
-        after error: any Error, fields: [String: Any], destination: Window?, original: Window?,
-        insertedIn window: Window
+        _ action: SkydiveAction, fields: [String: Any], foregroundPID: pid_t? = nil,
+        owners: () -> [SkydiveApplications.Owner]
     ) {
-        guard error as? MCPRefusal == .processFocus, destination == window, original == window,
-            fields.count == 2,
-            fields["window_id"] as? String == "w-\(window.id)" || (fields["app"] as? String)?.isEmpty == false,
-            let combo = fields["combo"] as? String, !combo.contains("+"),
-            let chord = try? KeyChord(combo), chord.modifiers.isEmpty, chord.key.count > 1
+        guard action.target == "desktop_press", action.continuousID == nil, action.planID == nil,
+            action.focusID == nil, action.frameID == nil,
+            let combo = fields["combo"] as? String, let chord = try? KeyChord(combo),
+            combo.components(separatedBy: "+").count == chord.modifiers.count + 1
         else { return nil }
-        self.window = window
-        // agent-desktop maps both aliases to the main keyboard's Return.
-        code = chord.isReturn ? CGKeyCode(kVK_Return) : chord.code
+        flags = chord.flags
+        switch chord.name {
+        case "return", "enter": code = CGKeyCode(kVK_Return)
+        case "tab", "space", "escape", "up", "down", "left", "right", "home", "end", "page_up", "page_down",
+            "cmd+l", "cmd+f", "cmd+a", "shift+tab":
+            code = chord.code
+        default: return nil
+        }
+        if fields.count == 1, let foregroundPID, foregroundPID > 0 {
+            target = .process(foregroundPID)
+        } else if fields.count == 2, let id = fields["window_id"] as? String {
+            target = .window(id)
+        } else if fields.count == 2, let app = fields["app"] as? String,
+            let owner = SkydiveApplications.Owner.resolve(app, in: owners(), foregroundPID: foregroundPID)
+        {
+            target = .process(owner.pid)
+        } else {
+            return nil
+        }
+        self.combo = combo
     }
 
-    /// Recheck both the process and the exact keyboard window. No fallible
-    /// work or suspension may separate key-down and key-up.
-    @MainActor func post(in editor: SkydiveWindowTyping, valid: () -> Bool) -> Bool {
-        guard editor.window == window, valid(), CGPreflightPostEventAccess(),
-            let source = CGEventSource(stateID: .privateState),
+    func targets(_ window: Window) -> Bool {
+        switch target {
+        case .process(let pid): pid == window.pid
+        case .window(let id): id == "w-\(window.id)"
+        }
+    }
+
+    enum Route {
+        case direct, standard, changed
+    }
+
+    /// Typing can put a suggestions panel above the editor. Keep the previous
+    /// destination as a candidate only. Dispatch must prove keyboard ownership.
+    func candidate(front: Window?, following editor: Window?) -> Window? {
+        guard let front, let editor, editor.pid == front.pid, targets(editor),
+            editor != front, editor.bounds.contains(front.bounds), editor.bounds != front.bounds
+        else { return front }
+        return editor
+    }
+
+    /// Check the insertion before choosing a transport. A named app with a
+    /// completion panel above its editor still needs the accessory resolver.
+    func route(front: Window?, following previous: Window?, focused: (pid_t) -> CGRect?) -> Route {
+        if let previous, previous != front || !targets(previous) { return .changed }
+        guard let front, targets(front) else { return .standard }
+        guard let bounds = focused(front.pid) else { return .changed }
+        if bounds == front.bounds { return .direct }
+        if case .process = target, previous == nil, bounds.contains(front.bounds) { return .standard }
+        return .changed
+    }
+
+    /// The route is selected synchronously just before this final window check.
+    static func current(_ window: Window, visible: [[String: Any]]) -> Bool {
+        Window.focusedFront(pid: window.pid, windows: visible, focus: { window.bounds }) == window
+            && SkydiveWindowControl.unique(window, visible: visible)
+    }
+
+    /// During a focus transition AX can briefly stop answering. With one
+    /// visible window there is no second destination to disambiguate.
+    static func soleDestination(_ window: Window, visible: [[String: Any]]) -> Bool {
+        guard Window.front(pid: window.pid, windows: visible) == window else { return false }
+        return !visible.contains { row in
+            row[kCGWindowOwnerPID as String] as? pid_t == window.pid
+                && row[kCGWindowLayer as String] as? Int == 0
+                && (row[kCGWindowAlpha as String] as? Double ?? 1) > 0
+                && row[kCGWindowNumber as String] as? CGWindowID != window.id
+        }
+    }
+
+    @MainActor static func canDispatch(_ window: Window, followingInput: Bool) -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid,
+            let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]]
+        else { return false }
+        // A recent click or insertion already identified the document under
+        // a non-key title bar accessory. Never promote the accessory itself.
+        return followingInput ? current(window, visible: rows) : soleDestination(window, visible: rows)
+    }
+
+    @MainActor func post(in window: Window, valid: () -> Bool) -> Bool {
+        guard targets(window), valid(), CGPreflightPostEventAccess(), !IsSecureEventInputEnabled(),
+            let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]],
+            Self.current(window, visible: visible) || SkydiveLiveFrames.keyboardWindow(pid: window.pid) == window,
+            let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == window.pid,
+            front.isActive, !front.isTerminated
+        else { return false }
+        return dispatch(to: window.pid, valid: valid)
+    }
+
+    /// Construct both events first. No suspension, retry or target lookup
+    /// between down and up, even when the key changes the foreground app.
+    private func dispatch(to pid: pid_t, valid: () -> Bool) -> Bool {
+        guard let source = CGEventSource(stateID: .privateState),
             let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
             let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false),
-            SkydiveWindowControl.unique(
-                window, visible: CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]),
-            editor.current("w-\(window.id)"), valid(),
+            !IsSecureEventInputEnabled(), valid(),
             CGEventSource.flagsState(.combinedSessionState)
                 .intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
         else { return false }
-        down.flags = []
-        up.flags = []
-        down.postToPid(window.pid)
-        up.postToPid(window.pid)
+        down.flags = flags
+        up.flags = flags
+        if code == CGKeyCode(kVK_Escape) {
+            down.setIntegerValueField(.eventSourceUserData, value: Self.escapeTag)
+            up.setIntegerValueField(.eventSourceUserData, value: Self.escapeTag)
+        }
+        down.postToPid(pid)
+        up.postToPid(pid)
         return true
     }
 }
@@ -48,13 +142,18 @@ extension SkydiveLiveFrames {
     /// A completion panel can be visually in front while the editor still owns
     /// keyboard focus. This association never authorizes a pointer or capture.
     static func keyboardWindow(for app: String) -> Window? {
+        guard let pid = SkydiveApplications.Owner.unique(app, in: SkydiveApplications.owners())?.pid else { return nil }
+        return keyboardWindow(pid: pid)
+    }
+
+    static func keyboardWindow(pid: pid_t) -> Window? {
         guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
             let front = NSWorkspace.shared.frontmostApplication, front.isActive, !front.isTerminated,
-            let pid = SkydiveApplications.Owner.unique(app, in: SkydiveApplications.owners())?.pid,
             front.processIdentifier == pid, pid > 0, pid != getpid()
         else { return nil }
         let reader = SkydiveFocusContext.Reader(
-            app: .init(pid: pid, app: app, bundle: nil), deadline: .now + .milliseconds(70))
+            app: .init(pid: pid, app: front.localizedName ?? "", bundle: front.bundleIdentifier),
+            deadline: .now + .milliseconds(70))
         let application = AXUIElementCreateApplication(pid)
         let keys = [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]
         guard let start = reader.attributes(application, keys + [kAXWindowsAttribute]),

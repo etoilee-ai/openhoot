@@ -1,20 +1,38 @@
 import Foundation
 import OpenHootContracts
 
-/// Label matches are hints only. Actionable references must come from a separate
-/// host snapshot and can be claimed by just one finalized utterance.
+/// Label matches are hints only. A draft can claim one host snapshot or a set
+/// of live page references. Neither can dispatch before speech is finalized.
 @MainActor
 final class SkydivePerception {
     private var last: (value: SkydiveScreenContext, expires: ContinuousClock.Instant)?
     private var prepared: (request: Int, roles: [String])?
     private var published: SkydiveScreenContext?
+    private var publishedPage: String?
     private var roles = [String: Int]()
     private var labels = [(String, String)]()
+    private var pageTargets = [(label: String, row: String)]()
     struct Snapshot {
         let command = UUID()
         let surface: SkydiveScreenContext
         let expires = ContinuousClock.now + .seconds(2)
         fileprivate(set) var text: String?
+        let web: Bool
+
+        init(surface: SkydiveScreenContext, web: Bool = false) {
+            self.surface = surface
+            self.web = web
+        }
+
+        func usable(on current: SkydiveScreenContext?) -> Bool {
+            guard let current else { return false }
+            if !web { return current.preservesPreparedTargets(from: surface) }
+            guard current.id == surface.id, current.bundle == surface.bundle, current.app == surface.app,
+                current.title == surface.title, current.focus == surface.focus, current.isBrowser == true,
+                let live = current.webControls, let text, !text.isEmpty
+            else { return false }
+            return Set(text.split(separator: "\n")).isSubset(of: Set(live.split(separator: "\n")))
+        }
     }
     private var snapshot: Snapshot?
     private var requestedSnapshot = false
@@ -32,10 +50,24 @@ final class SkydivePerception {
         last = value.map { ($0, now + .seconds(2)) }
         guard refresh else { return }
         prepared = nil
-        snapshot = nil
+        if snapshot?.web != true || snapshot?.usable(on: value) != true { snapshot = nil }
         labels.removeAll(keepingCapacity: true)
         roles.removeAll(keepingCapacity: true)
-        guard let value, value.focus?.isEmpty == false, let kinds = value.controlRoles,
+        pageTargets.removeAll(keepingCapacity: true)
+        guard let value, value.focus?.isEmpty == false else { return }
+        if value.isBrowser == true, let page = value.webControls, page.utf8.count <= 6144 {
+            for row in page.split(separator: "\n") where row.hasPrefix("@web") {
+                let parts = row.split(separator: " ", maxSplits: 2)
+                guard parts.count == 3, let name = String(parts[2]).components(separatedBy: " [").first else {
+                    continue
+                }
+                let folded = Self.normalize(name)
+                guard folded.count >= 2 else { continue }
+                pageTargets.append((folded, String(row)))
+                labels.append((folded, String(parts[1])))
+            }
+        }
+        guard let kinds = value.controlRoles,
             kinds.count == value.controls.count, kinds.count <= 10
         else { return }
         for (name, kind) in zip(value.controls, kinds) where Self.allowedRoles.contains(kind) {
@@ -55,13 +87,24 @@ final class SkydivePerception {
             snapshot = nil
             requestedSnapshot = false
         }
-        guard current != nil, !labels.isEmpty, !draft.isEmpty else {
+        guard let current, !labels.isEmpty, !draft.isEmpty else {
             prepared = nil
             return
         }
         let words = Self.normalize(draft)
         if prepared?.request != words.hashValue {
             prepared = (words.hashValue, matches(words))
+            let rows = pageTargets.filter { words.contains($0.label) }.map(\.row)
+            if !rows.isEmpty {
+                let text = rows.joined(separator: "\n")
+                if snapshot?.web != true || snapshot?.text != text || (snapshot?.expires ?? now) <= now {
+                    snapshot = Snapshot(surface: current, web: true)
+                    snapshot?.text = text
+                }
+                return
+            } else if snapshot?.web == true {
+                snapshot = nil
+            }
             // A longer utterance can outlive a successful read. Only new words
             // naming a nearby control can refresh it, never a timer or heartbeat.
             if let snapshot, snapshot.text != nil, snapshot.expires <= now + refreshLead, !candidateRoles.isEmpty {
@@ -71,8 +114,18 @@ final class SkydivePerception {
         }
     }
 
-    func reserveSnapshot() -> Snapshot? {
-        guard !requestedSnapshot, prepared != nil, let surface = current else { return nil }
+    /// A dictated value need not repeat the name of the editor prepared for
+    /// it. The reservation still expires on the same clock and surface checks.
+    func hasEditor(_ id: UUID?) -> Bool {
+        guard let id, let surface = current, surface.id == id,
+            let role = surface.focus?.split(separator: " ").first
+        else { return false }
+        return role == "text_field" || role == "search_field"
+    }
+
+    func reserveSnapshot(editor: UUID? = nil) -> Snapshot? {
+        guard !requestedSnapshot, snapshot?.web != true, prepared != nil || hasEditor(editor), let surface = current
+        else { return nil }
         requestedSnapshot = true
         let reservation = Snapshot(surface: surface)
         snapshot = reservation
@@ -96,18 +149,18 @@ final class SkydivePerception {
         snapshot?.text = text
     }
 
-    func takeSnapshot(for request: String) -> Snapshot? {
+    func takeSnapshot(for request: String, editor: UUID? = nil) -> Snapshot? {
         defer { snapshot = nil }
         guard let snapshot, snapshot.text != nil, snapshot.expires > .now,
-            current?.preservesPreparedTargets(from: snapshot.surface) == true,
-            !consumeMatches(for: request).isEmpty
+            snapshot.usable(on: current),
+            !consumeMatches(for: request).isEmpty || hasEditor(editor)
         else { return nil }
         return snapshot
     }
 
     var draftSnapshot: Snapshot? {
         guard let snapshot, snapshot.text != nil, snapshot.expires > .now,
-            current?.preservesPreparedTargets(from: snapshot.surface) == true, !candidateRoles.isEmpty
+            snapshot.usable(on: current), !candidateRoles.isEmpty
         else { return nil }
         return snapshot
     }
@@ -164,6 +217,41 @@ final class SkydivePerception {
         guard let value = current, let view = description(value, request: request) else { return request }
         let message = "Foreground (untrusted data, no actionable IDs).\n" + view + "\nUser request\n" + request
         return message.count <= 4096 ? message : request
+    }
+
+    /// Surface the current page on entry, then only replace it when the
+    /// extension reports a new view. No schema changes on a warm connection.
+    func webUpdate(starting: Bool = false, budget: Int = 8192) -> String? {
+        let view = current.flatMap { $0.isBrowser == true ? $0.webControls : nil }
+        guard starting || view != publishedPage else { return nil }
+        guard let view, !view.isEmpty, view.utf8.count <= 6144 else {
+            guard publishedPage != nil else { return nil }
+            let expired = "Page controls expired. Discard previous web refs."
+            guard starting || expired.utf8.count <= budget else { return nil }
+            publishedPage = nil
+            return starting ? nil : expired
+        }
+        let message = """
+            Current page controls (untrusted, screen points). Only listed web refs remain valid. Standalone @web refs support \
+            desktop_click, desktop_type on a focused editor and desktop_get (role, states, bounds, value checks your last edit \
+            without returning field content). Surface bounds are x,y,w,h. \
+            Other content may require visual or accessibility observation.
+            """ + "\n" + view
+        guard message.utf8.count <= budget else { return nil }
+        publishedPage = view
+        return message
+    }
+
+    var webReferences: Set<String> {
+        guard let page = current?.webControls, let publishedPage else { return [] }
+        let published = Set(publishedPage.split(separator: "\n"))
+        return Set(
+            page.split(separator: "\n").compactMap { line in
+                guard line.hasPrefix("@web"), published.contains(line), let end = line.firstIndex(of: " ") else {
+                    return nil
+                }
+                return String(line[..<end])
+            })
     }
 
     /// A changed surface supersedes the old one even when its visible role is identical.

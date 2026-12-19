@@ -41,10 +41,15 @@ struct SkydiveProgress {
     /// The original press may have had an effect even on an incomplete path.
     /// Repacking paths or changing duration must not authorize a replay.
     private var protectedPaths = Set<[[Double]]>()
+    private var protectedClicks = Set<[Double]>()
     /// Snapshot references change on each read. Keep a separate insertion
     /// fingerprint for the focused editor across receipt reconciliation.
     private var protectedInsertion: (context: UUID, fingerprint: Int)?
     var readOnly: Bool { unresolved != nil }
+    var needsGestureCheck: Bool {
+        if case .releasedGesture = unresolved { return true }
+        return false
+    }
     var needsTextConfirmation: Bool {
         if case .typing = unresolved { return true }
         return false
@@ -94,6 +99,7 @@ struct SkydiveProgress {
         recentViews = ViewHistory()
         layout = nil
         unsupported.removeAll()
+        refusedKeys = nil
         inspectionFocus = nil
         reviewPending = false
         missingAction = nil
@@ -374,6 +380,9 @@ struct SkydiveProgress {
                 }
                 dispatched.append(action.target)
                 if dispatched.count > 8 { dispatched.removeFirst() }
+                if action.target == "desktop_type" || action.target == "desktop_set_value" {
+                    refusedKeys = nil
+                }
                 unsupported.removeAll()
                 missingAction = nil
                 unfinishedInsertion = false
@@ -396,6 +405,14 @@ struct SkydiveProgress {
         }
         switch result {
         case .retryableObservation(let reason) where !Self.isRead(action):
+            if !pendingCorrection, action.target == "desktop_press", result.keyFocusRefused,
+                let inputFocus, inputFocus == context?.id, let data = action.arguments,
+                let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let key = Self.keyName(fields)
+            {
+                if refusedKeys?.scope != inputFocus { refusedKeys = (inputFocus, []) }
+                refusedKeys?.keys.insert(key)
+            }
             // Hover can change the surface even when mouse down was refused.
             if action.target == "desktop_click", reason.hasPrefix("TARGET_OCCLUDED ") {
                 needsObservation = true
@@ -420,6 +437,20 @@ struct SkydiveProgress {
             // A partial batch may have stopped at a different operation than the planner expected.
             needsObservation = batch?["status"] as? String != "dispatched"
             if needsObservation { missingAction = .unobserved }
+            if batch?["status"] as? String == "partial", let total = batch?["total"] as? Int,
+                let rows = batch?["results"] as? [[Any]], let steps = Self.batchSteps(action, total: total),
+                rows.count <= total
+            {
+                // "completed" includes refused steps. Only matching dispatch
+                // receipts can protect a pointer step against regrouped replay.
+                for (index, row) in rows.enumerated() {
+                    guard row.count >= 3, row[0] as? Int == index, let name = row[1] as? String,
+                        name == steps[index]["command"] as? String, let delivery = row[2] as? String,
+                        delivery == "delivered_verified" || delivery == "delivered_unverified"
+                    else { break }
+                    _ = protectPointer(steps[index])
+                }
+            }
             unobservedInput = (batch?["controls"] as? String)?.isEmpty != false
         case .partialGesture(let completed, let started, let total):
             unresolved = .unknown
@@ -427,10 +458,21 @@ struct SkydiveProgress {
             if action.target == "desktop_drag", let inputFocus, inputFocus == context?.id, context?.focus != nil,
                 let data = action.arguments,
                 let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let paths = SkydiveDragPaths(fields), total == paths.points.count, (0..<total).contains(completed),
+                let paths = Self.dragPaths(fields), total == paths.count, (0..<total).contains(completed),
                 (1...total).contains(started), started == completed || started == completed + 1
             {
-                protectedPaths.formUnion(paths.points.prefix(started))
+                protectedPaths.formUnion(paths.prefix(started))
+                unresolved = .releasedGesture(inputFocus)
+                missingAction = .unobserved
+            }
+        case .interruptedBatch(let completed, let total):
+            unresolved = .unknown
+            unobservedInput = true
+            if let inputFocus, inputFocus == context?.id, context?.focus != nil,
+                let steps = Self.batchSteps(action, total: total), steps.indices.contains(completed),
+                steps[completed]["command"] as? String == "drag",
+                steps[...completed].allSatisfy({ protectPointer($0) })
+            {
                 unresolved = .releasedGesture(inputFocus)
                 missingAction = .unobserved
             }
@@ -473,6 +515,36 @@ struct SkydiveProgress {
     }
     private var pendingControl: ControlAttempt?
     private var unsupported = Set<ControlAttempt>()
+
+    // A new click receipt or a different spelling of the target doesn't establish
+    // keyboard focus. A new editor, edit or instruction can change the evidence.
+    private var refusedKeys: (scope: UUID, keys: Set<String>)?
+
+    private static func keyName(_ fields: [String: Any]) -> String? {
+        guard let combo = fields["combo"] as? String else { return nil }
+        let key = combo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return key == "enter" ? "return" : key
+    }
+
+    /// Normalize named keys only in the replay signature. Preserve character
+    /// case and modifier chords, as well as the exact event sent to the app.
+    private static func normalizeKey(_ fields: inout [String: Any]) {
+        guard let key = keyName(fields), key.count > 1, !key.contains("+") else { return }
+        fields["combo"] = key
+    }
+
+    private func repeatsRefusedKey(_ name: String, fields: [String: Any], context: UUID?) -> Bool {
+        guard let refusedKeys, refusedKeys.scope == context else { return false }
+        func refused(_ args: [String: Any]) -> Bool {
+            Self.keyName(args).map(refusedKeys.keys.contains) == true
+        }
+        if name == "desktop_press" { return refused(fields) }
+        guard name == "desktop_batch", let steps = fields["commands_json"] as? [[String: Any]] else { return false }
+        return steps.contains { step in
+            guard step["command"] as? String == "press", let args = step["args"] as? [String: Any] else { return false }
+            return refused(args)
+        }
+    }
 
     private func inputSignature(_ name: String, fields: [String: Any]) -> Int {
         func stable(_ input: [String: Any]) -> [String: Any] {
@@ -521,6 +593,50 @@ struct SkydiveProgress {
         }
     }
 
+    private static func dragPaths(_ fields: [String: Any]) -> [[[Double]]]? {
+        if let paths = SkydiveDragPaths(fields) { return paths.points }
+        guard let start = SkydiveEvidence.point(fields["from_xy"]),
+            let end = SkydiveEvidence.point(fields["to_xy"]), start != end
+        else { return nil }
+        return [[start, end]]
+    }
+
+    private static func batchSteps(_ action: SkydiveAction, total: Int) -> [[String: Any]]? {
+        guard action.target == "desktop_batch", (1...64).contains(total),
+            let data = action.arguments,
+            let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let wire = fields["commands_json"] as? String,
+            let steps = try? JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [[String: Any]],
+            steps.count == total
+        else { return nil }
+        return steps
+    }
+
+    /// Only a locally released drag and a known pointer prefix can be
+    /// reconciled with one bound read. Never infer this from a text receipt.
+    private mutating func protectPointer(_ step: [String: Any]) -> Bool {
+        guard let args = step["args"] as? [String: Any] else { return false }
+        switch step["command"] as? String {
+        case "mouse-move", "hover": return SkydiveEvidence.point(args["xy"]) != nil
+        case "mouse-click":
+            guard let point = SkydiveEvidence.point(args["xy"]) else { return false }
+            protectedClicks.insert(point)
+        case "drag":
+            guard let paths = Self.dragPaths(args), paths.count == 1 else { return false }
+            protectedPaths.insert(paths[0])
+        default: return false
+        }
+        return true
+    }
+
+    private func repeatsPointer(_ command: String, _ fields: [String: Any]) -> Bool {
+        if command == "mouse-click", !protectedClicks.isEmpty, let point = SkydiveEvidence.point(fields["xy"]) {
+            return protectedClicks.contains(point)
+        }
+        guard command == "drag", !protectedPaths.isEmpty, let paths = Self.dragPaths(fields) else { return false }
+        return !protectedPaths.isDisjoint(with: paths)
+    }
+
     private static func focusTarget(_ action: SkydiveAction) -> String {
         let fields = action.arguments.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         return fields?["window_id"] as? String ?? ""
@@ -554,22 +670,33 @@ struct SkydiveProgress {
         pendingControl = nil
         if let bytes = action.arguments, var fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] {
             fields.removeValue(forKey: "timeout_ms")
-            if action.target == "desktop_drag", !protectedPaths.isEmpty, let paths = SkydiveDragPaths(fields),
-                !protectedPaths.isDisjoint(with: paths.points)
+            if action.target == "desktop_press" { Self.normalizeKey(&fields) }
+            if action.target == "desktop_drag" && repeatsPointer("drag", fields)
+                || action.target == "desktop_mouse_click" && repeatsPointer("mouse-click", fields)
             {
-                return "A path in this group already started. Inspect the result and act only on the remaining gap."
+                return "This pointer input already started. Inspect the result and act only on the remaining gap."
             }
             // Parse the native batch once for insertion protection and both replay keys.
             if action.target == "desktop_batch", let raw = fields["commands_json"] as? String,
                 var steps = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]]
             {
-                for i in steps.indices where steps[i]["command"] as? String == "wait" {
-                    if var args = steps[i]["args"] as? [String: Any] {
-                        args["timeout"] = nil
-                        steps[i]["args"] = args
+                for i in steps.indices {
+                    guard var args = steps[i]["args"] as? [String: Any] else { continue }
+                    if let command = steps[i]["command"] as? String, repeatsPointer(command, args) {
+                        return "Batch includes a previously started pointer input. Act only on the remaining gap."
                     }
+                    switch steps[i]["command"] as? String {
+                    case "wait": args["timeout"] = nil
+                    case "press": Self.normalizeKey(&args)
+                    default: continue
+                    }
+                    steps[i]["args"] = args
                 }
                 fields["commands_json"] = steps
+            }
+            if repeatsRefusedKey(action.target, fields: fields, context: context) {
+                return
+                    "Key not sent. Keyboard focus is still unverified. Reclicking or renaming this target cannot fix it. Check the current state and use a different control without duplicating any input."
             }
             if repeatsInsertion(action.target, fields: fields, context: context) {
                 return

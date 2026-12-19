@@ -61,7 +61,8 @@ struct SkydiveDialogue {
         let summary = ["", "—", "WAIT_FOR_SPEECH"].contains(answer) ? nil : Self.brief(answer, limit: 160)
         guard
             summary != nil || !names.isEmpty
-                || (answer == "WAIT_FOR_SPEECH" && !SkydiveContinuation.incomplete(speech))
+                || (answer == "WAIT_FOR_SPEECH"
+                    && (!SkydiveContinuation.incomplete(speech) || SkydiveContinuation.preparationCue(speech) != nil))
         else { return }
         if now >= workExpires { clear() }
         recent.append(

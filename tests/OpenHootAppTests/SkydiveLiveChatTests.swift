@@ -11,6 +11,26 @@ import Testing
 
 @MainActor
 struct SkydiveLiveChatTests {
+    @Test func extensionStatusUpdatesOnlyTheContextAndExcludesPageContents() {
+        let chat = SkydiveLiveChat()
+        let turn = SkydiveLiveTurn(chat: chat)
+        turn.observedApp("Browser", webStatus: "waiting")
+        turn.begin("desktop_click")
+        turn.updateBrowser(
+            .init(
+                id: UUID(), app: "Browser", focus: "group", isBrowser: true,
+                webControls: "Private", webStatus: "ready:4"))
+        #expect(chat.entries.count == 2)
+        #expect(chat.entries.first?.status?.contains("4") == true)
+        #expect(chat.entries.first?.outputSummary == chat.entries.first?.status)
+        #expect(chat.entries.last?.state == .running)
+        turn.observedApp("Browser", webStatus: "ready:Private")
+        #expect(chat.entries.last?.status == "Browser")
+        for code in ["WEB_STALE", "WEB_OCCLUDED", "WEB_TARGET", "WEB_TIMEOUT"] {
+            #expect(SkydiveToolDiagnostic.reason(code) != nil)
+        }
+    }
+
     @Test func decisionTimeIsSeparateFromTheObserverAndActualInput() {
         let chat = SkydiveLiveChat()
         let decision = UUID()
@@ -151,6 +171,16 @@ struct SkydiveLiveChatTests {
         #expect(chat.entries.dropLast().last?.status == L10n.text("失败", "Failed"))
     }
 
+    @Test func interruptedBatchShowsTheDispatchedPrefixWithoutClaimingSuccess() throws {
+        let turn = SkydiveLiveTurn(chat: SkydiveLiveChat())
+        turn.begin("desktop_batch")
+        let entry = try #require(turn.completeAction(.interruptedBatch(completed: 1, total: 3)))
+        #expect(entry.state == .dispatched)
+        #expect(entry.status?.contains("1/3") == true)
+        #expect(entry.outputSummary?.contains("1/3") == true)
+        #expect(entry.diagnostic != nil)
+    }
+
     @Test func contextAndReadOnlyBatchAreNeverReportedAsCompletedActions() {
         let chat = SkydiveLiveChat()
         let live = SkydiveLiveTurn(chat: chat)
@@ -256,7 +286,10 @@ struct SkydiveLiveChatTests {
         #expect(
             chat.entries.last?.diagnostic
                 == L10n.text("未能确认应用的键盘焦点，未发送按键。", "Couldn’t verify keyboard focus in the app. No keys were sent."))
-        let keyChecks = ["KEY_DISPATCH_BLOCKED", "KEY_TARGET_CHANGED", "KEY_DRAFT_UNREADABLE", "KEY_DRAFT_MISMATCH"]
+        let keyChecks = [
+            "KEY_DISPATCH_BLOCKED", "KEY_TARGET_CHANGED", "KEY_DRAFT_UNREADABLE", "KEY_DRAFT_MISMATCH",
+            "KEY_DRAFT_UNBOUND",
+        ]
         for code in keyChecks {
             live.begin("desktop_press")
             live.completeAction(.retryableObservation(code + " " + secret))

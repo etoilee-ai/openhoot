@@ -91,6 +91,32 @@ struct SkydiveChatHistoryTests {
         #expect(restored.last?.outputSummary == nil)
     }
 
+    @Test func directKeyboardReceiptsShowUnverifiedDispatchWithoutTheWindowID() throws {
+        let chat = SkydiveLiveChat()
+        chat.startArchive()
+        let turn = SkydiveLiveTurn(chat: chat)
+        let receipts = [
+            ("desktop_press", "Key dispatched to foreground window w-123. Effect unverified."),
+            ("desktop_type", "Text dispatched to focused editor in window w-123. Effect unverified."),
+            ("desktop_type", "Literal keyboard input dispatched to w-123. Effect unverified."),
+        ]
+        let unverified = L10n.text("效果待核实。", "Effect unverified.")
+        for (tool, receipt) in receipts {
+            turn.begin(tool)
+            let row = try #require(turn.completeAction(.delivered(receipt)))
+            #expect(row.state == .dispatched)
+            #expect(row.outputPreview == nil)
+            let summary = try #require(row.outputSummary)
+            #expect(summary.hasSuffix(unverified) && !summary.contains("w-123"))
+            #expect(summary.contains(tool == "desktop_press" ? L10n.text("按键", "Key") : L10n.text("文本", "Text")))
+        }
+        let archive = chat.finishArchive()
+        #expect(archive.map(\.outputSummary) == chat.entries.map(\.outputSummary))
+        let key = receipts[0].1
+        #expect(SkydiveToolOutput(.uncertain(key), tool: "desktop_press").preview == key)
+        #expect(SkydiveToolOutput(.delivered(key), tool: "desktop_type").preview == key)
+    }
+
     @Test func outputFilteringBoundsUntrustedTextWithoutSavingIt() throws {
         let chat = SkydiveLiveChat()
         let turn = SkydiveLiveTurn(chat: chat)

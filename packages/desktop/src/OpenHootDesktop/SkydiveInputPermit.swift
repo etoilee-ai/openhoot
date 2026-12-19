@@ -41,11 +41,15 @@ package final class SkydiveInputPermit {
         release?(speechBegan)
     }
 
-    /// A speech correction can retire this writer while its key-up receipt
-    /// is in flight. Only that receipt can transfer to the replacement.
+    /// A speech correction can retire this writer while a release receipt is
+    /// in flight. Only that receipt transfers, never permission to post input.
+    func canReportRelease(to current: SkydiveInputPermit) -> Bool {
+        speechSuccessor === current
+    }
+
     func acceptsKeyRelease(current: SkydiveInputPermit, isCurrent: Bool, speechBegan: Bool) -> Bool {
         if self === current { return isCurrent && (allowsInput || (speechBegan && pending != nil)) }
-        return speechBegan && speechSuccessor === current
+        return speechBegan && canReportRelease(to: current)
     }
 
     /// There is one foreground writer. Observations never wait on speech.

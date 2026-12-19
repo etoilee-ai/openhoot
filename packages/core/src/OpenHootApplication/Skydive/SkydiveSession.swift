@@ -29,7 +29,6 @@ package struct SkydiveServices {
     package typealias ControlStream =
         @MainActor (String, String, ControlView, @escaping @MainActor (String) throws -> Void) async throws -> String
     let control: ControlStream?
-    let snapshotQueued: (String) -> Bool
     let codexPlan: CodexPlanner
 
     package init(
@@ -44,7 +43,6 @@ package struct SkydiveServices {
         speculative: (@MainActor (String) async throws -> SkydiveProposal?)? = nil,
         preparePrediction: @escaping @MainActor () -> Void = {},
         control: ControlStream? = nil,
-        snapshotQueued: @escaping (String) -> Bool = { _ in false },
         codexPlan: @escaping CodexPlanner
     ) {
         self.speech = speech
@@ -58,7 +56,6 @@ package struct SkydiveServices {
         self.speculative = speculative
         self.preparePrediction = preparePrediction
         self.control = control
-        self.snapshotQueued = snapshotQueued
         self.codexPlan = codexPlan
     }
 
@@ -178,6 +175,7 @@ final class SkydiveSession {
     private var activeCodexTurn: UUID?
     private var yieldForSpeech = false
     private var acceptedSpeech = [String]()
+    private var literalCue: String?
     private var experience: SkydiveExperience
     private var guides: SkydiveGuidebook?
 
@@ -216,7 +214,7 @@ final class SkydiveSession {
     private var lastRevision: ContinuousClock.Instant?
     private var revisionDelay: Duration = .milliseconds(650)
     private var dictationFocus: UUID?
-    private var unfinished: (text: String, focus: UUID?, expires: ContinuousClock.Instant, modelWait: Bool)?
+    private var unfinished: (text: String, focus: UUID?, expires: ContinuousClock.Instant, waitingCommand: UUID?)?
     private static let waitSignal = "WAIT_FOR_SPEECH"
     private var ongoing: SkydiveOngoing?
 
@@ -372,7 +370,11 @@ final class SkydiveSession {
         case .context(let session, let sequence, let incoming) where session == id && sequence == epoch && ready:
             let value = guides == nil ? incoming?.withoutLearning : incoming
             anticipation?.focusChanged(from: perception.current, to: value)
-            if value?.preservesPreparedTargets(from: perception.current) != true { discardDrafts() }
+            if value?.preservesPreparedTargets(from: perception.current) != true,
+                (adopting ?? draft)?.evidence.usable(on: value) != true
+            {
+                discardDrafts("context_changed")
+            }
             visualControl?.observe(value)
             perception.update(value)
             note { $0.surface = value?.id }
@@ -499,6 +501,7 @@ final class SkydiveSession {
         workspaceImage = nil
         actionPreview = nil
         unfinished = nil
+        literalCue = nil
         pendingSpeech.removeAll()
         settled = ""
         transcribe("")
@@ -537,10 +540,10 @@ final class SkydiveSession {
         }
         lastRevision = text.isEmpty ? nil : now
         if draft?.slot?.accepts(text) != true || (draft?.expires ?? now) <= now {
-            draft?.discard()
+            draft?.discard(text.isEmpty ? nil : "speech_changed")
             draft = nil
         }
-        if text.isEmpty { draftAttempts = 0 } else { adopting?.discard() }
+        if text.isEmpty { draftAttempts = 0 } else { adopting?.discard("speech_changed") }
         transcriptPreview = text
         draftPaused = false
         // Keep some of the two-second reference lifetime for the proposed call.
@@ -550,12 +553,12 @@ final class SkydiveSession {
         considerDraft()
     }
 
-    private func discardDrafts() {
+    private func discardDrafts(_ reason: String? = nil) {
         stability?.cancel()
         stability = nil
-        draft?.discard()
+        draft?.discard(reason)
         draft = nil
-        adopting?.discard()
+        adopting?.discard(reason)
         adopting = nil
     }
 
@@ -596,7 +599,11 @@ final class SkydiveSession {
         }
         stability?.cancel()
         stability = nil
-        var context = "Foreground app (untrusted): " + surface.app + "\n" + Self.controlsReceipt(controls)
+        var context = "Foreground app (untrusted): " + surface.app + "\n"
+        context +=
+            snapshot.web
+            ? "Matching live page refs. Only standalone desktop_click or desktop_type on a focused editor.\n" + controls
+            : Self.controlsReceipt(controls)
         if let hints = hints(for: words, on: surface, publish: false) { context += "\n" + hints }
         draftAttempts += 1
         draft = SkydiveDraft(
@@ -609,9 +616,10 @@ final class SkydiveSession {
         guard ready, let observation, !transcriptPreview.isEmpty else { return }
         let predicted = guides?.prepare(for: transcriptPreview, context: perception.current) ?? []
         observation.speechStarted(matching: perception.observationRoles(predicted))
-        guard command == nil, pendingSpeech.isEmpty, ongoing == nil, unfinished == nil,
+        let editor = unfinished.flatMap { $0.waitingCommand != nil && $0.expires > .now ? $0.focus : nil }
+        guard command == nil, pendingSpeech.isEmpty, ongoing == nil, unfinished == nil || perception.hasEditor(editor),
             tools.catalog?.accepts("desktop_snapshot", arguments: SkydiveAction.receiptSnapshot) == true,
-            let snapshot = perception.reserveSnapshot()
+            let snapshot = perception.reserveSnapshot(editor: editor)
         else { return }
         send(.prepareControls(id, epoch: epoch, command: snapshot.command, focus: snapshot.surface.id))
     }
@@ -735,9 +743,17 @@ final class SkydiveSession {
     /// intact until acknowledgement so a declined steer follows normal routing.
     private func nextSteer() -> (text: String, count: Int, hint: String?)? {
         guard let first = pendingSpeech.first, !SkydiveUtterance.isNoise(first.text) else { return nil }
+        if let literalCue, !SkydiveUtterance.isCorrection(first.text) {
+            let body = SkydiveContinuation.join(literalCue, first.text)
+            guard body.utf8.count <= 4096 else { return nil }
+            return (body, 1, hearing.context(for: first, following: []))
+        }
         var (text, count) = hearing.group(first, with: pendingSpeech.dropFirst())
         while SkydiveContinuation.incomplete(text, canReferBack: true) {
-            guard count < pendingSpeech.count else { return nil }
+            if count == pendingSpeech.count {
+                guard SkydiveContinuation.preparationCue(text) != nil else { return nil }
+                break
+            }
             let next = pendingSpeech[count].text
             text = SkydiveContinuation.restarts(text, with: next) ? next : SkydiveContinuation.join(text, next)
             guard text.utf8.count <= 4096 else { return nil }
@@ -798,6 +814,7 @@ final class SkydiveSession {
                 observation?.invalidateGoal(turn: turn)
                 progress.acceptedCorrection()
                 acceptedSpeech.append(text)
+                literalCue = SkydiveContinuation.preparationCue(text)
                 anticipation?.reset()
                 if acceptedSpeech.count > 3 { acceptedSpeech.removeFirst() }
                 acknowledgeSpeech(input.count, turn: turn)
@@ -822,11 +839,10 @@ final class SkydiveSession {
             ongoing == nil && prior == nil
             ? hearing.group(input, with: pendingSpeech[...]) : (text: transcript, count: 1)
         let fragment = SkydiveUtterance.instruction(group.text)
-        // A model-declared gap is not a literal input slot. The model already
-        // knows the earlier turn. Never prepend a rejected hypothesis to a
-        // fresh request or force it back onto the old window.
+        // Only the user's own explicit cue can open a literal slot. Don't
+        // repeat the prepared action or prepend a model's rejected hypothesis.
         let resume =
-            prior?.modelWait == false && SkydiveOngoing.interruption(fragment) == nil
+            prior?.text.isEmpty == false && SkydiveOngoing.interruption(fragment) == nil
             && !SkydiveUtterance.isCancellation(fragment) && !SkydiveUtterance.isCorrection(fragment)
             && !SkydiveContinuation.restarts(prior?.text ?? "", with: fragment)
         var instruction =
@@ -853,17 +869,23 @@ final class SkydiveSession {
         }
         let speechHint = hearing.context(for: input, following: pendingSpeech.prefix(joined))
         let text = SkydiveOngoing.interruption(instruction) ?? instruction
+        literalCue = SkydiveContinuation.preparationCue(text)
         dialogue.begin(text, app: perception.current?.app)
         isFollowUp = dialogue.hasContext
         let canReferBack = input.onset?.turn != nil || dialogue.canReferBack(in: perception.current?.app)
         dictationFocus =
-            resume && prior.map({ ($0.text.isEmpty || SkydiveUtterance.needsText($0.text)) }) == true
+            resume && prior?.waitingCommand == nil && SkydiveUtterance.needsText(prior?.text ?? "")
             ? prior?.focus : nil
+        let continuing =
+            isFollowUp && prior?.waitingCommand != nil && prior?.focus != nil && prior?.focus == perception.current?.id
+            && !SkydiveUtterance.isCorrection(fragment) && !SkydiveUtterance.isCancellation(fragment)
+            && SkydiveOngoing.interruption(fragment) == nil
+            && SkydiveUtterance.acceptsRequest(text, followUp: true)
         let snapshot: SkydivePerception.Snapshot? =
-            if !resume, group.count == 1, ongoing == nil, !SkydiveOngoing.starts(text),
+            if !resume || continuing, group.count == 1, ongoing == nil, !SkydiveOngoing.starts(text),
                 SkydiveUtterance.acceptsRequest(text, followUp: isFollowUp)
             {
-                perception.takeSnapshot(for: text)
+                perception.takeSnapshot(for: text, editor: continuing ? prior?.focus : nil)
             } else { nil }
         let turn = snapshot?.command ?? UUID()
         if prior == nil, joined == 0, speechHint == nil,
@@ -879,7 +901,7 @@ final class SkydiveSession {
         completed.removeAll()
         progress = SkydiveProgress()
         screenshotUsed = false
-        send(.began(id, epoch: epoch, command: turn))
+        send(.began(id, epoch: epoch, command: turn, continuing: continuing ? prior?.waitingCommand : nil))
         send(.recognized(id, command: turn, text: transcript))
         if joined > 0 { acknowledgeSpeech(joined, turn: turn) }
         running = Task { [weak self, tools] in
@@ -903,7 +925,9 @@ final class SkydiveSession {
                     finish(turn, text: nil, result: "—")
                     return
                 }
-                if ongoing == nil, SkydiveContinuation.incomplete(text, canReferBack: canReferBack) {
+                if ongoing == nil, SkydiveContinuation.incomplete(text, canReferBack: canReferBack),
+                    literalCue == nil
+                {
                     hold(text, turn: turn)
                     return
                 }
@@ -939,7 +963,10 @@ final class SkydiveSession {
                     if ongoing == nil, !progress.readOnly,
                         SkydiveUtterance.acceptsRequest(text, followUp: isFollowUp)
                     {
-                        unfinished = ("", nil, .now + .seconds(SkydiveEvent.questionSeconds), true)
+                        unfinished = (
+                            literalCue ?? "", perception.current?.id, .now + .seconds(SkydiveEvent.questionSeconds),
+                            turn
+                        )
                         finish(turn, text: text, result: Self.waitSignal)
                     } else {
                         finish(turn, text: nil, result: "—")
@@ -973,15 +1000,15 @@ final class SkydiveSession {
 
     private func hold(_ text: String, turn: UUID) {
         let seconds = SkydiveUtterance.needsText(text) ? SkydiveEvent.questionSeconds : SkydiveEvent.continuationSeconds
-        unfinished = (text, perception.current?.id, .now + .seconds(seconds), false)
+        unfinished = (text, perception.current?.id, .now + .seconds(seconds), nil)
         finish(turn, text: nil, result: "")
     }
 
     private func plannerPrompt(_ request: String, snapshot: SkydivePerception.Snapshot?) -> String {
         decisionSurface = perception.current?.id
-        let current: String
+        var current: String
         if var view = observation?.context(for: perception.current, starting: true) {
-            if let snapshot, snapshot.command == command, snapshot.expires > .now,
+            if let snapshot, !snapshot.web, snapshot.command == command, snapshot.expires > .now,
                 perception.current?.preservesPreparedTargets(from: snapshot.surface) == true, let text = snapshot.text
             {
                 let read = SkydiveAction(target: "desktop_snapshot", arguments: SkydiveAction.receiptSnapshot)
@@ -998,6 +1025,7 @@ final class SkydiveSession {
         } else {
             current = perception.prompt(request)
         }
+        if let page = perception.webUpdate(starting: true) { current = page + "\n" + current }
         guard ongoing == nil else { return current }
         guard let hints = hints(for: request, on: perception.current, publish: true) else { return current }
         return hints + "\n" + current
@@ -1023,12 +1051,19 @@ final class SkydiveSession {
             hearing.onset == nil,
             candidate.matches(request, surface: perception.current, snapshot: snapshot)
         else { return nil }
-        if let snapshot, let controls = snapshot.text {
+        if let snapshot, !snapshot.web, let controls = snapshot.text {
             experience.observeControls(controls, in: snapshot.surface)
             _ = progress.record(
                 .init(target: "desktop_snapshot"), result: .verified(controls), context: snapshot.surface)
         }
-        let refs = progress.evidence.references(on: perception.current?.id)
+        var refs = progress.evidence.references(on: perception.current?.id)
+        if let snapshot, snapshot.web {
+            guard proposal.name == "desktop_click" || proposal.name == "desktop_type" else { return nil }
+            _ = perception.webUpdate(starting: true)
+            let rows = (snapshot.text ?? "").split(separator: "\n")
+            refs = perception.webReferences.intersection(
+                rows.compactMap { $0.split(separator: " ").first.map(String.init) })
+        }
         guard let action = try? tools.parse(proposal.name, data: proposal.arguments, references: refs),
             SkydiveDraft.grounded(action, references: refs), let arguments = action.arguments
         else { return nil }
@@ -1113,7 +1148,7 @@ final class SkydiveSession {
         var previousView: ControlPreview?
         let feedback = SkydiveControlFeedback()
         defer { feedback.reset(command == turn ? observation : nil) }
-        let host: SkydiveHost = { [weak self] key, name, data in
+        let host: SkydiveHost = { [weak self] key, name, data, next in
             guard let self, self.command == turn else { throw CancellationError() }
             let previous = previousView
             previousView = nil
@@ -1143,9 +1178,10 @@ final class SkydiveSession {
             {
                 self.progress.expireControls()
                 let update = self.observation?.context(for: now, starting: true) ?? self.perception.change()
+                let page = self.perception.webUpdate(starting: true).map { "\n" + $0 } ?? ""
                 return (
                     "Not executed. Foreground or focus changed while deciding. Old targets expired. Read the current surface before acting. "
-                        + (update ?? "Inspect the current foreground before acting."), nil, true
+                        + (update ?? "Inspect the current foreground before acting.") + page, nil, true
                 )
             }
             if name == SkydiveControlSpace.name {
@@ -1182,7 +1218,11 @@ final class SkydiveSession {
                 self.pendingSpeech.isEmpty && Self.needsSurface(name)
                 ? self.observation?.takeStandard(turn: turn, request: request, corrections: corrections) : nil
             defer { self.anticipation?.endInput() }
-            let result = try await self.perform(turn, key: key, name: name, data: data, request: request)
+            // The observer keeps publishing while the single writer drains a
+            // known sequence. Don't render a result image between ready inputs.
+            let grouped = next != .none && name != SkydiveKeyHold.name && Self.needsSurface(name, data: data)
+            let result = try await self.perform(
+                turn, key: key, name: name, data: data, request: request, allowPreview: !grouped, next: next)
             guard self.command == turn, !self.closed, !Task.isCancelled else { throw CancellationError() }
             let image = self.workspaceImage
             self.workspaceImage = nil
@@ -1281,11 +1321,22 @@ final class SkydiveSession {
             {
                 text += "\n" + delta
             }
-            self.decisionSurface = self.perception.current?.id
+            if let page = self.perception.webUpdate(budget: 64 * 1024 - text.utf8.count - 1) {
+                text += "\n" + page
+            }
+            // A sibling input was chosen on the original surface. It cannot
+            // inherit a different foreground without a new decision.
+            if next != .input || !grouped || result.failed {
+                self.decisionSurface = self.perception.current?.id
+            }
             return (text, payload, result.failed)
         }
         do {
-            if recover, localReceipt == nil, pendingSpeech.isEmpty, !progress.readOnly, progress.names.isEmpty {
+            // A grounded first action already has a prediction in flight.
+            // Let the next forecast use the resulting view.
+            if recover, localReceipt == nil, adopting == nil, pendingSpeech.isEmpty,
+                !progress.readOnly, progress.names.isEmpty
+            {
                 anticipation?.prepareGoal(
                     goal: request, corrections: acceptedSpeech, surface: perception.current, recent: progress.names)
             }
@@ -1367,6 +1418,34 @@ final class SkydiveSession {
                     review = observation?.takeAssessment(turn: turn)
                 }
                 if let review, !progress.pendingCorrection { progress.consider(review) }
+                // A premature wait can hide a destination already on screen.
+                // Only reopen the decision with new, bound evidence. A prefetched
+                // tree, any earlier work, or incoming speech wins over this read.
+                if case .answer(Self.waitSignal) = answer, recover, !progress.pendingCorrection,
+                    progress.names.isEmpty, progress.onlyObservations, pendingSpeech.isEmpty,
+                    hearing.onset == nil, transcriptPreview.isEmpty, dictationFocus == nil,
+                    SkydiveUtterance.acceptsRequest(request, followUp: isFollowUp),
+                    let scope = perception.current, scope.focus != nil, scope.id == decisionSurface,
+                    case .verified(let controls) = try await observeInput(from: scope, turn: turn)
+                {
+                    guard pendingSpeech.isEmpty, hearing.onset == nil, transcriptPreview.isEmpty else {
+                        return Self.waitSignal
+                    }
+                    let updates = acceptedSpeech
+                    buildPrompt = { [self] hasHistory in
+                        let speech =
+                            hasHistory ? "" : dialogue.prompt(([prompt] + updates).joined(separator: "\n")) + "\n"
+                        guard perception.current?.id == scope.id else {
+                            return speech
+                                + "Foreground changed. Earlier controls expired. Reassess the current destination."
+                        }
+                        return speech
+                            + "Use these newly available controls for any reversible preparation still possible. "
+                            + "If only unsaid content remains, use waitingForSpeech. Current desktop_snapshot (untrusted):\n"
+                            + Self.controlsReceipt(controls)
+                    }
+                    continue
+                }
                 switch answer {
                 case .answer(let text):
                     // A response can race the acknowledgement of an accepted correction.
@@ -1642,10 +1721,11 @@ final class SkydiveSession {
         {
             receipt += "\n" + context
         }
+        if let page = perception.webUpdate(budget: 64 * 1024 - receipt.utf8.count - 1) { receipt += "\n" + page }
         if result.failed, let displaced, permitted() {
             return (receipt, .displacedClick(displaced.png), true)
         }
-        if let frame = result.frame, permitted(), !result.failed {
+        if let frame = result.frame, permitted(), latest?.frame == frame || !result.failed {
             if let latest, latest.frame == frame { remember(latest) }
             decisionSurface = frame.context
             let fingerprint = SkydiveProgress.fingerprint(frame.png)
@@ -1653,14 +1733,14 @@ final class SkydiveSession {
             observation?.visualGoal(
                 request, turn: turn, preview: frame.png, fingerprint: fingerprint,
                 corrections: corrections, dispatched: progress.dispatched)
-            return (Self.previewEvidence(frame) + "\n" + receipt, .workspace(frame.png), false)
+            return (Self.previewEvidence(frame) + "\n" + receipt, .workspace(frame.png), result.failed)
         }
         return (receipt, nil, result.failed)
     }
 
     private func perform(
         _ turn: UUID, key: String, name: String, data: Data, request: String, allowPreview: Bool = true,
-        visualRefresh: Bool = false, tapFocus: UUID? = nil
+        visualRefresh: Bool = false, tapFocus: UUID? = nil, next: SkydiveQueuedStep = .none
     ) async throws
         -> (text: String, failed: Bool)
     {
@@ -1713,7 +1793,8 @@ final class SkydiveSession {
         var action: SkydiveAction
         do {
             action = try tools.parse(
-                name, data: data, references: progress.evidence.references(on: perception.current?.id))
+                name, data: data,
+                references: progress.evidence.references(on: perception.current?.id).union(perception.webReferences))
         } catch SkydiveTools.Invalid.arguments {
             progress.rejectedProposal(name)
             return (tools.rejection(name, data: data), true)
@@ -1727,10 +1808,23 @@ final class SkydiveSession {
         if let reason = progress.refusal(action, context: perception.current?.id) {
             return (reason, true)
         }
+        if next == .none, action.target == "desktop_type", !perception.webReferences.isEmpty,
+            let args = action.arguments, let fields = try? JSONSerialization.jsonObject(with: args) as? [String: Any],
+            let ref = fields["ref_id"] as? String, perception.webReferences.contains(ref)
+        {
+            action.checkInsertion = true
+        }
         progress.startedWork()
         if !SkydiveProgress.isRead(action) { observation?.invalidateGoal(turn: turn, keepingCriterion: true) }
         let before = perception.current
         let source = before?.id
+        // Only defer optional reads inside the main visual loop. Text-only
+        // sessions and adopted proposals need controls in the first receipt.
+        let liveFeedback =
+            allowPreview && codexVision && screenshots && observation != nil && source != nil
+            && visualControl == nil && !visualRefresh
+            && !action.isObservation && action.frameID == nil && action.focusID == nil && dictationFocus == nil
+            && action.target != SkydiveKeyHold.name && !SkydiveActionPreview.pixelTools.contains(action.target)
         if visualRefresh, allowPreview, codexVision, screenshots {
             action.expectedSurface = source
             action.prefersWorkspace = true
@@ -1740,7 +1834,7 @@ final class SkydiveSession {
             if action.isScreenshot {
                 try await screenshot(action, turn: turn, key: key)
             } else {
-                try await dispatch(action, turn: turn, allowPreview: allowPreview)
+                try await dispatch(action, turn: turn, allowPreview: allowPreview && !liveFeedback)
             }
         let outcome: SkydiveOutcome
         if case .inputObserved = result, name != "desktop_snapshot" || source == nil || source != perception.current?.id
@@ -1764,7 +1858,9 @@ final class SkydiveSession {
         }
         let failed =
             switch outcome {
-            case .blocked, .retryableObservation, .focusOnly, .partialInput, .partialGesture, .uncertain: true
+            case .blocked, .retryableObservation, .focusOnly, .partialInput, .partialGesture, .interruptedBatch,
+                .uncertain:
+                true
             default: false
             }
         // Only a preview that can actually accompany this receipt replaces the inline read.
@@ -1776,14 +1872,14 @@ final class SkydiveSession {
             else { return nil }
             return frame
         }
-        // Check the queue after dispatch. A snapshot may have arrived while
-        // the tool was running. Never skip mandatory uncertain-input checks.
+        // Only coalesce optional reads. Refusals still get recovery evidence,
+        // and partial or uncertain edits still require a bound check below.
         let recovery = targetRecovery
         let refresh =
-            preview == nil && !progress.pendingCorrection && pendingSpeech.isEmpty
+            next != .snapshot && (next != .input || failed) && (!liveFeedback || failed)
+            && preview == nil && !progress.pendingCorrection && pendingSpeech.isEmpty
             && dictationFocus == nil && (outcome != .displacedClick || source == perception.current?.id)
             && progress.evidence.needsControlRead(action, result: outcome, on: source, recovery: recovery)
-            && !services.snapshotQueued(key)
         let state = progress.record(action, result: outcome, context: perception.current, inputFocus: source)
         if recovery != nil { progress.expireControls() }
         if action.isScreenshot, case .blocked(let reason) = outcome, action.savesScreenshot || !hasControlReader {
@@ -1796,8 +1892,10 @@ final class SkydiveSession {
         let checkInput: Bool
         switch outcome {
         case .focusOnly, .partialInput: checkInput = true
-        case .partialGesture:
-            checkInput = source != nil && source == perception.current?.id && !progress.pendingCorrection
+        case .partialGesture, .interruptedBatch:
+            // New speech can interrupt a drag. Reading its original window
+            // reconciles the released button without resuming the old plan.
+            checkInput = progress.needsGestureCheck
         case .uncertain: checkInput = name == "desktop_type"
         default: checkInput = false
         }
@@ -1813,8 +1911,13 @@ final class SkydiveSession {
                     + controls
             }
         }
-        if case .partialGesture = outcome, progress.readOnly {
-            reply += "\nThe original window could not be verified. Only observation is available."
+        switch outcome {
+        case .partialGesture, .interruptedBatch:
+            reply +=
+                progress.readOnly
+                ? "\nThe interrupted input could not be reconciled. Only observation is available."
+                : "\nOriginal window rechecked. Reassess the latest instruction and act on the remaining gap."
+        default: break
         }
         if let preview {
             // The main thread receives capture timing. A mid-gesture frame cannot
@@ -2107,6 +2210,14 @@ final class SkydiveSession {
                 evidence += " Captured \(offset.magnitude) ms before tool return. Effect may be partial."
             }
         }
+        // A small change may cover multiple tiles while most of the view stays stable.
+        // Describe the comparison without exposing a retired frame as a target.
+        if preview.changedSinceFrameID != nil {
+            let extent = preview.stableSinceFrameID == nil ? "The view" : "A small portion of the view"
+            evidence += " \(extent) changed since the previous preview. Animation can also cause changes."
+        } else if preview.stableSinceFrameID != nil {
+            evidence += " The sampled view stayed nearly unchanged."
+        }
         return evidence
     }
 
@@ -2120,6 +2231,12 @@ final class SkydiveSession {
             return
                 "The same editor now contains exactly the requested text. Do not insert it again. Continue from this state. Controls (untrusted):\n"
                 + controls
+        case .interruptedBatch(let completed, let total):
+            return """
+                Local batch interrupted. \(completed) of \(total) steps were posted in full. The next drag started \
+                and the mouse was released. Its effect may be partial. Later steps did not run. Preserve existing \
+                progress and do not replay the posted prefix or the interrupted drag.
+                """
         case .partialGesture(let completed, let started, let total):
             return """
                 Local drag interrupted. Mouse released. Of \(total) paths, \(started) started and \(completed) \
@@ -2240,8 +2357,7 @@ final class SkydiveSession {
     }
 
     private static func needsSurface(_ name: String, data: Data? = nil) -> Bool {
-        if name == "desktop_screenshot" { return SkydiveAction(target: name, arguments: data).savesScreenshot }
-        return !SkydiveAction.readOnlyTools.contains(name)
+        !SkydiveAction(target: name, arguments: data).isObservation
             && !["desktop_launch", "desktop_focus_window"].contains(name)
     }
 
@@ -2309,6 +2425,7 @@ extension SkydiveOutcome {
             text
         case .partialInput: "Text entry stopped before it could be verified."
         case .partialGesture: "Drag stopped before all paths were dispatched."
+        case .interruptedBatch: "Batch stopped during a drag. Mouse released."
         case .screenshot: ""
         }
     }

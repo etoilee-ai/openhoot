@@ -11,15 +11,21 @@ struct SkydiveEvidence {
     private var lastRead: String?
     private var latestInput: String?
 
+    static func point(_ value: Any?) -> [Double]? {
+        guard let string = value as? String else { return nil }
+        let parts = string.split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 2, let x = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+            let y = Double(parts[1].trimmingCharacters(in: .whitespaces)), x.isFinite, y.isFinite
+        else { return nil }
+        return [x, y]
+    }
+
     /// Only normalize positions, never preserve a typed value or arbitrary batch payload.
     private static func inputGeometry(_ fields: [String: Any], image: Bool) -> String? {
         let space = image ? "previous image pixels" : "screen"
         func point(_ key: String) -> String? {
-            guard let string = fields[key] as? String else { return nil }
-            let parts = string.split(separator: ",", omittingEmptySubsequences: false)
-            guard parts.count == 2, let x = Double(parts[0].trimmingCharacters(in: .whitespaces)),
-                let y = Double(parts[1].trimmingCharacters(in: .whitespaces)),
-                let a = Int32(exactly: x.rounded()), let b = Int32(exactly: y.rounded())
+            guard let xy = Self.point(fields[key]),
+                let a = Int32(exactly: xy[0].rounded()), let b = Int32(exactly: xy[1].rounded())
             else { return nil }
             return "(\(a),\(b))"
         }
@@ -148,6 +154,9 @@ struct SkydiveEvidence {
             detail = text
         case .partialGesture(let completed, let started, let total):
             status = "interrupted, \(completed)/\(total) paths posted in full, \(started) started"
+            detail = ""
+        case .interruptedBatch(let completed, let total):
+            status = "interrupted, \(completed)/\(total) steps posted in full, next drag released mid-gesture"
             detail = ""
         case .partialInput(let confirmed, let requested):
             status =

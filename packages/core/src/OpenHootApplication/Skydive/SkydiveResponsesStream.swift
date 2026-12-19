@@ -8,8 +8,10 @@ extension SkydiveResponsesAgent {
         let id: String
         let name: String
         let arguments: Data
-        let standardSnapshot: Bool
         let progress: String?
+        let queuedStep: SkydiveQueuedStep
+
+        var isObservation: Bool { SkydiveAction(target: name, arguments: arguments).isObservation }
 
         init(_ item: Object, main: Bool) throws {
             guard let id = item["call_id"] as? String, !id.isEmpty,
@@ -29,11 +31,15 @@ extension SkydiveResponsesAgent {
                 progress = nil
                 arguments = Data(text.utf8)
             }
-            standardSnapshot =
-                name == "desktop_snapshot"
-                && args.keys.allSatisfy {
-                    $0 == "include_bounds" || $0 == "timeout_ms"
-                }
+            if name == "desktop_snapshot", args.keys.allSatisfy({ $0 == "include_bounds" || $0 == "timeout_ms" }) {
+                queuedStep = .snapshot
+            } else if args["frame_id"] == nil, name != SkydiveKeyHold.name, name != "desktop_snapshot",
+                name == "desktop_type" || SkydiveActionPreview.tools.contains(name)
+            {
+                queuedStep = .input
+            } else {
+                queuedStep = .none
+            }
         }
     }
 

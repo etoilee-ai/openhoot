@@ -115,6 +115,11 @@ struct SkydiveGesturePlayerTests {
         let paced = await SkydiveGesturePlayer.play(paths, durationMS: 1700, bounds: bounds, driver: sink.driver)
         #expect(paced == .delivered(16))
         #expect((Duration.milliseconds(1699)...Duration.milliseconds(1701)).contains(sink.time - explicit))
+        let automatic = sink.time
+        let bounded = await SkydiveGesturePlayer.play(
+            paths, durationMS: 1700, adaptive: true, bounds: bounds, driver: sink.driver)
+        #expect(bounded == .delivered(16))
+        #expect(sink.time - automatic < .milliseconds(400))
     }
 
     @Test func lateFramesDropInterpolationButKeepEveryVertexAndForegroundCheck() async {

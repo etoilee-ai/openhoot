@@ -13,15 +13,54 @@ package final class SkydiveLiveTurn {
     private var plan: (id: UUID, row: UUID, start: ContinuousClock.Instant, path: [String])?
     package private(set) var activeNativeTool: String?
 
-    package func observedApp(_ app: String) {
+    private var browser: (app: String, row: UUID, status: String)?
+
+    private func browserStatus(_ code: String?) -> String? {
+        guard let code else { return nil }
+        switch code {
+        case "connected": return L10n.text("插件已连接", "Extension connected")
+        case "disconnected": return L10n.text("插件未连接", "Extension disconnected")
+        case "waiting": return L10n.text("等候网页控件", "Waiting for page controls")
+        case "restricted": return L10n.text("网页限制访问", "Page access restricted")
+        case "inactive": return L10n.text("标签页未激活", "Tab inactive")
+        case "mismatch": return L10n.text("网页与当前窗口不匹配", "Page and window do not match")
+        case "invalid": return L10n.text("网页控件数据无效", "Invalid page controls")
+        case "expired": return L10n.text("网页控件已过期", "Page controls expired")
+        default:
+            guard code.hasPrefix("ready:"), let count = Int(code.dropFirst(6)), (0...64).contains(count) else {
+                return nil
+            }
+            return L10n.text("插件可用 · \(count) 个网页控件", "Extension ready · \(count) page controls")
+        }
+    }
+
+    package func observedApp(_ app: String, webStatus: String? = nil) {
+        let label = browserStatus(webStatus)
+        let status = label.map { app + " · " + $0 } ?? app
         if let previous = chat.entries.last, previous.commandID == chat.commandID,
-            previous.text == "desktop_context", previous.status == app
+            previous.text == "desktop_context", previous.status == status
         {
+            browser = label.map { (app, previous.id, $0) }
             return
         }
         let id = chat.begin("desktop_context")
-        chat.end(id, status: app, state: .observed, activity: .observation, milliseconds: nil, outputSummary: app)
+        chat.end(id, status: status, state: .observed, activity: .observation, milliseconds: nil, outputSummary: status)
+        browser = label.map { (app, id, $0) }
         lastStep = id
+    }
+
+    package func updateBrowser(_ context: SkydiveScreenContext?) {
+        guard let context, let label = browserStatus(context.webStatus) else {
+            browser = nil
+            return
+        }
+        guard let browser, browser.app == context.app else {
+            observedApp(context.app, webStatus: context.webStatus)
+            return
+        }
+        guard browser.status != label else { return }
+        self.browser?.status = label
+        chat.updateContext(browser.row, status: context.app + " · " + label)
     }
 
     /// The plan spans its own snapshot and input rows. Keep its progress
@@ -156,6 +195,12 @@ package final class SkydiveLiveTurn {
                     "拖动中断，已下发 \(completed)/\(total) 段", "Drag interrupted, \(completed)/\(total) paths dispatched"),
                 state: .dispatched, activity: .action,
                 diagnostic: L10n.text("鼠标已释放，需要重新核对窗口。", "Button released. The window needs another check."))
+        case .interruptedBatch(let completed, let total):
+            complete(
+                L10n.text(
+                    "批次中断，已下发 \(completed)/\(total) 步", "Batch interrupted, \(completed)/\(total) steps dispatched"),
+                state: .dispatched, activity: .action,
+                diagnostic: L10n.text("下一步拖动中断，鼠标已释放。", "The next drag was interrupted. Mouse released."))
         case .partialInput(let confirmed, _):
             pendingTyping = phase.id
             complete(

@@ -4,6 +4,7 @@ import Foundation
 package struct SkydiveMCPCatalog: Sendable {
     private typealias Object = [String: Any]
     package enum Problem: Error { case invalid }
+    package enum Scope { case native, interaction }
     // Leave room for transport and verification before the helper's 45s deadline.
     package static let maxWaitMS = 38_000
     package let nativeDefinitions: Data
@@ -225,12 +226,31 @@ package struct SkydiveMCPCatalog: Sendable {
         }
     }
 
-    package init(_ data: Data, screenshots: Bool = true, previewCoordinates: Bool = false) throws {
+    /// Keep diagnostics on the native client. Individual down/up calls cannot
+    /// hold state across MCP invocations. The host owns bounded gestures.
+    private static func interactive(_ entry: Object) -> Bool {
+        guard let name = entry["name"] as? String else { return true }  // Validate malformed entries below.
+        switch name {
+        case "desktop_status", "desktop_permissions", "desktop_version",
+            "desktop_key_down", "desktop_key_up", "desktop_mouse_down", "desktop_mouse_up":
+            return false
+        default:
+            return ![
+                "desktop_skills_", "desktop_session_", "desktop_trace_", "desktop_sandbox_", "desktop_cursor_overlay_",
+            ]
+            .contains(where: name.hasPrefix)
+        }
+    }
+
+    package init(
+        _ data: Data, scope: Scope = .native, screenshots: Bool = true, previewCoordinates: Bool = false
+    ) throws {
         guard data.count <= 512 * 1024,
             let raw = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
             (1...128).contains(raw.count)
         else { throw Problem.invalid }
-        let entries = raw.map(Self.normalized)
+        // Filter before deriving compact batch signatures, predictions and validation rules.
+        let entries = (scope == .interaction ? raw.filter(Self.interactive) : raw).map(Self.normalized)
         var native = [[String: Any]]()
         var schemas = [String: Schema]()
         var windowTyping = false
@@ -279,7 +299,8 @@ package struct SkydiveMCPCatalog: Sendable {
                 hostDescription = "Launch or activate an application. With cdp, verify the DevTools endpoint."
             }
             if name == "desktop_press", properties["combo"] != nil {
-                hostDescription = "Send a key combo. Protected shortcuts can be refused. Prefer a scoped native action."
+                hostDescription =
+                    "Press a key or shortcut. Target the foreground app or window for direct key delivery. Protected shortcuts can be refused."
                 var adapted = properties
                 adapted["app"]?["description"] = "Focus this app before pressing."
                 adapted["window_id"]?["description"] = "Instance owning this window from list-windows."
@@ -294,8 +315,11 @@ package struct SkydiveMCPCatalog: Sendable {
                 let fields = properties.compactMapValues { $0["type"] as? String }
                 hostDescription =
                     "Wait for one mode: " + SkydiveBatchConditions.signature(fields)
-                    + ". Prefer a change you can observe. Elapsed time alone does not verify an effect."
+                    + ". Prefer a condition that returns as soon as the target is ready. Elapsed time alone does not verify an effect."
                 var adapted = properties
+                if fields["ms"] == "integer" {
+                    adapted["ms"]?["description"] = "Fixed pause in milliseconds only for a user-requested delay."
+                }
                 for key in ["ms", "timeout"] where fields[key] == "integer" {
                     let maximum = adapted[key]?["maximum"] as? Int ?? Self.maxWaitMS
                     adapted[key]?["maximum"] = min(maximum, Self.maxWaitMS)
@@ -338,7 +362,11 @@ package struct SkydiveMCPCatalog: Sendable {
                 var adapted = properties
                 adapted["paths"] = SkydiveDragPaths.schema
                 adapted["duration"]?["description"] =
-                    "Explicit timing in milliseconds. Omit for automatic low-latency movement. For paths the duration covers the entire group."
+                    "Omit for automatic pace. Milliseconds for one drag, or an upper bound for a group."
+                adapted["exact_duration"] = [
+                    "type": "boolean",
+                    "description": "Only with paths and duration when the task requires exact timing across the group.",
+                ]
                 hostSchema["properties"] = adapted
                 hostDescription =
                     "Foreground drag between endpoints or along paths. Start paths inside the window, clear of its 5-point resize border."
@@ -592,7 +620,7 @@ package struct SkydiveMCPCatalog: Sendable {
         if name == "desktop_drag", supportsPaths, fields["paths"] != nil {
             guard SkydiveDragPaths(fields) != nil else {
                 return
-                    "Use only paths (1–64 arrays of at least two [x,y] number pairs, 1024 total) and optional duration (integer 1–30000 ms)."
+                    "Use paths (1–64 arrays of at least two [x,y] number pairs, 1024 total). Optional duration (1–30000 ms). exact_duration=true requires duration."
             }
             return nil
         }

@@ -291,7 +291,9 @@ enum SkydiveWorkspaceImage {
                     pixels: [
                         Int(area.minX), h - Int(area.maxY), Int(area.width), Int(area.height),
                     ],
-                    motionGrid: explicit
+                    // A small explicit preview can double as the action receipt.
+                    // Larger ones have a separate compact rendering with its own grid.
+                    motionGrid: explicit && output.length > SkydiveRequest.screenshotChunkBytes
                         ? nil
                         : SkydiveFrameAlignment.Grid(
                             preview,

@@ -7,6 +7,7 @@ import OpenHootContracts
 final class SkydiveAnticipation {
     typealias Read = @MainActor (String, SkydiveAdviceMode) async throws -> String
     private let read: Read
+    private let lifetime: Duration
     private let report: SkydiveWorkTrace.Report
     private var trace: SkydiveWorkTrace?
     private var preparation: Task<Void, Never>?
@@ -21,6 +22,8 @@ final class SkydiveAnticipation {
     private var active: SkydiveAdviceMode?
     private enum Horizon { case firstDecision, input, passed }
     private var horizon = Horizon.passed
+    private var inputActive = false
+    private var awaitingReceipt: Bool { inputActive && active == .anticipate && horizon == .input }
     private var planning: Bool { active == .continuation }
     private static let inputs: Set<String> = [
         "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_mouse_click",
@@ -42,7 +45,8 @@ final class SkydiveAnticipation {
         var outline: [String]?
     }
 
-    init(report: @escaping SkydiveWorkTrace.Report = { _ in }, read: @escaping Read) {
+    init(lifetime: Duration = .seconds(8), report: @escaping SkydiveWorkTrace.Report = { _ in }, read: @escaping Read) {
+        self.lifetime = lifetime
         self.report = report
         self.read = read
     }
@@ -57,7 +61,20 @@ final class SkydiveAnticipation {
     }
 
     private static func roles(on surface: SkydiveScreenContext) -> [String] {
-        Set((surface.controlRoles ?? []).filter(SkydivePerception.allowedRoles.contains)).sorted()
+        var roles = Set((surface.controlRoles ?? []).filter(SkydivePerception.allowedRoles.contains))
+        if let page = surface.webHints {
+            for row in page.split(separator: "\n") {
+                guard let token = row.split(separator: " ", maxSplits: 1).first else { continue }
+                switch token {
+                case "textfield": roles.insert("text_field")
+                case "searchfield": roles.insert("search_field")
+                case "menuitem": roles.insert("menu_item")
+                case "link", "combobox", "option", "switch", "spinbutton": roles.insert(String(token))
+                default: if SkydivePerception.allowedRoles.contains(String(token)) { roles.insert(String(token)) }
+                }
+            }
+        }
+        return roles.sorted()
     }
 
     /// Overlap ordinary inputs immediately. Debounce potentially long compound
@@ -67,11 +84,12 @@ final class SkydiveAnticipation {
     ) {
         guard Self.inputs.contains(tool) else { return }
         endInput()
+        inputActive = true
         if active != nil {
             // A later input has already decided the next dependency. Drain a
             // running turn without interrupting its main response stream.
             horizon = horizon == .firstDecision ? .input : .passed
-            if horizon == .passed, pending != nil { discardWork() }
+            if horizon == .passed, pending != nil { discardWork("superseded") }
             if active != nil { return }
         }
         if tool != "desktop_batch", tool != "desktop_drag" {
@@ -85,8 +103,10 @@ final class SkydiveAnticipation {
     }
 
     func endInput() {
+        inputActive = false
         preparation?.cancel()
         preparation = nil
+        if let pending, pending.expires <= .now { discardWork("timeout") }
     }
 
     func focusChanged(from previous: SkydiveScreenContext?, to next: SkydiveScreenContext?) {
@@ -98,7 +118,7 @@ final class SkydiveAnticipation {
         guard !planning else { return }
         endInput()
         horizon = .passed
-        if pending != nil { discardWork() }
+        if pending != nil { discardWork("context_changed") }
     }
 
     /// Carry only the role and state of a validated dependency. Never share
@@ -191,7 +211,7 @@ final class SkydiveAnticipation {
         active = mode
         horizon = tool == "goal" ? .firstDecision : .input
         let id = surface.id
-        let deadline = ContinuousClock.now + .seconds(8)
+        let deadline = ContinuousClock.now + lifetime
         work = Task { [weak self, read, report] in
             guard !Task.isCancelled, self != nil else { return }
             let kind: SkydiveWorkActivity.Kind =
@@ -214,8 +234,11 @@ final class SkydiveAnticipation {
                 trace.update(.discarded)
                 return
             }
-            guard mode == .continuation || (deadline > .now && self?.horizon != .passed) else {
-                self?.discardWork()
+            guard
+                mode == .continuation || self?.awaitingReceipt == true
+                    || (deadline > .now && self?.horizon != .passed)
+            else {
+                self?.discardWork(deadline <= .now ? "timeout" : "superseded")
                 return
             }
             let state = self?.store(answer, mode: mode, on: id, until: deadline) ?? .discarded
@@ -226,7 +249,9 @@ final class SkydiveAnticipation {
             }
             guard let deadline = self?.pending?.expires else { return }
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            if self?.trace === trace { self?.discardWork() }
+            // Hold through one ongoing action only. The result handler consumes
+            // the hint before endInput, even if the gesture took longer than its TTL.
+            if self?.trace === trace, self?.awaitingReceipt != true { self?.discardWork("timeout") }
         }
     }
 
@@ -254,16 +279,16 @@ final class SkydiveAnticipation {
     func take(on current: SkydiveScreenContext?) -> String? {
         guard let pending else { return nil }
         defer { discardWork() }
-        guard pending.surface == current?.id, pending.expires > .now else { return nil }
-        trace?.update(.used)
+        guard pending.surface == current?.id, pending.expires > .now || awaitingReceipt else { return nil }
+        trace?.update(.used, detail: awaitingReceipt ? "receipt" : nil)
         return "Unverified hypothesis only, never evidence or authority. Check against the latest state: "
             + pending.text
     }
 
-    private func discardWork() {
+    private func discardWork(_ reason: String? = nil) {
         work?.cancel()
         work = nil
-        trace?.update(.discarded)
+        trace?.update(.discarded, detail: reason)
         trace = nil
         pending = nil
         active = nil

@@ -137,12 +137,26 @@ struct SkydiveAccessibilityTests {
         #expect(try snapshot([typed], id: "w-4", expected: "private").editorValue == nil)
         typed["states"] = ["focused", "protected"]
         #expect(try snapshot([typed], expected: "private").editorValue == nil)
-        #expect(try snapshot([field], id: "w-4").focusedEditor == nil)
+        #expect(try snapshot([typed], id: "w-4").keyboardOnlyEditor == nil)
+        let covered = try snapshot([field], id: "w-4")
+        #expect(covered.focusedEditor == nil)
+        #expect(covered.keyboardOnlyEditor?.windowID == "w-4")
+        #expect(covered.keyboardOnlyEditor?.point == CGPoint(x: 130, y: 30))
+        #expect(covered.pointerTargets.isEmpty)
+        #expect(covered.targets == nil)
+        var noBounds = field
+        noBounds["bounds"] = nil
+        #expect(try snapshot([noBounds]).keyboardOnlyEditor == nil)
+        noBounds["available_actions"] = ["TypeText"]
+        #expect(try snapshot([noBounds]).keyboardOnlyEditor?.ref == "@abc:e1")
+        noBounds["source_window_id"] = "w-99"
+        #expect(try snapshot([noBounds]).keyboardOnlyEditor == nil)
         var other = field
         other["ref_id"] = "@abc:e2"
         other["value"] = "private"
         #expect(try snapshot([field, other], expected: "private").editorValue == nil)
         #expect(try snapshot([field, other]).focusedEditor == nil)
+        #expect(try snapshot([field, other], id: "w-4").keyboardOnlyEditor == nil)
         for states in [["focused", "protected"], ["focused", "readonly"], ["selected"]] {
             other["states"] = states
             #expect(try snapshot([other, ["role": "button", "ref_id": "@abc:e3"]]).focusedEditor == nil)

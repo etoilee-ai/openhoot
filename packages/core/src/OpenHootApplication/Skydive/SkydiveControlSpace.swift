@@ -119,6 +119,7 @@ struct SkydiveControlSpace: Sendable {
         let finalizedRequest: String
         let laterInstructions: [String]
         var stage: String
+        var webContext: String?
         var evidence: String?
         var inputScope: String?
         var contentPixels: ContentPixels?
@@ -139,7 +140,12 @@ struct SkydiveControlSpace: Sendable {
         func encoded() throws -> String {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            let data = try encoder.encode(self)
+            var data = try encoder.encode(self)
+            if data.count > SkydiveRequest.maximumControlBriefBytes, webContext != nil {
+                var essential = self
+                essential.webContext = nil
+                data = try encoder.encode(essential)
+            }
             guard data.count <= SkydiveRequest.maximumControlBriefBytes else { throw InvalidCommand() }
             return String(decoding: data, as: UTF8.self)
         }

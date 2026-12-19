@@ -7,6 +7,7 @@
   },
   "scripts": {
     "dev": "exec bash scripts/dev.sh",
+    "skydive:chrome": "node scripts/skydive-chrome.mjs",
     "dev:onboarding": "exec bash scripts/dev.sh --onboarding",
     "dev:website": "pnpm --filter @openhoot/website dev",
     "build": "pnpm --filter @openhoot/desktop build && pnpm --filter @openhoot/website build",

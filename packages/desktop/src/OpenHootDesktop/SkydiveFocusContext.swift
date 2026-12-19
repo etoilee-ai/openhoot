@@ -34,6 +34,7 @@ package enum SkydiveFocusContext {
         var anchor: Anchor?
         var menuWindow: MenuWindow?
         var location: SkydiveLocation?
+        var webScope: SkydiveWebPage.Scope?
         var monitoredFieldHasText: Bool?
 
         var window: AXUIElement? { anchor?.window ?? menuWindow?.window }
@@ -100,7 +101,10 @@ package enum SkydiveFocusContext {
         await read(includeNearby: includeNearby, learning: learning, watching: nil)
     }
 
-    static func read(includeNearby: Bool, learning: Bool, watching: Anchor?, checkWindow: Bool = false) async -> Info? {
+    static func read(
+        includeNearby: Bool, learning: Bool, watching: Anchor?, checkWindow: Bool = false,
+        observingWeb: Bool = false
+    ) async -> Info? {
         guard !Task.isCancelled, let front = NSWorkspace.shared.frontmostApplication, front.isActive,
             !front.isTerminated, front.processIdentifier != getpid(),
             let name = front.localizedName ?? front.bundleIdentifier
@@ -111,7 +115,9 @@ package enum SkydiveFocusContext {
         guard !app.secure, AXIsProcessTrusted() else { return app }
         let reader = Reader(app: app, deadline: .now + .milliseconds(80))
         let job = Task.detached(priority: .userInitiated) {
-            reader.read(includeNearby: includeNearby, learning: learning, watching: watching, checkWindow: checkWindow)
+            reader.read(
+                includeNearby: includeNearby, learning: learning, watching: watching, checkWindow: checkWindow,
+                observingWeb: observingWeb)
         }
         let result = await withTaskCancellationHandler {
             await job.value
@@ -290,7 +296,7 @@ package enum SkydiveFocusContext {
 
         func read(
             includeNearby: Bool, learning: Bool = false, resampleFocus: Bool = true, watching: Anchor? = nil,
-            checkWindow: Bool = false
+            checkWindow: Bool = false, observingWeb: Bool = false
         )
             -> Info?
         {
@@ -312,7 +318,7 @@ package enum SkydiveFocusContext {
             guard let kind = role(focused) else { return app }
             guard !kind.secure else { return app.validated(front: app.pid, trusted: true, secureInput: true) }
             let fields = [kAXTitleAttribute, kAXDocumentAttribute]
-            let keysForWindow = learning ? fields + Self.locationFields : fields
+            let keysForWindow = learning || observingWeb ? fields + Self.locationFields : fields
             let metadata = attributes(
                 window, keysForWindow + (includeNearby ? [kAXPositionAttribute, kAXSizeAttribute] : []))
             let title = Info.windowTitle(metadata?[0] as? String, document: metadata?[1] as? String)
@@ -320,11 +326,17 @@ package enum SkydiveFocusContext {
             // Reserve time for revalidating the window, field and secure-input
             // state even when the final node exhausts its AX messaging timeout.
             let scan = Reader(app: app, deadline: deadline - .milliseconds(25))
-            let location =
-                learning
+            let document =
+                learning || observingWeb
                 ? scan.location(
-                    window: window, focused: focused, metadata: metadata.map { Array($0.prefix(keysForWindow.count)) })?
-                    .address : nil
+                    window: window, focused: focused, metadata: metadata.map { Array($0.prefix(keysForWindow.count)) })
+                : nil
+            let location = document?.address
+            let viewport =
+                observingWeb && location?.site != nil
+                ? document.flatMap {
+                    scan.attributes($0.root, [kAXPositionAttribute, kAXSizeAttribute]).flatMap(Self.rect)
+                } : nil
             let hasText: Bool?
             if learning, location != nil, !kind.hidden, ["text_field", "search_field"].contains(kind.kind),
                 watching == Anchor(window: window, field: focused)
@@ -343,7 +355,9 @@ package enum SkydiveFocusContext {
             // An intentional focus transfer can land during the tree scan.
             // Discard old labels and sample the new field within the original deadline.
             if !CFEqual(focused, current) {
-                guard resampleFocus, let fresh = read(includeNearby: false, learning: learning, resampleFocus: false),
+                guard resampleFocus,
+                    let fresh = read(
+                        includeNearby: false, learning: learning, resampleFocus: false, observingWeb: observingWeb),
                     let anchor = fresh.anchor, CFEqual(window, anchor.window)
                 else { return nil }
                 return fresh
@@ -356,7 +370,10 @@ package enum SkydiveFocusContext {
                 if result.controlRoles != nil { result.controlCenters = nearby.map(\.center) }
                 result.monitoredFieldHasText = !latest.hidden && latest.kind == kind.kind ? hasText : nil
                 result.anchor = Anchor(window: window, field: focused)
-                result.location = location
+                result.location = learning ? location : nil
+                if let viewport, let location, !location.chrome, let site = location.site {
+                    result.webScope = .init(pid: app.pid, navigation: site.navigation, viewport: viewport)
+                }
             }
             return result
         }

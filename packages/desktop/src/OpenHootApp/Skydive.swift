@@ -45,7 +45,7 @@ final class SkydiveRuntime {
         sharedFrame = nil
     }
 
-    func revoke(adopting command: UUID? = nil) {
+    func revoke(adopting command: UUID? = nil, pausing: UUID? = nil, continuing: UUID? = nil) {
         cancelVisual()
         sharedFrame = nil
         screenshotRequested = false
@@ -59,7 +59,7 @@ final class SkydiveRuntime {
         live = nil
         server.client.willCall = nil
         server.client.onPointer = nil
-        server.resetTurn(adopting: command)
+        server.resetTurn(adopting: command, pausing: pausing, continuing: continuing)
     }
 }
 
@@ -72,6 +72,9 @@ extension AppController {
         ) { [weak self] request in
             guard let self, skydiveRuntime.session == session, skydiveRuntime.epoch == epoch else { return }
             client.send(.skydive(request))
+            if skydiveRuntime.command != nil, case .context(_, _, let surface) = request {
+                skydiveRuntime.live?.updateBrowser(surface)
+            }
             if state.usesCodexObserver, skydiveRuntime.command == nil, case .context(_, _, let surface?) = request {
                 skydiveRuntime.server.primeAccessibility(for: surface)
             }
@@ -234,10 +237,9 @@ extension AppController {
             guard let self, skydiveRuntime.session == session,
                 model.skydive.canCancel || model.skydive.speaking != nil
             else { return false }
-            // An Esc sent to the controlled app is a desktop action. Only skip
-            // events attributable to our own MCP process tree, never a time window.
-            if let source = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID),
-                let pid = Int32(exactly: source), skydiveRuntime.server.client.generatedEscape(sourcePID: pid)
+            if let raw = event.cgEvent, let pid = Int32(exactly: raw.getIntegerValueField(.eventSourceUnixProcessID)),
+                skydiveRuntime.server.client.generatedEscape(
+                    sourcePID: pid, tag: raw.getIntegerValueField(.eventSourceUserData))
             {
                 return false
             }
@@ -531,7 +533,11 @@ extension AppController {
                     return
                 }
             }
-            if sharePreview, state.usesLiveWindow, action.acceptsPreview(result),
+            // Only a fully dispatched native batch is independent. Batches
+            // with reads, conditions or partial delivery retain their receipt.
+            let observedBatch =
+                action.target == "desktop_batch" && state.usesCodexObserver && runtime.server.nativeBatchDispatched
+            if !observedBatch, sharePreview, state.usesLiveWindow, action.acceptsPreview(result),
                 (action.target != "desktop_press" && action.target != SkydiveKeyHold.name) || origin != nil,
                 let source,
                 let preview = await runtime.server.actionPreview(
@@ -545,11 +551,15 @@ extension AppController {
             {
                 actionPreview = preview
             }
-            if actionPreview == nil, sharePreview, state.usesLiveWindow, state.usesCodexVision,
-                action.target != "desktop_snapshot", action.acceptsPreview(result),
+            if actionPreview == nil, !action.isObservation, action.planID == nil, action.continuousID == nil,
                 runtime.session == id, runtime.command == turn, state.activeCall == call, !Task.isCancelled
             {
-                runtime.server.live.prepareFeedback()
+                switch result {
+                case .verified, .delivered:
+                    if state.usesCodexObserver || sharePreview { runtime.server.live.prepareFeedback() }
+                default:
+                    if sharePreview, action.acceptsPreview(result) { runtime.server.live.prepareFeedback() }
+                }
             }
             finish(result)
         }
@@ -748,11 +758,12 @@ extension AppController {
         case .speechMissed(let id, let epoch) where id == runtime.session && epoch == runtime.epoch:
             runtime.audioMonitor.receivedSpeechEvent()
             state.speechMissed()
-        case .began(let id, let epoch, let command) where id == runtime.session && epoch == runtime.epoch:
+        case .began(let id, let epoch, let command, let continuing)
+        where id == runtime.session && epoch == runtime.epoch:
             if runtime.command != nil { state.interrupt(.superseded) }
             if state.restoringSpeech { skydiveAudioResumed(id, epoch: epoch) }
             let prefetch = runtime.prefetch
-            runtime.revoke(adopting: state.usesCodexObserver ? command : nil)
+            runtime.revoke(adopting: state.usesCodexObserver ? command : nil, continuing: continuing)
             state.resetStatus()
             runtime.command = command
             runtime.server.live.commandActive = true
@@ -767,7 +778,7 @@ extension AppController {
         case .recognized(let id, let command, let text) where id == runtime.session && command == runtime.command:
             state.associateSpeech(text)
             if let context = runtime.server.live.current {
-                runtime.live?.observedApp(context.app)
+                runtime.live?.observedApp(context.app, webStatus: context.webStatus)
             }
         case .inference(let id, let command, let model) where id == runtime.session && command == runtime.command:
             state.showInference(model)
@@ -787,7 +798,7 @@ extension AppController {
             let notice = L10n.text("等你继续说…", "Listening for more…")
             state.chat.waitingForSpeech(notice)
             runtime.live?.finish("")
-            runtime.revoke()
+            runtime.revoke(pausing: message == true ? command : nil)
             state.phase = .listening
             let seconds = message == true ? SkydiveEvent.questionSeconds : SkydiveEvent.continuationSeconds
             state.showQuestion(notice, seconds: seconds)

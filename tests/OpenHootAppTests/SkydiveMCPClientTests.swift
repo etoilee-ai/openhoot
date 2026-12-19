@@ -6,6 +6,36 @@ import Testing
 @testable import OpenHootDesktop
 
 struct SkydiveMCPClientTests {
+    @MainActor @Test func editorPauseRetainsOnlyTheSameUnchangedDestinationWithoutExtendingTheClick() {
+        let window = SkydiveLiveFrames.Window(pid: 42, id: 38, bounds: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let click = SkydiveWindowTyping(window: window, clicked: .now)
+        let command = UUID()
+        let focus = UUID()
+        let pause = SkydiveWindowTyping.Pause(click: click, command: command, context: focus, revision: 3)
+        #expect(pause.resume(command, context: focus, revision: 3)?.clicked == click.clicked)
+        #expect(pause.resume(nil, context: focus, revision: 3) == nil)
+        #expect(pause.resume(UUID(), context: focus, revision: 3) == nil)
+        #expect(pause.resume(command, context: UUID(), revision: 3) == nil)
+        #expect(pause.resume(command, context: focus, revision: 4) == nil)
+    }
+
+    @MainActor @Test func aRejectedRetargetCannotAuthorizeTypingAtThePreviousClick() {
+        let host = SkydiveLiveFrames.Window(pid: 42, id: 38, bounds: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let target = SkydiveWindowTyping(window: host, clicked: .now)
+        let type = SkydiveAction(target: "desktop_type")
+        for name in ["desktop_mouse_click", "desktop_click", "desktop_focus_window", "desktop_batch"] {
+            var click: SkydiveWindowTyping? = target
+            #expect(SkydiveWindowTyping.take(&click, for: .init(target: name)) == nil)
+            #expect(SkydiveWindowTyping.take(&click, for: type) == nil)
+        }
+        var click: SkydiveWindowTyping? = target
+        for name in ["desktop_snapshot", "desktop_screenshot", "desktop_find"] {
+            #expect(SkydiveWindowTyping.take(&click, for: .init(target: name)) == nil)
+        }
+        #expect(SkydiveWindowTyping.take(&click, for: type)?.window == host)
+        #expect(SkydiveWindowTyping.take(&click, for: type) == nil)
+    }
+
     @MainActor @Test func speechParksInputAndRevokesOnlyTheOldWriter() async {
         let server = SkydiveDesktopServer()
         let original = server.input
@@ -74,10 +104,13 @@ struct SkydiveMCPClientTests {
         #expect(owned(32, server: 30))
     }
 
-    @MainActor @Test func aClientWithoutLiveServersNeverInterceptsEscape() {
+    @MainActor @Test func aClientWithoutLiveServersOnlyRecognizesItsOwnTaggedEscape() {
         let client = SkydiveMCPClient()
         #expect(!client.generatedEscape(sourcePID: 0))
         #expect(!client.generatedEscape(sourcePID: ProcessInfo.processInfo.processIdentifier))
+        #expect(client.generatedEscape(sourcePID: getpid(), tag: SkydiveWindowKey.escapeTag))
+        #expect(!client.generatedEscape(sourcePID: 0, tag: SkydiveWindowKey.escapeTag))
+        #expect(!client.generatedEscape(sourcePID: getpid() + 1, tag: SkydiveWindowKey.escapeTag))
     }
 
     @MainActor @Test func ongoingWorkStaysOnReferencesWithinTheForegroundWindow() {

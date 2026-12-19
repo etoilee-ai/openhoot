@@ -5,9 +5,10 @@ import Foundation
 package struct SkydiveDragPaths: Sendable {
     package let points: [[[Double]]]
     package let durationMS: Int?
+    package let adaptive: Bool
 
     package init?(_ fields: [String: Any]) {
-        guard Set(fields.keys).isSubset(of: ["paths", "duration"]),
+        guard Set(fields.keys).isSubset(of: ["paths", "duration", "exact_duration"]),
             let raw = fields["paths"] as? [[[NSNumber]]], (1...64).contains(raw.count)
         else { return nil }
         var count = 0
@@ -30,6 +31,14 @@ package struct SkydiveDragPaths: Sendable {
         } else {
             durationMS = nil
         }
+        if let flag = fields["exact_duration"] {
+            guard let flag = flag as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+                !flag.boolValue || durationMS != nil
+            else { return nil }
+            adaptive = raw.count > 1 && !flag.boolValue
+        } else {
+            adaptive = raw.count > 1
+        }
         points = raw.map { $0.map { $0.map(\.doubleValue) } }
     }
 
@@ -41,7 +50,7 @@ package struct SkydiveDragPaths: Sendable {
         return [
             "type": "array", "minItems": 1, "maxItems": 64, "items": path,
             "description":
-                "Ordered pointer paths. Each sequence of [x,y] points is one continuous button press through all points, then release. At most 1024 points total. Optional duration is total milliseconds for the entire group, including travel between paths. Exclusive with endpoint arguments.",
+                "Ordered drags, one press through each sequence of [x,y] points. Up to 1024 points total. Automatic pacing. Exclusive with endpoint arguments.",
         ]
     }
 }

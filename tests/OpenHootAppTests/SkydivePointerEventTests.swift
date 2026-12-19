@@ -9,6 +9,13 @@ struct SkydivePointerEventTests {
         Data(#"{"ok":true,"command":"test","data":\#(payload)}"#.utf8)
     }
 
+    private func keyReceipt(_ command: String, delivery: String = "delivered_unverified") -> Data {
+        Data(
+            """
+            {"ok":true,"command":"\(command)","data":{"combo":"private","disposition":{"delivery":"\(delivery)"}}}
+            """.utf8)
+    }
+
     @Test func translatesWindowCoordinatesAndInvalidatesMovedWindows() {
         let targets = SkydivePointerTargets()
         var events = [SkydivePointerEvent]()
@@ -130,7 +137,7 @@ struct SkydivePointerEventTests {
         targets.onPointer = { events.append($0) }
         func send(_ name: String, _ args: String) {
             targets.begin(name, arguments: Data(args.utf8))
-            targets.finish(name, result: reply("{}"), home: nil)
+            targets.finish(name, result: name == "desktop_press" ? keyReceipt("press") : reply("{}"), home: nil)
         }
         send("desktop_mouse_move", #"{"xy":"-25,40"}"#)
         send("desktop_mouse_wheel", #"{"x":1,"y":2,"dy":10}"#)
@@ -156,6 +163,38 @@ struct SkydivePointerEventTests {
         #expect(clicks == [1, 2, 3, 2])
     }
 
+    @Test func keyFeedbackRequiresOneMatchingDeliveryReceipt() {
+        let targets = SkydivePointerTargets()
+        var events = [SkydivePointerEvent]()
+        targets.onPointer = { events.append($0) }
+        let args = Data(#"{"combo":"Return"}"#.utf8)
+        let success = keyReceipt("press", delivery: "delivered_verified")
+        let failures: [Data?] = [
+            nil, Data(), Data(#"{"ok":false,"command":"press","error":{"code":"ACTION_FAILED"}}"#.utf8),
+            Data(#"{"ok":true,"command":"press","data":{}}"#.utf8),
+            keyReceipt("press", delivery: "not_delivered"), keyReceipt("press", delivery: "unknown"),
+            keyReceipt("key-down"),
+        ]
+        for result in failures {
+            targets.begin("desktop_press", arguments: args)
+            targets.finish("desktop_press", result: result, home: nil)
+            targets.finish("desktop_press", result: success, home: nil)
+        }
+        targets.begin("desktop_press", arguments: args)
+        targets.reset()
+        targets.finish("desktop_press", result: success, home: nil)
+        targets.begin("desktop_press", arguments: args)
+        targets.close()
+        targets.finish("desktop_press", result: success, home: nil)
+        targets.begin("desktop_press", arguments: args)
+        targets.finish("desktop_key_down", result: keyReceipt("key-down"), home: nil)
+        targets.begin("desktop_press", arguments: args)
+        #expect(events.isEmpty)
+        targets.finish("desktop_press", result: success, home: nil)
+        targets.finish("desktop_press", result: success, home: nil)
+        #expect(events.map(\.keys) == [["↩"]])
+    }
+
     @Test func keyboardHintsShowEveryDiscreteKeyButNeverEchoFreeText() throws {
         let targets = SkydivePointerTargets()
         var events = [SkydivePointerEvent]()
@@ -163,7 +202,7 @@ struct SkydivePointerEventTests {
         func press(_ combo: String) throws -> [String] {
             let args = try JSONEncoder().encode(["combo": combo, "text": "private draft"])
             targets.begin("desktop_press", arguments: args)
-            targets.finish("desktop_press", result: nil, home: nil)
+            targets.finish("desktop_press", result: keyReceipt("press"), home: nil)
             let event = try #require(events.last)
             #expect(event.kind == .key && !event.held)
             return event.keys
@@ -213,11 +252,18 @@ struct SkydivePointerEventTests {
         #expect(targets.nativePointerVisible)
         targets.begin("desktop_snapshot", arguments: Data())
         #expect(events.last?.kind == .hidden)
+        targets.finish("desktop_snapshot", result: nil, home: nil)
         targets.begin("desktop_press", arguments: Data(#"{"combo":"3"}"#.utf8))
+        #expect(events.last?.kind == .hidden)
+        targets.finish("desktop_press", result: keyReceipt("press"), home: nil)
         #expect(events.last?.keys == ["3"])
         targets.begin("desktop_key_down", arguments: Data(#"{"key":"lctrl"}"#.utf8))
+        #expect(events.last?.keys == ["3"])
+        targets.finish("desktop_key_down", result: keyReceipt("key-down"), home: nil)
         #expect(events.last?.keys == ["L⌃"])
         targets.begin("desktop_key_up", arguments: Data(#"{"key":"alt"}"#.utf8))
+        #expect(events.last?.keys == ["L⌃"])
+        targets.finish("desktop_key_up", result: keyReceipt("key_up"), home: nil)
         #expect(events.last?.keys == ["⌥"])
         toggle(false, rendered: false)
         targets.begin("desktop_snapshot", arguments: Data())

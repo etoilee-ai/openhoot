@@ -109,6 +109,35 @@ final class SkydiveAnticipationTests: XCTestCase {
         XCTAssertEqual(tools, ["goal", "desktop_type", "desktop_scroll"])
     }
 
+    func testRunningActionCanUseItsOwnForecastAfterExpiryButCannotCarryItIntoTheNextAction() async throws {
+        let page = SkydiveScreenContext(
+            id: UUID(), app: "Browser", focus: "group", isBrowser: true,
+            webControls: "@web0123456789abcdef:e1 button Private [xy 12,33]\n"
+                + "@web0123456789abcdef:e2 link Next [xy 20,50]")
+        var events = [SkydiveWorkActivity]()
+        let read: SkydiveAnticipation.Read = { input, _ in
+            XCTAssertFalse(input.contains("Private") || input.contains("@web") || input.contains("12,33"))
+            XCTAssertTrue(input.contains("button") && input.contains("link"))
+            return #"{"description":"Check selection"}"#
+        }
+        let hints = SkydiveAnticipation(lifetime: .zero, report: { events.append($0) }, read: read)
+        defer { hints.reset() }
+        for use in [true, false] {
+            events.removeAll()
+            hints.prepareGoal(goal: "Select", corrections: [], surface: page, recent: [])
+            hints.prepare(tool: "desktop_drag", goal: "Select", corrections: [], surface: page, recent: [])
+            try await until { events.last?.state == .ready }
+            if use {
+                XCTAssertNotNil(hints.take(on: page))
+                XCTAssertEqual(events.last?.detail, "receipt")
+            }
+            hints.endInput()
+            XCTAssertNil(hints.take(on: page))
+            XCTAssertEqual(events.last?.state, use ? .used : .discarded)
+            hints.reset()
+        }
+    }
+
     func testLateSingleInputHintDrainsWithoutInterruptingTheReadOnlyThread() async throws {
         let scene = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
         var waiting: CheckedContinuation<String, Never>?

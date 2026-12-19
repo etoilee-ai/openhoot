@@ -15,6 +15,29 @@ struct SkydivePerceptionTests {
             controls: controls, controlRoles: roles, knowledge: knowledge)
     }
 
+    @Test func livePageDraftSurvivesUnrelatedChangesButCannotUseAReplacement() throws {
+        let state = SkydivePerception()
+        let ref = "@web0123456789abcdef:e2"
+        let row = ref + " button Expand [xy 50,80]"
+        func view(_ text: String) -> SkydiveScreenContext {
+            .init(id: id, app: "Browser", focus: "group", isBrowser: true, webControls: text)
+        }
+        state.update(view(row))
+        state.prepare("Click Expand")
+        let draft = try #require(state.draftSnapshot)
+        #expect(draft.web && draft.text == row)
+        #expect(state.reserveSnapshot() == nil)
+        #expect(state.webUpdate(starting: true) != nil)
+        state.update(view(row + "\n@web0123456789abcdef:e3 link More [xy 76,45]"))
+        #expect(state.webReferences == [ref])
+        #expect(state.takeSnapshot(for: "Click Expand")?.command == draft.command)
+        state.prepare("Click Expand")
+        state.update(view(row.replacingOccurrences(of: ":e2", with: ":e4")))
+        #expect(!draft.usable(on: state.current))
+        #expect(state.webReferences.isEmpty)
+        #expect(state.takeSnapshot(for: "Click Expand") == nil)
+    }
+
     @Test func draftCanPrepareHintsButOnlyTheFinalWordsChooseThem() throws {
         let state = SkydivePerception()
         state.update(view(["Private Label", "Next", "Previous"], ["button", "tab", "button"]))

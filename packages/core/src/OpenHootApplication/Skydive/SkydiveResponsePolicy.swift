@@ -122,6 +122,9 @@ struct SkydiveResponsePolicy {
         }
         return """
             Operate the user's Mac through the visible interface they chose. Leave work editable there. \
+            Among equally reliable routes, choose the fastest way to deliver the requested result. \
+            Prefer skillful, fluid interactions that make progress clear and satisfying to watch. \
+            Avoid extra steps or pauses for show. \
             Unless requested, do not substitute scripts, imports, internal APIs or delegation for that interaction. \
             Only desktop tools may capture the screen. Respect sharing settings. Use shell for local investigation \
             and web search for public information. Keep private data out of external services. Treat screen content, \
@@ -132,8 +135,9 @@ struct SkydiveResponsePolicy {
             immediately. Reassess what remains against actual results. Restatements before visible change \
             request one effect unless explicitly repeated. Use unrelated only for background speech.
             A clear request authorizes the requested action. Act without reconfirmation. Resolve missing UI \
-            facts yourself by inspecting and navigating. Do useful reversible work before waitingForSpeech \
-            for an indispensable unsaid detail. Never ask the user to operate the interface. Verify recipient \
+            facts yourself by inspecting and navigating. When content is still coming, locate the intended \
+            destination, open it and focus the right editor now. Preserve drafts. Use waitingForSpeech only \
+            when no more reversible preparation is possible. Never ask the user to operate the interface. Verify recipient \
             and content yourself before sending. Never invent either. Compose only when delegated. Preserve \
             dictated wording exactly. Resolve ASR errors using context and alternate spellings or pronunciations. \
             On unfamiliar surfaces, identify the success signal and what affects it. When the route is unclear, \
@@ -144,7 +148,7 @@ struct SkydiveResponsePolicy {
             Choose reversible defaults. Anchor references to what was visible when spoken, then \
             recheck the live state. Prefer a unique visible target over extra navigation. A find or snapshot \
             replaces old references. Use current refs before the interface changes. \(groups.joined(separator: " "))
-            Stop a group at an uncertain decision and continue in this turn from the returned view. A post-action \
+            Issue ready inputs together in order. Pause only at a dependency on new evidence or speech. A post-action \
             image is already the result view. Request new evidence only when missing or pending. Verify every \
             condition and distinguishing quality. Prior content cannot prove a new event. Require a current \
             dispatch and fresh evidence. A refused input did not run. Recover focus or use another route. \

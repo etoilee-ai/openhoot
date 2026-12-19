@@ -49,6 +49,7 @@ final class SkydiveObservation {
     private var preparingRoles: [String]?
     private var surface: SkydiveScreenContext?
     private var surfaceCenters: [String?]?
+    private var pageHints: String?
     private var latestChange: UUID?
     /// A verified document crop can exist without a focused AX element.
     /// Keep its identity separate from eligibility for passive text reads.
@@ -173,6 +174,11 @@ final class SkydiveObservation {
         }
         let owner = value.map { PreviewOwner(id: $0.id, app: $0.app, bundle: $0.bundle) }
         surfaceCenters = latest == nil ? nil : value?.controlCenters
+        let hints = latest == nil ? nil : value?.webHints
+        // Movement alone is not a new set of controls. Use the freshest
+        // positions when the worker starts, without restarting a visual review.
+        let pageChanged = hints != pageHints && Self.pageLabels(hints) != Self.pageLabels(pageHints)
+        pageHints = hints
         // A changed workspace can invalidate an image without changing a single AX label.
         // Retire even in-flight verdicts and wake any waiter. Keep the criterion and
         // fingerprint so a duplicate preview cannot start another review.
@@ -186,7 +192,8 @@ final class SkydiveObservation {
         learningControls = value?.knowledge?.controls ?? []
         let expired = now >= freshUntil
         freshUntil = now + .seconds(2)
-        guard latest != surface || owner != previewOwner || (expired && owner != nil) else { return }
+        let changed = latest != surface || owner != previewOwner || (expired && owner != nil)
+        guard changed || pageChanged else { return }
         if owner != previewOwner || expired {
             cancelWatch()
             cancelReview()
@@ -194,8 +201,10 @@ final class SkydiveObservation {
         surface = latest
         previewOwner = owner
         revision = UUID()
-        expiry?.cancel()
-        expiry = nil
+        if changed {
+            expiry?.cancel()
+            expiry = nil
+        }
         surfaceTrace?.update(.discarded)
         surfaceTrace = nil
         preparingRoles = nil
@@ -203,16 +212,22 @@ final class SkydiveObservation {
         published = nil
         publishedCenters = nil
         // A queued or in-flight image must never be associated with a different surface.
-        goal = nil
+        if changed { goal = nil }
         scheduleSurface()
+    }
+
+    private static func pageLabels(_ hints: String?) -> [Substring]? {
+        hints?.split(separator: "\n").map { row in
+            row[..<(row.range(of: " [xy ", options: .backwards)?.lowerBound ?? row.endIndex)]
+        }
     }
 
     /// Advance a pending surface read without supplying any words to the observer.
     func speechStarted(matching roles: [String] = []) {
         // The desktop publishes focus before scanning controls. Let the first
         // labels arrive before starting an early surface read.
-        guard let surface, surface.controlRoles != nil || !surface.controls.isEmpty, freshUntil > .now,
-            interpreted != revision
+        guard let surface, surface.controlRoles != nil || !surface.controls.isEmpty || pageHints != nil,
+            freshUntil > .now, interpreted != revision
         else { return }
         let first = preparingRoles == nil
         preparingRoles = roles.filter { SkydivePerception.allowedRoles.contains($0) }
@@ -378,7 +393,7 @@ final class SkydiveObservation {
                 guard
                     let input = Self.observation(
                         current, summary: nil, preparing: preparingRoles,
-                        classifying: inventory, centers: surfaceCenters)
+                        classifying: inventory, centers: surfaceCenters, pageHints: pageHints)
                 else { return }
                 nextSurface = .now + minimumInterval
                 let trace = SkydiveWorkTrace(.surface, detail: current.app, report: report)
@@ -624,7 +639,7 @@ final class SkydiveObservation {
     /// This data can explain the current application. Only host tool results confer live action targets.
     private static func observation(
         _ current: SkydiveScreenContext, summary: String?, preparing: [String]? = nil,
-        classifying: [SkydiveAffordance] = [], centers: [String?]? = nil
+        classifying: [SkydiveAffordance] = [], centers: [String?]? = nil, pageHints: String? = nil
     ) -> String? {
         var data: [String: Any] = ["app": current.app, "controls": current.controls]
         data["controlRoles"] = current.controlRoles
@@ -632,6 +647,7 @@ final class SkydiveObservation {
         data["window"] = current.title
         data["interpretation"] = summary
         data["candidateRoles"] = preparing
+        data["pageControlsScreenXY"] = pageHints
         if let centers, centers.count == current.controls.count { data["controlCentersScreenXY"] = centers }
         if !classifying.isEmpty { data["classify"] = classifying.map(\.label) }
         guard
@@ -639,8 +655,10 @@ final class SkydiveObservation {
                 withJSONObject: data, options: [.sortedKeys, .withoutEscapingSlashes])
         else { return nil }
         guard bytes.count <= 4096 else {
-            guard centers != nil else { return nil }
-            return observation(current, summary: summary, preparing: preparing, classifying: classifying)
+            guard centers != nil || pageHints != nil else { return nil }
+            return observation(
+                current, summary: summary, preparing: preparing, classifying: classifying,
+                pageHints: centers == nil ? nil : pageHints)
         }
         return String(decoding: bytes, as: UTF8.self)
     }

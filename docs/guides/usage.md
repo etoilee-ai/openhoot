@@ -58,6 +58,18 @@ Choose **Reasoning effort** before listening. The default is **None**. Depending
 
 ChatGPT can receive your request, app and control information, action summaries and tool results. These can include file contents, window labels, recognized text, screen coordinates, sampled colors and regions that changed during an action. Microphone audio and live video stay on your Mac. The **Screenshots & vision** settings below control whether Skydive can attach a cropped image.
 
+**Optional Chrome page controls for development builds**
+
+1. Run `pnpm dev` from the repository root. Once the app opens, run `pnpm skydive:chrome` in a second terminal to register its local connection with Chrome.
+2. In `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select [packages/desktop/chrome](../../packages/desktop/chrome). You can limit site access in Chrome.
+3. Start listening in Skydive and focus an HTTP or HTTPS page. If needed, click the OpenHoot extension icon to reconnect.
+
+The extension reads visible controls in the active top-level page. Skydive can share their labels, states and positions with the selected model. It matches the URL locally and excludes form values and private windows from this feed. Images follow your screenshot settings. Content inside a canvas still needs vision. Other apps and unsupported pages keep using the regular desktop tools.
+
+Expand the steps in Live Chat to see the Chrome connection and the number of available page controls. After updating an unpacked extension, reload it in `chrome://extensions` and refresh the page.
+
+To disconnect, remove **OpenHoot for Chrome** in Chrome. Its local registration file is `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/ai.openhoot.skydive.json`.
+
 Turn on **Enable Skydive Beta**. Listening starts only when you press **⌃⇧Space** or use **Start Listening**. Once you see **Listening**, try “Open the browser” or “Show me the buttons”. You can also combine steps such as “Open Notes, then click the New Note button”. Skydive can run several actions in sequence and check their results. The pointer animation marks the target. An action can bring another app to the front.
 
 Skydive can switch apps, click, type, send messages, capture screenshots and export event traces. macOS permissions still apply. Press **Esc** to cancel the current command and keep listening. Press the shortcut again to stop. Neither can undo work already delivered. Locking the Mac, sleeping or losing the helper connection stops listening.

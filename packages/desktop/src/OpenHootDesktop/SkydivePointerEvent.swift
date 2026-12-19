@@ -81,6 +81,7 @@ final class SkydivePointerTargets {
     private(set) var observation: Task<Void, Never>?
     private var inFlight = false
     private var pending: (kind: SkydivePointerEvent.Kind, ref: String, clicks: Int)?
+    private var pendingKey: (tool: String, event: SkydivePointerEvent)?
     private var destination: CGPoint?
 
     private func clearObservation() {
@@ -95,6 +96,7 @@ final class SkydivePointerTargets {
         points = targets
         windows.removeAll()
         inFlight = false
+        pendingKey = nil
         destination = nil
     }
 
@@ -106,12 +108,14 @@ final class SkydivePointerTargets {
 
     /// Called when the serialized MCP request starts, after queueing and before writing to stdin.
     func begin(_ name: String?, arguments: Data) {
+        pendingKey = nil
         guard let name, let onPointer else { return }
-        // The native cursor replaces only the mouse overlay. Key feedback is a separate panel.
+        // Keep only sanitized keycaps until this request has a delivery receipt.
+        // The native cursor replaces only the mouse overlay.
         if name == "desktop_press" || name == "desktop_key_down" || name == "desktop_key_up" {
             let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
             let combo = fields?[name == "desktop_press" ? "combo" : "key"] as? String
-            onPointer(.init(.key, keys: combo.map { [$0] } ?? []))
+            pendingKey = (name, .init(.key, keys: combo.map { [$0] } ?? []))
             return
         }
         guard !nativePointerVisible else { return }
@@ -164,12 +168,28 @@ final class SkydivePointerTargets {
     }
 
     func finish(_ name: String?, result: Data?, home: URL?) {
+        let key = pendingKey
+        pendingKey = nil
         defer {
             pending = nil
             inFlight = false
             destination = nil
         }
         guard let name, let result else { return }
+        if let key {
+            guard key.tool == name, !Task.isCancelled,
+                let receipt = try? JSONSerialization.jsonObject(with: result) as? [String: Any],
+                let ok = receipt["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue,
+                let command = receipt["command"] as? String,
+                name == "desktop_" + command.replacingOccurrences(of: "-", with: "_"),
+                let data = receipt["data"] as? [String: Any],
+                let disposition = data["disposition"] as? [String: Any],
+                let delivery = disposition["delivery"] as? String,
+                delivery == "delivered_verified" || delivery == "delivered_unverified"
+            else { return }
+            onPointer?(key.event)
+            return
+        }
         switch name {
         case "desktop_session_start", "desktop_cursor_overlay_enable", "desktop_session_end",
             "desktop_cursor_overlay_disable":

@@ -11,35 +11,17 @@ struct SkydiveLiveFramesTests {
     private typealias Owner = SkydiveApplications.Owner
     private let pid = getpid() + 1
 
-    @MainActor @Test func keyboardRequiresOneObservedPointAndMatchingVisibleLine() {
+    @MainActor @Test func literalInputRequiresASingleValidClick() {
         let window = Window(pid: pid, id: 8, bounds: CGRect(x: -300, y: 20, width: 300, height: 400))
-        func click(_ fields: [String: Any]) -> CGPoint? { SkydiveWindowTyping.click(fields, in: window) }
-        let point = CGPoint(x: 130, y: 151)
-        #expect(click(["xy": "-170,171"]) == point)
-        #expect(click(["window_xy": "130,151", "window_id": "w-8"]) == point)
-        #expect(click(["window_xy": "130,151", "window_id": "w-9"]) == nil)
-        #expect(click(["xy": "4,171"]) == nil)
-        #expect(click(["xy": "-170,171", "button": "right"]) == nil)
-        #expect(click(["xy": "-170,171", "modifiers": ["cmd"]]) == nil)
-        #expect(click(["xy": "-170,171", "count": 2]) == nil)
-        #expect(click(["ref_id": "@s:e1"]) == nil)
-        let input = SkydiveWindowTyping(window: window, clicked: .now, position: point)
-        var visible = SkydiveWindowText(
-            size: window.bounds.size,
-            labels: [
-                .init(text: "Draft", rect: CGRect(x: 105, y: 144, width: 60, height: 17)),
-                .init(text: "Earlier", rect: CGRect(x: 105, y: 17, width: 60, height: 17)),
-                .init(text: "Beside", rect: CGRect(x: 10, y: 144, width: 50, height: 17)),
-                .init(text: "Repeated", rect: CGRect(x: 105, y: 125, width: 60, height: 17)),
-                .init(text: "Repeated", rect: CGRect(x: 105, y: 162, width: 60, height: 17)),
-            ])
-        #expect(input.contains("Draft", in: visible))
-        #expect(!input.contains("Dra", in: visible))
-        #expect(!input.contains("Earlier", in: visible))
-        #expect(!input.contains("Beside", in: visible))
-        #expect(!input.contains("Repeated", in: visible))
-        visible.overlay = window
-        #expect(!input.contains("Draft", in: visible))
+        func click(_ fields: [String: Any]) -> Bool { SkydiveWindowTyping.acceptsClick(fields, in: window) }
+        #expect(click(["xy": "-170,171"]))
+        #expect(click(["window_xy": "130,151", "window_id": "w-8"]))
+        #expect(!click(["window_xy": "130,151", "window_id": "w-9"]))
+        #expect(!click(["xy": "4,171"]))
+        #expect(!click(["xy": "-170,171", "button": "right"]))
+        #expect(!click(["xy": "-170,171", "modifiers": ["cmd"]]))
+        #expect(!click(["xy": "-170,171", "count": 2]))
+        #expect(!click(["ref_id": "@s:e1"]))
     }
 
     @MainActor @Test func literalInputRequiresAnUninterruptedClickInTheSameWindow() {
@@ -53,6 +35,28 @@ struct SkydiveLiveFramesTests {
         let different = Window(pid: pid + 1, id: 7, bounds: window.bounds)
         #expect(!target.matches("w-7", front: different, now: now, idle: 1.1))
         #expect(!target.matches("w-7", front: window, now: now + .seconds(12), idle: 15))
+    }
+
+    @MainActor @Test func aDraftCannotMoveToANewFocusOrInputPermit() {
+        let window = Window(pid: pid, id: 7, bounds: CGRect(x: 1, y: 2, width: 300, height: 400))
+        let context = UUID()
+        let permit = SkydiveInputPermit()
+        let draft = SkydiveWindowTyping.Draft(
+            target: .init(window: window, clicked: .now), context: context, permit: permit)
+        #expect(draft.matches(context: context, permit: permit))
+        #expect(!draft.matches(context: UUID(), permit: permit))
+        let host = SkydiveFocusContext.MenuWindow(window: AXUIElementCreateApplication(getpid()))
+        var custom = draft
+        custom.host = host
+        #expect(custom.matches(context: UUID(), permit: permit, host: host))
+        #expect(!custom.matches(context: nil, permit: permit, host: host))
+        #expect(!custom.matches(context: UUID(), permit: permit, host: .init(window: AXUIElementCreateSystemWide())))
+        #expect(!custom.matches(context: UUID(), permit: SkydiveInputPermit(), host: host))
+        #expect(!draft.matches(context: context, permit: SkydiveInputPermit()))
+        permit.hold()
+        #expect(!draft.matches(context: context, permit: permit))
+        permit.resolve(unchanged: false)
+        #expect(!draft.matches(context: context, permit: permit))
     }
 
     @Test func appSelectorRequiresOneOwnerAndIndependentWindowFocus() {
@@ -257,6 +261,35 @@ struct SkydiveLiveFramesTests {
         #expect(output.read(ifCurrent: frame) == nil)
         output.close()
         #expect(output.revision == nil)
+    }
+
+    @MainActor @Test func idleConfirmationReusesPreparedTextWithoutRenewingTheImage() throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        let context = UUID()
+        let inserted = ContinuousClock.now - .milliseconds(300)
+        let key = inserted + .milliseconds(150)
+        let confirmed = key + .milliseconds(30)
+        output.receive(status: .complete, pixels: pixels, now: inserted + .milliseconds(60))
+        let frame = try #require(output.latest(now: key))
+        let prepared = SkydiveLiveObserver.PreparedText(
+            context: context, window: window, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
+            expires: key + .seconds(3), text: .init(size: window.bounds.size, labels: []))
+        #expect(output.latest(now: key, updatedAfter: key) == nil)
+        output.receive(status: .idle, pixels: nil, now: confirmed)
+        let same = try #require(output.latest(now: confirmed, updatedAfter: key))
+        #expect(prepared.matches(same, context: context, now: confirmed))
+        #expect(SkydiveLiveFrames.Read.usable(same, in: window, since: inserted, now: confirmed))
+        // The idle update cannot redate the image or renew a pointer target.
+        #expect(!SkydiveLiveFrames.Read.usable(same, in: window, since: key, now: confirmed))
+        #expect(!prepared.matches(same, context: context, now: prepared.expires))
+        let changed = confirmed + .milliseconds(40)
+        output.receive(status: .complete, pixels: pixels, now: changed)
+        let newer = try #require(output.latest(now: changed, updatedAfter: key))
+        #expect(!prepared.matches(newer, context: context, now: changed))
+        #expect(output.read(ifCurrent: same) == nil)
+        output.close()
     }
 
     @Test @MainActor func changesWhileBusyWakeOneReadOfTheLatestFrameAndResetCancelsIt() async throws {

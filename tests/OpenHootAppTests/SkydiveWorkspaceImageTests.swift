@@ -136,6 +136,29 @@ struct SkydiveWorkspaceImageTests {
         }
     }
 
+    @Test func steeringToleratesAccumulatedPeripheralAnimationButNeverBridgesACentralPanel() async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 256, height: 192)
+        func grid(_ strip: Int, panel: Bool = false) throws -> SkydiveFrameAlignment.Grid {
+            let bitmap = try #require(
+                CGContext(
+                    data: nil, width: 256, height: 192, bitsPerComponent: 8, bytesPerRow: 1024,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            bitmap.draw(try translatedImage(shift: 0, panel: panel), in: bounds)
+            bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+            bitmap.fill(CGRect(x: 0, y: 0, width: strip, height: 192))
+            let image = try #require(bitmap.makeImage())
+            return try #require(SkydiveFrameAlignment.Grid(image, content: bounds))
+        }
+        let first = try grid(0)
+        let prior = try grid(24)
+        let next = try grid(28)
+        let covered = try grid(28, panel: true)
+        #expect(await !first.supportsSteering(via: nil, to: next))
+        #expect(await first.supportsSteering(via: prior, to: next))
+        #expect(await !first.supportsSteering(via: prior, to: covered))
+        #expect(await !first.supportsSteering(via: covered, to: covered))
+    }
+
     @Test @MainActor func holdMonitorConfirmsSceneBreaksAndIgnoresPansAndFlashes() async throws {
         func sample(
             shift: Int = 0, panel: Bool = false, chrome: Bool = false, shade: CGFloat = 1,
@@ -603,6 +626,11 @@ struct SkydiveWorkspaceImageTests {
         let prior = SkydiveLiveObserver.PublishedPreview(
             id: image.id, sample: sample, scope: .document(area), bounds: image.bounds, pixels: image.pixels,
             encodedBytes: image.png.count)
+        #expect(prior.matches(scope: .document(area), bounds: image.bounds, measured: sample.before))
+        #expect(!prior.matches(scope: .document(other), bounds: image.bounds, measured: sample.before))
+        #expect(
+            !prior.matches(scope: .document(area), bounds: image.bounds.offsetBy(dx: 2, dy: 0), measured: sample.before)
+        )
         #expect(prior.motionSize(context: context, scope: .document(other)) == nil)
         #expect(prior.motionSize(context: UUID(), scope: .document(area)) == nil)
         let size = try #require(prior.motionSize(context: context, scope: .document(area)))
@@ -613,7 +641,8 @@ struct SkydiveWorkspaceImageTests {
         let read = await SkydiveWorkspaceImage.encode(frame, bounds: content, explicit: true, previous: full)
         let detail = try #require(read)
         #expect(detail.pixels[0] + detail.pixels[2] == 1280)
-        #expect(detail.motionGrid == nil)
+        #expect(detail.png.count <= SkydiveRequest.screenshotChunkBytes)
+        #expect(detail.motionGrid != nil)
     }
 
     @Test func motionRechecksTheByteLimitForNewContent() async throws {

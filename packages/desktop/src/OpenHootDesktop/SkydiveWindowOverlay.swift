@@ -11,7 +11,6 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
     typealias Window = SkydiveLiveFrames.Window
     let host: Window
     let panel: Window?
-    private let titleAccessory: Window?
     private let covers: [Window]
 
     var masks: [CGRect]? {
@@ -33,10 +32,6 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
         isPointerPanel: (CGWindowID) -> Bool = { _ in false }
     ) {
         guard focused == host.bounds, host.isFront(through: windows, focus: { focused }) else { return nil }
-        // isFront accepts a different layer-zero front window only for the
-        // immediate, AX-confirmed title-bar accessory. Keep its full mask.
-        let top = Window.front(pid: host.pid, windows: windows)
-        titleAccessory = top == host ? nil : top
         var panel: Window?
         var covers = [Window]()
         for row in windows.dropLast() {
@@ -98,7 +93,7 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
     }
 
     /// Single-window pixels never enter the live stream, a tool result or a cache.
-    @MainActor private func panelImage(keepAlpha: Bool) async -> CGImage? {
+    @MainActor private func panelImage() async -> CGImage? {
         guard let panel, !Task.isCancelled,
             let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
             let source = content.windows.first(where: {
@@ -110,7 +105,6 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
         else { return nil }
         let filter = SCContentFilter(desktopIndependentWindow: source)
         let config = panel.configuration(scale: CGFloat(filter.pointPixelScale))
-        if keepAlpha { config.shouldBeOpaque = false }
         let image: CGImage? = await withCheckedContinuation { continuation in
             SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, error in
                 continuation.resume(returning: error == nil ? image : nil)
@@ -122,91 +116,8 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
     }
 
     @MainActor func recognize() async -> SkydiveWindowText? {
-        guard let panel, let image = await panelImage(keepAlpha: false) else { return nil }
+        guard let panel, let image = await panelImage() else { return nil }
         return try? await SkydiveWindowText.read(image: image, size: panel.bounds.size, hints: [], confidence: 0.45)
-    }
-
-    /// Only for checking a recent literal insertion. A small tool accessory
-    /// can cast a shadow over the editor without becoming the key window.
-    /// Never use its text to establish a match or relax normal screen masks.
-    @MainActor func verificationAccessory() async -> CGImage? {
-        guard panel != nil, canVerifyHost, Self.current(in: host) == self else { return nil }
-        return await panelImage(keepAlpha: true)
-    }
-
-    private var canVerifyHost: Bool {
-        guard covers.count < 32,
-            !covers.contains(where: { $0.pid == host.pid && $0 != panel && $0 != titleAccessory })
-        else { return false }
-        guard let box = panel?.bounds else { return true }
-        return box.width <= min(160, host.bounds.width / 3) && box.height <= min(160, host.bounds.height / 3)
-            && box.width * box.height <= host.bounds.width * host.bounds.height / 20
-    }
-
-    func hostText(_ base: SkydiveWindowText, accessory image: CGImage?) -> SkydiveWindowText? {
-        guard canVerifyHost, base.size == host.bounds.size, base.overlay == nil else { return nil }
-        let alpha: AccessoryAlpha?
-        if let panel {
-            guard let image, let mask = AccessoryAlpha(image, in: panel.bounds) else { return nil }
-            alpha = mask
-        } else {
-            alpha = nil
-        }
-        let labels = base.labels.filter { label in
-            let rect = label.rect.offsetBy(dx: host.bounds.minX, dy: host.bounds.minY)
-            guard !rect.isEmpty, host.bounds.contains(rect) else { return false }
-            return covers.allSatisfy { cover in
-                let overlap = cover.bounds.intersection(rect)
-                return overlap.isEmpty || (cover == panel && alpha?.clear(overlap) == true)
-            }
-        }
-        return .init(size: base.size, labels: labels)
-    }
-
-    /// Normalize channel order without scaling. Round the intersection out to
-    /// pixels and check every pixel, including partially covered glyph edges.
-    private struct AccessoryAlpha {
-        let bitmap: CGContext
-        let bounds: CGRect
-
-        init?(_ image: CGImage, in bounds: CGRect) {
-            switch image.alphaInfo {
-            case .premultipliedFirst, .premultipliedLast, .first, .last: break
-            default: return nil
-            }
-            let width = image.width
-            let height = image.height
-            guard width >= Int(bounds.width), height >= Int(bounds.height), width <= 1920, height <= 1920,
-                abs(CGFloat(width) / bounds.width - CGFloat(height) / bounds.height) < 0.04,
-                let bitmap = CGContext(
-                    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                    space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-            else { return nil }
-            let rect = CGRect(x: 0, y: 0, width: width, height: height)
-            bitmap.setFillColor(gray: 0, alpha: 1)
-            bitmap.fill(rect)
-            bitmap.setBlendMode(.copy)
-            bitmap.draw(image, in: rect)
-            self.bitmap = bitmap
-            self.bounds = bounds
-        }
-
-        func clear(_ rect: CGRect) -> Bool {
-            let x = CGFloat(bitmap.width) / bounds.width
-            let y = CGFloat(bitmap.height) / bounds.height
-            let box = rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
-                .applying(CGAffineTransform(scaleX: x, y: y)).integral
-            guard CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height).contains(box),
-                let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self)
-            else { return false }
-            for row in Int(box.minY)..<Int(box.maxY) {
-                for col in Int(box.minX)..<Int(box.maxX) where bytes[row * bitmap.bytesPerRow + col * 4 + 3] > 25 {
-                    return false
-                }
-            }
-            return true
-        }
     }
 
     /// A blinking caret can advance the stream during recognition. Keep only

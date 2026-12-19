@@ -7,14 +7,31 @@ enum SkydiveContinuation {
     private static let pauses = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,。.!！?？；;：:、…"))
 
     // A new clause may begin with an object or a preposition instead of an action.
-    private static func lastClause(_ text: String) -> String {
-        let tail = text.replacing(
-            #/^.*(?:然后|接着|之后|并且|或者|→|->|(?i:\b(?:and|then|or)\b)|[，,。；;、])\s*(?=(?:请|帮我|打开|启动|点|按|选择|选中|搜索|查找|给|向|把|将|在|用|输入|键入|就说|内容[是为]|(?i:\b(?:please|type|input|say|send|message|click|press|open|search)\b)))/#,
-            with: ""
+    private static func boundary(_ text: String) -> Regex<(Substring, Substring, Substring)>.Match? {
+        text.firstMatch(
+            of:
+                #/^(.*)(然后|接着|之后|并且|或者|→|->|(?i:\b(?:and|then|or)\b)|[，,。；;、])\s*(?=(?:请|帮我|打开|启动|点|按|选择|选中|搜索|查找|给|向|把|将|在|用|输入|键入|就说|内容[是为]|(?i:\b(?:please|type|input|say|send|message|click|press|open|search)\b)))/#
         )
+    }
+
+    private static func lastClause(_ text: String) -> String {
+        let tail = boundary(text).map { String(text[$0.range.upperBound...]) } ?? text
         return SkydiveUtterance.request(tail).replacing(
             #/^(?:(?:请|麻烦|能不能|可不可以|可以|能否|能|帮我|替我|你|您|先|再|(?i:(?:(?:can|could|would|will) +you|please|help +me(?: +to)?|first)\b))[\s,，、]*)+/#,
             with: "")
+    }
+
+    /// A final endpoint can already name the destination before the body
+    /// arrives. Pass the whole utterance to the planner, never execute a prefix.
+    static func preparationCue(_ instruction: String) -> String? {
+        let text = instruction.trimmingCharacters(in: pauses)
+        guard let split = boundary(text), !["或者", "or"].contains(split.2.lowercased()) else { return nil }
+        let cue = lastClause(String(text[split.range.upperBound...]))
+        guard SkydiveUtterance.needsText(cue) else { return nil }
+        let prefix = String(split.1).trimmingCharacters(in: pauses)
+        guard SkydiveUtterance.acceptsRequest(prefix), !SkydiveUtterance.isNoise(prefix), !incomplete(prefix)
+        else { return nil }
+        return cue
     }
 
     static func incomplete(_ instruction: String, canReferBack: Bool = false) -> Bool {

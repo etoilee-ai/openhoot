@@ -33,9 +33,10 @@ package final class SkydiveMCPClient {
 
     package var nativePointerVisible: Bool { pointer.nativePointerVisible }
 
-    /// A headed press can reach the same Esc monitor as a physical key. Only
-    /// suppress it for a verified process owned by this client's live server.
-    package func generatedEscape(sourcePID: Int32) -> Bool {
+    /// An Escape delivered to the foreground app can also reach the global
+    /// interrupt monitor. Attribute it to an executor without a time-based mute.
+    package func generatedEscape(sourcePID: Int32, tag: Int64 = 0) -> Bool {
+        if sourcePID == getpid() { return tag == SkydiveWindowKey.escapeTag }
         guard sourcePID > 0, let executable, !connections.isEmpty else { return false }
         let cli = executable.resolvingSymlinksInPath()
         return connections.values.contains { connection in

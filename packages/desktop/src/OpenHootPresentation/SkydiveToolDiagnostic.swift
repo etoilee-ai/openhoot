@@ -92,6 +92,11 @@ enum SkydiveToolDiagnostic {
 
     static func reason(_ code: String) -> String? {
         switch code {
+        case "WEB_STALE": L10n.text("网页或控件已改变。", "The page or control changed.")
+        case "WEB_TARGET": L10n.text("该网页控件不支持这项操作。", "Unsupported action for this page control.")
+        case "WEB_OCCLUDED": L10n.text("目标已移动或被遮挡。", "The page control moved or was covered.")
+        case "WEB_TIMEOUT": L10n.text("浏览器未及时确认目标位置。", "The browser hit test timed out.")
+        case "WEB_VALUE": L10n.text("未能核实输入框内容。", "The field could not be verified.")
         case "TARGET_OCCLUDED": L10n.text("其他内容遮挡了目标。", "Another element was covering the target.")
         case "TARGET_HIT_UNKNOWN": L10n.text("无法确认点击会落在哪个控件上。", "The control under the pointer could not be confirmed.")
         case "TARGET_HIDDEN": L10n.text("目标当前不可见。", "The target was not visible.")
@@ -107,6 +112,12 @@ enum SkydiveToolDiagnostic {
         case "SHORTCUT_BLOCKED": L10n.text("受保护的快捷键未发送。", "A protected keyboard shortcut was not sent.")
         case "PROCESS_FOCUS":
             L10n.text("未能确认应用的键盘焦点，未发送按键。", "Couldn’t verify keyboard focus in the app. No keys were sent.")
+        case "EDITOR_CLICK_REQUIRED":
+            L10n.text("未确认选中了目标输入框，未输入文字。", "Couldn’t verify the intended editor. No text was entered.")
+        case "KEY_DRAFT_UNBOUND":
+            L10n.text(
+                "找到了相同文字，但无法确认它在原输入框中，未发送按键。",
+                "Matching text was visible but could not be linked to the original editor. No key was sent.")
         case "KEY_DISPATCH_BLOCKED":
             L10n.text("前台窗口或键盘访问状态已变化，未发送按键。", "The front window or keyboard access changed. No key was sent.")
         case "KEY_TARGET_CHANGED":

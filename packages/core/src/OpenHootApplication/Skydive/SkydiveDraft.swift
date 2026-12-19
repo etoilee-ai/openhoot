@@ -10,6 +10,7 @@ final class SkydiveDraft {
     let slot: SkydiveSpeechSlot?
     let surface: SkydiveScreenContext
     let reservation: UUID
+    let evidence: SkydivePerception.Snapshot
     let expires: ContinuousClock.Instant
     private let started = ContinuousClock.now
     private let responses: AsyncStream<SkydiveProposal>
@@ -27,6 +28,7 @@ final class SkydiveDraft {
         self.slot = slot
         self.surface = surface
         reservation = snapshot.command
+        evidence = snapshot
         // An old observation never gets a fresh lifetime by starting inference.
         expires = snapshot.expires
         (responses, mailbox) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -36,7 +38,7 @@ final class SkydiveDraft {
             guard !Task.isCancelled else { return }
             do {
                 guard let proposal = try await predict(input), !Task.isCancelled else {
-                    trace.update(.discarded)
+                    trace.update(.discarded, detail: "no_proposal")
                     return
                 }
                 trace.update(.ready)
@@ -47,7 +49,7 @@ final class SkydiveDraft {
         }
         timeout = Task { [mailbox, prediction, expires, trace] in
             do { try await Task.sleep(until: expires, clock: .continuous) } catch { return }
-            trace.update(.discarded)
+            trace.update(.discarded, detail: "timeout")
             mailbox.finish()
             prediction.cancel()
         }
@@ -57,15 +59,15 @@ final class SkydiveDraft {
         trace.update(.used, detail: tool)
     }
 
-    func discard() {
-        trace.update(.discarded)
+    func discard(_ reason: String? = nil) {
+        trace.update(.discarded, detail: reason)
         timeout.cancel()
         mailbox.finish()
         prediction.cancel()
     }
 
     func matches(_ text: String, surface: SkydiveScreenContext?, snapshot: SkydivePerception.Snapshot?) -> Bool {
-        !prediction.isCancelled && expires > .now && surface?.preservesPreparedTargets(from: self.surface) == true
+        !prediction.isCancelled && expires > .now && evidence.usable(on: surface)
             && (slot?.accepts(text, final: true) ?? words.utf8.elementsEqual(text.utf8))
             && reservation == snapshot?.command
     }
@@ -84,8 +86,9 @@ final class SkydiveDraft {
 
     func firstCall(for request: String) async -> SkydiveProposal? {
         let remaining = Self.allowance(lead: .now - started, complete: slot != nil || Self.sealed(words))
-        let handoff = Task { [mailbox, prediction] in
+        let handoff = Task { [mailbox, prediction, trace] in
             do { try await Task.sleep(for: remaining) } catch { return }
+            trace.update(.discarded, detail: "timeout")
             mailbox.finish()
             prediction.cancel()
         }

@@ -109,6 +109,17 @@ final class SkydiveContinuationTests: XCTestCase {
         }
     }
 
+    func testOnlyAnIndependentDestinationCanProceedBeforeLiteralContent() {
+        for text in ["打开项目，然后输入。", "给测试员发消息，就说……", "Open the editor and type"] {
+            XCTAssertTrue(SkydiveContinuation.incomplete(text), text)
+            XCTAssertNotNil(SkydiveContinuation.preparationCue(text), text)
+        }
+        for text in ["输入。", "啊，输入", "打开，然后输入", "选择一份，然后输入", "Open the editor or type", "请不要打开文档，然后输入"] {
+            XCTAssertNil(SkydiveContinuation.preparationCue(text), text)
+        }
+        XCTAssertFalse(SkydiveContinuation.incomplete("给陈晨发微信"))
+    }
+
     func testLiteralBoundaryPrecedesOverlapAndPreservesBodyVerbatim() throws {
         for (first, body, prefix) in [
             ("啊！输入。", "示例内容。", "啊！输入"),

@@ -159,6 +159,10 @@ final class SkydiveContractTests: XCTestCase {
     func testOnlyMatchingPreflightCanAttachARecoveryViewOnTheSameFocus() {
         let refused = SkydiveOutcome.retryableObservation("PROCESS_FOCUS No key was sent.")
         var key = SkydiveAction(target: "desktop_press")
+        let mismatch = SkydiveOutcome.retryableObservation("KEY_DISPATCH_BLOCKED No key was sent.")
+        XCTAssertTrue(key.acceptsPreview(mismatch))
+        XCTAssertFalse(key.acceptsPreview(mismatch, focusChanged: true))
+        XCTAssertFalse(key.acceptsPreview(.retryableObservation("KEY_TARGET_CHANGED No key was sent.")))
         XCTAssertTrue(key.acceptsPreview(refused))
         XCTAssertFalse(key.acceptsPreview(refused, focusChanged: true))
         XCTAssertFalse(key.acceptsPreview(.uncertain("PROCESS_FOCUS No receipt.")))
@@ -264,25 +268,80 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertEqual(help, ["Ref wait", "Traversal deadline"])
     }
 
-    private func batchTools(previewCoordinates: Bool = false) throws -> SkydiveTools {
-        let names = [
-            "desktop_batch", "desktop_version", "desktop_mouse_move", "desktop_screenshot", "desktop_session_start",
-            "desktop_trace_show", "desktop_permissions", "desktop_sandbox_exec", "desktop_cursor_overlay_enable",
-            "desktop_skills_get",
-        ]
+    private let excludedTools = [
+        "desktop_status", "desktop_version", "desktop_permissions", "desktop_session_start", "desktop_trace_show",
+        "desktop_sandbox_exec", "desktop_cursor_overlay_enable", "desktop_skills_get",
+        "desktop_key_down", "desktop_key_up", "desktop_mouse_down", "desktop_mouse_up",
+    ]
+
+    private func batchCatalog() throws -> Data {
+        let names =
+            excludedTools + [
+                "desktop_batch", "desktop_list_windows", "desktop_mouse_move", "desktop_screenshot", "desktop_click",
+            ]
         let entries: [[String: Any]] = names.map { name in
             var schema: [String: Any] = ["type": "object", "properties": [String: Any]()]
             if name == "desktop_batch" {
                 schema["properties"] = ["commands_json": ["type": "string"], "stop_on_error": ["type": "boolean"]]
                 schema["required"] = ["commands_json"]
-            } else if name == "desktop_mouse_move" {
-                schema["properties"] = ["xy": ["type": "string"]]
-                schema["required"] = ["xy"]
+            } else if name == "desktop_mouse_move" || name == "desktop_click" {
+                let field = name == "desktop_click" ? "ref_id" : "xy"
+                schema["properties"] = [field: ["type": "string"]]
+                schema["required"] = [field]
             }
             return ["name": name, "description": name, "inputSchema": schema]
         }
-        return try SkydiveTools(
-            catalog: JSONSerialization.data(withJSONObject: entries), previewCoordinates: previewCoordinates)
+        return try JSONSerialization.data(withJSONObject: entries)
+    }
+
+    private func batchTools(previewCoordinates: Bool = false) throws -> SkydiveTools {
+        try SkydiveTools(catalog: batchCatalog(), previewCoordinates: previewCoordinates)
+    }
+
+    @MainActor func testInteractionCatalogExcludesManagementAndUnpairedInputsFromAllRoutes() throws {
+        let native = try SkydiveMCPCatalog(batchCatalog())
+        let tools = try batchTools()
+        let policy = try SkydiveResponsePolicy(definitions: tools.plannerDefinitions)
+        XCTAssertEqual(
+            policy.names,
+            [
+                "desktop_batch", "desktop_list_windows", "desktop_mouse_move", "desktop_screenshot", "desktop_click",
+                "shell",
+            ])
+        let draft = try JSONSerialization.data(withJSONObject: policy.predictionTools)
+        let messages = String(decoding: tools.plannerDefinitions + draft, as: UTF8.self)
+        XCTAssertTrue(String(decoding: draft, as: UTF8.self).contains("desktop_batch"))
+        for name in excludedTools {
+            let command = name.dropFirst("desktop_".count).replacingOccurrences(of: "_", with: "-")
+            XCTAssertTrue(native.contains(name))
+            XCTAssertFalse(messages.contains(name) || messages.contains(command + "("))
+            XCTAssertThrowsError(try tools.parse(name, data: Data("{}".utf8)))
+            let compact = Data(#"{"commands_json":[["\#(command)"]]}"#.utf8)
+            let steps = #"[{"command":"\#(command)"}]"#
+            let wire = try JSONSerialization.data(withJSONObject: ["commands_json": steps])
+            XCTAssertThrowsError(try tools.parse("desktop_batch", data: compact))
+            XCTAssertThrowsError(try tools.parse("desktop_batch", data: wire))
+        }
+    }
+
+    func testPrivateReadsWaitForFinalDecisionsAndFileOutputsRemainMutations() {
+        let clipboard = "desktop_clipboard_get"
+        let permissions = "desktop_permissions"
+        for (name, json) in [
+            ("desktop_list_notifications", #"{"limit":2}"#), (permissions, "{}"), (clipboard, "{}"),
+            (clipboard, #"{"format":"text"}"#), (clipboard, #"{"format":"file-urls"}"#),
+        ] {
+            XCTAssertTrue(SkydiveAction(target: name, arguments: Data(json.utf8)).isObservation)
+            XCTAssertFalse(SkydiveAction.streamableReads.contains(name))
+            XCTAssertFalse(SkydiveAction.readOnlyTools.contains(name))
+        }
+        for (name, json) in [
+            (permissions, #"{"guide":true}"#), (permissions, #"{"request":true}"#), (permissions, "[]"),
+            (clipboard, #"{"format":"image"}"#), (clipboard, #"{"format":"auto"}"#),
+            (clipboard, #"{"out":"image"}"#), (clipboard, #"{"format":"text","out":"file"}"#),
+        ] {
+            XCTAssertFalse(SkydiveAction(target: name, arguments: Data(json.utf8)).isObservation)
+        }
     }
 
     func testFrameIDsStayOutsideNativeMCPAndRequireSharedPreviews() throws {
@@ -317,6 +376,19 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertTrue(String(decoding: plain.plannerDefinitions, as: UTF8.self).contains("absolute screen coordinates"))
     }
 
+    func testOnlyTextInputCanRequestAnInlineValueComparison() throws {
+        for target in ["desktop_type", "desktop_click"] {
+            var action = SkydiveAction(target: target)
+            action.checkInsertion = true
+            let data = try JSONEncoder().encode(action)
+            if target == "desktop_type" {
+                XCTAssertEqual(try JSONDecoder().decode(SkydiveAction.self, from: data), action)
+            } else {
+                XCTAssertThrowsError(try JSONDecoder().decode(SkydiveAction.self, from: data))
+            }
+        }
+    }
+
     func testContinuousDragIsValidatedOnBothSidesAndNeverForwardedAsNativeArguments() throws {
         let catalog = Data(
             #"""
@@ -332,6 +404,12 @@ final class SkydiveContractTests: XCTestCase {
         let parsed = try tools.parse("desktop_drag", data: payload)
         XCTAssertEqual(parsed.frameID, "ee1234561234")
         let arguments = try XCTUnwrap(parsed.arguments)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: arguments) as? [String: Any])
+        XCTAssertEqual(SkydiveDragPaths(fields)?.adaptive, true)
+        fields["exact_duration"] = true
+        let timed = try JSONSerialization.data(withJSONObject: fields)
+        XCTAssertNotNil(try tools.parse("desktop_drag", data: timed).arguments)
+        XCTAssertEqual(SkydiveDragPaths(fields)?.adaptive, false)
         XCTAssertTrue(mcp.acceptsAction("desktop_drag", arguments: arguments))
         XCTAssertFalse(mcp.accepts("desktop_drag", arguments: arguments))
         XCTAssertTrue(mcp.accepts("desktop_drag", arguments: Data(#"{"from_xy":"3,5","to_xy":"7,4"}"#.utf8)))
@@ -343,6 +421,8 @@ final class SkydiveContractTests: XCTestCase {
             #"{"paths":[]}"#, #"{"paths":[[[1,2]]]}"#, #"{"paths":[[[1,2],[0,false]]]}"#,
             #"{"paths":[[[1,2],[0,1,2]]]}"#, #"{"paths":[[[1,2],[0,1]]],"from_xy":"4,5"}"#,
             #"{"paths":[[[1,2],[0,1]]],"duration":-10}"#,
+            #"{"paths":[[[1,2],[0,1]]],"exact_duration":true}"#,
+            #"{"paths":[[[1,2],[0,1]]],"duration":120,"exact_duration":1}"#,
         ] {
             XCTAssertThrowsError(try tools.parse("desktop_drag", data: Data(bad.utf8)))
         }
@@ -364,10 +444,10 @@ final class SkydiveContractTests: XCTestCase {
         let entry = try XCTUnwrap(commands["items"] as? Object)
         XCTAssertEqual(entry["type"] as? String, "array")
         let help = try XCTUnwrap(commands["description"] as? String)
-        XCTAssertTrue(help.contains("mouse-move(xy)") && help.contains("version"))
+        XCTAssertTrue(help.contains("mouse-move(xy)") && help.contains("list-windows"))
         XCTAssertFalse(help.contains("screenshot") || help.contains("permissions") || help.contains("session"))
 
-        let steps = #"[{"command":"version"},{"command":"mouse-move","args":{"xy":"7,11"}}]"#
+        let steps = #"[{"command":"list-windows"},{"command":"mouse-move","args":{"xy":"7,11"}}]"#
         let input = Data(#"{"commands_json":\#(steps),"stop_on_error":true}"#.utf8)
         let action = try tools.parse("desktop_batch", data: input)
         let wire = try XCTUnwrap(action.arguments)
@@ -380,7 +460,7 @@ final class SkydiveContractTests: XCTestCase {
             try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? NSArray,
             try JSONSerialization.jsonObject(with: Data(steps.utf8)) as? NSArray)
         XCTAssertEqual(try tools.parse("desktop_batch", data: wire).arguments, wire)
-        let compact = Data(#"{"commands_json":[["version"],["mouse-move","7,11"]],"stop_on_error":true}"#.utf8)
+        let compact = Data(#"{"commands_json":[["list-windows"],["mouse-move","7,11"]],"stop_on_error":true}"#.utf8)
         XCTAssertLessThan(compact.count, input.count)
         XCTAssertEqual(try tools.parse("desktop_batch", data: compact).arguments, wire)
         XCTAssertFalse(try XCTUnwrap(tools.catalog).accepts("desktop_batch", arguments: compact))
@@ -431,7 +511,7 @@ final class SkydiveContractTests: XCTestCase {
             (#"{"command":"desktop_mouse_move"}"#, "without desktop_"),
             (#"{"command":"mouse-move","xy":"secret"}"#, "inside args"),
         ] {
-            let steps = #"[{"command":"version"},\#(invalid)]"#
+            let steps = #"[{"command":"list-windows"},\#(invalid)]"#
             let string = try JSONSerialization.data(withJSONObject: ["commands_json": steps])
             let array = Data(#"{"commands_json":\#(steps),"frame_id":"ab0011223344"}"#.utf8)
             for data in [array, string] {
@@ -447,11 +527,11 @@ final class SkydiveContractTests: XCTestCase {
         let tools = try batchTools()
         let invalidSteps: [String] = [
             "[]", #"[{"command":"batch"}]"#, #"[{"command":"screenshot"}]"#, #"[{"command":"unknown"}]"#,
-            #"[{"command":"session-start"}]"#, #"[{"command":"version","session":"other"}]"#,
+            #"[{"command":"session-start"}]"#, #"[{"command":"list-windows","session":"other"}]"#,
             #"[{"command":"mouse-move","args":{"xy":false}}]"#, #"[{"command":"mouse-move"}]"#,
-            #"[{"command":"version","args":{"screenshots":true}}]"#,
-            "[" + Array(repeating: #"{"command":"version"}"#, count: 65).joined(separator: ",") + "]",
-            "[" + Array(repeating: #"["version"]"#, count: 65).joined(separator: ",") + "]",
+            #"[{"command":"list-windows","args":{"screenshots":true}}]"#,
+            "[" + Array(repeating: #"{"command":"list-windows"}"#, count: 65).joined(separator: ",") + "]",
+            "[" + Array(repeating: #"["list-windows"]"#, count: 65).joined(separator: ",") + "]",
         ]
         for value in invalidSteps {
             let structured = Data(#"{"commands_json":\#(value)}"#.utf8)
@@ -541,6 +621,7 @@ final class SkydiveContractTests: XCTestCase {
             .reply(session, command: turn, call: call, result: .focusOnly("Focus requested")),
             .reply(session, command: turn, call: call, result: .partialInput(confirmed: 3, requested: 5)),
             .reply(session, command: turn, call: call, result: .partialGesture(completed: 1, started: 2, total: 3)),
+            .reply(session, command: turn, call: call, result: .interruptedBatch(completed: 1, total: 3)),
             .reply(session, command: turn, call: call, result: .inputObserved("@abc:e2 textfield")),
             .reply(session, command: turn, call: call, result: .delivered("Dispatched")),
             .reply(session, command: turn, call: call, result: .retryableObservation("No match")),
@@ -554,6 +635,7 @@ final class SkydiveContractTests: XCTestCase {
             .transcribed(session, epoch: 0, text: "Final"), .speechMissed(session, epoch: 0),
             .thinking(session, command: turn, text: "Reviewing visible changes"),
             .began(session, epoch: 0, command: turn), .busy(session, epoch: 0),
+            .began(session, epoch: 1, command: turn, continuing: UUID()),
             .perform(session, command: turn, call: call, action: .init(target: "desktop_snapshot")),
             .perform(
                 session, command: turn, call: call,

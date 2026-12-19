@@ -263,6 +263,14 @@ package final class SkydiveLiveChat {
             outputSummary: outputSummary)
     }
 
+    func updateContext(_ id: UUID, status: String) {
+        guard let row = entries.last(where: { $0.id == id }), row.text == "desktop_context",
+            row.commandID == commandID, row.state == .observed
+        else { return }
+        row.status = status
+        row.outputSummary = status
+    }
+
     /// A failed turn does not retroactively change a successful tool receipt.
     func markTaskFailed(at id: UUID) {
         entries.last(where: { $0.id == id })?.taskFailed = true
@@ -377,6 +385,17 @@ extension SkydiveWorkActivity {
     }
 
     fileprivate var context: String? {
+        if kind == .anticipation || kind == .prediction {
+            switch detail {
+            case "speech_changed": return L10n.text("语音内容已更新", "Speech updated")
+            case "no_proposal": return L10n.text("没有可提前执行的操作", "No action proposed")
+            case "receipt": return L10n.text("随操作结果交给主模型", "Included with action result")
+            case "timeout": return L10n.text("预判已过期", "Prediction expired")
+            case "superseded": return L10n.text("已开始后续操作", "Next action already started")
+            case "context_changed": return L10n.text("控件或焦点已改变", "Controls or focus changed")
+            default: return detail
+            }
+        }
         guard kind == .review || kind == .control else { return detail }
         switch detail {
         case "timeout": return L10n.text("判断超时", "Decision timed out")

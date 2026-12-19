@@ -132,6 +132,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        skydiveRuntime.server.live.connectBrowser()
         let environment = ProcessInfo.processInfo.environment
         let appSessionID = UUID().uuidString.lowercased()
         let previousSessionID = startRuntimeLog(appSessionID: appSessionID, environment: environment)

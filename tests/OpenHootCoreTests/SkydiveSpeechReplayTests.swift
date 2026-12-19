@@ -116,7 +116,7 @@ final class SkydiveSpeechReplayTests: XCTestCase {
             speech: { stream }, release: {}, beginCodex: { _, _ in },
             codexPlan: { prompt, _, _, host, _, _ in
                 probe.plannerInput = try prompt(true)
-                let receipt = try await host("replay-" + UUID().uuidString, "desktop_snapshot", Data("{}".utf8))
+                let receipt = try await host("replay-" + UUID().uuidString, "desktop_snapshot", Data("{}".utf8), .none)
                 XCTAssertFalse(receipt.failed)
                 return .answer("Observed")
             })

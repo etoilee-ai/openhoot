@@ -15,7 +15,8 @@ struct SkydiveTools: Sendable {
     {
         self.previewCoordinates = screenshots && previewCoordinates
         catalog = try data.map {
-            try SkydiveMCPCatalog($0, screenshots: screenshots, previewCoordinates: previewCoordinates)
+            try SkydiveMCPCatalog(
+                $0, scope: .interaction, screenshots: screenshots, previewCoordinates: previewCoordinates)
         }
         let base: Data
         if let catalog, let plan = SkydivePlan.Catalog(catalog),

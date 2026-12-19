@@ -530,7 +530,7 @@ extension SkydiveGuidebook {
                 begin(context: after)
                 return
             }
-        case .uncertain, .partialGesture, .partialInput: reject(.uncertain, target: target)
+        case .uncertain, .partialGesture, .interruptedBatch, .partialInput: reject(.uncertain, target: target)
         case .verified, .delivered:
             let op: String
             var text: String?

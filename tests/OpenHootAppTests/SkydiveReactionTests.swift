@@ -22,6 +22,12 @@ struct SkydiveReactionTests {
         let controls = try SkydiveMCPControls(data, command: "snapshot", pid: 1, frontWindow: window, forPlan: true)
         let page = SkydiveOpeningView(surface: surface, window: window, revision: 2, started: .now, controls: controls)
         #expect(page.matches(window: window, surface: surface, revision: 2))
+        #expect(page.serves(["window_id": "w-\(window.id)"], window: window, surface: surface, revision: 2))
+        #expect(!page.serves(["window_id": "w-901"], window: window, surface: surface, revision: 2))
+        #expect(!page.serves(["depth": 1], window: window, surface: surface, revision: 2))
+        #expect(!page.serves([:], window: window, surface: surface, revision: 3))
+        #expect(
+            !page.serves([:], window: window, surface: surface, revision: 2, now: page.started + .milliseconds(550)))
         #expect(!page.reserved(for: UUID(), surface: surface, revision: 2))
         #expect(!page.matches(window: window, surface: surface, revision: 3))
         #expect(!page.matches(window: window, surface: surface, revision: 2, now: page.started + .seconds(4)))
@@ -50,6 +56,28 @@ struct SkydiveReactionTests {
         #expect(plan.controls.first?.ref == "@off:e1")
         #expect(plan.controls.first?.center == nil)
         #expect(!plan.text.contains("[xy "))
+    }
+
+    @Test func anEditorBehindASuggestionsWindowServesOnlyTheExplicitKeyboardOwner() throws {
+        typealias Window = SkydiveLiveFrames.Window
+        let host = Window(pid: 4, id: 2, bounds: CGRect(x: 0, y: 0, width: 400, height: 300))
+        let panel = Window(pid: 4, id: 3, bounds: CGRect(x: 0, y: 50, width: 250, height: 150))
+        let surface = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "text_field", controls: [])
+        let data = Data(
+            """
+            {"command":"snapshot","ok":true,"data":{"snapshot_id":"host","window":{"id":"w-2"},"complete":true,
+              "tree":{"role":"window","children":[{"role":"textfield","name":"Title","ref_id":"@host:e1",
+                "states":["focused"],"bounds":{"x":10,"y":10,"width":80,"height":30}}]}}}
+            """.utf8)
+        let controls = try SkydiveMCPControls(data, command: "snapshot", pid: 4, frontWindow: panel, forPlan: true)
+        let view = SkydiveOpeningView(surface: surface, window: panel, revision: 3, started: .now, controls: controls)
+        let fields = ["window_id": "w-2"]
+        #expect(view.serves(fields, window: panel, surface: surface, revision: 3, keyboard: { host }))
+        #expect(!view.serves([:], window: panel, surface: surface, revision: 3, keyboard: { host }))
+        #expect(!view.serves(fields, window: panel, surface: surface, revision: 3, keyboard: { panel }))
+        #expect(!view.serves(fields, window: panel, surface: surface, revision: 4, keyboard: { host }))
+        #expect(!view.matches(window: panel, surface: surface, revision: 3))
+        #expect(controls.pointerTargets.isEmpty)
     }
 
     private enum Path: String, CaseIterable {

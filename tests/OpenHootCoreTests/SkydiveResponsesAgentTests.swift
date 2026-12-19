@@ -113,7 +113,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         ) async throws -> SkydivePlanResult {
             try await agent.plan(
                 prompt, catalog, .init(),
-                host ?? { [self] _, _, _ in
+                host ?? { [self] _, _, _, _ in
                     callbacks += 1
                     return ("receipt", nil, false)
                 }, preview, { _, _ in })
@@ -134,7 +134,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         }
         let value = try await f.run(
             definitions, prompt: prompt,
-            host: { key, _, _ in
+            host: { key, _, _, _ in
                 XCTAssertTrue(key.hasPrefix("native-"))
                 return ("actual receipt", .workspace(Data([1, 2])), false)
             })
@@ -163,7 +163,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         f.queue("other", [f.message()])
         _ = try await f.run(
             definitions,
-            host: { _, _, args in
+            host: { _, _, args, _ in
                 XCTAssertEqual(String(decoding: args, as: UTF8.self), #"{"ref_id":"@r:e1"}"#)
                 return ("closed", nil, false)
             })
@@ -184,7 +184,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         f.queue("action", [f.call("a", name: SkydiveKeyHold.name)])
         f.queue("done", [f.message()], usage: 33000)
         f.queue("next", [f.message()])
-        _ = try await f.run(catalog, host: { _, _, _ in ("moved", .motion(before: before, current: after), false) })
+        _ = try await f.run(catalog, host: { _, _, _, _ in ("moved", .motion(before: before, current: after), false) })
         let replies = try XCTUnwrap(f.messages[1]["input"] as? [Object])
         XCTAssertEqual(replies.compactMap { $0["call_id"] as? String }, ["a"])
         let pair = try XCTUnwrap(replies.last?["output"] as? [[String: String]])
@@ -272,7 +272,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         let answer = try await f.run(
             try catalog(["desktop_snapshot", "desktop_screenshot"]),
             preview: { if $0 != .readyForSpeech { updates.append($0) } },
-            host: { _, name, payload in
+            host: { _, name, payload, _ in
                 let arguments = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? Object)
                 XCTAssertNil(arguments["progress"])
                 if name == "desktop_snapshot" { XCTAssertEqual(arguments["include_bounds"] as? Bool, true) }
@@ -300,7 +300,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         _ = try await f.run(
             JSONSerialization.data(withJSONObject: [SkydiveControlSpace.definition(pointer: true)]),
             preview: { if case .progress(let text) = $0 { milestones.append(text) } },
-            host: { _, _, data in
+            host: { _, _, data, _ in
                 XCTAssertEqual(milestones, ["Find the next section"])
                 XCTAssertNotNil(SkydiveControlSpace(data: data))
                 f.callbacks += 1
@@ -342,7 +342,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
             _ = try await f.run(
                 try catalog(["desktop_snapshot", "desktop_click"]),
                 preview: { if case .progress = $0 { XCTFail("Unconfirmed read published progress") } },
-                host: { _, name, arguments in
+                host: { _, name, arguments, _ in
                     XCTAssertEqual(name, "desktop_snapshot")
                     XCTAssertEqual(String(decoding: arguments, as: UTF8.self), "{}")
                     return ("only read", nil, false)
@@ -393,6 +393,62 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         }
     }
 
+    func testOrderedGroupStopsDependentWritesOnFailureButKeepsObservation() async throws {
+        for failed in [false, true] {
+            let f = Fixture()
+            f.queue(
+                "one",
+                [
+                    f.call("a", name: "desktop_type", args: #"{"text":"draft"}"#),
+                    f.call("b", name: "desktop_press", args: #"{"combo":"return"}"#),
+                    f.call("c", name: "desktop_snapshot"),
+                ])
+            f.queue("two", [f.message()])
+            var calls = [String]()
+            var queue = [SkydiveQueuedStep]()
+            _ = try await f.run(
+                try catalog(["desktop_type", "desktop_press", "desktop_snapshot"]),
+                host: { _, name, _, next in
+                    calls.append(name)
+                    queue.append(next)
+                    return ("receipt", nil, failed && name == "desktop_type")
+                })
+            XCTAssertEqual(
+                calls,
+                failed ? ["desktop_type", "desktop_snapshot"] : ["desktop_type", "desktop_press", "desktop_snapshot"])
+            XCTAssertEqual(queue, failed ? [.input, .none] : [.input, .snapshot, .none])
+            let outputs = try XCTUnwrap(f.messages[1]["input"] as? [Object])
+            XCTAssertEqual(outputs.compactMap { $0["call_id"] as? String }, ["a", "b", "c"])
+            XCTAssertEqual((outputs[1]["output"] as? String)?.contains("Not executed"), failed)
+        }
+    }
+
+    func testFailedCopyDoesNotReadAnUnrelatedClipboardValue() async throws {
+        let tools = ["desktop_press", "desktop_clipboard_get", "desktop_snapshot"]
+        for failed in [false, true] {
+            let f = Fixture()
+            f.queue(
+                "one",
+                [
+                    f.call("copy", name: "desktop_press", args: #"{"combo":"cmd+c"}"#),
+                    f.call("read", name: "desktop_clipboard_get"),
+                    f.call("view", name: "desktop_snapshot"),
+                ])
+            f.queue("two", [f.message()])
+            var calls = [String]()
+            _ = try await f.run(
+                try catalog(tools),
+                host: { _, name, _, _ in
+                    calls.append(name)
+                    return ("receipt", nil, failed && name == "desktop_press")
+                })
+            XCTAssertEqual(calls, failed ? ["desktop_press", "desktop_snapshot"] : tools)
+            let outputs = try XCTUnwrap(f.messages[1]["input"] as? [Object])
+            let read = try XCTUnwrap(outputs.first { $0["call_id"] as? String == "read" })
+            XCTAssertEqual((read["output"] as? String)?.contains("Not executed"), failed)
+        }
+    }
+
     func testSpokenCorrectionDuringInputStopsRemainingCallsAndKeepsReceipts() async throws {
         let f = Fixture()
         f.queue("one", [f.call("a"), f.call("b", name: "desktop_find", args: #"{"progress":"Old goal"}"#)])
@@ -400,7 +456,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         _ = try await f.run(
             try catalog(["desktop_click", "desktop_find"]),
             preview: { if case .progress = $0 { XCTFail("The previous goal cannot replace a correction") } },
-            host: { _, _, _ in
+            host: { _, _, _, _ in
                 f.callbacks += 1
                 let ok = try await f.agent.steer("change target", nil)
                 XCTAssertTrue(ok)
@@ -478,7 +534,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         var events = [SkydiveCodexActivity]()
         _ = try await f.agent.plan(
             { _ in "Inspect" }, definitions, .init(),
-            { _, _, _ in
+            { _, _, _, _ in
                 XCTFail("Native tools don't use the desktop callback")
                 return ("", nil, true)
             }, nil, { activity, _ in events.append(activity) })

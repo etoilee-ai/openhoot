@@ -13,7 +13,7 @@ extension SkydiveServices {
             beginCodex: agent.begin, resetCodex: agent.reset,
             observe: agent.observe, advice: agent.advise, steer: agent.steer,
             speculative: agent.predict, preparePrediction: agent.preparePrediction,
-            control: agent.control, snapshotQueued: { agent.beforeSnapshot == $0 }, codexPlan: agent.plan)
+            control: agent.control, codexPlan: agent.plan)
         services.inference = agent.bridge
         return services
     }
@@ -41,7 +41,6 @@ final class SkydiveResponsesAgent {
         let call: Call
         let task: Task<Receipt, Error>
     }
-    private(set) var beforeSnapshot: String?
     var stream: Stream?
     var corrections: [String] = []
     var executing = false
@@ -70,7 +69,6 @@ final class SkydiveResponsesAgent {
         stream?.resolve(false)
         stream = nil
         history = nil
-        beforeSnapshot = nil
         corrections.removeAll()
         receipts.removeAll()
         executing = false
@@ -203,7 +201,6 @@ final class SkydiveResponsesAgent {
         defer {
             if version == generation {
                 executing = false
-                beforeSnapshot = nil
                 corrections.removeAll()
                 acceptedUpdates.removeAll()
                 stream?.resolve(false)
@@ -262,7 +259,7 @@ final class SkydiveResponsesAgent {
                         let task = Task { @MainActor [self] in
                             try Task.checkCancellation()
                             guard version == generation else { throw CancellationError() }
-                            return try await host("native-" + UUID().uuidString, call.name, call.arguments)
+                            return try await host("native-" + UUID().uuidString, call.name, call.arguments, .none)
                         }
                         read = LeadingRead(response: id, call: call, task: task)
                     })
@@ -328,10 +325,13 @@ final class SkydiveResponsesAgent {
                 return outcome
             }
             publish(result.update)
+            var inputFailed = false
             for (index, call) in result.calls.enumerated() {
                 try Task.checkCancellation()
                 guard version == generation else { throw CancellationError() }
-                if let progress = call.progress, result.update != .progress(progress) {
+                // After a failed copy the clipboard can still contain unrelated private data.
+                let skip = inputFailed && (!call.isObservation || call.name == "desktop_clipboard_get")
+                if !skip, let progress = call.progress, result.update != .progress(progress) {
                     publish(.progress(progress))
                 }
                 let text: String
@@ -341,19 +341,21 @@ final class SkydiveResponsesAgent {
                     image = observed.image
                 } else if result.superseded || current != revision || !corrections.isEmpty {
                     text = "Not executed. The instruction changed. Reassess the updated goal."
+                } else if skip {
+                    text = "Not executed. A preceding input failed or was uncertain. Reassess from the latest evidence."
                 } else if call.name == "shell" {
                     text = try await shell(call, report: report)
                 } else {
                     let key = "native-" + UUID().uuidString
-                    beforeSnapshot = result.calls.dropFirst(index + 1).first?.standardSnapshot == true ? key : nil
-                    let receipt = try await host(key, call.name, call.arguments)
+                    let next = result.calls.dropFirst(index + 1).first?.queuedStep ?? .none
+                    let receipt = try await host(key, call.name, call.arguments, next)
                     guard version == generation else { throw CancellationError() }
-                    beforeSnapshot = nil
+                    if receipt.failed && !call.isObservation { inputFailed = true }
                     text = (receipt.failed ? "Failed: " : "") + receipt.text
                     image = receipt.image
                 }
                 guard version == generation else { throw CancellationError() }
-                if current == revision, !result.superseded, let note = call.progress, notes.last != note {
+                if !skip, current == revision, !result.superseded, let note = call.progress, notes.last != note {
                     notes.append(note)
                     if notes.count > 4 { notes.removeFirst() }
                 }

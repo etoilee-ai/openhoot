@@ -343,6 +343,31 @@ final class SkydiveVisualControlTests: XCTestCase {
         XCTAssertThrowsError(try parser.finish("! View is clipped\nleft 123"))
     }
 
+    func testControlReceivesCurrentPageHintsWithoutActionableReferences() async throws {
+        func page(_ label: String) -> SkydiveScreenContext {
+            .init(
+                id: surface.id, app: "Browser", focus: "AXWebArea", isBrowser: true,
+                webControls: "@web4 button \(label) 256,406")
+        }
+        let controller = SkydiveVisualControl(surface: page("Open"))
+        var actions = 0
+        _ = try await controller.run(
+            space(paths: false), initial: frame(first),
+            stream: { _, goal, _, _ in
+                let brief = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
+                let context = try XCTUnwrap(brief.webContext)
+                XCTAssertFalse(context.contains("@web"))
+                XCTAssertTrue(context.contains(actions == 0 ? "Open" : "Close"))
+                return actions == 0 ? "A" : "!"
+            }, permitted: { true },
+            execute: { _, _ in
+                actions += 1
+                controller.observe(page("Close"))
+                return self.receipt(self.frame(self.second, content: 1, changedFrom: self.first))
+            })
+        XCTAssertEqual(actions, 1)
+    }
+
     func testOverlapRequiresMatchingReleaseAndNeverDispatchesDuringHold() async throws {
         let valid = "right 80"
         let queue = "right 80\nup 100\n@ Unused objective"
@@ -368,6 +393,18 @@ final class SkydiveVisualControlTests: XCTestCase {
                         XCTAssertEqual(images.before, start.png)
                         XCTAssertEqual(images.current.last, 1)
                         startedEarly = true
+                        if answer == valid, link == self.second {
+                            // A forecast can outlive key-up. Its new reference
+                            // must be the accepted release, not the mid-hold view.
+                            try await self.until { !held }
+                            controller.observe(
+                                .init(
+                                    id: self.surface.id, app: self.surface.app,
+                                    change: .init(
+                                        bounds: CGRect(x: -100, y: 40, width: 200, height: 100), changedPercent: 90,
+                                        capturedUptimeMS: Int(DispatchTime.now().uptimeNanoseconds / 1_000_000),
+                                        motionSinceFrameID: self.third)))
+                        }
                         return answer
                     }
                     XCTAssertEqual(images.current.last, 2)
@@ -564,6 +601,7 @@ final class SkydiveVisualControlTests: XCTestCase {
                 })
             XCTAssertEqual(calls, corrected ? ["desktop_snapshot", SkydiveKeyHold.name] : ["desktop_snapshot"])
             XCTAssertEqual(result.failed, !corrected)
+            if !corrected { XCTAssertEqual(result.frame?.frameID, second) }
             if !corrected { XCTAssertTrue(result.text.contains("3600ms")) }
             XCTAssertEqual(decisions, corrected ? 3 : 2)
         }
@@ -1393,6 +1431,61 @@ final class SkydiveVisualControlTests: XCTestCase {
             })
         XCTAssertFalse(result.failed)
         XCTAssertEqual(calls, ["desktop_snapshot", "desktop_hold"])
+    }
+
+    func testMeasuredPanPreservesOnlySteeringFromItsExactPublishedFrame() async throws {
+        let pointer = try pointerSpace()
+        let shortcut = try XCTUnwrap(
+            SkydiveControlSpace(
+                data: Data(
+                    #"{"mode":"motion","goal":"Inspect","tap_keys":["g"],"evidence":"Grid shortcut"}"#.utf8)))
+        let bounds = CGRect(x: -100, y: 40, width: 200, height: 100)
+        let cases = [
+            (pointer, first, "left 120", SkydiveKeyHold.name),
+            (pointer, third, "left 120", "desktop_snapshot"),
+            (pointer, first, "click 60,95", "desktop_snapshot"),
+            (shortcut, first, "tap g", "desktop_snapshot"),
+            (try space(paths: false), first, "A", "desktop_snapshot"),
+            (try space(paths: true), first, "P 10,20 30,40", "desktop_snapshot"),
+        ]
+        for (mode, reference, answer, expected) in cases {
+            let controller = SkydiveVisualControl(surface: surface)
+            var calls = [String]()
+            let result = try await controller.run(
+                mode, initial: frame(first, captured: 500),
+                stream: { [self] _, _, view, _ in
+                    guard view.current.last == 0 else { return "!" }
+                    for instant in [501, 502] {
+                        controller.observe(
+                            .init(
+                                id: surface.id, app: surface.app,
+                                change: .init(
+                                    bounds: bounds, changedPercent: 80, capturedUptimeMS: instant,
+                                    motionSinceFrameID: reference)))
+                    }
+                    return answer
+                }, permitted: { true },
+                execute: { name, _ in
+                    calls.append(name)
+                    return self.receipt(self.frame(self.second, content: 1, changedFrom: self.first, captured: 640))
+                })
+            XCTAssertEqual(calls, [expected], answer)
+            XCTAssertFalse(result.failed, answer)
+            XCTAssertEqual(result.frame?.frameID, second)
+        }
+    }
+
+    func testMotionLinkRequiresADatedMeasurementAndValidFrameID() throws {
+        typealias Change = SkydiveScreenContext.Change
+        let bounds = CGRect(x: 0, y: 0, width: 160, height: 100)
+        XCTAssertNil(Change(bounds: bounds, changedPercent: 90, motionSinceFrameID: first))
+        XCTAssertNil(Change(bounds: bounds, capturedUptimeMS: 1, motionSinceFrameID: first))
+        XCTAssertNil(Change(bounds: bounds, changedPercent: 90, capturedUptimeMS: 1, motionSinceFrameID: "invalid"))
+        for reference in [nil, first] {
+            let change = try XCTUnwrap(
+                Change(bounds: bounds, changedPercent: 90, capturedUptimeMS: 1, motionSinceFrameID: reference))
+            XCTAssertEqual(try JSONDecoder().decode(Change.self, from: JSONEncoder().encode(change)), change)
+        }
     }
 
     func testLargeChangeReplacesUnresponsiveInferenceBeforeItsLateReply() async throws {

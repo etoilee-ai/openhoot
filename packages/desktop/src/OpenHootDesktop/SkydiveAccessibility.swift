@@ -18,13 +18,18 @@ struct SkydiveObservation: Decodable, Sendable {
         let sourceWindowId: String?
 
         func screenPoint(in front: SkydiveLiveFrames.Window) -> CGPoint? {
+            guard let center = center(in: "w-\(front.id)"), front.bounds.contains(center) else { return nil }
+            return center
+        }
+
+        func center(in windowID: String) -> CGPoint? {
             guard boundsSpace == nil || boundsSpace == "screen",
-                sourceWindowId == nil || sourceWindowId == "w-\(front.id)",
+                sourceWindowId == nil || sourceWindowId == windowID,
                 let bounds, let x = bounds["x"], let y = bounds["y"],
                 let width = bounds["width"], let height = bounds["height"], width > 0, height > 0
             else { return nil }
             let center = CGPoint(x: (x + width / 2).rounded(), y: (y + height / 2).rounded())
-            return front.bounds.contains(center) ? center : nil
+            return center
         }
 
         var visible: Bool {

@@ -210,9 +210,12 @@ package enum SkydiveHostImage: Sendable {
     }
 }
 
+/// Lookahead within one ordered model response. This never authorizes an input.
+package enum SkydiveQueuedStep: Sendable { case none, input, snapshot }
+
 /// Only native function calls can request a host operation. Assistant text is never parsed as a tool call.
 package typealias SkydiveHost =
-    @MainActor (_ key: String, _ name: String, _ arguments: Data) async throws -> (
+    @MainActor (_ key: String, _ name: String, _ arguments: Data, _ next: SkydiveQueuedStep) async throws -> (
         text: String, image: SkydiveHostImage?, failed: Bool
     )
 
@@ -283,7 +286,7 @@ package enum SkydiveEvent: Codable, Sendable {
     case loadGuides(UUID, epoch: UInt64, ticket: UUID, scope: String)
     case saveGuides(UUID, epoch: UInt64, records: [SkydiveGuideRecord])
     case audioProgress(UUID, epoch: UInt64)
-    case began(UUID, epoch: UInt64, command: UUID)
+    case began(UUID, epoch: UInt64, command: UUID, continuing: UUID? = nil)
     /// Only a later began with the same command can activate the reserved references.
     case prepareControls(UUID, epoch: UInt64, command: UUID, focus: UUID)
     /// Voice activity only. There may be no usable transcription yet.
@@ -340,11 +343,20 @@ package enum SkydiveOutcome: Codable, Sendable, Equatable {
     /// The local player released the button after a known prefix. These are
     /// posted paths, not verified effects. Recovery requires a bound observation.
     case partialGesture(completed: Int, started: Int, total: Int)
+    /// A native batch posted a complete prefix, then released the mouse during
+    /// the next drag. Its effect is unknown. None of the following steps ran.
+    case interruptedBatch(completed: Int, total: Int)
     /// A fresh snapshot verified the requested text in the previously empty, same focused editor.
     /// The string is the ordinary controls summary, never the editor value.
     case inputObserved(String)
     case uncertain(String)
     case screenshot(Data)
+
+    package var keyFocusRefused: Bool {
+        guard case .retryableObservation(let reason) = self else { return false }
+        return reason.hasPrefix("PROCESS_FOCUS ") || reason.hasPrefix("KEY_DISPATCH_BLOCKED ")
+            || reason.hasPrefix("KEY_TARGET_CHANGED ")
+    }
 }
 
 /// Local key-down and key-up times for one delivered chord. Never includes the keys themselves.
@@ -474,6 +486,8 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     package var previewOnly: Bool?
     /// Opt in to one read-only intermediate observation during a timed gesture.
     package var anticipateMotion: Bool?
+    /// The last input before a model decision may return a local equality check.
+    package var checkInsertion: Bool?
     package var canUsePreviewOnly: Bool {
         target == "desktop_snapshot" && arguments == Data("{}".utf8) && prefersWorkspace == true
             && expectedSurface != nil && frameID == nil && planID == nil && planWait == nil && continuousID == nil
@@ -495,6 +509,8 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     package var planWait: SkydivePlanWait?
     /// No file outputs, user input or blocking waits before response.completed.
     package static let streamableReads: Set<String> = ["desktop_snapshot", "desktop_list_windows", "desktop_find"]
+    /// These names may proceed while speech is changing. Private reads stay
+    /// behind the speech gate even when their arguments have no side effects.
     package static let readOnlyTools: Set<String> = [
         "desktop_snapshot", "desktop_find", "desktop_get", "desktop_is", "desktop_list_apps", "desktop_list_displays",
         "desktop_list_windows", "desktop_list_surfaces", "desktop_status", "desktop_version", "desktop_skills_list",
@@ -510,8 +526,24 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         return fields["output_path"] != nil
     }
 
+    package static func isReadOnly(_ name: String, fields: @autoclosure () -> [String: Any]?) -> Bool {
+        switch name {
+        case "desktop_list_notifications": return true
+        case "desktop_permissions": return fields()?.isEmpty == true
+        case "desktop_clipboard_get":
+            // Image and auto can write a file even without an explicit output path.
+            guard let fields = fields() else { return false }
+            if fields.isEmpty { return true }
+            guard fields.count == 1, let format = fields["format"] as? String else { return false }
+            return format == "text" || format == "file-urls"
+        default: return readOnlyTools.contains(name)
+        }
+    }
+
     package var isObservation: Bool {
-        Self.readOnlyTools.contains(target) || isScreenshot && !savesScreenshot
+        if isScreenshot { return !savesScreenshot }
+        return Self.isReadOnly(
+            target, fields: arguments.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
     }
 
     package var supportsPreview: Bool {
@@ -531,7 +563,8 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         case .retryableObservation(let reason):
             guard !focusChanged, focusID == nil else { return false }
             if target == "desktop_mouse_click" { return result == .displacedClick }
-            return target == "desktop_press" && frameID == nil && reason.hasPrefix("PROCESS_FOCUS ")
+            return target == "desktop_press" && frameID == nil && result.keyFocusRefused
+                && !reason.hasPrefix("KEY_TARGET_CHANGED ")
         default: return false
         }
     }
@@ -577,6 +610,11 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         frameID = try values.decodeIfPresent(String.self, forKey: .frameID)
         previewOnly = try values.decodeIfPresent(Bool.self, forKey: .previewOnly)
         anticipateMotion = try values.decodeIfPresent(Bool.self, forKey: .anticipateMotion)
+        checkInsertion = try values.decodeIfPresent(Bool.self, forKey: .checkInsertion)
+        if checkInsertion == true && target != "desktop_type" {
+            throw DecodingError.dataCorruptedError(
+                forKey: .checkInsertion, in: values, debugDescription: "Expected a text insertion.")
+        }
         if anticipateMotion == true && target != SkydiveKeyHold.name {
             throw DecodingError.dataCorruptedError(
                 forKey: .anticipateMotion, in: values, debugDescription: "Expected a timed gesture.")

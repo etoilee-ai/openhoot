@@ -5,6 +5,7 @@ extension SkydiveDesktopServer {
     /// Only references the current surface actually exposed may enter a call,
     /// whether the planner sends one operation or several together.
     struct ControlReferences {
+        private(set) var entries = [[String: Any]]()
         private(set) var all = [String]()
         private(set) var typing = [String]()
 
@@ -12,6 +13,7 @@ extension SkydiveDesktopServer {
             if name == "desktop_batch", let json = fields["commands_json"] as? String,
                 let steps = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]]
             {
+                entries = steps
                 for step in steps {
                     if let args = step["args"] as? [String: Any] {
                         collect(args, type: step["command"] as? String == "type")

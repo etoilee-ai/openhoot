@@ -20,11 +20,28 @@ struct SkydiveToolOutput {
             let count = confirmed.map(String.init) ?? "?"
             summary = L10n.text(
                 "已核实 \(count)/\(requested) 个 UTF-16 单元。", "Verified \(count)/\(requested) UTF-16 units.")
+        case .interruptedBatch(let completed, let total):
+            preview = nil
+            summary = L10n.text(
+                "已完整下发 \(completed)/\(total) 步。下一步拖动中断，效果待核实。后续步骤未执行。",
+                "\(completed)/\(total) steps dispatched. Next drag interrupted. Later steps did not run.")
         case .partialGesture(let completed, let started, let total):
             preview = nil
             summary = L10n.text(
                 "共 \(total) 段，已开始 \(started) 段，已完成 \(completed) 段。",
                 "\(started) of \(total) paths started, \(completed) completed.")
+        case .delivered(let text)
+        where tool == "desktop_press" && text.hasPrefix("Key dispatched to foreground window w-"):
+            preview = nil
+            summary = L10n.text("按键已下发到前台窗口，效果待核实。", "Key dispatched to the foreground window. Effect unverified.")
+        case .delivered(let text)
+        where tool == "desktop_type" && text.hasPrefix("Text dispatched to focused editor in window w-"):
+            preview = nil
+            summary = L10n.text("文本已下发到当前输入框，效果待核实。", "Text dispatched to the focused editor. Effect unverified.")
+        case .delivered(let text)
+        where tool == "desktop_type" && text.hasPrefix("Literal keyboard input dispatched to w-"):
+            preview = nil
+            summary = L10n.text("文本已下发到前台窗口，效果待核实。", "Text dispatched to the foreground window. Effect unverified.")
         case .verified(let text), .inputObserved(let text), .delivered(let text), .uncertain(let text),
             .blocked(let text), .focusOnly(let text), .retryableObservation(let text):
             let code = String(text.prefix(48).prefix { !$0.isWhitespace })

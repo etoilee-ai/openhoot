@@ -28,7 +28,6 @@ struct SkydiveWindowOverlayTests {
         let display = CGRect(x: -1200, y: 0, width: 1200, height: 900)
         let layer = NSWindow.Level.popUpMenu.rawValue
         let pointer = row(42, display, pid: getpid(), layer: layer)
-        let editor = SkydiveWindowTyping(window: host, clicked: .now, position: CGPoint(x: 120, y: 140))
         let text = SkydiveWindowText(
             size: host.bounds.size,
             labels: [.init(text: "Draft", rect: CGRect(x: 100, y: 130, width: 80, height: 18))])
@@ -42,9 +41,7 @@ struct SkydiveWindowOverlayTests {
         let unobscured = try stack([])
         #expect(visible == unobscured)
         #expect(visible.permits(fields))
-        let draft = try #require(visible.hostText(text, accessory: nil))
-        #expect(editor.contains("Draft", in: draft))
-        #expect(!editor.contains("Other", in: draft))
+        #expect(visible.merge(text, with: nil)?.labels.map(\.text) == ["Draft"])
         let cover = CGRect(x: -700, y: 220, width: 100, height: 50)
         for blocked in [
             try scene([pointer, row(43, cover, pid: getpid(), layer: layer)]),
@@ -53,7 +50,7 @@ struct SkydiveWindowOverlayTests {
         ] {
             #expect(blocked != visible)
             #expect(!blocked.permits(fields))
-            #expect(blocked.hostText(text, accessory: nil)?.labels.isEmpty == true)
+            #expect(blocked.merge(text, with: nil)?.labels.isEmpty == true)
         }
     }
 
@@ -66,61 +63,9 @@ struct SkydiveWindowOverlayTests {
                 .init(text: "Covered", rect: CGRect(x: 15, y: 10, width: 100, height: 18)),
                 .init(text: "Visible", rect: CGRect(x: 140, y: 310, width: 80, height: 20)),
             ])
-        #expect(scene.hostText(text, accessory: nil)?.labels.map(\.text) == ["Visible"])
+        #expect(scene.merge(text, with: nil)?.labels.map(\.text) == ["Visible"])
         #expect(scene.masks == [box])
         #expect(!scene.permits(["xy": "-752,112"]))
-        let other = try stack([row(42, box, layer: 0), row(43, box, layer: 8)])
-        #expect(other.hostText(text, accessory: nil) == nil)
-        #expect(try stack([row(42, box, layer: 8)]).hostText(text, accessory: nil) == nil)
-    }
-
-    @Test func hostProofChecksAllOverlappingPixelsWithoutRelaxingOtherReads() throws {
-        let tool = CGRect(x: -600, y: 260, width: 96, height: 72)
-        let foreign = CGRect(x: -330, y: 150, width: 40, height: 80)
-        let scene = try stack([row(42, tool), row(43, foreign, pid: host.pid + 1)])
-        let base = SkydiveWindowText(
-            size: host.bounds.size,
-            labels: [
-                .init(text: "Shadow", rect: CGRect(x: 160, y: 170, width: 55, height: 14)),
-                .init(text: "Pixel", rect: CGRect(x: 170, y: 205, width: 45.25, height: 12)),
-                .init(text: "Covered", rect: CGRect(x: 420, y: 60, width: 51, height: 24)),
-                .init(text: "Visible", rect: CGRect(x: 50, y: 140, width: 45, height: 24)),
-            ])
-        let bitmap = try #require(
-            CGContext(
-                data: nil, width: 192, height: 144, bitsPerComponent: 8, bytesPerRow: 768,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        bitmap.setFillColor(gray: 0, alpha: 0.06)
-        bitmap.fill(CGRect(x: 0, y: 0, width: 192, height: 144))
-        // One partially overlapping pixel at the bottom-right corner, at 2x.
-        bitmap.setFillColor(gray: 0, alpha: 0.12)
-        bitmap.fill(CGRect(x: 30, y: 30, width: 1, height: 1))
-        let image = try #require(bitmap.makeImage())
-        let proof = try #require(scene.hostText(base, accessory: image))
-        #expect(proof.overlay == nil)
-        #expect(proof.labels.map(\.text) == ["Shadow", "Visible"])
-        #expect(scene.merge(base, with: nil)?.labels.map(\.text) == ["Visible"])
-        #expect(scene.masks == nil)
-        #expect(scene.hostText(base, accessory: nil) == nil)
-        var merged = base
-        merged.overlay = scene.panel
-        #expect(scene.hostText(merged, accessory: image) == nil)
-    }
-
-    @Test func hostProofRejectsPopupUnknownAlphaAndWrongGeometry() throws {
-        let base = SkydiveWindowText(
-            size: host.bounds.size, labels: [.init(text: "Host", rect: CGRect(x: 65, y: 20, width: 60, height: 15))])
-        let info = CGImageAlphaInfo.noneSkipLast.rawValue
-        let bitmap = try #require(
-            CGContext(
-                data: nil, width: 90, height: 60, bitsPerComponent: 8, bytesPerRow: 360,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info))
-        let opaque = try #require(bitmap.makeImage())
-        let scene = try stack([row(42, CGRect(x: -740, y: 120, width: 90, height: 60))])
-        #expect(scene.hostText(base, accessory: opaque) == nil)
-        #expect(try stack([row(42, panel)]).hostText(base, accessory: nil) == nil)
-        #expect(try stack([]).hostText(base, accessory: nil)?.labels.map(\.text) == ["Host"])
-        #expect(scene.hostText(.init(size: panel.size, labels: []), accessory: opaque) == nil)
     }
 
     @Test func panelCoordinatesTakePriorityAndCoveredLabelsAreRemovedEvenOnRecognitionFailure() throws {

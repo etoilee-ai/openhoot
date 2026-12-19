@@ -53,6 +53,41 @@ final class SkydiveApplicationTests: XCTestCase {
         XCTAssertFalse(native.matches(identifier: "sample.test.other", url: path, title: "Fixture"))
     }
 
+    func testSimpleActivationResolvesAnInstallationEvenWhenSeveralInstancesAreRunning() {
+        let url = URL(fileURLWithPath: "/Applications/Fixture.app")
+        let app = SkydiveApplications.Candidate(url: url, identifier: "sample.editor", title: "Fixture")
+        let fields: [String: Any] = ["app": app.identifier, "activate": true]
+        for name in ["Fixture", app.identifier, "browser"] {
+            let launch = SkydiveApplications.Launch(requested: name, resolved: app)
+            XCTAssertEqual(launch.route(fields: fields) { _ in [] }, .application(url))
+            XCTAssertEqual(
+                launch.route(fields: fields) { identifier in
+                    XCTAssertEqual(identifier, app.identifier)
+                    return [url, url]
+                }, .application(url))
+            let other = URL(fileURLWithPath: "/Applications/Other/Fixture.app")
+            XCTAssertEqual(launch.route(fields: fields) { _ in [url, other] }, .ambiguous)
+            XCTAssertEqual(launch.route(fields: fields) { _ in [nil] }, .ambiguous)
+        }
+    }
+
+    func testUnresolvedAndSpecialLaunchRequestsKeepTheirOriginalTransport() {
+        let url = URL(fileURLWithPath: "/Applications/Fixture.app")
+        let app = SkydiveApplications.Candidate(url: url, identifier: "sample.editor", title: "Fixture")
+        let plain: [String: Any] = ["app": app.identifier, "activate": true]
+        let ambiguous = SkydiveApplications.Launch(requested: "Fixture", resolved: nil)
+        XCTAssertEqual(ambiguous.route(fields: plain) { _ in [] }, .standard)
+        let launch = SkydiveApplications.Launch(requested: "Fixture", resolved: app)
+        let overrides: [[String: Any]] = [
+            ["activate": false], ["app": "another.editor"], ["args": ["document"]], ["no_attach": true],
+            ["cdp": true], ["timeout": 5000],
+        ]
+        for override in overrides {
+            let fields = plain.merging(override) { _, new in new }
+            XCTAssertEqual(launch.route(fields: fields) { _ in [] }, .standard)
+        }
+    }
+
     /// Read the system's two registrations only. Never launch an application or visit a URL.
     @MainActor
     func testLocalLaunchServicesResolution() async throws {

@@ -810,8 +810,12 @@ final class AppElements: @unchecked Sendable {
         AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
         guard bool(app, Self.enhancedInterface) != true else { return }
         // Chromium answers notImplemented after applying it, so only reading it back tells.
-        AXUIElementSetAttributeValue(app, Self.enhancedInterface as CFString, kCFBooleanTrue)
+        Self.requestEnhancedInterface(app)
         if bool(app, Self.enhancedInterface) == true { settling[pid] = .now + .seconds(2) }
+    }
+
+    static func requestEnhancedInterface(_ app: AXUIElement) {
+        AXUIElementSetAttributeValue(app, enhancedInterface as CFString, kCFBooleanTrue)
     }
 
     /// Waits until an app that was just asked for its complete tree has built it.

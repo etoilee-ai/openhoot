@@ -50,13 +50,14 @@ enum SkydiveGesturePlayer {
         }
     }
 
-    @concurrent private static func canPost() async -> Bool {
+    @concurrent static func canPost() async -> Bool {
         !Task.isCancelled && CGPreflightPostEventAccess()
     }
 
     static func play(
-        _ paths: [[CGPoint]], durationMS: Int?, window: SkydiveLiveFrames.Window, permit: SkydiveInputPermit? = nil,
-        pointer: (@MainActor (SkydivePointerEvent) -> Void)?
+        _ paths: [[CGPoint]], durationMS: Int?, adaptive: Bool = false, window: SkydiveLiveFrames.Window,
+        permit: SkydiveInputPermit? = nil,
+        pointer: (@MainActor (SkydivePointerEvent) -> Void)?, valid: @MainActor () -> Bool = { true }
     ) async -> Result {
         guard !Task.isCancelled, AXIsProcessTrusted(),
             !CGEventSource.buttonState(.combinedSessionState, button: .left),
@@ -99,12 +100,15 @@ enum SkydiveGesturePlayer {
                 up.post(tap: .cghidEventTap)
             },
             wait: { try await Task.sleep(until: $0, tolerance: .milliseconds(1), clock: .continuous) })
-        return await play(paths, durationMS: durationMS, bounds: window.bounds, pointer: pointer, driver: driver)
+        return await play(
+            paths, durationMS: durationMS, adaptive: adaptive, bounds: window.bounds, pointer: pointer, driver: driver,
+            valid: valid)
     }
 
     static func play(
-        _ paths: [[CGPoint]], durationMS: Int?, bounds: CGRect,
-        pointer: (@MainActor (SkydivePointerEvent) -> Void)? = nil, driver: Driver
+        _ paths: [[CGPoint]], durationMS: Int?, adaptive: Bool = false, bounds: CGRect,
+        pointer: (@MainActor (SkydivePointerEvent) -> Void)? = nil, driver: Driver,
+        valid: @MainActor () -> Bool = { true }
     ) async -> Result {
         guard !paths.isEmpty, !bounds.isEmpty, durationMS.map({ (0...30_000).contains($0) }) ?? true,
             driver.origin.x.isFinite, driver.origin.y.isFinite
@@ -114,7 +118,7 @@ enum SkydiveGesturePlayer {
         var total = 0.0
         // Keep the pace of a single drag. Amortize travel across a group without
         // letting extra vertices change the speed of the same physical stroke.
-        let speed = durationMS == nil ? min(3, sqrt(Double(paths.count))) : 1
+        let speed = adaptive || durationMS == nil ? min(3, sqrt(Double(paths.count))) : 1
         for path in paths {
             guard path.count >= 2, let first = path.first, let last = path.last,
                 path.allSatisfy({ $0.x.isFinite && $0.y.isFinite && bounds.contains($0) })
@@ -130,7 +134,8 @@ enum SkydiveGesturePlayer {
 
         // One duration covers the entire operation. Scale both the approach and
         // the held motion so adding paths does not multiply the requested time.
-        let budget = durationMS.map { Double($0) / 1_000 } ?? min(30, total)
+        let requested = durationMS.map { Double($0) / 1_000 }
+        let budget = adaptive ? min(total, requested ?? 30) : (requested ?? min(30, total))
         let scale = budget / total
         let start = driver.now()
         let deadline = start + .seconds(32)
@@ -143,7 +148,7 @@ enum SkydiveGesturePlayer {
             else { throw CancellationError() }
             let now = driver.now()
             let point = position(now)
-            guard !Task.isCancelled, now < deadline, driver.post(type, point)
+            guard !Task.isCancelled, now < deadline, valid(), driver.post(type, point)
             else { throw CancellationError() }
             if type == .leftMouseDown { started += 1 }
             cursor = point

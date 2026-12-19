@@ -6,6 +6,9 @@ import OpenHootInterface
 import OpenHootPresentation
 import OpenHootViews
 
+// Chrome's native host must keep stdout binary and never activate an existing window.
+SkydiveWebPipe.answerIfAsked()
+
 // `--check-screen-recording` answers whether a new launch has screen recording and exits, before
 // any of the App starts (`PermissionProbe`).
 PermissionProbe.answerIfAsked()

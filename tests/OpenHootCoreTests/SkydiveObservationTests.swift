@@ -370,6 +370,30 @@ final class SkydiveObservationTests: XCTestCase {
         XCTAssertNil(observer.context(for: second, starting: true))
     }
 
+    func testObserverReceivesPageLabelsWithoutActionRefsAndIgnoresPositionOnlyChanges() async throws {
+        var inputs = [String]()
+        let observer = SkydiveObservation(settle: .zero, minimumInterval: .zero) { input, _ in
+            inputs.append(input)
+            return #"{"description":"Visible control"}"#
+        }
+        defer { observer.reset() }
+        let id = UUID()
+        func page(_ label: String, _ xy: String) -> SkydiveScreenContext {
+            .init(
+                id: id, app: "Browser", focus: "group", isBrowser: true,
+                webControls: "@web0123456789abcdef:e2 button \(label) [xy \(xy)]")
+        }
+        observer.update(page("More", "20,30"))
+        try await until { inputs.count == 1 }
+        XCTAssertTrue(inputs[0].contains("button More [xy 20,30]"))
+        XCTAssertFalse(inputs[0].contains("@web"))
+        observer.update(page("More", "60,90"))
+        XCTAssertTrue(observer.context(for: page("More", "60,90"), starting: true)?.contains("Visible control") == true)
+        observer.update(page("Less", "60,90"))
+        try await until { inputs.count == 2 }
+        XCTAssertTrue(inputs[1].contains("button Less [xy 60,90]"))
+    }
+
     func testSurfaceReadIncludesLatestAlignedCentersWithoutSchedulingGeometryOnlyReads() async throws {
         var inputs = [String]()
         let observer = SkydiveObservation(settle: .zero, minimumInterval: .zero) { input, _ in

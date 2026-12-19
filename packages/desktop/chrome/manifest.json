@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "OpenHoot for Chrome",
+  "version": "1.0.0",
+  "description": "Share visible controls from the focused page with OpenHoot while Skydive listens.",
+  "minimum_chrome_version": "106",
+  "incognito": "not_allowed",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4D2fgOsU9Fd7hMw0g9YPvqeaEO60j9inpgeFqKHrDH/A/pOml2yJXWcV1q7g/djIOoKw52EskiVXE2JRqyDVuv1jAgEetRdnH2WAwtHZQm/h8p6M6o7t1LEwFwZ7HSZgqJ00WVuL9YSQF5mBeAcp03Yqrw8gNN6WUgGcH4+W5DtzcEO9bw+kHG6ZbTtars2F5qtSrJO7D4zANsNNJv2xnX5Dvza1pxuESsi5OHHr3DGWXomynv9RdrciK/afJFN8Bju5UWzHORvgyLGPojq1FjLoe/Y4NKBQcS/6AxJBoUksKM7D9nbkALftGhOEyPDbDUu8aClcKWvlEltpv73ZHQIDAQAB",
+  "permissions": ["nativeMessaging", "scripting"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "Reconnect to OpenHoot" }
+}

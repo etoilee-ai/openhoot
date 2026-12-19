@@ -8,6 +8,25 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
     package let appVersion: String?
     /// Signed app metadata, independent of site identity and local learning.
     package let isBrowser: Bool?
+    /// Ephemeral visible page controls. Never include a URL, field value or raw markup.
+    package let webControls: String?
+    /// Local diagnostics only. No provider input or persisted content comes from this field.
+    package let webStatus: String?
+
+    /// A bounded view for read-only lanes. Keep actionable IDs on the main lane.
+    package var webHints: String? {
+        guard isBrowser == true, let webControls, webControls.utf8.count <= 6144, focus != nil else { return nil }
+        var lines = [Substring]()
+        var remaining = 1200
+        for row in webControls.split(separator: "\n") {
+            let hint = row.hasPrefix("@web") ? row.drop(while: { $0 != " " }).dropFirst() : row
+            guard !hint.isEmpty, !hint.contains("@web"), hint.utf8.count < remaining else { continue }
+            remaining -= hint.utf8.count + 1
+            lines.append(hint)
+            if lines.count == 12 { break }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
     package let title: String?
     package let focus: String?
     package let controls: [String]
@@ -29,10 +48,15 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
         /// Capture time of the newer frame, on the same clock as SkydiveActionPreview.
         /// Older peers can report a change without dating it.
         package let capturedUptimeMS: Int?
+        /// The live crop still aligns with this published preview. Steering only.
+        package let motionSinceFrameID: String?
 
-        package init?(bounds: CGRect, changedPercent: Int? = nil, capturedUptimeMS: Int? = nil) {
+        package init?(
+            bounds: CGRect, changedPercent: Int? = nil, capturedUptimeMS: Int? = nil, motionSinceFrameID: String? = nil
+        ) {
             self.changedPercent = changedPercent
             self.capturedUptimeMS = capturedUptimeMS
+            self.motionSinceFrameID = motionSinceFrameID
             guard let x = Int32(exactly: bounds.origin.x), let y = Int32(exactly: bounds.origin.y),
                 let width = Int32(exactly: bounds.size.width), let height = Int32(exactly: bounds.size.height)
             else { return nil }
@@ -53,6 +77,7 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
             height = try values.decode(Int32.self, forKey: .height)
             changedPercent = try values.decodeIfPresent(Int.self, forKey: .changedPercent)
             capturedUptimeMS = try values.decodeIfPresent(Int.self, forKey: .capturedUptimeMS)
+            motionSinceFrameID = try values.decodeIfPresent(String.self, forKey: .motionSinceFrameID)
             guard valid else {
                 throw DecodingError.dataCorrupted(
                     .init(codingPath: decoder.codingPath, debugDescription: "Invalid screen change."))
@@ -61,6 +86,10 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
 
         private var valid: Bool {
             guard width > 0, height > 0, (0...100).contains(changedPercent ?? 0) else { return false }
+            if let motionSinceFrameID {
+                guard changedPercent != nil, capturedUptimeMS != nil, SkydiveActionPreview.validID(motionSinceFrameID)
+                else { return false }
+            }
             guard let capturedUptimeMS else { return true }
             return (0...Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)).contains(capturedUptimeMS)
         }
@@ -74,7 +103,7 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
         return Self(
             id: id, app: app, bundle: bundle, title: title, focus: focus, controls: controls,
             controlRoles: controlRoles, controlCenters: controlCenters, change: change, appVersion: appVersion,
-            isBrowser: isBrowser)
+            isBrowser: isBrowser, webControls: webControls, webStatus: webStatus)
     }
 
     /// A pixel delta supersedes visual evidence independently of AX controls.
@@ -84,7 +113,8 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
         guard let previous else { return false }
         guard id == previous.id, app == previous.app, bundle == previous.bundle, appVersion == previous.appVersion,
             title == previous.title, focus == previous.focus, controls == previous.controls,
-            controlRoles == previous.controlRoles, controlCenters == previous.controlCenters
+            controlRoles == previous.controlRoles, controlCenters == previous.controlCenters,
+            webControls == previous.webControls
         else { return false }
         if knowledge == previous.knowledge { return true }
         guard let old = previous.knowledge, let new = knowledge,
@@ -112,13 +142,15 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
     package init(
         id: UUID, app: String, bundle: String? = nil, title: String? = nil, focus: String? = nil,
         controls: [String] = [], controlRoles: [String]? = nil, controlCenters: [String?]? = nil, change: Change? = nil,
-        appVersion: String? = nil, isBrowser: Bool? = nil,
+        appVersion: String? = nil, isBrowser: Bool? = nil, webControls: String? = nil, webStatus: String? = nil,
         knowledge: SkydiveSurfaceInfo? = nil
     ) {
         self.id = id
         self.app = String(app.prefix(72))
         self.bundle = bundle.map { String($0.prefix(128)) }
         self.isBrowser = isBrowser
+        self.webControls = isBrowser == true && (webControls?.utf8.count ?? 0) <= 6144 ? webControls : nil
+        self.webStatus = isBrowser == true ? webStatus : nil
         self.appVersion = appVersion.flatMap { (1...64).contains($0.utf8.count) ? $0 : nil }
         self.title = title.map { String($0.prefix(96)) }
         self.focus = focus.map { String($0.prefix(96)) }

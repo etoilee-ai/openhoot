@@ -82,6 +82,19 @@ enum SkydiveFrameAlignment {
         @concurrent func continues(to next: Self) async -> Bool {
             !Task.isCancelled && continuous(pixels, next.pixels)
         }
+
+        // A long decision may span many small animations. Accept accumulated
+        // peripheral motion only when both recent views still agree with the
+        // original scene and their incremental difference is small.
+        @concurrent func supportsSteering(via prior: Self?, to next: Self) async -> Bool {
+            guard !Task.isCancelled else { return false }
+            if let prior, Track.sameScene(pixels, prior.pixels), Track.sameScene(pixels, next.pixels),
+                littleChange(prior.pixels, next.pixels)
+            {
+                return true
+            }
+            return continuous(pixels, next.pixels)
+        }
     }
 
     @concurrent static func supportsForecast(_ old: SkydiveActionPreview, _ new: SkydiveActionPreview) async -> Bool {
@@ -93,12 +106,15 @@ enum SkydiveFrameAlignment {
     }
 
     private static func continuous(_ before: [UInt8], _ after: [UInt8]) -> Bool {
+        littleChange(before, after) || matches(before, after)
+    }
+
+    private static func littleChange(_ before: [UInt8], _ after: [UInt8]) -> Bool {
         // Fine motion distributed across many tiles can change most hashes.
         // Admit it only if both the center and the whole grid remain close.
         let delta = differences(before, after, tolerance: 24)
         let area = width * height
-        if delta.changed * 20 <= area && delta.center * 100 <= area { return true }
-        return matches(before, after)
+        return delta.changed * 20 <= area && delta.center * 100 <= area
     }
 
     private static let width = 64
@@ -134,7 +150,7 @@ enum SkydiveFrameAlignment {
         private var origin: String?
         private var last: [UInt8]?
         private var times: [ContinuousClock.Instant] = []
-        private static let maxGap = Duration.milliseconds(250)
+        static let maxGap = Duration.milliseconds(250)
 
         init(id: String, baseline: Grid?) {
             origin = baseline == nil ? nil : id
@@ -151,13 +167,16 @@ enum SkydiveFrameAlignment {
             times.append(time)
         }
 
-        private static func neighbors(_ old: [UInt8], _ new: [UInt8]) -> Bool {
+        fileprivate static func sameScene(_ old: [UInt8], _ new: [UInt8]) -> Bool {
             // At stream cadence peripheral animation is expected. A central
             // obstruction or a cut must not be mistaken for continuous motion.
             let delta = differences(old, new, tolerance: 36)
             let area = width * height
-            if delta.changed * 5 <= area && delta.center * 16 <= area { return true }
-            return matches(old, new)
+            return delta.changed * 5 <= area && delta.center * 16 <= area
+        }
+
+        private static func neighbors(_ old: [UInt8], _ new: [UInt8]) -> Bool {
+            sameScene(old, new) || matches(old, new)
         }
 
         @concurrent func connects(

@@ -1,4 +1,5 @@
 import AppKit
+import OpenHootContracts
 import UniformTypeIdentifiers
 
 /// Discover application bundles locally. Only an exact, unique alias can replace a launch target.
@@ -80,6 +81,57 @@ struct SkydiveApplications {
         }
 
         var argument: String { resolved?.identifier ?? requested }
+
+        enum Route: Equatable {
+            case standard, ambiguous
+            case application(URL)
+        }
+
+        /// Launch Services opens an installation. It can choose between processes of
+        /// that installation without guessing which process should receive input.
+        func route(fields: [String: Any], copies: (String) -> [URL?]) -> Route {
+            guard let resolved, fields.count == 2, fields["app"] as? String == resolved.identifier,
+                fields["activate"] as? Bool == true
+            else { return .standard }
+            guard copies(resolved.identifier).allSatisfy({ $0 == resolved.url }) else { return .ambiguous }
+            return .application(resolved.url)
+        }
+
+        /// Only an untouched request can fall through to the normal launcher.
+        @MainActor func activateIfExact(fields: [String: Any], valid: () -> Bool) async -> SkydiveOutcome? {
+            let destination = route(fields: fields) { identifier in
+                NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+                    .filter { !$0.isTerminated }
+                    .map { $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL }
+            }
+            switch destination {
+            case .standard: return nil
+            case .ambiguous:
+                return .retryableObservation("AMBIGUOUS_TARGET Running copies could not be linked to one installation.")
+            case .application(let url):
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                config.allowsRunningApplicationSubstitution = false
+                config.promptsUserIfNeeded = false
+                guard valid(), !Task.isCancelled else {
+                    return .retryableObservation("Instruction changed before activation. Nothing launched.")
+                }
+                do {
+                    let app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+                    let title = try await SkydiveDesktop.waitForActivation {
+                        guard app == NSWorkspace.shared.frontmostApplication else { return nil }
+                        return foregroundName()
+                    }
+                    guard let title else {
+                        return .delivered("macOS accepted the launch. Check the foreground before interacting.")
+                    }
+                    return .verified("\(title) is in the foreground.")
+                } catch {
+                    return .uncertain(
+                        "Could not verify application activation. Check the foreground before continuing.")
+                }
+            }
+        }
 
         func matches(identifier: String?, url: URL?, title: String?) -> Bool {
             if let resolved {
@@ -163,12 +215,14 @@ struct SkydiveApplications {
         let pid: pid_t
         let name: String?
         let identifier: String?
+        private let installation: URL?
         private let aliases: Set<String>
 
         init(_ pid: pid_t, _ name: String?, identifier: String? = nil, candidate: Candidate? = nil) {
             self.pid = pid
             self.name = name
             self.identifier = identifier
+            installation = candidate?.identifier == identifier ? candidate?.url : nil
             var aliases = Set<String>()
             if let candidate, candidate.identifier == identifier {
                 aliases = candidate.aliases
@@ -180,6 +234,12 @@ struct SkydiveApplications {
         }
 
         static func unique(_ target: String, in owners: [Self]) -> Self? {
+            resolve(target, in: owners, foregroundPID: nil)
+        }
+
+        /// Only a foreground action can use the active instance to distinguish
+        /// processes of the very same installation. A name alone is insufficient.
+        static func resolve(_ target: String, in owners: [Self], foregroundPID: pid_t?) -> Self? {
             guard let token = key(target), token != "*" else { return nil }
             let requested = known[token] ?? target
             var match: Self?
@@ -187,9 +247,16 @@ struct SkydiveApplications {
             where owner.aliases.contains(token)
                 || owner.identifier?.caseInsensitiveCompare(requested) == .orderedSame
             {
-                guard match == nil else { return nil }
-                match = owner
+                if let previous = match {
+                    guard let foregroundPID, let installation = previous.installation,
+                        owner.installation == installation, owner.identifier == previous.identifier
+                    else { return nil }
+                    if owner.pid == foregroundPID { match = owner }
+                } else {
+                    match = owner
+                }
             }
+            if let foregroundPID, match?.pid != foregroundPID { return nil }
             return match
         }
     }
@@ -234,7 +301,8 @@ struct SkydiveApplications {
             guard let scheme = URL(string: "https://example.invalid/") else { return nil }
             return workspace.urlForApplication(toOpen: scheme).flatMap(Candidate.init)
         }
-        if let identifier = known[token],
+        let identifier = known[token] ?? target
+        if identifier.contains("."),
             let location = workspace.urlForApplication(withBundleIdentifier: identifier),
             let app = Candidate(location), app.identifier.caseInsensitiveCompare(identifier) == .orderedSame
         {
