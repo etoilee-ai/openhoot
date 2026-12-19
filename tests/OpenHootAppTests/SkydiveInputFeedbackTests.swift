@@ -135,6 +135,20 @@ struct SkydiveInputFeedbackTests {
         #expect(far.difference(from: before, at: point)?.contains("only away from input target") == true)
     }
 
+    @Test func stationaryDetailSurvivesPeripheralAnimationButNotLocalEdits() throws {
+        let point = CGPoint(x: -437, y: 104)
+        let label = [CGRect(x: 46, y: 47, width: 25, height: 19)]
+        let before = try sample(fixture: label)
+        let animation = CGRect(x: 85, y: 45, width: 10, height: 44)
+        let edge = try sample(animation, fixture: label)
+        #expect((edge.nearbyChanges(from: before, at: point) ?? 0) >= 2)
+        #expect(edge.preservedTarget(from: before, at: point))
+        let removed = try sample(animation)
+        #expect(!removed.preservedTarget(from: before, at: point))
+        #expect(!removed.preservedTarget(from: try sample(), at: point))
+        #expect(!edge.preservedTarget(from: try sample(scale: 2, fixture: label), at: point))
+    }
+
     @Test func repeatedClickRequiresLaterEvidenceAndAllowsADifferentAction() throws {
         typealias Target = SkydiveInputFeedback.Target
         let first = try #require(Target("desktop_mouse_click", fields: ["xy": "-430,90"], window: window))
@@ -217,6 +231,38 @@ struct SkydiveInputFeedbackTests {
         let replaced = SkydiveWorkspaceImage.Area(
             window: window, node: AXUIElementCreateApplication(45), bounds: window.bounds)
         #expect(current.comparison(with: preview(prior.id, document: replaced)) == nil)
+    }
+
+    @Test @MainActor func motionContinuityRequiresAPostReleaseViewOfTheSameScene() throws {
+        typealias Preview = SkydiveLiveObserver.PublishedPreview
+        let id = UUID()
+        let release = ContinuousClock.now
+        let area = SkydiveWorkspaceImage.Area(
+            window: window, node: AXUIElementCreateApplication(44), bounds: window.bounds)
+        func preview(
+            _ frame: String, _ pixels: SkydiveFrameChange, _ offset: Int, context: UUID? = nil
+        ) -> Preview {
+            let sample = SkydiveLiveObserver.InputBaseline(
+                context: context ?? id, before: pixels, boundary: release, capturedAt: release + .milliseconds(offset))
+            return Preview(
+                id: frame, sample: sample, scope: .document(area), bounds: window.bounds, pixels: [0, 0, 400, 240])
+        }
+        let small = try sample(CGRect(x: 40, y: 40, width: 100, height: 100))
+        let large = try sample(CGRect(x: 0, y: 0, width: 390, height: 200))
+        let interim = preview("aaaaaaaaaaaa", try sample(), -100)
+        let after = preview("bbbbbbbbbbbb", small, 10)
+        let local = try #require(after.motionDifference(from: interim, releasedAt: release))
+        #expect(!local.requiresAlignment)
+        let modal = preview(after.id, try sample(CGRect(x: 104, y: 64, width: 192, height: 112)), 20)
+        let panel = try #require(modal.motionDifference(from: interim, releasedAt: release))
+        #expect(panel.percent < 35 && panel.requiresAlignment)
+        #expect(after.motionDifference(from: interim, releasedAt: release + .milliseconds(11)) == nil)
+        #expect(after.motionDifference(from: interim, releasedAt: release - .milliseconds(100)) == nil)
+        let switched = preview(after.id, small, 10, context: UUID())
+        #expect(switched.motionDifference(from: interim, releasedAt: release) == nil)
+        let changed = preview(after.id, large, 10)
+        let broad = try #require(changed.motionDifference(from: interim, releasedAt: release))
+        #expect(broad.percent >= 35)
     }
 
     @Test func continuityOnlyLinksDistinctValidFrameIDsWithinOneContext() throws {

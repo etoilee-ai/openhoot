@@ -5,6 +5,27 @@ import XCTest
 @testable import OpenHootApplication
 
 final class SkydiveContractTests: XCTestCase {
+    func testScreenChangePreservesSampleTimeAndAcceptsUndatedPeers() throws {
+        typealias Change = SkydiveScreenContext.Change
+        let bounds = CGRect(x: -30, y: 40, width: 180, height: 90)
+        let sample = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        for time in [nil, sample] {
+            let change = try XCTUnwrap(Change(bounds: bounds, changedPercent: 65, capturedUptimeMS: time))
+            let context = SkydiveScreenContext(id: UUID(), app: "Editor", change: change)
+            let data = try JSONEncoder().encode(context)
+            XCTAssertEqual(try JSONDecoder().decode(SkydiveScreenContext.self, from: data), context)
+            XCTAssertEqual(String(decoding: data, as: UTF8.self).contains("capturedUptimeMS"), time != nil)
+        }
+        for invalid in [-1, Int.max] {
+            XCTAssertNil(Change(bounds: bounds, capturedUptimeMS: invalid))
+            let data = Data(
+                """
+                {"id":"\(UUID())","x":0,"y":0,"width":10,"height":10,"capturedUptimeMS":\(invalid)}
+                """.utf8)
+            XCTAssertThrowsError(try JSONDecoder().decode(Change.self, from: data))
+        }
+    }
+
     func testObserverMayOnlyReplacePlainVisualRefreshOnTheExpectedSurface() throws {
         func decode(_ action: SkydiveAction) throws -> SkydiveAction {
             try JSONDecoder().decode(SkydiveAction.self, from: JSONEncoder().encode(action))
@@ -75,8 +96,46 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertThrowsError(try decode())
         action.expectedSurface = UUID()
         XCTAssertEqual(try decode(), action)
+        action.anticipateMotion = true
+        XCTAssertEqual(try decode(), action)
         action.frameID = "aaaaaaaaaaaa"
         XCTAssertThrowsError(try decode())
+    }
+
+    func testMotionSampleIsDistinctFromCompletionAndDoesNotApplyToOrdinaryReads() throws {
+        var read = SkydiveAction(target: "desktop_snapshot", arguments: Data("{}".utf8))
+        read.anticipateMotion = true
+        XCTAssertThrowsError(try JSONDecoder().decode(SkydiveAction.self, from: JSONEncoder().encode(read)))
+        let frame = SkydiveActionPreview(
+            png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: UUID(), window: 5,
+            bounds: [0, 0, 100, 100], frameID: "aaaaaaaaaaaa", pixelBounds: [0, 0, 100, 100])
+        let call = UUID()
+        let sample = SkydiveRequest.motionSample(UUID(), command: UUID(), call: call, remainingMS: 100, preview: frame)
+        let decoded = try JSONDecoder().decode(SkydiveRequest.self, from: JSONEncoder().encode(sample))
+        guard case .motionSample(_, _, let actual, _, let preview) = decoded else { return XCTFail() }
+        XCTAssertEqual(actual, call)
+        XCTAssertEqual(preview, frame)
+        var invalid = frame
+        invalid.continuingMotionID = "bbbbbbbbbbbb"
+        XCTAssertFalse(invalid.valid)
+    }
+
+    func testMotionEvidenceIsBoundToTheChangedFrameAndNormalRelease() throws {
+        var frame = SkydiveActionPreview(
+            png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: UUID(), window: 1,
+            bounds: [0, 0, 200, 120], frameID: "aaaaaaaaaaaa", pixelBounds: [0, 0, 200, 120],
+            captureOffsetMS: 0, changedSinceFrameID: "bbbbbbbbbbbb", capturedUptimeMS: 510)
+        frame.motionSinceFrameID = "bbbbbbbbbbbb"
+        XCTAssertFalse(frame.valid)
+        frame.holdTiming = .init(startedUptimeMS: 10, durationMS: 500, interrupted: true)
+        XCTAssertFalse(frame.valid)
+        frame.holdTiming = .init(startedUptimeMS: 10, durationMS: 501, interrupted: false)
+        XCTAssertFalse(frame.valid)
+        frame.holdTiming = .init(startedUptimeMS: 10, durationMS: 500, interrupted: false)
+        XCTAssertTrue(frame.valid)
+        XCTAssertEqual(try JSONDecoder().decode(SkydiveActionPreview.self, from: JSONEncoder().encode(frame)), frame)
+        frame.motionSinceFrameID = "cccccccccccc"
+        XCTAssertFalse(frame.valid)
     }
 
     func testTimedArrowGestureRejectsInvalidChordsDurationsAndExtraFields() {

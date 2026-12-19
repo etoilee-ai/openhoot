@@ -152,6 +152,25 @@ struct SkydiveFrameChange: Sendable {
         return count
     }
 
+    func sameGeometry(as other: Self) -> Bool {
+        window == other.window && region == other.region && sourceSize == other.sourceSize
+    }
+
+    /// An animation can touch several tiles on one side of a stationary
+    /// control. Require an exact, nonuniform patch surrounding the point,
+    /// including the closest half tile in every direction. No new pixels
+    /// are retained. A blank patch is not evidence of target identity.
+    func preservedTarget(from previous: Self, at point: CGPoint) -> Bool {
+        guard sameGeometry(as: previous), region.contains(point) else { return false }
+        let x = Int(floor((point.x - region.minX) * CGFloat(columns) / region.width - 0.5))
+        let y = Int(floor((point.y - region.minY) * CGFloat(rows) / region.height - 0.5))
+        guard x >= 0, y >= 0, x + 1 < columns, y + 1 < rows else { return false }
+        let start = y * columns + x
+        let patch = [start, start + 1, start + columns, start + columns + 1]
+        return patch.allSatisfy { hashes[$0] == previous.hashes[$0] }
+            && Set(patch.map { hashes[$0] }).count >= 3
+    }
+
     /// The caret alone cannot account for changes across a newly inserted line.
     func spansNewText(from previous: Self, in line: CGRect) -> Bool {
         guard window == previous.window, region == previous.region, sourceSize == previous.sourceSize,
@@ -242,6 +261,11 @@ struct SkydiveFrameChange: Sendable {
         let bounds: CGRect?
         let changed: Int
         let sampled: Int
+        let centerChanged: Int
+        let centerSampled: Int
+        var requiresAlignment: Bool {
+            percent >= 35 || (centerSampled > 0 && centerChanged * 3 >= centerSampled * 2)
+        }
         var percent: Int { 100 * changed / sampled }
         var stable: Bool { changed * 16 <= sampled }
     }
@@ -254,6 +278,9 @@ struct SkydiveFrameChange: Sendable {
         else { return nil }
         let width = region.width / CGFloat(columns)
         let height = region.height / CGFloat(rows)
+        let center = visible.insetBy(dx: visible.width / 4, dy: visible.height / 4)
+        var centerChanged = 0
+        var centerSampled = 0
         var sampled = 0
         var changed = 0
         var area = CGRect.null
@@ -263,14 +290,19 @@ struct SkydiveFrameChange: Sendable {
                 y: region.minY + CGFloat(index / columns) * height, width: width, height: height
             ).integral
             guard visible.contains(box), !masks.contains(where: { $0.intersects(box) }) else { continue }
+            let central = center.contains(CGPoint(x: box.midX, y: box.midY))
             sampled += 1
+            if central { centerSampled += 1 }
             if hashes[index] != previous.hashes[index] {
                 changed += 1
+                if central { centerChanged += 1 }
                 area = area.union(box)
             }
         }
         guard sampled > 0 else { return nil }
-        return VisibleDifference(bounds: changed > 1 ? area : nil, changed: changed, sampled: sampled)
+        return VisibleDifference(
+            bounds: changed > 1 ? area : nil, changed: changed, sampled: sampled, centerChanged: centerChanged,
+            centerSampled: centerSampled)
     }
 
     func difference(from previous: Self?, at point: CGPoint? = nil) -> String? {

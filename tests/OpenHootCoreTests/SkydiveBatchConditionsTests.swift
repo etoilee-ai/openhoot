@@ -41,6 +41,17 @@ struct SkydiveBatchConditionsTests {
         return try JSONSerialization.data(withJSONObject: fields)
     }
 
+    @Test func waitsFitTheTransportDeadlineBeforeDispatch() throws {
+        let catalog = try catalog()
+        func accepts(_ fields: Object) throws -> Bool {
+            catalog.wireArguments("desktop_wait", arguments: try JSONSerialization.data(withJSONObject: fields)) != nil
+        }
+        #expect(try accepts(["ms": 38_000]))
+        #expect(try !accepts(["ms": 38_001]))
+        #expect(try accepts(["text": "ready", "timeout": 10_000]))
+        #expect(try !accepts(["text": "ready", "timeout": 60_000]))
+    }
+
     @Test func nativeGuardsAndBoundsInOneCall() throws {
         let catalog = try catalog()
         let proposal: [Object] = [

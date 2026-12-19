@@ -36,9 +36,11 @@ package final class SkydiveDesktopServer {
     private var previewWindow: SkydiveLiveFrames.Window?
     private var target: SkydiveFrameTarget?
     private var returnedAt: ContinuousClock.Instant?
+    private var lookAhead = SkydiveKeyPlayer.LookAhead()
     private var holdReceipt:
         (
-            timing: SkydiveHoldTiming, began: ContinuousClock.Instant, source: UUID, window: SkydiveLiveFrames.Window
+            timing: SkydiveHoldTiming, began: ContinuousClock.Instant, source: UUID, window: SkydiveLiveFrames.Window,
+            interim: SkydiveLiveObserver.MotionSample?, track: SkydiveFrameAlignment.Track?
         )?
     private var feedback = SkydiveInputFeedback()
 
@@ -68,18 +70,20 @@ package final class SkydiveDesktopServer {
     }
 
     package func actionPreview(
-        since: ContinuousClock.Instant?, origin: SkydiveLiveObserver.PreviewOrigin? = nil, preparedOnly: Bool = false
+        since: ContinuousClock.Instant?, origin: SkydiveLiveObserver.PreviewOrigin? = nil,
+        replacingDisplaced: Bool = false
     ) async
         -> SkydiveActionPreview?
     {
         target = nil
         let hold = holdReceipt
         holdReceipt = nil
+        let baseline = hold == nil ? nil : live.motionBaseline
         guard let window = SkydiveLiveFrames.front() else { return nil }
         let frame: SkydiveActionPreview?
-        if preparedOnly {
+        if replacingDisplaced {
             guard let origin else { return nil }
-            frame = await live.readyPreview(origin: origin)
+            frame = await live.replacementPreview(origin: origin)
         } else if since == nil, origin == nil, let ready = await live.readyPreview() {
             frame = ready
         } else {
@@ -92,6 +96,34 @@ package final class SkydiveDesktopServer {
             hold.window == window, hold.source == (preview.inputContext ?? preview.context)
         {
             preview.holdTiming = hold.timing
+            if !hold.timing.interrupted, preview.inputContext == nil, let interim = hold.interim, let returnedAt {
+                let revision = targetRevision
+                preview.continuingMotionID = await live.continuingMotionID(
+                    from: interim, to: preview, releasedAt: returnedAt, track: hold.track)
+                guard revision == targetRevision, !Task.isCancelled, window == SkydiveLiveFrames.front(),
+                    live.current?.id == preview.context
+                else { return nil }
+                lookAhead.record(
+                    on: hold.source, duration: hold.timing.durationMS,
+                    matched: preview.continuingMotionID != nil)
+            } else if !hold.timing.interrupted, let baseline, let latest = live.motionBaseline,
+                preview.changedSinceFrameID == baseline.id, preview.stableSinceFrameID == nil,
+                preview.frameID == latest.id, (preview.captureOffsetMS ?? -1) >= 0,
+                let captured = preview.capturedUptimeMS,
+                captured >= hold.timing.startedUptimeMS + hold.timing.durationMS
+            {
+                let revision = targetRevision
+                let aligned: Bool
+                if let track = hold.track, await track.connects(from: baseline.id, to: latest.grid, at: latest.time) {
+                    aligned = true
+                } else {
+                    aligned = await baseline.grid.translates(to: latest.grid)
+                }
+                guard revision == targetRevision, !Task.isCancelled, window == SkydiveLiveFrames.front(),
+                    live.current?.id == preview.context, live.motionBaseline?.id == latest.id
+                else { return nil }
+                if aligned { preview.motionSinceFrameID = baseline.id }
+            }
         }
         previewWindow = window
         if let id = preview.frameID, let pixels = preview.pixelBounds, preview.valid {
@@ -264,6 +296,7 @@ package final class SkydiveDesktopServer {
         target = nil
         returnedAt = nil
         holdReceipt = nil
+        lookAhead = .init()
         capture.resetTurn()
         if let command, let candidate,
             candidate.reserved(for: command, surface: live.current, revision: live.sceneRevision),
@@ -350,7 +383,8 @@ package final class SkydiveDesktopServer {
     }
 
     func perform(
-        _ action: SkydiveAction, workspace: SkydiveDesktop.Workspace? = nil, isCurrent: SkydiveDesktop.CurrentTurn
+        _ action: SkydiveAction, workspace: SkydiveDesktop.Workspace? = nil,
+        motion: SkydiveDesktop.Motion? = nil, isCurrent: SkydiveDesktop.CurrentTurn
     ) async -> SkydiveOutcome {
         guard !Task.isCancelled, isCurrent() else { return .blocked(L10n.text("已取消", "Cancelled.")) }
         let opening = openingView
@@ -719,6 +753,8 @@ package final class SkydiveDesktopServer {
                     // Speech or a document lookup may span new display frames.
                     // Reuse the published hashes if the display stayed quiet.
                     baseline = await live.inputBaseline(reusing: baseline)
+                    let click = name == "desktop_mouse_click" && action.supportsPreview && action.focusID == nil
+                    let displaced = await live.displaced(target.id, at: aim.point, current: baseline, click: click)
                     guard permit.allowsInput, !Task.isCancelled, isCurrent() else {
                         return .retryableObservation("Instruction changed before input. Nothing dispatched.")
                     }
@@ -729,9 +765,14 @@ package final class SkydiveDesktopServer {
                         return .retryableObservation(
                             "The visual target changed since the preview. No input sent. Reassess the current view.")
                     }
-                    if live.displaced(target.id, at: aim.point, current: baseline) {
-                        let click = name == "desktop_mouse_click" && action.supportsPreview && action.focusID == nil
+                    if displaced {
                         invalidateScreenshotPoints(displaced: click)
+                        if click, let source, source == live.current?.id, SkydiveLiveFrames.isFront(target.window) {
+                            // A moving target revokes all point authority. When no replacement
+                            // preview is ready, permit one AX read of the original window.
+                            inspectionWindow = target.window
+                            targetRecovery = .refresh
+                        }
                         return click ? .displacedClick : .retryableObservation("Visual target changed. No input sent.")
                     }
                 }
@@ -780,17 +821,36 @@ package final class SkydiveDesktopServer {
                 if let keyHold, let inputWindow {
                     let began = ContinuousClock.now
                     var timing: SkydiveHoldTiming?
+                    var interim: SkydiveLiveObserver.MotionSample?
+                    var sample: SkydiveKeyPlayer.Sample?
+                    if action.anticipateMotion == true, let motion,
+                        motion.origin.id == source, motion.origin.window == inputWindow
+                    {
+                        sample = { [weak self, revision = targetRevision] pressedAt in
+                            guard let self, self.input === permit, permit.allowsInput, self.targetRevision == revision,
+                                let reading = await self.live.motionSample(since: pressedAt, origin: motion.origin),
+                                self.input === permit, permit.allowsInput, self.targetRevision == revision,
+                                !Task.isCancelled, let captured = reading.signature.sample.capturedAt
+                            else { return }
+                            let remaining = keyHold.durationMS - Int((captured - pressedAt) / .milliseconds(1))
+                            guard remaining > 0, await motion.onSample(reading.preview, remaining), !Task.isCancelled
+                            else { return }
+                            interim = reading
+                        }
+                    }
+                    let watch = live.watchMotion(on: source, in: inputWindow)
                     let result = await SkydiveKeyPlayer.play(
                         keyHold, window: inputWindow, permit: permit,
                         valid: {
                             permit.allowsInput && isCurrent() && !Task.isCancelled && consumed == targetRevision
-                                && live.commandActive && source == live.current?.id
-                        }, pointer: client.onPointer, timing: { timing = $0 })
+                                && live.commandActive && source == live.current?.id && watch?.shouldRelease != true
+                        }, pointer: client.onPointer, sample: sample, leadMS: lookAhead.lead(on: source),
+                        timing: { timing = $0 })
                     returnedAt = .now
                     if let timing, let source, permit === self.input, consumed == targetRevision,
                         isCurrent(), !Task.isCancelled
                     {
-                        holdReceipt = (timing, began, source, inputWindow)
+                        holdReceipt = (timing, began, source, inputWindow, interim, watch?.track)
                     }
                     switch result {
                     case .busy:
@@ -864,8 +924,11 @@ package final class SkydiveDesktopServer {
             }
             let bytes: Data?
             if pushed == nil {
+                let semanticButton =
+                    name == "desktop_click" && sameScope && source == live.current?.id
+                    && previous?.canPressButton(fields, in: SkydiveLiveFrames.front()) == true
                 bytes = try await client.call(
-                    name, arguments: wire, focusedEditor: focusedEditor, permit: read ? nil : permit)
+                    name, arguments: wire, semantic: focusedEditor || semanticButton, permit: read ? nil : permit)
             } else {
                 bytes = nil
             }
@@ -874,7 +937,8 @@ package final class SkydiveDesktopServer {
             if observing {
                 let single = fields["first"] as? Bool == true || fields["last"] as? Bool == true || fields["nth"] != nil
                 let prior = lastInput
-                let front = name == "desktop_snapshot" || prior?.window != nil ? SkydiveLiveFrames.front() : nil
+                let front = SkydiveLiveFrames.front()
+                let snapshot = name == "desktop_find" ? client.snapshot : nil
                 let expected = prior.flatMap { input -> String? in
                     guard input.pid == pid, input.window == nil || input.window == front,
                         input.pendingFocus == nil || input.pendingFocus == source
@@ -889,8 +953,8 @@ package final class SkydiveDesktopServer {
                         try SkydiveMCPControls(
                             bytes, command: String(name.dropFirst(8)), pid: pid, single: single,
                             expectedInput: expected,
-                            frontWindow: name == "desktop_snapshot" && front?.pid == pid ? front : nil,
-                            forPlan: action.planID != nil)
+                            frontWindow: front?.pid == pid ? front : nil,
+                            forPlan: action.planID != nil, snapshot: snapshot)
                     }.value
                 } else {
                     return invalid
@@ -1332,6 +1396,17 @@ struct SkydiveMCPControls: Sendable {
     private(set) var samples: SkydiveLayout.Samples?
     private(set) var labels = [String: String]()
     private(set) var nonTextControls = Set<String>()
+    private var buttons = Set<String>()
+    private var buttonWindow: SkydiveLiveFrames.Window?
+
+    /// A single named accessibility button has its own press action. Never
+    /// change transport for coordinate clicks, modified clicks or a group.
+    func canPressButton(_ fields: [String: Any], in front: SkydiveLiveFrames.Window?) -> Bool {
+        guard let front, buttonWindow == front, fields.count == 1, let ref = fields["ref_id"] as? String else {
+            return false
+        }
+        return buttons.contains(ref)
+    }
     private(set) var focusedEditor: String?
     enum EditorValue { case empty, matchesInput, other }
     private(set) var editorValue: EditorValue?
@@ -1363,7 +1438,8 @@ struct SkydiveMCPControls: Sendable {
 
     init(
         _ bytes: Data, command: String, pid: pid_t?, single: Bool = false, expectedInput: String? = nil,
-        frontWindow: SkydiveLiveFrames.Window? = nil, reservation: Reservation? = nil, forPlan: Bool = false
+        frontWindow: SkydiveLiveFrames.Window? = nil, reservation: Reservation? = nil, forPlan: Bool = false,
+        snapshot: PointerGeometry.Snapshot? = nil
     ) throws {
         self.pid = pid
         self.reservation = reservation
@@ -1425,7 +1501,11 @@ struct SkydiveMCPControls: Sendable {
         var scrollCount = 0
         var planControls = [SkydivePlanPage.Control]()
         var groups = [[Item]](repeating: [], count: Priority.allCases.count)
-        let source = frontWindow.flatMap { observation.window?.id == "w-\($0.id)" && $0.pid == pid ? $0 : nil }
+        let source = frontWindow.flatMap {
+            command == "snapshot" && observation.window?.id == "w-\($0.id)" && $0.pid == pid ? $0 : nil
+        }
+        buttonWindow = command == "find" && frontWindow?.pid == pid ? frontWindow : source
+        let pressable = snapshot?.clickableButtons(observation.snapshotId, in: buttonWindow) ?? []
         // Drafts expose only revocable references. Keep their positions local for
         // pointer animation, even if focus changes before the first command.
         var layout = reservation == nil ? source.map { SkydiveLayout(window: $0) } : nil
@@ -1554,6 +1634,14 @@ struct SkydiveMCPControls: Sendable {
                 !node.hasAny(["editable"]), !actions.contains("type")
             {
                 nonTextControls.insert(ref)
+                if node.role == "button", !label.isEmpty,
+                    node.sourceWindowId == nil || node.sourceWindowId == buttonWindow.map({ "w-\($0.id)" }),
+                    !node.hasAny(["disabled", "hidden", "offscreen"]),
+                    node.interactive == true,
+                    command == "find" ? pressable.contains(ref) : actions.contains("click")
+                {
+                    buttons.insert(ref)
+                }
             }
             labels[ref] = label
             pointerTargets[ref] = point

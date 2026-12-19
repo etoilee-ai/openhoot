@@ -7,6 +7,30 @@ import XCTest
 @MainActor
 final class SkydiveResponsesAgentTests: XCTestCase {
     private typealias Object = [String: Any]
+    func testRetiredControllerClosesBeforeReplacementUsesItsConnection() async throws {
+        let f = Fixture()
+        func choose() async throws -> String {
+            try await f.agent.control("Choose", "Navigate", .init(current: Data([1]))) { _ in }
+        }
+        let retired = Task { try await choose() }
+        let deadline = ContinuousClock.now + .milliseconds(400)
+        while f.delays.isEmpty && .now < deadline { await Task.yield() }
+        XCTAssertEqual(f.delays.count, 1)
+        retired.cancel()
+        let fresh = Task { try await choose() }
+        defer { fresh.cancel() }
+        while (f.messages.count < 2 || f.delays.isEmpty) && .now < deadline { await Task.yield() }
+        XCTAssertEqual(f.lifecycle, ["open", "close", "open"])
+        XCTAssertEqual(f.delays.count, 1)
+        f.queue(
+            "fresh",
+            [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "up 100"]]]])
+        f.flush()
+        let value = try await fresh.value
+        XCTAssertEqual(value, "up 100")
+        if case .success = await retired.result { XCTFail("Retired read consumed replacement data") }
+    }
+
     private let definitions = Data(
         """
         [{"type":"function","function":{"name":"desktop_click","parameters":{"type":"object","properties":{"ref_id":{"type":"string"}}}}}]
@@ -22,6 +46,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         var lanes = [SkydiveLane]()
         var shell = [String]()
         var opened = 0
+        var lifecycle = [String]()
         var callbacks = 0
         var onSend: ((Object) -> Void)?
 
@@ -32,6 +57,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
                 switch command {
                 case .open:
                     opened += 1
+                    lifecycle.append("open")
                     bridge.receive(ticket, .opened(connection))
                 case .send(let id, let data):
                     XCTAssertEqual(id, connection)
@@ -43,7 +69,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
                 case .read:
                     delays.append(ticket)
                     flush()
-                case .close: break
+                case .close: lifecycle.append("close")
                 case .cancel(let target): delays.removeAll { $0 == target }
                 case .shell(let command):
                     shell.append(command)
@@ -272,7 +298,7 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         f.queue("done", [f.message()])
         var milestones = [String]()
         _ = try await f.run(
-            JSONSerialization.data(withJSONObject: [SkydiveControlSpace.definition]),
+            JSONSerialization.data(withJSONObject: [SkydiveControlSpace.definition(pointer: true)]),
             preview: { if case .progress(let text) = $0 { milestones.append(text) } },
             host: { _, _, data in
                 XCTAssertEqual(milestones, ["Find the next section"])

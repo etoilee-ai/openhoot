@@ -20,6 +20,159 @@ final class SkydiveObservationTests: XCTestCase {
             capturedUptimeMS: Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) - age)
     }
 
+    func testAlternativeIsSharedCorrectableAndBoundedWithoutAuthorizingInput() async throws {
+        let id = UUID()
+        let feedback = SkydiveControlFeedback()
+        var brief = SkydiveControlSpace.Brief(
+            finalizedRequest: "Compare revisions", laterInstructions: [], stage: "Read")
+        brief.inputScope = "tab"
+        let initial = #"{"option":"Side by side","trigger":"Two revisions selected"}"#
+        let updates = [
+            initial, #""keep""#, #"{"option":"Side by side","trigger":"\n"}"#,
+            #"{"option":"Overlay","trigger":"Same format"}"#, #""clear""#, initial, initial,
+        ]
+        var seen = [String?]()
+        var states = [SkydiveWorkActivity.State]()
+        let observer = SkydiveObservation(
+            minimumInterval: .zero, report: { states.append($0.state) },
+            read: { prompt, preview in
+                let input = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(prompt.utf8))
+                seen.append(input.opportunity?.option)
+                let update = updates[Int(try XCTUnwrap(preview?.last))]
+                return #"{"finding":"","impact":"planner","opportunity":\#(update)}"#
+            })
+        defer { observer.reset() }
+        observer.update(.init(id: id, app: "Editor"))
+        func inspect(_ index: UInt8) async throws {
+            let view = frame(id, index)
+            feedback.bind(view, corrections: [], observer: observer)
+            feedback.share(with: &brief)
+            states.removeAll()
+            feedback.watch(observer, brief: brief, frame: view) { needsPlanner in
+                XCTAssertFalse(needsPlanner, "A changed option alone cannot transfer control")
+            }
+            try await until { !states.isEmpty && states.last != .started }
+            XCTAssertFalse(feedback.hasFinding(for: view))
+            feedback.share(with: &brief)
+        }
+        try await inspect(0)
+        let firstRevision = try XCTUnwrap(feedback.opportunityRevision)
+        XCTAssertTrue(feedback.stillSupports(nil))
+        XCTAssertTrue(feedback.ruleSummary.contains("Two revisions selected"))
+        feedback.record("tab")
+        try await inspect(1)
+        XCTAssertEqual(seen, [nil, "Side by side"])
+        try await inspect(2)
+        XCTAssertEqual(states.last, .failed)
+        XCTAssertEqual(brief.opportunity?.option, "Side by side")
+        XCTAssertEqual(feedback.opportunityRevision, firstRevision)
+        try await inspect(3)
+        XCTAssertEqual(brief.opportunity?.trigger, "Same format")
+        XCTAssertFalse(feedback.stillSupports(firstRevision))
+        try await inspect(4)
+        XCTAssertNil(brief.opportunity)
+        try await inspect(5)
+        let beforeExpiry = feedback.opportunityRevision
+        for _ in 0..<5 { feedback.record("tab") }
+        XCTAssertFalse(feedback.stillSupports(beforeExpiry))
+        try await inspect(6)
+        XCTAssertEqual(seen.count, 7)
+        XCTAssertNil(seen.last ?? nil)
+        XCTAssertNotNil(brief.opportunity)
+        feedback.bind(frame(id, 7), corrections: ["New objective"], observer: observer)
+        feedback.share(with: &brief)
+        XCTAssertNil(brief.opportunity)
+        XCTAssertTrue(feedback.ruleSummary.isEmpty)
+    }
+
+    func testIndependentReviewRequiresRepeatedEvidenceAndKeepsTheActualRequest() async throws {
+        typealias Brief = SkydiveControlSpace.Brief
+        let id = UUID()
+        let feedback = SkydiveControlFeedback()
+        var brief = Brief(finalizedRequest: "Compare documents", laterInstructions: ["Newest first"], stage: "Sort")
+        brief.inputScope = "tab"
+        brief.evidence = "Sort by title"
+        brief.previousIntent = "Change order"
+        var prompts = [Brief]()
+        let observer = SkydiveObservation(minimumInterval: .zero) { prompt, image in
+            prompts.append(try JSONDecoder().decode(Brief.self, from: Data(prompt.utf8)))
+            switch image?.last {
+            case 0:
+                return #"{"finding":"Ready","checkpoint":"One pane","opportunity":{"option":"Sort","trigger":"Ready"}}"#
+            case 1: return #"{"finding":"No checkpoint field"}"#
+            case 4: return #"{"finding":"Same","checkpoint":"One pane"}"#
+            case 5: return #"{"finding":"Changed","checkpoint":"Two panes","opportunity":"clear"}"#
+            default: return #"{"finding":"No change","checkpoint":""}"#
+            }
+        }
+        defer { observer.reset() }
+        observer.update(.init(id: id, app: "Editor"))
+        for index in UInt8(0)...6 {
+            let view = frame(id, index)
+            feedback.bind(view, corrections: brief.laterInstructions, observer: observer)
+            if index > 0 && index != 3 { feedback.record("tab") }
+            brief.recentInputs = feedback.inputs
+            feedback.share(with: &brief)
+            feedback.watch(observer, brief: brief, frame: view)
+            try await until { feedback.hasFinding(for: view) }
+            _ = feedback.takeFinding(for: view)
+            if index == 5 { XCTAssertNotNil(feedback.opportunityRevision) }
+        }
+        XCTAssertEqual(prompts.map(\.reviewsWithoutChange), [nil, nil, nil, nil, nil, 2, nil])
+        let independent = prompts[5]
+        XCTAssertEqual(independent.stage, "")
+        XCTAssertNil(independent.previousIntent)
+        XCTAssertNil(independent.evidence)
+        XCTAssertNil(independent.opportunity)
+        XCTAssertEqual(independent.inputScope, brief.inputScope)
+        XCTAssertEqual(independent.finalizedRequest, brief.finalizedRequest)
+        XCTAssertEqual(independent.laterInstructions, brief.laterInstructions)
+        XCTAssertEqual(independent.lastCheckpoint, "One pane")
+        XCTAssertEqual(prompts.last?.lastCheckpoint, "Two panes")
+        XCTAssertEqual(prompts.last?.stage, "Sort")
+    }
+
+    func testQueuedReviewCannotReportSilenceAboutANewerCheckpointOrReuseInputsAcrossViews() async throws {
+        let id = UUID()
+        let feedback = SkydiveControlFeedback()
+        var brief = SkydiveControlSpace.Brief(finalizedRequest: "Compare", laterInstructions: [], stage: "Open")
+        let observer = SkydiveObservation(minimumInterval: .zero) { _, image in
+            switch image?.last {
+            case 0: return #"{"finding":"Initial","checkpoint":"One pane"}"#
+            case 1: return #"{"finding":"Updated","checkpoint":"Two panes"}"#
+            default: return #"{"finding":"No change","checkpoint":""}"#
+            }
+        }
+        defer { observer.reset() }
+        observer.update(.init(id: id, app: "Editor"))
+        func inspect(_ index: UInt8) async throws {
+            let view = frame(id, index)
+            feedback.bind(view, corrections: [], observer: observer)
+            feedback.watch(observer, brief: brief, frame: view)
+            try await until { feedback.hasFinding(for: view) }
+            _ = feedback.takeFinding(for: view)
+        }
+        try await inspect(0)
+        feedback.share(with: &brief)
+        feedback.record("tab")
+        try await inspect(1)
+        feedback.record("tab")
+        try await inspect(2)  // The queued brief still describes one pane.
+        feedback.share(with: &brief)
+        for _ in 0..<3 { feedback.record("tab") }
+        try await inspect(3)
+        feedback.share(with: &brief)
+        XCTAssertNil(brief.reviewsWithoutChange)
+        feedback.invalidateView(observer)
+        for index in UInt8(4)...5 {
+            feedback.record("tab")
+            try await inspect(index)
+        }
+        feedback.share(with: &brief)
+        XCTAssertEqual(brief.lastCheckpoint, "Two panes")
+        XCTAssertNil(brief.reviewsWithoutChange)
+    }
+
     func testWatchCoalescesBusyFramesAndExpiresFromCaptureTime() async throws {
         let id = UUID()
         var reads = [UInt8]()

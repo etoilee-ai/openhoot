@@ -9,14 +9,15 @@ struct SkydiveProgress {
     /// Only dispatch receipts, never proposed inputs or observations. Do not
     /// expose text, arguments or prior turns to the independent reviewer.
     private(set) var dispatched = [String]()
-    mutating func changedControlView(after key: String) {
+    mutating func changedControlView(after key: String, in space: SkydiveControlSpace? = nil) {
         guard !readOnly, let lastGesture else { return }
         if lastGesture.starts(with: SkydiveKeyHold.name.utf8) {
             guard let hold = SkydiveKeyHold(data: lastGesture.dropFirst(SkydiveKeyHold.name.utf8.count)),
                 hold.keys.joined(separator: "+") == key
             else { return }
         } else {
-            guard SkydiveControlSpace.navigation.contains(key), lastGesture.starts(with: "desktop_press".utf8),
+            guard SkydiveControlSpace.navigation.contains(key) || space?.allowsTap(key) == true,
+                lastGesture.starts(with: "desktop_press".utf8),
                 let fields = try? JSONDecoder().decode(
                     [String: String].self, from: lastGesture.dropFirst("desktop_press".utf8.count)),
                 fields == ["combo": key]
@@ -91,6 +92,7 @@ struct SkydiveProgress {
     mutating func acceptedCorrection() {
         pendingCorrection = true
         recentViews = ViewHistory()
+        layout = nil
         unsupported.removeAll()
         inspectionFocus = nil
         reviewPending = false
@@ -234,6 +236,43 @@ struct SkydiveProgress {
         return action.isObservation
     }
 
+    // Focus, transient labels and animation can change while the same
+    // interface remains on screen. This comparison grants no input authority.
+    private var layout: (signature: Int, inputs: Int)?
+
+    private mutating func compareLayout(_ text: String) -> String {
+        let rows = text.split(separator: "\n")
+        guard let header = rows.first, header.hasPrefix("Window w-"),
+            rows.dropFirst().first?.hasPrefix("Frontmost window is ") != true
+        else {
+            layout = nil
+            return ""
+        }
+        let positions = rows.compactMap { row -> Int? in
+            guard row.first == "@", let start = row.firstIndex(of: " "),
+                let point = row.lastIndex(of: "["), start < point,
+                row[point...].hasPrefix("[xy "), row.last == "]"
+            else { return nil }
+            let role = row[row.index(after: start)...].prefix { $0 != " " }
+            return (String(role) + row[point...]).hashValue
+        }
+        guard !positions.isEmpty else {
+            layout = nil
+            return ""
+        }
+        let signature = ([header.hashValue] + positions.sorted()).hashValue
+        guard let last = layout, last.signature == signature else {
+            layout = (signature, 0)
+            return ""
+        }
+        guard last.inputs >= 2 else { return "" }
+        return """
+            The same control layout is still visible after \(last.inputs) inputs. Focus and animation can change \
+            without advancing the task. If a transition is missing, check whether the interface responds at all \
+            and recover it without losing work or repeating a pending effect.
+            """
+    }
+
     private mutating func recordControls(_ text: String) {
         var hash = Hasher()
         for row in text.split(separator: "\n") {
@@ -255,6 +294,7 @@ struct SkydiveProgress {
         if case .delivered = result, !Self.isRead(action), context?.focus != nil, context?.id == inputFocus {
             inspectionFocus = inputFocus
         }
+        var layoutNotice = ""
         var batch: [String: Any]?
         if action.target == "desktop_batch" {
             switch result {
@@ -304,6 +344,9 @@ struct SkydiveProgress {
             }
             if action.target == "desktop_snapshot" || action.target == "desktop_find" {
                 recordControls(text)
+                if action.target == "desktop_snapshot", !readOnly {
+                    layoutNotice = compareLayout(text)
+                }
             } else {
                 if receipts.insert(text.hashValue).inserted, ["desktop_get", "desktop_is"].contains(action.target) {
                     reviewPending = false
@@ -324,6 +367,11 @@ struct SkydiveProgress {
         if !Self.isRead(action) {
             switch result {
             case .verified, .delivered:
+                if ["desktop_press", "desktop_click", "desktop_mouse_click"].contains(action.target) {
+                    layout?.inputs += 1
+                } else {
+                    layout = nil
+                }
                 dispatched.append(action.target)
                 if dispatched.count > 8 { dispatched.removeFirst() }
                 unsupported.removeAll()
@@ -348,6 +396,11 @@ struct SkydiveProgress {
         }
         switch result {
         case .retryableObservation(let reason) where !Self.isRead(action):
+            // Hover can change the surface even when mouse down was refused.
+            if action.target == "desktop_click", reason.hasPrefix("TARGET_OCCLUDED ") {
+                needsObservation = true
+                evidence.expireControls()
+            }
             if !pendingCorrection, let pendingControl, pendingControl.scope == context?.id,
                 reason.hasPrefix("TARGET_ACTION_UNSUPPORTED ") || reason.hasPrefix("TARGET_NOT_EDITABLE ")
             {
@@ -404,7 +457,8 @@ struct SkydiveProgress {
             }
         default: break
         }
-        return evidence.record(action, result: result, context: context)
+        let state = evidence.record(action, result: result, context: context)
+        return layoutNotice.isEmpty ? state : layoutNotice + "\n" + state
     }
 
     /// This is separate from the exact input key used to block replays. A new
@@ -473,7 +527,17 @@ struct SkydiveProgress {
     }
 
     mutating func refusal(_ action: SkydiveAction, context: UUID? = nil) -> String? {
-        if Self.isRead(action) { return nil }
+        if Self.isRead(action) {
+            // Waiting for a condition can resolve a delivery question. An
+            // unconditional sleep cannot supply the missing receipt.
+            if readOnly, action.target == "desktop_wait", let data = action.arguments,
+                let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any], fields["ms"] != nil
+            {
+                return
+                    "Delivery is uncertain. Inspect the result or wait for an observable condition. A delay supplies no evidence."
+            }
+            return nil
+        }
         if readOnly {
             return "Delivery was uncertain. Only observe the result or explain the uncertainty."
         }

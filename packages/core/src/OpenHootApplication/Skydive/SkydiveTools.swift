@@ -31,7 +31,7 @@ struct SkydiveTools: Sendable {
             !catalog.contains(SkydiveControlSpace.name),
             var entries = try JSONSerialization.jsonObject(with: base) as? [[String: Any]]
         {
-            entries.append(SkydiveControlSpace.definition)
+            entries.append(SkydiveControlSpace.definition(pointer: catalog.supportsPointClick))
             entries.append(SkydiveKeyHold.definition)
             plannerDefinitions = try JSONSerialization.data(withJSONObject: entries, options: [.sortedKeys])
             supportsControl = true

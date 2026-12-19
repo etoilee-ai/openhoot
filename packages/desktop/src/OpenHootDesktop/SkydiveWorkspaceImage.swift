@@ -14,17 +14,32 @@ enum SkydiveWorkspaceImage {
         /// Rectangle of the image excluding scale labels, in top-left PNG pixel coordinates.
         let pixels: [Int]
         let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12))
+        var motionGrid: SkydiveFrameAlignment.Grid? = nil
+    }
+
+    /// Only the dimensions and byte count survive. Similar frames usually fit
+    /// at the same scale. Try a larger step when its estimated area fits too.
+    struct ReceiptSize: Sendable {
+        let edge: Int
+        let bytes: Int
+
+        func startingIndex(in edges: [Int], limit: Int) -> Int {
+            guard let index = edges.firstIndex(of: edge), index > 0, bytes > 0, bytes <= limit else { return 0 }
+            let larger = edges[index - 1]
+            return bytes * larger * larger <= limit * edge * edge ? index - 1 : index
+        }
     }
 
     @concurrent static func nativePreview(
-        _ frame: SkydiveLiveFrames.Frame, window: Window, masks: [CGRect], explicit: Bool = true
+        _ frame: SkydiveLiveFrames.Frame, window: Window, masks: [CGRect], explicit: Bool = true,
+        previous: ReceiptSize? = nil
     ) async -> Preview? {
         guard !Task.isCancelled, frame.pid == window.pid, frame.windowID == window.id,
             frame.bounds == window.bounds, !frame.bounds.isEmpty,
             abs(CGFloat(frame.image.width) / frame.bounds.width - CGFloat(frame.image.height) / frame.bounds.height)
                 < 0.04
         else { return nil }
-        return redraw(frame.image, bounds: window.bounds, explicit: explicit, masks: masks)
+        return redraw(frame.image, bounds: window.bounds, explicit: explicit, masks: masks, previous: previous)
     }
 
     static func crop(_ png: Data, window: Window) async -> Preview? {
@@ -188,9 +203,14 @@ enum SkydiveWorkspaceImage {
         return redraw(cropped, bounds: bounds, explicit: true)
     }
 
-    @concurrent static func encode(_ frame: SkydiveLiveFrames.Frame, bounds: CGRect, explicit: Bool = false) async
-        -> Preview?
-    {
+    @concurrent static func encode(
+        _ frame: SkydiveLiveFrames.Frame, bounds: CGRect, explicit: Bool = false, previous: ReceiptSize? = nil
+    ) async -> Preview? {
+        guard let (cropped, visible) = documentCrop(frame, bounds: bounds) else { return nil }
+        return redraw(cropped, bounds: visible, explicit: explicit, previous: previous)
+    }
+
+    nonisolated static func documentCrop(_ frame: SkydiveLiveFrames.Frame, bounds: CGRect) -> (CGImage, CGRect)? {
         let window = frame.bounds
         guard !Task.isCancelled, !window.isEmpty, !bounds.isEmpty, window.contains(bounds),
             bounds.contains(CGPoint(x: window.midX, y: window.midY)), bounds.minY > window.minY
@@ -215,19 +235,20 @@ enum SkydiveWorkspaceImage {
             width: pixels.width / scale, height: pixels.height / scale
         ).intersection(bounds)
         guard !visible.isEmpty, let cropped = frame.image.cropping(to: pixels) else { return nil }
-        return redraw(cropped, bounds: visible, explicit: explicit)
+        return (cropped, visible)
     }
 
-    nonisolated private static func redraw(_ cropped: CGImage, bounds: CGRect, explicit: Bool, masks: [CGRect]? = nil)
-        -> Preview?
-    {
+    nonisolated private static func redraw(
+        _ cropped: CGImage, bounds: CGRect, explicit: Bool, masks: [CGRect]? = nil, previous: ReceiptSize? = nil
+    ) -> Preview? {
         // Explicit reads keep the same resolution and transfer budget regardless
         // of the capture source. Action receipts have to fit a single chunk.
         let edges = explicit ? [1280, 896, 640, 480] : [1024, 768, 512, 320, 256]
         let limit = explicit ? SkydiveRequest.maximumWorkspaceBytes : SkydiveRequest.screenshotChunkBytes
         // Redraw only the selected pixels into a fresh bitmap. No original PNG
         // metadata, thumbnails, transparent channels or sibling regions survive.
-        for edge in edges {
+        let start = explicit ? 0 : previous?.startingIndex(in: edges, limit: limit) ?? 0
+        for edge in edges.dropFirst(start) {
             guard !Task.isCancelled else { return nil }
             // Window previews start at the native origin. Keep one point per
             // image pixel where possible to avoid a second ruler/Retina offset.
@@ -269,7 +290,14 @@ enum SkydiveWorkspaceImage {
                     png: output as Data, bounds: bounds,
                     pixels: [
                         Int(area.minX), h - Int(area.maxY), Int(area.width), Int(area.height),
-                    ])
+                    ],
+                    motionGrid: explicit
+                        ? nil
+                        : SkydiveFrameAlignment.Grid(
+                            preview,
+                            content: CGRect(
+                                x: area.minX, y: CGFloat(h) - area.maxY, width: area.width, height: area.height))
+                )
             }
         }
         return nil

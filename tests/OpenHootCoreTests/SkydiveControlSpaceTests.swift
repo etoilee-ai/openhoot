@@ -10,7 +10,7 @@ struct SkydiveControlSpaceTests {
     }
 
     @Test func advertisedKeysAreAcceptedInOrder() throws {
-        let definition = SkydiveControlSpace.definition
+        let definition = SkydiveControlSpace.definition(pointer: true)
         #expect(JSONSerialization.isValidJSONObject(definition))
         #expect(definition["type"] as? String == "function")
         let function = try #require(definition["function"] as? [String: Any])
@@ -25,6 +25,13 @@ struct SkydiveControlSpaceTests {
         for (letter, key) in zip("ABCDEFGHI", keys) {
             #expect(try controls.decode(String(letter)) == .key(key))
         }
+        let taps = try #require(properties["tap_keys"])
+        let tapItems = try #require(taps["items"] as? [String: Any])
+        let allowed = try #require(tapItems["enum"] as? [String])
+        #expect(allowed == "abcdefghijklmnopqrstuvwxyz0123456789".map(String.init) + ["space"])
+        #expect(taps["maxItems"] as? Int == 6)
+        #expect(taps["minItems"] as? Int == 1)
+        #expect(taps["uniqueItems"] as? Bool == true)
     }
 
     @Test func evidenceIsOptionalBoundedDataAndCannotExpandTheInputMenu() throws {
@@ -83,6 +90,7 @@ struct SkydiveControlSpaceTests {
     @Test func motionRequiresOneCompleteBoundedChord() throws {
         let controls = try #require(space(#"{"mode":"motion","goal":"Move to target"}"#))
         #expect(!controls.isPaths && !controls.exhausted)
+        #expect((try? controls.decode("tap space")) == nil)
         #expect(space(#"{"mode":"motion","goal":"Move","keys":["tab"]}"#) == nil)
         let hold = try #require(SkydiveKeyHold(keys: ["right", "down"], durationMS: 2500))
         #expect(try controls.decode("right+down 2500") == .hold(hold))
@@ -96,6 +104,102 @@ struct SkydiveControlSpaceTests {
         ] {
             #expect((try? controls.decode(invalid)) == nil)
         }
+    }
+
+    @Test func motionAlternatesHoldsWithOnlyObservedShortcutChoices() throws {
+        let input = #"{"goal":"Move","mode":"motion","evidence":"Visible shortcuts","tap_keys":["p","2","space"]}"#
+        var controls = try #require(space(input))
+        #expect(controls.inputScope.contains("p, 2, space"))
+        #expect(controls.instructions.contains("tap <key>"))
+        for key in ["p", "2", "space"] {
+            #expect(try controls.decode("tap " + key) == .key(key))
+            controls.record(key: key, changed: false)
+            #expect((try? controls.decode("tap " + key)) == nil)
+        }
+        #expect(!controls.exhausted)
+        #expect(controls.inputScope == "Timed arrow keys")
+        #expect(!controls.instructions.contains("tap <key>"))
+        let hold = try #require(SkydiveKeyHold(keys: ["left"], durationMS: 80))
+        #expect(try controls.decode("left 80") == .hold(hold))
+        controls.record(key: "left", changed: true)
+        #expect(try controls.decode("tap p") == .key("p"))
+        for invalid in ["tap x", "p", "p 80", "tap P", "tap  p", "tap p ", "tap p+2", "tap p 50", "tap p\n!", "tap up"]
+        {
+            #expect((try? controls.decode(invalid)) == nil)
+        }
+    }
+
+    @Test func shortcutsRequireAFocusedInteractionSurface() throws {
+        let mode = try #require(
+            space(#"{"mode":"motion","goal":"Move","tap_keys":["space","g"],"evidence":"Two shortcuts"}"#))
+        for role in ["text_field", "password_field", "search_field", "button", "menu_item", "link", "unknown"] {
+            let context = SkydiveScreenContext(id: UUID(), app: "Editor", focus: role)
+            #expect(!mode.allowsTap("space", on: context))
+            #expect(!mode.allowsTap("g", on: context))
+        }
+        let context = SkydiveScreenContext(id: UUID(), app: "Browser", focus: "webarea")
+        #expect(mode.allowsTap("g", on: context))
+        #expect(!mode.allowsTap("z", on: context))
+        #expect(!mode.allowsTap("space", on: nil))
+    }
+
+    @Test @MainActor func pointerChoicesRequireAnEvidencedScopeAndACompleteDecision() throws {
+        let data = #"{"mode":"motion","goal":"Inspect","evidence":"Panel visible","click_scope":"Panel filters"}"#
+        var scoped = try #require(space(data))
+        #expect(scoped.inputScope.contains("Panel filters"))
+        #expect(try scoped.decode("click 0,1000") == .click(0, 1000))
+        let unscoped = try #require(space(#"{"mode":"motion","goal":"Inspect"}"#))
+        #expect(throws: SkydiveControlSpace.InvalidCommand.self) { try unscoped.decode("click 1,2") }
+        #expect(space(#"{"mode":"motion","goal":"Inspect","click_scope":"Panel filters"}"#) == nil)
+        #expect(space(#"{"mode":"paths","goal":"Inspect","evidence":"Panel","click_scope":"Panel filters"}"#) == nil)
+        #expect(space(#"{"mode":"motion","goal":"Inspect","evidence":"Panel","click_scope":" "}"#) == nil)
+        for line in ["click 1,2\nup 100", "left 90\nclick 1,2", "click 1,2\nclick 2,3", "click 1,-2", "click 1001,1"] {
+            let decoder = SkydiveControlDecoder(space: scoped) { _ in Issue.record("Unexpected dispatch") }
+            #expect(throws: SkydiveControlSpace.InvalidCommand.self) { try decoder.finish(line) }
+        }
+        scoped.anticipating = true
+        #expect(!scoped.inputScope.contains("Panel filters"))
+        #expect(throws: SkydiveControlSpace.InvalidCommand.self) { try scoped.decode("click 1,2") }
+    }
+
+    @Test func motionRejectsUnscopedUnsafeOrAmbiguousShortcuts() throws {
+        for input in [
+            #"{"goal":"Move","mode":"motion","tap_keys":["p"]}"#,
+            #"{"goal":"Move","mode":"motion","evidence":"rule","tap_keys":["p"],"keys":["up"]}"#,
+            #"{"goal":"Move","mode":"keys","keys":["up"],"tap_keys":["p"]}"#,
+            #"{"goal":"Move","mode":"paths","evidence":"rule","tap_keys":["p"]}"#,
+        ] {
+            #expect(space(input) == nil)
+        }
+        let invalid: [Any] = [
+            "p", [1], [], ["p", "p"], ["a", "b", "c", "d", "e", "f", "g"],
+            ["cmd+p"], ["shift"], ["tab"], ["escape"], ["return"], ["enter"], ["delete"], ["f1"],
+            ["p\ntap q"], ["P"], ["ｐ"], [" "], ["a", "0", "!"],
+        ]
+        for shortcuts in invalid {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "goal": "Move", "mode": "motion", "evidence": "rule", "tap_keys": shortcuts,
+            ])
+            #expect(SkydiveControlSpace(data: data) == nil)
+        }
+    }
+
+    @MainActor
+    @Test func motionValidatesTheWholeDecisionBeforeEmittingAShortcut() throws {
+        let input = #"{"goal":"Move","mode":"motion","evidence":"Visible shortcut","tap_keys":["p"]}"#
+        let controls = try #require(space(input))
+        var sent = [SkydiveControlSpace.Command]()
+        for answer in ["tap p\ntap p", "tap p\nleft 100", "left 100\ntap p", "tap p\n!"] {
+            let parser = SkydiveControlDecoder(space: controls) { sent.append($0) }
+            try parser.append(answer)
+            #expect(throws: (any Error).self) { try parser.finish(answer) }
+            #expect(sent.isEmpty)
+        }
+        let parser = SkydiveControlDecoder(space: controls) { sent.append($0) }
+        try parser.append("tap p")
+        #expect(sent.isEmpty)
+        try parser.finish("tap p")
+        #expect(sent == [.key("p")])
     }
 
     @Test func pathsAreCompleteBoundedGestures() throws {

@@ -75,7 +75,7 @@ package struct SkydivePointerEvent: Sendable {
 final class SkydivePointerTargets {
     var onPointer: (@MainActor (SkydivePointerEvent) -> Void)?
     private(set) var nativePointerVisible = false
-    private var session: String?
+    private(set) var session: String?
     private var windows = [String: CGRect]()
     private var points = [String: CGPoint]()
     private(set) var observation: Task<Void, Never>?
@@ -326,6 +326,30 @@ enum PointerGeometry {
             && id.utf8.allSatisfy {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
             }
+    }
+
+    /// A search hit can be interactive without supporting semantic press.
+    /// The private snapshot records which actions the native backend identified.
+    struct Snapshot: Sendable {
+        let home: URL
+        let session: String?
+
+        func clickableButtons(_ id: String?, in window: SkydiveLiveFrames.Window?) -> Set<String> {
+            guard let window, let id, validID(id),
+                let entries = refMap(home: home, snapshot: id, session: session)
+            else { return [] }
+            var result = Set<String>()
+            for (key, node) in entries {
+                guard key.hasPrefix("@e"), let index = UInt32(key.dropFirst(2)), index > 0,
+                    key == "@e\(index)", node["role"] as? String == "button",
+                    node["pid"] as? pid_t == window.pid, node["source_window_id"] as? String == "w-\(window.id)",
+                    visible(node), (node["states"] as? [String])?.contains("disabled") != true,
+                    (node["available_actions"] as? [String])?.contains("Click") == true
+                else { continue }
+                result.insert("@\(id):e\(index)")
+            }
+            return result
+        }
     }
 
     /// v1.4.1 omits bounds on ref-addressable find matches. Use only that reply's private MCP snapshot.

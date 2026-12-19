@@ -331,6 +331,13 @@ struct SkydiveBatchTests {
         #expect(client.callTimeout("desktop_snapshot") == .seconds(8))
         let custom = SkydiveMCPClient(executable: URL(fileURLWithPath: "/fixture"), timeout: .milliseconds(10))
         #expect(custom.callTimeout("desktop_batch") == .milliseconds(10))
+        let delay = Data(#"{"ms":20000}"#.utf8)
+        #expect(client.callTimeout("desktop_wait", arguments: delay) == .seconds(22))
+        #expect(
+            client.callTimeout("desktop_wait", arguments: Data(#"{"text":"ready","timeout":8800}"#.utf8))
+                == .milliseconds(10800))
+        #expect(client.callTimeout("desktop_wait", arguments: Data(#"{"ms":80000}"#.utf8)) == .seconds(40))
+        #expect(custom.callTimeout("desktop_wait", arguments: delay) == .milliseconds(10))
     }
 }
 

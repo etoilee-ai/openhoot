@@ -159,11 +159,86 @@ struct SkydiveInferenceTransportTests {
             seed = seed &* 6_364_136_223_846_793_005 &+ 1
             for channel in 0..<3 { pixels[offset + channel] = UInt8(seed >> 59) }
         }
+        return try encodedPNG(bitmap)
+    }
+
+    private func encodedPNG(_ bitmap: CGContext) throws -> String {
         let bytes = NSMutableData()
         let writer = try #require(CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil))
         CGImageDestinationAddImage(writer, try #require(bitmap.makeImage()), nil)
         try #require(CGImageDestinationFinalize(writer))
         return "data:image/png;base64," + (bytes as Data).base64EncodedString()
+    }
+
+    // A textured plane and an independently movable patch, in top-left screen coordinates.
+    private func scene(
+        dx: Int = 0, dy: Int = 0, relativeX: Int = 0, relativeY: Int = 0,
+        seed: Int = 0, flat: Bool = false, scale: Int = 1, fixedBorder: Bool = false
+    ) throws -> String {
+        let width = 144 * scale
+        let height = 96 * scale
+        let bitmap = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        let pixels = try #require(bitmap.data).bindMemory(to: UInt8.self, capacity: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let fixed = fixedBorder && (min(x, width - x) < width / 8 || min(y, height - y) < height / 8)
+                let u = x / scale - (fixed ? 0 : dx)
+                let v = y / scale - (fixed ? 0 : dy)
+                let patch = (60..<106).contains(u - relativeX) && (25..<64).contains(v - relativeY)
+                let index = patch ? (v - relativeY + 256) * 512 + u - relativeX : (v + 64) * 512 + u
+                var hash = UInt32(index + seed) &* 0x9e37_79b1
+                hash ^= hash >> 16
+                hash &*= 0x85eb_ca6b
+                pixels[y * width + x] = flat ? UInt8(seed) : UInt8(hash >> 24)
+            }
+        }
+        return try encodedPNG(bitmap)
+    }
+
+    private func motionText(_ previous: String, _ current: String) async throws -> String {
+        let input = [previous, current].map { image -> Object in
+            [
+                "role": "user",
+                "content": [["type": "input_text", "text": "Original"], ["type": "input_image", "image_url": image]],
+            ]
+        }
+        let pair = try #require(SkydiveMotionImages(input))
+        let messages = try await pair.messages()
+        let content = try #require(messages.last?["content"] as? [[String: String]])
+        return try #require(content.first?["text"])
+    }
+
+    @Test func motionSeparatesViewportShiftAndRelativeMovement() async throws {
+        let before = try scene(scale: 4)
+        let shifted = try scene(dx: 10, dy: -10, scale: 4)
+        let text = try await motionText(before, shifted)
+        #expect(text.contains("Dominant (7,-10)."))
+        #expect(!text.contains("Local"))
+        #expect(text.hasSuffix("\nOriginal"))
+        let moved = try scene(dx: 5, dy: -4, relativeX: -12, relativeY: 6, scale: 4)
+        let both = try await motionText(before, moved)
+        #expect(both.contains("Dominant (3,-4)."))
+        #expect(both.contains("moved (-8,6) relative to dominant."))
+        let local = try await motionText(before, scene(relativeX: -6, relativeY: 6, scale: 4))
+        #expect(local.contains("Dominant (0,0)."))
+        #expect(local.contains("moved (-4,6) relative to dominant."))
+    }
+
+    @Test func motionOmitsStaticUnrelatedAndIncomparableViews() async throws {
+        let before = try scene()
+        for other in [before, try scene(seed: 500_000), try scene(dx: 10, scale: 2)] {
+            #expect(try await motionText(before, other) == "Original")
+        }
+        #expect(try await motionText(scene(flat: true), scene(seed: 125, flat: true)) == "Original")
+    }
+
+    @Test func stationaryBorderDoesNotTurnViewportMotionIntoLocalMotion() async throws {
+        let text = try await motionText(scene(fixedBorder: true), scene(dx: 5, dy: 5, fixedBorder: true))
+        #expect(text.contains("Dominant (3,5)."))
+        #expect(!text.contains("Local"))
     }
 
     @Test func onlyAuthorizedControlPairsShrinkHistoryAndKeepCurrentResolution() async throws {

@@ -106,6 +106,70 @@ struct SkydiveKeyPlayerTests {
         #expect(events == ["+0", "+1", "→↑", "-1", "-0", "released"])
     }
 
+    @Test func lookAheadLearnsOnlyFromTheCurrentSurfaceAndObservedLead() {
+        var timing = SkydiveKeyPlayer.LookAhead()
+        let surface = UUID()
+        let initial = timing.lead(on: surface)
+        timing.record(on: surface, duration: 450, matched: true)
+        #expect(timing.lead(on: surface) == initial)
+        timing.record(on: surface, duration: 900, matched: true)
+        #expect(timing.lead(on: surface) > initial)
+        timing.record(on: surface, duration: 900, matched: false)
+        #expect(timing.lead(on: surface) < initial)
+        #expect(timing.lead(on: UUID()) == initial)
+        for _ in 0..<20 { timing.record(on: surface, duration: 1200, matched: true) }
+        #expect(timing.lead(on: surface) == 900)
+        #expect(SkydiveKeyPlayer.LookAhead.overlap(700, lead: 640) == 500)
+        for _ in 0..<20 { timing.record(on: surface, duration: 1200, matched: false) }
+        #expect(timing.lead(on: surface) == 320)
+    }
+
+    @Test(arguments: [(449, false), (450, false), (1_000, false), (1_000, true)])
+    func samplingOverlapsOnlyLongHoldsAndNeverDelaysKeyUp(duration: Int, interrupt: Bool) async throws {
+        let hold = try #require(SkydiveKeyHold(keys: ["left"], durationMS: duration))
+        let permit = SkydiveInputPermit()
+        let start = ContinuousClock.now
+        let expected = duration == 450 ? 200 : 600
+        var time = start
+        var down = false
+        var samples = [Int]()
+        var cancelled = false
+        let result = await SkydiveKeyPlayer.play(
+            hold, permit: permit, ready: { true }, post: { _, value in down = value },
+            sample: { began in
+                #expect(down)
+                samples.append(Int((time - began) / .milliseconds(1)))
+                // Simulate a read slower than the remaining hold.
+                try? await Task.sleep(for: .seconds(1))
+                cancelled = Task.isCancelled
+            },
+            now: { time },
+            wait: { tick in
+                if duration < 450 {
+                    await Task.yield()
+                } else if samples.isEmpty, time >= start + .milliseconds(expected) {
+                    let deadline = ContinuousClock.now + .milliseconds(200)
+                    while samples.isEmpty && .now < deadline { await Task.yield() }
+                    try #require(!samples.isEmpty)
+                    if interrupt { permit.hold() }
+                }
+                time = tick
+            })
+        #expect(result == (interrupt ? .releasedForSpeech : .delivered))
+        #expect(!down)
+        if !interrupt { #expect(time == start + .milliseconds(duration)) }
+        if duration < 450 {
+            #expect(samples.isEmpty)
+        } else {
+            #expect(samples.count == 1)
+            let elapsed = try #require(samples.first)
+            #expect((expected..<(expected + 16)).contains(elapsed))
+            let deadline = ContinuousClock.now + .milliseconds(200)
+            while !cancelled && .now < deadline { await Task.yield() }
+            #expect(cancelled)
+        }
+    }
+
     @Test func focusLossReleasesBeforeDeadlineAndRejectsTheNextHold() async throws {
         let hold = try #require(SkydiveKeyHold(keys: ["down"], durationMS: 2500))
         let permit = SkydiveInputPermit()

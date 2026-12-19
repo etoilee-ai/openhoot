@@ -77,6 +77,11 @@ struct SkydiveBatchConditions: Sendable {
         for field in ["ms", "timeout", "count"] {
             if let number = args[field] as? Int, number < 0 { return "\(field) requires a nonnegative integer." }
         }
+        for field in ["ms", "timeout"] {
+            if let value = args[field] as? Int, value > SkydiveMCPCatalog.maxWaitMS {
+                return "\(field) exceeds the wait deadline of \(SkydiveMCPCatalog.maxWaitMS) ms."
+            }
+        }
         let flags = ["menu", "menu_closed", "notification"].filter { args[$0] as? Bool == true }
         var selected = (modes + ["ms"]).filter { args[$0] != nil } + flags
         // A window can filter a lifecycle event and text can filter a notification.

@@ -372,6 +372,46 @@ struct SkydiveMCPClientTests {
                 == .actionFailed)
     }
 
+    @Test @MainActor func interceptedPointerCanReplanOnlyBeforeASingleMouseDown() {
+        func result(
+            _ extra: [String: Any] = [:], tool: String = "desktop_click", delivery: String = "delivered_unverified",
+            arguments: [String: Any] = ["ref_id": "@s1:e7"], version: String = "2.7"
+        ) -> SkydiveOutcome {
+            var details: [String: Any] = [
+                "physical_delivery_started": false, "occluder_role": "group", "occluder_name": "private label",
+            ]
+            details.merge(extra) { _, new in new }
+            let error: [String: Any] = [
+                "code": "ACTION_FAILED",
+                "message": "Physical input point is intercepted by another accessibility element",
+                "details": details, "disposition": ["delivery": delivery, "retry": "unsafe"],
+            ]
+            let body: [String: Any] = ["version": version, "ok": false, "command": "click", "error": error]
+            do {
+                _ = try SkydiveMCPResponse.envelope(
+                    ["isError": true, "structuredContent": body], tool: tool, arguments: arguments)
+                Issue.record("Accepted an intercepted click")
+                return .verified("")
+            } catch { return SkydiveDesktopServer.inputFailure(error, action: .init(target: tool)) }
+        }
+        guard case .retryableObservation(let message) = result() else {
+            Issue.record("A cursor move alone must not lock the task")
+            return
+        }
+        #expect(message.hasPrefix("TARGET_OCCLUDED ") && !message.contains("private label"))
+        for outcome in [
+            result(["physical_delivery_started": true]), result(["physical_delivery_started": 0]),
+            result(["after_action": ["action": "click"]]), result(["preparatory_scroll": "may_have_changed_view"]),
+            result(delivery: "delivery_uncertain"), result(arguments: ["ref_id": "@s1:e7", "count": 2]),
+            result(tool: "desktop_batch"), result(version: "2.8"),
+        ] {
+            guard case .uncertain = outcome else {
+                Issue.record("Ambiguous dispatch must remain protected")
+                continue
+            }
+        }
+    }
+
     @Test func focusOnlyRequiresExplicitEvidenceThatPhysicalInputNeverStarted() {
         for (physical, delivery, expected) in [
             (false as Any, "delivered_unverified", true), (true as Any, "delivered_unverified", false),
@@ -491,14 +531,41 @@ struct SkydiveMCPClientTests {
         return try SkydiveMCPControls(bytes, command: command, pid: 123, single: single)
     }
 
+    @Test func aFindRefNeedsAnExplicitClickActionOnTheSameWindow() throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? files.removeItem(at: home) }
+        let directory = home.appending(path: "snapshots/abc")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cache = PointerGeometry.Snapshot(home: home, session: nil)
+        let window = SkydiveLiveFrames.Window(pid: 123, id: 7, bounds: CGRect(x: 0, y: 0, width: 400, height: 200))
+        let data = Data(
+            #"{"ok":true,"command":"find","data":{"snapshot_id":"abc","total_matches":1,"matches":[{"role":"button","name":"Next","ref_id":"@abc:e1","interactive":true}]}}"#
+                .utf8)
+        for (pid, id, action) in [(123, 7, "Click"), (321, 7, "Click"), (123, 8, "Click"), (123, 7, "SetFocus")] {
+            let node: [String: Any] = [
+                "pid": pid, "source_window_id": "w-\(id)", "role": "button", "available_actions": [action],
+            ]
+            try JSONSerialization.data(withJSONObject: ["inner": ["@e1": node]]).write(
+                to: directory.appending(path: "refmap.json"))
+            let result = try SkydiveMCPControls(data, command: "find", pid: 123, frontWindow: window, snapshot: cache)
+            let eligible = pid == 123 && id == 7 && action == "Click"
+            #expect(result.canPressButton(["ref_id": "@abc:e1"], in: window) == eligible)
+            #expect(!result.canPressButton(["ref_id": "@abc:e1"], in: nil))
+            #expect(!result.canPressButton(["ref_id": "@abc:e1", "click_count": 2], in: window))
+        }
+    }
+
     @Test func countSingleAndLimitedResultsKeepOnlyVisibleReferencesAndNeverImplyUniqueness() throws {
         let button: [String: Any] = [
             "role": "button", "name": "Search", "ref_id": "@abc:e1", "value": "private contents",
             "interactive": true, "path": ["window", "toolbar"],
         ]
+        let window = SkydiveLiveFrames.Window(pid: 123, id: 7, bounds: CGRect(x: 0, y: 0, width: 400, height: 200))
         let selected = try controls(["snapshot_id": "abc", "match": button], single: true)
         #expect(selected.outcome == .verified("@abc:e1 button Search"))
         #expect(selected.labels == ["@abc:e1": "Search"])
+        #expect(!selected.canPressButton(["ref_id": "@abc:e1"], in: window))
         let count = try controls(["count": 42])
         guard case .verified(let result) = count.outcome else {
             Issue.record("Expected a count")

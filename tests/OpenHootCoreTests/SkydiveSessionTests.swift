@@ -127,7 +127,7 @@ final class SkydiveSessionTests: XCTestCase {
                                 XCTAssertEqual(name, "desktop_press")
                             case .displacedClick:
                                 XCTAssertTrue(result.failed)
-                                XCTAssertEqual(name, "desktop_mouse_click")
+                                XCTAssertTrue(["desktop_mouse_click", "desktop_control"].contains(name))
                             case .workspace: XCTAssertFalse(result.failed)
                             case .motion(let before, let after): self.comparisons.append((before, after))
                             }
@@ -606,6 +606,74 @@ final class SkydiveSessionTests: XCTestCase {
         XCTAssertTrue(scene.failed.isEmpty)
     }
 
+    func testDelegatedShortcutBindsToTheObservedFocusButDoesNotExposeItsIDToTheTool() async throws {
+        let scene = Scene()
+        scene.control = { _, _, _, _ in "tap g" }
+        let session = try scene.start(catalog: visualCatalog, codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let context = SkydiveScreenContext(id: UUID(), app: "Viewer", focus: "canvas")
+        session.receive(.context(session.id, epoch: 0, value: context))
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_control","arguments":{"goal":"Show grid","mode":"motion","tap_keys":["g"],"evidence":"G toggles grid"}}"#
+        ]
+        scene.say("Show the grid")
+        let read = try await scene.action(0)
+        let frame = SkydiveActionPreview(
+            png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: context.id,
+            window: 7, bounds: [30, 50, 400, 200], captureOffsetMS: 16)
+        session.receive(
+            .reply(session.id, command: read.turn, call: read.id, result: .verified("Preview"), preview: frame))
+        let press = try await scene.action(1)
+        XCTAssertEqual(press.action.target, "desktop_press")
+        XCTAssertEqual(press.action.focusID, context.id)
+        XCTAssertEqual(
+            try JSONDecoder().decode([String: String].self, from: XCTUnwrap(press.action.arguments)), ["combo": "g"])
+    }
+
+    func testDisplacedDelegatedClickReturnsNewEvidenceAndDoesNotReplay() async throws {
+        let scene = Scene()
+        scene.control = { _, _, _, _ in "click 250,750" }
+        var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: visualCatalog) as? [[String: Any]])
+        entries.append([
+            "name": "desktop_mouse_click", "description": "Click",
+            "inputSchema": ["type": "object", "properties": ["xy": ["type": "string"]], "required": ["xy"]]
+                as [String: Any],
+        ])
+        let session = try scene.start(catalog: JSONSerialization.data(withJSONObject: entries), codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let context = SkydiveScreenContext(id: UUID(), app: "Viewer", focus: "canvas")
+        session.receive(.context(session.id, epoch: 0, value: context))
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_control","arguments":{"goal":"Navigate","mode":"motion","click_scope":"Filters","evidence":"Panel visible"}}"#,
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Done",
+        ]
+        scene.say("Inspect the filters")
+        let read = try await scene.action(0)
+        func frame(_ id: String, _ byte: UInt8) -> SkydiveActionPreview {
+            .init(
+                png: Data([137, 80, 78, 71, 13, 10, 26, 10, byte]), context: context.id, window: 7,
+                bounds: [30, 50, 400, 200], frameID: id, pixelBounds: [0, 0, 400, 200])
+        }
+        let before = frame("aaaaaaaaaaaa", 1)
+        let after = frame("bbbbbbbbbbbb", 2)
+        session.receive(
+            .reply(session.id, command: read.turn, call: read.id, result: .verified("View"), preview: before))
+        let click = try await scene.action(1)
+        XCTAssertEqual(click.action.target, "desktop_mouse_click")
+        XCTAssertEqual(click.action.frameID, before.frameID)
+        session.receive(
+            .reply(
+                session.id, command: click.turn, call: click.id, result: .displacedClick, preview: after,
+                recovery: .refresh))
+        let next = try await scene.action(2)
+        XCTAssertEqual(next.action.target, "desktop_snapshot")
+        XCTAssertEqual(scene.hostFailures, [true])
+        XCTAssertEqual(scene.workspacePlans.map(\.png), [after.png])
+        XCTAssertTrue(scene.workspacePlans.first?.receipt.contains("bbbbbbbbbbbb") == true)
+    }
+
     func testVisualHandoffIncludesTheCurrentFrameGeometryAndTime() async throws {
         let scene = Scene()
         scene.control = { _, _, _, _ in "!" }
@@ -947,6 +1015,40 @@ final class SkydiveSessionTests: XCTestCase {
         }
     }
 
+    func testDisplacedPointWithNoNewImageCanReturnFreshControlsFromItsWindow() async throws {
+        for recovery: SkydiveTargetRecovery in [.refresh, .expired] {
+            let scene = Scene()
+            let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+            defer { session.close(nil) }
+            try await until { scene.listening == [0] }
+            let context = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
+            session.receive(.context(session.id, epoch: 0, value: context))
+            scene.planReplies = [
+                #"ACTION {"tool":"desktop_mouse_click","arguments":{"xy":"100,120"}}"#,
+                #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#,
+                "Done",
+            ]
+            scene.say("Select the highlighted control")
+            let click = try await scene.action(0)
+            session.receive(
+                .reply(
+                    click.session, command: click.turn, call: click.id,
+                    result: .displacedClick, preview: nil, recovery: recovery))
+            if recovery == .refresh {
+                let read = try await scene.action(1)
+                XCTAssertEqual(read.action.target, "desktop_snapshot")
+                XCTAssertEqual(read.action.arguments, SkydiveAction.receiptSnapshot)
+                XCTAssertEqual(read.action.focusID, context.id)
+                session.receive(read.reply(.verified("@b:e2 button Select")))
+            }
+            let next = try await scene.action(recovery == .refresh ? 2 : 1)
+            XCTAssertNil(next.action.focusID)
+            XCTAssertEqual(scene.plans[1].prompt.contains("@b:e2"), recovery == .refresh)
+            XCTAssertEqual(scene.calls.filter { $0.action.target == "desktop_mouse_click" }.count, 1)
+            session.receive(next.reply(.verified("@c:e3 button Enable")))
+        }
+    }
+
     func testDisplacedClickReturnsTheNewObservationWithoutReplayingTheClick() async throws {
         let scene = Scene()
         let session = try scene.start(catalog: controlsCatalog, codexVision: true)
@@ -968,7 +1070,7 @@ final class SkydiveSessionTests: XCTestCase {
         session.receive(
             .reply(
                 click.session, command: click.turn, call: click.id,
-                result: .displacedClick, preview: preview, recovery: nil))
+                result: .displacedClick, preview: preview, recovery: .refresh))
         let next = try await scene.action(1)
         XCTAssertEqual(next.action.target, "desktop_snapshot")
         XCTAssertNil(next.action.focusID)

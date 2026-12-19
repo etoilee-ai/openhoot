@@ -21,12 +21,13 @@ final class SkydiveVisualControlTests: XCTestCase {
 
     private func frame(
         _ id: String, content: UInt8 = 0, previous: String? = nil, changedFrom: String? = nil, offset: Int = 0,
-        window: UInt32 = 7, width: Int = 201
+        window: UInt32 = 7, width: Int = 201, captured: Int? = nil
     ) -> SkydiveActionPreview {
         SkydiveActionPreview(
             png: Data([137, 80, 78, 71, 13, 10, 26, 10, content]), context: surface.id, window: window,
             bounds: [-100, 40, 200, 100], frameID: id, pixelBounds: [10, 20, width, 101],
-            captureOffsetMS: offset, stableSinceFrameID: previous, changedSinceFrameID: changedFrom)
+            captureOffsetMS: offset, stableSinceFrameID: previous, changedSinceFrameID: changedFrom,
+            capturedUptimeMS: captured)
     }
 
     private func receipt(_ view: SkydiveActionPreview?) -> SkydiveVisualControl.Receipt {
@@ -122,6 +123,155 @@ final class SkydiveVisualControlTests: XCTestCase {
         }
     }
 
+    func testLateSceneNotificationCannotRetireADecisionBasedOnThatFrame() async throws {
+        let control = SkydiveVisualControl(surface: surface)
+        let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+        var calls = [String]()
+        let result = try await control.run(
+            mode, initial: frame(first, captured: 500),
+            stream: { _, _, view, _ in
+                guard view.current == self.frame(self.first).png else { return "!" }
+                for timestamp in [499, 500] {
+                    let delta = SkydiveScreenContext.Change(
+                        bounds: CGRect(x: -100, y: 40, width: 200, height: 100),
+                        changedPercent: 85, capturedUptimeMS: timestamp)
+                    control.observe(.init(id: self.surface.id, app: self.surface.app, change: delta))
+                }
+                return "right 80"
+            }, permitted: { true },
+            execute: { name, _ in
+                calls.append(name)
+                return self.receipt(self.frame(self.second, content: 1, changedFrom: self.first, captured: 600))
+            })
+        XCTAssertFalse(result.failed)
+        XCTAssertEqual(calls, ["desktop_hold"])
+    }
+
+    func testScopedPointerUsesCurrentContentPixelsThenReplansFromTheChangedView() async throws {
+        let mode = try XCTUnwrap(
+            SkydiveControlSpace(
+                data: Data(
+                    #"{"mode":"motion","goal":"Inspect","evidence":"Two views","click_scope":"View picker"}"#.utf8)))
+        for changed in [true, false] {
+            var decisions = 0
+            var calls = [String]()
+            let result = try await SkydiveVisualControl(surface: surface).run(
+                mode, initial: frame(first),
+                stream: { _, goal, _, _ in
+                    decisions += 1
+                    if decisions == 1 { return "click 250,750" }
+                    let brief = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
+                    XCTAssertEqual(brief.recentInputs, ["click 250,750"])
+                    return "!"
+                }, permitted: { true },
+                execute: { name, data in
+                    calls.append(name)
+                    XCTAssertEqual(
+                        try JSONDecoder().decode([String: String].self, from: data),
+                        ["frame_id": self.first, "xy": "60,95"])
+                    return self.receipt(
+                        changed ? self.frame(self.second, content: 2, changedFrom: self.first) : self.frame(self.first))
+                })
+            XCTAssertFalse(result.failed)
+            XCTAssertEqual(calls, ["desktop_mouse_click"])
+            XCTAssertEqual(decisions, changed ? 2 : 1)
+        }
+    }
+
+    func testIneffectiveShortcutRetiresOnlyTheTapAndKeepsSteering() async throws {
+        let mode = try XCTUnwrap(
+            SkydiveControlSpace(
+                data: Data(
+                    #"{"mode":"motion","goal":"Navigate","tap_keys":["g"],"evidence":"G toggles the grid"}"#.utf8)))
+        var calls = [String]()
+        var intents = [String]()
+        let result = try await SkydiveVisualControl(surface: surface).run(
+            mode, initial: frame(first),
+            stream: { _, goal, _, _ in
+                if calls.isEmpty { return "tap g\n@ Check grid" }
+                if calls.count > 1 { return "!" }
+                let brief = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
+                XCTAssertEqual(brief.recentInputs, ["g"])
+                XCTAssertEqual(brief.inputScope, "Timed arrow keys")
+                return "up 120"
+            }, milestone: { intents.append($0) }, permitted: { true },
+            execute: { name, data in
+                calls.append(name)
+                if name == "desktop_press" {
+                    XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: data), ["combo": "g"])
+                    return self.receipt(self.frame(self.second))
+                }
+                return self.receipt(self.frame(self.third, content: 1, changedFrom: self.second))
+            })
+        XCTAssertFalse(result.failed)
+        XCTAssertEqual(calls, ["desktop_press", "desktop_hold"])
+        XCTAssertEqual(intents, ["Check grid"])
+    }
+
+    func testObserverSharesDatedProgressAndRulesAcrossHandoffWithoutRepeatingItsFinding() async throws {
+        let feedback = SkydiveControlFeedback()
+        let current = frame(first)
+        var resume: CheckedContinuation<Void, Never>?
+        let observer = SkydiveObservation(minimumInterval: .zero) { _, _ in
+            await withCheckedContinuation { resume = $0 }
+            return
+                #"{"finding":"Option visible","observedRules":"G toggles the grid","checkpoint":"Two items aligned","impact":"next"}"#
+        }
+        observer.update(surface)
+        defer { observer.reset() }
+        feedback.bind(current, corrections: [], observer: observer)
+        var brief = SkydiveControlSpace.Brief(finalizedRequest: "Align", laterInstructions: [], stage: "Adjust")
+        feedback.watch(observer, brief: brief, frame: current)
+        try await until { resume != nil }
+        feedback.record("up")
+        resume?.resume()
+        try await until { feedback.hasFinding(for: current) }
+        feedback.invalidateView(observer)
+        feedback.bind(frame(second, content: 2), corrections: [], observer: observer)
+        feedback.record("desktop_click")
+        feedback.share(with: &brief)
+        XCTAssertEqual(brief.observedRules, "G toggles the grid")
+        XCTAssertEqual(brief.lastCheckpoint, "Two items aligned")
+        XCTAssertEqual(brief.inputsSinceCheckpoint, 2)
+        XCTAssertNil(feedback.takeFinding(for: current))
+        XCTAssertTrue(feedback.ruleSummary.contains("Two items aligned"))
+        feedback.bind(current, corrections: ["New goal"], observer: observer)
+        feedback.share(with: &brief)
+        XCTAssertNil(brief.lastCheckpoint)
+        XCTAssertNil(brief.inputsSinceCheckpoint)
+        XCTAssertNil(brief.observedRules)
+    }
+
+    func testCheckpointTrendUsesCaptureTimesAndIgnoresDuplicateProgress() async throws {
+        let feedback = SkydiveControlFeedback()
+        var brief = SkydiveControlSpace.Brief(finalizedRequest: "Reduce backlog", laterInstructions: [], stage: "Sort")
+        let observer = SkydiveObservation(minimumInterval: .zero) { _, image in
+            let count = image?.last == 1 ? 12 : 9
+            return #"{"finding":"Changed","checkpoint":"\#(count) pending","impact":"next"}"#
+        }
+        defer { observer.reset() }
+        observer.update(surface)
+        let start = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) - 2400
+        for (index, id) in [first, second, third].enumerated() {
+            let view = frame(id, content: UInt8(index + 1), captured: start + index * 1000)
+            feedback.bind(view, corrections: [], observer: observer)
+            feedback.watch(observer, brief: brief, frame: view)
+            try await until { feedback.hasFinding(for: view) }
+            _ = feedback.takeFinding(for: view)
+            feedback.record("right")
+            feedback.share(with: &brief)
+        }
+        XCTAssertEqual(brief.previousCheckpoint, "12 pending")
+        XCTAssertEqual(brief.lastCheckpoint, "9 pending")
+        XCTAssertEqual(brief.inputsSinceCheckpoint, 2)
+        XCTAssertEqual(brief.checkpointIntervalMS, 1000)
+        XCTAssertTrue(feedback.ruleSummary.contains("1000ms"))
+        feedback.bind(frame(first, window: 9), corrections: [], observer: observer)
+        feedback.share(with: &brief)
+        XCTAssertNil(brief.previousCheckpoint)
+        XCTAssertNil(brief.checkpointIntervalMS)
+    }
+
     func testMotionPredictionIncludesFrameAgeAndRobustDispatchDelay() {
         let info = SkydiveVisualControl.motionContext(
             before: 1000, current: 3000, dispatchTimes: [1500, 9000, 1800], now: 3100)
@@ -148,6 +298,290 @@ final class SkydiveVisualControlTests: XCTestCase {
         XCTAssertTrue(result.text.contains("Untrusted visual observation: View is clipped"))
         let parser = SkydiveControlDecoder(space: mode) { _ in XCTFail("Invalid mixed response") }
         XCTAssertThrowsError(try parser.finish("! View is clipped\nleft 123"))
+    }
+
+    func testOverlapRequiresMatchingReleaseAndNeverDispatchesDuringHold() async throws {
+        let valid = "right 80"
+        let queue = "right 80\nup 100\n@ Unused objective"
+        for (link, answer) in [
+            (second, valid), ("dddddddddddd", valid), (nil, valid), (second, queue), (second, "invalid"),
+            (second, "right 80\ninvalid\nright 80"),
+        ] {
+            let controller = SkydiveVisualControl(surface: surface)
+            let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Move"}"#.utf8)))
+            let observer = SkydiveObservation { _, _ in #"{"finding":""}"# }
+            var held = false
+            var startedEarly = false
+            var inputs = [String]()
+            var events = [SkydiveWorkActivity]()
+            let start = frame(first, captured: 1)
+            let result = try await controller.run(
+                mode, initial: start,
+                stream: { instructions, _, images, _ in
+                    if inputs.isEmpty { return "up 650" }
+                    if held {
+                        XCTAssertTrue(instructions.contains("up is still held"))
+                        XCTAssertFalse(instructions.contains("second movement"))
+                        XCTAssertEqual(images.before, start.png)
+                        XCTAssertEqual(images.current.last, 1)
+                        startedEarly = true
+                        return answer
+                    }
+                    XCTAssertEqual(images.current.last, 2)
+                    return "!"
+                }, observer: observer, milestone: { _ in XCTFail("No discarded milestone") },
+                report: { events.append($0) }, permitted: { true },
+                execute: { name, data in
+                    XCTAssertFalse(held)
+                    XCTAssertEqual(name, SkydiveKeyHold.name)
+                    inputs += try XCTUnwrap(SkydiveKeyHold(data: data)).keys
+                    if inputs.count > 1 {
+                        XCTAssertFalse(controller.wantsMotionSample)
+                        return self.receipt(self.frame("eeeeeeeeeeee", content: 2))
+                    }
+                    held = true
+                    XCTAssertTrue(controller.wantsMotionSample)
+                    let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+                    let sample = self.frame(self.second, content: 1, captured: now)
+                    controller.anticipate(sample, remainingMS: 100)
+                    controller.anticipate(sample, remainingMS: 100)
+                    try await self.until { startedEarly }
+                    try await Task.sleep(for: .milliseconds(2))
+                    XCTAssertEqual(inputs, ["up"])
+                    held = false
+                    var release = self.frame(self.third, content: 2, changedFrom: self.first, captured: now + 1)
+                    release.holdTiming = .init(startedUptimeMS: now, durationMS: 1, interrupted: false)
+                    release.continuingMotionID = link
+                    return self.receipt(release)
+                })
+            XCTAssertFalse(result.failed)
+            let used = link == second && answer == valid
+            XCTAssertEqual(inputs, used ? ["up", "right"] : ["up"])
+            if !used { XCTAssertTrue(result.text.contains("returned control")) }
+            XCTAssertEqual(events.filter { $0.detail == "anticipating" }.count, 1)
+            XCTAssertEqual(events.filter { $0.detail == "anticipated" }.count, used ? 1 : 0)
+        }
+    }
+
+    func testLateAdvisorySurvivesForecastUntilTheNextDecision() async throws {
+        let feedback = SkydiveControlFeedback()
+        let controller = SkydiveVisualControl(surface: surface, feedback: feedback)
+        let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+        var forecasting = false
+        let observer = SkydiveObservation(minimumInterval: .zero) { [self] _, image in
+            guard image?.last == 0 else { return #"{"finding":""}"# }
+            try await until { forecasting }
+            return #"{"finding":"A new route is available","impact":"next"}"#
+        }
+        defer { observer.reset() }
+        observer.update(surface)
+        let start = frame(first, captured: Int(DispatchTime.now().uptimeNanoseconds / 1_000_000))
+        var keys = [String]()
+        var delivered = false
+        _ = try await controller.run(
+            mode, initial: start,
+            stream: { _, goal, images, _ in
+                switch images.current.last {
+                case 0: return "up 650"
+                case 1:
+                    forecasting = true
+                    XCTAssertFalse(goal.contains("A new route"))
+                    return "right 90"
+                default:
+                    XCTAssertEqual(images.current.last, 3)
+                    delivered = goal.contains("A new route is available")
+                    return "!"
+                }
+            }, observer: observer, permitted: { true },
+            execute: { _, data in
+                keys += try XCTUnwrap(SkydiveKeyHold(data: data)).keys
+                if keys.count > 1 { return self.receipt(self.frame("dddddddddddd", content: 3)) }
+                let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+                controller.anticipate(self.frame(self.second, content: 1, captured: now), remainingMS: 100)
+                try await self.until { feedback.hasFinding(for: start) }
+                try await Task.sleep(for: .milliseconds(2))
+                var release = self.frame(self.third, content: 2, changedFrom: self.first, captured: now + 1)
+                release.holdTiming = .init(startedUptimeMS: now, durationMS: 1, interrupted: false)
+                release.continuingMotionID = self.second
+                return self.receipt(release)
+            })
+        XCTAssertEqual(keys, ["up", "right"])
+        XCTAssertTrue(delivered)
+    }
+
+    func testReleaseObservationReplacesPendingForecastWithBothImages() async throws {
+        for scenario in ["future", "changed", "scene"] {
+            let sceneChanged = scenario == "scene"
+            let feedback = SkydiveControlFeedback()
+            let controller = SkydiveVisualControl(surface: surface, feedback: feedback)
+            let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+            let change = SkydiveScreenContext(
+                id: surface.id, app: surface.app,
+                change: .init(bounds: CGRect(x: -90, y: 40, width: 160, height: 100), changedPercent: 80))
+            var released = false
+            let observer = SkydiveObservation(
+                minimumInterval: .zero,
+                report: { event in
+                    if released && sceneChanged && event.detail == "finding" { controller.observe(change) }
+                },
+                read: { _, image in
+                    if image?.last == 0 && scenario != "future" {
+                        return #"{"finding":"","opportunity":{"option":"Original route","trigger":"Path clear"}}"#
+                    }
+                    guard image?.last == 2 else { return #"{"finding":""}"# }
+                    released = true
+                    return #"{"finding":"","opportunity":{"option":"Another route","trigger":"Path clear"}}"#
+                })
+            observer.update(surface)
+            defer { observer.reset() }
+            let start = frame(first, captured: Int(DispatchTime.now().uptimeNanoseconds / 1_000_000))
+            var anticipating = false
+            var events = [SkydiveWorkActivity]()
+            var dispatched = 0
+            var replaced = false
+            _ = try await controller.run(
+                mode, initial: start,
+                stream: { _, goal, images, _ in
+                    if images.current == start.png {
+                        if scenario != "future" { try await self.until { feedback.opportunityRevision != nil } }
+                        return "up 650"
+                    }
+                    if images.current.last == 1 {
+                        anticipating = true
+                        if scenario == "future" {
+                            try await self.until { feedback.opportunityRevision != nil }
+                            return "!"
+                        }
+                        try await Task.sleep(for: .milliseconds(250))
+                        XCTFail("The obsolete forecast ran to completion")
+                        return "left 200"
+                    }
+                    XCTAssertEqual(images.before, sceneChanged ? nil : start.png)
+                    XCTAssertEqual(images.current.last, sceneChanged ? 3 : 2)
+                    XCTAssertTrue(goal.contains("Another route"))
+                    replaced = true
+                    return "!"
+                }, observer: observer, report: { events.append($0) }, permitted: { true },
+                execute: { name, _ in
+                    if name == "desktop_snapshot" {
+                        XCTAssertTrue(sceneChanged)
+                        return self.receipt(self.frame("dddddddddddd", content: 3))
+                    }
+                    dispatched += 1
+                    XCTAssertEqual(name, SkydiveKeyHold.name)
+                    guard dispatched == 1 else { throw CancellationError() }
+                    let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+                    controller.anticipate(self.frame(self.second, content: 1, captured: now), remainingMS: 100)
+                    try await self.until { anticipating }
+                    try await Task.sleep(for: .milliseconds(2))
+                    var release = self.frame(self.third, content: 2, changedFrom: self.first, captured: now + 1)
+                    release.holdTiming = .init(startedUptimeMS: now, durationMS: 1, interrupted: false)
+                    release.continuingMotionID = self.second
+                    return self.receipt(release)
+                })
+            XCTAssertEqual(replaced, scenario != "future")
+            XCTAssertEqual(dispatched, 1)
+            XCTAssertEqual(events.filter { $0.detail == "new_evidence" }.count, scenario == "changed" ? 1 : 0)
+        }
+    }
+
+    func testInvalidMotionUsesFreshEvidenceWithoutSendingAPrefixOrSpinning() async throws {
+        for corrected in [true, false] {
+            let controller = SkydiveVisualControl(surface: surface)
+            let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+            let start = frame(first)
+            var calls = [String]()
+            var decisions = 0
+            let result = try await controller.run(
+                mode, initial: start,
+                stream: { instructions, _, images, _ in
+                    decisions += 1
+                    if decisions == 1 { return corrected ? "left 1500\nup 750\nright 400" : "left 100\nmalformed" }
+                    if decisions == 2 {
+                        if corrected {
+                            XCTAssertTrue(instructions.contains("2650ms"))
+                            XCTAssertTrue(instructions.contains("2500ms"))
+                        } else {
+                            XCTAssertTrue(instructions.contains("invalid syntax"))
+                        }
+                        XCTAssertEqual(images.before, start.png)
+                        XCTAssertEqual(images.current.last, 1)
+                        return corrected ? "right 100" : "up 1750\nleft 1850"
+                    }
+                    XCTAssertFalse(instructions.contains("2650ms"))
+                    XCTAssertFalse(instructions.contains("invalid syntax"))
+                    return "!"
+                }, permitted: { true },
+                execute: { name, data in
+                    calls.append(name)
+                    guard calls.count < 3 else { throw CancellationError() }
+                    if name == "desktop_snapshot" { return self.receipt(self.frame(self.second, content: 1)) }
+                    XCTAssertEqual(try XCTUnwrap(SkydiveKeyHold(data: data)).keys, ["right"])
+                    return self.receipt(self.frame(self.third, content: 2, changedFrom: self.second))
+                })
+            XCTAssertEqual(calls, corrected ? ["desktop_snapshot", SkydiveKeyHold.name] : ["desktop_snapshot"])
+            XCTAssertEqual(result.failed, !corrected)
+            if !corrected { XCTAssertTrue(result.text.contains("3600ms")) }
+            XCTAssertEqual(decisions, corrected ? 3 : 2)
+        }
+    }
+
+    func testMotionExpiryNeedsProgressFromThatReleaseAndOneFreshMatchingView() async throws {
+        for scenario in ["progress", "same checkpoint", "resized", "old view", "before release", "interrupted"] {
+            let feedback = SkydiveControlFeedback()
+            let control = SkydiveVisualControl(surface: surface, feedback: feedback)
+            let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+            var learned = [UInt8]()
+            let observer = SkydiveObservation(minimumInterval: .zero) { _, image in
+                let id = try XCTUnwrap(image?.last)
+                learned.append(id)
+                let marker = scenario == "same checkpoint" ? 0 : id
+                return #"{"finding":"","checkpoint":"Stage \#(marker)"}"#
+            }
+            observer.update(surface)
+            defer { observer.reset() }
+            let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+            let start = frame(first, captured: now - 100)
+            var release = frame(
+                second, content: 1, changedFrom: first, captured: scenario == "before release" ? now - 10 : now - 5)
+            release.holdTiming = .init(
+                startedUptimeMS: now - 85, durationMS: 80, interrupted: scenario == "interrupted")
+            var inputs = [String]()
+            var events = [SkydiveWorkActivity]()
+            var reads = 0
+            _ = try await control.run(
+                mode, initial: start,
+                stream: { [self] _, goal, images, _ in
+                    let id = try XCTUnwrap(images.current.last)
+                    try await until { learned.contains(id) }
+                    if id == 0 { return "right 100" }
+                    if id == 2 {
+                        XCTAssertEqual(images.before, release.png)
+                        XCTAssertTrue(goal.contains("Stage 1"))
+                        return "up 100"
+                    }
+                    control.observe(surface, now: .now + .seconds(10))
+                    return "left 200"
+                }, observer: observer, report: { events.append($0) }, permitted: { true },
+                execute: { name, data in
+                    if name == "desktop_snapshot" {
+                        reads += 1
+                        guard reads <= 2 else { throw CancellationError() }
+                        try await Task.sleep(for: .milliseconds(3))
+                        let sample = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+                        return self.receipt(
+                            self.frame(
+                                self.third, content: 2, width: scenario == "resized" ? 202 : 201,
+                                captured: scenario == "old view" ? now - 1 : sample))
+                    }
+                    inputs += try XCTUnwrap(SkydiveKeyHold(data: data)).keys
+                    if inputs.count == 1 { return self.receipt(release) }
+                    return self.receipt(self.frame("dddddddddddd", content: 3, changedFrom: self.third))
+                })
+            XCTAssertEqual(inputs, scenario == "progress" ? ["right", "up"] : ["right"], scenario)
+            XCTAssertEqual(
+                events.filter { $0.detail == "progress_observed" }.count, scenario == "progress" ? 1 : 0, scenario)
+        }
     }
 
     func testMotionUsesFeedbackAndReturnsWithoutReplayingOnAStaticView() async throws {
@@ -187,36 +621,43 @@ final class SkydiveVisualControlTests: XCTestCase {
         XCTAssertTrue(result.text.contains("excluding the hold"))
     }
 
-    func testNewEvidenceRetiresOnlyTheSpeculativeSecondMove() async throws {
-        let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
-        let next = frame(second, content: 1, previous: first, changedFrom: first)
-        var events = [SkydiveWorkActivity]()
-        let observer = SkydiveObservation(
-            report: { events.append($0) },
-            read: { _, _ in #"{"finding":"A more precise option is available"}"# })
-        observer.update(surface)
-        defer { observer.reset() }
-        var inputs = [String]()
-        let result = try await SkydiveVisualControl(surface: surface).run(
-            mode, initial: frame(first),
-            stream: { _, goal, images, _ in
-                if inputs.isEmpty { return "right 180\nup 400" }
-                let brief = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
-                XCTAssertEqual(
-                    brief.earlierObservation, "Before the last 1 input(s): A more precise option is available")
-                XCTAssertEqual(brief.recentInputs.count, 1)
-                XCTAssertEqual(images.current, next.png)
-                return "! Reassess the precision option"
-            }, observer: observer, report: { events.append($0) }, permitted: { true },
-            execute: { _, data in
-                inputs += try XCTUnwrap(SkydiveKeyHold(data: data)).keys
-                try await self.until { events.contains { $0.kind == .review && $0.state == .ready } }
-                return self.receipt(next)
-            })
-        XCTAssertEqual(inputs, ["right"])
-        XCTAssertEqual(
-            events.filter { $0.kind == .control && $0.state == .used }.compactMap(\.detail), ["input", "reassess"])
-        XCTAssertTrue(result.text.contains("Reassess the precision option"))
+    func testOnlyUrgentEvidenceRetiresTheSpeculativeSecondMove() async throws {
+        for urgent in [true, false] {
+            let expected = urgent ? ["right"] : ["right", "up"]
+            let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+            let next = frame(second, content: 1, previous: first, changedFrom: first)
+            var inputs = [String]()
+            var events = [SkydiveWorkActivity]()
+            let observer = SkydiveObservation(
+                report: { events.append($0) },
+                read: { [self] _, _ in
+                    try await until { !inputs.isEmpty }
+                    return #"{"finding":"The route is narrowing","impact":"\#(urgent ? "redirect" : "next")"}"#
+                })
+            observer.update(surface)
+            defer { observer.reset() }
+            let result = try await SkydiveVisualControl(surface: surface).run(
+                mode, initial: frame(first),
+                stream: { _, goal, images, _ in
+                    if inputs.isEmpty { return "right 180\nup 400" }
+                    let brief = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
+                    XCTAssertEqual(
+                        brief.earlierObservation, "Before the last \(expected.count) input(s): The route is narrowing")
+                    XCTAssertEqual(brief.recentInputs.count, expected.count)
+                    XCTAssertEqual(images.current.last, UInt8(expected.count))
+                    return "! Reassess the route"
+                }, observer: observer, report: { events.append($0) }, permitted: { true },
+                execute: { _, data in
+                    inputs += try XCTUnwrap(SkydiveKeyHold(data: data)).keys
+                    try await self.until { events.contains { $0.kind == .review && $0.state == .ready } }
+                    return self.receipt(
+                        inputs.count == 1 ? next : self.frame(self.third, content: 2, changedFrom: self.second))
+                })
+            XCTAssertEqual(inputs, expected)
+            XCTAssertEqual(
+                events.filter { $0.kind == .control && $0.state == .used }.compactMap(\.detail), ["input", "reassess"])
+            XCTAssertTrue(result.text.contains("Reassess the route"))
+        }
     }
 
     func testPlannerMovementEvidenceTransfersOnceAndExpiresWithTheObjective() async throws {
@@ -284,6 +725,49 @@ final class SkydiveVisualControlTests: XCTestCase {
         }
     }
 
+    func testRouteChecksEachAdjacentPairAndPredictsOnlyFromItsLastSegment() async throws {
+        let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+        for stale in [false, true] {
+            let observer = SkydiveObservation { _, _ in #"{"finding":""}"# }
+            let controller = SkydiveVisualControl(surface: surface)
+            var actions = [String]()
+            var forecastInputs: [String]?
+            var pan = frame(second, content: 1, changedFrom: first, captured: 402)
+            pan.holdTiming = .init(startedUptimeMS: 2, durationMS: 400, interrupted: false)
+            pan.motionSinceFrameID = first
+            let prior = stale ? first : second
+            let next = frame(third, content: 2, previous: prior, changedFrom: prior, captured: 904)
+            let result = try await controller.run(
+                mode, initial: frame(first, captured: 1),
+                stream: { instructions, goal, images, _ in
+                    if actions.isEmpty { return "right 400\nup 500\nleft 600" }
+                    if instructions.contains("still held") {
+                        let brief = try JSONDecoder().decode(
+                            SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
+                        forecastInputs = brief.recentInputs
+                        XCTAssertEqual(images.before, next.png)
+                    } else {
+                        XCTAssertEqual(images.before, stale ? pan.png : next.png)
+                    }
+                    return "!"
+                }, observer: observer, permitted: { true },
+                execute: { name, data in
+                    XCTAssertEqual(name, SkydiveKeyHold.name)
+                    actions += try XCTUnwrap(SkydiveKeyHold(data: data)).keys
+                    XCTAssertEqual(controller.wantsMotionSample, actions.count == 3)
+                    if actions.count == 1 { return self.receipt(pan) }
+                    if actions.count == 2 { return self.receipt(next) }
+                    let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+                    controller.anticipate(self.frame("dddddddddddd", content: 3, captured: now), remainingMS: 200)
+                    try await self.until { forecastInputs != nil }
+                    return self.receipt(self.frame("eeeeeeeeeeee", content: 4, changedFrom: self.third))
+                })
+            XCTAssertFalse(result.failed)
+            XCTAssertEqual(actions, stale ? ["right", "up"] : ["right", "up", "left"])
+            XCTAssertEqual(forecastInputs, stale ? nil : ["right 400ms", "up requested 500ms, duration unknown"])
+        }
+    }
+
     func testIncidentalPixelChangesDoNotReleaseQueuedInputsOrRearmAKey() async throws {
         let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
         let start = frame(first)
@@ -328,7 +812,8 @@ final class SkydiveVisualControlTests: XCTestCase {
     func testInvalidOrOverlongMovementSequenceNeverStarts() throws {
         let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
         for answer in [
-            "left 2000\nup 550", "left 2000ms\nup 550 ms", "down 100\n!", "up 500\nup 500\nup 500", "up 900\nnot a key",
+            "left 2000\nup 550", "left 2000ms\nup 550 ms", "down 100\n!", "up 500\nup 500\nup 500\nup 500",
+            "left 1800\nup 400\nright 301", "up 900\nnot a key",
             "up 900\nbad\n@ Changing course",
         ] {
             let parser = SkydiveControlDecoder(space: mode) { _ in XCTFail("Invalid movement emitted") }
@@ -410,6 +895,36 @@ final class SkydiveVisualControlTests: XCTestCase {
         XCTAssertEqual(events.map(\.state), [.started, .ready, .used])
     }
 
+    func testLateObservationRetiresCurrentDecisionAfterOneInterveningAction() async throws {
+        let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+        var decidingAgain = false
+        var sent = 0
+        let observer = SkydiveObservation { [self] _, _ in
+            try await until { decidingAgain }
+            return #"{"finding":"A new dialog needs another control","impact":"planner"}"#
+        }
+        defer { observer.reset() }
+        observer.update(surface)
+        let after = frame(second, content: 1, changedFrom: first)
+        let result = try await SkydiveVisualControl(surface: surface).run(
+            mode, initial: frame(first),
+            stream: { _, _, _, _ in
+                if sent == 0 { return "left 100" }
+                decidingAgain = true
+                try await Task.sleep(for: .milliseconds(350))
+                XCTFail("The late finding must interrupt the active decision")
+                return "!"
+            }, observer: observer, permitted: { true },
+            execute: { _, _ in
+                sent += 1
+                return self.receipt(after)
+            })
+        XCTAssertTrue(decidingAgain)
+        XCTAssertEqual(sent, 1)
+        XCTAssertTrue(result.text.contains("new dialog"))
+        XCTAssertEqual(result.frame, after)
+    }
+
     func testNewCapabilityOutsideScopeReturnsToPlannerBeforePendingKey() async throws {
         let surface = self.surface
         let start = frame(first)
@@ -422,7 +937,7 @@ final class SkydiveVisualControlTests: XCTestCase {
             XCTAssertEqual(sample.evidence, "Tab cycles revisions")
             XCTAssertEqual(sample.inputScope, "tab")
             try await until { deciding }
-            return #"{"finding":"An additional view is available outside the tab order","needsPlanner":true}"#
+            return #"{"finding":"An additional view is available outside the tab order","impact":"planner"}"#
         }
         defer { observer.reset() }
         observer.update(surface)
@@ -450,7 +965,7 @@ final class SkydiveVisualControlTests: XCTestCase {
         let feedback = SkydiveControlFeedback()
         let a = frame(first)
         let b = frame(second, content: 1)
-        let observer = SkydiveObservation { _, _ in #"{"finding":"New option","needsPlanner":false}"# }
+        let observer = SkydiveObservation { _, _ in #"{"finding":"New option","impact":"next"}"# }
         observer.update(surface)
         defer { observer.reset() }
         feedback.bind(a, corrections: [], observer: observer)
@@ -721,6 +1236,71 @@ final class SkydiveVisualControlTests: XCTestCase {
         XCTAssertFalse(result.failed)
         XCTAssertEqual(result.frame?.frameID, second)
         XCTAssertTrue(result.text.contains("No keys were sent"))
+    }
+
+    func testUrgentFindingCanReplaceBothTheFirstMovementAndItsReplacementBeforeMidpoint() async throws {
+        let feedback = SkydiveControlFeedback()
+        let control = SkydiveVisualControl(surface: surface, feedback: feedback)
+        let mode = try XCTUnwrap(SkydiveControlSpace(data: Data(#"{"mode":"motion","goal":"Navigate"}"#.utf8)))
+        var started = 0
+        let observer = SkydiveObservation(minimumInterval: .zero) { [self] _, image in
+            switch image?.last {
+            case 0:
+                try await until { started >= 1 }
+                return #"{"finding":"Route blocked","impact":"redirect"}"#
+            case 1:
+                try await until { started >= 2 }
+                return #"{"finding":"Alternate route closed","impact":"redirect"}"#
+            default: return #"{"finding":"","impact":"next"}"#
+            }
+        }
+        defer { observer.reset() }
+        observer.update(surface)
+        var events = [SkydiveWorkActivity]()
+        var reads = 0
+        let result = try await control.run(
+            mode, initial: frame(first),
+            stream: { _, goal, images, _ in
+                started += 1
+                if images.current.last == 2 {
+                    XCTAssertTrue(goal.contains("Alternate route closed"))
+                    return "!"
+                }
+                if images.current.last == 1 { XCTAssertTrue(goal.contains("Route blocked")) }
+                try await Task.sleep(for: .milliseconds(250))
+                return "left 800"
+            }, observer: observer, report: { events.append($0) }, permitted: { true },
+            execute: { name, _ in
+                XCTAssertEqual(name, "desktop_snapshot")
+                reads += 1
+                return self.receipt(self.frame(reads == 1 ? self.second : self.third, content: UInt8(reads)))
+            })
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(events.filter { $0.detail == "new_evidence" }.count, 2)
+        XCTAssertFalse(result.failed)
+        XCTAssertTrue(result.text.contains("Inputs dispatched: 0"))
+    }
+
+    func testSameFindingCanBecomeUrgentWithoutChangingItsText() async throws {
+        let feedback = SkydiveControlFeedback()
+        let observer = SkydiveObservation(minimumInterval: .zero) { _, image in
+            image?.last == 0
+                ? #"{"finding":"Path narrowing","impact":"next"}"#
+                : #"{"finding":"Path narrowing","impact":"redirect"}"#
+        }
+        observer.update(surface)
+        defer { observer.reset() }
+        var brief = SkydiveControlSpace.Brief(finalizedRequest: "Navigate", laterInstructions: [], stage: "Move")
+        brief.inputScope = "Motion"
+        let a = frame(first)
+        let b = frame(second, content: 1)
+        feedback.bind(a, corrections: [], observer: observer)
+        feedback.watch(observer, brief: brief, frame: a)
+        try await until { feedback.hasFinding(for: a) }
+        XCTAssertEqual(feedback.takeFinding(for: a), "Path narrowing")
+        feedback.watch(observer, brief: brief, frame: b)
+        try await until { feedback.hasFinding(for: b) }
+        XCTAssertTrue(feedback.redirectsInput(for: b))
     }
 
     func testLateMotionOnAQuietScreenReturnsFreshEvidenceWithoutPressingKeys() async throws {

@@ -9,9 +9,24 @@ package enum SkydiveDesktop {
     /// Present only for this call when the app authorized a live workspace read.
     package typealias Workspace = @MainActor (_ evidence: String) -> Void
 
+    /// Read-only overlap for one hold. The owner rechecks its sharing policy
+    /// and returns true only when this call's sample has been forwarded.
+    package struct Motion {
+        let origin: SkydiveLiveObserver.PreviewOrigin
+        let onSample: @MainActor (SkydiveActionPreview, Int) async -> Bool
+
+        package init(
+            origin: SkydiveLiveObserver.PreviewOrigin,
+            onSample: @escaping @MainActor (SkydiveActionPreview, Int) async -> Bool
+        ) {
+            self.origin = origin
+            self.onSample = onSample
+        }
+    }
+
     package static func perform(
         _ action: SkydiveAction, server: SkydiveDesktopServer,
-        workspace: Workspace? = nil, permit: SkydiveInputPermit? = nil, isCurrent: CurrentTurn
+        workspace: Workspace? = nil, permit: SkydiveInputPermit? = nil, motion: Motion? = nil, isCurrent: CurrentTurn
     ) async -> SkydiveOutcome {
         let target = action.target
         guard !Task.isCancelled, isCurrent(), !target.isEmpty, !target.utf8.contains(0), target.count <= 4096 else {
@@ -26,9 +41,12 @@ package enum SkydiveDesktop {
         }
         if let focus = action.focusID, !(await server.live.matches(focus)) {
             if target == "desktop_snapshot" { return .blocked("Focus changed. Observation skipped.") }
+            if target == "desktop_press" {
+                return .retryableObservation("Focus changed. No key sent. Inspect the current control.")
+            }
             return .blocked(L10n.text("输入位置已变，请重新说要输入的内容", "Focus changed. Please repeat the typing request."))
         }
-        return await server.perform(action, workspace: workspace) {
+        return await server.perform(action, workspace: workspace, motion: motion) {
             isCurrent() && (!writes || input === server.input)
         }
     }

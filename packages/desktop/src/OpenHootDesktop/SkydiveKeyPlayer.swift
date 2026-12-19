@@ -6,6 +6,33 @@ import OpenHootContracts
 @MainActor
 enum SkydiveKeyPlayer {
     enum Result: Equatable { case rejected, busy, interrupted, releasedForSpeech, delivered }
+    typealias Sample = @MainActor (_ pressedAt: ContinuousClock.Instant) async -> Void
+
+    /// Learn the useful look-ahead for this surface from actual release
+    /// comparisons. A stale sample shortens the horizon faster than one good
+    /// match extends it. A short hold cannot prove a longer lead works.
+    struct LookAhead {
+        private var surface: UUID?
+        private static let initial = 520
+        private var milliseconds = initial
+
+        func lead(on id: UUID?) -> Int { id == surface ? milliseconds : Self.initial }
+
+        // Leave time to see the effect of key-down on the live stream.
+        static func overlap(_ duration: Int, lead: Int) -> Int {
+            max(0, min(lead, duration - 200, duration * 3 / 4))
+        }
+
+        mutating func record(on id: UUID, duration: Int, matched: Bool) {
+            let lead = lead(on: id)
+            surface = id
+            if matched {
+                milliseconds = Self.overlap(duration, lead: lead) == lead ? min(900, lead + 60) : lead
+            } else {
+                milliseconds = max(320, lead - 80)
+            }
+        }
+    }
 
     // The key-down was posted and its paired key-up has already run. A
     // focus change inside this window ends the movement, not the whole task.
@@ -46,6 +73,7 @@ enum SkydiveKeyPlayer {
     static func play(
         _ hold: SkydiveKeyHold, window: SkydiveLiveFrames.Window, permit: SkydiveInputPermit,
         valid: () -> Bool, pointer: (@MainActor (SkydivePointerEvent) -> Void)?,
+        sample: Sample? = nil, leadMS: Int = 400,
         timing: (SkydiveHoldTiming) -> Void = { _ in }
     ) async -> Result {
         guard valid(), AXIsProcessTrusted(), CGPreflightPostEventAccess(),
@@ -81,13 +109,14 @@ enum SkydiveKeyPlayer {
                 let event = down ? events[index].down : events[index].up
                 event.timestamp = DispatchTime.now().uptimeNanoseconds
                 event.postToPid(window.pid)
-            }, pointer: pointer, timing: timing)
+            }, pointer: pointer, sample: sample, leadMS: leadMS, timing: timing)
     }
 
     static func play(
         _ hold: SkydiveKeyHold, permit: SkydiveInputPermit, ready: () -> Bool,
         post: @escaping @MainActor (Int, Bool) -> Void,
         pointer: (@MainActor (SkydivePointerEvent) -> Void)? = nil,
+        sample: Sample? = nil, leadMS: Int = 400,
         timing: (SkydiveHoldTiming) -> Void = { _ in },
         uptimeMS: @escaping @MainActor () -> Int = { Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
         now: () -> ContinuousClock.Instant = { .now },
@@ -98,6 +127,7 @@ enum SkydiveKeyPlayer {
         guard permit.allowsInput, ready(), !Task.isCancelled else { return .rejected }
         var pressed = 0
         var released: Int?
+        var sampling: Task<Void, Never>?
         var interruption = Result.interrupted
         guard
             permit.armKeyRelease({ speechBegan in
@@ -108,6 +138,7 @@ enum SkydiveKeyPlayer {
                     pressed -= 1
                     post(pressed, false)
                 }
+                sampling?.cancel()
                 pointer?(.init(.key, held: true))
             })
         else { return .rejected }
@@ -127,7 +158,17 @@ enum SkydiveKeyPlayer {
             if pressed == 0 { return interruption }
         }
         pointer?(.init(.key, keys: hold.keys, held: true))
+        let pressedAt = now()
+        let sampleAt = deadline - .milliseconds(LookAhead.overlap(hold.durationMS, lead: leadMS))
         while now() < deadline {
+            // Never await observation on the key-up path. Speech can release
+            // and cancel the sample synchronously, even between timer ticks.
+            if let sample, hold.durationMS >= 450, sampling == nil, now() >= sampleAt {
+                sampling = Task { @MainActor in
+                    guard !Task.isCancelled else { return }
+                    await sample(pressedAt)
+                }
+            }
             do {
                 try await wait(min(deadline, now() + .milliseconds(16)))
             } catch {

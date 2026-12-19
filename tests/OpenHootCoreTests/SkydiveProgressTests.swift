@@ -11,6 +11,19 @@ final class SkydiveProgressTests: XCTestCase {
         target: "desktop_click", arguments: Data(#"{"ref_id":"@s2:e8"}"#.utf8))
     private let snapshot = SkydiveAction(target: "desktop_snapshot")
 
+    func testUncertainDeliveryAllowsConditionChecksButSleepCannotResolveIt() {
+        let delay = SkydiveAction(target: "desktop_wait", arguments: Data(#"{"ms":3000}"#.utf8))
+        let event = SkydiveAction(target: "desktop_wait", arguments: Data(#"{"text":"ready","timeout":3000}"#.utf8))
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(delay))
+        _ = progress.record(click, result: .uncertain("No acknowledgement"), context: nil)
+        XCTAssertNotNil(progress.refusal(delay))
+        XCTAssertNil(progress.refusal(event))
+        XCTAssertNil(progress.refusal(snapshot))
+        _ = progress.record(event, result: .verified("Ready"), context: nil)
+        XCTAssertNotNil(progress.refusal(click))
+    }
+
     func testReviewUsesOnlyReceiptsForInputsThatRanInThisRequest() {
         var progress = SkydiveProgress()
         _ = progress.record(snapshot, result: .verified("Prior content"), context: nil)
@@ -33,6 +46,43 @@ final class SkydiveProgressTests: XCTestCase {
             XCTAssertNotNil(progress.refusal(action))
             progress.changedControlView(after: key)
             XCTAssertEqual(progress.refusal(action) == nil, key == "down")
+        }
+    }
+
+    func testChangedViewRearmsOnlyTheExactDeliveredShortcutInItsDelegation() throws {
+        let mode = try XCTUnwrap(
+            SkydiveControlSpace(
+                data: Data(
+                    #"{"mode":"motion","goal":"Inspect","evidence":"Visible shortcuts","tap_keys":["g","2"]}"#.utf8)))
+        let tap = SkydiveAction(target: "desktop_press", arguments: Data(#"{"combo":"g"}"#.utf8))
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(tap))
+        _ = progress.record(tap, result: .delivered("Dispatched"), context: nil)
+        progress.changedControlView(after: "g")
+        XCTAssertNotNil(progress.refusal(tap))
+        progress.changedControlView(after: "2", in: mode)
+        XCTAssertNotNil(progress.refusal(tap))
+        progress.changedControlView(after: "g", in: mode)
+        XCTAssertNil(progress.refusal(tap))
+        _ = progress.record(tap, result: .uncertain("Lost receipt"), context: nil)
+        progress.changedControlView(after: "g", in: mode)
+        XCTAssertNotNil(progress.refusal(tap))
+    }
+
+    func testDelegatedShortcutCannotRearmUnlistedOrSeparatelyTargetedInput() throws {
+        let mode = try XCTUnwrap(
+            SkydiveControlSpace(
+                data: Data(#"{"mode":"motion","goal":"Inspect","evidence":"Visible shortcut","tap_keys":["g"]}"#.utf8)))
+        for (key, args) in [
+            ("t", #"{"combo":"t"}"#), ("g", #"{"combo":"g","window_id":"w-7"}"#),
+            ("cmd+g", #"{"combo":"cmd+g"}"#),
+        ] {
+            let action = SkydiveAction(target: "desktop_press", arguments: Data(args.utf8))
+            var progress = SkydiveProgress()
+            XCTAssertNil(progress.refusal(action))
+            _ = progress.record(action, result: .delivered("Dispatched"), context: nil)
+            progress.changedControlView(after: key, in: mode)
+            XCTAssertNotNil(progress.refusal(action))
         }
     }
 
@@ -87,6 +137,25 @@ final class SkydiveProgressTests: XCTestCase {
         _ = progress.record(snapshot, result: .verified("@s3:e8 button Next"), context: scope)
         XCTAssertTrue(progress.readOnly)
         XCTAssertNotNil(progress.refusal(click))
+    }
+
+    func testInterceptedClickRequiresFreshEvidenceAndDoesNotEndTheTask() {
+        var progress = SkydiveProgress()
+        let scope = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
+        let refusal = SkydiveOutcome.retryableObservation("TARGET_OCCLUDED Another control covers the target.")
+        _ = progress.record(snapshot, result: .verified("@s1:e7 button Expand"), context: scope)
+        XCTAssertNil(progress.refusal(click, context: scope.id))
+        XCTAssertTrue(progress.evidence.needsControlRead(click, result: refusal, on: scope.id))
+        _ = progress.record(click, result: refusal, context: scope)
+        XCTAssertFalse(progress.readOnly)
+        XCTAssertTrue(progress.evidence.references(on: scope.id).isEmpty)
+        XCTAssertNotNil(progress.refusal(next, context: scope.id))
+        _ = progress.record(snapshot, result: .verified("@s2:e8 button Next"), context: scope)
+        XCTAssertNil(progress.refusal(next, context: scope.id))
+        _ = progress.record(next, result: .uncertain("TARGET_OCCLUDED"), context: scope)
+        _ = progress.record(snapshot, result: .verified("@s1:e7 button Expand"), context: scope)
+        XCTAssertTrue(progress.readOnly)
+        XCTAssertNotNil(progress.refusal(click, context: scope.id))
     }
 
     func testInlineFeedbackUsesOnlyCurrentControlsAndSkipsExistingChecks() throws {
@@ -449,6 +518,34 @@ final class SkydiveProgressTests: XCTestCase {
             target: "desktop_screenshot", arguments: Data(#"{"output_path":"/tmp/sample.png"}"#.utf8))
         XCTAssertNotNil(progress.refusal(save))
         XCTAssertTrue(progress.evidence.summary.contains("delivery uncertain"))
+    }
+
+    func testLayoutSurvivesFocusChangesButNeverAuthorizesInput() {
+        var progress = SkydiveProgress()
+        func observe(_ id: Int, _ x: Int = 100, window: Int = 1) -> Bool {
+            let focus = id.isMultiple(of: 2) ? "[focused]" : ""
+            let rows = [
+                "@s\(id):e1 button A [xy 10,20]", "@s\(id):e2 button B \(focus) [xy \(x),10]",
+            ]
+            let page =
+                "Window w-\(window) Board\n"
+                + (id.isMultiple(of: 2) ? Array(rows.reversed()) : rows).joined(separator: "\n")
+            let view = SkydiveScreenContext(id: UUID(), app: "Demo")
+            return progress.record(snapshot, result: .verified(page), context: view).contains("same control layout")
+        }
+        XCTAssertFalse(observe(1))
+        _ = progress.record(click, result: .retryableObservation("No input"), context: nil)
+        _ = progress.record(next, result: .verified("Pressed"), context: nil)
+        XCTAssertFalse(observe(2))
+        _ = progress.record(click, result: .delivered("Posted"), context: nil)
+        XCTAssertTrue(observe(3))
+        XCTAssertFalse(observe(4, 120))
+        _ = progress.record(click, result: .delivered("Posted"), context: nil)
+        _ = progress.record(next, result: .verified("Pressed"), context: nil)
+        XCTAssertFalse(observe(5, 120, window: 2))
+        _ = progress.record(click, result: .uncertain("Lost acknowledgement"), context: nil)
+        XCTAssertFalse(observe(6, 120, window: 2))
+        XCTAssertTrue(progress.readOnly)
     }
 
     func testSnapshotChangesCompareLabelsWithinOneSurfaceAndExpireOldTargets() {

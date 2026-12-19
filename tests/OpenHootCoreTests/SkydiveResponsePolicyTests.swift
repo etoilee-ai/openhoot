@@ -94,13 +94,19 @@ final class SkydiveResponsePolicyTests: XCTestCase {
             let schema = try XCTUnwrap(function["parameters"] as? Object)
             XCTAssertNil((schema["properties"] as? Object)?["progress"])
         }
-        let data = try JSONSerialization.data(withJSONObject: [SkydiveControlSpace.definition])
+        let data = try JSONSerialization.data(withJSONObject: [SkydiveControlSpace.definition(pointer: true)])
         let control = try Policy(definitions: data)
         let schema = try XCTUnwrap(control.mainFunctions.first?["parameters"] as? Object)
         let variants = try XCTUnwrap(schema["anyOf"] as? [Object])
         XCTAssertEqual(schema["required"] as? [String], ["goal", "mode", "progress"])
-        XCTAssertEqual(variants.compactMap { $0["maxProperties"] as? Int }, [3, 4])
-        XCTAssertEqual(variants.first?["required"] as? [String], ["keys"])
+        for variant in variants {
+            let required = variant["required"] as? [String] ?? []
+            XCTAssertEqual(variant["maxProperties"] as? Int, 3 + required.count)
+        }
+        let shortcuts = try XCTUnwrap(variants.first { ($0["required"] as? [String])?.contains("tap_keys") == true })
+        XCTAssertEqual(shortcuts["required"] as? [String], ["tap_keys", "evidence"])
+        let modes = try XCTUnwrap(shortcuts["properties"] as? [String: Object])
+        XCTAssertEqual(modes["mode"]?["enum"] as? [String], ["motion"])
     }
 
     func testRejectsInjectedAndDuplicateFunctionsAndOmitsEmptyDraftNamespace() throws {
@@ -156,7 +162,9 @@ final class SkydiveResponsePolicyTests: XCTestCase {
         }
         XCTAssertEqual(Policy.statusFormat["name"] as? String, "status")
         XCTAssertEqual(try fields(Policy.statusFormat), ["barrier", "message", "remaining", "state"])
-        XCTAssertEqual(try fields(Policy.controlReviewFormat), ["finding", "needsPlanner"])
+        XCTAssertEqual(
+            try fields(Policy.controlReviewFormat),
+            ["checkpoint", "finding", "impact", "observedRules", "opportunity"])
         let tags = #"{"classify":["Control"]}"#
         XCTAssertEqual(try fields(Policy.observerFormat(hasImage: false, input: "{}")), ["description"])
         XCTAssertEqual(try fields(Policy.observerFormat(hasImage: false, input: tags)), ["description", "functions"])

@@ -473,8 +473,23 @@ extension AppController {
             if action.target == "desktop_screenshot", sharePreview, state.usesLiveWindow {
                 workspace = { liveEvidence = $0 }
             }
+            var motion: SkydiveDesktop.Motion?
+            if action.anticipateMotion == true, state.usesCodexObserver, let origin {
+                motion = .init(origin: origin) { [weak self, epoch = runtime.epoch] preview, remaining in
+                    guard let self, !Task.isCancelled, runtime.session == id, runtime.epoch == epoch,
+                        runtime.command == turn, state.activeCall == call, runtime.server.input === permit,
+                        state.usesCodexObserver, state.usesLiveWindow, state.usesCodexVision,
+                        source == preview.context, runtime.server.live.current?.id == preview.context,
+                        !IsSecureEventInputEnabled()
+                    else { return false }
+                    self.client.send(
+                        .skydive(.motionSample(id, command: turn, call: call, remainingMS: remaining, preview: preview))
+                    )
+                    return true
+                }
+            }
             let result = await SkydiveDesktop.perform(
-                action, server: runtime.server, workspace: workspace, permit: permit
+                action, server: runtime.server, workspace: workspace, permit: permit, motion: motion
             ) {
                 runtime.session == id && runtime.command == turn && !Task.isCancelled
             }
@@ -518,7 +533,7 @@ extension AppController {
                 let source,
                 let preview = await runtime.server.actionPreview(
                     since: action.target == "desktop_snapshot" ? nil : began, origin: origin,
-                    preparedOnly: result == .displacedClick),
+                    replacingDisplaced: result == .displacedClick),
                 source == (preview.inputContext ?? preview.context),
                 action.acceptsPreview(result, focusChanged: preview.inputContext != nil),
                 runtime.session == id, runtime.command == turn,

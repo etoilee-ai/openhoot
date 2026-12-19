@@ -26,18 +26,43 @@ package struct SkydiveScreenContext: Codable, Sendable, Equatable {
 
         /// Percentage of unmasked tiles that changed, independent of their bounding box.
         package let changedPercent: Int?
+        /// Capture time of the newer frame, on the same clock as SkydiveActionPreview.
+        /// Older peers can report a change without dating it.
+        package let capturedUptimeMS: Int?
 
-        package init?(bounds: CGRect, changedPercent: Int? = nil) {
+        package init?(bounds: CGRect, changedPercent: Int? = nil, capturedUptimeMS: Int? = nil) {
             self.changedPercent = changedPercent
+            self.capturedUptimeMS = capturedUptimeMS
             guard let x = Int32(exactly: bounds.origin.x), let y = Int32(exactly: bounds.origin.y),
-                let width = Int32(exactly: bounds.size.width), let height = Int32(exactly: bounds.size.height),
-                width > 0, height > 0
+                let width = Int32(exactly: bounds.size.width), let height = Int32(exactly: bounds.size.height)
             else { return nil }
             id = UUID()
             self.x = x
             self.y = y
             self.width = width
             self.height = height
+            guard valid else { return nil }
+        }
+
+        package init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(UUID.self, forKey: .id)
+            x = try values.decode(Int32.self, forKey: .x)
+            y = try values.decode(Int32.self, forKey: .y)
+            width = try values.decode(Int32.self, forKey: .width)
+            height = try values.decode(Int32.self, forKey: .height)
+            changedPercent = try values.decodeIfPresent(Int.self, forKey: .changedPercent)
+            capturedUptimeMS = try values.decodeIfPresent(Int.self, forKey: .capturedUptimeMS)
+            guard valid else {
+                throw DecodingError.dataCorrupted(
+                    .init(codingPath: decoder.codingPath, debugDescription: "Invalid screen change."))
+            }
+        }
+
+        private var valid: Bool {
+            guard width > 0, height > 0, (0...100).contains(changedPercent ?? 0) else { return false }
+            guard let capturedUptimeMS else { return true }
+            return (0...Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)).contains(capturedUptimeMS)
         }
     }
     package let change: Change?

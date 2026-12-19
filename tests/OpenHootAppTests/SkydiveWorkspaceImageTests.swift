@@ -35,6 +35,204 @@ struct SkydiveWorkspaceImageTests {
         return bytes as Data
     }
 
+    private func translatedImage(shift: Int, panel: Bool = false) throws -> CGImage {
+        let bitmap = try #require(
+            CGContext(
+                data: nil, width: 256, height: 192, bitsPerComponent: 8, bytesPerRow: 1024,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 256, height: 192))
+        bitmap.setFillColor(gray: 0, alpha: 1)
+        for i in 0..<60 {
+            let x = i * 73 % 252
+            let y = (i * i * 3 + 9 * i) % 184
+            bitmap.fill(CGRect(x: x + shift, y: y, width: 16, height: 24))
+        }
+        if panel {
+            bitmap.setFillColor(red: 0, green: 0.5, blue: 1, alpha: 1)
+            bitmap.fill(CGRect(x: 78, y: 52, width: 100, height: 88))
+        }
+        return try #require(bitmap.makeImage())
+    }
+
+    @Test func animatedFillNeedsDistinctStationaryDetailAtThePublishedScale() async throws {
+        let rect = CGRect(x: -280, y: 40, width: 640, height: 480)
+        let point = CGPoint(x: rect.minX + 220, y: rect.minY + 310)
+        func view(_ brightness: CGFloat, offset: Int? = 0, covered: Bool = false) throws -> CGImage {
+            let context = try #require(
+                CGContext(
+                    data: nil, width: 1280, height: 960, bitsPerComponent: 8, bytesPerRow: 5120,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: brightness, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 1280, height: 960))
+            if let offset {
+                context.setFillColor(gray: 0.08, alpha: 1)
+                for x in stride(from: 407, to: 470, by: 16) {
+                    context.fill(CGRect(x: x + offset, y: 326, width: 8, height: 28))
+                }
+            }
+            if covered {
+                context.setFillColor(gray: 0.4, alpha: 1)
+                context.fill(CGRect(x: 428, y: 324, width: 24, height: 32))
+            }
+            return try #require(context.makeImage())
+        }
+        let window = SkydiveLiveFrames.Frame(
+            image: try view(0.87), pid: 42, windowID: 7, bounds: rect, capturedAt: .now)
+        let document = rect.insetBy(dx: 0, dy: 42)
+        let preview = try #require(await SkydiveWorkspaceImage.encode(window, bounds: document))
+        func matches(_ image: CGImage, at target: CGPoint) async -> Bool {
+            guard let crop = image.cropping(to: CGRect(x: 0, y: 84, width: 1280, height: 792)) else { return false }
+            return await SkydiveFrameAlignment.stationaryLabel(
+                preview.png, pixels: preview.pixels, bounds: document, current: crop, at: target)
+        }
+        #expect(await matches(try view(0.94), at: point))
+        #expect(await !matches(try view(0.94), at: .init(x: point.x, y: point.y + 60)))
+        #expect(await !matches(try view(0.94, offset: 4), at: point))
+        #expect(await !matches(try view(0.94, offset: nil), at: point))
+        #expect(await !matches(try view(0.94, covered: true), at: point))
+        #expect(await !matches(try view(0.4), at: point))
+    }
+
+    @Test func translatedContentMustAgreeInTheCenterAndAcrossTheViewport() async throws {
+        func frame(shift: Int, panel: Bool = false) throws -> SkydiveActionPreview {
+            let data = NSMutableData()
+            let writer = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, try translatedImage(shift: shift, panel: panel), nil)
+            try #require(CGImageDestinationFinalize(writer))
+            return .init(
+                png: data as Data, context: UUID(), window: 7, bounds: [0, 0, 256, 192],
+                frameID: "bbbbbbbbbbbb", pixelBounds: [0, 0, 256, 192])
+        }
+        let a = try frame(shift: 0)
+        let b = try frame(shift: 24)
+        let c = try frame(shift: 24, panel: true)
+        #expect(await SkydiveFrameAlignment.supportsForecast(a, b))
+        #expect(await !SkydiveFrameAlignment.supportsForecast(a, c))
+        #expect(await SkydiveFrameAlignment.supportsForecast(a, a))
+    }
+
+    @Test func consecutivePansCarryMotionBeyondOneShiftButNeverThroughAPanel() async throws {
+        let start = ContinuousClock.now
+        let rect = CGRect(x: 0, y: 0, width: 256, height: 192)
+        func grid(_ shift: Int) throws -> SkydiveFrameAlignment.Grid {
+            try #require(SkydiveFrameAlignment.Grid(try translatedImage(shift: shift), content: rect))
+        }
+        let first = try grid(0)
+        let last = try grid(96)
+        #expect(await !first.translates(to: last))
+        for panel in [false, true] {
+            var monitor = SkydiveFrameAlignment.Monitor()
+            monitor.track = .init(id: "start", baseline: first)
+            for index in 0..<4 {
+                let frame = SkydiveLiveFrames.Frame(
+                    image: try translatedImage(shift: index * 24, panel: panel && index == 2),
+                    pid: window.pid, windowID: window.id, bounds: rect, capturedAt: start + .milliseconds(100 * index))
+                monitor = await monitor.reading(frame, document: nil)
+            }
+            let track = try #require(monitor.track)
+            let connected = await track.connects(from: "start", to: last, at: start + .milliseconds(400))
+            #expect(connected == !panel)
+        }
+    }
+
+    @Test @MainActor func holdMonitorConfirmsSceneBreaksAndIgnoresPansAndFlashes() async throws {
+        func sample(
+            shift: Int = 0, panel: Bool = false, chrome: Bool = false, shade: CGFloat = 1,
+            capturedAt: ContinuousClock.Instant = .now
+        ) throws
+            -> SkydiveLiveFrames.Frame
+        {
+            let image = try #require(
+                CGContext(
+                    data: nil, width: 200, height: 120, bitsPerComponent: 8, bytesPerRow: 800,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            image.setFillColor(gray: shade, alpha: 1)
+            image.fill(CGRect(x: 0, y: 0, width: 200, height: 120))
+            if chrome {
+                image.setFillColor(gray: 0, alpha: 1)
+                image.fill(CGRect(x: 0, y: 90, width: 200, height: 30))
+            }
+            if panel {
+                image.setFillColor(gray: 0, alpha: 1)
+                image.fill(CGRect(x: 51, y: 19, width: 98, height: 52))
+            }
+            if shift >= 0 {
+                image.setFillColor(gray: 0.6, alpha: 1)
+                for x in stride(from: shift - 24, to: 200, by: 24) {
+                    image.fill(CGRect(x: x, y: 0, width: 12, height: 90))
+                }
+            }
+            return .init(
+                image: try #require(image.makeImage()), pid: window.pid, windowID: window.id,
+                bounds: window.bounds, capturedAt: capturedAt)
+        }
+        let base = try sample(shift: -1)
+        let overlay = try sample(shift: -1, panel: true)
+        var monitor = await SkydiveFrameAlignment.Monitor().reading(base, document: body)
+        monitor = await monitor.reading(try sample(shift: -1, chrome: true), document: body)
+        #expect(!monitor.verifying)
+        let firstChange = await monitor.reading(overlay, document: body)
+        #expect(firstChange.verifying && !firstChange.interrupted)
+        let flash = await firstChange.reading(base, document: body)
+        #expect(!flash.verifying && !flash.interrupted)
+        let settled = await firstChange.reading(overlay, document: body)
+        #expect(settled.interrupted)
+        let next = try sample(shift: -1, shade: 0)
+        let cut = await monitor.reading(next, document: body).reading(next, document: body)
+        #expect(cut.interrupted)
+        let between = try sample(shift: -1, shade: 0.5)
+        let transition = await monitor.reading(between, document: body).reading(next, document: body)
+        #expect(transition.verifying && !transition.interrupted)
+        #expect(await transition.reading(next, document: body).interrupted)
+        let area = SkydiveWorkspaceImage.Area(window: window, node: AXUIElementCreateApplication(77), bounds: body)
+        let watch = SkydiveLiveObserver.MotionWatch(context: UUID(), scope: .document(area)) { frame, deadline in
+            frame.capturedAt == overlay.capturedAt && deadline > frame.capturedAt
+        }
+        watch.offer(try sample(shift: -1, capturedAt: overlay.capturedAt - .seconds(1)))
+        watch.offer(overlay)
+        watch.offer(try sample(shift: -1, capturedAt: overlay.capturedAt - .milliseconds(1)))
+        let deadline = ContinuousClock.now + .milliseconds(400)
+        while !watch.shouldRelease && .now < deadline { await Task.yield() }
+        #expect(watch.shouldRelease)
+        let pan = await SkydiveFrameAlignment.Monitor().reading(try sample(), document: body)
+            .reading(try sample(shift: 11), document: body)
+        #expect(!pan.verifying && !pan.interrupted)
+    }
+
+    @Test func motionTrackRequiresAnUnbrokenSequenceFromTheActualSample() async throws {
+        let start = ContinuousClock.now
+        let original = try bitmap(width: 200, height: 120)
+        let rect = CGRect(x: 0, y: 0, width: 200, height: 120)
+        let grid = try #require(SkydiveFrameAlignment.Grid(original, content: rect))
+        func sample(_ offset: Int, _ image: CGImage) -> SkydiveLiveFrames.Frame {
+            .init(
+                image: image, pid: window.pid, windowID: window.id, bounds: window.bounds,
+                capturedAt: start + .milliseconds(offset))
+        }
+        var monitor = SkydiveFrameAlignment.Monitor()
+        monitor.track = .init(id: "start", baseline: grid)
+        monitor = await monitor.reading(sample(0, original), document: nil)
+            .reading(sample(100, original), document: nil)
+        let track = try #require(monitor.track)
+        let end = start + .milliseconds(200)
+        #expect(await track.connects(from: "start", to: grid, at: end))
+        #expect(await !track.connects(from: "other", to: grid, at: end))
+        #expect(await track.connects(from: "sample", sample: start, to: grid, at: end))
+        #expect(await !track.connects(from: "sample", sample: start + .milliseconds(5), to: grid, at: end))
+        #expect(await !track.connects(from: "start", to: grid, at: start + .seconds(1)))
+        let cut = try bitmap(width: 200, height: 120, inset: 75)
+        let replaced = await monitor.reading(sample(200, cut), document: nil)
+            .reading(sample(300, original), document: nil).reading(sample(400, original), document: nil)
+        let after = try #require(replaced.track)
+        #expect(await !after.connects(from: "start", to: grid, at: start + .milliseconds(500)))
+        #expect(await !after.connects(from: "sample", sample: start, to: grid, at: start + .milliseconds(500)))
+        let gap = await monitor.reading(sample(500, original), document: nil)
+            .reading(sample(600, original), document: nil)
+        let expired = try #require(gap.track)
+        #expect(await !expired.connects(from: "start", to: grid, at: start + .milliseconds(700)))
+    }
+
     private func checkContent(_ png: Data) throws {
         let decoded = try #require(NSBitmapImageRep(data: png))
         #expect(decoded.pixelsWide == 360 && decoded.pixelsHigh == 180)
@@ -297,18 +495,24 @@ struct SkydiveWorkspaceImageTests {
         var pixels: CVPixelBuffer?
         let status = CVPixelBufferCreate(nil, 200, 120, kCVPixelFormatType_32BGRA, nil, &pixels)
         try #require(status == kCVReturnSuccess)
-        let start = ContinuousClock.now
+        let start = ContinuousClock.now - .milliseconds(120)
         let request = start + .milliseconds(20)
         let deadline = request + .milliseconds(100)
         output.receive(status: .complete, pixels: pixels, now: start)
+        let first = try #require(output.latest(now: deadline))
+        let uptime = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        #expect(first.capturedUptimeMS <= uptime - 120)
         #expect(output.latest(now: deadline, updatedAfter: request) == nil)
         #expect(output.latest(now: deadline)?.capturedAt == start)
         output.receive(status: .idle, pixels: nil, now: request)
         #expect(output.latest(now: deadline, updatedAfter: request) == nil)
         output.receive(status: .idle, pixels: nil, now: request + .milliseconds(2))
-        #expect(output.latest(now: deadline, updatedAfter: request)?.capturedAt == start)
+        let repeated = try #require(output.latest(now: deadline, updatedAfter: request))
+        #expect(repeated.capturedAt == start && repeated.capturedUptimeMS == first.capturedUptimeMS)
         output.receive(status: .complete, pixels: pixels, now: request + .milliseconds(40))
-        #expect(output.latest(now: deadline, updatedAfter: request)?.capturedAt == request + .milliseconds(40))
+        let next = try #require(output.latest(now: deadline, updatedAfter: request))
+        #expect(next.capturedAt == request + .milliseconds(40))
+        #expect(next.capturedUptimeMS > first.capturedUptimeMS)
         output.close()
         #expect(output.latest(now: deadline, updatedAfter: request) == nil)
     }
@@ -327,6 +531,61 @@ struct SkydiveWorkspaceImageTests {
         #expect(corner.blueComponent > 0.95 && corner.redComponent < 0.05)
         let whole = await SkydiveWorkspaceImage.encode(frame, bounds: window.bounds)
         #expect(whole == nil)
+    }
+
+    @Test @MainActor func motionUsesTheLastSizeOnlyWithinTheSameDocumentAndRecoversDetail() async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 1400, height: 1024)
+        let content = CGRect(x: 0, y: 80, width: 1400, height: 944)
+        let host = SkydiveLiveFrames.Window(pid: window.pid, id: window.id, bounds: bounds)
+        let frame = SkydiveLiveFrames.Frame(
+            image: try bitmap(width: 1400, height: 1024), pid: host.pid, windowID: host.id,
+            bounds: bounds, capturedAt: .now)
+        let full = SkydiveWorkspaceImage.ReceiptSize(edge: 512, bytes: SkydiveRequest.screenshotChunkBytes)
+        let encoded = await SkydiveWorkspaceImage.encode(frame, bounds: content, previous: full)
+        let image = try #require(encoded)
+        #expect(image.pixels[0] > 0 && image.pixels[0] + image.pixels[2] == 512)
+        #expect(image.motionGrid != nil)
+        let context = UUID()
+        let area = SkydiveWorkspaceImage.Area(window: host, node: AXUIElementCreateApplication(77), bounds: content)
+        let other = SkydiveWorkspaceImage.Area(window: host, node: AXUIElementCreateApplication(78), bounds: content)
+        let measured = await SkydiveLiveObserver.InputBaseline.measure(frame)
+        let sample = SkydiveLiveObserver.InputBaseline(context: context, before: try #require(measured), boundary: .now)
+        let prior = SkydiveLiveObserver.PublishedPreview(
+            id: image.id, sample: sample, scope: .document(area), bounds: image.bounds, pixels: image.pixels,
+            encodedBytes: image.png.count)
+        #expect(prior.motionSize(context: context, scope: .document(other)) == nil)
+        #expect(prior.motionSize(context: UUID(), scope: .document(area)) == nil)
+        let size = try #require(prior.motionSize(context: context, scope: .document(area)))
+        #expect(size.edge == 512)
+        let next = await SkydiveWorkspaceImage.encode(frame, bounds: content, previous: size)
+        let larger = try #require(next)
+        #expect(larger.pixels[0] + larger.pixels[2] == 768)
+        let read = await SkydiveWorkspaceImage.encode(frame, bounds: content, explicit: true, previous: full)
+        let detail = try #require(read)
+        #expect(detail.pixels[0] + detail.pixels[2] == 1280)
+        #expect(detail.motionGrid == nil)
+    }
+
+    @Test func motionRechecksTheByteLimitForNewContent() async throws {
+        let bitmap = try #require(
+            CGContext(
+                data: nil, width: 512, height: 512, bitsPerComponent: 8, bytesPerRow: 2048,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let pixels = try #require(bitmap.data).assumingMemoryBound(to: UInt32.self)
+        var state: UInt32 = 1
+        for index in 0..<(512 * 512) {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            pixels[index] = state
+        }
+        let bounds = CGRect(x: 0, y: 0, width: 512, height: 512)
+        let host = SkydiveLiveFrames.Window(pid: window.pid, id: window.id, bounds: bounds)
+        let frame = SkydiveLiveFrames.Frame(
+            image: try #require(bitmap.makeImage()), pid: host.pid, windowID: host.id, bounds: bounds, capturedAt: .now)
+        let limit = SkydiveRequest.screenshotChunkBytes
+        let result = await SkydiveWorkspaceImage.nativePreview(
+            frame, window: host, masks: [], explicit: false, previous: .init(edge: 512, bytes: limit))
+        let image = try #require(result)
+        #expect(image.pixels[2] < 512 && image.png.count <= limit)
     }
 
     @Test func liveCropRejectsDistortionAndFitsTheReplyBudget() async throws {

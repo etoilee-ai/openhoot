@@ -33,6 +33,7 @@ final class SkydiveResponsesAgent {
     private var predictionWarmup: Task<Void, Never>?
     private var history: (connection: UUID, id: String, tokens: Int)?
     private var generation = UUID()
+    private var controlTail: (id: UUID, task: Task<String, Error>)?
     private var receipts = [String]()
     private typealias Receipt = (text: String, image: SkydiveHostImage?, failed: Bool)
     private struct LeadingRead {
@@ -60,6 +61,7 @@ final class SkydiveResponsesAgent {
 
     func reset() {
         generation = UUID()
+        controlTail?.task.cancel()
         warmup?.cancel()
         warmup = nil
         predictionWarmup?.cancel()
@@ -158,12 +160,29 @@ final class SkydiveResponsesAgent {
         _ instructions: String, _ goal: String, _ view: SkydiveServices.ControlView,
         _ delta: @escaping @MainActor (String) throws -> Void
     ) async throws -> String {
-        var input = [Object]()
-        if let before = view.before { input.append(user("Before the last input. Compare only.", before)) }
-        input.append(user("Current view. Goal: " + goal, view.current))
-        return try await generate(
-            .control, connection: open(.control), instructions: instructions, input: input, delta: delta
-        ).text
+        // A retired read closes its connection asynchronously. Let it drain
+        // before reusing this lane, without blocking observation or dispatch.
+        let id = UUID()
+        let version = generation
+        let previous = controlTail?.task
+        let job = Task { @MainActor [self] in
+            if let previous { _ = await previous.result }
+            try Task.checkCancellation()
+            guard version == generation else { throw CancellationError() }
+            var input = [Object]()
+            if let before = view.before { input.append(user("Earlier view. Compare only.", before)) }
+            input.append(user("Current view. Goal: " + goal, view.current))
+            return try await generate(
+                .control, connection: open(.control), instructions: instructions, input: input, delta: delta
+            ).text
+        }
+        controlTail = (id, job)
+        defer { if controlTail?.id == id { controlTail = nil } }
+        return try await withTaskCancellationHandler {
+            try await job.value
+        } onCancel: {
+            job.cancel()
+        }
     }
 
     // Retain evidence, never executable requests or old images, across connection changes.

@@ -6,6 +6,7 @@ import OpenHootContracts
 @MainActor
 final class SkydiveObservation {
     typealias Reader = @MainActor (String, Data?) async throws -> String
+    typealias Opportunity = SkydiveControlSpace.Brief.Opportunity
     private let read: Reader
     private let report: SkydiveWorkTrace.Report
     var classify: (([SkydiveControlTag], [SkydiveAffordance], UUID) -> Void)?
@@ -22,6 +23,10 @@ final class SkydiveObservation {
         var trace: SkydiveWorkTrace?
     }
     private var reviewWorker: VisualWorker?
+    enum Impact: String, Decodable, CaseIterable {
+        case next, redirect, planner
+    }
+
     private struct Watch {
         struct Key: Equatable {
             let window: UInt32
@@ -32,7 +37,9 @@ final class SkydiveObservation {
         let brief: String
         let preview: Data
         let expires: ContinuousClock.Instant
-        let receive: @MainActor (String, Bool, ContinuousClock.Instant, SkydiveWorkTrace) -> Bool
+        let learn: @MainActor (String, String?) -> Bool
+        let track: @MainActor (Opportunity?) -> Bool
+        let receive: @MainActor (String, Impact, ContinuousClock.Instant, SkydiveWorkTrace) -> Bool
     }
     private var pendingWatch: Watch?
     private var lastWatch: Watch.Key?
@@ -405,7 +412,9 @@ final class SkydiveObservation {
     /// A clue may span a movement, but it can never become a completion verdict.
     func watch(
         _ brief: String, frame: SkydiveActionPreview,
-        receive: @escaping @MainActor (String, Bool, ContinuousClock.Instant, SkydiveWorkTrace) -> Bool
+        learn: @escaping @MainActor (String, String?) -> Bool = { _, _ in false },
+        track: @escaping @MainActor (Opportunity?) -> Bool = { _ in false },
+        receive: @escaping @MainActor (String, Impact, ContinuousClock.Instant, SkydiveWorkTrace) -> Bool
     ) {
         let now = ContinuousClock.now
         guard now < freshUntil, previewOwner?.id == frame.context, frame.valid,
@@ -424,7 +433,7 @@ final class SkydiveObservation {
         guard pendingWatch?.key != key else { return }
         pendingWatch = Watch(
             key: key, brief: brief, preview: frame.png, expires: now + .milliseconds(8000 - (uptime - captured)),
-            receive: receive)
+            learn: learn, track: track, receive: receive)
         scheduleReview()
     }
 
@@ -496,6 +505,33 @@ final class SkydiveObservation {
         return output
     }
 
+    private enum OpportunityUpdate: Decodable {
+        case keep, clear
+        case replace(Opportunity)
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let state = try? container.decode(String.self) {
+                switch state {
+                case "keep": self = .keep
+                case "clear": self = .clear
+                default: throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown update")
+                }
+                return
+            }
+            let item = try container.decode(Opportunity.self)
+            guard
+                [item.option, item.trigger].allSatisfy({
+                    !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0.unicodeScalars.count <= Opportunity.limit
+                        && $0.rangeOfCharacter(from: .controlCharacters) == nil
+                })
+            else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid opportunity")
+            }
+            self = .replace(item)
+        }
+    }
+
     private func watchLatest(_ owner: PreviewOwner) async {
         guard let sample = pendingWatch else { return }
         pendingWatch = nil
@@ -507,7 +543,10 @@ final class SkydiveObservation {
         else { return }
         struct Review: Decodable {
             let finding: String
-            let needsPlanner: Bool?
+            let impact: Impact?
+            let observedRules: String?
+            let checkpoint: String?
+            let opportunity: OpportunityUpdate?
         }
         guard owner == previewOwner, .now < sample.expires else {
             trace.update(.discarded)
@@ -515,6 +554,10 @@ final class SkydiveObservation {
         }
         guard output.utf8.count <= 2048,
             let review = try? JSONDecoder().decode(Review.self, from: Data(output.utf8)),
+            (review.checkpoint?.unicodeScalars.count ?? 0) <= 96,
+            review.checkpoint?.rangeOfCharacter(from: .controlCharacters) == nil,
+            (review.observedRules?.unicodeScalars.count ?? 0) <= 180,
+            review.observedRules?.rangeOfCharacter(from: .controlCharacters) == nil,
             review.finding.unicodeScalars.count <= 160,
             review.finding.rangeOfCharacter(from: .controlCharacters) == nil
         else {
@@ -522,10 +565,20 @@ final class SkydiveObservation {
             return
         }
         let note = review.finding.trimmingCharacters(in: .whitespaces)
-        if note.isEmpty {
-            trace.update(.discarded, detail: "noFinding")
-        } else if !sample.receive(note, review.needsPlanner == true, sample.expires, trace) {
-            trace.update(.discarded)
+        let rules = review.observedRules?.trimmingCharacters(in: .whitespaces) ?? ""
+        let checkpoint = review.checkpoint?.trimmingCharacters(in: .whitespaces)
+        let learned = sample.learn(rules, checkpoint)
+        let tracked =
+            switch review.opportunity {
+            case .replace(let item): sample.track(item)
+            case .clear: sample.track(nil)
+            case .keep, nil: false
+            }
+        if !note.isEmpty && sample.receive(note, review.impact ?? .next, sample.expires, trace) { return }
+        if learned || tracked {
+            trace.update(.used, detail: "finding")
+        } else {
+            trace.update(.discarded, detail: note.isEmpty ? "noFinding" : nil)
         }
     }
 

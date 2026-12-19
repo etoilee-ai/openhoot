@@ -16,6 +16,19 @@ package final class SkydiveLiveFrames {
         /// Quartz screen points, origin at the top left. Image coordinates are window-local pixels.
         package let bounds: CGRect
         package let capturedAt: ContinuousClock.Instant
+        /// Convert once. A change notification and a tool preview of the same
+        /// frame can arrive in either order and must carry identical timestamps.
+        package let capturedUptimeMS: Int
+
+        init(image: CGImage, pid: pid_t, windowID: CGWindowID, bounds: CGRect, capturedAt: ContinuousClock.Instant) {
+            self.image = image
+            self.pid = pid
+            self.windowID = windowID
+            self.bounds = bounds
+            self.capturedAt = capturedAt
+            let ageMS = max(0, Int((ContinuousClock.now - capturedAt) / .milliseconds(1)))
+            capturedUptimeMS = max(0, Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) - ageMS)
+        }
     }
 
     struct Window: Equatable, Sendable {
@@ -91,7 +104,7 @@ package final class SkydiveLiveFrames {
     private var monitor: Task<Void, Never>?
     private var opening: Task<Void, Never>?
     private var updates: Task<Void, Never>?
-    var onChange: (() -> Void)?
+    var onChange: ((Frame?) -> Void)?
     private final class Capture {
         let stream: SCStream
         let filter: SCContentFilter
@@ -313,7 +326,7 @@ package final class SkydiveLiveFrames {
                     self?.updates = Task { [weak self] in
                         for await _ in next.changes.stream {
                             guard !Task.isCancelled, self?.output === next else { return }
-                            self?.onChange?()
+                            self?.onChange?(next.latest())
                         }
                     }
                 }

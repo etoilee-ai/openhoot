@@ -89,6 +89,8 @@ package enum SkydiveRequest: Codable, Sendable {
     case restartSpeech(UUID, epoch: UInt64)
     case cancel(UUID, epoch: UInt64)
     case stop(UUID)
+    /// Read-only evidence during a timed input. Does not finish or authorize a call.
+    case motionSample(UUID, command: UUID, call: UUID, remainingMS: Int, preview: SkydiveActionPreview)
     case reply(
         UUID, command: UUID, call: UUID, result: SkydiveOutcome, preview: SkydiveActionPreview? = nil,
         control: SkydiveAffordance? = nil, recovery: SkydiveTargetRecovery? = nil)
@@ -372,6 +374,10 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     /// Monotonic sample time on this Mac. Only elapsed intervals enter model requests.
     package let capturedUptimeMS: Int?
     package var holdTiming: SkydiveHoldTiming? = nil
+    /// The release frame still matches the scene sampled during this exact hold.
+    package var continuingMotionID: String? = nil
+    /// Only for steering. Never an anchor for a click or a path.
+    package var motionSinceFrameID: String? = nil
     /// Relative to the native input receipt. Negative values are mid-action observations.
     package let captureOffsetMS: Int?
     /// A later stream heartbeat confirmed the same pixels. Never redate a frame.
@@ -409,6 +415,17 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
             let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
             guard (0...30_000).contains(holdTiming.durationMS), holdTiming.startedUptimeMS >= 0,
                 holdTiming.startedUptimeMS <= now - holdTiming.durationMS
+            else { return false }
+        }
+        if let motionSinceFrameID {
+            guard motionSinceFrameID == changedSinceFrameID, let captureOffsetMS, captureOffsetMS >= 0,
+                let holdTiming, !holdTiming.interrupted, let capturedUptimeMS,
+                capturedUptimeMS >= holdTiming.startedUptimeMS + holdTiming.durationMS
+            else { return false }
+        }
+        if let continuingMotionID {
+            guard Self.validID(continuingMotionID), let frameID, frameID != continuingMotionID,
+                inputContext == nil, holdTiming?.interrupted == false, let captureOffsetMS, captureOffsetMS >= 0
             else { return false }
         }
         if let previous = stableSinceFrameID ?? changedSinceFrameID {
@@ -455,6 +472,8 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     package var prefersWorkspace: Bool?
     /// Only the internal visual controller may substitute a current preview for an unscoped read.
     package var previewOnly: Bool?
+    /// Opt in to one read-only intermediate observation during a timed gesture.
+    package var anticipateMotion: Bool?
     package var canUsePreviewOnly: Bool {
         target == "desktop_snapshot" && arguments == Data("{}".utf8) && prefersWorkspace == true
             && expectedSurface != nil && frameID == nil && planID == nil && planWait == nil && continuousID == nil
@@ -557,6 +576,11 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         prefersWorkspace = try values.decodeIfPresent(Bool.self, forKey: .prefersWorkspace)
         frameID = try values.decodeIfPresent(String.self, forKey: .frameID)
         previewOnly = try values.decodeIfPresent(Bool.self, forKey: .previewOnly)
+        anticipateMotion = try values.decodeIfPresent(Bool.self, forKey: .anticipateMotion)
+        if anticipateMotion == true && target != SkydiveKeyHold.name {
+            throw DecodingError.dataCorruptedError(
+                forKey: .anticipateMotion, in: values, debugDescription: "Expected a timed gesture.")
+        }
         if target == SkydiveKeyHold.name {
             guard expectedSurface != nil, prefersWorkspace == true, continuousID == nil, focusID == nil,
                 frameID == nil, planID == nil, planWait == nil,

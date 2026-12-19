@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OpenHootConfiguration
+import OpenHootContracts
 import OpenHootInterface
 import Synchronization
 
@@ -73,8 +74,16 @@ package final class SkydiveMCPClient {
 
     /// A native batch owns a single deadline for all entries. Leave time for
     /// returning the receipt before the helper closes an unresponsive call.
-    func callTimeout(_ name: String?) -> Duration {
+    func callTimeout(_ name: String?, arguments: Data = Data()) -> Duration {
         if name == "desktop_batch" { return min(timeoutOverride ?? .seconds(40), .seconds(40)) }
+        if name == "desktop_wait", timeoutOverride == nil,
+            let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any],
+            let ms = (fields["ms"] ?? fields["timeout"]) as? Int, ms > 0
+        {
+            // The outer action deadline is 45 seconds. Allow time for the
+            // receipt instead of killing the worker during an intentional wait.
+            return max(.seconds(8), .milliseconds(min(ms, SkydiveMCPCatalog.maxWaitMS) + 2_000))
+        }
         return timeoutOverride ?? .seconds(8)
     }
 
@@ -92,15 +101,19 @@ package final class SkydiveMCPClient {
     package typealias Completion = @MainActor (_ succeeded: Bool, _ milliseconds: Int, _ summary: String) -> Void
     package var willCall: (@MainActor (String, Data?) -> Completion?)?
 
-    func call(_ name: String, arguments: Data, focusedEditor: Bool = false, permit: SkydiveInputPermit? = nil)
+    var snapshot: PointerGeometry.Snapshot? {
+        home.map { .init(home: $0.url, session: pointer.session) }
+    }
+
+    func call(_ name: String, arguments: Data, semantic: Bool = false, permit: SkydiveInputPermit? = nil)
         async throws -> Data
     {
         let start = ContinuousClock.now
         let finish = willCall?(name, arguments)
         func elapsed() -> Int { Int((ContinuousClock.now - start) / .milliseconds(1)) }
-        // A verified foreground editor already has keyboard focus. The ref-addressed
-        // transport can type there without AXRaise / AXMain on the containing window.
-        let foreground = !(focusedEditor && name == "desktop_type")
+        // A focused editor or known button can use its accessibility action
+        // directly. A failed dispatch must never trigger a second physical input.
+        let foreground = !(semantic && (name == "desktop_type" || name == "desktop_click"))
         do {
             let output = try await request(name, arguments: arguments, headed: foreground, permit: permit)
             finish?(true, elapsed(), SkydiveMCPResponse.summary(output))
@@ -185,7 +198,7 @@ package final class SkydiveMCPClient {
                 ?? MCPConnection(executable: executable, headed: request.headed, home: directory)
             connections[request.headed] = server
             pointer.begin(request.name, arguments: request.arguments)
-            let timeout = callTimeout(request.name)
+            let timeout = callTimeout(request.name, arguments: request.arguments)
             deadline = Task { [weak self] in
                 do { try await Task.sleep(for: timeout) } catch { return }
                 if self?.active?.id == request.id { self?.stop(MCPError.timeout) }
@@ -599,6 +612,25 @@ enum SkydiveMCPResponse {
         return false
     }
 
+    /// On macOS 1.4.1 the two pointer moves count as delivery. The final
+    /// hit test runs after those moves and before the first mouse down.
+    /// A second down in a multi-click could carry the same error.
+    private static func interceptedBeforeClick(
+        _ body: [String: Any], failure: [String: Any], details: [String: Any], arguments: [String: Any]
+    ) -> Bool {
+        guard body["version"] as? String == "2.7", body["command"] as? String == "click", body.count == 4,
+            arguments.count == 1, let ref = arguments["ref_id"] as? String, !ref.isEmpty,
+            failure["code"] as? String == "ACTION_FAILED",
+            failure["message"] as? String == "Physical input point is intercepted by another accessibility element",
+            failure.count == 4 || (failure.count == 5 && failure["suggestion"] is String),
+            let disposition = failure["disposition"] as? [String: Any], disposition.count == 2,
+            disposition["delivery"] as? String == "delivered_unverified", disposition["retry"] as? String == "unsafe",
+            details.count == 3, details["occluder_role"] is String || details["occluder_role"] is NSNull,
+            details["occluder_name"] is String || details["occluder_name"] is NSNull
+        else { return false }
+        return true
+    }
+
     static func unconfirmedCode(_ error: any Error) -> String? {
         if let failure = error as? MCPUnconfirmedFailure { return failure.reason.rawValue }
         if error as? MCPError == .timeout { return MCPRefusal.timeout.rawValue }
@@ -654,6 +686,11 @@ enum SkydiveMCPResponse {
                     let noInput = physical.map { CFGetTypeID($0) == CFBooleanGetTypeID() && !$0.boolValue } == true
                     let conflictingProgress = hasConflictingProgress(details)
                     guard disposition?["delivery"] as? String == "not_delivered" else {
+                        if tool == "desktop_click", reason == .targetOccluded, noInput, let details,
+                            interceptedBeforeClick(body, failure: failure, details: details, arguments: arguments)
+                        {
+                            throw MCPRefusal.targetOccluded
+                        }
                         // Raising a window is itself a dispatch. Only the adapter can establish
                         // that the intended physical input did not start.
                         let focusOnly =

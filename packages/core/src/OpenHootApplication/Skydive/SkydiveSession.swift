@@ -398,6 +398,13 @@ final class SkydiveSession {
             speech.push(pcm)
         case .restartSpeech(let session, let sequence) where session == id && sequence == epoch && ready:
             if !recoveringSpeech { restartSpeech() }
+        case .motionSample(let session, let turn, let call, let remaining, let preview)
+        where session == id && turn == command && waiting?.id == call:
+            guard ready, !closed, screenshots, codexVision, observation != nil, !progress.readOnly,
+                !yieldForSpeech, pendingSpeech.isEmpty, steering == nil, hearing.onset == nil,
+                preview.context == perception.current?.id
+            else { return }
+            visualControl?.anticipate(preview, remainingMS: remaining)
         case .reply(let session, let turn, let call, let result, let preview, let control, let recovery)
         where session == id && turn == command && waiting?.id == call:
             if case .screenshot = result { return }
@@ -1166,9 +1173,6 @@ final class SkydiveSession {
                 }
             }
             let corrections = self.acceptedSpeech
-            if name != SkydiveKeyHold.name && !SkydiveAction.readOnlyTools.contains(name) {
-                feedback.reset(self.observation)
-            }
             if recover, self.pendingSpeech.isEmpty, !self.progress.readOnly {
                 self.anticipation?.prepare(
                     tool: name, goal: request, corrections: corrections,
@@ -1182,6 +1186,14 @@ final class SkydiveSession {
             guard self.command == turn, !self.closed, !Task.isCancelled else { throw CancellationError() }
             let image = self.workspaceImage
             self.workspaceImage = nil
+            if name != SkydiveKeyHold.name && !SkydiveAction.readOnlyTools.contains(name) {
+                feedback.invalidateView(self.observation)
+                if !result.failed, let view = image?.frame, view.valid, view.context == self.perception.current?.id {
+                    feedback.bind(view, corrections: corrections, observer: self.observation)
+                    // Carry the fact of the handoff, never the typed text or a target.
+                    feedback.record(name)
+                }
+            }
             var text = result.text
             var payload = image?.payload
             var motion = false
@@ -1544,11 +1556,12 @@ final class SkydiveSession {
     {
         guard let stream = services.control, tools.supportsControl, let surface = perception.current,
             visualControl == nil, ongoing == nil, completed.insert(key).inserted,
-            let space = SkydiveControlSpace(data: data)
+            let space = SkydiveControlSpace(data: data),
+            space.clickScope == nil || tools.catalog?.supportsPointClick == true
         else {
             progress.rejectedProposal(SkydiveControlSpace.name)
             return (
-                "Not executed. Requires a shared workspace and goal. Use keys with a navigation list, motion for timed arrows, or paths for drags.",
+                "Not executed. Requires a shared workspace and goal. Use keys with a navigation list, motion for timed arrows and optional evidenced tap_keys or click_scope, or paths for drags.",
                 nil, true
             )
         }
@@ -1570,6 +1583,7 @@ final class SkydiveSession {
         // Keep the original receipt time and scene revision. Returning a
         // decision without new input must not renew a stale preview.
         var latest = initial
+        var displaced: SkydiveActionPreview?
         let result = try await controller.run(
             space, initial: initial?.frame, stream: stream,
             request: request, corrections: corrections, observer: observation,
@@ -1579,18 +1593,41 @@ final class SkydiveSession {
             milestone: { text in
                 if permitted() { self.send(.progress(self.id, command: turn, text: text)) }
             }, report: workReporter, permitted: permitted,
-            changed: { self.progress.changedControlView(after: $0) },
+            changed: { self.progress.changedControlView(after: $0, in: space) },
             execute: { name, args in
                 guard permitted() else { return .init(text: "Focus or speech changed.", failed: true, frame: nil) }
+                if name == "desktop_mouse_click" {
+                    guard space.clickScope != nil, SkydiveControlSpace.interactive(self.perception.current) else {
+                        return .init(text: "Click withheld. Recheck the focused surface.", failed: true, frame: nil)
+                    }
+                }
+                let tapFocus: UUID?
+                if name == "desktop_press", space.isMotion {
+                    guard let combo = try? JSONDecoder().decode([String: String].self, from: args)["combo"],
+                        space.allowsTap(combo, on: self.perception.current)
+                    else {
+                        return .init(text: "Shortcut withheld. Check the focused control.", failed: true, frame: nil)
+                    }
+                    tapFocus = surface.id
+                } else {
+                    tapFocus = nil
+                }
                 let token = "native-" + UUID().uuidString
                 let step = try await self.perform(
                     turn, key: token, name: name, data: args, request: request,
-                    visualRefresh: name == "desktop_snapshot")
+                    visualRefresh: name == "desktop_snapshot", tapFocus: tapFocus)
                 guard command == turn, !closed, !Task.isCancelled else { throw CancellationError() }
                 let image = workspaceImage
                 workspaceImage = nil
                 let frame = image?.key == token && image?.tool == name && permitted() ? image?.frame : nil
                 latest = nil
+                // A preflight refusal can carry a new observation. It is
+                // evidence for replanning, never a successful action receipt.
+                if step.failed, name == "desktop_mouse_click", case .displacedClick = image?.payload,
+                    let frame, frame.valid, frame.context == surface.id, frame.inputContext == nil
+                {
+                    displaced = frame
+                }
                 if !step.failed, let frame, let context = perception.current, context.id == frame.context {
                     latest = ControlPreview(frame, on: context, corrections: corrections)
                 }
@@ -1604,6 +1641,9 @@ final class SkydiveSession {
             let context = observation?.context(for: perception.current, starting: true) ?? perception.change()
         {
             receipt += "\n" + context
+        }
+        if result.failed, let displaced, permitted() {
+            return (receipt, .displacedClick(displaced.png), true)
         }
         if let frame = result.frame, permitted(), !result.failed {
             if let latest, latest.frame == frame { remember(latest) }
@@ -1620,7 +1660,7 @@ final class SkydiveSession {
 
     private func perform(
         _ turn: UUID, key: String, name: String, data: Data, request: String, allowPreview: Bool = true,
-        visualRefresh: Bool = false
+        visualRefresh: Bool = false, tapFocus: UUID? = nil
     ) async throws
         -> (text: String, failed: Bool)
     {
@@ -1677,6 +1717,12 @@ final class SkydiveSession {
         } catch SkydiveTools.Invalid.arguments {
             progress.rejectedProposal(name)
             return (tools.rejection(name, data: data), true)
+        }
+        if let tapFocus {
+            guard action.target == "desktop_press", tapFocus == perception.current?.id else {
+                return ("Shortcut withheld. Focus changed.", true)
+            }
+            action = .init(target: action.target, arguments: action.arguments, focusID: tapFocus)
         }
         if let reason = progress.refusal(action, context: perception.current?.id) {
             return (reason, true)
@@ -1735,7 +1781,7 @@ final class SkydiveSession {
         let recovery = targetRecovery
         let refresh =
             preview == nil && !progress.pendingCorrection && pendingSpeech.isEmpty
-            && dictationFocus == nil
+            && dictationFocus == nil && (outcome != .displacedClick || source == perception.current?.id)
             && progress.evidence.needsControlRead(action, result: outcome, on: source, recovery: recovery)
             && !services.snapshotQueued(key)
         let state = progress.record(action, result: outcome, context: perception.current, inputFocus: source)
@@ -2229,6 +2275,9 @@ final class SkydiveSession {
             (action.isScreenshot && !action.savesScreenshot) || action.supportsPreview
         {
             action.prefersWorkspace = true
+            if action.target == SkydiveKeyHold.name, visualControl?.wantsMotionSample == true {
+                action.anticipateMotion = true
+            }
         }
         let call = UUID()
         observedClick = nil

@@ -4,6 +4,8 @@ import Foundation
 package struct SkydiveMCPCatalog: Sendable {
     private typealias Object = [String: Any]
     package enum Problem: Error { case invalid }
+    // Leave room for transport and verification before the helper's 45s deadline.
+    package static let maxWaitMS = 38_000
     package let nativeDefinitions: Data
     private struct Schema: Sendable {
         struct Field: Sendable {
@@ -28,6 +30,11 @@ package struct SkydiveMCPCatalog: Sendable {
     package let supportsWindowClose: Bool
 
     package func contains(_ name: String) -> Bool { parameters[name] != nil }
+
+    package var supportsPointClick: Bool {
+        guard let click = parameters["desktop_mouse_click"] else { return false }
+        return click.fields["xy"]?.type == "string" && click.required.isSubset(of: ["xy"])
+    }
 
     package var supportsVisualControl: Bool {
         supportsPaths && contains("desktop_snapshot") && contains("desktop_press")
@@ -285,7 +292,15 @@ package struct SkydiveMCPCatalog: Sendable {
             }
             if name == "desktop_wait" {
                 let fields = properties.compactMapValues { $0["type"] as? String }
-                hostDescription = "Wait for one mode: " + SkydiveBatchConditions.signature(fields) + "."
+                hostDescription =
+                    "Wait for one mode: " + SkydiveBatchConditions.signature(fields)
+                    + ". Prefer a change you can observe. Elapsed time alone does not verify an effect."
+                var adapted = properties
+                for key in ["ms", "timeout"] where fields[key] == "integer" {
+                    let maximum = adapted[key]?["maximum"] as? Int ?? Self.maxWaitMS
+                    adapted[key]?["maximum"] = min(maximum, Self.maxWaitMS)
+                }
+                hostSchema["properties"] = adapted
             }
             if name == "desktop_click", required == ["ref_id"], properties["ref_id"]?["type"] as? String == "string",
                 properties["window_id"] == nil, properties["window_control"] == nil
