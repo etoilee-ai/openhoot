@@ -16,8 +16,8 @@ struct SkydiveChatHistoryRow: View {
         if let error = history.error { return error }
         return history.savingEnabled
             ? L10n.text(
-                "在本机查看每次监听的语音转写、回复和工具步骤。",
-                "Review transcripts, replies and tool steps saved on this Mac for each listening session.")
+                "查看本机保存的对话、策略和执行时间线。",
+                "Review saved chats, strategy updates and execution timelines on this Mac.")
             : L10n.text("已关闭保存。仍可查看本机已有的对话。", "Saving is off. You can still browse chats saved on this Mac.")
     }
 }
@@ -28,6 +28,7 @@ struct SkydiveChatHistoryView: View {
     @State private var query = ""
     @State private var filter = Filter.all
     @State private var selection: UUID?
+    @State private var analyzing = false
 
     var body: some View {
         let matches = history.matching(query, filter: filter)
@@ -63,7 +64,7 @@ struct SkydiveChatHistoryView: View {
                     .frame(width: min(260, max(180, proxy.size.width * 0.32))).background(MainTheme.side)
                     Divider()
                     if let selected {
-                        SavedConversation(history: history, record: selected).id(selected.id)
+                        SavedConversation(history: history, record: selected, analyzing: $analyzing).id(selected.id)
                     } else {
                         empty
                     }
@@ -74,8 +75,8 @@ struct SkydiveChatHistoryView: View {
             SettingsControlRow(
                 save,
                 description: L10n.text(
-                    "对话和工具参数预览仅保存在本机，可能包含私人文字。不保存音频或截图。关闭后保留已有记录。",
-                    "Chats and tool argument previews stay on this Mac and may contain private text. No audio or screenshots are saved. Turning this off keeps existing chats."
+                    "对话、策略和工具参数预览仅保存在本机，可能包含私人文字。不保存音频或截图。关闭后保留已有记录。",
+                    "Chats, strategy updates and argument previews stay on this Mac and may contain private text. No audio or screenshots are saved. Turning this off keeps existing chats."
                 )
             ) {
                 Toggle(
@@ -171,34 +172,33 @@ struct SkydiveChatHistoryView: View {
 private struct SavedConversation: View {
     let history: SkydiveChatHistory
     let record: SkydiveChatRecord
+    @Binding var analyzing: Bool
     @State private var confirmingDeletion = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(record.startedAt.formatted(date: .abbreviated, time: .standard))
-                        .fontWeight(.semibold).monospacedDigit()
-                    Text(verbatim: modelTitle).font(.caption).foregroundStyle(MainTheme.muted)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    metadata.fixedSize()
+                    Spacer(minLength: 0)
+                    controls
                 }
-                Spacer()
-                Button {
-                    confirmingDeletion = true
-                } label: {
-                    Image(systemName: "trash")
+                VStack(alignment: .leading, spacing: 8) {
+                    metadata
+                    controls
                 }
-                .buttonStyle(.plain).foregroundStyle(MainTheme.muted)
-                .help(L10n.text("删除这次对话", "Delete this chat"))
-                .accessibilityLabel(L10n.text("删除这次对话", "Delete this chat"))
-                .accessibilityIdentifier("skydive.history.delete")
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
             Divider()
-            ScrollView {
-                SkydiveConversationRows(entries: history.entries(for: record))
-                    .padding(.horizontal, 10).font(.system(size: 14))
+            if analyzing {
+                SkydiveAnalysisView(record: record)
+            } else {
+                ScrollView {
+                    SkydiveConversationRows(entries: history.entries(for: record))
+                        .padding(.horizontal, 10).font(.system(size: 14))
+                }
+                .accessibilityLabel(L10n.text("已保存的对话", "Saved chat"))
             }
-            .accessibilityLabel(L10n.text("已保存的对话", "Saved chat"))
         }
         .alert(L10n.text("删除这次对话？", "Delete this chat?"), isPresented: $confirmingDeletion) {
             Button(L10n.text("取消", "Cancel"), role: .cancel) {}
@@ -207,6 +207,34 @@ private struct SavedConversation: View {
             Text(
                 L10n.text(
                     "本机保存的这次对话和工具步骤将永久删除。", "This chat and its tool steps will be permanently deleted from this Mac."))
+        }
+    }
+
+    private var metadata: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(record.startedAt.formatted(date: .abbreviated, time: .standard))
+                .fontWeight(.semibold).monospacedDigit()
+            Text(verbatim: modelTitle).font(.caption).foregroundStyle(MainTheme.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 16) {
+            MainSegmentedControl(
+                options: [(false, L10n.text("对话", "Chat")), (true, L10n.text("执行分析", "Analysis"))],
+                selection: analyzing, select: { analyzing = $0 }
+            )
+            .accessibilityIdentifier("skydive.history.mode")
+            Button {
+                confirmingDeletion = true
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.plain).foregroundStyle(MainTheme.muted)
+            .help(L10n.text("删除这次对话", "Delete this chat"))
+            .accessibilityLabel(L10n.text("删除这次对话", "Delete this chat"))
+            .accessibilityIdentifier("skydive.history.delete")
         }
     }
 

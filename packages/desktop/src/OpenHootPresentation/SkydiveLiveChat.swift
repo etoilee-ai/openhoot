@@ -9,7 +9,7 @@ package final class SkydiveLiveChat {
     /// Each row owns its rendering updates. A partial transcript changes one row, not the list.
     @MainActor @Observable
     package final class Entry: Identifiable {
-        package enum Kind: String { case user, assistant, step, parallel, notice }
+        package enum Kind: String { case user, assistant, step, parallel, notice, strategy }
         package enum State: String {
             case running, completed, observed, noResult, notExecuted, dispatched, uncertain, failed, cancelled
         }
@@ -64,11 +64,29 @@ package final class SkydiveLiveChat {
         archive = []
     }
 
+    func discardArchive() {
+        archive = nil
+    }
+
+    /// Only the public stage label shown on the island belongs here. Keep it
+    /// off the live transcript and preserve a return to a previous strategy.
+    func archiveStrategy(_ label: String) {
+        guard archive != nil, let commandID else { return }
+        if let previous = archive?.last(where: { $0.kind == .strategy }),
+            previous.commandID == commandID, previous.text == label
+        {
+            return
+        }
+        let event = Entry(.strategy, text: label, state: .observed)
+        event.commandID = commandID
+        archive?.append(event)
+    }
+
     func finishArchive() -> [SkydiveChatRecord.Row] {
         guard archive != nil else { return [] }
         cancel()
         defer { archive = nil }
-        guard archive?.contains(where: { $0.kind != .parallel }) == true else { return [] }
+        guard archive?.contains(where: { $0.kind != .parallel && $0.kind != .strategy }) == true else { return [] }
         return archive?.map { $0.record(since: archiveStart) } ?? []
     }
 
@@ -345,7 +363,7 @@ extension SkydiveLiveChat.Entry {
             arguments: arguments, outputSummary: outputSummary, requestedScreenPoints: requestedScreenPoints)
     }
 
-    convenience init(record: SkydiveChatRecord.Row) {
+    package convenience init(record: SkydiveChatRecord.Row) {
         self.init(
             Kind(rawValue: record.kind) ?? .notice, text: record.text,
             state: State(rawValue: record.state) ?? .noResult, id: record.id)

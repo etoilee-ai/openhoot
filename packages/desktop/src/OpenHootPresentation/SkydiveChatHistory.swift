@@ -30,12 +30,7 @@ package final class SkydiveChatHistory {
             for record in records {
                 for row in record.entries {
                     if row.taskFailed { incomplete.insert(record.id) }
-                    guard row.kind == "step" else { continue }
-                    switch SkydiveLiveChat.Entry.State(rawValue: row.state) {
-                    case .failed, .notExecuted, .uncertain, .noResult: break
-                    case .dispatched where row.diagnostic != nil: break
-                    default: continue
-                    }
+                    guard row.hasStepIssue else { continue }
                     steps[row.text, default: []].insert(record.id)
                 }
             }
@@ -56,7 +51,8 @@ package final class SkydiveChatHistory {
     @ObservationIgnored private var storage: (save: Save, load: Load, delete: Delete)?
     @ObservationIgnored private var current:
         (
-            id: UUID, start: Date, provider: SkydiveChatRecord.Provider, selection: SkydiveCodexSelection
+            id: UUID, start: Date, provider: SkydiveChatRecord.Provider, selection: SkydiveCodexSelection,
+            chat: SkydiveLiveChat
         )?
     @ObservationIgnored private var unsaved = [SkydiveChatRecord]()
     private let queue = DispatchQueue(label: "OpenHoot.SkydiveChatHistory", qos: .utility)
@@ -75,14 +71,17 @@ package final class SkydiveChatHistory {
     package func setSavingEnabled(_ enabled: Bool) {
         savingEnabled = enabled
         defaults?.set(enabled, forKey: AppPreferences.skydiveSaveChatsKey)
-        if !enabled { current = nil }
+        if !enabled {
+            current?.chat.discardArchive()
+            current = nil
+        }
     }
 
     func begin(
         _ id: UUID, provider: SkydiveChatRecord.Provider, selection: SkydiveCodexSelection, chat: SkydiveLiveChat
     ) {
         guard savingEnabled, storage != nil else { return }
-        current = (id, .now, provider, selection)
+        current = (id, .now, provider, selection, chat)
         chat.startArchive()
     }
 
@@ -176,6 +175,8 @@ package final class SkydiveChatHistory {
     }
 
     package func entries(for record: SkydiveChatRecord) -> [SkydiveLiveChat.Entry] {
-        record.entries.map { SkydiveLiveChat.Entry(record: $0) }
+        record.entries.compactMap {
+            $0.kind == SkydiveLiveChat.Entry.Kind.strategy.rawValue ? nil : SkydiveLiveChat.Entry(record: $0)
+        }
     }
 }

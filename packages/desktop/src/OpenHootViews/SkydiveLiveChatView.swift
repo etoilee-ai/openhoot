@@ -422,6 +422,30 @@ struct SkydiveToolDetails: View {
     let entry: SkydiveLiveChat.Entry
     @Environment(\.dismiss) private var dismiss
 
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                stepTitle(entry)
+                Spacer()
+                Button(L10n.text("完成", "Done")) { dismiss() }
+                    .buttonStyle(MainButtonStyle()).keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            Divider()
+            ScrollView {
+                SkydiveToolReceipt(entry: entry)
+                    .padding(20)
+            }
+        }
+        .frame(width: 540, height: 420)
+        .background(MainTheme.panel).foregroundStyle(MainTheme.text)
+        .accessibilityIdentifier("skydive.chat.arguments.detail")
+    }
+}
+
+struct SkydiveToolReceipt: View {
+    let entry: SkydiveLiveChat.Entry
+
     private var missingOutput: String {
         switch entry.state {
         case .running: L10n.text("等待工具返回…", "Waiting for the tool…")
@@ -454,52 +478,36 @@ struct SkydiveToolDetails: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                stepTitle(entry)
-                Spacer()
-                Button(L10n.text("完成", "Done")) { dismiss() }
-                    .buttonStyle(MainButtonStyle()).keyboardShortcut(.cancelAction)
+        VStack(alignment: .leading, spacing: 12) {
+            let preview = entry.outputPreview
+            let output = preview ?? entry.outputSummary
+            if let diagnostic = entry.diagnostic, output != nil {
+                Text(verbatim: diagnostic).foregroundStyle(color(entry.state))
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
-            .padding(.horizontal, 20).padding(.vertical, 14)
+            section(
+                preview == nil ? L10n.text("返回摘要", "Result summary") : L10n.text("返回内容", "Output preview"),
+                value: output ?? entry.diagnostic, placeholder: missingOutput,
+                copyTitle: L10n.text("复制结果", "Copy output"), id: "output")
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    let preview = entry.outputPreview
-                    let output = preview ?? entry.outputSummary
-                    if let diagnostic = entry.diagnostic, output != nil {
-                        Text(verbatim: diagnostic).foregroundStyle(color(entry.state))
-                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    }
-                    section(
-                        preview == nil ? L10n.text("返回摘要", "Result summary") : L10n.text("返回内容", "Output preview"),
-                        value: output ?? entry.diagnostic, placeholder: missingOutput,
-                        copyTitle: L10n.text("复制结果", "Copy output"), id: "output")
-                    Divider()
-                    section(
-                        L10n.text("调用参数", "Arguments"), value: entry.arguments,
-                        placeholder: L10n.text("这一步没有记录参数。", "No arguments were recorded for this step."),
-                        copyTitle: L10n.text("复制参数", "Copy arguments"), id: "arguments")
-                    if let points = entry.requestedScreenPoints {
-                        section(
-                            L10n.text("请求点击的屏幕坐标", "Requested clicks in screen points"),
-                            value: points, placeholder: "", copyTitle: L10n.text("复制坐标", "Copy coordinates"),
-                            id: "screenPoints")
-                        Text(
-                            L10n.text(
-                                "带 frame_id 的 xy 是预览图像素。请求坐标不能证明点击已执行或命中。",
-                                "With frame_id, xy uses image pixels. Requested points don’t confirm delivery or a hit."
-                            )
-                        )
-                        .font(.caption).foregroundStyle(MainTheme.muted)
-                    }
-                }
-                .padding(20)
+            section(
+                L10n.text("调用参数", "Arguments"), value: entry.arguments,
+                placeholder: L10n.text("这一步没有记录参数。", "No arguments were recorded for this step."),
+                copyTitle: L10n.text("复制参数", "Copy arguments"), id: "arguments")
+            if let points = entry.requestedScreenPoints {
+                section(
+                    L10n.text("请求点击的屏幕坐标", "Requested clicks in screen points"),
+                    value: points, placeholder: "", copyTitle: L10n.text("复制坐标", "Copy coordinates"),
+                    id: "screenPoints")
+                Text(
+                    L10n.text(
+                        "带 frame_id 的 xy 是预览图像素。请求坐标不能证明点击已执行或命中。",
+                        "With frame_id, xy uses image pixels. Requested points don’t confirm delivery or a hit."
+                    )
+                )
+                .font(.caption).foregroundStyle(MainTheme.muted)
             }
         }
-        .frame(width: 540, height: 420)
-        .background(MainTheme.panel).foregroundStyle(MainTheme.text)
-        .accessibilityIdentifier("skydive.chat.arguments.detail")
     }
 }
 

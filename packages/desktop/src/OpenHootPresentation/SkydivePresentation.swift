@@ -610,7 +610,9 @@ package final class SkydivePresentation {
             return
         }
         guard let label = publicCaption(text) else { return }
-        showNote(.goal(String(label.prefix(120))), for: lifetime)
+        let goal = String(label.prefix(120))
+        chat.archiveStrategy(goal)
+        showNote(.goal(goal), for: lifetime)
     }
 
     /// Drop an echo of the first line or a bare phase label. A finding

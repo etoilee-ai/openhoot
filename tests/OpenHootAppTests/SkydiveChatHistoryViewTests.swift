@@ -61,3 +61,65 @@ struct SkydiveChatHistoryViewTests {
         #expect(!window.isVisible)
     }
 }
+
+extension SkydiveChatHistoryViewTests {
+    @Test func analysisDisplaysAnOverlappingSessionAtTwoWidthsWithoutStartingWork() async throws {
+        let id = UUID()
+        func row(
+            _ kind: String, _ title: String, _ start: Int, _ end: Int, _ status: String? = nil,
+            state: String = "observed", activity: String? = nil
+        ) -> SkydiveChatRecord.Row {
+            .init(
+                id: UUID(), kind: kind, text: title, detail: nil, state: state, activity: activity,
+                status: status, diagnostic: nil, taskFailed: false, milliseconds: nil, startOffsetMS: start,
+                endOffsetMS: end, associatedOffsetMS: kind == "user" ? end : nil, commandID: id)
+        }
+        let goal = row("strategy", "Check the toolbar for export options", 870, 870)
+        let saved = SkydiveChatRecord(
+            id: UUID(), startedAt: .now, endedAt: .now, provider: .codex, model: "sample-model", effort: "medium",
+            fast: true,
+            entries: [
+                row("user", "Export the document", 0, 560),
+                row("parallel", "Interpret window", 200, 1140, "Used by main task"),
+                row("step", "desktop_snapshot", 520, 855, "Observed", activity: "observation"),
+                row("step", "Decision model", 565, 1300, "Returned", state: "completed"),
+                goal,
+                row("step", "desktop_find", 1305, 1460, "No usable result", state: "noResult", activity: "observation"),
+                row("strategy", "Use the File menu instead", 1520, 1520),
+                row("step", "desktop_click", 1540, 2150, "Executed", state: "completed", activity: "action"),
+                row("assistant", "Exported the document.", 2230, 2650),
+            ])
+        let history = SkydiveChatHistory()
+        history.connect(
+            save: { _ in Issue.record("Unexpected write") }, load: { ([saved], 0) },
+            delete: { _ in Issue.record("Unexpected deletion") })
+        let host = NSHostingView(
+            rootView: SkydiveChatHistoryView(history: history).environment(\.accessibilityEnabled, true).environment(
+                \.forceReduceMotion, true))
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 820),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func find(_ title: String, in node: AnyObject) -> AnyObject? {
+            if node.accessibilityLabel?() == title { return node }
+            for child in node.accessibilityChildren?() ?? [] {
+                if let button = find(title, in: child as AnyObject) { return button }
+            }
+            return nil
+        }
+        history.refresh()
+        let analysis = L10n.text("执行分析", "Analysis")
+        try await waitForLayout(in: host) { !history.loading && find(analysis, in: host) != nil }
+        try #require(find(analysis, in: host)?.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) {
+            find(L10n.text("全部指令 (1)", "All commands (1)"), in: host) != nil
+        }
+        try renderPreview("skydive-analysis", in: host)
+        window.setContentSize(NSSize(width: 740, height: 675))
+        host.layoutSubtreeIfNeeded()
+        try renderPreview("skydive-analysis-narrow", in: host)
+        #expect(history.records == [saved] && !window.isVisible)
+    }
+}
