@@ -5,11 +5,58 @@ import Testing
 
 @MainActor
 struct DictationPasteTests {
-    private func destination(_ privacy: FieldPrivacy = .standard, pid: pid_t = 11) -> CaptureOrigin {
-        let field = TextInsertion.FocusedField(
-            pid: pid, secure: privacy == .sensitive, initial: { _ in nil },
-            classify: { _ in .init(privacy: privacy) })
-        return CaptureOrigin(pid: pid, field: Task { field })
+    @Test func browserDetectionUsesWebSchemesInsteadOfAppNames() {
+        #expect(DictationPaste.handlesWebLinks([["CFBundleURLSchemes": ["example", "HTTPS"]]]))
+        #expect(DictationPaste.handlesWebLinks([["CFBundleURLSchemes": ["http"]]]))
+        #expect(!DictationPaste.handlesWebLinks([["CFBundleURLSchemes": ["example"]]]))
+        #expect(!DictationPaste.handlesWebLinks(nil))
+        #expect(
+            DictationPaste.destination(
+                browser: true, role: "AXWebArea", enabled: true, privacy: .unknown, editable: true) == .manualCopy)
+    }
+
+    @Test func nativeAndBrowserEditorsCanPasteWithoutExposingWritableSelectedText() {
+        for browser in [true, false] {
+            for role in [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"] {
+                #expect(
+                    DictationPaste.destination(
+                        browser: browser, role: role, enabled: true, privacy: .standard, editable: false) == .editor)
+                #expect(
+                    DictationPaste.destination(
+                        browser: browser, role: role, enabled: true, privacy: .sensitive, editable: false)
+                        == .privatePaste)
+            }
+            #expect(
+                DictationPaste.destination(
+                    browser: browser, role: "AXGroup", enabled: nil, privacy: .standard, editable: true) == .editor)
+        }
+    }
+
+    @Test func nonEditorsNeverAuthorizeHistoryAndBrowsersRequireAnEditor() {
+        for role in [nil, "AXWebArea", "AXButton", "AXGroup", "AXWindow", kAXUnknownRole] {
+            for browser in [true, false] {
+                let result = DictationPaste.destination(
+                    browser: browser, role: role, enabled: nil, privacy: .standard, editable: false)
+                #expect(result == (browser ? .manualCopy : .privatePaste))
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aBrowserWithoutAnEditorGetsNoShortcutEvenForAPrivateStart(sensitive: Bool) async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let result = await DictationPaste.send(
+            "sample", board: board, sensitive: sensitive,
+            current: { .manualCopy },
+            post: {
+                Issue.record("Page received a paste event")
+                return false
+            },
+            wait: { _ in })
+        #expect(result == .copiedPrivately)
+        #expect(board.string(forType: .string) == "sample")
+        #expect(board.types?.contains(TextPasteboard.concealedType) == true)
     }
 
     @Test func aSinglePasteUsesCurrentFocusAndRestoresAllClipboardItemsWithoutARead() async {
@@ -26,7 +73,7 @@ struct DictationPasteTests {
         var recipients: [pid_t] = []
         let result = await DictationPaste.send(
             "你好 🌱", board: board, sensitive: false,
-            current: { destination(pid: foreground) },
+            current: { foreground == 22 ? .editor : .manualCopy },
             post: {
                 recipients.append(foreground)
                 #expect(delays == [.milliseconds(60)])
@@ -51,7 +98,12 @@ struct DictationPasteTests {
         for privacy in [FieldPrivacy.unknown, .sensitive] {
             var posts = 0
             let result = await DictationPaste.send(
-                "sample", board: board, sensitive: false, current: { destination(privacy) },
+                "sample", board: board, sensitive: false,
+                current: {
+                    DictationPaste.destination(
+                        browser: false, role: privacy == .sensitive ? kAXTextFieldRole : nil,
+                        enabled: true, privacy: privacy, editable: false)
+                },
                 post: {
                     posts += 1
                     #expect(board.string(forType: .string) == "sample")
@@ -71,10 +123,7 @@ struct DictationPasteTests {
         var posts = 0
         let result = await DictationPaste.send(
             "你好 🌱", board: board, sensitive: true,
-            current: {
-                Issue.record("A private start needs no further checks")
-                return destination()
-            },
+            current: { .editor },
             post: {
                 posts += 1
                 #expect(board.string(forType: .string) == "你好 🌱")
@@ -91,7 +140,7 @@ struct DictationPasteTests {
             defer { board.releaseGlobally() }
             var posts = 0
             let outcome = await DictationPaste.send(
-                "sample", board: board, sensitive: false, current: { destination() },
+                "sample", board: board, sensitive: false, current: { .editor },
                 post: {
                     posts += 1
                     return true
@@ -115,7 +164,7 @@ struct DictationPasteTests {
         defer { board.releaseGlobally() }
         board.setString("original", forType: .string)
         let result = await DictationPaste.send(
-            "sample", board: board, sensitive: false, current: { destination() },
+            "sample", board: board, sensitive: false, current: { .editor },
             post: {
                 Issue.record("Unexpected paste")
                 return false
@@ -136,7 +185,7 @@ struct DictationPasteTests {
         defer { board.releaseGlobally() }
         var posts = 0
         let result = await DictationPaste.send(
-            "sample", board: board, sensitive: false, current: { destination() },
+            "sample", board: board, sensitive: false, current: { .editor },
             post: {
                 posts += 1
                 return false
@@ -153,7 +202,7 @@ struct DictationPasteTests {
         board.setString("original", forType: .string)
         let result = await Task { @MainActor in
             await DictationPaste.send(
-                "sample", board: board, sensitive: true, current: { destination() },
+                "sample", board: board, sensitive: true, current: { .editor },
                 post: {
                     Issue.record("Unexpected paste")
                     return false
@@ -175,7 +224,7 @@ struct DictationPasteTests {
         let previous = board.changeCount
         var posts = 0
         let result = await DictationPaste.send(
-            "sample", board: board, sensitive: false, current: { destination() },
+            "sample", board: board, sensitive: false, current: { .editor },
             post: {
                 posts += 1
                 return true

@@ -68,7 +68,7 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation, including while you wait for polishing. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
 
-When recognition and polish finish, OpenHoot sends **⌘V** once to the active app, even if macOS cannot identify its text box. The receiving app decides whether to accept the paste. OpenHoot cannot confirm that the words appeared and never retries automatically. Inside OpenHoot, dictation can insert text directly.
+When recognition and polish finish, OpenHoot sends **⌘V** once to the active app. Custom editors can receive a paste even if macOS cannot identify their text boxes. In a browser, if OpenHoot cannot identify an active editor, it leaves a private copy for you to paste. The receiving app decides whether to accept the paste. OpenHoot cannot confirm that the words appeared and never retries automatically. Inside OpenHoot, dictation can insert text directly.
 
 **Avoid dictating passwords or other secrets.** OpenHoot attempts to paste even in password fields. If it detects secure input or cannot identify the field when you start dictation, it skips polish, History and statistics for that recording.
 

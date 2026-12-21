@@ -7,7 +7,7 @@ import Carbon.HIToolbox
 @MainActor
 package enum TextInsertion {
     package enum Outcome: Equatable {
-        case inserted(app: String)
+        case inserted(app: String, concealed: Bool = false)
         /// The shortcut was posted. The editor decides whether to handle it.
         case pasteSent(concealed: Bool)
         /// The paste may have landed. Never retry or count it as a confirmed delivery.
@@ -26,8 +26,13 @@ package enum TextInsertion {
         }
 
         package var concealed: Bool {
-            self == .copiedPrivately || self == .copyFailed(concealed: true)
-                || self == .pasteSent(concealed: true) || self == .unconfirmedPaste(concealed: true)
+            switch self {
+            case .inserted(_, let concealed), .pasteSent(let concealed), .unconfirmedPaste(let concealed),
+                .copyFailed(let concealed):
+                concealed
+            case .copied: false
+            case .copiedPrivately: true
+            }
         }
     }
 
@@ -140,11 +145,12 @@ package enum TextInsertion {
     package static func insert(_ text: String, sensitive: Bool) async -> Outcome {
         let board = NSPasteboard.general
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
-            return insertHere(text, view: NSApp?.keyWindow?.firstResponder as? NSTextView, board: board)
+            return insertHere(
+                text, view: NSApp?.keyWindow?.firstResponder as? NSTextView, board: board, sensitive: sensitive)
         }
         guard AXIsProcessTrusted() else { return copy(text, to: board, concealed: true) }
         let result = await DictationPaste.send(
-            text, board: board, sensitive: sensitive, current: { CaptureOrigin.current() },
+            text, board: board, sensitive: sensitive, current: DictationPaste.destination,
             post: PasteShortcut.send)
         if !result.concealed {
             InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")
@@ -172,12 +178,15 @@ package enum TextInsertion {
     }
 
     /// Ordinary dictation can edit our own responder synchronously.
-    static func insertHere(_ text: String, view: NSTextView?, board: NSPasteboard) -> Outcome {
+    static func insertHere(
+        _ text: String, view: NSTextView?, board: NSPasteboard, sensitive: Bool,
+        secure: Bool = IsSecureEventInputEnabled()
+    ) -> Outcome {
         guard let view, view.isEditable, !(view.delegate is NSSecureTextField),
             !view.isFieldEditor || view.delegate != nil
         else { return copy(text, to: board, concealed: true) }
         view.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-        return .inserted(app: NSRunningApplication.current.localizedName ?? "")
+        return .inserted(app: NSRunningApplication.current.localizedName ?? "", concealed: sensitive || secure)
     }
 
     private nonisolated static func focusedElement(of pid: pid_t) -> AXUIElement? {
@@ -186,10 +195,10 @@ package enum TextInsertion {
             ?? focusedElement(owner: AXUIElementCreateSystemWide(), pid: pid)
     }
 
-    private nonisolated static func focusedElement(
-        owner: AXUIElement, pid: pid_t
+    nonisolated static func focusedElement(
+        owner: AXUIElement, pid: pid_t, timeout: Float = AppElements.messagingTimeout
     ) -> AXUIElement? {
-        guard AXUIElementSetMessagingTimeout(owner, AppElements.messagingTimeout) == .success else { return nil }
+        guard AXUIElementSetMessagingTimeout(owner, timeout) == .success else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &value) == .success,
             let value, CFGetTypeID(value) == AXUIElementGetTypeID()
@@ -197,7 +206,7 @@ package enum TextInsertion {
         let element = value as! AXUIElement
         var ownerPID: pid_t = 0
         guard AXUIElementGetPid(element, &ownerPID) == .success, ownerPID == pid else { return nil }
-        AXUIElementSetMessagingTimeout(element, AppElements.messagingTimeout)
+        AXUIElementSetMessagingTimeout(element, timeout)
         return element
     }
 

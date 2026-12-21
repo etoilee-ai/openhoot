@@ -160,7 +160,7 @@ final class FieldInsertionTests: XCTestCase {
         let view = NSTextView(frame: .zero)
         view.isEditable = false
         for candidate in [nil, view] {
-            let result = TextInsertion.insertHere("private", view: candidate, board: board)
+            let result = TextInsertion.insertHere("private", view: candidate, board: board, sensitive: false)
             XCTAssertEqual(result, .copiedPrivately)
             XCTAssertTrue(result.concealed)
             XCTAssertTrue(board.types?.contains(TextPasteboard.concealedType) == true)
@@ -168,12 +168,28 @@ final class FieldInsertionTests: XCTestCase {
         }
         view.isEditable = true
         view.isFieldEditor = true
-        XCTAssertEqual(TextInsertion.insertHere("private", view: view, board: board), .copiedPrivately)
-        view.isFieldEditor = false
+        XCTAssertEqual(
+            TextInsertion.insertHere("private", view: view, board: board, sensitive: false), .copiedPrivately)
+    }
+
+    func testLocalInsertionConcealsSensitiveCaptureOrSecureDeliveryWithoutUsingTheClipboard() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        _ = NSApplication.shared
         let before = board.changeCount
-        let result = TextInsertion.insertHere("sample", view: view, board: board)
-        XCTAssertEqual(result, .inserted(app: NSRunningApplication.current.localizedName ?? ""))
-        XCTAssertEqual(view.string, "sample")
+        let app = NSRunningApplication.current.localizedName ?? ""
+        for (sensitive, secure, concealed) in [
+            (false, false, false), (true, false, true), (false, true, true), (true, true, true),
+        ] {
+            let view = NSTextView(frame: .zero)
+            view.isEditable = true
+            let result = TextInsertion.insertHere(
+                "sample", view: view, board: board, sensitive: sensitive, secure: secure)
+            XCTAssertEqual(result, .inserted(app: app, concealed: concealed))
+            XCTAssertEqual(result.concealed, concealed)
+            XCTAssertTrue(result.countsAsDelivery)
+            XCTAssertEqual(view.string, "sample")
+        }
         XCTAssertEqual(board.changeCount, before)
     }
 }

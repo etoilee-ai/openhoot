@@ -76,7 +76,7 @@ final class TaskInputTargetsTests: XCTestCase {
             board.clearContents()
             var posts = 0
             let outcome = await DictationPaste.send(
-                "sample", board: board, sensitive: sensitive, current: { self.origin(22) },
+                "sample", board: board, sensitive: sensitive, current: { .editor },
                 post: {
                     posts += 1
                     XCTAssertEqual(board.string(forType: .string), "sample")
