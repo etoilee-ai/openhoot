@@ -163,6 +163,21 @@ export async function collect(request: Request): Promise<number> {
   }
   const checked = eventFor(input, from === origin);
   if (!checked || checked.properties.source === "direct") return 400;
+  // Count only fixed labels on validated browser events. No IDs or source URLs in logs.
+  // The header is never included in the PostHog payload.
+  if (from === origin) {
+    const step = request.headers.get("x-directory-step");
+    if (
+      step === "landing" &&
+      checked.event === "website_page_viewed" &&
+      (checked.properties.page === "home" || checked.properties.page === "download")
+    ) {
+      console.info("openhoot.directory landing");
+    }
+    if (step === "download" && checked.event === "website_download_requested") {
+      console.info("openhoot.directory download");
+    }
+  }
   return send(checked);
 }
 

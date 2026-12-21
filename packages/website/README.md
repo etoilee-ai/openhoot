@@ -27,6 +27,8 @@ At build time, [the brand routes](app/brand/) serve the shared [brand artwork](.
 
 The production site counts page views and download requests. The [collector](server/analytics.ts) also accepts fixed-format events from Mac users with usage sharing enabled. Set the sensitive, production-only variable `OPENHOOT_POSTHOG_PROJECT_740206_TOKEN` to the project token from [OpenHoot on PostHog US](https://us.posthog.com/project/740206/settings/project). Never use a personal API key or a public build variable. Missing configuration stops forwarding. Local and preview deployments skip collection. See [event definitions and checks](../../docs/guides/posthog.md).
 
+A directory link can use the fixed fragment `#ref=directory`. After removing the fragment, the site stores only a rounded expiry minute in the current tab for up to 30 minutes. The server counts the landing and first automatic or manual download request in its logs, without an identifier or referring URL. No campaign information goes to PostHog. Unavailable downloads and retries do not count as additional conversions. These totals cannot establish completed downloads, installations or unique people.
+
 ## Verify changes
 
 ```sh

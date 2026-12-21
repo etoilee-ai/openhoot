@@ -257,3 +257,101 @@ test("browser sends no credentials, ignores non-production hosts and honors both
   assert.equal(sent[0].data.id, sent[1].data.id);
   assert.deepEqual(sent[0].data, { id: sent[0].data.id, ...event });
 });
+
+test("only validated website events produce fixed directory counts, never a PostHog property", async (t) => {
+  const sent = setup(t);
+  const logs = [];
+  t.mock.method(console, "info", (...args) => logs.push(args));
+  const landing = { origin, "x-directory-step": "landing" };
+  const download = { origin, "x-directory-step": "download" };
+  const start = { id, event: "website_download_requested", source: "automatic" };
+  assert.equal(await collect(request(page, landing)), 204);
+  assert.equal(await collect(request(start, download)), 204);
+  await collect(request(page, download));
+  await collect(request(start, landing));
+  await collect(request({ ...page, page: "privacy" }, landing));
+  await collect(request({ ...start, source: "direct" }, download));
+  await collect(request({ id, event: "website_download_unavailable", source: "page" }, download));
+  await collect(
+    request({ ...desktop, event: "app_crash_reported" }, { "x-directory-step": "landing" }),
+  );
+  await collect(request(page, { ...landing, origin: "https://other.example" }));
+  await collect(request(page, { ...landing, "sec-gpc": "1" }));
+  await collect(request(start, { ...download, dnt: "1" }));
+  await collect(request(page, { ...landing, "x-directory-step": "sensitive" }));
+  assert.deepEqual(logs, [["openhoot.directory landing"], ["openhoot.directory download"]]);
+  assert.doesNotMatch(JSON.stringify(sent), /directory|landing|sensitive/i);
+});
+
+test("a directory visit credits one available download across page loads, with a short expiry", (t) => {
+  const sent = setup(t);
+  const store = new Map();
+  const globals = {
+    navigator: {},
+    document: { referrer: "" },
+    location: { origin, pathname: "/", search: "", hash: "#ref=directory" },
+    history: {
+      replaceState(_state, _title, url) {
+        assert.equal(url, "/");
+        location.hash = "";
+      },
+    },
+    sessionStorage: {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => store.set(key, value),
+      removeItem: (key) => store.delete(key),
+    },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    });
+  }
+  let now = 60000;
+  t.mock.method(Date, "now", () => now);
+  const home = { event: "website_page_viewed", page: "home" };
+  const manual = { event: "website_download_requested", source: "manual" };
+  const step = (event) => {
+    reportWebsite(event);
+    return sent.at(-1).options.headers["X-Directory-Step"];
+  };
+  navigator.doNotTrack = "1";
+  reportWebsite(home);
+  assert.equal(store.size, 0);
+  assert.equal(sent.length, 0);
+  navigator.doNotTrack = "0";
+  assert.equal(step(home), "landing");
+  assert.equal(location.hash, "");
+  assert.deepEqual([...store.values()], ["31"]);
+  document.referrer = origin + "/";
+  assert.equal(step({ event: "website_page_viewed", page: "download" }), undefined);
+  assert.equal(step({ event: "website_download_unavailable", source: "page" }), undefined);
+  assert.equal(step({ event: "website_download_requested", source: "automatic" }), "download");
+  assert.equal(step(manual), undefined);
+  assert.equal(store.size, 0);
+  location.hash = "#ref=directory";
+  assert.equal(step(home), "landing");
+  assert.equal(step(manual), "download");
+  assert.equal(step(manual), undefined);
+  location.hash = "#ref=directory";
+  step(home);
+  now += 31 * 60000;
+  assert.equal(step(manual), undefined);
+  location.hash = "#ref=directory";
+  step(home);
+  document.referrer = "https://other.example/";
+  step(home);
+  assert.equal(step(manual), undefined);
+  location.hash = "#ref=directory-other";
+  assert.equal(step(home), undefined);
+  location.hash = "#ref=directory";
+  sessionStorage.setItem = () => {
+    throw new Error("blocked");
+  };
+  assert.equal(step(home), "landing");
+  assert.equal(step(manual), undefined);
+  assert.doesNotMatch(JSON.stringify(sent.map((item) => item.data)), /directory|landing|ref=/i);
+});
