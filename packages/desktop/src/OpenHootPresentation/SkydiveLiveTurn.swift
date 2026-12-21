@@ -222,14 +222,18 @@ package final class SkydiveLiveTurn {
             } else {
                 complete(L10n.text("已执行", "Executed"), activity: .action)
             }
-        case .retryableObservation where phase.name == "desktop_screenshot":
-            complete(L10n.text("无可用图像", "No image available"), state: .noResult, activity: .observation)
+        case .retryableObservation(let reason) where phase.name == "desktop_screenshot":
+            complete(
+                L10n.text("无可用图像", "No image available"), state: .noResult, activity: .observation,
+                diagnostic: SkydiveToolDiagnostic.explain(reason, tool: phase.name))
         case .retryableObservation where read:
             complete(L10n.text("未找到可用结果", "No usable result"), state: .noResult, activity: .observation)
         case .blocked(let reason), .retryableObservation(let reason):
+            // Screenshot exports are actions. A rejected preview only tried to read.
+            let preview = phase.name == "desktop_screenshot" && reason.hasPrefix("PREVIEW_")
             complete(
-                read ? L10n.text("读取失败", "Read failed") : L10n.text("未执行", "Not executed"),
-                state: read ? .failed : .notExecuted,
+                read || preview ? L10n.text("读取失败", "Read failed") : L10n.text("未执行", "Not executed"),
+                state: read || preview ? .failed : .notExecuted, activity: preview ? .observation : nil,
                 diagnostic: SkydiveToolDiagnostic.explain(reason, tool: phase.name))
         case .focusOnly:
             complete(

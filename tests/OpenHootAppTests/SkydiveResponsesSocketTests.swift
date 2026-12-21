@@ -138,6 +138,27 @@ struct SkydiveResponsesSocketTests {
         return try events.map { try JSONSerialization.data(withJSONObject: $0) }
     }
 
+    @Test func visualDecisionAcceptsACompactCompletionWithoutReplayingDeltas() async throws {
+        let factory = Factory()
+        let socket = factory.socket()
+        defer { socket.close() }
+        let wire = try await factory.warm(socket)
+        wire.packets =
+            Array(try packets().dropLast()) + [
+                Data(
+                    #"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","id":"m","content":[{"type":"output_text","text":"B"}]}}"#
+                        .utf8),
+                Data(#"{"type":"response.completed","response":{"id":"r","output":[],"status":"completed"}}"#.utf8),
+            ]
+        var deltas = [String]()
+        let answer = try await socket.decide(
+            model: "sample", instructions: "i", goal: "g", png: png,
+            onDelta: {
+                deltas.append($0)
+            })
+        #expect(answer == "B" && deltas == ["B"])
+    }
+
     @Test func warmConnectionCarriesNoContentAndEachDecisionGetsOnlyTheCurrentFrame() async throws {
         let factory = Factory()
         let socket = factory.socket()

@@ -7,6 +7,20 @@ import OpenHootContracts
 final class SkydivePerception {
     let windowLabels: Bool
 
+    /// Page controls describe the frame around a drawing surface, not the
+    /// objects rendered inside it. Never use arbitrary text in a label here.
+    static func needsVisualMap(_ surface: SkydiveScreenContext?, hasVisualEvidence: Bool = false) -> Bool {
+        guard let surface, SkydiveControlSpace.interactive(surface) else { return false }
+        // The label stream can be healthy while the foreground exposes no
+        // children. In that case it cannot replace visual input feedback.
+        if hasVisualEvidence && surface.controls.isEmpty && surface.webControls?.isEmpty != false { return true }
+        if surface.focus?.split(separator: " ").first == "canvas" { return true }
+        return surface.isBrowser == true
+            && surface.webControls?.split(separator: "\n").contains {
+                $0.hasPrefix("canvas ") && $0.contains(" [bounds ")
+            } == true
+    }
+
     init(windowLabels: Bool = false) {
         self.windowLabels = windowLabels
     }

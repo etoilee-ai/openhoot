@@ -112,6 +112,14 @@ package final class ChatGPTPlan: Sendable {
 
     package func cancelSignIn() { if authorizing { operation?.cancel() } }
 
+    /// Only an explicit provider selection can start browser authorization.
+    /// A slow profile read must not open a browser after switching away.
+    package func connectIfNeeded(while selected: () -> Bool) async {
+        await restored()
+        guard selected(), loaded, !busy, !isConnected else { return }
+        signIn()
+    }
+
     package func signIn() {
         perform(signIn: true) { [self] in
             try persist(profiles)

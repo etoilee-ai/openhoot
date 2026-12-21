@@ -65,7 +65,11 @@ package final class SkydiveDesktopServer {
 
     package func controlPreview(for action: SkydiveAction) async -> SkydiveActionPreview? {
         guard action.previewOnly == true, action.canUsePreviewOnly, live.commandActive,
-            let surface = action.expectedSurface, live.current?.id == surface,
+            let surface = action.expectedSurface, live.current?.id == surface
+        else { return nil }
+        let revision = targetRevision
+        await live.settleTransition()
+        guard targetRevision == revision, live.current?.id == surface, live.commandActive, !Task.isCancelled,
             let frame = await actionPreview(since: nil), frame.valid, frame.context == surface,
             live.current?.id == surface, live.commandActive, !Task.isCancelled
         else { return nil }
@@ -535,7 +539,7 @@ package final class SkydiveDesktopServer {
                 name, fields: fields, window: window, sources: [controlPoints])
         {
             return .retryableObservation(
-                "No input sent. Unbound coordinates. Use the latest preview's frame_id with top-left image pixels, or a current control reference."
+                "No input sent. Unbound coordinates. Use a current control reference, a visible target's point_id for a single click, or image pixels with their latest frame_id. Never copy image pixels to window_xy."
             )
         }
         if let id = action.continuousID {
@@ -575,6 +579,13 @@ package final class SkydiveDesktopServer {
                 if fields["activate"] as? Bool == true { activation = launch }
             } else {
                 fields["app"] = SkydiveApplications.runningName(for: app) ?? app
+            }
+        }
+        if action.exactLaunchOnly == true {
+            guard let activation, activation.resolved != nil, fields.count == 2,
+                SkydiveApplications.key(activation.requested) != nil
+            else {
+                return .retryableObservation("No exact application match. Nothing launched.")
             }
         }
         guard
@@ -621,7 +632,7 @@ package final class SkydiveDesktopServer {
                             guard let evidence = register(image, in: window) else { return false }
                             workspace(evidence)
                             return true
-                        }, app: app)
+                        }, app: app, missing: { [live] in live.previewMiss(in: window) })
                 }
             }
             guard action.savesScreenshot || stream != nil else {
@@ -958,11 +969,14 @@ package final class SkydiveDesktopServer {
                     // Speech or a document lookup may span new display frames.
                     // Reuse the published hashes if the display stayed quiet.
                     baseline = await live.inputBaseline(reusing: baseline)
-                    let canRecheck =
-                        (name == "desktop_mouse_click" || name == "desktop_mouse_move")
-                        && action.supportsPreview && action.focusID == nil
+                    // Only a single frame-bound drag has two independently
+                    // comparable endpoints. A path or batch cannot use this.
+                    let eligible = action.acceptsPreview(.displacedPointer)
+                    let destination = name == "desktop_drag" && eligible ? PointerGeometry.xy(fields["to_xy"]) : nil
                     let displaced = await live.displaced(
-                        target.id, at: aim.point, current: baseline, recheck: canRecheck)
+                        target.id, at: aim.point, destination: destination, hover: name == "desktop_mouse_move",
+                        current: baseline,
+                        recheck: eligible && (name != "desktop_drag" || destination != nil))
                     guard permit.allowsInput, !Task.isCancelled, isCurrent() else {
                         return .retryableObservation("Instruction changed before input. Nothing dispatched.")
                     }
@@ -974,15 +988,16 @@ package final class SkydiveDesktopServer {
                             "The visual target changed since the preview. No input sent. Reassess the current view.")
                     }
                     if displaced {
-                        invalidateScreenshotPoints(displaced: canRecheck)
-                        if canRecheck, let source, source == live.current?.id, SkydiveLiveFrames.isFront(target.window)
+                        let canReplace = action.acceptsPreview(.displacedPointer)
+                        invalidateScreenshotPoints(displaced: canReplace)
+                        if canReplace, let source, source == live.current?.id, SkydiveLiveFrames.isFront(target.window)
                         {
                             // A moving target revokes all point authority. When no replacement
                             // preview is ready, permit one AX read of the original window.
                             inspectionWindow = target.window
                             targetRecovery = .refresh
                         }
-                        return canRecheck
+                        return canReplace
                             ? .displacedPointer : .retryableObservation("Visual target changed. No input sent.")
                     }
                 }

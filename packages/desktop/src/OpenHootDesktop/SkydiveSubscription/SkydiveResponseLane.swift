@@ -139,6 +139,7 @@ final class SkydiveResponseLane {
         var lastUsed = ContinuousClock.now
         var pending: [Operation: () -> Void] = [:]
         var heartbeat: Task<Void, Never>?
+        var output = SkydiveResponseOutput()
 
         init(_ owner: ChatGPTPlan.Session, _ wire: any Wire) {
             self.owner = owner
@@ -256,7 +257,11 @@ final class SkydiveResponseLane {
         // A peer can close immediately after sending its last valid packet.
         // Drain that packet or surface the reader's original error.
         let target = try require(connection, reading: true)
-        return try await transact(.receive, target, timeout: readTimeout) { target.wire.receive($0) }
+        let packet = try await transact(.receive, target, timeout: readTimeout) { target.wire.receive($0) }
+        do { return try target.output.receive(packet) } catch {
+            retire()
+            throw VoiceServiceError.format
+        }
     }
 
     func close(connection: UUID? = nil) {

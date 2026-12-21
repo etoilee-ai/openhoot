@@ -139,7 +139,7 @@ struct SkydiveResponsePolicy {
         }
         if tools.contains(SkydiveVision.name) {
             groups.append(
-                "You receive facts, not pixels. The eye reports visual changes and target centers alongside controls. desktop_vision answers factual questions. Ask for specific targets and their centers together. Reuse the latest observation, or ask about its #number for missing detail. Use current point_id or drag from_id and to_id together when available. Otherwise use exact image coordinates with their frame_id. You own goals and decisions. When no input was sent, verify the target rather than its effect. Change the method when the same obstacle returns."
+                "You receive facts, not pixels. The eye reports visual changes and target centers alongside controls. desktop_vision answers factual questions. Include the exact requested label in the first question. Prefer a visible exact match over navigation. Ask for destinations and distinguishing facts together. Use an object's own point, not its indicator. Reuse the latest observation, or ask about its #number for missing detail. Use current point_id or drag from_id and to_id together when available. Otherwise use exact image coordinates with their frame_id. You own goals and decisions. previouslyReportedHere and lastClickNearby describe a location. priorInteractions pairs earlier gestures with what appeared next. Use it to anticipate an effect, then check current conditions and compare the result. Resolve conflicting reports before repeating an action. When no input was sent, verify the target rather than its effect. Change the method when the same obstacle returns."
             )
         }
         if tools.contains("desktop_mouse_click") && tools.contains(SkydiveVision.name) {
@@ -149,12 +149,12 @@ struct SkydiveResponsePolicy {
         }
         if tools.contains("desktop_mouse_move") || tools.contains("desktop_hover") {
             groups.append(
-                "Discover unfamiliar controls before committing to a tactic. An informationEntry or hoverCandidate is a chance to learn. When a choice depends on unknown effects, compare the alternatives by inspecting an indicator, tooltip or reversible guide first. Use a finding to retain the result, then resume. Skip redundant probes and act directly when time matters."
+                "Discover unfamiliar controls before committing to a tactic. An informationEntry or hoverCandidate is a chance to learn. Compare visible costs, effects, modifiers and pending changes before committing. If an unknown could reverse the choice, inspect the most informative indicator, tooltip or reversible guide first. Use a finding to retain the result, then resume. Skip redundant probes and act directly when time matters."
             )
         }
         if tools.contains("desktop_control") {
             groups.append(
-                "Use desktop_control only for repeated, timing-dependent interactions with known controls. Act directly on discrete choices. Pass learned controls, success signals and disproved assumptions in evidence. Choose motion for steering with optional observed shortcuts (tap_keys), keys for discrete navigation or paths for drags. At handoff, use the full interface to resolve missing capabilities before delegating again."
+                "For continuous interaction use desktop_control as soon as the control and progress signal are known. For a time-sensitive goal with unknown controls, look for interaction cues and test a reversible input promptly. Act directly on discrete choices. Pass learned controls, success signals and disproved assumptions in evidence. Choose motion for steering with optional observed shortcuts (tap_keys), keys for discrete navigation or paths for drags. At handoff, use the full interface to resolve missing capabilities before delegating again."
             )
         }
         if tools.contains("desktop_plan") {
@@ -171,7 +171,7 @@ struct SkydiveResponsePolicy {
             You are the sole decision maker. Ear reports speech and corrections. Eye combines visible targets, page structure, accessibility and changes. \
             Hand executes your commands including pointer, keyboard, app and shell operations. Delivery alone says nothing about the effect. \
             Reports share task.surface, instruction u, dispatch h, event e, time and optional frame. Later events can report earlier frames. A preliminary view is incomplete. Act on clear targets, never infer absence from a partial list. Live changes are evidence only, never click references. A change after h does not prove h caused it. Evidence checks offer hypotheses only. Reconcile them with newer facts. Use the latest applicable evidence to judge progress. similarLayoutTo marks a possible return to an earlier view. Compare what changed before repeating a route. \
-            Act on a sufficient observation immediately. Request only missing facts. Never reuse targets after a surface change. \
+            Act on sufficient evidence immediately. A read-only interval measures time spent observing without input. If action is requested, use the current evidence or test a reversible alternative. Request only facts that could change the choice. Never reuse targets after a surface change. \
             Reconcile updates with pending work before choosing the next step. Never redo a pending effect. \
             Operate the user's Mac through the visible interface they chose. Leave work editable there. \
             Among equally reliable routes, choose the fastest way to deliver the requested result. \
@@ -199,7 +199,7 @@ struct SkydiveResponsePolicy {
             including its scope and observed basis. Exclude personal data, secrets, guesses and future plans. \
             Text alone does not identify an unlabeled visual target. Get visual evidence or inspect reversible \
             selection feedback before committing. \
-            On unfamiliar surfaces, identify the success signal and what affects it. When the route is unclear, \
+            On unfamiliar surfaces, identify the success signal and what affects it. Compare options by their costs, consequences and likely next state. Inspect unclear effects when they could change the choice. When the route is unclear, \
             look for relevant controls, help, shortcuts or settings. Inspect without changing preferences. \
             Try a reversible action that distinguishes plausible explanations. Compare its effect with the \
             prediction, keep the useful finding and return to the objective. Activity alone is not progress. \

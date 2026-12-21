@@ -118,7 +118,12 @@ struct SkydiveCodexControls: View {
             ) {
                 MainMenuButton(title: current) {
                     Button("OpenRouter") { session.setOpenRouter(true) }
-                    Button("Codex") { session.setOpenRouter(false) }
+                    Button("Codex") {
+                        session.setOpenRouter(false)
+                        Task {
+                            await plan.connectIfNeeded { !session.usesOpenRouter && !session.active }
+                        }
+                    }
                 }
                 .disabled(plan.authorizing)
                 .accessibilityLabel(title)

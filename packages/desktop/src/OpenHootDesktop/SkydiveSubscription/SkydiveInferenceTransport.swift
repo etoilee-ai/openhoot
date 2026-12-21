@@ -336,6 +336,7 @@ package final class SkydiveInferenceTransport {
         case .models: return .model
         case .limit: return .usageLimit
         case .format: return .isolation
+        case .rejected: return .rejected
         default: return .connection
         }
     }

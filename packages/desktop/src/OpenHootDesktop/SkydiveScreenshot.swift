@@ -18,6 +18,14 @@ final class SkydiveScreenshot {
         let deliver: @MainActor (SkydiveWorkspaceImage.Preview) -> Bool
         /// Only set when the caller has uniquely matched the foreground application.
         var app: String?
+        var missing: @MainActor () -> PreviewMiss = { .noRegion }
+    }
+
+    enum PreviewMiss: String {
+        case noRegion = "PREVIEW_NO_REGION No shareable document area. Inspect controls with desktop_snapshot."
+        case nativeOff = "PREVIEW_NATIVE_OFF Native window sharing is off. Use the available controls."
+        case covered = "PREVIEW_COVERED An overlay prevents a native window preview. Inspect the frontmost controls."
+        case notReady = "PREVIEW_NOT_READY No current native frame could be verified. Discard old coordinates."
     }
     private var attempt: UUID?
     private let front: @MainActor () -> pid_t?
@@ -164,7 +172,7 @@ final class SkydiveScreenshot {
         }
     }
 
-    private enum Failure: Error { case changed, permission, invalidImage }
+    private enum Failure: Error { case changed, foregroundChanged, documentChanged, permission, invalidImage }
 
     private func resolve(_ request: Request, call: Call) async throws -> Target {
         if let index = request.screen {
@@ -244,12 +252,13 @@ final class SkydiveScreenshot {
             if request.screen == nil && !accessible() { throw Failure.changed }
             if let stream {
                 guard stream.window.pid == pid, frontWindow() == stream.window, stream.current() else {
-                    throw Failure.changed
+                    throw Failure.foregroundChanged
                 }
             }
         }
         do {
             try await verify()
+            var document: SkydiveWorkspaceImage.Area?
             if let stream {
                 let sample = await stream.read()
                 try await verify()
@@ -259,8 +268,13 @@ final class SkydiveScreenshot {
                     }
                     return .screenshot(preview.png)
                 }
-                // No fresh sample. Keep the same bound window and use the
-                // ordinary one-shot path, including both MCP identity checks.
+                // A one-shot fallback can only share a document. Resolve its
+                // scope before paying for two window lookups or creating a file.
+                document = await area(stream.window)
+                try await verify()
+                guard let document, document.window == stream.window else {
+                    return .retryableObservation(stream.missing().rawValue)
+                }
             }
             let target: Target
             do {
@@ -275,12 +289,23 @@ final class SkydiveScreenshot {
             if let stream {
                 guard case .window(let resolved) = target, resolved.pid == stream.window.pid,
                     resolved.id == "w-\(stream.window.id)"
-                else { return blocked }
+                else { throw Failure.foregroundChanged }
+                guard target.matches(stream.window) else {
+                    return .retryableObservation(
+                        "PREVIEW_BOUNDS Window position or size could not be verified. Discard old coordinates and inspect the current controls."
+                    )
+                }
             }
             guard try await resolve(request, call: call) == target, destination?.unchanged() != false else {
                 return blocked
             }
             try await verify()
+            if let stream {
+                // Window resolution can outlast the document. Revalidate its
+                // identity immediately before capturing and again after encoding.
+                guard await area(stream.window) == document else { throw Failure.documentChanged }
+                try await verify()
+            }
             let files = FileManager.default
             let directory = try temporaryRoot().appending(path: "shot-\(UUID())", directoryHint: .isDirectory)
             try files.createDirectory(
@@ -289,17 +314,6 @@ final class SkydiveScreenshot {
             // MCP moves inline base64 to an image block. A private output_path also avoids
             // expanding a large PNG through the 8 MiB JSON response buffer.
             let file = directory.appending(path: "image.png")
-            // A cache miss cannot grant broader access than the original request.
-            // Bind the document before capturing and check its identity again after encoding.
-            var document: SkydiveWorkspaceImage.Area?
-            if let stream {
-                guard target.matches(stream.window), let area = await area(stream.window) else {
-                    return .retryableObservation(
-                        "No verified foreground image available. Check the visible window or inspect its controls.")
-                }
-                try await verify()
-                document = area
-            }
             let capturedAt = ContinuousClock.now
             let result = try await call("desktop_screenshot", target.arguments(for: file))
             try await verify()
@@ -309,9 +323,9 @@ final class SkydiveScreenshot {
                 guard let stream else { return .screenshot(png) }
                 guard let document,
                     let preview = await SkydiveWorkspaceImage.encode(
-                        image, window: stream.window, bounds: document.bounds),
-                    await area(stream.window) == document
+                        image, window: stream.window, bounds: document.bounds)
                 else { return blocked }
+                guard await area(stream.window) == document else { throw Failure.documentChanged }
                 try await verify()
                 guard ContinuousClock.now < capturedAt + SkydiveObservedPoints.lifetime, stream.deliver(preview)
                 else { return blocked }
@@ -326,6 +340,13 @@ final class SkydiveScreenshot {
             return .verified(L10n.text("已保存截屏", "Screenshot saved") + "\n" + destination.url.path)
         } catch Failure.permission {
             return permission
+        } catch Failure.foregroundChanged {
+            return .blocked(
+                "PREVIEW_FOREGROUND The foreground window or focus changed. Inspect the new context before acting.")
+        } catch Failure.documentChanged {
+            return .blocked(
+                "PREVIEW_CHANGED The document or its visible region changed. Discard old coordinates and inspect the current view."
+            )
         } catch Failure.changed {
             return blocked
         } catch Failure.invalidImage {

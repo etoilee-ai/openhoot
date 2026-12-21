@@ -143,11 +143,12 @@ package final class SkydiveResponsesSocket {
                         guard isAuthorized() else { throw CancellationError() }
                         try await wire.send(payload)
                         var stream = Stream()
+                        var output = SkydiveResponseOutput()
                         while !Task.isCancelled && active?.id == id {
                             let packet = try await wire.receive()
                             guard !Task.isCancelled, active?.id == id, current(account), isAuthorized()
                             else { throw CancellationError() }
-                            if let answer = try stream.read(packet, emit: onDelta) {
+                            if let answer = try stream.read(output.receive(packet), emit: onDelta) {
                                 lastServiceTier = stream.tier
                                 finish(id, .success(answer))
                                 return

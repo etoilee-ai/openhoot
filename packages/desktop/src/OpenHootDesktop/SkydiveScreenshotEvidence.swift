@@ -82,8 +82,8 @@ struct SkydiveObservedPoints: Sendable {
         Self.positions(in: fields).contains { points.contains($0) }
     }
 
-    /// Once an image is visible, a bare xy can fit both the PNG and the screen.
-    /// Only explicitly window-relative or observed screen points have a known space.
+    /// A window ID identifies the surface, not the units. After a preview,
+    /// require a fresh control point in the requested space for unframed input.
     static func hasUnboundPointer(
         _ tool: String, fields: [String: Any], window: Window, sources: [SkydiveObservedPoints?]
     ) -> Bool {
@@ -91,7 +91,7 @@ struct SkydiveObservedPoints: Sendable {
         let fresh = sources.compactMap { $0 }.filter { $0.fresh(in: window) }
         func unbound(_ args: [String: Any]) -> Bool {
             positions(in: args).contains { point in
-                point.windowID == nil && !fresh.contains { $0.points.contains(point) }
+                !fresh.contains { $0.points.contains(point) }
             }
         }
         guard tool == "desktop_batch" else { return unbound(fields) }

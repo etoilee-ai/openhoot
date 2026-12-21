@@ -113,6 +113,30 @@ struct SkydiveChatHistoryTests {
         }
     }
 
+    @Test func screenshotMissesKeepDistinctReasonsWithoutArchivingToolText() throws {
+        let chat = SkydiveLiveChat()
+        chat.startArchive()
+        let turn = SkydiveLiveTurn(chat: chat)
+        let misses = [
+            "PREVIEW_NO_REGION", "PREVIEW_NATIVE_OFF", "PREVIEW_COVERED", "PREVIEW_NOT_READY", "PREVIEW_BOUNDS",
+        ]
+        let codes = misses + ["PREVIEW_FOREGROUND", "PREVIEW_CHANGED"]
+        for code in codes {
+            turn.begin("desktop_screenshot")
+            let text = code + " private-window-title"
+            let result: SkydiveOutcome = misses.contains(code) ? .retryableObservation(text) : .blocked(text)
+            let row = try #require(turn.completeAction(result))
+            #expect(row.state == (misses.contains(code) ? .noResult : .failed))
+            #expect(row.activity == .observation)
+            #expect(row.outputPreview == nil && row.outputSummary == code)
+        }
+        let data = try JSONEncoder().encode(chat.finishArchive())
+        #expect(!String(decoding: data, as: UTF8.self).contains("private-window-title"))
+        let rows = try JSONDecoder().decode([SkydiveChatRecord.Row].self, from: data)
+        #expect(rows.compactMap(\.outputSummary) == codes)
+        #expect(Set(rows.compactMap(\.diagnostic)).count == codes.count)
+    }
+
     @Test func directKeyboardReceiptsShowUnverifiedDispatchWithoutTheWindowID() throws {
         let chat = SkydiveLiveChat()
         chat.startArchive()

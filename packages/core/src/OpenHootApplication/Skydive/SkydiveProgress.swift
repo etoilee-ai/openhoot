@@ -32,7 +32,7 @@ struct SkydiveProgress {
     private enum PendingEffect {
         case typing(UUID?)
         case releasedGesture(UUID)
-        case focus
+        case focus(since: ContinuousClock.Instant)
         case unknown
     }
     private var uncertainFocusTarget: String?
@@ -211,6 +211,15 @@ struct SkydiveProgress {
     private var recentViews = ViewHistory()
     var repeatedTransition: Bool { recentViews.repeatedTransition }
 
+    /// A fresh, addressable foreground capture can replace a window-list read
+    /// after an activation timeout. Never infer delivery of a write from pixels.
+    mutating func observedWorkspace(_ frame: SkydiveVision.Frame, on surface: UUID) {
+        guard case .focus(let since) = unresolved, frame.received > since,
+            frame.surface == surface, !frame.evidenceOnly, frame.id != nil
+        else { return }
+        unresolved = nil
+    }
+
     /// Mid-action images are useful for targeting but cannot establish the final state.
     mutating func recordPreview(_ fingerprint: Int, canReview: Bool) -> Bool {
         guard canReview else { return false }
@@ -224,6 +233,9 @@ struct SkydiveProgress {
     mutating func recordLayout(_ signature: Int) {
         receipts.insert(signature)
     }
+
+    static let duplicateInput =
+        "This action already ran. Inspect its effect without repeating it. No new input sent. A new frame or slight offset does not change the method. Check the interaction requirements or try a different reversible control."
 
     private var mutations = Set<Data>()
     private var pendingMutation: Data?
@@ -380,7 +392,7 @@ struct SkydiveProgress {
                 unsupported.removeAll()
                 missingAction = nil
                 unfinishedInsertion = false
-                if let lastGesture { mutations.remove(lastGesture) }
+                if let lastGesture, lastGesture != pendingMutation { mutations.remove(lastGesture) }
                 lastGesture = Self.gestures.contains(action.target) ? pendingMutation : nil
             default: break
             }
@@ -472,7 +484,7 @@ struct SkydiveProgress {
             }
         case .uncertain:
             if action.target == "desktop_focus_window" {
-                unresolved = .focus
+                unresolved = .focus(since: .now)
                 uncertainFocusTarget = Self.focusTarget(action)
                 evidence.expireControls()
                 missingAction = .unobserved
@@ -567,7 +579,7 @@ struct SkydiveProgress {
 
     /// Only the desktop can certify that an operation was rejected before dispatch.
     mutating func rejectedBeforeDispatch() {
-        if let pendingMutation { mutations.remove(pendingMutation) }
+        if let pendingMutation, pendingMutation != lastGesture { mutations.remove(pendingMutation) }
         pendingMutation = nil
         pendingSignature = nil
         pendingControl = nil
@@ -636,7 +648,9 @@ struct SkydiveProgress {
         return fields?["window_id"] as? String ?? ""
     }
 
-    mutating func refusal(_ action: SkydiveAction, context: UUID? = nil) -> String? {
+    mutating func refusal(
+        _ action: SkydiveAction, context: UUID? = nil, movedTarget: @autoclosure () -> Bool = false
+    ) -> String? {
         if Self.isRead(action) {
             // Waiting for a condition can resolve a delivery question. An
             // unconditional sleep cannot supply the missing receipt.
@@ -715,8 +729,13 @@ struct SkydiveProgress {
         // Focus can be taken by another app between any two model decisions.
         pendingMutation = action.target == "desktop_focus_window" ? nil : key
         if pendingSignature == nil { pendingSignature = pendingMutation.map(Self.fingerprint) }
-        guard pendingMutation == nil || mutations.insert(key).inserted else {
-            return "This action already ran. Inspect its effect without repeating it."
+        // A new object can occupy the previous slot. Keep the previous
+        // delivery protected even if this proposal fails preflight.
+        guard
+            pendingMutation == nil || mutations.insert(key).inserted
+                || (action.target == "desktop_mouse_click" && key == lastGesture && movedTarget())
+        else {
+            return Self.duplicateInput
         }
         previouslyActed = acted
         acted = true

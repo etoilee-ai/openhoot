@@ -43,6 +43,14 @@ package final class SkydiveLiveChat {
                     (activity, chinese) = (.ready, "已在当前画面中重新定位目标。")
                 case "[reassess] Input was not sent. Checking the target again.":
                     (activity, chinese) = (.reassess, "输入未发出，正在重新检查目标。")
+                case "[reassess] Visual reference expired. No input sent.":
+                    (activity, chinese) = (.reassess, "画面定位已失效，未发出操作。")
+                case "[reassess] Invalid tool arguments. Nothing ran.":
+                    (activity, chinese) = (.reassess, "工具参数无效，未执行。")
+                case "[reassess] Repeated input withheld. Checking another approach.":
+                    (activity, chinese) = (.reassess, "已拦下重复操作，正在评估其他方式。")
+                case "[reassess] Input withheld pending new evidence.":
+                    (activity, chinese) = (.reassess, "缺少新的验证信息，未发出操作。")
                 case "[reassess] Same obstacle. Change the approach.":
                     (activity, chinese) = (.reassess, "再次遇到同一障碍，准备换一种方法。")
                 case "[reassess] Condition unmet. Remaining actions skipped.":

@@ -29,6 +29,30 @@ struct SkydiveCredentialsTests {
     }
 
     @MainActor
+    @Test func selectingCodexRestoresAnExistingGrantAndOnlyStartsOAuthWhileSelected() async throws {
+        let registration = try expiringRegistration()
+        let profiles = VoiceProfiles(profiles: [registration], selected: registration.client)
+        var attempts = 0
+        func plan(_ saved: VoiceProfiles) -> ChatGPTPlan {
+            ChatGPTPlan(
+                load: { saved }, save: { _ in },
+                browser: { _ in
+                    attempts += 1
+                    throw VoiceServiceError.cancelled
+                })
+        }
+        let connected = plan(profiles)
+        await connected.connectIfNeeded { true }
+        #expect(connected.isConnected && !connected.authorizing)
+        let empty = plan(VoiceProfiles())
+        await empty.connectIfNeeded { false }
+        #expect(!empty.isConnected && !empty.authorizing && attempts == 0)
+        await empty.connectIfNeeded { true }
+        while empty.busy { await Task.yield() }
+        #expect(attempts == 1 && !empty.isConnected)
+    }
+
+    @MainActor
     @Test func renewingAnotherLanePreservesTheCurrentGrantOnly() async throws {
         let registration = try expiringRegistration()
         let profiles = VoiceProfiles(profiles: [registration], selected: registration.client)

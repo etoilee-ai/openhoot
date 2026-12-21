@@ -985,7 +985,7 @@ private final class ScreenshotFixture {
 
 extension SkydiveMCPClientTests {
     @Test @MainActor func oneShotPreviewSkipsWindowTextAndRejectsDocumentChanges() async throws {
-        for changed in [false, true] {
+        for changedAt in [2, 3, nil] {
             let scene = ScreenshotFixture()
             let window = SkydiveLiveFrames.Window(
                 pid: scene.pid, id: 5, bounds: CGRect(x: 0, y: 0, width: 1360, height: 765))
@@ -994,7 +994,7 @@ extension SkydiveMCPClientTests {
             var checks = 0
             scene.lookup = { current in
                 checks += 1
-                let owner = changed && checks > 1 ? current.pid + 1 : current.pid
+                let owner = checks == changedAt ? current.pid + 1 : current.pid
                 return .init(
                     window: current, node: AXUIElementCreateApplication(owner),
                     bounds: CGRect(x: 0, y: 80, width: 1360, height: 685))
@@ -1006,15 +1006,22 @@ extension SkydiveMCPClientTests {
                 deliver: {
                     delivered = $0.png
                     return true
+                },
+                missing: {
+                    Issue.record("Native diagnostics must not run for a verified document")
+                    return .noRegion
                 })
             let result = await scene.run(["window_id": scene.windowID], stream: stream)
-            #expect(checks == 2)
-            #expect(scene.calls == ["desktop_list_windows", "desktop_list_windows", "desktop_screenshot"])
-            if changed {
-                guard case .blocked = result else {
+            #expect(checks == (changedAt ?? 3))
+            var expected = ["desktop_list_windows", "desktop_list_windows"]
+            if changedAt != 2 { expected.append("desktop_screenshot") }
+            #expect(scene.calls == expected)
+            if changedAt != nil {
+                guard case .blocked(let reason) = result else {
                     Issue.record("Document changed during capture")
                     return
                 }
+                #expect(reason.hasPrefix("PREVIEW_CHANGED "))
                 #expect(delivered == nil)
             } else {
                 let cropped = try #require(delivered)
@@ -1040,6 +1047,10 @@ extension SkydiveMCPClientTests {
             deliver: { image in
                 delivered.append(image.id)
                 return true
+            },
+            missing: {
+                Issue.record("Live images must not trigger a second window lookup")
+                return .noRegion
             })
         let fields = ["window_id": scene.windowID]
         let result = await scene.run(fields, stream: stream)
@@ -1047,16 +1058,44 @@ extension SkydiveMCPClientTests {
         #expect(scene.calls.isEmpty && scene.tempFile == nil)
         #expect(delivered == [preview.id])
 
-        let missing = SkydiveScreenshot.LiveRead(
-            window: window, current: { true }, read: { nil }, deliver: stream.deliver)
-        let fallback = await scene.run(fields, stream: missing)
-        guard case .retryableObservation = fallback else {
-            Issue.record("A missing workspace must never return unscoped pixels")
-            return
+        for miss in [SkydiveScreenshot.PreviewMiss.noRegion, .nativeOff, .covered, .notReady] {
+            let missing = SkydiveScreenshot.LiveRead(
+                window: window, current: { true }, read: { nil }, deliver: stream.deliver, missing: { miss })
+            let fallback = await scene.run(fields, stream: missing)
+            #expect(fallback == .retryableObservation(miss.rawValue))
         }
-        #expect(scene.calls == ["desktop_list_windows", "desktop_list_windows"])
+        #expect(scene.calls.isEmpty && scene.tempFile == nil)
         #expect(delivered == [preview.id])
         #expect(scene.captured == nil)
+    }
+
+    @Test @MainActor func previewRejectsUnverifiedWindowGeometryBeforeAnotherLookup() async {
+        for includeBounds in [false, true] {
+            let scene = ScreenshotFixture()
+            let window = SkydiveLiveFrames.Window(
+                pid: scene.pid, id: 5, bounds: CGRect(x: 20, y: 0, width: 1360, height: 765))
+            scene.window = window
+            scene.includeWindowBounds = includeBounds
+            scene.lookup = { current in
+                .init(
+                    window: current, node: AXUIElementCreateApplication(current.pid),
+                    bounds: CGRect(x: 20, y: 80, width: 1360, height: 685))
+            }
+            let stream = SkydiveScreenshot.LiveRead(
+                window: window, current: { true }, read: { nil },
+                deliver: { _ in
+                    Issue.record("Shared pixels without a confirmed window position")
+                    return false
+                })
+            let result = await scene.run(["window_id": scene.windowID], stream: stream)
+            guard case .retryableObservation(let reason) = result else {
+                Issue.record("Expected a recoverable geometry mismatch")
+                continue
+            }
+            #expect(reason.hasPrefix("PREVIEW_BOUNDS "))
+            #expect(scene.calls == ["desktop_list_windows"])
+            #expect(scene.captured == nil && scene.tempFile == nil)
+        }
     }
 
     @Test @MainActor func liveReadCannotOutliveItsFocusPermissionOrTurn() async {

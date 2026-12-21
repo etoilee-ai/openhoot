@@ -184,6 +184,27 @@ final class SkydiveContractTests: XCTestCase {
         XCTAssertFalse(key.acceptsPreview(refused))
     }
 
+    func testOnlyASingleFrameBoundDragGetsReplacementEvidenceAfterDisplacement() {
+        var drag = SkydiveAction(target: "desktop_drag", arguments: Data(#"{"from_xy":"3,5","to_xy":"8,9"}"#.utf8))
+        XCTAssertFalse(drag.acceptsPreview(.displacedPointer))
+        drag.frameID = "abcdef012345"
+        XCTAssertTrue(drag.acceptsPreview(.displacedPointer))
+        XCTAssertFalse(drag.acceptsPreview(.displacedPointer, focusChanged: true))
+        XCTAssertFalse(drag.acceptsPreview(.partialGesture(completed: 0, started: 1, total: 1)))
+        XCTAssertFalse(drag.acceptsPreview(.uncertain("Gesture may have started")))
+        let evidence = SkydiveEvidence()
+        XCTAssertTrue(evidence.needsControlRead(drag, result: .displacedPointer, on: UUID(), recovery: .refresh))
+        XCTAssertFalse(evidence.needsControlRead(drag, result: .displacedPointer, on: UUID(), recovery: .expired))
+        for json in [
+            #"{"from_xy":"3,5","to":"@a:e2"}"#, #"{"paths":[[[3,5],[8,9]]]}"#,
+            #"{"from_xy":"3,5","to_xy":"8,9","paths":[[[3,5],[8,9]]]}"#,
+        ] {
+            var other = SkydiveAction(target: "desktop_drag", arguments: Data(json.utf8))
+            other.frameID = drag.frameID
+            XCTAssertFalse(other.acceptsPreview(.displacedPointer))
+        }
+    }
+
     func testImageFramesRespectTransportLimitAndRejectGapsOrLengthChanges() throws {
         let bytes = Data(repeating: 255, count: SkydiveRequest.screenshotChunkBytes)
         let live = AppMessage.skydive(

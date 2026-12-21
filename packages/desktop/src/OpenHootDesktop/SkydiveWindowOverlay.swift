@@ -4,6 +4,12 @@ import AppKit
 /// transparent panel (even one owned by OpenHoot) still counts as a cover.
 @MainActor package protocol SkydivePointerFeedbackPanel: AnyObject {}
 
+/// The activity island reserves a tall canvas for expanded cards. In its
+/// compact state only the strip at the top actually covers the window.
+@MainActor package protocol SkydiveActivityPanel: AnyObject {
+    var compactMaskHeight: CGFloat? { get }
+}
+
 /// Mask occlusions and reject captures when a floating panel obscures the host.
 struct SkydiveWindowOverlay: Sendable, Equatable {
     typealias Window = SkydiveLiveFrames.Window
@@ -34,7 +40,9 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
     /// withhold the entire preview for a frontmost panel of the same process.
     init?(
         host: Window, windows: [[String: Any]], focused: CGRect?,
-        isPointerPanel: (CGWindowID) -> Bool = { _ in false }
+        isPointerPanel: (CGWindowID) -> Bool = { _ in false },
+        compactMaskHeight: (CGWindowID) -> CGFloat? = { _ in nil },
+        isRecordingOverlay: (pid_t, CGRect) -> Bool = { _, _ in false }
     ) {
         guard focused == host.bounds, host.isFront(through: windows, focus: { focused }) else { return nil }
         var panel: Window?
@@ -57,6 +65,17 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
             // The window-only stream excludes the pointer. Including its full
             // screen bounds here would mask the entire window until it fades.
             if pid == getpid(), isPointerPanel(id) { continue }
+            if pid == getpid(), let height = compactMaskHeight(id), height > 0, height < box.height {
+                let strip = CGRect(x: box.minX, y: box.minY, width: box.width, height: height)
+                if strip.intersects(host.bounds) { covers.append(Window(pid: pid, id: id, bounds: strip)) }
+                continue
+            }
+            if pid != host.pid, box.contains(host.bounds),
+                row[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)),
+                isRecordingOverlay(pid, box)
+            {
+                continue
+            }
             let window = Window(pid: pid, id: id, bounds: box)
             if panel == nil, pid == host.pid, alpha >= 0.95,
                 row[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.floatingWindow)),
@@ -88,7 +107,32 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
         else { return nil }
         return Self(host: host, windows: windows, focused: SkydiveLiveFrames.focusedWindowBounds(pid: host.pid)) { id in
             isPointerFeedback(NSApp?.window(withWindowNumber: Int(id)))
+        } compactMaskHeight: { id in
+            (NSApp?.window(withWindowNumber: Int(id)) as? any SkydiveActivityPanel)?.compactMaskHeight
+        } isRecordingOverlay: { pid, box in
+            recordingOverlay(pid, bounds: box, above: host)
         }
+    }
+
+    /// During recording Quartz reports the system indicator as an opaque
+    /// display-sized layer. Only the host window's own stream supplies pixels.
+    /// Leave capture controls and any other covering windows in the mask.
+    @MainActor private static func recordingOverlay(_ pid: pid_t, bounds: CGRect, above host: Window) -> Bool {
+        let center = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
+        var display = CGDirectDisplayID()
+        var count: UInt32 = 0
+        guard let owner = NSRunningApplication(processIdentifier: pid), !owner.isActive,
+            owner.bundleIdentifier == "com.apple.screencaptureui",
+            owner.bundleURL?.path == "/System/Library/CoreServices/screencaptureui.app",
+            CGGetDisplaysWithPoint(center, 1, &display, &count) == .success, count == 1,
+            CGDisplayBounds(display) == bounds
+        else { return false }
+        let system = AXUIElementCreateSystemWide()
+        var hit: AXUIElement?
+        var hitPID: pid_t = 0
+        return AXUIElementSetMessagingTimeout(system, 0.02) == .success
+            && AXUIElementCopyElementAtPosition(system, Float(center.x), Float(center.y), &hit) == .success
+            && hit.map { AXUIElementGetPid($0, &hitPID) == .success && hitPID == host.pid } == true
     }
 
     @MainActor static func isPointerFeedback(_ window: NSWindow?) -> Bool {

@@ -90,6 +90,18 @@ enum SkydiveUtterance {
             with: "")
     }
 
+    /// Only propose a single bare app name. The desktop must independently
+    /// resolve the whole name to an installation before it can do anything.
+    static func activation(_ text: String) -> (app: String, answer: String)? {
+        guard acceptsRequest(text),
+            let match = request(text).wholeMatch(
+                of: #/(打开|启动|切换到|(?i:open +|launch +|switch +to +)) *([\p{L}\p{N}][\p{L}\p{M}\p{N} +&\-]{0,63})[。.!！]?/#
+            ), !match.2.contains(#/然后|并且|接着|(?i:\b(?:and|then|instead)\b)/#)
+        else { return nil }
+        let app = instruction(String(match.2))
+        return (app, match.1.first?.isASCII == true ? "Opened \(app)." : "已打开\(app)。")
+    }
+
     static func needsText(_ instruction: String) -> Bool {
         let words = request(instruction).trimmingCharacters(in: CharacterSet(charactersIn: "，,。.!！；;：:、… "))
         return words.wholeMatch(

@@ -13,6 +13,10 @@ extension SkydiveNotice {
         case .stopped: return "已停下，继续监听"
         case .following: return "我会跟着你说的内容更新当前窗口。说“停一下”即可结束。"
         case .usageLimit: return "ChatGPT 订阅共享额度已用完，请查看用量或等待额度重置。"
+        case .codexSignIn: return "请在 Skydive 设置中登录 ChatGPT。"
+        case .modelUnavailable: return "当前模型或推理强度不可用。"
+        case .invalidResponse: return "模型回复或工具调用格式异常，无法解析。"
+        case .requestRejected: return "服务商拒绝了此次请求，请检查模型和工具支持情况。"
         case .codexUnavailable: return "ChatGPT 不可用，请检查连接"
         case .routerCredits: return "OpenRouter 拒绝了请求，请检查账户余额和密钥消费限额。"
         case .routerRateLimit: return "OpenRouter 请求过于频繁，请稍后再试。"
@@ -109,6 +113,7 @@ package final class SkydivePresentation {
         let text: String
         switch SkydiveNotice(rawValue: message) {
         case .usageLimit where usesOpenRouter: text = SkydiveNotice.routerCredits.rawValue
+        case .codexSignIn where usesOpenRouter: text = SkydiveNotice.routerKey.rawValue
         case .codexUnavailable where usesOpenRouter: text = SkydiveNotice.routerUnavailable.rawValue
         default: text = message
         }
@@ -118,9 +123,9 @@ package final class SkydivePresentation {
     package var codexProblem: AppText {
         if let notice = codexIssue?.failureNotice { return failureText(notice.rawValue) }
         switch codexIssue {
-        case .installation, .signIn:
-            if usesOpenRouter { return failureText(SkydiveNotice.routerKey.rawValue) }
-            return AppText("请在 Skydive 设置中登录 ChatGPT。", "Sign in to ChatGPT in Skydive settings.")
+        case .installation, .signIn: return failureText(SkydiveNotice.codexSignIn.rawValue)
+        case .invalidResponse: return failureText(SkydiveNotice.invalidResponse.rawValue)
+        case .rejected: return failureText(SkydiveNotice.requestRejected.rawValue)
         case .model:
             return AppText(
                 "无法使用所选的 \(codexSelection.title) 和推理强度（\(reasoningEffort.title.chinese)）。",

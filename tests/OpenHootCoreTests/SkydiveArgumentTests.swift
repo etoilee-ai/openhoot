@@ -7,7 +7,7 @@ import XCTest
 final class SkydiveArgumentTests: XCTestCase {
     typealias Object = [String: Any]
 
-    private func tools() throws -> SkydiveTools {
+    private func tools(previewCoordinates: Bool = true) throws -> SkydiveTools {
         var entries = [Object]()
         func tool(_ name: String, _ strings: [String], _ required: [String] = [], extra: [String: String] = [:]) {
             var fields = extra.mapValues { ["type": $0] }
@@ -31,7 +31,8 @@ final class SkydiveArgumentTests: XCTestCase {
             "wait", ["text", "event", "app", "window", "window_id", "element", "predicate", "value", "action"],
             extra: ["timeout": "integer", "notification": "boolean"])
         for name in ["get", "clear", "focus", "check"] { tool(name, ["ref_id"], ["ref_id"]) }
-        return try SkydiveTools(catalog: JSONSerialization.data(withJSONObject: entries), previewCoordinates: true)
+        return try SkydiveTools(
+            catalog: JSONSerialization.data(withJSONObject: entries), previewCoordinates: previewCoordinates)
     }
 
     @MainActor func testMainSchemasKeepRequiredPayloadAndStandaloneSyntax() throws {
@@ -45,7 +46,12 @@ final class SkydiveArgumentTests: XCTestCase {
             let fields = try XCTUnwrap(schema(bridge.mainFunctions, name)["properties"] as? [String: Object])
             XCTAssertNotNil(fields[key]?["description"])
         }
+        let click = try XCTUnwrap(schema(bridge.mainFunctions, "mouse_click")["properties"] as? [String: Object])
+        let windowHelp = try XCTUnwrap(click["window_xy"]?["description"] as? String)
+        XCTAssertTrue(windowHelp.contains("window points"))
+        XCTAssertTrue(windowHelp.contains("Never copy image pixels"))
         let batch = try XCTUnwrap(schema(bridge.mainFunctions, "batch")["properties"] as? [String: Object])
+        XCTAssertTrue(try XCTUnwrap(batch["frame_id"]?["description"] as? String).contains("window coordinates"))
         let help = try XCTUnwrap(batch["commands_json"]?["description"] as? String)
         for part in [
             "type(ref_id,text)", "mouse-click{xy|window_id+window_xy:string}", "mouse-wheel{x:number,y:number}",
@@ -53,6 +59,14 @@ final class SkydiveArgumentTests: XCTestCase {
         ] {
             XCTAssertTrue(help.contains(part), part)
         }
+    }
+
+    func testWindowRelativeClicksRemainAvailableWithoutPreviews() throws {
+        let native = try tools(previewCoordinates: false)
+        let point = #"{"window_id":"w-3","window_xy":"7,2"}"#
+        let batch = #"{"commands_json":[["mouse-click",\#(point)]]}"#
+        XCTAssertNil(try native.parse("desktop_mouse_click", data: Data(point.utf8)).frameID)
+        XCTAssertNil(try native.parse("desktop_batch", data: Data(batch.utf8)).frameID)
     }
 
     func testStandaloneAndBatchShareTargetAndPayloadRules() throws {

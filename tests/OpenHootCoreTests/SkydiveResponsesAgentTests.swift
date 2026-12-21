@@ -125,6 +125,24 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         }
     }
 
+    func testEmptyDecisionIsReportedAsInvalidWithoutDispatch() async {
+        let f = Fixture()
+        f.queue("empty", [])
+        var failures = [Bool]()
+        do {
+            _ = try await f.run(
+                definitions,
+                preview: {
+                    if case .decision(_, _, _, let failed) = $0 { failures.append(failed) }
+                })
+            XCTFail("An empty decision cannot finish a task")
+        } catch {
+            XCTAssertEqual(error as? SkydiveCodexIssue, .invalidResponse)
+        }
+        XCTAssertEqual(failures, [true])
+        XCTAssertEqual(f.callbacks, 0)
+    }
+
     func testNewPageCannotAdoptInputsPlannedBeforeARead() async throws {
         let f = Fixture()
         let catalog = Data(
@@ -418,6 +436,30 @@ final class SkydiveResponsesAgentTests: XCTestCase {
             XCTFail("Only the visual observer may receive images")
         } catch SkydiveCodexIssue.isolation {}
         XCTAssertEqual(f.messages.count, 2)
+    }
+
+    func testContinuationRotatesImmediatelyAfterInputAtTheTokenBoundary() async throws {
+        let f = Fixture()
+        f.queue("earlier", [f.message()], usage: 32767)
+        f.queue("input", [f.call("click-1")], usage: 32768)
+        f.queue("finished", [f.message()])
+        _ = try await f.run(definitions)
+        var history = [Bool]()
+        _ = try await f.run(
+            definitions,
+            prompt: {
+                history.append($0)
+                return $0 ? "Continue" : "Restore the goal and inspect current state"
+            })
+        XCTAssertEqual(history, [true, false])
+        XCTAssertEqual(f.callbacks, 1)
+        XCTAssertEqual(f.messages[1]["previous_response_id"] as? String, "earlier")
+        XCTAssertNil(f.messages[2]["previous_response_id"])
+        let restored = try XCTUnwrap(f.messages[2]["input"] as? [Object])
+        XCTAssertFalse(restored.contains { $0["call_id"] != nil })
+        let text = try XCTUnwrap(restored.first?["content"] as? String)
+        XCTAssertTrue(text.contains("Restore the goal"))
+        XCTAssertTrue(text.contains("receipt"))
     }
 
     func testDroppedHistoryNeverReplaysInput() async throws {
@@ -824,6 +866,26 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         XCTAssertEqual(input.count, 1)
         XCTAssertEqual(input.first?["call_id"] as? String, "stale")
         XCTAssertTrue((input.first?["output"] as? String)?.contains("Not executed") == true)
+    }
+
+    func testTopLevelAndNestedRejectionsRetainTheCauseWithoutReplaying() async {
+        let cases: [(Object, SkydiveCodexIssue)] = [
+            (["type": "error", "code": "invalid_token"], .signIn),
+            (["type": "error", "status": 401], .signIn),
+            (["type": "error", "code": SkydiveResponsesAPI.usageLimit], .usageLimit),
+            (["type": "error", "error": ["code": "invalid_function_parameters"]], .rejected),
+            (["type": "response.failed", "response": ["error": ["code": "model_not_found"]]], .model),
+        ]
+        for (event, expected) in cases {
+            let f = Fixture()
+            f.reads = [event]
+            do {
+                _ = try await f.run(definitions)
+                XCTFail("Unexpected success")
+            } catch { XCTAssertEqual(error as? SkydiveCodexIssue, expected) }
+            XCTAssertEqual(f.messages.count, 1)
+            XCTAssertEqual(f.callbacks, 0)
+        }
     }
 
     func testSubscriptionLimitAfterCreatedDoesNotRetryOrDisableFast() async throws {

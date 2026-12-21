@@ -2,6 +2,8 @@ import AppKit
 import Testing
 
 @testable import OpenHootDesktop
+@testable import OpenHootPresentation
+@testable import OpenHootViews
 
 /// Synthetic window lists only. No screen capture or Accessibility calls.
 struct SkydiveWindowOverlayTests {
@@ -47,6 +49,63 @@ struct SkydiveWindowOverlayTests {
             #expect(blocked != visible)
             #expect(!blocked.permits(fields))
         }
+    }
+
+    @Test @MainActor func compactIslandOnlyMasksItsVisibleRows() throws {
+        let geometry = NotchGeometry(
+            hasNotch: true, notchWidth: 184, rowHeight: 32, topInset: 0,
+            centerX: -400, topY: 900, screenWidth: 800)
+        let model = ActivityOverlayModel(geometry: geometry)
+        let canvas = CGRect(origin: CGPoint(x: -694, y: 40), size: geometry.canvasSize)
+        let island = ActivityOverlayPanel(
+            contentRect: canvas, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        island.overlayModel = model
+        island.isOpaque = false
+        island.ignoresMouseEvents = true
+        func scene(pid: pid_t = getpid(), y: CGFloat = 40) throws -> SkydiveWindowOverlay {
+            var bounds = canvas
+            bounds.origin.y = y
+            let windows = [row(42, bounds, pid: pid), row(host.id, host.bounds, layer: 0)]
+            return try #require(
+                SkydiveWindowOverlay(
+                    host: host, windows: windows, focused: host.bounds,
+                    compactMaskHeight: { _ in island.compactMaskHeight }))
+        }
+        let fields = ["window_id": "w-41", "window_xy": "400,240"]
+        let compact = try scene()
+        #expect(compact.masks == [CGRect(x: -694, y: 100, width: canvas.width, height: 20)])
+        #expect(!compact.permits(["xy": "-400,110"]))
+        #expect(compact.permits(fields))
+        #expect(try scene(y: 0).masks == [])
+        #expect(try !scene(pid: host.pid + 1).permits(fields))
+        island.ignoresMouseEvents = false
+        #expect(try !scene().permits(fields))
+        island.ignoresMouseEvents = true
+        island.reviewing = true
+        #expect(try !scene().permits(fields))
+        island.reviewing = false
+        model.menuOpen = true
+        #expect(try !scene().permits(fields))
+    }
+
+    @Test func onlyVerifiedRecordingLayerIsExcludedFromWindowMask() throws {
+        let display = CGRect(x: -1200, y: 0, width: 1200, height: 900)
+        let level = Int(CGWindowLevelForKey(.mainMenuWindow))
+        let system = host.pid + 1
+        let indicator = row(42, display, pid: system, layer: level)
+        let toolbar = CGRect(x: -700, y: 220, width: 100, height: 50)
+        func scene(_ layers: [[String: Any]]) throws -> SkydiveWindowOverlay {
+            let windows = layers + [row(host.id, host.bounds, layer: 0)]
+            return try #require(
+                SkydiveWindowOverlay(
+                    host: host, windows: windows, focused: host.bounds,
+                    isRecordingOverlay: { $0 == system && $1 == display }))
+        }
+        #expect(try stack([indicator]).masks == nil)
+        #expect(try scene([indicator]).masks == [])
+        #expect(try scene([indicator, row(43, toolbar, pid: system, layer: level)]).masks == [toolbar])
+        #expect(try scene([indicator, row(44, display, pid: system + 1, layer: level)]).masks == nil)
+        #expect(try scene([row(45, display, pid: system, layer: level + 1)]).masks == nil)
     }
 
     @Test func focusedTitleAccessoryMasksOnlyTheObscuredRegion() throws {

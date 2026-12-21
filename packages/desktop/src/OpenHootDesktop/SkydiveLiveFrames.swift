@@ -401,6 +401,21 @@ package final class SkydiveLiveFrames {
 
             enum Change { case quiet, local, transition }
 
+            /// A fade can pause on a nearly uniform image, with just the
+            /// window chrome and pointer visible. Don't treat that pause as
+            /// a new usable scene. Sample the existing grid, never the screen.
+            var uniformInterior: Bool {
+                let middle = pixels.count / 2 + 4 * (Self.width / 2)
+                var outliers = 0
+                for i in stride(from: Self.width * 4 * 3, to: pixels.count - Self.width * 4 * 3, by: 4) {
+                    if (0..<3).contains(where: { abs(Int(pixels[i + $0]) - Int(pixels[middle + $0])) > 16 }) {
+                        outliers += 1
+                        if outliers > pixels.count / 200 { return false }
+                    }
+                }
+                return true
+            }
+
             func change(from previous: Self) -> Change {
                 let count = pixels.count / 4
                 var subtle = 0
@@ -656,7 +671,11 @@ package final class SkydiveLiveFrames {
                     $0.previousSample = nil
                     if status == .complete, let previous = $0.grid, let grid {
                         let change = grid.change(from: previous)
-                        sample.transitioning = change == .transition
+                        sample.transitioning =
+                            change == .transition
+                            || ($0.frame?.transitioning == true
+                                && $0.panelChangedAt.map { now - $0 < sampleInterval * 5 } == true
+                                && grid.uniformInterior)
                         if change != .quiet { $0.panelChangedAt = now }
                         if let last = $0.frame, last.capturedAt == $0.updated,
                             now - last.capturedAt <= sampleInterval * 2

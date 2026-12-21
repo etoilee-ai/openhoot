@@ -406,9 +406,11 @@ package struct SkydiveMCPCatalog: Sendable {
                     adapted[key]?["description"] =
                         "x,y string. Image pixels with frame_id, otherwise observed screen points."
                 }
+                adapted["window_xy"]?["description"] =
+                    "x,y in window points with window_id. After a preview, use only a current control's window point. Never copy image pixels."
                 let help =
                     name == "desktop_batch"
-                    ? "Required for preview pixels, top level only. Only mouse-click/mouse-move with xy and drag with from_xy/to_xy. Bounded checks and one final snapshot/find may follow all pointers. No paths or refs."
+                    ? "Required for preview pixels, top level only. Only mouse-click/mouse-move with xy and drag with from_xy/to_xy. Bounded checks and one final snapshot/find may follow all pointers. No paths, refs or window coordinates."
                     : "Required for preview points or paths. Use the latest frame ID and pixels from the image's top left, including margins."
                 adapted["frame_id"] = ["type": "string", "pattern": "^[0-9a-f]{12}$", "description": help]
                 hostSchema["properties"] = adapted

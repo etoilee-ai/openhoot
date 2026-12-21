@@ -209,6 +209,44 @@ final class SkydiveProgressTests: XCTestCase {
         XCTAssertNotNil(progress.refusal(click))
     }
 
+    @MainActor
+    func testNewForegroundCaptureReleasesOnlyLostActivationAndNeverRearmsIt() async {
+        let scope = SkydiveScreenContext(id: UUID(), app: "Editor")
+        let focus = SkydiveAction(target: "desktop_focus_window", arguments: Data(#"{"window_id":"w-42"}"#.utf8))
+        let screenshot = SkydiveAction(target: "desktop_screenshot")
+        let pointer = SkydiveAction(
+            target: "desktop_mouse_click", arguments: Data(#"{"xy":"20,30","frame_id":"123456abcdef"}"#.utf8))
+        let eye = SkydiveVision()
+        let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        let old = eye.record(png, id: "123456789abc", surface: scope.id)
+        var progress = SkydiveProgress()
+        XCTAssertNil(progress.refusal(focus))
+        _ = progress.record(focus, result: .uncertain("Timeout"), context: scope)
+        _ = progress.record(screenshot, result: .verified(#"{"frame_id":"123456abcdef"}"#), context: scope)
+        XCTAssertTrue(progress.readOnly)
+        for frame in [
+            old, eye.record(png, id: "123456abcdef", surface: UUID()),
+            eye.record(png, id: nil, surface: scope.id),
+            eye.record(png, id: "123456abcdef", surface: scope.id, evidenceOnly: true),
+        ] {
+            progress.observedWorkspace(frame, on: scope.id)
+            XCTAssertNotNil(progress.refusal(pointer))
+        }
+        let fresh = eye.record(png, id: "123456abcdef", surface: scope.id)
+        progress.observedWorkspace(fresh, on: scope.id)
+        XCTAssertFalse(progress.readOnly)
+        XCTAssertNotNil(progress.refusal(focus))
+        XCTAssertNil(progress.refusal(pointer))
+
+        for name in ["desktop_type", "desktop_press", "desktop_drag", "desktop_mouse_click"] {
+            var write = SkydiveProgress()
+            _ = write.record(.init(target: name), result: .uncertain("Timeout"), context: scope)
+            write.observedWorkspace(eye.record(png, id: "fedcba654321", surface: scope.id), on: scope.id)
+            XCTAssertTrue(write.readOnly, name)
+            XCTAssertNotNil(write.refusal(pointer), name)
+        }
+    }
+
     func testInterceptedClickRequiresFreshEvidenceAndDoesNotEndTheTask() {
         var progress = SkydiveProgress()
         let scope = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
@@ -456,6 +494,19 @@ final class SkydiveProgressTests: XCTestCase {
                 XCTAssertNotNil(progress.refusal(action))
             }
         }
+    }
+
+    func testMovingTargetNeverClearsPreviousDeliveryOnPreflightOrSuccess() {
+        var progress = SkydiveProgress()
+        let tap = SkydiveAction(target: "desktop_mouse_click", arguments: Data(#"{"xy":"60,90"}"#.utf8))
+        XCTAssertNil(progress.refusal(tap))
+        _ = progress.record(tap, result: .delivered("ok"), context: nil)
+        XCTAssertNil(progress.refusal(tap, movedTarget: true))
+        progress.rejectedBeforeDispatch()
+        XCTAssertNotNil(progress.refusal(tap))
+        XCTAssertNil(progress.refusal(tap, movedTarget: true))
+        _ = progress.record(tap, result: .delivered("ok"), context: nil)
+        XCTAssertNotNil(progress.refusal(tap))
     }
 
     func testGestureCanRecurAfterAnInterveningInputButNotAfterAReadOrRejectedProposal() {

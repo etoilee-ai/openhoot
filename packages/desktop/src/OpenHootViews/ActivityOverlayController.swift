@@ -6,8 +6,19 @@ import OpenHootPageRendering
 import OpenHootPresentation
 import SwiftUI
 
-package final class ActivityOverlayPanel: NSPanel {
+package final class ActivityOverlayPanel: NSPanel, SkydiveActivityPanel {
     var reviewing = false
+    weak var overlayModel: ActivityOverlayModel?
+
+    package var compactMaskHeight: CGFloat? {
+        guard let model = overlayModel, !model.open, !reviewing, ignoresMouseEvents, !isOpaque,
+            !isKeyWindow, !isMainWindow
+        else { return nil }
+        // Keep the capture mask stable as a second line of status text appears.
+        let geometry = model.geometry
+        let lines = 2 * NotchGeometry.glanceLine
+        return geometry.topInset + (geometry.hasNotch ? geometry.rowHeight + lines : max(geometry.rowHeight, lines))
+    }
     private var interactedWithDraft = false
     var containsDraft: ((CGPoint) -> Bool)?
     var onDraftFocus: ((Bool) -> Void)?
@@ -70,6 +81,7 @@ package final class ActivityOverlayController {
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
             defer: false)
         panel.isOpaque = false
+        panel.overlayModel = model
         panel.backgroundColor = .clear
         panel.hasShadow = false
         // Above the menu bar (level 24), so the island can draw over it and beside the notch.

@@ -19,6 +19,7 @@ final class SkydiveSignals {
     private var controls: String?
     private var page: String?
     private var visual: String?
+    private var idleView: (frame: Int, start: ContinuousClock.Instant, reported: Bool)?
     private var observedThrough = 0
     private var transition: Int?
     private(set) var memoryScope: String?
@@ -62,6 +63,7 @@ final class SkydiveSignals {
 
     private func clearView() {
         viewRevision = UUID()
+        idleView = nil
         eye.reset()
         reflection.invalidate()
         opening?.cancel()
@@ -76,6 +78,7 @@ final class SkydiveSignals {
     }
 
     func correct(_ text: String) {
+        idleView = nil
         eye.reset()
         instruction += 1
         transition = nil
@@ -99,6 +102,7 @@ final class SkydiveSignals {
     /// Input order describes dispatch, never causation. A delayed frame from
     /// before dispatch must not be reported as the result of this action.
     func sendingInput() {
+        idleView = nil
         eye.dispatched()
         hand += 1
         transition = nil
@@ -106,6 +110,23 @@ final class SkydiveSignals {
         controls = nil
         page = nil
         observed(through: Int(DispatchTime.now().uptimeNanoseconds / 1_000_000))
+    }
+
+    /// Surface the actual cost of a read-only stretch once, on an existing
+    /// decision. A question about the same pixels is not another live sample.
+    func observationPace(_ frame: SkydiveVision.Frame, now: ContinuousClock.Instant = .now) -> String? {
+        guard owner != nil, frame.surface == surface, !frame.evidenceOnly else { return nil }
+        guard let idleView else {
+            idleView = (frame.number, frame.received, false)
+            return nil
+        }
+        guard !idleView.reported, frame.number > idleView.frame else { return nil }
+        let interval = Int((now - idleView.start) / .milliseconds(1))
+        let age = Int((now - frame.received) / .milliseconds(1))
+        guard interval > 0, age >= 0 else { return nil }
+        self.idleView?.reported = true
+        return
+            "Read-only interval \(interval)ms across views #\(idleView.frame) to #\(frame.number). Latest view already \(age)ms old. No intervening input."
     }
 
     func tag(_ source: String, frame: Int? = nil) -> String {
@@ -130,7 +151,10 @@ final class SkydiveSignals {
             time > observedThrough, change.motionSinceFrameID == nil,
             let percent = change.changedPercent, percent >= 5
         else { return }
-        if percent >= 35 { transition = time }
+        if percent >= 35 {
+            transition = time
+            eye.sceneChanged(at: time)
+        }
         observedThrough = time
         visual =
             tag("eye")

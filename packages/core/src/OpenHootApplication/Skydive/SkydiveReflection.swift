@@ -95,8 +95,7 @@ final class SkydiveReflection {
     /// Keep observations local until an explicit progress signal calls for a check.
     func observe(_ text: String, frame: Int? = nil) {
         if let frame, let latestFrame, frame < latestFrame { return }
-        let fact = String(text.prefix(1200))
-            .replacing(#/[（(]\s*\d+\s*[,，]\s*\d+\s*[）)]/#, with: "")
+        let fact = SkydiveVision.withoutPositions(String(text.prefix(1200)))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fact.isEmpty else { return }
         latestFrame = frame

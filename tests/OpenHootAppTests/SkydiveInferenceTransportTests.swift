@@ -535,6 +535,79 @@ struct SkydiveInferenceTransportTests {
         await #expect(throws: SkydiveCodexIssue.isolation) { try await f.request(.main, command, actions: true) }
     }
 
+    @Test func subscriptionCollectsCompletedItemsOnceInOutputOrderAndPreservesUsage() async throws {
+        let f = Fixture()
+        defer { f.transport.close() }
+        let id = try await f.open(.main)
+        let wire = try #require(f.wires[.main])
+        let first: Object = [
+            "type": "function_call", "name": "desktop_launch", "namespace": "desktop",
+            "status": "completed", "call_id": "c1", "arguments": #"{"app":"Sample"}"#,
+        ]
+        let second: Object = [
+            "type": "function_call", "name": "desktop_press", "namespace": "desktop",
+            "status": "completed", "call_id": "c2", "arguments": #"{"combo":"Tab"}"#,
+        ]
+        for repeated in [false, true] {
+            let response: Object = [
+                "id": "r", "status": "completed", "output": repeated ? [first, second] : [],
+                "usage": ["total_tokens": 47],
+            ]
+            let events: [Object] = [
+                ["type": "response.created", "response": ["id": "r"]],
+                ["type": "response.output_item.done", "response_id": "r", "output_index": 1, "item": second],
+                ["type": "response.output_item.done", "response_id": "r", "output_index": 0, "item": first],
+                ["type": "response.completed", "response": response],
+            ]
+            wire.events = try events.map { try JSONSerialization.data(withJSONObject: $0) }
+            guard case .chunk = try await f.request(.main, .read(id)),
+                case .chunk(let bytes, true) = try await f.request(.main, .read(id))
+            else { throw VoiceServiceError.format }
+            let event = try #require(try JSONSerialization.jsonObject(with: bytes) as? Object)
+            #expect(event["type"] as? String == "response.completed")
+            let answer = try #require(event["response"] as? Object)
+            let output = try #require(answer["output"] as? [Object])
+            #expect(output.compactMap { $0["call_id"] as? String } == ["c1", "c2"])
+            #expect(output.first?["arguments"] as? String == first["arguments"] as? String)
+            #expect((answer["usage"] as? [String: Int])?["total_tokens"] == 47)
+            #expect(wire.events.isEmpty)
+        }
+    }
+
+    @Test func unfinishedOrMismatchedOutputsCannotSupplyAnAction() throws {
+        let start = Data(#"{"type":"response.created","response":{"id":"r"}}"#.utf8)
+        let done = Data(#"{"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}"#.utf8)
+        let item = Data(
+            #"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","status":"completed"}}"#
+                .utf8)
+        for rejected in [
+            [item, item],
+            [
+                item,
+                Data(#"{"type":"response.completed","response":{"id":"other","status":"completed","output":[]}}"#.utf8),
+            ],
+            [Data(#"{"type":"response.output_item.done","response_id":"other","output_index":0,"item":{}}"#.utf8)],
+            [Data(#"{"type":"response.output_item.done","output_index":1,"item":{"type":"message"}}"#.utf8), done],
+            [
+                Data(
+                    #"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","status":"incomplete"}}"#
+                        .utf8), done,
+            ],
+        ] {
+            var stream = SkydiveResponseOutput()
+            _ = try stream.receive(start)
+            #expect(throws: VoiceServiceError.format) {
+                for packet in rejected { _ = try stream.receive(packet) }
+            }
+        }
+        for terminal in ["response.failed", "response.cancelled", "response.incomplete", "error"] {
+            var stream = SkydiveResponseOutput()
+            for packet in [start, item, Data(#"{"type":"\#(terminal)"}"#.utf8), start, done] {
+                #expect(try stream.receive(packet) == packet)
+            }
+        }
+    }
+
     @Test func onlyLeadingObservationItemsAreForwardedBeforeTheTerminalEvent() async throws {
         let f = Fixture()
         defer { f.transport.close() }

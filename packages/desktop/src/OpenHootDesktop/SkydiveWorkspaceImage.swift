@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import ImageIO
 import OpenHootContracts
@@ -280,6 +281,25 @@ enum SkydiveWorkspaceImage {
         return (cropped, visible)
     }
 
+    /// Round outwards and pad in the bitmap's own bottom-left pixel grid.
+    /// Input validation must exclude exactly the pixels masked by redraw.
+    nonisolated static func nativeMask(_ box: CGRect, bounds: CGRect, content: CGRect) -> CGRect {
+        let sx = content.width / bounds.width
+        let sy = content.height / bounds.height
+        let rect = CGRect(
+            x: content.minX + (box.minX - bounds.minX) * sx,
+            y: content.minY + (bounds.maxY - box.maxY) * sy,
+            width: box.width * sx, height: box.height * sy)
+        return rect.integral.insetBy(dx: -2, dy: -2).intersection(content)
+    }
+
+    // Coalesce small shade differences before dropping a whole size tier.
+    // Each channel moves by at most 4/255. Black masks and white stay exact.
+    nonisolated private static let receiptShades: [UInt8] = (0...255).map { value in
+        let level = (value * 31 + 127) / 255
+        return UInt8((level * 255 + 15) / 31)
+    }
+
     nonisolated private static func redraw(
         _ cropped: CGImage, bounds: CGRect, explicit: Bool, masks: [CGRect]? = nil, previous: ReceiptSize? = nil
     ) -> Preview? {
@@ -312,20 +332,29 @@ enum SkydiveWorkspaceImage {
             // The single-window stream never includes other windows. Also
             // conceal the pixels underneath them, in bottom-left bitmap space.
             if let masks, !masks.isEmpty {
-                let area = scale.content
-                let sx = area.width / bounds.width
-                let sy = area.height / bounds.height
                 bitmap.setFillColor(CGColor(gray: 0, alpha: 1))
                 for box in masks {
-                    let rect = CGRect(
-                        x: area.minX + (box.minX - bounds.minX) * sx,
-                        y: area.minY + (bounds.maxY - box.maxY) * sy,
-                        width: box.width * sx, height: box.height * sy)
-                    bitmap.fill(rect.integral.insetBy(dx: -2, dy: -2).intersection(area))
+                    bitmap.fill(nativeMask(box, bounds: bounds, content: scale.content))
+                }
+            }
+            var options: CFDictionary?
+            if !explicit, max(w, h) > 512, w * h * 3 > limit, let bytes = bitmap.data {
+                // The same lookup applies to every byte of this opaque RGBX
+                // bitmap. Fixed PNG filtering avoids scanning each row five times.
+                var source = vImage_Buffer(
+                    data: bytes, height: vImagePixelCount(h), width: vImagePixelCount(w * 4),
+                    rowBytes: bitmap.bytesPerRow)
+                var destination = source
+                if vImageTableLookUp_Planar8(&source, &destination, receiptShades, vImage_Flags(kvImageNoFlags))
+                    == kvImageNoError
+                {
+                    options =
+                        [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGCompressionFilter: IMAGEIO_PNG_FILTER_NONE]]
+                        as CFDictionary
                 }
             }
             guard let preview = bitmap.makeImage() else { return nil }
-            CGImageDestinationAddImage(writer, preview, nil)
+            CGImageDestinationAddImage(writer, preview, options)
             if CGImageDestinationFinalize(writer), output.length <= limit {
                 let area = scale.content
                 return Preview(

@@ -116,6 +116,25 @@ enum SkydiveToolDiagnostic {
 
     static func reason(_ code: String) -> String? {
         switch code {
+        case "PREVIEW_NO_REGION":
+            L10n.text(
+                "无法确定可共享的文档区域，可改用控件信息。",
+                "No shareable document area could be verified. Controls may still be available.")
+        case "PREVIEW_NATIVE_OFF":
+            L10n.text("未开启原生窗口共享，仍可读取控件。", "Native window sharing is off. Controls may still be available.")
+        case "PREVIEW_COVERED":
+            L10n.text("原生窗口被遮挡，无法提供预览。", "An overlay prevented a native window preview.")
+        case "PREVIEW_NOT_READY":
+            L10n.text("暂时无法核实原生窗口的最新画面。", "A current native window frame could not be verified.")
+        case "PREVIEW_BOUNDS":
+            L10n.text(
+                "无法核实窗口的位置或大小，之前的坐标已失效。",
+                "The window position or size could not be verified. Previous coordinates are stale.")
+        case "PREVIEW_FOREGROUND":
+            L10n.text(
+                "截屏时前台窗口或焦点发生变化，未共享图像。", "The foreground window or focus changed during capture. No image was shared.")
+        case "PREVIEW_CHANGED":
+            L10n.text("文档或可见区域发生变化，未共享图像。", "The document or its visible area changed. No image was shared.")
         case "WEB_STALE": L10n.text("网页或控件已改变。", "The page or control changed.")
         case "WEB_TARGET": L10n.text("该网页控件不支持这项操作。", "Unsupported action for this page control.")
         case "WEB_OCCLUDED": L10n.text("目标已移动或被遮挡。", "The page control moved or was covered.")

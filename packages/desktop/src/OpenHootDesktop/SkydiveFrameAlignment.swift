@@ -6,12 +6,32 @@ import OpenHootContracts
 /// Estimate translation on the shared workspace only. Require both broad agreement
 /// after alignment and an independently consistent center to reject new panels.
 enum SkydiveFrameAlignment {
+    static func stationaryTargets(
+        _ png: Data, pixels: [Int], bounds: CGRect, current: CGImage, points: [CGPoint],
+        masks: [CGRect], sharedPixels: [Int], motionTarget: CGPoint? = nil
+    ) async -> Bool {
+        guard (1...2).contains(points.count) else { return false }
+        @Sendable func matched(_ point: CGPoint) async -> Bool {
+            await stationaryLabel(
+                png, pixels: pixels, bounds: bounds, current: current,
+                at: point, masks: masks, sharedPixels: sharedPixels, allowMotion: motionTarget == point)
+        }
+        if points.count == 1 { return await matched(points[0]) }
+        async let start = matched(points[0])
+        async let end = matched(points[1])
+        let both = await (start, end)
+        return both.0 && both.1
+    }
+
     /// A control can pulse at the same point. Compare only the visible patch
     /// centered on the requested click. Never search for a nearby match.
     @concurrent static func stationaryLabel(
-        _ png: Data, pixels: [Int], bounds: CGRect, current: CGImage, at point: CGPoint, masks: [CGRect] = []
+        _ png: Data, pixels: [Int], bounds: CGRect, current: CGImage, at point: CGPoint, masks: [CGRect] = [],
+        sharedPixels: [Int]? = nil, allowMotion: Bool = false
     ) async -> Bool {
-        guard !Task.isCancelled, pixels.count == 4, bounds.contains(point),
+        let shared = sharedPixels ?? pixels
+        guard !Task.isCancelled, pixels.count == 4, shared.count == 4,
+            shared[2] > 0, shared[3] > 0, bounds.contains(point),
             let source = CGImageSourceCreateWithData(png as CFData, nil),
             let old = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { return false }
@@ -21,15 +41,24 @@ enum SkydiveFrameAlignment {
         let center = CGPoint(x: (point.x - bounds.minX) * sx, y: (point.y - bounds.minY) * sy)
         let patch = CGRect(x: center.x - 24 * sx, y: center.y - 16 * sy, width: 48 * sx, height: 32 * sy).integral
         let full = CGRect(origin: .zero, size: area.size)
-        // Expand occlusion masks in the same pixel grid as the published preview.
+        // A two-pixel margin on the compact image can hide more of the
+        // workspace than the same margin on our detailed local reference.
+        let published = CGRect(x: 0, y: 0, width: shared[2], height: shared[3])
         func visible(_ region: CGRect) -> Bool {
-            full.contains(region)
-                && !masks.contains { mask in
-                    let rect = CGRect(
-                        x: (mask.minX - bounds.minX) * sx, y: (mask.minY - bounds.minY) * sy,
-                        width: mask.width * sx, height: mask.height * sy)
-                    return rect.integral.insetBy(dx: -2, dy: -2).intersects(region)
+            guard full.contains(region) else { return false }
+            guard !masks.isEmpty else { return true }
+            func unobscured(in grid: CGRect) -> Bool {
+                let x = grid.width / full.width
+                let y = grid.height / full.height
+                let sample = CGRect(
+                    x: region.minX * x, y: (full.height - region.maxY) * y,
+                    width: region.width * x, height: region.height * y
+                ).integral
+                return !masks.contains {
+                    SkydiveWorkspaceImage.nativeMask($0, bounds: bounds, content: grid).intersects(sample)
                 }
+            }
+            return unobscured(in: full) && (published == full || unobscured(in: published))
         }
         guard patch.width >= 12, patch.height >= 10, patch.width <= 128, patch.height <= 128
         else { return false }
@@ -52,23 +81,39 @@ enum SkydiveFrameAlignment {
             return ok ? pixels : nil
         }
         // Quartz draws from the lower left. Both grids must be sampled at
-        // exactly the published scale, even on a Retina display.
-        func samples(_ region: CGRect) -> ([UInt8], [UInt8])? {
+        // exactly the reference scale, even on a Retina display.
+        func samples(_ region: CGRect, size: CGSize? = nil) -> ([UInt8], [UInt8])? {
+            let size = size ?? region.size
+            let scale = CGAffineTransform(scaleX: size.width / region.width, y: size.height / region.height)
+            let rect = full.offsetBy(dx: -region.minX, dy: region.maxY - full.height)
             guard visible(region),
                 let original = old.cropping(to: region.offsetBy(dx: area.minX, dy: area.minY)),
-                let before = render(original, CGRect(origin: .zero, size: region.size), size: region.size),
-                let after = render(
-                    current, full.offsetBy(dx: -region.minX, dy: region.maxY - full.height), size: region.size)
+                let before = render(original, CGRect(origin: .zero, size: size), size: size),
+                let after = render(current, rect.applying(scale), size: size)
             else { return nil }
             return (before, after)
         }
         guard let (before, after) = samples(patch) else { return false }
+        // An icon may have a low-contrast center and animated surroundings.
+        // Only expand the comparison when the click patch itself is stable.
+        // Sample all four sides in one pass, inside the same masking boundary.
+        func anchoredIcon() -> Bool {
+            let outer = patch.insetBy(dx: -patch.width, dy: -patch.height)
+            guard !Task.isCancelled, let (a, b) = samples(outer) else { return false }
+            if stationaryIcon(a, b, width: w * 3, height: h * 3) { return true }
+            // Only a hover or the destination of a single drag can follow
+            // local motion. A click and a drag origin still need fixed detail.
+            guard allowMotion, let (first, second) = samples(outer, size: CGSize(width: width, height: height)),
+                detailedCenter(first), detailedCenter(second)
+            else { return false }
+            return littleChange(first, second) || matches(first, second, local: true)
+        }
         var horizontal = 0
         var vertical = 0
         for i in 0..<(w * h) {
             let p = i * 4
             for c in p..<(p + 3) where abs(Int(before[c]) - Int(after[c])) > 28 {
-                return centeredDetail(before, after, width: w, height: h)
+                return centeredDetail(before, after, width: w, height: h) || anchoredIcon()
             }
             let x = i % w
             let y = i / w
@@ -89,13 +134,89 @@ enum SkydiveFrameAlignment {
             for c in 0..<3
             where abs(Int(before[i + c]) - Int(before[seed + c])) > fillTolerance
                 || abs(Int(after[i + c]) - Int(after[seed + c])) > fillTolerance
-            { return false }
+            { return anchoredIcon() }
         }
         let band = patch.insetBy(dx: -4 * patch.width, dy: -1.5 * patch.height).integral.intersection(full)
         guard !Task.isCancelled, let (a, b) = samples(band) else { return false }
         return stationaryRow(
             a, b, width: Int(band.width), height: Int(band.height),
             x: Int(center.x - band.minX), y: Int(center.y - band.minY))
+    }
+
+    /// Look for registered detail surrounding the point, never the closest
+    /// matching object. Small highlights outside the center can flicker.
+    /// Require an unchanged center and aligned edges on every side.
+    private static func stationaryIcon(_ a: [UInt8], _ b: [UInt8], width: Int, height: Int) -> Bool {
+        func agrees(_ i: Int) -> Bool {
+            for c in i..<(i + 3) where abs(Int(a[c]) - Int(b[c])) > 28 { return false }
+            return true
+        }
+        var changed = 0
+        let w = width / 3
+        let h = height / 3
+        var low = 255
+        var high = 0
+        for y in h..<(2 * h) {
+            for x in w..<(2 * w) {
+                let i = 4 * (y * width + x)
+                if !agrees(i) {
+                    changed += 1
+                    if changed * 20 > w * h || (abs(x - width / 2) <= 2 && abs(y - height / 2) <= 2) {
+                        return false
+                    }
+                } else {
+                    low = min(low, Int(a[i + 1]))
+                    high = max(high, Int(a[i + 1]))
+                }
+            }
+        }
+        guard high - low >= 48 else { return false }
+        // A stable object can have a single straight line at its center.
+        // Require two-dimensional detail within the larger unchanged patch.
+        if changed == 0 {
+            var xEdges = 0
+            var yEdges = 0
+            for p in 0..<(width * height) {
+                let i = p * 4
+                guard agrees(i) else { break }
+                if p % width != 0, abs(Int(a[i + 1]) - Int(a[i - 3])) >= 48 { xEdges += 1 }
+                if p >= width, abs(Int(a[i + 1]) - Int(a[i + 1 - width * 4])) >= 48 { yEdges += 1 }
+                if p == width * height - 1, min(xEdges, yEdges) >= 8 { return true }
+            }
+        }
+        // Follow rays from the center. The first strong edge in either
+        // sample must be at the same offset, with the same polarity.
+        var votes = 0
+        var rays = 0
+        func anchored(step: Int, across: Int, extent: Int, span: Int) -> Bool {
+            var matches = 0
+            for line in -span...span {
+                var i = 4 * (height / 2 * width + width / 2) + line * across
+                for _ in 1..<extent {
+                    let j = i + step
+                    let da = Int(a[j + 1]) - Int(a[i + 1])
+                    let db = Int(b[j + 1]) - Int(b[i + 1])
+                    if max(abs(da), abs(db)) >= 48 {
+                        if min(abs(da), abs(db)) >= 36, da.signum() == db.signum(), agrees(i), agrees(j) {
+                            matches += 1
+                        }
+                        break
+                    }
+                    i = j
+                }
+            }
+            let count = 2 * span + 1
+            rays += count
+            votes += matches
+            return matches >= 4 && matches * 4 >= count
+        }
+        let row = width * 4
+        for sign in [-1, 1] {
+            guard anchored(step: 4 * sign, across: row, extent: width / 2, span: h / 3),
+                anchored(step: row * sign, across: 4, extent: height / 2, span: w / 3)
+            else { return false }
+        }
+        return votes * 2 > rays
     }
 
     private static let fillTolerance = 10
@@ -286,6 +407,19 @@ enum SkydiveFrameAlignment {
         littleChange(before, after) || matches(before, after)
     }
 
+    private static func detailedCenter(_ grid: [UInt8]) -> Bool {
+        var horizontal = 0
+        var vertical = 0
+        for y in height / 3..<(height * 2 / 3) {
+            for x in width / 3..<(width * 2 / 3) {
+                let i = (y * width + x) * 4 + 1
+                if abs(Int(grid[i]) - Int(grid[i - 4])) >= 32 { horizontal += 1 }
+                if abs(Int(grid[i]) - Int(grid[i - 4 * width])) >= 32 { vertical += 1 }
+            }
+        }
+        return min(horizontal, vertical) >= 8
+    }
+
     private static func littleChange(_ before: [UInt8], _ after: [UInt8]) -> Bool {
         // Fine motion distributed across many tiles can change most hashes.
         // Admit it only if both the center and the whole grid remain close.
@@ -441,11 +575,11 @@ enum SkydiveFrameAlignment {
         return (changed, center)
     }
 
-    private static func matches(_ old: [UInt8], _ new: [UInt8]) -> Bool {
-        // Search within a fifth of the viewport. Select a shift on a sparse grid,
+    private static func matches(_ old: [UInt8], _ new: [UInt8], local: Bool = false) -> Bool {
+        // Search within a fifth of the viewport or a twelfth of a local patch. Select a shift on a sparse grid,
         // then test the entire overlap, including pixels outside the search grid.
-        let dx = width / 5
-        let dy = height / 5
+        let dx = width / (local ? 12 : 5)
+        let dy = height / (local ? 12 : 5)
         func agrees(_ i: Int, _ offset: Int) -> Bool {
             let a = i * 4
             let b = (i + offset) * 4
@@ -469,7 +603,13 @@ enum SkydiveFrameAlignment {
                 if n > best.count { best = (x, y, n) }
             }
         }
-        guard best.count * 5 >= samples.count * 4, best.count - stationary >= samples.count / 12 else { return false }
+        // A small translation can fix most of the mismatches on a detailed
+        // target without changing a twelfth of the entire patch. Still require
+        // a clear gain and strong agreement throughout the full overlap.
+        let gain = best.count - stationary
+        let localized =
+            local && gain >= 12 && gain * 3 >= samples.count - stationary && best.count * 10 >= samples.count * 9
+        guard best.count * 5 >= samples.count * 4, gain >= samples.count / 12 || localized else { return false }
         var disagreements = 0
         var central = 0
         for y in max(0, -best.y)..<min(height, height - best.y) {

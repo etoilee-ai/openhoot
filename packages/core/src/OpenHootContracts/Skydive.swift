@@ -50,6 +50,10 @@ package enum SkydiveNotice: String, Sendable {
     case stopped = "Stopped. Still listening."
     case following = "Following along in this window. Say “stop” to finish."
     case usageLimit = "ChatGPT plan usage limit reached. Check usage or wait for the limit to reset."
+    case codexSignIn = "Sign in to ChatGPT in Skydive settings."
+    case modelUnavailable = "The selected model or reasoning effort is unavailable."
+    case invalidResponse = "Couldn’t validate the model response or tool call."
+    case requestRejected = "The provider rejected this request. Check model and tool support."
     case codexUnavailable = "ChatGPT is unavailable. Check your connection."
     case routerCredits = "OpenRouter declined the request. Check account credits and key spending limits."
     case routerRateLimit = "OpenRouter is rate limiting requests. Try again shortly."
@@ -109,7 +113,18 @@ package enum SkydiveRequest: Codable, Sendable {
 
 package enum SkydiveCodexIssue: String, Error, Sendable, Codable {
     case installation, signIn, model, isolation, connection, usageLimit
-    case routerCredits, routerRateLimit, routerKey
+    case routerCredits, routerRateLimit, routerKey, invalidResponse, rejected
+
+    /// Preserve the stage that failed without revealing raw provider messages.
+    package var turnFailure: SkydiveNotice {
+        switch self {
+        case .installation, .signIn: .codexSignIn
+        case .model: .modelUnavailable
+        case .isolation, .invalidResponse: .invalidResponse
+        case .rejected: .requestRejected
+        default: failureNotice ?? .codexUnavailable
+        }
+    }
 
     /// A different action or another call on the same account cannot fix these failures.
     package var failureNotice: SkydiveNotice? {
@@ -480,6 +495,9 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     package var anticipateMotion: Bool?
     /// The last input before a model decision may return a local equality check.
     package var checkInsertion: Bool?
+    /// A spoken app name can only activate a uniquely resolved installation.
+    /// This is a host constraint, never a model or MCP argument.
+    package var exactLaunchOnly: Bool?
     package var canUsePreviewOnly: Bool {
         target == "desktop_snapshot" && arguments == Data("{}".utf8) && prefersWorkspace == true
             && expectedSurface != nil && frameID == nil && planID == nil && planWait == nil && continuousID == nil
@@ -555,7 +573,16 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         case .verified, .delivered: return true
         case .retryableObservation(let reason):
             guard !focusChanged, focusID == nil else { return false }
-            if target == "desktop_mouse_click" || target == "desktop_mouse_move" { return result == .displacedPointer }
+            if result == .displacedPointer {
+                if target == "desktop_mouse_click" || target == "desktop_mouse_move" { return true }
+                // Both endpoints must belong to the same image. A replacement
+                // is evidence for a new decision, never permission to replay.
+                guard target == "desktop_drag", let frameID, SkydiveActionPreview.validID(frameID),
+                    let arguments, let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
+                else { return false }
+                return fields["from_xy"] is String && fields["to_xy"] is String
+                    && Set(fields.keys).isSubset(of: ["from_xy", "to_xy", "duration", "drop_delay"])
+            }
             return target == "desktop_press" && frameID == nil && result.keyFocusRefused
                 && !reason.hasPrefix("KEY_TARGET_CHANGED ")
         default: return false

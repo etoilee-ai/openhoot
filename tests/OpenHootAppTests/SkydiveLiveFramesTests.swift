@@ -286,6 +286,87 @@ struct SkydiveLiveFramesTests {
         #expect(!output.accepts(read, nativePreview: true, now: next + .milliseconds(50)))
     }
 
+    @Test @MainActor func sceneRepaintsKeepTheFirstDeadlineAndReportOnlyTheLatestFrameOnce() async throws {
+        let tick = SkydiveLiveFrames.sampleInterval
+        let first = ContinuousClock.now - tick * 10
+        let context = UUID()
+        var reads = [ContinuousClock.Instant]()
+        var reports = [Int]()
+        let scene = SkydiveLiveObserver.SceneObservation(
+            after: "anchor",
+            report: { id, time, png in
+                #expect(id == context && png == Data([7]))
+                reports.append(time)
+            },
+            read: { time in
+                reads.append(time)
+                return (context, Int((time - first) / tick), Data([7]))
+            })
+        scene.offer(first)
+        let timer = try #require(scene.task)
+        for index in 1...7 { scene.offer(first + tick * index) }
+        #expect(scene.task == timer && scene.deadline == first + tick * 2)
+        await timer.value
+        #expect(reads == [first + tick * 7] && reports == [7])
+        scene.offer(first + tick * 8)
+        #expect(!scene.pending && scene.task == nil)
+    }
+
+    @Test @MainActor func sceneChangeDuringAuthorizationSupersedesOrCancelsTheRead() async throws {
+        for discarded in [false, true] {
+            let first = ContinuousClock.now - .seconds(1)
+            let began = AsyncStream<Void>.makeStream()
+            let resume = AsyncStream<Void>.makeStream()
+            var reports = [Int]()
+            var reads = [ContinuousClock.Instant]()
+            let scene = SkydiveLiveObserver.SceneObservation(
+                after: "anchor", report: { _, time, _ in reports.append(time) },
+                read: { time in
+                    reads.append(time)
+                    if time == first {
+                        began.continuation.finish()
+                        for await _ in resume.stream {}
+                    }
+                    return (UUID(), time == first ? 1 : 2, Data([1]))
+                })
+            scene.offer(first)
+            let worker = try #require(scene.task)
+            for await _ in began.stream {}
+            scene.offer(first + .milliseconds(100))
+            scene.offer(first + .milliseconds(200))
+            if discarded { scene.discard() }
+            resume.continuation.finish()
+            await worker.value
+            if discarded {
+                #expect(reports.isEmpty && reads == [first])
+                #expect(scene.deadline == nil && scene.task == nil)
+            } else {
+                #expect(reports == [2] && reads == [first, first + .milliseconds(200)])
+            }
+        }
+    }
+
+    @Test @MainActor func aMissedSceneWaitsForNewEvidenceWithoutRestartingTheDelay() async throws {
+        let first = ContinuousClock.now - .seconds(1)
+        var reports = [Int]()
+        let scene = SkydiveLiveObserver.SceneObservation(
+            after: "anchor", report: { _, time, _ in reports.append(time) },
+            read: { time in
+                guard time > first else { return nil }
+                return (UUID(), 2, Data([2]))
+            })
+        scene.offer(first)
+        let due = try #require(scene.deadline)
+        await scene.task?.value
+        #expect(scene.pending && reports.isEmpty)
+        scene.offer(first)
+        #expect(scene.task == nil)
+        scene.offer(first + .milliseconds(300))
+        #expect(scene.deadline == due)
+        await scene.task?.value
+        #expect(reports == [2])
+    }
+
     @Test @MainActor func changesWhileBusyWakeOneReadOfTheLatestFrameAndResetCancelsIt() async throws {
         let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
         let output = SkydiveLiveFrames.Output(window: window)
@@ -556,6 +637,23 @@ struct SkydiveLiveFramesTests {
         let when = quiet + tick
         output.receive(status: .complete, pixels: pixels, now: when)
         #expect(output.latest(now: when, updatedAfter: quiet, for: .click)?.transitioning == false)
+    }
+
+    @Test func emptyFramesDuringAFadeWaitBrieflyButAPlainWindowStillSettles() throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer(width: 64, height: 36)
+        let tick = SkydiveLiveFrames.sampleInterval
+        let start = ContinuousClock.now
+        try fill(pixels, with: 140)
+        output.receive(status: .complete, pixels: pixels, now: start)
+        #expect(output.latest(now: start)?.transitioning == false)
+        try fill(pixels, with: 0)
+        for n in 1...6 {
+            let when = start + tick * n
+            output.receive(status: .complete, pixels: pixels, now: when)
+            #expect(output.latest(now: when)?.transitioning == (n < 6))
+        }
     }
 
     @Test func clickFeedbackSeparatesAViewTransitionFromALocalAnimation() throws {

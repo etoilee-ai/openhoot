@@ -223,6 +223,11 @@ extension SkydiveResponsesAgent {
             do {
                 try await send(body, lane, connection)
                 let response = try await read(lane, stream, preview, report, onRead, delta)
+                if lane == .main, !warm, !response.superseded, corrections.isEmpty,
+                    response.calls.isEmpty, response.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    throw SkydiveCodexIssue.invalidResponse
+                }
                 completed = response
                 return response
             } catch WireFailure.tier
@@ -338,7 +343,7 @@ extension SkydiveResponsesAgent {
                 }
                 end = value
             case "error", "response.failed":
-                let issue = (event["error"] ?? response["error"]) as? Object ?? [:]
+                let issue = event["error"] as? Object ?? response["error"] as? Object ?? event
                 let code = issue["code"] as? String
                 if code == SkydiveResponsesAPI.usageLimit { throw SkydiveCodexIssue.usageLimit }
                 if stream.id == nil && emitted.isEmpty {
@@ -352,7 +357,19 @@ extension SkydiveResponsesAgent {
                         throw WireFailure.search
                     }
                 }
+                if ["invalid_token", "token_expired", "invalid_grant"].contains(code ?? "")
+                    || event["status"] as? Int == 401
+                {
+                    throw SkydiveCodexIssue.signIn
+                }
                 if code == "model_not_found" || issue["param"] as? String == "model" { throw SkydiveCodexIssue.model }
+                if issue["type"] as? String == "invalid_request_error"
+                    || ["invalid_function_parameters", "subscription_sharing_unsupported_capability"].contains(
+                        code ?? "")
+                    || event["status"] as? Int == 403
+                {
+                    throw SkydiveCodexIssue.rejected
+                }
                 throw SkydiveCodexIssue.connection
             case "response.cancelled": throw SkydiveCodexIssue.connection
             default: continue

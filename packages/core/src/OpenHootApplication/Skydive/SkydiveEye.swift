@@ -10,6 +10,7 @@ final class SkydiveEye {
     private var anchor: String?
     private var captured = 0
     private var reading: Task<Void, Never>?
+    private var watching: Int?
     private var change: Task<Void, Never>?
     struct Note {
         let text: String
@@ -23,7 +24,7 @@ final class SkydiveEye {
         }
 
         private static func withoutPositions(_ text: String) -> String {
-            text.replacing(#/[（(]\s*\d+\s*[,，]\s*\d+\s*[）)]/#, with: "")
+            SkydiveVision.withoutPositions(text)
         }
 
         static func hasEvidence(_ raw: String, comparedWith prior: String?) -> Bool {
@@ -52,6 +53,7 @@ final class SkydiveEye {
 
     private func cancelReads() {
         anchor = nil
+        watching = nil
         reading?.cancel()
         reading = nil
         change?.cancel()
@@ -98,10 +100,18 @@ final class SkydiveEye {
 
     func finishInventory() async { await reading?.value }
 
+    /// Only a pending post-input survey can be retired by a scene change.
+    /// The caller owns the refresh and never repeats the input.
+    func sceneChanged(at time: Int) {
+        guard let watching, time > watching else { return }
+        self.watching = nil
+        reading?.cancel()
+    }
+
     /// Let the next decision start as soon as complete, usable rows arrive.
     /// Keep decoding the rest of the same response on the single visual lane.
     func survey(
-        frame: SkydiveVision.Frame, tag: @escaping @MainActor () -> String, vision: SkydiveVision,
+        frame: SkydiveVision.Frame, watching: Int? = nil, tag: @escaping @MainActor () -> String, vision: SkydiveVision,
         read: @escaping @MainActor (@escaping Partial) async throws -> Report
     ) async throws -> Report {
         let (first, sink) = AsyncThrowingStream<Report, Error>.makeStream()
@@ -146,6 +156,8 @@ final class SkydiveEye {
             }
         }
         reading = task
+        self.watching = watching
+        defer { if self.watching == watching { self.watching = nil } }
         return try await withTaskCancellationHandler {
             for try await result in first { return result }
             try Task.checkCancellation()

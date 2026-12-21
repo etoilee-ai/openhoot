@@ -6,16 +6,10 @@ import OpenHootContracts
 @MainActor
 final class SkydiveActionRoute {
     typealias Receipt = (text: String, frame: Int?, failed: Bool)
-    private struct Obstacle {
-        let target: SkydiveVision.Binding
-        let layout: Int?
-        func matches(_ other: SkydiveVision.Binding, layout: Int?) -> Bool {
-            self.layout == layout && target.label == other.label
-                && hypot(target.position.x - other.position.x, target.position.y - other.position.y) <= 0.025
-        }
-    }
-
-    private var obstacles = [Obstacle]()
+    // A relocation spends the original authorization. Block that track on
+    // its replacement view only. A fresh observation can justify a new
+    // decision even when the layout and labels have not changed.
+    private var blocked: (identity: UUID, through: Int)?
     private var revision: UUID?
     private var instruction = 0
     private var verifiedView: (frame: Int, displaced: Bool)?
@@ -40,9 +34,10 @@ final class SkydiveActionRoute {
         if self.revision != revision || self.instruction != instruction {
             self.instruction = instruction
             self.revision = revision
-            obstacles.removeAll()
+            blocked = nil
         }
         var pending = [String]()
+        var existingDestination = false
         var arguments = data
         if let conditions = fields.removeValue(forKey: "then_visible") {
             guard next == .none, let labels = conditions as? [String], (1...4).contains(labels.count),
@@ -60,6 +55,17 @@ final class SkydiveActionRoute {
             if vision.contains(label: labels[0], surface: surface) == nil {
                 await signals?.eye.finishInventory()
             }
+            // The first click is unconditional. If a continuation already
+            // exists it cannot qualify as a newly appearing destination.
+            // Return fresh evidence from the first click without asking for
+            // the same click a second time.
+            if let id = fields["point_id"] as? String, let target = vision.binding(pointID: id, surface: surface),
+                current(), !labels.contains(target.label),
+                labels.contains(where: { vision.contains(label: $0, surface: surface) == true })
+            {
+                existingDestination = true
+                pending.removeAll()
+            }
         }
         var call = key
         var sent = 0
@@ -75,8 +81,8 @@ final class SkydiveActionRoute {
             } else {
                 target = nil
             }
-            let layout = vision.layoutSignature(on: surface)
-            if let target, current(), obstacles.contains(where: { $0.matches(target, layout: layout) }) {
+            if let target, let blocked, target.identity == blocked.identity, target.frame <= blocked.through, current()
+            {
                 status("[reassess] Same obstacle. Change the approach.")
                 return (
                     "Not executed. Same preflight obstacle on this target. Change method or resolve the obstruction. No effect to verify.",
@@ -115,8 +121,7 @@ final class SkydiveActionRoute {
                     rebound = true
                     continue
                 }
-                obstacles.append(.init(target: target, layout: layout))
-                if obstacles.count > 16 { obstacles.removeFirst() }
+                blocked = (target.identity, rebound ? view.frame : target.frame)
                 status("[reassess] Input was not sent. Checking the target again.")
                 if rebound {
                     signals?.reflection.challenge(
@@ -127,9 +132,13 @@ final class SkydiveActionRoute {
             }
             if !result.failed {
                 sent += 1
-                obstacles.removeAll()
+                blocked = nil
             }
             guard let label = pending.first else {
+                if existingDestination, !result.failed {
+                    result.text +=
+                        "\nOnly the initial click was dispatched. An existing control cannot satisfy then_visible. Reassess the current view."
+                }
                 if sent > 1 || (sent > 0 && result.failed) {
                     result.text = "Route dispatched \(sent) inputs. Do not replay them. Last receipt:\n" + result.text
                     status(
