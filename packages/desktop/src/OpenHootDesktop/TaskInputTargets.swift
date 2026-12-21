@@ -29,8 +29,24 @@ package struct CaptureOrigin: Sendable, Equatable {
     }
 
     @MainActor
-    static func capture(pid: pid_t?, secure: Bool, read: @escaping WindowPasteTarget.Read) -> Self {
-        let field = TextInsertion.FocusedField(pid: pid, secure: secure, capture: read)
+    static func capture(
+        pid: pid_t?, secure: Bool, read: @Sendable (AXUIElement, [String], Float) -> [AnyObject]?
+    ) -> Self {
+        // Keep the original shortcut-time query for Voice Assistant. A missing control
+        // remains unknown even if an editor gains focus during recognition.
+        let field = TextInsertion.FocusedField(
+            pid: pid, secure: secure,
+            initial: { pid in
+                let app = AXUIElementCreateApplication(pid)
+                guard let value = read(app, [kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute], 0.03)?.first,
+                    CFGetTypeID(value) == AXUIElementGetTypeID()
+                else { return nil }
+                let element = value as! AXUIElement
+                var owner: pid_t = 0
+                guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { return nil }
+                AXUIElementSetMessagingTimeout(element, AppElements.messagingTimeout)
+                return element
+            })
         return Self(
             pid: pid,
             field: Task.detached {

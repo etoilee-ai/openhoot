@@ -15,13 +15,18 @@ package enum TextPasteboard {
             pasteboard.clearContents()
             return pasteboard.setString(text, forType: .string)
         }
+        guard let item = concealedItem(text) else { return false }
+        _ = pasteboard.prepareForNewContents(with: .currentHostOnly)
+        return pasteboard.writeObjects([item])
+    }
+
+    static func concealedItem(_ text: String) -> NSPasteboardItem? {
         let item = NSPasteboardItem()
         guard item.setString(text, forType: .string),
             item.setData(Data(), forType: concealedType),
             item.setData(Data(), forType: transientType)
-        else { return false }
-        _ = pasteboard.prepareForNewContents(with: .currentHostOnly)
-        return pasteboard.writeObjects([item])
+        else { return nil }
+        return item
     }
 
     package static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")

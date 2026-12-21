@@ -3,9 +3,8 @@ import Observation
 
 /// Every dictation that was typed in or copied, kept on this Mac only for 30 days (owner
 /// 2026-12-02): 语音记录 lists it beside the spoken tasks, each
-/// with a copy button. Text said at a password field or under secure input, only copied, is never
-/// kept. Saving is the App's: this
-/// type only says what to save.
+/// with a copy button. The app excludes private dictation even if it was pasted.
+/// This type only says what to save.
 @MainActor
 @Observable
 package final class OpenHootInputHistory {

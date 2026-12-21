@@ -66,15 +66,16 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 ## Dictation
 
-Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation, including while you wait for polishing. For compatibility with Chrome, VS Code and other editors, ordinary dictation sends **⌘V** to the verified frontmost app when recognition and polish finish. Keep the cursor in the intended field until the words appear. If you switch fields in that app at the last moment, the text can land in the new field.
+Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation, including while you wait for polishing. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
 
-If OpenHoot detects secure input or cannot identify the field when you start dictation, it skips polish, History and statistics for that recording. Secure input always requires manual pasting.
+When recognition and polish finish, OpenHoot sends **⌘V** once to the active app, even if macOS cannot identify its text box. The receiving app decides whether to accept the paste. OpenHoot cannot confirm that the words appeared and never retries automatically. Inside OpenHoot, dictation can insert text directly.
 
-Some apps, including WeChat, draw their own text boxes. When macOS exposes only the window and its editing menu, OpenHoot can paste once if the same window stays active and **Paste** is available. **Keep the same conversation and input box open until the text appears.** OpenHoot cannot detect a change of conversation inside that window.
+**Avoid dictating passwords or other secrets.** OpenHoot attempts to paste even in password fields. If it detects secure input or cannot identify the field when you start dictation, it skips polish, History and statistics for that recording.
 
-OpenHoot restores your previous clipboard after a paste unless you copied something new. If the destination becomes sensitive or cannot be verified, or another app reads the clipboard before OpenHoot sends **⌘V**, OpenHoot leaves a local copy for manual pasting and skips History. If you see **Copied to clipboard**, check the field first and press **⌘V** if the words are missing. Clipboard managers may still read the copied text. Avoid dictating passwords or other secrets.
+OpenHoot puts the text on this Mac’s clipboard briefly, then restores the formats it could save unless you copied something new. Clipboard managers may still read the text.
 
-If you see **Check whether the text was pasted**, look in the editor before trying again. OpenHoot sent **⌘V** but could not confirm delivery. It keeps anything you copied afterward and never repeats the shortcut automatically. OpenHoot asks VoiceOver to announce the warning once, without moving focus or reading your dictation aloud.
+- **Copied to clipboard** means you can paste the words yourself. Check the field first, then press **⌘V** if the words are missing.
+- **Check whether the text was pasted** means the clipboard changed during delivery. OpenHoot keeps the newer copy. Check the editor before trying again. OpenHoot asks VoiceOver to announce this warning once without moving focus or reading your dictation aloud.
 
 Home keeps your cumulative word count and estimated time saved on this Mac.
 
@@ -180,6 +181,7 @@ The default combined limit is 512 MiB. `OPENHOOT_TRACE_MAX_BYTES` accepts a posi
 | The model download stopped | Check access to Hugging Face and free disk space. Look for **Resume & use** under [**Advanced… → Incomplete installations**](#download-in-openhoot). |
 | Speech model verification failed | Open **Model settings → Advanced…**. Choose **Repair** if available, **Use** to recheck a local copy, or select another installed model. |
 | The shortcut does nothing | Check the selected model and microphone, then right-click the island and choose **Dictation**. Quit other copies using the same shortcut. |
+| The text did not appear | Check where the cursor was when dictation finished. Try **⌘V** with sample text in the same field and check **Accessibility** for the running copy of OpenHoot. If the dictation appears in **History**, you can copy it from there. |
 | The text was copied | Click an editable field, press ⌘V and check Accessibility for the running copy of OpenHoot. |
 | Dictation sounds correct but a cleanup is missing | Check **Dictation language** and **Advanced… → Polish model** in [Dictation settings](#speech-models). Test with polish off to compare. |
 | The helper cannot start | Check that no other copy is using the same data directory or port. Keep the files in place. |

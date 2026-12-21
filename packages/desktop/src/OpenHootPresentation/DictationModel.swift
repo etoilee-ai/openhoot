@@ -26,7 +26,7 @@ package final class DictationModel {
         /// Dictation stopped and its last words are still being recognised; or a spoken task's
         /// request is said and is being handled.
         case finishing
-        /// No field to type into, a password field or secure input: the text is on the clipboard.
+        /// Automatic delivery was unavailable. The text is on the clipboard.
         /// Dictation is never refused (owner 2026-12-03).
         case copied
         /// The shortcut was sent, but the editor may not have received the words.

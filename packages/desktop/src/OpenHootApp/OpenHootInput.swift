@@ -112,7 +112,7 @@ extension AppController {
         dictationRecognitionTimeout = speechModels.dictation.liveTextSpeed == .finalOnly ? .seconds(120) : .seconds(15)
         dictation.begin()
         dictationAttempt = nil
-        privateDictation = nil
+        privateDictationID = nil
         clearCaptureProblem()
         refreshProblem()
         installEscapeMonitor()
@@ -185,17 +185,16 @@ extension AppController {
             finish(.empty)
             return dictation.hide()
         }
-        // Keep the capsule visible while the receiving app reads the pasteboard.
+        // Keep the capsule visible until the paste shortcut and clipboard restoration finish.
         let id = value.id
         let spoken = dictation.speakingTime()
         dictationAttempt = nil
-        let privateOrigin = privateDictation?.id == id ? privateDictation?.origin : nil
-        let sensitive = privateOrigin != nil
+        let sensitive = privateDictationID == id
         Task { [weak self] in
-            let outcome = await TextInsertion.insert(text, privateOrigin: privateOrigin)
+            let outcome = await TextInsertion.insert(text, sensitive: sensitive)
             if !sensitive, !outcome.concealed {
                 switch outcome {
-                case .inserted: finish(.inserted)
+                case .inserted, .pasteSent: finish(.inserted)
                 case .unconfirmedPaste: finish(.unconfirmed)
                 case .copied: finish(.copied)
                 case .copyFailed: finish(.copyFailed)
@@ -209,8 +208,8 @@ extension AppController {
     private func dictationTyped(
         _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, id: String?, sensitive: Bool
     ) {
-        if privateDictation?.id == id { privateDictation = nil }
-        if outcome.deliveryConfirmed, !sensitive, !outcome.concealed {
+        if privateDictationID == id { privateDictationID = nil }
+        if outcome.countsAsDelivery, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
         }
         // Words said at a password field or under secure input are not kept.
@@ -221,7 +220,7 @@ extension AppController {
         guard dictation.id == id, dictation.phase == .finishing else { return }
         switch outcome {
         // The words appearing where the person types are the confirmation (owner 2026-12-02).
-        case .inserted: dictation.hide()
+        case .inserted, .pasteSent: dictation.hide()
         case .unconfirmedPaste: dictation.show(.pasteUnconfirmed)
         case .copied, .copiedPrivately: dictation.show(.copied)
         case .copyFailed: dictation.show(.deliveryFailed)

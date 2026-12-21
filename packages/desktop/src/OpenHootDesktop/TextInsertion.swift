@@ -8,6 +8,8 @@ import Carbon.HIToolbox
 package enum TextInsertion {
     package enum Outcome: Equatable {
         case inserted(app: String)
+        /// The shortcut was posted. The editor decides whether to handle it.
+        case pasteSent(concealed: Bool)
         /// The paste may have landed. Never retry or count it as a confirmed delivery.
         case unconfirmedPaste(concealed: Bool)
         case copied
@@ -16,16 +18,16 @@ package enum TextInsertion {
         /// The pasteboard did not retain the words. Keep the privacy decision even on failure.
         case copyFailed(concealed: Bool)
 
-        package var deliveryConfirmed: Bool {
+        package var countsAsDelivery: Bool {
             switch self {
-            case .inserted, .copied, .copiedPrivately: true
+            case .inserted, .pasteSent, .copied, .copiedPrivately: true
             case .unconfirmedPaste, .copyFailed: false
             }
         }
 
         package var concealed: Bool {
             self == .copiedPrivately || self == .copyFailed(concealed: true)
-                || self == .unconfirmedPaste(concealed: true)
+                || self == .pasteSent(concealed: true) || self == .unconfirmedPaste(concealed: true)
         }
     }
 
@@ -38,7 +40,6 @@ package enum TextInsertion {
     actor FocusedField {
         nonisolated let pid: pid_t?
         private let original: AXUIElement?
-        private let windowPaste: Task<WindowPasteTarget?, Never>?
         private let read: @Sendable (pid_t) -> AXUIElement?
         private let classify: @Sendable (AXUIElement?) -> Inspection
         private let secure: Bool
@@ -48,7 +49,7 @@ package enum TextInsertion {
         var privacy: FieldPrivacy { inspection.privacy }
 
         init(
-            pid: pid_t?, secure: Bool, capture: WindowPasteTarget.Read? = nil,
+            pid: pid_t?, secure: Bool,
             initial: @Sendable (pid_t) -> AXUIElement? = focusedElement(of:),
             read: @escaping @Sendable (pid_t) -> AXUIElement? = focusedElement(of:),
             classify: @escaping @Sendable (AXUIElement?) -> Inspection = inspect
@@ -57,40 +58,12 @@ package enum TextInsertion {
             self.read = read
             self.classify = classify
             self.secure = secure
-            guard !secure, let pid, pid > 0 else {
-                original = nil
-                windowPaste = nil
-                return
-            }
-            guard let capture else {
-                original = initial(pid)
-                windowPaste = nil
-                return
-            }
-            switch WindowPasteTarget.focus(pid, timeout: 0.03, read: capture) {
-            case .control(let element):
-                AXUIElementSetMessagingTimeout(element, AppElements.messagingTimeout)
-                original = element
-                windowPaste = nil
-            case .window(let window) where pid != getpid():
-                // Keep the field unknown. The menu scan must not delay microphone startup.
-                original = nil
-                let target = WindowPasteTarget(pid: pid, window: window, read: capture)
-                windowPaste = Task.detached { await target.stillCurrent() ? target : nil }
-            default:
-                original = nil
-                windowPaste = nil
-            }
+            original = secure ? nil : pid.flatMap { $0 > 0 ? initial($0) : nil }
         }
 
-        func windowPasteStillCurrent(for check: DictationPaste.Check = .destination) async -> Bool {
-            guard privacy == .unknown, let target = await windowPaste?.value else { return false }
-            return await target.stillCurrent(for: check)
-        }
-
-        func stillCurrent(accepting accepts: @Sendable (AXUIElement) -> Bool = { _ in true }) -> Bool {
+        func stillCurrent() -> Bool {
             guard privacy == .standard, let original else { return false }
-            return matches(original, accepting: accepts)
+            return matches(original, accepting: { _ in true })
         }
 
         private func matches(_ expected: AXUIElement, accepting accepts: (AXUIElement) -> Bool) -> Bool {
@@ -162,43 +135,20 @@ package enum TextInsertion {
         return result
     }
 
-    package static func insert(
-        _ text: String, privateOrigin: CaptureOrigin?, board: NSPasteboard = .general
-    ) async -> Outcome {
-        guard !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication else {
-            return copy(text, to: board, concealed: true)
-        }
-        if app.processIdentifier == getpid() {
-            guard privateOrigin == nil else { return copy(text, to: board, concealed: true) }
+    /// Only ordinary dictation follows the current keyboard focus. Privacy affects
+    /// storage and reporting, never which application receives the paste shortcut.
+    package static func insert(_ text: String, sensitive: Bool) async -> Outcome {
+        let board = NSPasteboard.general
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
             return insertHere(text, view: NSApp?.keyWindow?.firstResponder as? NSTextView, board: board)
         }
         guard AXIsProcessTrusted() else { return copy(text, to: board, concealed: true) }
-        let count = board.changeCount
-        let pid = app.processIdentifier
-        let verified: (DictationPaste.Check) async -> Bool
-        if let privateOrigin {
-            guard privateOrigin.pid == pid else { return copy(text, to: board, concealed: true) }
-            let field = await privateOrigin.field.value
-            verified = { check in
-                guard field.pid == pid else { return false }
-                return await field.windowPasteStillCurrent(for: check)
-            }
-        } else {
-            // Dictation targets the editor at delivery. Allow time for slow Electron apps to answer.
-            let field = await Task.detached { FocusedField(pid: pid, secure: false) }.value
-            verified = { _ in await field.stillCurrent(accepting: DictationPaste.acceptsText) }
-        }
         let result = await DictationPaste.send(
-            text, to: pid, app: app.localizedName ?? "", board: board, ifStill: count,
-            privateOrigin: privateOrigin != nil,
-            active: {
-                !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-                    && AXIsProcessTrusted() && !IsSecureEventInputEnabled()
-            },
-            verified: verified)
-        if privateOrigin != nil { return result }
-        InputDiagnostics.record(
-            "dictation", "app=\(app.bundleIdentifier ?? "-") length=\(text.count) outcome=\(result)")
+            text, board: board, sensitive: sensitive, current: { CaptureOrigin.current() },
+            post: PasteShortcut.send)
+        if !result.concealed {
+            InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")
+        }
         return result
     }
 

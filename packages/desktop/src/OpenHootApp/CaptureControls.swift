@@ -197,7 +197,7 @@ extension AppController {
             if self.typingOpenHootTaskInput == wakeID { self.typingOpenHootTaskInput = nil }
             let hasCapsule = turning && self.turnsFor(wakeID)
             switch outcome {
-            case .inserted, .unconfirmedPaste:
+            case .inserted, .pasteSent, .unconfirmedPaste:
                 if hasCapsule { self.dictation.hide() }
             case .copied, .copiedPrivately:
                 if hasCapsule {
@@ -331,7 +331,7 @@ extension AppController {
                 // A later focus change must never relax the original field's privacy.
                 let sensitive = await origin.privacy.requiresPrivateDictation
                 guard generation == captureGeneration, dictating else { return }
-                privateDictation = sensitive ? (self.dictation.id, origin) : nil
+                privateDictationID = sensitive ? self.dictation.id : nil
                 dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
                 client.send(.dictationStart(id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio))
                 if systemAudio {
