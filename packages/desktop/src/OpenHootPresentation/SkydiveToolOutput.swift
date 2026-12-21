@@ -30,6 +30,12 @@ struct SkydiveToolOutput {
             summary = L10n.text(
                 "共 \(total) 段，已开始 \(started) 段，已完成 \(completed) 段。",
                 "\(started) of \(total) paths started, \(completed) completed.")
+        case .delivered("Pointer input posted. Effect unverified."):
+            preview = nil
+            summary = L10n.text("已下发指针操作，效果待核实。", "Pointer input dispatched. Effect unverified.")
+        case .delivered("Drag posted. Effect unverified."):
+            preview = nil
+            summary = L10n.text("已下发拖动操作，效果待核实。", "Drag dispatched. Effect unverified.")
         case .delivered(let text)
         where tool == "desktop_press" && text.hasPrefix("Key dispatched to foreground window w-"):
             preview = nil
@@ -71,10 +77,21 @@ struct SkydiveToolOutput {
             let refs = text.split(separator: "\n").filter { $0.hasPrefix("@") }.count
             if refs > 0 { return L10n.text("返回了 \(refs) 个控件引用。", "Returned \(refs) control references.") }
         }
-        guard text.first == "{" || text.first == "[",
-            let json = try? JSONSerialization.jsonObject(with: Data(text.utf8))
+        let body =
+            text.hasPrefix("Window changes sampled during input ")
+            ? text.split(separator: "\n", maxSplits: 1).last ?? "" : text[...]
+        guard body.first == "{" || body.first == "[",
+            let json = try? JSONSerialization.jsonObject(with: Data(body.utf8))
         else { return size }
         if let list = json as? [Any] {
+            if tool == "desktop_list_windows", let windows = list as? [[String: Any]] {
+                let visible = windows.filter { $0["visible"] as? Bool == true && $0["minimized"] as? Bool != true }
+                let accessible = visible.filter { $0["accessible"] as? Bool == true }.count
+                return L10n.text(
+                    "返回 \(windows.count) 个窗口，\(visible.count) 个可见，其中 \(accessible) 个可通过辅助功能读取。",
+                    "\(windows.count) windows returned · \(visible.count) visible · \(accessible) visible and accessible"
+                )
+            }
             return L10n.text("返回了 \(list.count) 项。", "Returned \(list.count) items.")
         }
         guard let fields = json as? [String: Any] else { return size }
@@ -93,6 +110,12 @@ struct SkydiveToolOutput {
         if let disposition = result["disposition"] as? [String: Any], let status = disposition["delivery"] as? String,
             delivery.contains(status)
         {
+            if let retry = disposition["retry"] as? String, retry == "safe" || retry == "unsafe" {
+                return status + " · "
+                    + (retry == "safe"
+                        ? L10n.text("可安全重试", "Safe to retry")
+                        : L10n.text("重复操作可能产生副作用", "Repeating may have side effects"))
+            }
             return status
         }
         return size

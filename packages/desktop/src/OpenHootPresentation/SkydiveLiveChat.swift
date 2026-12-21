@@ -9,11 +9,13 @@ package final class SkydiveLiveChat {
     /// Each row owns its rendering updates. A partial transcript changes one row, not the list.
     @MainActor @Observable
     package final class Entry: Identifiable {
-        package enum Kind: String { case user, assistant, step, parallel, notice, strategy }
+        package enum Kind: String {
+            case user, assistant, step, parallel, notice, strategy, learning, decision, reflection
+        }
         package enum State: String {
             case running, completed, observed, noResult, notExecuted, dispatched, uncertain, failed, cancelled
         }
-        package enum Activity: String { case observation, action, unknown }
+        package enum Activity: String { case observation, frame, action, unknown }
 
         package let id: UUID
         package let kind: Kind
@@ -35,6 +37,7 @@ package final class SkydiveLiveChat {
         package fileprivate(set) var diagnostic: String?
         package fileprivate(set) var taskFailed = false
         package fileprivate(set) var milliseconds: Int?
+        fileprivate var inputImages: Int?
 
         fileprivate init(_ kind: Kind, text: String, state: State, id: UUID = UUID()) {
             self.id = id
@@ -82,11 +85,91 @@ package final class SkydiveLiveChat {
         archive?.append(event)
     }
 
+    private static func frameTitle(_ number: Int) -> String {
+        L10n.text("画面 #\(number)", "Frame #\(number)")
+    }
+
+    package func archiveFrame(number: Int, frameID: String?, stamp: String, source: String) {
+        guard archive != nil, let commandID else { return }
+        let row = Entry(.step, text: Self.frameTitle(number), state: .observed)
+        row.commandID = commandID
+        row.activity = .frame
+        row.status = source + (frameID.map { " · " + $0 } ?? "")
+        row.outputSummary = stamp + (frameID.map { "\nframe_id = " + $0 } ?? "")
+        archive?.append(row)
+    }
+
+    package func visualAnswer(number: Int, question: String, answer: String, milliseconds: Int, failed: Bool) {
+        guard commandID != nil else { return }
+        let row = Entry(.step, text: "desktop_vision", state: failed ? .failed : .observed)
+        row.activity = .observation
+        row.milliseconds = milliseconds
+        row.finish = .now
+        row.start = (row.finish ?? .now) - .milliseconds(milliseconds)
+        row.status = Self.frameTitle(number)
+        if let data = try? JSONSerialization.data(withJSONObject: ["reference": "#\(number)", "question": question]) {
+            row.arguments = SkydiveToolArguments.preview(data)
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: ["observation": answer]) {
+            row.outputSummary = SkydiveToolArguments.preview(data)
+        }
+        append(row)
+    }
+
+    /// Public checks have their own row. They never replace the reply, count as
+    /// a tool result, or include the image the observation was based on.
+    package func reflection(question: String, answer: String, evidence: String, milliseconds: Int, frame: Int?) {
+        guard commandID != nil, milliseconds >= 0,
+            let question = SkydiveToolArguments.publicText(question),
+            let answer = SkydiveToolArguments.publicText(answer),
+            let evidence = SkydiveToolArguments.publicText(evidence)
+        else { return }
+        let row = Entry(.reflection, text: question, state: .observed)
+        row.detail = answer
+        row.outputSummary = evidence
+        if let frame, frame > 0 { row.status = Self.frameTitle(frame) }
+        let now = ContinuousClock.now
+        row.start = max(archiveStart, now - .milliseconds(milliseconds))
+        row.finish = now
+        row.milliseconds = milliseconds
+        append(row)
+    }
+
+    package func archiveLearning(_ text: String, fromModel: Bool = false) {
+        guard archive != nil else { return }
+        let label = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
+        guard !label.isEmpty else { return }
+        let findings = archive?.lazy.filter { $0.kind == .learning }
+        guard (findings?.count ?? 0) < 150, findings?.contains(where: { $0.text == label }) != true else { return }
+        let row = Entry(.learning, text: label, state: .observed)
+        row.status = fromModel ? L10n.text("模型发现", "Model finding") : L10n.text("本地观察", "Local observation")
+        row.commandID = commandID
+        archive?.append(row)
+    }
+
+    package func archiveDecision(milliseconds: Int, images: Int, calls: [String], failed: Bool) {
+        guard archive != nil, let commandID else { return }
+        let row = Entry(.decision, text: L10n.text("模型决策", "Model decision"), state: failed ? .failed : .completed)
+        row.commandID = commandID
+        row.inputImages = images
+        row.status = L10n.text("输入图片 \(images) 张", "\(images) new images")
+        row.milliseconds = milliseconds
+        row.finish = .now
+        row.start = (row.finish ?? .now) - .milliseconds(milliseconds)
+        row.outputSummary =
+            failed
+            ? L10n.text("请求失败", "Request failed")
+            : calls.isEmpty ? L10n.text("返回文本", "Text response") : calls.joined(separator: "\n")
+        archive?.append(row)
+    }
+
     func finishArchive() -> [SkydiveChatRecord.Row] {
         guard archive != nil else { return [] }
         cancel()
         defer { archive = nil }
-        guard archive?.contains(where: { $0.kind != .parallel && $0.kind != .strategy }) == true else { return [] }
+        guard archive?.contains(where: { [.user, .assistant, .step, .notice].contains($0.kind) }) == true else {
+            return []
+        }
         return archive?.map { $0.record(since: archiveStart) } ?? []
     }
 
@@ -360,7 +443,8 @@ extension SkydiveLiveChat.Entry {
             milliseconds: milliseconds, startOffsetMS: Int((start - origin) / .milliseconds(1)),
             endOffsetMS: Int(((finish ?? start) - origin) / .milliseconds(1)),
             associatedOffsetMS: associated.map { Int(($0 - origin) / .milliseconds(1)) }, commandID: commandID,
-            arguments: arguments, outputSummary: outputSummary, requestedScreenPoints: requestedScreenPoints)
+            arguments: arguments, outputSummary: outputSummary, requestedScreenPoints: requestedScreenPoints,
+            inputImages: inputImages)
     }
 
     package convenience init(record: SkydiveChatRecord.Row) {
@@ -370,11 +454,12 @@ extension SkydiveLiveChat.Entry {
         activity = record.activity.flatMap(Activity.init(rawValue:))
         status = record.status
         // Older local archives may also have a separate step description.
-        let descriptions = [kind == .parallel ? nil : record.detail, record.diagnostic].compactMap { $0 }.filter {
+        let usesDetail = kind == .parallel || kind == .reflection
+        let descriptions = [usesDetail ? nil : record.detail, record.diagnostic].compactMap { $0 }.filter {
             !$0.isEmpty
         }
         diagnostic = descriptions.isEmpty ? nil : descriptions.joined(separator: "\n")
-        if kind == .parallel { detail = record.detail }
+        if usesDetail { detail = record.detail }
         taskFailed = record.taskFailed
         milliseconds = record.milliseconds
         commandID = record.commandID

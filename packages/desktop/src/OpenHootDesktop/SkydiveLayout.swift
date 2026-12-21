@@ -79,30 +79,6 @@ struct SkydiveLayout: Sendable {
         }
     }
 
-    /// Only unnamed, repeated elements. A center is an observation location, not a
-    /// claim that the element can be clicked or that any particular tool is active.
-    struct Samples: Sendable {
-        let window: SkydiveLiveFrames.Window
-        let centers: [CGPoint]
-        let expires: ContinuousClock.Instant
-
-        func points(in current: SkydiveLiveFrames.Window, at now: ContinuousClock.Instant) -> [CGPoint] {
-            guard current == window, now < expires else { return [] }
-            return centers
-        }
-    }
-
-    var samples: Samples? {
-        let groups = Dictionary(grouping: cells) { box, role in
-            Cell(role: role, width: box.width, height: box.height)
-        }
-        let repeated = groups.values.filter { $0.count > 1 }.flatMap { $0.map(\.key) }
-        guard !repeated.isEmpty else { return nil }
-        let centers = repeated.sorted { ($0.midY, $0.midX) < ($1.midY, $1.midX) }
-            .prefix(128).map { CGPoint(x: $0.midX, y: $0.midY) }
-        return Samples(window: window, centers: centers, expires: .now + .seconds(12))
-    }
-
     var summary: String {
         var rows = [Cell: [Int: [Int]]]()
         for (box, role) in cells {

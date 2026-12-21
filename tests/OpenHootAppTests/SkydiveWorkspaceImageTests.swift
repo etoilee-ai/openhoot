@@ -94,6 +94,152 @@ struct SkydiveWorkspaceImageTests {
         #expect(await !matches(try view(0.4), at: point))
     }
 
+    @Test func aMovingBackgroundCanLeaveFineLetteringInPlace() async throws {
+        let bounds = window.bounds
+        let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        func view(_ stripe: Int, shift: Int = 0, changed: Bool = false) throws -> CGImage {
+            let context = try #require(
+                CGContext(
+                    data: nil, width: 200, height: 120, bitsPerComponent: 8, bytesPerRow: 800,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: 0.14, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 200, height: 120))
+            context.setFillColor(gray: 0.30, alpha: 1)
+            context.fill(CGRect(x: stripe, y: 0, width: 6, height: 120))
+            context.setFillColor(gray: 0.98, alpha: 1)
+            for x in [80, 90, 103, 115] {
+                context.fill(CGRect(x: x + shift, y: 50, width: 3, height: 20))
+                context.fill(CGRect(x: x + shift, y: changed && x == 103 ? 50 : 67, width: 8, height: 3))
+            }
+            return try #require(context.makeImage())
+        }
+        let frame = SkydiveLiveFrames.Frame(
+            image: try view(76), pid: window.pid, windowID: window.id, bounds: bounds, capturedAt: .now)
+        let original = await SkydiveWorkspaceImage.nativePreview(frame, window: window, masks: [])
+        let preview = try #require(original)
+        func matches(_ image: CGImage, masks: [CGRect] = []) async -> Bool {
+            await SkydiveFrameAlignment.stationaryLabel(
+                preview.png, pixels: preview.pixels, bounds: bounds, current: image, at: point, masks: masks)
+        }
+        #expect(await matches(try view(100)))
+        #expect(await !matches(try view(100, shift: 1)))
+        #expect(await !matches(try view(100, changed: true)))
+        #expect(await !matches(try view(100), masks: [CGRect(origin: point, size: CGSize(width: 2, height: 2))]))
+    }
+
+    @Test func tintedFillKeepsTheSameLetteringButCannotHideDisplacement() async throws {
+        let bounds = window.bounds
+        let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        func view(_ green: CGFloat, shift: Int = 0, covered: Bool = false) throws -> CGImage {
+            let context = try #require(
+                CGContext(
+                    data: nil, width: 200, height: 120, bitsPerComponent: 8, bytesPerRow: 800,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(red: 0.1, green: green, blue: 0.25, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 200, height: 120))
+            context.setFillColor(red: 0.95, green: 0.4, blue: 0.22, alpha: 1)
+            for x in [86, 95, 104, 113] {
+                context.fill(CGRect(x: x + shift, y: 52, width: 4, height: 16))
+            }
+            if covered {
+                context.setFillColor(gray: 0.2, alpha: 1)
+                context.fill(CGRect(x: 94, y: 50, width: 12, height: 20))
+            }
+            return try #require(context.makeImage())
+        }
+        let frame = SkydiveLiveFrames.Frame(
+            image: try view(0.4), pid: window.pid, windowID: window.id, bounds: bounds, capturedAt: .now)
+        let original = await SkydiveWorkspaceImage.nativePreview(frame, window: window, masks: [])
+        let preview = try #require(original)
+        func matches(_ image: CGImage) async -> Bool {
+            await SkydiveFrameAlignment.stationaryLabel(
+                preview.png, pixels: preview.pixels, bounds: bounds, current: image, at: point)
+        }
+        #expect(await matches(try view(0.53)))
+        #expect(await !matches(try view(0.53, shift: 1)))
+        #expect(await !matches(try view(0.53, covered: true)))
+        #expect(await !matches(try view(0.7)))
+    }
+
+    @Test func aPlainCenterRequiresTheSameEnclosingRowAndDistinctLabel() async throws {
+        let bounds = window.bounds
+        let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        func view(_ shade: CGFloat, row: Int = 0, label: Int? = 0, cover: Bool = false) throws -> CGImage {
+            let context = try #require(
+                CGContext(
+                    data: nil, width: 200, height: 120, bitsPerComponent: 8, bytesPerRow: 800,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: 0.12, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 200, height: 120))
+            context.setFillColor(gray: shade, alpha: 1)
+            context.fill(CGRect(x: 12, y: 36 + row, width: 176, height: 48))
+            context.setFillColor(gray: 0.95, alpha: 1)
+            if let label {
+                for x in [24, 37, 50] {
+                    context.fill(CGRect(x: x + label, y: 50, width: 4, height: 20))
+                }
+            }
+            if cover { context.fill(CGRect(x: 95, y: 56, width: 10, height: 8)) }
+            return try #require(context.makeImage())
+        }
+        let frame = SkydiveLiveFrames.Frame(
+            image: try view(0.35), pid: window.pid, windowID: window.id, bounds: bounds, capturedAt: .now)
+        let original = await SkydiveWorkspaceImage.nativePreview(frame, window: window, masks: [])
+        let preview = try #require(original)
+        func matches(_ image: CGImage, masks: [CGRect] = []) async -> Bool {
+            await SkydiveFrameAlignment.stationaryLabel(
+                preview.png, pixels: preview.pixels, bounds: bounds, current: image, at: point, masks: masks)
+        }
+        #expect(await matches(try view(0.4)))
+        #expect(await !matches(try view(0.4, label: 1)))
+        #expect(await !matches(try view(0.4, row: 1)))
+        #expect(await !matches(try view(0.4, label: nil)))
+        #expect(await !matches(try view(0.4, cover: true)))
+        #expect(await !matches(try view(0.4), masks: [CGRect(x: bounds.minX + 20, y: point.y, width: 10, height: 10)]))
+    }
+
+    @Test func centeredAnimationNeedsConsistentDetailAndAVisibleClickPatch() async throws {
+        let bounds = window.bounds
+        let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        let distant = CGRect(x: bounds.minX, y: bounds.minY, width: 32, height: 16)
+        func view(_ scale: CGFloat, shifted: CGFloat = 0, replaced: Bool = false) throws -> CGImage {
+            let context = try #require(
+                CGContext(
+                    data: nil, width: 400, height: 240, bitsPerComponent: 8, bytesPerRow: 1600,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: 0.65, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 400, height: 240))
+            context.translateBy(x: 200 + shifted * 2, y: 120)
+            context.scaleBy(x: scale * 2, y: scale * 2)
+            context.setFillColor(gray: 0.18, alpha: 1)
+            context.fillEllipse(in: CGRect(x: -12, y: -12, width: 24, height: 24))
+            context.setFillColor(gray: 0.65, alpha: 1)
+            context.fill(CGRect(x: -8, y: -2, width: 16, height: 4))
+            if !replaced { context.fill(CGRect(x: -2, y: -8, width: 4, height: 16)) }
+            return try #require(context.makeImage())
+        }
+        let frame = SkydiveLiveFrames.Frame(
+            image: try view(1), pid: window.pid, windowID: window.id, bounds: bounds, capturedAt: .now)
+        let original = await SkydiveWorkspaceImage.nativePreview(frame, window: window, masks: [distant])
+        let preview = try #require(original)
+        func matches(_ image: CGImage, extra: [CGRect] = []) async -> Bool {
+            await SkydiveFrameAlignment.stationaryLabel(
+                preview.png, pixels: preview.pixels, bounds: bounds, current: image, at: point, masks: [distant] + extra
+            )
+        }
+        #expect(await matches(try view(1.15)))
+        #expect(await matches(try view(1.35)))
+        #expect(await matches(try view(0.9)))
+        #expect(await !matches(try view(1.15, shifted: 3)))
+        #expect(await !matches(try view(1.35, shifted: 1)))
+        #expect(await !matches(try view(1.35, replaced: true)))
+        #expect(await !matches(try view(1.15, replaced: true)))
+        let cover = CGRect(x: point.x + 4, y: point.y + 2, width: 5, height: 6)
+        #expect(await !matches(try view(1.15), extra: [cover]))
+        let edge = CGRect(x: point.x + 25, y: point.y, width: 6, height: 6)
+        #expect(await !matches(try view(1), extra: [edge]))
+    }
+
     @Test func translatedContentMustAgreeInTheCenterAndAcrossTheViewport() async throws {
         func frame(shift: Int, panel: Bool = false) throws -> SkydiveActionPreview {
             let data = NSMutableData()
@@ -480,7 +626,7 @@ struct SkydiveWorkspaceImageTests {
             (source ?? capture).canUsePreview(
                 frame, requestedID: id, context: context, tool: click, fields: fields, document: body)
         }
-        #expect(!capture.canUseCoordinates(translated, tool: click, controls: previous))
+        #expect(!previous.allowsControlInput(translated, front: { window }))
         #expect(permits(translated, id: frame.id))
         #expect(permits(["xy": "-220,87"]))
         #expect(permits(["window_id": "w-10", "window_xy": "100,75"]))
@@ -495,7 +641,7 @@ struct SkydiveWorkspaceImageTests {
             #expect(!permits(invalid))
             #expect(!SkydiveObservedPoints.insideWindow(window, fields: invalid, front: { window }))
         }
-        #expect(!capture.canUseCoordinates(translated, tool: click, controls: previous))
+        #expect(!previous.allowsControlInput(translated, front: { window }))
         #expect(
             !capture.canUsePreview(
                 frame, requestedID: frame.id, context: UUID(), tool: click, fields: translated, document: body))

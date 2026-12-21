@@ -9,6 +9,9 @@ import Synchronization
 /// existing grant and never falls back to capturing a whole display.
 @MainActor
 package final class SkydiveLiveFrames {
+    private nonisolated static let frameRate: Int32 = 10
+    nonisolated static let sampleInterval = Duration.seconds(1) / Int(frameRate)
+
     package struct Frame: Sendable {
         package let image: CGImage
         package let pid: pid_t
@@ -19,6 +22,9 @@ package final class SkydiveLiveFrames {
         /// Convert once. A change notification and a tool preview of the same
         /// frame can arrive in either order and must carry identical timestamps.
         package let capturedUptimeMS: Int
+        /// A broad change compared with the preceding stream sample. Local
+        /// feedback only, never proof of what an action accomplished.
+        var transitioning = false
 
         init(image: CGImage, pid: pid_t, windowID: CGWindowID, bounds: CGRect, capturedAt: ContinuousClock.Instant) {
             self.image = image
@@ -87,7 +93,7 @@ package final class SkydiveLiveFrames {
             let config = SCStreamConfiguration()
             config.width = max(1, Int((bounds.width * ratio).rounded()))
             config.height = max(1, Int((bounds.height * ratio).rounded()))
-            config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
+            config.minimumFrameInterval = CMTime(value: 1, timescale: SkydiveLiveFrames.frameRate)
             config.queueDepth = 3
             config.pixelFormat = kCVPixelFormatType_32BGRA
             config.scalesToFit = true
@@ -152,14 +158,16 @@ package final class SkydiveLiveFrames {
     }
 
     enum Feedback: Sendable {
-        case action, screenshot
+        case action, click, hover, screenshot
+
+        var waitsForChange: Bool { self == .hover || self == .click }
     }
 
     func unchanged(_ frame: Frame, after receipt: ContinuousClock.Instant) -> Bool {
         output?.unchanged(frame, after: receipt) == true
     }
 
-    /// An explicit read needs a stream update. An action can still return a
+    /// Clicks and hovers need post-input pixels. Other actions may still return a
     /// labelled mid-action frame if the next complete image misses the deadline.
     func feedback(
         after receipt: ContinuousClock.Instant, for purpose: Feedback,
@@ -172,7 +180,7 @@ package final class SkydiveLiveFrames {
         guard self.output === output, !Task.isCancelled else { return nil }
         refresh()
         guard self.output === output, capture != nil else { return nil }
-        return output.latest(updatedAfter: purpose == .screenshot ? receipt : nil)
+        return output.latest(updatedAfter: purpose == .action ? nil : receipt, for: purpose)
     }
 
     /// An explicit request can refresh a quiet stream's exact window. Never
@@ -180,6 +188,7 @@ package final class SkydiveLiveFrames {
     struct Read {
         let frame: Frame
         let revision: UUID
+        let continuity: UUID?
 
         static func usable(
             _ frame: Frame, in window: Window, since boundary: ContinuousClock.Instant,
@@ -226,13 +235,14 @@ package final class SkydiveLiveFrames {
         else { return nil }
         let frame = Frame(
             image: image, pid: window.pid, windowID: window.id, bounds: window.bounds, capturedAt: started)
-        return Read(frame: frame, revision: revision)
+        return Read(frame: frame, revision: revision, continuity: nil)
     }
 
-    func current(_ read: Read) -> Bool {
+    func current(_ read: Read, nativePreview: Bool = false) -> Bool {
         guard !Task.isCancelled, monitor != nil, AXIsProcessTrusted() else { return false }
         refresh()
-        return capture != nil && output?.revision == read.revision
+        guard capture != nil, let output else { return false }
+        return output.accepts(read, nativePreview: nativePreview)
     }
 
     private static var frontPID: pid_t? {
@@ -359,22 +369,114 @@ package final class SkydiveLiveFrames {
     }
 
     /// A distinct sink per stream keeps callbacks from a retired window out of a new one.
-    /// Copy pixels on its serial queue so neither the main actor nor OCR holds a stream buffer.
+    /// Copy pixels on its serial queue so the main actor never holds a stream buffer.
     final class Output: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
         let window: Window
         // Signal changes without retaining a queue of images or consuming a feedback waiter.
         let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let queue = DispatchQueue(label: "openhoot.skydive.window", qos: .userInitiated)
+
+        /// Compare a single small grid on the stream queue, without an extra
+        /// capture, PNG conversion or accessibility round trip. Exact tile
+        /// hashes would mistake antialiasing and cursor animation for motion.
+        private struct Grid {
+            private static let width = 64
+            private let pixels: [UInt8]
+
+            init?(_ image: CGImage) {
+                let width = Self.width
+                let height = 36
+                guard
+                    let bitmap = CGContext(
+                        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                    let base = bitmap.data
+                else { return nil }
+                bitmap.interpolationQuality = .low
+                bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                pixels = Array(
+                    UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self), count: width * height * 4))
+                withExtendedLifetime(bitmap) {}
+            }
+
+            enum Change { case quiet, local, transition }
+
+            func change(from previous: Self) -> Change {
+                let count = pixels.count / 4
+                var subtle = 0
+                var strong = 0
+                // Text and buttons can still be sliding in after a large
+                // transition has ended. Look for concentrated groups of
+                // changes, distinguishing them from scattered effects.
+                var blocks = [Int](repeating: 0, count: count / (8 * 6))
+                for i in stride(from: 0, to: pixels.count, by: 4) {
+                    let delta = max(
+                        abs(Int(pixels[i]) - Int(previous.pixels[i])),
+                        abs(Int(pixels[i + 1]) - Int(previous.pixels[i + 1])),
+                        abs(Int(pixels[i + 2]) - Int(previous.pixels[i + 2])))
+                    guard delta >= 10 else { continue }
+                    subtle += 1
+                    let pixel = i / 4
+                    blocks[(pixel / Self.width / 6) * (Self.width / 8) + pixel % Self.width / 8] += 1
+                    if delta >= 24 { strong += 1 }
+                }
+                // A fade touches much of the viewport. A sliding panel can
+                // instead produce a smaller set of high-contrast changes.
+                if subtle * 4 >= count || strong * 16 >= count
+                    || (strong >= 24 && blocks.lazy.filter { $0 >= 12 }.prefix(2).count == 2)
+                {
+                    return .transition
+                }
+                // A small popup can fit into a single block. A lone
+                // cursor, caret blink or scattered noise shouldn't qualify.
+                return strong >= 8 && blocks.contains(where: { $0 >= 6 }) ? .local : .quiet
+            }
+        }
+
         private struct State {
             var closed = false
             var frame: Frame?
+            var grid: Grid?
+            var previousSample: ContinuousClock.Instant?
+            var previousTransition = false
+            var panelChangedAt: ContinuousClock.Instant?
             var revision: UUID?
+            var continuity = UUID()
             var updated = ContinuousClock.Instant.now
             var waiter: (after: ContinuousClock.Instant, purpose: Feedback, signal: AsyncStream<Void>.Continuation)?
 
-            func ready(after receipt: ContinuousClock.Instant, for purpose: Feedback) -> Bool {
+            func ready(after receipt: ContinuousClock.Instant, for purpose: Feedback, allowTransition: Bool = false)
+                -> Bool
+            {
                 guard let frame else { return false }
-                return (purpose == .action ? frame.capturedAt : updated) > receipt
+                switch purpose {
+                case .action: return frame.capturedAt > receipt
+                case .screenshot: return updated > receipt
+                case .hover:
+                    // The move itself may paint a highlight before a tooltip
+                    // appears. Wait for a local change and its next quiet
+                    // sample or heartbeat. Never reuse pre-move pixels.
+                    guard frame.capturedAt > receipt && updated >= receipt + sampleInterval / 2 else { return false }
+                    if allowTransition { return true }
+                    // A change in the first tick alone can be just the
+                    // pointer highlight. Give a delayed popup the rest of
+                    // the window unless a second change arrives.
+                    guard let panelChangedAt, panelChangedAt >= receipt + sampleInterval else { return false }
+                    return !frame.transitioning && updated - panelChangedAt >= sampleInterval / 2
+                case .click:
+                    // An immediate sample can still depict pointer hover or
+                    // mouse-down. Give the app half a tick to present its response.
+                    // Idle may confirm an early post-release image, never an older one.
+                    guard frame.capturedAt > receipt && updated >= receipt + sampleInterval / 2 else { return false }
+                    if allowTransition { return true }
+                    guard !frame.transitioning else { return false }
+                    // A continuously redrawing surface can show a pressed
+                    // button for one sample before the response begins. Let
+                    // the next tick confirm it, and confirm the end of a
+                    // transition too. An idle notification is sufficient.
+                    guard let previousSample, frame.capturedAt == updated else { return true }
+                    return previousSample > receipt && !previousTransition
+                }
             }
         }
         private let state = Mutex(State())
@@ -394,7 +496,21 @@ package final class SkydiveLiveFrames {
             state.withLock { value in
                 guard let original = value.frame, original.image === frame.image, let revision = value.revision
                 else { return nil }
-                return Read(frame: original, revision: revision)
+                return Read(frame: original, revision: revision, continuity: value.continuity)
+            }
+        }
+
+        /// A busy renderer can publish several frames while a PNG is encoded.
+        /// Keep the actual sample time and let the dispatcher's displacement
+        /// check compare the targeted pixels. Document reads stay exact.
+        func accepts(_ read: Read, nativePreview: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+            state.withLock { value in
+                if value.revision == read.revision { return true }
+                guard nativePreview, read.continuity == value.continuity, let latest = value.frame,
+                    latest.capturedAt > read.frame.capturedAt, latest.capturedAt <= now,
+                    now - read.frame.capturedAt < .milliseconds(750)
+                else { return false }
+                return true
             }
         }
 
@@ -407,10 +523,24 @@ package final class SkydiveLiveFrames {
             signal?.finish()
         }
 
-        /// Idle confirms a static screenshot, but never ends an action's chance
-        /// to get new pixels. The budget starts when the tool returned.
+        /// A click can fall just before the next sample. Allow one more tick in
+        /// that case. A ready sample exits immediately, even during validation.
         func waitForSample(after receipt: ContinuousClock.Instant, for purpose: Feedback) async {
-            let deadline = receipt + .milliseconds(100)
+            if purpose == .hover {
+                await waitForSample(after: receipt, for: purpose, until: receipt + Self.hoverWindow)
+                return
+            }
+            let deadline = receipt + sampleInterval * (purpose == .click ? 2 : 1)
+            await waitForSample(after: receipt, for: purpose, until: deadline)
+            // Extend only while a post-release frame is still settling.
+            if purpose == .click, let frame = latest(updatedAfter: receipt, for: purpose), frame.transitioning {
+                await waitForSample(after: receipt, for: purpose, until: receipt + sampleInterval * 6)
+            }
+        }
+
+        private func waitForSample(
+            after receipt: ContinuousClock.Instant, for purpose: Feedback, until deadline: ContinuousClock.Instant
+        ) async {
             guard !Task.isCancelled, .now < deadline else { return }
             let (events, signal) = AsyncStream<Void>.makeStream()
             let registered = state.withLock { value in
@@ -432,15 +562,30 @@ package final class SkydiveLiveFrames {
             for await _ in events {}
         }
 
-        func latest(now: ContinuousClock.Instant = .now, updatedAfter: ContinuousClock.Instant? = nil) -> Frame? {
+        private static let hoverWindow = sampleInterval * 5
+
+        func latest(
+            now: ContinuousClock.Instant = .now, updatedAfter: ContinuousClock.Instant? = nil,
+            for purpose: Feedback = .screenshot
+        ) -> Frame? {
             state.withLock { value in
-                guard let frame = value.frame, now - value.updated <= .seconds(1) else {
+                guard var frame = value.frame, now - value.updated <= .seconds(1) else {
                     value.frame = nil
                     return nil
                 }
-                // A timed-out read must not consume the previous image or treat
-                // it as a fresh screenshot. An explicit idle update is sufficient.
-                if let updatedAfter, value.updated <= updatedAfter { return nil }
+                // Apply the same freshness rule after timeout as on a wakeup.
+                if let updatedAfter, !value.ready(after: updatedAfter, for: purpose) {
+                    guard purpose != .hover || now >= updatedAfter + Self.hoverWindow,
+                        value.ready(after: updatedAfter, for: purpose, allowTransition: true)
+                    else { return nil }
+                    if purpose == .click {
+                        frame.transitioning = true
+                    } else if purpose == .hover, let changed = value.panelChangedAt, changed > updatedAfter,
+                        value.updated - changed < sampleInterval / 2
+                    {
+                        frame.transitioning = true
+                    }
+                }
                 return frame
             }
         }
@@ -483,22 +628,47 @@ package final class SkydiveLiveFrames {
             }
             if status == .idle {
                 // An idle heartbeat confirms unchanged pixels without resending them.
-                state.withLock { if !$0.closed && $0.frame != nil { $0.updated = now } }
+                state.withLock {
+                    guard !$0.closed, let frame = $0.frame, now > $0.updated else { return }
+                    $0.updated = now
+                    if now - frame.capturedAt >= sampleInterval / 2 { $0.frame?.transitioning = false }
+                }
                 return
             }
             guard status != .stopped else { return close() }
             guard status == .complete || status == .started, let pixels, let image = Self.copyImage(pixels) else {
                 state.withLock {
                     $0.frame = nil
+                    $0.grid = nil
+                    $0.panelChangedAt = nil
                     $0.revision = nil
+                    $0.continuity = UUID()
                 }
                 return
             }
             let frame = Frame(
                 image: image, pid: window.pid, windowID: window.id, bounds: window.bounds, capturedAt: now)
+            let grid = Grid(image)
             state.withLock {
                 if !$0.closed {
-                    $0.frame = frame
+                    if status == .started { $0.continuity = UUID() }
+                    var sample = frame
+                    $0.previousSample = nil
+                    if status == .complete, let previous = $0.grid, let grid {
+                        let change = grid.change(from: previous)
+                        sample.transitioning = change == .transition
+                        if change != .quiet { $0.panelChangedAt = now }
+                        if let last = $0.frame, last.capturedAt == $0.updated,
+                            now - last.capturedAt <= sampleInterval * 2
+                        {
+                            $0.previousSample = last.capturedAt
+                            $0.previousTransition = last.transitioning
+                        }
+                    } else {
+                        $0.panelChangedAt = nil
+                    }
+                    $0.grid = grid
+                    $0.frame = sample
                     $0.revision = UUID()
                     $0.updated = now
                 }

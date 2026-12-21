@@ -20,19 +20,6 @@ struct SkydiveLayoutTests {
         return try decoder.decode(SkydiveObservation.Node.self, from: JSONSerialization.data(withJSONObject: entry))
     }
 
-    @Test func appearanceSamplesRequireCurrentUnnamedPeers() throws {
-        var layout = SkydiveLayout(window: front)
-        layout.observe(try node("cell", -150, 100))
-        layout.observe(try node("button", -90, 100, fields: ["name": "Name"]))
-        #expect(layout.samples == nil)
-        layout.observe(try node("cell", -110, 100))
-        let samples = try #require(layout.samples)
-        #expect(samples.points(in: front, at: .now) == [CGPoint(x: -140, y: 109), CGPoint(x: -100, y: 109)])
-        #expect(samples.points(in: front, at: samples.expires).isEmpty)
-        let other = SkydiveLiveFrames.Window(pid: front.pid, id: 44, bounds: front.bounds)
-        #expect(samples.points(in: other, at: .now).isEmpty)
-    }
-
     @Test func passiveContentHasOneVisibleBoxAndNoText() throws {
         let nodes = try [
             node("group", -250, 50, width: 400, height: 100),

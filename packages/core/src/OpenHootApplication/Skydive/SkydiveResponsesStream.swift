@@ -9,6 +9,7 @@ extension SkydiveResponsesAgent {
         let name: String
         let arguments: Data
         let progress: String?
+        let finding: String?
         let queuedStep: SkydiveQueuedStep
 
         var isObservation: Bool { SkydiveAction(target: name, arguments: arguments).isObservation }
@@ -23,12 +24,15 @@ extension SkydiveResponsesAgent {
             else { throw SkydiveCodexIssue.isolation }
             self.id = id
             self.name = name
-            if main, Policy.progressTools.contains(name), let note = args.removeValue(forKey: "progress") {
-                progress = Response.caption(note as? String, limit: Policy.progressLimit)
+            if main, Policy.progressTools.contains(name), args["progress"] != nil || args["finding"] != nil {
+                progress = Response.caption(
+                    args.removeValue(forKey: "progress") as? String, limit: Policy.progressLimit)
+                finding = Response.caption(args.removeValue(forKey: "finding") as? String, limit: 180)
                 arguments = try JSONSerialization.data(
                     withJSONObject: args, options: [.sortedKeys, .withoutEscapingSlashes])
             } else {
                 progress = nil
+                finding = nil
                 arguments = Data(text.utf8)
             }
             if name == "desktop_snapshot", args.keys.allSatisfy({ $0 == "include_bounds" || $0 == "timeout_ms" }) {
@@ -135,26 +139,6 @@ extension SkydiveResponsesAgent {
         ]
     }
 
-    /// Keep one comparison local to the latest tool result. History can drop
-    /// images on any turn, and only the current frame has usable coordinates.
-    func receiptContent(_ text: String, _ image: SkydiveHostImage?, compare: Bool) throws -> Any {
-        guard case .motion(let before, let current) = image else { return content(text, image?.png) }
-        func valid(_ data: Data) -> Bool {
-            data.count <= SkydiveRequest.screenshotChunkBytes && data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
-        }
-        guard valid(current) else { throw SkydiveCodexIssue.isolation }
-        guard compare, before != current, valid(before) else { return content(text, current) }
-        return [
-            ["type": "input_text", "text": "Before the last input. Compare only."],
-            [
-                "type": "input_image", "image_url": "data:image/png;base64," + before.base64EncodedString(),
-                "detail": "low",
-            ],
-            ["type": "input_text", "text": "Current view. " + text],
-            ["type": "input_image", "image_url": "data:image/png;base64," + current.base64EncodedString()],
-        ]
-    }
-
     func user(_ text: String, _ image: Data? = nil) -> Object {
         ["role": "user", "content": content(text, image)]
     }
@@ -204,11 +188,25 @@ extension SkydiveResponsesAgent {
         var body: Object = [
             "type": "response.create", "store": false, "model": choice.model, "input": input,
             "instructions": instructions, "tools": tools,
-            "reasoning": ["effort": lane == .main || lane == .control ? choice.effort.rawValue : "none"],
+            "reasoning": ["effort": choice.effort.rawValue],
         ]
         if warm { body["generate"] = false }
         if let format { body["text"] = ["format": format] }
         if let previous { body["previous_response_id"] = previous }
+        let started = ContinuousClock.now
+        var completed: Response?
+        defer {
+            if let preview, !warm, lane == .main, !Task.isCancelled {
+                let images = input.reduce(0) { count, item in
+                    let parts = (item["content"] ?? item["output"]) as? [Object] ?? []
+                    return count + parts.filter { $0["type"] as? String == "input_image" }.count
+                }
+                let elapsed = started.duration(to: .now).components
+                let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+                let names = completed?.calls.prefix(64).map { String($0.name.prefix(80)) } ?? []
+                preview(.decision(milliseconds: ms, images: images, calls: names, failed: completed == nil))
+            }
+        }
         let stream = Stream(connection)
         if lane == .main && !warm { self.stream = stream }
         defer {
@@ -224,8 +222,12 @@ extension SkydiveResponsesAgent {
             body["tools"] = webUnavailable ? tools.filter { $0["type"] as? String != "web_search" } : tools
             do {
                 try await send(body, lane, connection)
-                return try await read(lane, stream, preview, report, onRead, delta)
-            } catch WireFailure.tier where body["service_tier"] as? String == SkydiveResponsesAPI.fastTier {
+                let response = try await read(lane, stream, preview, report, onRead, delta)
+                completed = response
+                return response
+            } catch WireFailure.tier
+                where lane != .reflection && body["service_tier"] as? String == SkydiveResponsesAPI.fastTier
+            {
                 fastUnavailable = true
             } catch WireFailure.search
                 where (body["tools"] as? [Object])?.contains(where: {
@@ -367,7 +369,7 @@ extension SkydiveResponsesAgent {
                 // Only calls from the original, superseded response are stale.
                 // A continuation created by the server already sees the new instruction.
                 value.superseded = stream.accepted
-                guard value.calls.isEmpty || lane == .main || lane == .prediction
+                guard value.calls.isEmpty || lane == .main
                 else {
                     throw SkydiveCodexIssue.isolation
                 }

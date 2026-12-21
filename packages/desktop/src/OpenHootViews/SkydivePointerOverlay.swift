@@ -10,7 +10,7 @@ import SwiftUI
 package final class SkydivePointerOverlay {
     private var panels = [CGRect: SkydivePointerPanel]()
     private var motion = SkydivePointerMotion()
-    private let keyboard = SkydiveKeyOverlay()
+    private let input = SkydiveKeyOverlay()
     private var dismissal: Task<Void, Never>?
     private var playback = SkydivePointerPlayback()
     private var resume: Task<Void, Never>?
@@ -19,10 +19,10 @@ package final class SkydivePointerOverlay {
 
     package func show(_ event: SkydivePointerEvent) {
         guard event.kind != .hidden else { return hide() }
-        if event.kind == .key || event.kind == .typing {
-            keyboard.show(event)
-            if event.kind == .key { return }
+        if event.kind == .key || event.kind == .typing || event.mouse != nil {
+            input.show(event)
         }
+        guard event.kind != .key, event.kind != .mouse else { return }
         guard playback.enqueue(event, located: motion.located) else { return }
         dismissal?.cancel()
         // Sample before the headed command can move the macOS pointer. Build panels only
@@ -98,8 +98,12 @@ package final class SkydivePointerOverlay {
         if event.kind == .click, !reduced { playback.didClick(at: max(start, motion.arrival)) }
     }
 
+    package func endCommand() {
+        if input.hasPendingHold { hide() }
+    }
+
     package func hide() {
-        keyboard.hide()
+        input.hide()
         hidePointer()
     }
 

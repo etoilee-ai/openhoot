@@ -91,6 +91,28 @@ struct SkydiveChatHistoryTests {
         #expect(restored.last?.outputSummary == nil)
     }
 
+    @Test func windowCountsAndLocalExportsDoNotArchiveContents() throws {
+        let chat = SkydiveLiveChat()
+        chat.startArchive()
+        let turn = SkydiveLiveTurn(chat: chat)
+        turn.begin("desktop_screenshot")
+        let unavailable = try #require(
+            turn.completeAction(.retryableObservation("No verified foreground image available.")))
+        #expect(unavailable.state == .noResult && unavailable.activity == .observation)
+        turn.begin("desktop_list_windows")
+        let windows = #"[{"id":"w-78","visible":true,"accessible":true,"title":"Example title"},{"visible":false}]"#
+        let listing = try #require(turn.completeAction(.verified(windows)))
+        #expect(listing.outputSummary?.contains("2") == true && listing.outputSummary?.contains("1") == true)
+        turn.begin("desktop_screenshot")
+        let saved = try #require(turn.completeAction(.verified("Screenshot saved\n/tmp/sample.png")))
+        #expect(saved.activity == .action)
+        let data = try JSONEncoder().encode(chat.finishArchive())
+        let archive = String(decoding: data, as: UTF8.self)
+        for secret in ["Example title", "w-78", "sample.png"] {
+            #expect(!archive.contains(secret))
+        }
+    }
+
     @Test func directKeyboardReceiptsShowUnverifiedDispatchWithoutTheWindowID() throws {
         let chat = SkydiveLiveChat()
         chat.startArchive()

@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import OpenHootContracts
 
-/// A transport-only representation of two already authorized control frames.
+/// A transport-only representation of already authorized control frames.
 /// Local frame comparisons and coordinate bindings keep their original PNGs.
 struct SkydiveMotionImages: Sendable {
     private struct Prepared {
@@ -14,6 +14,8 @@ struct SkydiveMotionImages: Sendable {
     }
 
     private struct Frame: Sendable {
+        enum Use { case single, earlier, current }
+
         let text: String
         let url: String
 
@@ -37,10 +39,12 @@ struct SkydiveMotionImages: Sendable {
             ]
         }
 
-        func compressed(previous: Bool) throws -> Prepared? {
+        func compressed(_ use: Use) throws -> Prepared? {
             try Task.checkCancellation()
             let prefix = "data:image/png;base64,"
-            let limit = SkydiveRequest.screenshotChunkBytes
+            // Explicit workspace previews may span multiple transport chunks.
+            // Neither member of a motion pair gets the larger allowance.
+            let limit = use == .single ? SkydiveRequest.maximumWorkspaceBytes : SkydiveRequest.screenshotChunkBytes
             guard url.hasPrefix(prefix), url.utf8.count <= prefix.utf8.count + (limit + 2) / 3 * 4,
                 let png = Data(base64Encoded: String(url.dropFirst(prefix.count))), png.count <= limit,
                 let source = CGImageSourceCreateWithData(png as CFData, nil),
@@ -49,7 +53,7 @@ struct SkydiveMotionImages: Sendable {
                 let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...1280).contains(width),
                 let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...1280).contains(height)
             else { throw SkydiveCodexIssue.isolation }
-            let shrink = previous && max(width, height) > 384
+            let shrink = use == .earlier && max(width, height) > 384
             let image: CGImage?
             if shrink {
                 let options: [CFString: Any] = [
@@ -63,13 +67,28 @@ struct SkydiveMotionImages: Sendable {
             guard let image, CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
                 throw SkydiveCodexIssue.isolation
             }
+            if use == .single {
+                // Avoid flattening transparency, rotating a tagged image, or
+                // converting high-depth input. Workspace renders are opaque RGB.
+                guard image.width == width, image.height == height, image.bitsPerComponent == 8,
+                    image.colorSpace?.model == .rgb, [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo),
+                    (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1
+                else { return nil }
+            }
             let output = NSMutableData()
             guard let writer = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil)
             else { return nil }
-            let quality = previous ? 0.80 : 0.90
+            let quality =
+                switch use {
+                case .single: 0.94
+                case .earlier: 0.80
+                case .current: 0.90
+                }
             CGImageDestinationAddImage(
                 writer, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
             guard CGImageDestinationFinalize(writer), output.length > 0 else { return nil }
+            // Lossy transfer must save at least one fifth of the PNG.
+            if use == .single && output.length * 5 > png.count * 4 { return nil }
             let keepOriginal = !shrink && output.length >= png.count
             guard keepOriginal || output.length <= limit else { return nil }
             let resolved = keepOriginal ? url : "data:image/jpeg;base64," + (output as Data).base64EncodedString()
@@ -77,27 +96,43 @@ struct SkydiveMotionImages: Sendable {
         }
     }
 
-    private let before: Frame
+    private let before: Frame?
     private let current: Frame
+    var isPair: Bool { before != nil }
 
     init?(_ input: Any?) {
-        guard let messages = input as? [[String: Any]], messages.count == 2,
-            let before = Frame(messages[0]), let current = Frame(messages[1])
+        guard let messages = input as? [[String: Any]], (1...2).contains(messages.count),
+            let last = messages.last, let current = Frame(last)
         else { return nil }
-        self.before = before
+        if messages.count == 2 {
+            guard let before = Frame(messages[0]) else { return nil }
+            self.before = before
+        } else {
+            // Skip ImageIO and the off-actor handoff for small single frames.
+            guard current.url.utf8.count >= "data:image/png;base64,".utf8.count + (64 * 1024 + 2) / 3 * 4
+            else { return nil }
+            before = nil
+        }
         self.current = current
     }
 
     @concurrent func messages() async throws -> [[String: any Sendable]] {
+        guard let before else {
+            let image = try current.compressed(.single)
+            try Task.checkCancellation()
+            return [current.message(image?.url ?? current.url)]
+        }
         // Never substitute the older view for an invalid current frame.
-        if let latest = try current.compressed(previous: false), let old = try? before.compressed(previous: true) {
+        if let latest = try current.compressed(.current), let old = try? before.compressed(.earlier) {
             try Task.checkCancellation()
             let hint = before.url == current.url ? nil : Self.motion(from: old, to: latest)
             try Task.checkCancellation()
             return [before.message(old.url), current.message(latest.url, hint: hint)]
         }
         try Task.checkCancellation()
-        return [current.message(current.url)]
+        return [
+            current.message(current.url, hint: "Only the current image is attached. The previous frame is unavailable.")
+        ]
     }
 
     private struct Patch {

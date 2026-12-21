@@ -16,8 +16,8 @@ package enum AppPreferences {
     package static let skydiveShortcutKey = "openhoot.skydive.shortcut"
     /// Older installations could enable listening without consenting to Codex.
     package static let skydiveCodexKey = "openhoot.skydive.codexFallback"
-    package static let skydiveCodexObserverKey = "openhoot.skydive.codexObserver"
-    package static let skydiveCodexSpeculationKey = "openhoot.skydive.codexSpeculation"
+    /// Reuse the old observer preference to honor opt-outs from automatic label sharing.
+    package static let skydiveWindowLabelsKey = "openhoot.skydive.codexObserver"
     package static let skydiveCodexPreviewKey = "openhoot.skydive.codexPreview"
     /// Legacy settings are read only to preserve earlier local setups and preview opt-outs.
     package static let skydiveCodexFallbackVisionKey = "openhoot.skydive.codexFallbackVision"
@@ -27,7 +27,6 @@ package enum AppPreferences {
     package static let skydiveShareNativeWindowKey = "openhoot.skydive.shareNativeWindow"
     package static let skydiveSaveChatsKey = "openhoot.skydive.saveChats"
     package static let skydiveCodexModelKey = "openhoot.skydive.codexModel"
-    package static let skydiveMemoryKey = "openhoot.skydive.memory"
     package static let skydivePreferredFastKey = "openhoot.skydive.preferredFast"
     package static let skydiveCodexFastKey = "openhoot.skydive.codexFast"
     package static let skydiveCodexEffortKey = "openhoot.skydive.codexEffort"

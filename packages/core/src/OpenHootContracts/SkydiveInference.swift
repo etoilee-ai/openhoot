@@ -2,7 +2,7 @@ import Foundation
 
 /// Each lane has independent server state. Only the main lane can request side effects.
 package enum SkydiveLane: String, Codable, CaseIterable, Sendable {
-    case main, surface, review, advice, prediction, control
+    case main, control, reflection
 }
 
 /// Credentials, sockets and subprocesses stay in the Mac app. A connection ID
@@ -23,8 +23,18 @@ package enum SkydiveWireReply: Codable, Sendable {
     case failed(SkydiveCodexIssue)
 }
 
-/// Shared wire values for the main and frame-only Responses sockets.
+/// Shared wire values for the separate Responses sockets.
 package enum SkydiveResponsesAPI {
+    /// A standalone, public observation. No tools, images or conversation history.
+    package static var reflectionFormat: [String: Any] {
+        let fields = ["question", "answer", "evidence"]
+        let schema: [String: Any] = [
+            "type": "object", "additionalProperties": false, "required": fields,
+            "properties": Dictionary(uniqueKeysWithValues: fields.map { ($0, ["type": "string"]) }),
+        ]
+        return ["type": "json_schema", "name": "reflection", "strict": true, "schema": schema]
+    }
+
     // Subscription sockets can reject the newer "fast" spelling without a parameter or code.
     package static let fastTier = "priority"
     package static let usageLimit = "subscription_sharing_usage_limit_exceeded"

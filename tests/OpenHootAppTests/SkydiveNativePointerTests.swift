@@ -60,8 +60,12 @@ struct SkydiveNativePointerTests {
                 ], in: window))
         var events = [CGEvent]()
         var overlay = [SkydivePointerEvent]()
+        var postedCounts = [Int]()
         let result = await action.dispatch(
-            pointer: { overlay.append($0) }, valid: { true }, post: { events.append($0) })
+            pointer: {
+                overlay.append($0)
+                postedCounts.append(events.count)
+            }, valid: { true }, post: { events.append($0) })
         guard case .delivered = result else {
             Issue.record("Expected a dispatched click")
             return
@@ -69,6 +73,10 @@ struct SkydiveNativePointerTests {
         #expect(events.map(\.type) == [.mouseMoved, .rightMouseDown, .rightMouseUp, .rightMouseDown, .rightMouseUp])
         #expect(events.allSatisfy { $0.flags == [.maskCommand, .maskShift] })
         #expect(events.dropFirst().map { $0.getIntegerValueField(.mouseEventClickState) } == [1, 1, 2, 2])
+        #expect(postedCounts == [2, 3, 4, 5, 5])
+        #expect(overlay.map(\.kind) == [.mouse, .mouse, .mouse, .mouse, .click])
+        #expect(
+            overlay.compactMap(\.mouse) == [.down(.right), .up(.right), .down(.right), .up(.right), .click(.right, 2)])
         #expect(overlay.last?.clickCount == 2)
     }
 
@@ -76,9 +84,10 @@ struct SkydiveNativePointerTests {
         let action = try #require(
             SkydiveNativePointer("desktop_mouse_click", fields: ["xy": "-12,80", "count": 2], in: window))
         var events = [CGEventType]()
+        var overlay = [SkydivePointerEvent]()
         let permit = SkydiveInputPermit()
         let result = await action.dispatch(
-            pointer: nil, valid: { permit.allowsInput },
+            pointer: { overlay.append($0) }, valid: { permit.allowsInput },
             post: { event in
                 events.append(event.type)
                 if event.type == .leftMouseDown { permit.hold() }
@@ -88,8 +97,10 @@ struct SkydiveNativePointerTests {
             return
         }
         #expect(events == [.mouseMoved, .leftMouseDown, .leftMouseUp])
+        #expect(overlay.compactMap(\.mouse) == [.down(.left), .up(.left)])
         let next = await action.dispatch(
-            pointer: nil, valid: { permit.allowsInput }, post: { _ in Issue.record("Stale input") })
+            pointer: { _ in Issue.record("Stale indicator") }, valid: { permit.allowsInput },
+            post: { _ in Issue.record("Stale input") })
         guard case .retryableObservation = next else {
             Issue.record("Expected no input")
             return
@@ -117,7 +128,10 @@ struct SkydiveNativePointerTests {
         let action = try #require(
             SkydiveNativePointer("desktop_mouse_wheel", fields: ["x": -22, "y": 90, "dx": 12, "dy": -25], in: window))
         var posted = [CGEvent]()
-        _ = await action.dispatch(pointer: nil, valid: { true }, post: { posted.append($0) })
+        var overlay = [SkydivePointerEvent]()
+        _ = await action.dispatch(pointer: { overlay.append($0) }, valid: { true }, post: { posted.append($0) })
+        #expect(overlay.map(\.kind) == [.scroll])
+        #expect(overlay.first?.mouse == .wheel(dx: 12, dy: 25))
         #expect(posted.map(\.type) == [.mouseMoved, .scrollWheel, .scrollWheel, .scrollWheel])
         #expect(posted.dropFirst().map { $0.getIntegerValueField(.scrollWheelEventDeltaAxis1) } == [-10, -10, -5])
         #expect(posted.dropFirst().map { $0.getIntegerValueField(.scrollWheelEventDeltaAxis2) } == [10, 2, 0])

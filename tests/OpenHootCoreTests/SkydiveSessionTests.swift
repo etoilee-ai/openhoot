@@ -32,7 +32,9 @@ final class SkydiveSessionTests: XCTestCase {
         var visualRequests = [SkydiveEvent]()
         var milestones = [String]()
         var comparisons = [(Data, Data)]()
-        var control: SkydiveServices.ControlStream?
+        var control: SkydiveServices.Decide?
+        var pictures = [Data]()
+        var eyeAnswers: [String] = []
         var results = [String]()
         var failed = [String]()
         var drafts = [(epoch: UInt64, text: String)]()
@@ -56,9 +58,6 @@ final class SkydiveSessionTests: XCTestCase {
         var planReplies = [String]()
         var steering: (@MainActor (String, String?) async throws -> Bool)?
         var beforeReady: (() -> Void)?
-        var observe: (@MainActor (String, Data?) async throws -> String)?
-        var advice: SkydiveAnticipation.Read?
-        var predict: SkydiveDraft.Predictor?
         var queuedSteps = [String: SkydiveQueuedStep]()
         var settledInputs = [Bool]()
         var beforeAnswer: (@MainActor () async throws -> Void)?
@@ -73,7 +72,7 @@ final class SkydiveSessionTests: XCTestCase {
         var resets = 0
         func start(
             codexReachable: Bool = true, autoReady: Bool = true, catalog: Data? = nil,
-            codexVision: Bool = false, codexObserver: Bool = false, speculation: Bool = false,
+            codexVision: Bool = false, windowLabels: Bool = false,
             effort: SkydiveReasoningEffort = .low, model: String? = nil, memory: Data? = nil, direct: Bool = false
         ) throws -> SkydiveSession {
             let services = SkydiveServices(
@@ -92,8 +91,14 @@ final class SkydiveSessionTests: XCTestCase {
                     self.resets += 1
                     self.hasHistory = false
                 },
-                observe: observe, advice: advice, steer: steering, speculative: predict,
-                control: control,
+                steer: steering,
+                control: { instructions, _, view, _ in
+                    XCTAssertEqual(instructions, SkydiveVision.instructions)
+                    self.pictures.append(view.current)
+                    if let old = view.before { self.comparisons.append((old, view.current)) }
+                    return self.eyeAnswers.isEmpty
+                        ? "Visible area \(view.current.last ?? 0)" : self.eyeAnswers.removeFirst()
+                }, decide: control,
                 codexPlan: { prompt, tools, selected, host, preview, _ in
                     self.planEfforts.append(selected.effort)
                     self.starts += 1
@@ -121,21 +126,12 @@ final class SkydiveSessionTests: XCTestCase {
                         let args = try JSONSerialization.data(withJSONObject: object["arguments"] as Any)
                         let result = try await host(key, name, args, self.queuedSteps[key] ?? .none)
                         self.hostFailures.append(result.failed)
-                        if let image = result.image {
-                            switch image {
-                            case .refusedKey:
-                                XCTAssertTrue(result.failed)
-                                XCTAssertEqual(name, "desktop_press")
-                            case .displacedClick:
-                                XCTAssertTrue(result.failed)
-                                XCTAssertTrue(["desktop_mouse_click", "desktop_control"].contains(name))
-                            case .workspace: XCTAssertFalse(result.failed)
-                            case .motion(let before, let after): self.comparisons.append((before, after))
-                            }
+                        if result.frame != nil {
                             let receipt = try JSONEncoder().encode([
                                 "call": key, "tool": name, "observation": result.text,
                             ])
-                            self.workspacePlans.append((String(decoding: receipt, as: UTF8.self), image.png))
+                            self.workspacePlans.append(
+                                (String(decoding: receipt, as: UTF8.self), self.pictures.last ?? Data()))
                         } else {
                             self.plans.append((result.text, tools))
                         }
@@ -145,7 +141,7 @@ final class SkydiveSessionTests: XCTestCase {
             let session = try SkydiveSession(
                 id: UUID(), owner: UUID(), services: services,
                 catalog: catalog, screenshots: true,
-                codexVision: codexVision, codexObserver: codexObserver, speculation: speculation,
+                codexVision: codexVision, windowLabels: windowLabels,
                 memory: memory, selection: .init(model: model, effort: effort), directVision: direct,
                 send: receive,
                 ended: { self.ended += 1 })
@@ -535,7 +531,7 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testTimedInputNeedsAPreviewAndCanContinueFromItsChangedReceipt() async throws {
         let scene = Scene()
-        scene.control = { _, _, _, _ in "!" }
+        scene.control = { _, _, _ in "!" }
         let session = try scene.start(catalog: visualCatalog, codexVision: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
@@ -586,11 +582,11 @@ final class SkydiveSessionTests: XCTestCase {
             ])
             return true
         }
-        scene.control = { instructions, goal, view, _ in
+        scene.control = { instructions, goal, _ in
             let task = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
             XCTAssertEqual(task.finalizedRequest, "Go to the last section")
             XCTAssertFalse(instructions.contains(correction))
-            switch view.current.last {
+            switch scene.pictures.last?.last {
             case 1:
                 XCTAssertEqual(task.stage, "Last section")
                 XCTAssertTrue(task.laterInstructions.isEmpty)
@@ -598,11 +594,11 @@ final class SkydiveSessionTests: XCTestCase {
             case 2:
                 XCTAssertEqual(task.stage, "First section")
                 XCTAssertEqual(task.laterInstructions, [correction])
-                XCTAssertNil(view.before)
+                XCTAssertTrue(scene.comparisons.isEmpty)
                 return "up 180\n@ Revisiting the first section"
             default:
                 XCTAssertEqual(task.previousIntent, "Revisiting the first section")
-                XCTAssertEqual(view.current.last, 3)
+                XCTAssertEqual(scene.pictures.last?.last, 3)
                 return "!"
             }
         }
@@ -647,7 +643,7 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testDelegatedShortcutBindsToTheObservedFocusButDoesNotExposeItsIDToTheTool() async throws {
         let scene = Scene()
-        scene.control = { _, _, _, _ in "tap g" }
+        scene.control = { _, _, _ in "tap g" }
         let session = try scene.start(catalog: visualCatalog, codexVision: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
@@ -672,7 +668,7 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testDisplacedDelegatedClickReturnsNewEvidenceAndDoesNotReplay() async throws {
         let scene = Scene()
-        scene.control = { _, _, _, _ in "click 100,150" }
+        scene.control = { _, _, _ in "click 100,150" }
         var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: visualCatalog) as? [[String: Any]])
         entries.append([
             "name": "desktop_mouse_click", "description": "Click",
@@ -706,7 +702,7 @@ final class SkydiveSessionTests: XCTestCase {
             try JSONDecoder().decode([String: String].self, from: XCTUnwrap(click.action.arguments)), ["xy": "100,150"])
         session.receive(
             .reply(
-                session.id, command: click.turn, call: click.id, result: .displacedClick, preview: after,
+                session.id, command: click.turn, call: click.id, result: .displacedPointer, preview: after,
                 recovery: .refresh))
         let next = try await scene.action(2)
         XCTAssertEqual(next.action.target, "desktop_snapshot")
@@ -717,7 +713,7 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testVisualHandoffIncludesTheCurrentFrameGeometryAndTime() async throws {
         let scene = Scene()
-        scene.control = { _, _, _, _ in "!" }
+        scene.control = { _, _, _ in "!" }
         let session = try scene.start(catalog: visualCatalog, codexVision: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
@@ -750,9 +746,12 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testDirectVisualControlRoutesOnlyTheApprovedFrameAndConsumesOneDecision() async throws {
         let scene = Scene()
-        scene.control = { _, _, _, _ in
-            XCTFail("Unexpected app-server fallback")
-            return "!"
+        scene.control = { _, goal, _ in
+            let task = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
+            XCTAssertEqual(task.finalizedRequest, "Navigate to the next section")
+            XCTAssertEqual(task.stage, "Navigate")
+            XCTAssertTrue(goal.contains("Visible arrow"))
+            return "A"
         }
         let session = try scene.start(catalog: visualCatalog, codexVision: true, direct: true)
         defer { session.close(nil) }
@@ -777,10 +776,8 @@ final class SkydiveSessionTests: XCTestCase {
                 try JSONDecoder().decode(SkydiveEvent.self, from: JSONEncoder().encode(scene.visualRequests[0]))
         else { return XCTFail("Expected a visual decision") }
         XCTAssertEqual(ref, frame.frameID)
-        let task = try JSONDecoder().decode(SkydiveControlSpace.Brief.self, from: Data(goal.utf8))
-        XCTAssertEqual(task.finalizedRequest, "Navigate to the next section")
-        XCTAssertEqual(task.stage, "Navigate")
-        for part in [SkydiveVisualPart.delta("A"), .completed] {
+        XCTAssertFalse(goal.contains("Navigate to the next section"))
+        for part in [SkydiveVisualPart.delta("Visible arrow"), .completed] {
             let reply = SkydiveRequest.visualReply(id, epoch: epoch, command: command, ticket: ticket, part: part)
             session.receive(try JSONDecoder().decode(SkydiveRequest.self, from: JSONEncoder().encode(reply)))
         }
@@ -790,123 +787,6 @@ final class SkydiveSessionTests: XCTestCase {
             try JSONDecoder().decode([String: String].self, from: XCTUnwrap(key.action.arguments)), ["combo": "left"])
         XCTAssertEqual(scene.visualRequests.count, 1)
         XCTAssertEqual(scene.starts, 1)
-    }
-
-    func testVisibleConflictSurvivesAnInterveningReadUntilTheCompletionCheck() async throws {
-        let scene = Scene()
-        var reviewed = false
-        scene.observe = { _, image in
-            guard image != nil else { return #"{"description":"Surface"}"# }
-            reviewed = true
-            return
-                #"{"verdict":"mismatch","criterion":"All sections visible","description":"A section is still hidden","missingEvidence":""}"#
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexVision: true, codexObserver: true)
-        defer { session.close(nil) }
-        try await until { scene.listening == [0] }
-        let context = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
-        session.receive(.context(session.id, epoch: 0, value: context))
-        let read = #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#
-        scene.planReplies = [
-            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s1:e1"}}"#,
-            read, "All visible", read, "Verified",
-        ]
-        scene.say("Show the entire document")
-        let click = try await scene.action(0)
-        let frame = SkydiveActionPreview(
-            png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: context.id,
-            window: 3, bounds: [30, 50, 400, 200], captureOffsetMS: 10)
-        session.receive(
-            .reply(click.session, command: click.turn, call: click.id, result: .delivered("ok"), preview: frame))
-        let first = try await scene.action(1)
-        try await until { reviewed }
-        session.receive(first.reply(.verified("Current document")))
-        let last = try await scene.action(2)
-        XCTAssertEqual(scene.plans.filter { $0.prompt.contains("still hidden") }.count, 2)
-        XCTAssertTrue(scene.results.isEmpty)
-        session.receive(last.reply(.verified("All sections expanded")))
-        try await until { scene.results == ["Verified"] }
-        XCTAssertEqual(scene.starts, 2)
-    }
-
-    func testMissingEvidenceAtFinishKeepsTheGoalOpenUntilNewEvidenceArrives() async throws {
-        let scene = Scene()
-        var started = false
-        scene.observe = { _, image in
-            guard image != nil else { return #"{"description":"Surface"}"# }
-            started = true
-            try await Task.sleep(for: .milliseconds(15))
-            return #"{"verdict":"unknown","criterion":"Row visible","description":"","missingEvidence":"Row clipped"}"#
-        }
-        scene.beforeAnswer = { try await until { started } }
-        let session = try scene.start(catalog: controlsCatalog, codexVision: true, codexObserver: true)
-        defer { session.close(nil) }
-        try await until { scene.listening == [0] }
-        let context = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
-        session.receive(.context(session.id, epoch: 0, value: context))
-        scene.planReplies = [
-            #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@s1:e1"}}"#, "Done", "Done",
-            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Verified",
-        ]
-        scene.say("Reveal the row")
-        let click = try await scene.action(0)
-        let frame = SkydiveActionPreview(
-            png: Data([137, 80, 78, 71, 13, 10, 26, 10]), context: context.id,
-            window: 3, bounds: [30, 50, 400, 200], captureOffsetMS: 10)
-        session.receive(
-            .reply(click.session, command: click.turn, call: click.id, result: .verified("ok"), preview: frame))
-        let read = try await scene.action(1)
-        XCTAssertEqual(read.turn, click.turn)
-        XCTAssertTrue(scene.plans.contains { $0.prompt.contains("Row clipped") })
-        XCTAssertTrue(scene.results.isEmpty)
-        session.receive(read.reply(.verified("@s2:e2 row")))
-        try await until { scene.results == ["Verified"] }
-        XCTAssertEqual(scene.starts, 3)
-        XCTAssertEqual(scene.calls.map(\.action.target), ["desktop_click", "desktop_snapshot"])
-    }
-
-    func testOnlyAFreshVisibleConflictReopensAProposedCompletion() async throws {
-        for (mismatch, offset) in [(true, 0), (false, 20), (true, -150)] {
-            let shouldReview = mismatch && offset >= 0
-            let scene = Scene()
-            let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
-            var reviewed = false
-            scene.observe = { _, image in
-                XCTAssertEqual(image, png)
-                reviewed = true
-                return mismatch
-                    ? #"{"verdict":"mismatch","criterion":"All sections visible","description":"Second section is missing","missingEvidence":""}"#
-                    : #"{"verdict":"met","criterion":"All sections visible","description":"Both visible","missingEvidence":""}"#
-            }
-            if offset >= 0 { scene.beforeAnswer = { try await until { reviewed } } }
-            let session = try scene.start(catalog: controlsCatalog, codexVision: true, codexObserver: true)
-            defer { session.close(nil) }
-            try await until { scene.listening == [0] }
-            let context = SkydiveScreenContext(id: UUID(), app: "Editor", focus: "group")
-            session.receive(.context(session.id, epoch: 0, value: context))
-            scene.planReplies = [
-                #"ACTION {"tool":"desktop_click","arguments":{"ref_id":"@e9"}}"#,
-                "Ready", #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Checked",
-            ]
-            scene.say("Expand both sections")
-            let click = try await scene.action(0)
-            let frame = SkydiveActionPreview(
-                png: png, context: context.id, window: 3, bounds: [30, 50, 400, 200], captureOffsetMS: offset,
-                inputContext: context.id)
-            session.receive(
-                .reply(click.session, command: click.turn, call: click.id, result: .verified("ok"), preview: frame))
-            if shouldReview {
-                let read = try await scene.action(1)
-                XCTAssertEqual(read.turn, click.turn)
-                XCTAssertTrue(try XCTUnwrap(scene.plans.last).prompt.contains("Second section is missing"))
-                session.receive(read.reply(.verified("Both sections visible")))
-            }
-            try await until { !scene.results.isEmpty }
-            XCTAssertEqual(scene.workspacePlans.map(\.png), [png])
-            XCTAssertEqual(reviewed, offset >= 0)
-            XCTAssertEqual(scene.results, [shouldReview ? "Checked" : "Ready"])
-            XCTAssertEqual(scene.starts, shouldReview ? 2 : 1)
-        }
     }
 
     func testARecoverableFailureCanChangeStrategyButCannotSustainIdenticalStages() async throws {
@@ -1021,8 +901,7 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testObserverCarriesChangesAcrossIndependentInputs() async throws {
         let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Controls"}"# }
-        let session = try scene.start(catalog: controlsCatalog, codexVision: true, codexObserver: true)
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true, windowLabels: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         let focus = UUID()
@@ -1065,8 +944,7 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testObserverKeepsRecoveryAndFinalEvidence() async throws {
         let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Controls"}"# }
-        let session = try scene.start(catalog: controlsCatalog, codexVision: true, codexObserver: true)
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true, windowLabels: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         let context = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
@@ -1204,7 +1082,7 @@ final class SkydiveSessionTests: XCTestCase {
             session.receive(
                 .reply(
                     click.session, command: click.turn, call: click.id,
-                    result: .displacedClick, preview: nil, recovery: recovery))
+                    result: .displacedPointer, preview: nil, recovery: recovery))
             if recovery == .refresh {
                 let read = try await scene.action(1)
                 XCTAssertEqual(read.action.target, "desktop_snapshot")
@@ -1241,7 +1119,7 @@ final class SkydiveSessionTests: XCTestCase {
         session.receive(
             .reply(
                 click.session, command: click.turn, call: click.id,
-                result: .displacedClick, preview: preview, recovery: .refresh))
+                result: .displacedPointer, preview: preview, recovery: .refresh))
         let next = try await scene.action(1)
         XCTAssertEqual(next.action.target, "desktop_snapshot")
         XCTAssertNil(next.action.focusID)
@@ -2131,264 +2009,30 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testDraftPreparesSurfaceForFirstDecisionWithoutSharingWordsOrStartingWork() async throws {
         let scene = Scene()
-        var inputs = [String]()
-        scene.observe = { input, preview in
-            XCTAssertNil(preview)
-            inputs.append(input)
-            return #"{"description":"Editable panel"}"#
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true)
+        let session = try scene.start(catalog: controlsCatalog, windowLabels: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         scene.speech.onTokens([SpeechToken(text: "unsettled words", isFinal: false)])
         let id = UUID()
         session.receive(.context(session.id, epoch: 0, value: .init(id: id, app: "Demo", focus: "group")))
-        try await Task.sleep(for: .milliseconds(5))
         let surface = SkydiveScreenContext(id: id, app: "Demo", focus: "group", controls: ["Options"])
         session.receive(.context(session.id, epoch: 0, value: surface))
         scene.speech.onTokens([SpeechToken(text: "replacement draft", isFinal: false)])
-        try await until { !inputs.isEmpty }
-        XCTAssertTrue(inputs[0].contains("Options"))
-        XCTAssertFalse(inputs[0].contains("unsettled") || inputs[0].contains("replacement"))
+        XCTAssertTrue(scene.parallel.isEmpty)
         XCTAssertTrue(scene.plans.isEmpty && scene.calls.isEmpty)
         scene.planReplies = ["Ready"]
         scene.say("Describe the panel")
         try await until { scene.results == ["Ready"] }
-        XCTAssertEqual(inputs.count, 1)
+        XCTAssertEqual(scene.starts, 1)
         let prompt = try XCTUnwrap(scene.plans.first?.prompt)
-        XCTAssertTrue(prompt.contains("Editable panel"))
+        XCTAssertTrue(prompt.contains("Options"))
+        XCTAssertFalse(prompt.contains("unsettled") || prompt.contains("replacement"))
         XCTAssertTrue(prompt.hasSuffix("Describe the panel"))
-    }
-
-    func testSpeechDraftUsesLivePageWithoutWaitingForAnAccessibilityRead() async throws {
-        let scene = Scene()
-        let ref = "@web1234567890abcdef:e1"
-        let row = ref + " button Expand [xy 40,55]"
-        scene.observe = { _, _ in #"{"description":"Panel"}"# }
-        scene.advice = { _, _ in
-            XCTFail("A grounded first action already has a prediction")
-            return #"{"description":""}"#
-        }
-        var proposed = false
-        scene.predict = { input in
-            XCTAssertTrue(input.contains(row))
-            proposed = true
-            return SkydiveProposal(name: "desktop_click", arguments: Data(#"{"ref_id":"\#(ref)"}"#.utf8))
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
-        defer { session.close(nil) }
-        try await until { scene.listening == [0] }
-        let id = UUID()
-        func update(_ text: String) {
-            let surface = SkydiveScreenContext(
-                id: id, app: "Browser", focus: "group", isBrowser: true, webControls: text)
-            session.receive(.context(session.id, epoch: 0, value: surface))
-        }
-        update(row + "\n@web1234567890abcdef:e6 link Back [xy 19,14]")
-        scene.speech.onTokens([.init(text: "Click Expand", isFinal: false)])
-        try await until { proposed }
-        update(row + "\n@web1234567890abcdef:e7 link Help [xy 18,20]")
-        XCTAssertTrue(scene.preparations.isEmpty && scene.calls.isEmpty && scene.plans.isEmpty)
-        scene.say("Click Expand")
-        let action = try await scene.action(0)
-        XCTAssertEqual(action.action.target, "desktop_click")
-        XCTAssertEqual(scene.parallel.last(where: { $0.kind == .prediction })?.state, .used)
-        XCTAssertTrue(scene.plans.isEmpty)
-    }
-
-    func testDraftPlansBeforePauseButOnlyFinalSpeechCanAdoptAnObservedControl() async throws {
-        let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Panel"}"# }
-        var proposals = [String]()
-        scene.predict = { input in
-            proposals.append(input)
-            return SkydiveProposal(name: "desktop_click", arguments: Data(#"{"ref_id":"s:e1"}"#.utf8))
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
-        defer { session.close(nil) }
-        try await until { scene.listening == [0] }
-        let surface = SkydiveScreenContext(
-            id: UUID(), app: "Sample", focus: "group", controls: ["Header"], controlRoles: ["checkbox"])
-        session.receive(.context(session.id, epoch: 0, value: surface))
-        scene.speech.onTokens([.init(text: "Enable the header", isFinal: false)])
-        let token = try XCTUnwrap(scene.preparations.first)
-        session.receive(.preparedControls(session.id, epoch: 0, command: token.command, text: "@s:e1 checkbox Header"))
-        try await until { !proposals.isEmpty }
-        XCTAssertTrue(proposals[0].contains("@s:e1 checkbox Header"))
-        scene.speech.onTokens([.init(text: "", isFinal: false, isSpeechPause: true)])
-        XCTAssertTrue(scene.calls.isEmpty && scene.plans.isEmpty && scene.recognized.isEmpty)
-        scene.planReplies = ["Enabled"]
-        scene.say("Enable the header")
-        let click = try await scene.action(0)
-        XCTAssertEqual(click.turn, token.command)
-        XCTAssertEqual(click.action.target, "desktop_click")
-        XCTAssertEqual(click.action.arguments, Data(#"{"ref_id":"@s:e1"}"#.utf8))
-        session.receive(click.reply(.delivered("Clicked")))
-        let read = try await scene.action(1)
-        XCTAssertEqual(read.action.target, "desktop_snapshot")
-        session.receive(read.reply(.verified("@s:e2 checkbox Header checked")))
-        try await until { scene.results == ["Enabled"] }
-        XCTAssertEqual(proposals.count, 1)
-        let prediction = scene.parallel.filter { $0.kind == .prediction }
-        XCTAssertEqual(prediction.map(\.state), [.started, .ready, .used])
-        XCTAssertEqual(Set(prediction.map(\.id)).count, 1)
-        XCTAssertEqual(prediction.last?.detail, "desktop_click")
-        XCTAssertEqual(scene.calls.count, 2)
-        let prompt = try XCTUnwrap(scene.plans.first?.prompt)
-        XCTAssertTrue(prompt.contains("Enable the header") && prompt.contains("desktop_click"))
-        XCTAssertTrue(prompt.contains("Header checked"))
-        XCTAssertFalse(prompt.contains("Tentative speech") || prompt.contains("@s:e1 checkbox Header"))
-    }
-
-    func testStableTargetStartsReadOnlyPlanningOnTheAudioClockButCannotAuthorizeAChangedFinal() async throws {
-        let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Panel"}"# }
-        var proposals = [String]()
-        scene.predict = { input in
-            proposals.append(input)
-            return SkydiveProposal(name: "desktop_click", arguments: Data(#"{"ref_id":"s:e1"}"#.utf8))
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
-        defer { session.close(nil) }
-        try await until { scene.listening == [0] }
-        let surface = SkydiveScreenContext(
-            id: UUID(), app: "Sample", focus: "group", controls: ["Header"], controlRoles: ["checkbox"])
-        session.receive(.context(session.id, epoch: 0, value: surface))
-        scene.speech.onTokens([.init(text: "Enable the header in", isFinal: false, endMS: 480)])
-        let read = try XCTUnwrap(scene.preparations.first)
-        session.receive(.preparedControls(session.id, epoch: 0, command: read.command, text: "@s:e1 checkbox Header"))
-        scene.speech.onTokens([.init(text: "Enable the header in this", isFinal: false, endMS: 500)])
-        XCTAssertFalse(scene.parallel.contains { $0.kind == .prediction })
-        scene.speech.onTokens([.init(text: "Enable the header in this panel", isFinal: false, endMS: 840)])
-        XCTAssertEqual(scene.parallel.filter { $0.kind == .prediction }.map(\.state), [.started])
-        try await until { !proposals.isEmpty }
-        XCTAssertTrue(proposals[0].hasSuffix("Enable the header in this panel"))
-        XCTAssertTrue(scene.calls.isEmpty && scene.plans.isEmpty)
-        scene.planReplies = ["Ready"]
-        scene.say("Disable the header in this panel")
-        try await until { !scene.plans.isEmpty }
-        XCTAssertTrue(scene.calls.isEmpty)
-        XCTAssertEqual(scene.parallel.last { $0.kind == .prediction }?.state, .discarded)
-    }
-
-    func testPauseCanPrecedeControlReadButNeverSurvivesARevision() async throws {
-        for revise in [false, true] {
-            let scene = Scene()
-            scene.observe = { _, _ in #"{"description":"Panel"}"# }
-            var predicted = 0
-            scene.predict = { _ in
-                predicted += 1
-                return nil
-            }
-            let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
-            defer { session.close(nil) }
-            try await until { scene.listening == [0] }
-            let surface = SkydiveScreenContext(
-                id: UUID(), app: "Sample", focus: "group", controls: ["Header"], controlRoles: ["checkbox"])
-            session.receive(.context(session.id, epoch: 0, value: surface))
-            scene.speech.onTokens([
-                .init(text: "Enable the header here", isFinal: false),
-                .init(text: "", isFinal: false, isSpeechPause: true),
-            ])
-            let read = try XCTUnwrap(scene.preparations.first)
-            if revise { scene.speech.onTokens([.init(text: "Enable the header elsewhere", isFinal: false)]) }
-            session.receive(
-                .preparedControls(session.id, epoch: 0, command: read.command, text: "@s:e1 checkbox Header"))
-            if !revise { try await until { predicted == 1 } }
-            await Task.yield()
-            XCTAssertEqual(predicted, revise ? 0 : 1)
-            XCTAssertTrue(scene.calls.isEmpty && scene.plans.isEmpty)
-        }
-    }
-
-    func testDraftInvalidationCannotExecuteStaleOrUnconfirmedWork() async throws {
-        enum Change: CaseIterable {
-            case words, focus, disabled, noObserver, secure, cancel, restart, invalid, missing, noMatch
-        }
-        for change in Change.allCases {
-            let scene = Scene()
-            var predicted = 0
-            scene.observe = { _, _ in #"{"description":"Panel"}"# }
-            scene.predict = { _ in
-                predicted += 1
-                if change == .missing { return nil }
-                if change == .invalid {
-                    return SkydiveProposal(name: "desktop_click", arguments: Data(#"{"ref_id":"@old:e1"}"#.utf8))
-                }
-                return SkydiveProposal(name: "desktop_launch", arguments: Data(#"{"app":"Sample"}"#.utf8))
-            }
-            let session = try scene.start(
-                catalog: controlsCatalog, codexObserver: change != .noObserver, speculation: change != .disabled)
-            defer { session.close(nil) }
-            try await until { scene.listening == [0] }
-            let surface = SkydiveScreenContext(
-                id: UUID(), app: "Demo", focus: change == .secure ? nil : "group",
-                controls: [change == .noMatch ? "Other" : "Sample"], controlRoles: ["button"])
-            session.receive(.context(session.id, epoch: 0, value: surface))
-            let pause = SpeechToken(text: "", isFinal: false, isSpeechPause: true)
-            scene.speech.onTokens([.init(text: "Open", isFinal: false), pause])
-            if let read = scene.preparations.first {
-                session.receive(
-                    .preparedControls(session.id, epoch: 0, command: read.command, text: "@s:e1 button Sample"))
-            }
-            await Task.yield()
-            XCTAssertEqual(predicted, 0)
-            scene.speech.onTokens([.init(text: "Open Sample", isFinal: false), pause, pause])
-            let enabled = ![Change.disabled, .noObserver, .secure, .noMatch].contains(change)
-            if enabled { try await until { predicted == 1 } }
-            XCTAssertTrue(scene.calls.isEmpty && scene.plans.isEmpty)
-            switch change {
-            case .focus:
-                session.receive(.context(session.id, epoch: 0, value: nil))
-                session.receive(.context(session.id, epoch: 0, value: surface))
-            case .cancel: session.receive(.cancel(session.id, epoch: 1))
-            case .restart: session.receive(.restartSpeech(session.id, epoch: 0))
-            default: break
-            }
-            scene.planReplies = ["Handled"]
-            let final = change == .words ? "Open Samples" : "Open Sample"
-            scene.say(final)
-            try await until { scene.results == ["Handled"] }
-            XCTAssertTrue(scene.calls.isEmpty, "\(change)")
-            XCTAssertEqual(scene.recognized, [final])
-            XCTAssertEqual(predicted, enabled ? 1 : 0)
-        }
-    }
-
-    func testInFlightDraftSurvivesOnlyUntilTheWindowChanges() async throws {
-        let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Panel"}"# }
-        let gate = AsyncStream<Void>.makeStream()
-        defer { gate.continuation.finish() }
-        var predicting = false
-        scene.predict = { _ in
-            predicting = true
-            for await _ in gate.stream { break }
-            return SkydiveProposal(name: "desktop_launch", arguments: Data(#"{"app":"Example"}"#.utf8))
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
-        defer { session.close(nil) }
-        try await until { scene.listening == [0] }
-        let surface = SkydiveScreenContext(
-            id: UUID(), app: "Demo", focus: "group", controls: ["Example"], controlRoles: ["button"])
-        session.receive(.context(session.id, epoch: 0, value: surface))
-        scene.speech.onTokens([.init(text: "Open Example", isFinal: false)])
-        let read = try XCTUnwrap(scene.preparations.first)
-        session.receive(.preparedControls(session.id, epoch: 0, command: read.command, text: "@s:e1 button Example"))
-        try await until { predicting }
-        scene.planReplies = ["Handled"]
-        scene.say("Open Example")
-        try await until { !scene.models.isEmpty }
-        XCTAssertTrue(scene.plans.isEmpty && scene.calls.isEmpty)
-        session.receive(.context(session.id, epoch: 0, value: nil))
-        try await until { scene.results == ["Handled"] }
-        XCTAssertTrue(scene.calls.isEmpty)
     }
 
     func testEarlySnapshotFeedsTheFirstDecisionAndPostInputVerification() async throws {
         let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Preferences"}"# }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true)
+        let session = try scene.start(catalog: controlsCatalog, windowLabels: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         let surface = SkydiveScreenContext(
@@ -2426,18 +2070,17 @@ final class SkydiveSessionTests: XCTestCase {
     }
 
     func testInitialControlsNeverDelaySpeechOrCrossSurfacesOrUnrelatedRequests() async throws {
-        enum Variant: CaseIterable { case late, changed, unrelated, wrongEpoch, noObserver }
+        enum Variant: CaseIterable { case late, changed, unrelated, wrongEpoch, labelsDisabled }
         for variant in Variant.allCases {
             let scene = Scene()
-            scene.observe = { _, _ in #"{"description":"Settings"}"# }
-            let session = try scene.start(catalog: controlsCatalog, codexObserver: variant != .noObserver)
+            let session = try scene.start(catalog: controlsCatalog, windowLabels: variant != .labelsDisabled)
             defer { session.close(nil) }
             try await until { scene.listening == [0] }
             let surface = SkydiveScreenContext(
                 id: UUID(), app: "Sample", focus: "group", controls: ["Header"], controlRoles: ["checkbox"])
             session.receive(.context(session.id, epoch: 0, value: surface))
             scene.speech.onTokens([.init(text: "Header", isFinal: false)])
-            XCTAssertEqual(scene.preparations.count, variant == .noObserver ? 0 : 1)
+            XCTAssertEqual(scene.preparations.count, variant == .labelsDisabled ? 0 : 1)
             let token = scene.preparations.first?.command ?? UUID()
             let reply = SkydiveRequest.preparedControls(
                 session.id, epoch: variant == .wrongEpoch ? 1 : 0, command: token, text: "@old:e1 checkbox Header")
@@ -2459,12 +2102,7 @@ final class SkydiveSessionTests: XCTestCase {
     func testDraftRolesPrepareOnlyTheSameSurfaceWhenSnapshotIsUnavailable() async throws {
         for switched in [true, false] {
             let scene = Scene()
-            var inputs = [String]()
-            scene.observe = { input, _ in
-                inputs.append(input)
-                return #"{"description":"A setting depends on a selection"}"#
-            }
-            let session = try scene.start(catalog: controlsCatalog, codexObserver: true)
+            let session = try scene.start(catalog: controlsCatalog, windowLabels: true)
             defer { session.close(nil) }
             try await until { scene.listening == [0] }
             let context = SkydiveScreenContext(
@@ -2472,9 +2110,7 @@ final class SkydiveSessionTests: XCTestCase {
                 controlRoles: ["tab", "checkbox"])
             session.receive(.context(session.id, epoch: 0, value: context))
             scene.speech.onTokens([SpeechToken(text: "Private draft Layout", isFinal: false)])
-            try await until { !inputs.isEmpty }
-            XCTAssertTrue(inputs[0].contains(#""candidateRoles":["tab"]"#))
-            XCTAssertFalse(inputs[0].contains("Private"))
+            XCTAssertTrue(scene.parallel.isEmpty)
             XCTAssertTrue(scene.calls.isEmpty && scene.plans.isEmpty)
             scene.planReplies = ["Ready"]
             if switched {
@@ -2485,7 +2121,7 @@ final class SkydiveSessionTests: XCTestCase {
             XCTAssertTrue(scene.calls.isEmpty)
             let prompt = try XCTUnwrap(scene.plans.first?.prompt)
             XCTAssertEqual(prompt.contains("Possible matching control roles: checkbox"), !switched)
-            XCTAssertEqual(prompt.contains("depends on a selection"), !switched)
+            XCTAssertEqual(prompt.contains("Layout"), !switched)
             XCTAssertFalse(prompt.contains("Private"))
             XCTAssertTrue(prompt.hasSuffix("Check the Header"))
         }
@@ -2498,44 +2134,31 @@ final class SkydiveSessionTests: XCTestCase {
             messages.append((text, context))
             return true
         }
-        var observer: CheckedContinuation<String, Never>?
-        scene.observe = { _, _ in
-            defer { observer = nil }
-            return await withCheckedContinuation { observer = $0 }
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true)
+        let session = try scene.start(catalog: controlsCatalog, windowLabels: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         let context = SkydiveScreenContext(id: UUID(), app: "Demo", focus: "group", controls: ["Panels"])
         session.receive(.context(session.id, epoch: 0, value: context))
         scene.speech.onTokens([SpeechToken(text: "Inspect", isFinal: false)])
-        try await until { observer != nil }
         scene.planReplies = [#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "OK", "Updated"]
         scene.say("Inspect this window")
         let read = try await scene.action(0)
-        observer?.resume(returning: #"{"description":"A panel is hidden"}"#)
-        try await until { observer == nil }
+        let changed = SkydiveScreenContext(id: context.id, app: "Demo", focus: "group", controls: ["Details"])
+        session.receive(.context(session.id, epoch: 0, value: changed))
         XCTAssertTrue(messages.isEmpty)
         scene.say("Include details")
         try await until { !messages.isEmpty }
         XCTAssertEqual(messages.first?.0, "Include details")
         let delta = try XCTUnwrap(messages[0].1)
-        XCTAssertTrue(delta.contains("A panel is hidden"))
+        XCTAssertTrue(delta.contains("Details"))
         XCTAssertFalse(delta.contains("Panels"))
         session.receive(read.reply(.verified("Details")))
         try await until { scene.results == ["Updated"] }
-        XCTAssertFalse(scene.plans.contains { $0.prompt.contains("A panel is hidden") })
     }
 
     func testObservationStaysLiveWithoutLearningOrHistoricalToolRanking() async throws {
         let scene = Scene()
-        var calls = [String]()
-        scene.observe = { text, image in
-            XCTAssertNil(image)
-            calls.append(text)
-            return #"{"description":"Two tabs visible"}"#
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true)
+        let session = try scene.start(catalog: controlsCatalog, windowLabels: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         // A late desktop report must not turn learning back on.
@@ -2551,14 +2174,13 @@ final class SkydiveSessionTests: XCTestCase {
         let read = try await scene.action(0)
         XCTAssertTrue(scene.plans[0].prompt.contains("Tabs"))
         XCTAssertTrue(scene.plans[0].prompt.contains("Possible matching control roles: tab"))
-        try await until(timeout: 0.8) { !calls.isEmpty }
         session.receive(read.reply(.verified("@s1:e1 button Nearby")))
         try await until { scene.results.count == 1 }
-        XCTAssertTrue(scene.plans[1].prompt.contains("Two tabs visible"))
+        XCTAssertFalse(scene.plans[1].prompt.contains("Tabs"))
         scene.say("Describe the current view")
         try await until { scene.results.count == 2 }
         let prompt = try XCTUnwrap(scene.plans.last?.prompt)
-        XCTAssertTrue(prompt.contains("Two tabs visible"))
+        XCTAssertTrue(prompt.contains("Tabs"))
         XCTAssertFalse(prompt.contains("desktop_snapshot returned button"))
         XCTAssertFalse(scene.plans.contains { $0.prompt.contains("MemoryOnly") })
         XCTAssertTrue(scene.guideLoads.isEmpty && scene.guides.isEmpty)
@@ -2568,15 +2190,14 @@ final class SkydiveSessionTests: XCTestCase {
         scene.say("Inspect the other window")
         try await until { scene.results.count == 3 }
         let switched = try XCTUnwrap(scene.plans.last?.prompt)
-        XCTAssertFalse(switched.contains("Two tabs visible") || switched.contains("desktop_snapshot returned button"))
+        XCTAssertFalse(switched.contains("Tabs") || switched.contains("desktop_snapshot returned button"))
     }
 
     func testLookupHintsStayWithinTheObservedSurface() async throws {
         enum Surface: CaseIterable { case current, disabled, protected, changed }
         for mode in Surface.allCases {
             let scene = Scene()
-            scene.observe = { _, _ in #"{"description":"Panel"}"# }
-            let session = try scene.start(catalog: controlsCatalog, codexObserver: mode != .disabled)
+            let session = try scene.start(catalog: controlsCatalog, windowLabels: mode != .disabled)
             defer { session.close(nil) }
             try await until { scene.listening == [0] }
             func publish() {
@@ -2718,8 +2339,7 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testPrepareBeforeBodyAndResumeAfterHistoryRotates() async throws {
         let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Document"}"# }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true)
+        let session = try scene.start(catalog: controlsCatalog, windowLabels: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         let scope = SkydiveScreenContext(id: UUID(), app: "Sample", focus: "group")
@@ -3258,34 +2878,6 @@ final class SkydiveSessionTests: XCTestCase {
 }
 
 extension SkydiveSessionTests {
-    func testSlowProposalYieldsToNormalPlanningAndCannotDeliverLateInput() async throws {
-        let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Panel"}"# }
-        var blocked: CheckedContinuation<SkydiveProposal?, Never>?
-        defer { blocked?.resume(returning: nil) }
-        scene.predict = { _ in await withCheckedContinuation { blocked = $0 } }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
-        defer { session.close(nil) }
-        try await until { scene.listening == [0] }
-        let surface = SkydiveScreenContext(
-            id: UUID(), app: "Sample", focus: "group", controls: ["Header"], controlRoles: ["button"])
-        session.receive(.context(session.id, epoch: 0, value: surface))
-        scene.speech.onTokens([.init(text: "Click Header", isFinal: false)])
-        let token = try XCTUnwrap(scene.preparations.first)
-        session.receive(.preparedControls(session.id, epoch: 0, command: token.command, text: "@s:e1 button Header"))
-        try await until { blocked != nil }
-        scene.planReplies = ["Handled"]
-        let start = ContinuousClock.now
-        scene.say("Click Header")
-        try await until { scene.results == ["Handled"] }
-        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(700))
-        blocked?.resume(returning: .init(name: "desktop_click", arguments: Data(#"{"ref_id":"@s:e1"}"#.utf8)))
-        blocked = nil
-        await Task.yield()
-        XCTAssertEqual(scene.plans.count, 1)
-        XCTAssertTrue(scene.calls.isEmpty)
-    }
-
     private var dependentSteps: String {
         #"""
         ACTION {"tool":"desktop_plan","arguments":{"steps":[
@@ -3521,39 +3113,6 @@ extension SkydiveSessionTests {
         }
     }
 
-    func testPlanOverlapsReadOnlyPlanningWithoutDispatchingItsSuggestion() async throws {
-        let scene = Scene()
-        scene.observe = { _, _ in #"{"description":""}"# }
-        var prepared = false
-        scene.advice = { input, mode in
-            XCTAssertEqual(mode, .continuation)
-            XCTAssertTrue(input.contains("click button"))
-            XCTAssertFalse(input.contains("Details"))
-            prepared = true
-            return #"{"steps":[{"op":"click","role":"button","state":"selected"}]}"#
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
-        defer { session.close(nil) }
-        try await until { scene.listening == [0] }
-        session.receive(.context(session.id, epoch: 0, value: .init(id: UUID(), app: "Sample", focus: "group")))
-        scene.planReplies = [dependentSteps, "Ready"]
-        scene.say("Inspect the open panel")
-        let initial = try await scene.action(0)
-        try await until { prepared }
-        session.receive(initial.reply(try planPage("Panel", "@first:e1")))
-        for (index, name) in ["Details", "Done"].enumerated() {
-            let input = try await scene.action(index * 2 + 1)
-            session.receive(input.reply(.delivered("ok")))
-            let receipt = try await scene.action(index * 2 + 2)
-            let focus = UUID()
-            session.receive(.context(session.id, epoch: 0, value: .init(id: focus, app: "Sample", focus: "button")))
-            session.receive(receipt.reply(try planPage(name, "@\(index):e1", focus: focus)))
-        }
-        try await until { scene.results == ["Ready"] }
-        XCTAssertEqual(scene.calls.count, 5)
-        XCTAssertTrue(scene.plans.last?.prompt.contains("Tentative next dependencies") == true)
-    }
-
     func testUntilCanObserveDelayedControlsWithoutReplayingAnInput() async throws {
         let scene = Scene()
         let session = try scene.start(catalog: controlsCatalog)
@@ -3669,15 +3228,9 @@ extension SkydiveSessionTests {
 }
 
 extension SkydiveSessionTests {
-    func testLiveLiteralRevisionsShareOneProposalAndOnlyWriteFinalSpeech() async throws {
+    func testLiveLiteralRevisionsOnlyWriteFinalSpeech() async throws {
         let scene = Scene()
-        scene.observe = { _, _ in #"{"description":"Panel"}"# }
-        var prompts = [String]()
-        scene.predict = { input in
-            prompts.append(input)
-            return .init(name: "desktop_type", arguments: Data(#"{"ref_id":"@s:e1","text":"⟪VALUE⟫"}"#.utf8))
-        }
-        let session = try scene.start(catalog: controlsCatalog, codexObserver: true, speculation: true)
+        let session = try scene.start(catalog: controlsCatalog, windowLabels: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
         let surface = SkydiveScreenContext(
@@ -3688,18 +3241,16 @@ extension SkydiveSessionTests {
         session.receive(
             .preparedControls(
                 session.id, epoch: 0, command: token.command, text: "@s:e1 textfield 标题 [focused] [can type] [empty]"))
-        try await until { prompts.count == 1 }
-        XCTAssertTrue(prompts[0].contains("⟪VALUE⟫"))
-        XCTAssertFalse(prompts[0].contains("旧"))
+        XCTAssertTrue(scene.plans.isEmpty && scene.calls.isEmpty)
         scene.speech.onTokens([.init(text: "在标题输入「新的草", isFinal: false)])
         XCTAssertTrue(scene.calls.isEmpty)
-        scene.planReplies = ["已完成"]
+        scene.planReplies = [#"ACTION {"tool":"desktop_type","arguments":{"ref_id":"@s:e1","text":"新的草稿"}}"#, "已完成"]
         scene.say("在标题输入「新的草稿」。")
         let call = try await scene.action(0)
         XCTAssertEqual(call.action.target, "desktop_type")
         let fields = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(call.action.arguments))
         XCTAssertEqual(fields["text"], "新的草稿")
-        XCTAssertEqual(prompts.count, 1)
+        XCTAssertFalse(try XCTUnwrap(scene.plans.first).prompt.contains("旧"))
         session.receive(call.reply(.delivered("Input dispatched.")))
         let read = try await scene.action(1)
         XCTAssertEqual(read.action.target, "desktop_snapshot")

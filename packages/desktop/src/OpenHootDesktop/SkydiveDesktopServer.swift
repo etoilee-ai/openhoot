@@ -42,6 +42,7 @@ package final class SkydiveDesktopServer {
     private var previewWindow: SkydiveLiveFrames.Window?
     private var target: SkydiveFrameTarget?
     private var returnedAt: ContinuousClock.Instant?
+    private var hoverPermit: SkydiveInputPermit?
     private var lookAhead = SkydiveKeyPlayer.LookAhead()
     private var holdReceipt:
         (
@@ -86,6 +87,23 @@ package final class SkydiveDesktopServer {
         holdReceipt = nil
         let baseline = hold == nil ? nil : live.motionBaseline
         guard let window = SkydiveLiveFrames.front() else { return nil }
+        let revision = targetRevision
+        let receipt = returnedAt
+        let hover = since == nil ? nil : hoverPermit
+        func current() -> Bool {
+            if replacingDisplaced, let hover {
+                return hover === input && hover.allowsInput && revision == targetRevision && live.commandActive
+                    && !Task.isCancelled && origin?.window == window && origin?.id == live.current?.id
+            }
+            guard hover != nil || origin?.feedback == .hover else { return true }
+            guard let hover, hover === input, hover.allowsInput, hoverPermit === hover,
+                let receipt, receipt == returnedAt, let since, receipt >= since,
+                revision == targetRevision, live.commandActive, !Task.isCancelled,
+                let origin, origin.feedback == .hover, origin.window == window, origin.id == live.current?.id
+            else { return false }
+            return true
+        }
+        guard current() else { return nil }
         let frame: SkydiveActionPreview?
         if replacingDisplaced {
             guard let origin else { return nil }
@@ -94,9 +112,9 @@ package final class SkydiveDesktopServer {
             frame = ready
         } else {
             frame = await live.workspacePreview(
-                since: since, returnedAt: since == nil ? nil : returnedAt, origin: origin)
+                since: since, returnedAt: since == nil ? nil : receipt, origin: origin, current: current)
         }
-        guard var preview = frame, window.id == preview.window, window == SkydiveLiveFrames.front()
+        guard current(), var preview = frame, window.id == preview.window, window == SkydiveLiveFrames.front()
         else { return nil }
         if let hold, let since, since <= hold.began, hold.source == origin?.id,
             hold.window == window, hold.source == (preview.inputContext ?? preview.context)
@@ -141,15 +159,6 @@ package final class SkydiveDesktopServer {
         return preview
     }
     package let live = SkydiveLiveObserver()
-    package var screenshotEvidence: String? { capture.evidenceText }
-    package func workspacePreview(_ png: Data) async -> (png: Data, evidence: String)? {
-        target = nil
-        guard let source = capture.previewSource, let image = await SkydiveWorkspaceImage.crop(png, window: source),
-            !Task.isCancelled, capture.previewSource == source, let evidence = register(image, in: source)
-        else { return nil }
-        return (image.png, evidence)
-    }
-
     private func register(_ image: SkydiveWorkspaceImage.Preview, in source: SkydiveLiveFrames.Window) -> String? {
         let box = image.bounds
         guard image.png.count <= SkydiveRequest.maximumWorkspaceBytes, !box.isEmpty, source.bounds.contains(box),
@@ -175,7 +184,6 @@ package final class SkydiveDesktopServer {
         inspectionWindow = nil
         target = nil
         observationFocus = nil
-        capture.invalidatePoints()
         live.invalidateSample(displaced: displaced)
         controlPoints?.invalidate()
     }
@@ -203,8 +211,7 @@ package final class SkydiveDesktopServer {
         primeAccessibility(for: surface)
     }
 
-    /// Called only while listening with parallel observation enabled. Warm the
-    /// first local Accessibility read concurrently with speech and planning.
+    /// Warm the local Accessibility worker during speech or an active command.
     /// A matching initial plan or an equivalent foreground snapshot may consume it once.
     package func primeAccessibility(for surface: SkydiveScreenContext) {
         guard live.web.current?.targets.isEmpty != false,
@@ -317,6 +324,7 @@ package final class SkydiveDesktopServer {
         previewWindow = nil
         target = nil
         returnedAt = nil
+        hoverPermit = nil
         holdReceipt = nil
         lookAhead = .init()
         capture.resetTurn()
@@ -387,6 +395,7 @@ package final class SkydiveDesktopServer {
 
     private func beginTool(_ name: String, observing: Bool) {
         returnedAt = nil
+        hoverPermit = SkydiveLiveObserver.PreviewOrigin.feedback(for: name) == .hover ? input : nil
         holdReceipt = nil
         // Any intervening tool, including another read, consumes the opening view.
         // A verification after input or an explicit refresh must observe anew.
@@ -506,7 +515,9 @@ package final class SkydiveDesktopServer {
             else { return .blocked("Foreground changed or unavailable.") }
             fields["window_id"] = "w-\(recovery.id)"
         }
-        if name == "desktop_snapshot" || name == "desktop_screenshot" { target = nil }
+        // A control-tree read neither moves the pointer nor replaces the eye's
+        // frame. The live window and target patch are still checked at dispatch.
+        if name == "desktop_screenshot" { target = nil }
         if let id = action.frameID {
             guard action.continuousID == nil else { return invalid }
             guard let target, target.current(id, front: SkydiveLiveFrames.front(), context: live.current?.id) else {
@@ -521,7 +532,7 @@ package final class SkydiveDesktopServer {
             fields = translated
         } else if let window = previewWindow,
             SkydiveObservedPoints.hasUnboundPointer(
-                name, fields: fields, window: window, sources: [controlPoints, capture.observedPoints])
+                name, fields: fields, window: window, sources: [controlPoints])
         {
             return .retryableObservation(
                 "No input sent. Unbound coordinates. Use the latest preview's frame_id with top-left image pixels, or a current control reference."
@@ -598,7 +609,8 @@ package final class SkydiveDesktopServer {
                     fields["window_id"] = "w-\(front.id)"
                 }
                 let app = fields["app"] as? String
-                if let workspace, let window = front, let context = live.current?.id,
+                let context = live.current?.id
+                if let workspace, let window = front,
                     fields["window_id"] as? String == "w-\(window.id)"
                         || app.map({ SkydiveLiveFrames.matchesForeground($0, window: window) }) == true
                 {
@@ -612,8 +624,12 @@ package final class SkydiveDesktopServer {
                         }, app: app)
                 }
             }
+            guard action.savesScreenshot || stream != nil else {
+                return .retryableObservation(
+                    "No shared image. Only the verified foreground workspace is available for visual inspection.")
+            }
             return await capture.perform(
-                fields, isCurrent: isCurrent, temporaryRoot: client.temporaryRoot, samples: previous?.samples,
+                fields, isCurrent: isCurrent, temporaryRoot: client.temporaryRoot,
                 stream: stream, writePermit: action.savesScreenshot ? permit : nil
             ) {
                 [client] name, args in
@@ -854,8 +870,7 @@ package final class SkydiveDesktopServer {
         let keyboardInput = key == nil ? nil : lastInput
         let clickedEditor: Bool
         if name == "desktop_mouse_click", let inputWindow,
-            capture.hasFreshEvidence(in: inputWindow)
-                || target.map({ $0.current($0.id, front: inputWindow, context: source) }) == true
+            target.map({ $0.current($0.id, front: inputWindow, context: source) }) == true
         {
             clickedEditor = SkydiveWindowTyping.acceptsClick(fields, in: inputWindow)
         } else {
@@ -911,7 +926,9 @@ package final class SkydiveDesktopServer {
                 // Image pixels have been translated to screen points above. Recheck
                 // their document at dispatch. Ordinary coordinates only need this
                 // extra AX read if an older point record would otherwise veto them.
-                if action.frameID != nil || !capture.canUseCoordinates(fields, tool: name, controls: controlPoints) {
+                if action.frameID != nil
+                    || controlPoints?.allowsControlInput(fields, front: SkydiveLiveFrames.front) == false
+                {
                     guard let target, let document = await live.previewBounds(target),
                         self.target?.id == target.id,
                         capture.canUsePreview(
@@ -941,8 +958,11 @@ package final class SkydiveDesktopServer {
                     // Speech or a document lookup may span new display frames.
                     // Reuse the published hashes if the display stayed quiet.
                     baseline = await live.inputBaseline(reusing: baseline)
-                    let click = name == "desktop_mouse_click" && action.supportsPreview && action.focusID == nil
-                    let displaced = await live.displaced(target.id, at: aim.point, current: baseline, click: click)
+                    let canRecheck =
+                        (name == "desktop_mouse_click" || name == "desktop_mouse_move")
+                        && action.supportsPreview && action.focusID == nil
+                    let displaced = await live.displaced(
+                        target.id, at: aim.point, current: baseline, recheck: canRecheck)
                     guard permit.allowsInput, !Task.isCancelled, isCurrent() else {
                         return .retryableObservation("Instruction changed before input. Nothing dispatched.")
                     }
@@ -954,14 +974,16 @@ package final class SkydiveDesktopServer {
                             "The visual target changed since the preview. No input sent. Reassess the current view.")
                     }
                     if displaced {
-                        invalidateScreenshotPoints(displaced: click)
-                        if click, let source, source == live.current?.id, SkydiveLiveFrames.isFront(target.window) {
+                        invalidateScreenshotPoints(displaced: canRecheck)
+                        if canRecheck, let source, source == live.current?.id, SkydiveLiveFrames.isFront(target.window)
+                        {
                             // A moving target revokes all point authority. When no replacement
                             // preview is ready, permit one AX read of the original window.
                             inspectionWindow = target.window
                             targetRecovery = .refresh
                         }
-                        return click ? .displacedClick : .retryableObservation("Visual target changed. No input sent.")
+                        return canRecheck
+                            ? .displacedPointer : .retryableObservation("Visual target changed. No input sent.")
                     }
                 }
                 if let aim, let baseline, let time = baseline.capturedAt, baseline.context == source,
@@ -1331,7 +1353,7 @@ package final class SkydiveDesktopServer {
                         body, change: change, read: read, front: front?.pid == pid ? front : nil, commands: commands)
                 }.value
                 if !Task.isCancelled, isCurrent(), consumed == targetRevision, returnedAt == receiptTime {
-                    for event in reply.keyEvents { client.onPointer?(event) }
+                    for event in reply.inputEvents { client.onPointer?(event) }
                 }
                 guard let observation = reply.observation, let front, !Task.isCancelled, isCurrent(),
                     consumed == targetRevision, returnedAt == receiptTime
@@ -1653,7 +1675,6 @@ struct SkydiveMCPControls: Sendable {
     private(set) var pointerTargets = [String: CGPoint]()
     let outcome: SkydiveOutcome
     private(set) var targets: SkydiveObservedPoints?
-    private(set) var samples: SkydiveLayout.Samples?
     private(set) var labels = [String: String]()
     private(set) var nonTextControls = Set<String>()
     private var buttons = Set<String>()
@@ -1844,7 +1865,6 @@ struct SkydiveMCPControls: Sendable {
             }
             header += "\n"
         }
-        samples = layout?.samples
         let regions = layout?.summary ?? ""
         if !regions.isEmpty { header += regions + "\n" }
         var remaining = 2200 - notice.count - header.count

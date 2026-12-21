@@ -266,31 +266,6 @@ final class SkydiveProgressTests: XCTestCase {
         XCTAssertNil(progress.refusal(next))
     }
 
-    func testOnlyNewResultEvidenceCanSettleAReviewAndNoReviewCanReleaseAnUncertainWrite() {
-        var progress = SkydiveProgress()
-        let gap = SkydiveObservation.Assessment(
-            criterion: "Entry visible", verdict: .unknown, description: "", missingEvidence: "Row not visible")
-        let met = SkydiveObservation.Assessment(
-            criterion: "Entry visible", verdict: .met, description: "Row visible", missingEvidence: "")
-        _ = progress.record(snapshot, result: .verified("@s1:e1 group"), context: nil)
-        _ = progress.recordPreview(123, canReview: true)
-        progress.consider(gap)
-        progress.consider(met)
-        _ = progress.record(snapshot, result: .verified("@s2:e2 group"), context: nil)
-        _ = progress.recordPreview(123, canReview: true)
-        _ = progress.recordPreview(456, canReview: false)
-        XCTAssertTrue(progress.reviewPending)
-        _ = progress.record(snapshot, result: .verified("@s3:e3 row"), context: nil)
-        XCTAssertFalse(progress.needsResultCheck)
-        progress.consider(gap)
-        progress.acceptedCorrection()
-        XCTAssertFalse(progress.reviewPending)
-        _ = progress.record(click, result: .uncertain("Connection lost"), context: nil)
-        progress.consider(met)
-        XCTAssertTrue(progress.readOnly)
-        XCTAssertNotNil(progress.refusal(next))
-    }
-
     func testRefreshingReferencesCannotReplayAPartialOrReconciledInsertion() throws {
         let focus = SkydiveScreenContext(id: UUID(), app: "Fixture", focus: "text_field")
         let first = SkydiveAction(target: "desktop_type", arguments: Data(#"{"ref_id":"@old:e1","text":"abc"}"#.utf8))
@@ -573,7 +548,7 @@ final class SkydiveProgressTests: XCTestCase {
         _ = progress.record(snapshot, result: .verified("Fresh controls"), context: nil)
         XCTAssertTrue(progress.needsResultCheck)
         XCTAssertFalse(progress.needsObservation)
-        XCTAssertTrue(progress.prompt(for: .advance, context: nil).contains("only partly ran"))
+        XCTAssertTrue(progress.prompt(for: .advance).contains("only partly ran"))
         XCTAssertFalse(progress.needsResultCheck)
         XCTAssertNil(progress.refusal(.init(target: "desktop_mouse_move")))
     }

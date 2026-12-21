@@ -212,7 +212,7 @@ package final class SkydiveLiveTurn {
             // A permissions call can either check or request.
             let receipt = batch ? SkydiveToolDiagnostic.Batch(text) : nil
             if observerRead && phase.name == "desktop_snapshot" {
-                complete(L10n.text("使用实时画面", "Live preview"), state: .observed, activity: .observation)
+                complete(L10n.text("使用实时画面", "Live preview"), state: .observed, activity: .frame)
             } else if read || receipt?.observedOnly == true {
                 complete(L10n.text("已查看", "Observed"), state: .observed, activity: .observation)
             } else if let issue = receipt?.issue {
@@ -222,6 +222,8 @@ package final class SkydiveLiveTurn {
             } else {
                 complete(L10n.text("已执行", "Executed"), activity: .action)
             }
+        case .retryableObservation where phase.name == "desktop_screenshot":
+            complete(L10n.text("无可用图像", "No image available"), state: .noResult, activity: .observation)
         case .retryableObservation where read:
             complete(L10n.text("未找到可用结果", "No usable result"), state: .noResult, activity: .observation)
         case .blocked(let reason), .retryableObservation(let reason):

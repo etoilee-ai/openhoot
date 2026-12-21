@@ -155,13 +155,14 @@ struct SkydiveVisualInventory: Sendable {
 
     // A closed vocabulary covers generic actions in the two supported OCR
     // languages. App-specific names must already be known from native shortcuts.
-    private static let commands: Set<String> = Set(
-        SkydiveControlTag.Category.allCases.map { $0.rawValue.lowercased() }
-    ).union([
+    private static let commands: Set<String> = [
+        "search", "navigation", "settings", "help", "filter", "sort", "edit", "view", "create", "share", "export",
+        "importdata", "select", "format", "history", "account", "tools", "zoom", "undo", "redo", "open", "save",
+        "close", "preferences",
         "add", "new", "find", "import", "搜索", "查找", "添加", "新建", "导航", "设置", "帮助", "筛选", "排序",
         "编辑", "查看", "创建", "分享", "导出", "导入", "选择", "格式", "历史", "工具", "缩放", "撤销", "重做",
         "打开", "保存", "关闭", "偏好设置",
-    ])
+    ]
 
     static func identify(
         _ labels: [SkydiveWindowText.Label], image: CGImage, region: CGRect, bounds: CGRect,

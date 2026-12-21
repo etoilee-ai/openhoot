@@ -1,5 +1,62 @@
 import Foundation
 
+/// Only explicitly reviewed desktop operations can enter a model's interaction catalog.
+/// A native MCP update may add commands to the client, never to a listening session.
+package enum SkydiveCapabilities {
+    package enum Owner: String, Sendable { case eye, hand }
+
+    /// Host capabilities have their own validation and cannot be registered by MCP.
+    package static func owner(of name: String) -> Owner? {
+        switch name {
+        case "desktop_vision": return .eye
+        case "desktop_control", "desktop_plan", SkydiveKeyHold.name: return .hand
+        default: return nativeOwner(of: name)
+        }
+    }
+
+    /// Resolve ownership after validation. A clipboard or screenshot request
+    /// can write a file, including an implicit export of a clipboard image.
+    package static func owner(of name: String, arguments: Data?) -> Owner? {
+        let capability = owner(of: name)
+        guard capability == .eye, let arguments else { return capability }
+        return SkydiveAction(target: name, arguments: arguments).isObservation ? .eye : .hand
+    }
+
+    /// Presentation only. Dedicated transports and historical native events
+    /// may appear in history without being valid desktop function names.
+    package static func source(of name: String, arguments: Data? = nil) -> Owner? {
+        if let owner = owner(of: name, arguments: arguments) { return owner }
+        switch name {
+        case "desktop_context", "web_search": return .eye
+        case "desktop_permissions":
+            return SkydiveAction(target: name, arguments: arguments).isObservation ? .eye : .hand
+        case "Shell", "shell", "desktop_key_down", "desktop_key_up", "desktop_mouse_down", "desktop_mouse_up":
+            return .hand
+        default: return SkydiveAction.readOnlyTools.contains(name) ? .eye : nil
+        }
+    }
+
+    fileprivate static func nativeOwner(of name: String) -> Owner? {
+        switch name {
+        case "desktop_snapshot", "desktop_screenshot", "desktop_find", "desktop_get", "desktop_is", "desktop_wait",
+            "desktop_list_apps", "desktop_list_displays", "desktop_list_windows", "desktop_list_surfaces",
+            "desktop_list_notifications", "desktop_clipboard_get":
+            return .eye
+        case "desktop_launch", "desktop_close_app", "desktop_focus_window", "desktop_move_window",
+            "desktop_resize_window", "desktop_maximize", "desktop_minimize", "desktop_restore",
+            "desktop_open_system_surface", "desktop_notification_action", "desktop_dismiss_notification",
+            "desktop_dismiss_all_notifications", "desktop_clipboard_set", "desktop_clipboard_clear",
+            "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_right_click",
+            "desktop_hover", "desktop_drag", "desktop_mouse_click", "desktop_mouse_move", "desktop_mouse_wheel",
+            "desktop_scroll", "desktop_scroll_to", "desktop_focus", "desktop_press", "desktop_type", "desktop_clear",
+            "desktop_set_value", "desktop_select", "desktop_toggle", "desktop_check", "desktop_uncheck",
+            "desktop_expand", "desktop_collapse", "desktop_batch":
+            return .hand
+        default: return nil
+        }
+    }
+}
+
 /// Build the planner definitions and validation rules from the same native tools/list response.
 package struct SkydiveMCPCatalog: Sendable {
     private typealias Object = [String: Any]
@@ -175,71 +232,10 @@ package struct SkydiveMCPCatalog: Sendable {
         ]
     }
 
-    /// Prepare the read-only predictor's view once, from the same schemas used
-    /// to validate execution. Most native options cannot be bound to a draft.
-    package static func proposalTools(_ tools: [[String: Any]]) -> [[String: Any]] {
-        // Only the main planner may target a native window. Restore the
-        // original ref requirement before deriving draft batch signatures.
-        let tools = tools.map(normalized).map { tool -> Object in
-            guard let name = tool["name"] as? String, name == "desktop_type" || name == "desktop_click",
-                var schema = tool["inputSchema"] as? Object,
-                let fields = schema["properties"] as? [String: Object],
-                fields["window_id"] != nil, fields["ref_id"] != nil,
-                let required = schema["required"] as? [String], !required.contains("ref_id")
-            else { return tool }
-            var result = tool
-            schema["required"] = ["ref_id"] + required
-            result["inputSchema"] = schema
-            return result
-        }
-        let signatures = batchSignatures(tools).filter {
-            $0.value.positional.contains("ref_id") || $0.key == "snapshot"
-        }
-        return tools.compactMap { tool in
-            guard let name = tool["name"] as? String, SkydiveProposal.tools.contains(name),
-                var schema = tool["inputSchema"] as? Object, var fields = schema["properties"] as? [String: Object]
-            else { return nil }
-            let description: String
-            switch name {
-            case "desktop_batch":
-                guard fields["commands_json"]?["type"] as? String == "array",
-                    signatures.values.contains(where: { $0.positional.contains("ref_id") })
-                else { return nil }
-                fields = ["commands_json": batchSteps(signatures, conditions: nil)]
-                description = "Group steps on stable observed controls with one final check. Stop on failure."
-            case "desktop_launch":
-                fields = fields.filter { $0.key == "app" }
-                description = "Launch an app. Use app=browser for the system default browser."
-            default:
-                guard fields["ref_id"] != nil else { return nil }
-                fields = fields.filter { ["ref_id", "text", "value"].contains($0.key) }
-                description = "Use an exact current @snapshot:eN reference."
-            }
-            let required = schema["required"] as? [String] ?? []
-            guard !fields.isEmpty, required.allSatisfy({ fields[$0] != nil }) else { return nil }
-            schema["properties"] = fields
-            schema["additionalProperties"] = false
-            var result = tool
-            result["description"] = description
-            result["inputSchema"] = schema
-            return result
-        }
-    }
-
-    /// Keep diagnostics on the native client. Individual down/up calls cannot
-    /// hold state across MCP invocations. The host owns bounded gestures.
     private static func interactive(_ entry: Object) -> Bool {
-        guard let name = entry["name"] as? String else { return true }  // Validate malformed entries below.
-        switch name {
-        case "desktop_status", "desktop_permissions", "desktop_version",
-            "desktop_key_down", "desktop_key_up", "desktop_mouse_down", "desktop_mouse_up":
-            return false
-        default:
-            return ![
-                "desktop_skills_", "desktop_session_", "desktop_trace_", "desktop_sandbox_", "desktop_cursor_overlay_",
-            ]
-            .contains(where: name.hasPrefix)
-        }
+        guard let name = entry["name"] as? String, SkydiveAction.isDesktopTool(name)
+        else { return true }  // Reject malformed entries during schema validation.
+        return SkydiveCapabilities.nativeOwner(of: name) != nil
     }
 
     package init(
@@ -249,7 +245,7 @@ package struct SkydiveMCPCatalog: Sendable {
             let raw = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
             (1...128).contains(raw.count)
         else { throw Problem.invalid }
-        // Filter before deriving compact batch signatures, predictions and validation rules.
+        // Filter before deriving compact batch signatures and validation rules.
         let entries = (scope == .interaction ? raw.filter(Self.interactive) : raw).map(Self.normalized)
         var native = [[String: Any]]()
         var schemas = [String: Schema]()
@@ -375,8 +371,8 @@ package struct SkydiveMCPCatalog: Sendable {
                 // Describe the host's actual output, including the optional document crop.
                 hostDescription =
                     previewCoordinates
-                    ? "Request missing visual evidence. A returned work area image already shows the observed UI. A saved capture returns a path only."
-                    : "Observe text and geometry. No image preview is shared. A saved capture returns a path only."
+                    ? "Request a factual survey of the current workspace with pixel centers. A saved capture returns a path only."
+                    : "Only save a new PNG to output_path. No image is shared."
                 var adapted = properties
                 if adapted["output_path"] != nil {
                     adapted["output_path"]?["description"] =

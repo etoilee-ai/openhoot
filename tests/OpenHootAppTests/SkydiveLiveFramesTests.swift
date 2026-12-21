@@ -1,5 +1,6 @@
 import AppKit
 import CoreVideo
+import OpenHootContracts
 import ScreenCaptureKit
 import Testing
 
@@ -263,33 +264,26 @@ struct SkydiveLiveFramesTests {
         #expect(output.revision == nil)
     }
 
-    @MainActor @Test func idleConfirmationReusesPreparedTextWithoutRenewingTheImage() throws {
+    @Test func movingNativePreviewKeepsItsTimestampOnlyAcrossContinuousFrames() throws {
         let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
         let output = SkydiveLiveFrames.Output(window: window)
         let pixels = try buffer()
-        let context = UUID()
-        let inserted = ContinuousClock.now - .milliseconds(300)
-        let key = inserted + .milliseconds(150)
-        let confirmed = key + .milliseconds(30)
-        output.receive(status: .complete, pixels: pixels, now: inserted + .milliseconds(60))
-        let frame = try #require(output.latest(now: key))
-        let prepared = SkydiveLiveObserver.PreparedText(
-            context: context, window: window, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
-            expires: key + .seconds(3), text: .init(size: window.bounds.size, labels: []))
-        #expect(output.latest(now: key, updatedAfter: key) == nil)
-        output.receive(status: .idle, pixels: nil, now: confirmed)
-        let same = try #require(output.latest(now: confirmed, updatedAfter: key))
-        #expect(prepared.matches(same, context: context, now: confirmed))
-        #expect(SkydiveLiveFrames.Read.usable(same, in: window, since: inserted, now: confirmed))
-        // The idle update cannot redate the image or renew a pointer target.
-        #expect(!SkydiveLiveFrames.Read.usable(same, in: window, since: key, now: confirmed))
-        #expect(!prepared.matches(same, context: context, now: prepared.expires))
-        let changed = confirmed + .milliseconds(40)
-        output.receive(status: .complete, pixels: pixels, now: changed)
-        let newer = try #require(output.latest(now: changed, updatedAfter: key))
-        #expect(!prepared.matches(newer, context: context, now: changed))
-        #expect(output.read(ifCurrent: same) == nil)
-        output.close()
+        let start = ContinuousClock.now
+        output.receive(status: .complete, pixels: pixels, now: start)
+        let frame = try #require(output.latest(now: start))
+        let read = try #require(output.read(ifCurrent: frame))
+        let next = start + .milliseconds(50)
+        output.receive(status: .complete, pixels: pixels, now: next)
+        #expect(output.accepts(read, nativePreview: true, now: next))
+        #expect(!output.accepts(read, nativePreview: false, now: next))
+        #expect(!output.accepts(read, nativePreview: true, now: start + .milliseconds(750)))
+        #expect(read.frame.capturedAt == start)
+        let other = SkydiveLiveFrames.Output(window: window)
+        other.receive(status: .complete, pixels: pixels, now: next)
+        #expect(!other.accepts(read, nativePreview: true, now: next))
+        output.receive(status: .blank, pixels: nil, now: next)
+        output.receive(status: .complete, pixels: pixels, now: next + .milliseconds(50))
+        #expect(!output.accepts(read, nativePreview: true, now: next + .milliseconds(50)))
     }
 
     @Test @MainActor func changesWhileBusyWakeOneReadOfTheLatestFrameAndResetCancelsIt() async throws {
@@ -359,28 +353,6 @@ struct SkydiveLiveFramesTests {
         #expect(events == ["first", "latest"])
     }
 
-    @Test func localRecognitionSkipsUnchangedPixelsAndIncludesCompleteLinesOnRetinaDisplays() throws {
-        typealias Bands = SkydiveLiveText.Bands
-        let image = try #require(
-            CGContext(
-                data: nil, width: 100, height: 960, bitsPerComponent: 8, bytesPerRow: 400,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let text = SkydiveWindowText(
-            size: CGSize(width: 50, height: 480),
-            labels: [.init(text: "Header", rect: CGRect(x: 1, y: 190, width: 38, height: 15))])
-        func bands() -> Bands? { image.makeImage().flatMap { Bands($0) } }
-        let original = try #require(bands())
-        #expect(original.crop(since: original, text: text) == .zero)
-        image.setFillColor(gray: 1, alpha: 1)
-        image.fill(CGRect(x: 72, y: 510, width: 1, height: 1))
-        let edited = try #require(bands())
-        let crop = try #require(edited.crop(since: original, text: text))
-        #expect(crop.minY == 380 && crop.maxY == 528)
-        image.fill(CGRect(x: 0, y: 0, width: 100, height: 960))
-        let replaced = try #require(bands())
-        #expect(replaced.crop(since: edited, text: text) == nil)
-    }
-
     @Test @MainActor func inputFeedbackRequiresNewPixelsInTheSameLiveContext() async throws {
         let observer = SkydiveLiveObserver()
         #expect(await observer.inputBaseline() == nil)
@@ -444,6 +416,210 @@ struct SkydiveLiveFramesTests {
         #expect(output.latest() == nil)
     }
 
+    @Test func clickWaitsPastHoverWithoutDelayingTheOtherInputs() throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        func feedback(_ tool: String) -> SkydiveLiveFrames.Feedback {
+            SkydiveLiveObserver.PreviewOrigin(id: UUID(), window: window, area: nil, title: nil, tool: tool).feedback
+        }
+        let click = feedback("desktop_mouse_click")
+        #expect(click == .click)
+        #expect(feedback("desktop_click") == click)
+        #expect(feedback("desktop_drag") == click)
+        #expect(feedback("desktop_mouse_move") == .hover)
+        #expect(feedback("desktop_hover") == .hover)
+        #expect(feedback("desktop_press") == .action)
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        try fill(pixels, with: 52)
+        let receipt = ContinuousClock.now
+        let tick = SkydiveLiveFrames.sampleInterval
+        output.receive(status: .complete, pixels: pixels, now: receipt - tick)
+        output.receive(status: .idle, pixels: nil, now: receipt + tick)
+        #expect(output.latest(now: receipt + tick, updatedAfter: receipt, for: click) == nil)
+        #expect(output.latest(now: receipt + tick, updatedAfter: receipt, for: .screenshot) != nil)
+
+        let second = receipt + tick
+        output.receive(status: .complete, pixels: pixels, now: second + tick / 10)
+        #expect(output.latest(now: second + tick, updatedAfter: second, for: click) == nil)
+        #expect(output.latest(now: second + tick, updatedAfter: second, for: .action) != nil)
+        output.receive(status: .complete, pixels: pixels, now: second + tick)
+        #expect(output.latest(now: second + tick, updatedAfter: second, for: click)?.capturedAt == second + tick)
+    }
+
+    @Test func hoverReturnsTheSettledPanelInsteadOfAnEarlyHighlight() throws {
+        for name in ["desktop_mouse_move", "desktop_hover"] {
+            let action = SkydiveAction(target: name)
+            #expect(action.acceptsPreview(.delivered("moved")))
+            #expect(!action.acceptsPreview(.blocked("refused")))
+            #expect(!action.canUsePreviewOnly)
+        }
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer(width: 64, height: 36)
+        let tick = SkydiveLiveFrames.sampleInterval
+        let moved = ContinuousClock.now
+        func hover(_ time: ContinuousClock.Instant) -> SkydiveLiveFrames.Frame? {
+            output.latest(now: time, updatedAfter: moved, for: .hover)
+        }
+        func paint(_ byte: Int32) throws {
+            try #require(CVPixelBufferLockBaseAddress(pixels, []) == kCVReturnSuccess)
+            defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
+            let base = try #require(CVPixelBufferGetBaseAddress(pixels))
+            for y in 6..<9 {
+                memset(base.advanced(by: y * CVPixelBufferGetBytesPerRow(pixels)), byte, 8 * 4)
+            }
+        }
+        try fill(pixels, with: 48)
+        output.receive(status: .complete, pixels: pixels, now: moved - tick)
+        try paint(120)
+        let highlight = moved + tick / 2
+        output.receive(status: .complete, pixels: pixels, now: highlight)
+        #expect(output.latest(now: highlight, updatedAfter: moved, for: .action)?.capturedAt == highlight)
+        output.receive(status: .idle, pixels: nil, now: moved + tick * 2)
+        #expect(hover(moved + tick * 2) == nil)
+        try paint(255)
+        let panel = moved + tick * 3
+        output.receive(status: .complete, pixels: pixels, now: panel)
+        #expect(hover(panel) == nil)
+        output.receive(status: .idle, pixels: nil, now: panel + tick)
+        let result = try #require(hover(panel + tick))
+        #expect(result.capturedAt == panel && !result.transitioning)
+    }
+
+    @Test func hoverDeadlineNeverReusesAnOlderFrameOrClaimsAnOngoingTransitionIsStable() throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        let tick = SkydiveLiveFrames.sampleInterval
+        let moved = ContinuousClock.now
+        let deadline = moved + tick * 5
+        try fill(pixels, with: 48)
+        output.receive(status: .complete, pixels: pixels, now: moved - tick)
+        output.receive(status: .idle, pixels: nil, now: moved + tick)
+        #expect(output.latest(now: deadline, updatedAfter: moved, for: .hover) == nil)
+        output.receive(status: .complete, pixels: pixels, now: moved + tick * 2)
+        let quiet = try #require(output.latest(now: deadline, updatedAfter: moved, for: .hover))
+        #expect(!quiet.transitioning && quiet.capturedAt > moved)
+        try fill(pixels, with: 180)
+        output.receive(status: .complete, pixels: pixels, now: deadline)
+        #expect(output.latest(now: deadline, updatedAfter: moved, for: .hover)?.transitioning == true)
+        output.close()
+        #expect(output.latest(now: deadline, updatedAfter: moved, for: .hover) == nil)
+    }
+
+    @Test func idleCanConfirmEarlyPostClickPixelsWithoutRedatingThem() throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        try fill(pixels, with: 52)
+        let receipt = ContinuousClock.now
+        let early = receipt + SkydiveLiveFrames.sampleInterval / 10
+        let later = receipt + SkydiveLiveFrames.sampleInterval
+        output.receive(status: .complete, pixels: pixels, now: early)
+        #expect(output.latest(now: later, updatedAfter: receipt, for: .click) == nil)
+        output.receive(status: .idle, pixels: nil, now: later)
+        #expect(output.latest(now: later, updatedAfter: receipt, for: .click)?.capturedAt == early)
+    }
+
+    @Test func continuouslyRenderedClickWaitsForPressAndSlidingControlsToSettle() throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer(width: 64, height: 36)
+        let tick = SkydiveLiveFrames.sampleInterval
+        let release = ContinuousClock.now
+        let first = release + tick * 3 / 4
+        func sample(_ stamp: ContinuousClock.Instant) throws -> SkydiveLiveFrames.Frame {
+            output.receive(status: .complete, pixels: pixels, now: stamp)
+            return try #require(output.latest(now: stamp, updatedAfter: release, for: .click))
+        }
+        try fill(pixels, with: 42)
+        output.receive(status: .complete, pixels: pixels, now: first - tick)
+        // The mouse-down state is the first sample after release. The
+        // caller may use it on timeout only as an unsettled receipt.
+        #expect(try sample(first).transitioning)
+        #expect(output.latest(now: first, updatedAfter: release, for: .action)?.transitioning == false)
+        // Two neighboring controls in a small panel change only 2% of the window.
+        do {
+            try #require(CVPixelBufferLockBaseAddress(pixels, []) == kCVReturnSuccess)
+            defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
+            let base = try #require(CVPixelBufferGetBaseAddress(pixels))
+            for y in 6..<9 {
+                memset(base.advanced(by: y * CVPixelBufferGetBytesPerRow(pixels)), 255, 16 * 4)
+            }
+        }
+        #expect(try sample(first + tick).transitioning)
+        #expect(try sample(first + tick * 2).transitioning)
+        #expect(try sample(first + tick * 3).transitioning == false)
+        let quiet = first + tick * 4
+        output.receive(status: .idle, pixels: nil, now: quiet)
+        // A quiet app can publish the first useful sample without an extra tick.
+        let when = quiet + tick
+        output.receive(status: .complete, pixels: pixels, now: when)
+        #expect(output.latest(now: when, updatedAfter: quiet, for: .click)?.transitioning == false)
+    }
+
+    @Test func clickFeedbackSeparatesAViewTransitionFromALocalAnimation() throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer(width: 64, height: 36)
+        let time = ContinuousClock.now
+        let tick = SkydiveLiveFrames.sampleInterval
+        try fill(pixels, with: 60)
+        output.receive(status: .complete, pixels: pixels, now: time)
+        try fill(pixels, with: 80)
+        output.receive(status: .complete, pixels: pixels, now: time + tick)
+        let fade = try #require(output.latest(now: time + tick, updatedAfter: time, for: .click))
+        #expect(fade.transitioning)
+        // The stream remains immediately usable by independent observers.
+        #expect(output.latest(now: time + tick, updatedAfter: time, for: .action)?.capturedAt == time + tick)
+        output.receive(status: .idle, pixels: nil, now: time + tick * 2)
+        #expect(output.latest(now: time + tick * 2)?.transitioning == false)
+        #expect(output.latest(now: time + tick * 2)?.capturedAt == fade.capturedAt)
+
+        func paint(rows: Int) throws {
+            try #require(CVPixelBufferLockBaseAddress(pixels, []) == kCVReturnSuccess)
+            defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
+            let base = try #require(CVPixelBufferGetBaseAddress(pixels))
+            memset(base, 255, CVPixelBufferGetBytesPerRow(pixels) * rows)
+        }
+        try paint(rows: 1)
+        output.receive(status: .complete, pixels: pixels, now: time + tick * 3)
+        #expect(output.latest(now: time + tick * 3)?.transitioning == false)
+        try paint(rows: 8)
+        output.receive(status: .complete, pixels: pixels, now: time + tick * 4)
+        #expect(output.latest(now: time + tick * 4)?.transitioning == true)
+        output.receive(status: .complete, pixels: pixels, now: time + tick * 5)
+        #expect(output.latest(now: time + tick * 5)?.transitioning == false)
+    }
+
+    @Test @MainActor func advancingTheStreamRequiresTheSameTargetInTheNewSample() async throws {
+        let window = try #require(Window.front(pid: pid, windows: [entry(1)]))
+        let output = SkydiveLiveFrames.Output(window: window)
+        let pixels = try buffer()
+        let time = ContinuousClock.now
+        output.receive(status: .complete, pixels: pixels, now: time)
+        let first = try #require(output.latest())
+        output.receive(status: .complete, pixels: pixels, now: time + .milliseconds(1))
+        let next = try #require(output.latest())
+        var samples = [ContinuousClock.Instant]()
+        let matched = await SkydiveLiveObserver.matchesLatest(
+            first, latest: { next },
+            compare: { value in
+                samples.append(value.capturedAt)
+                return true
+            })
+        #expect(matched && samples == [time, next.capturedAt])
+        let moved = await SkydiveLiveObserver.matchesLatest(first, latest: { next }, compare: { $0.capturedAt == time })
+        #expect(!moved)
+        let other = SkydiveLiveFrames.Frame(
+            image: next.image, pid: next.pid, windowID: next.windowID + 1, bounds: next.bounds,
+            capturedAt: next.capturedAt)
+        let switched = await SkydiveLiveObserver.matchesLatest(first, latest: { other }, compare: { _ in true })
+        #expect(!switched)
+        let lost = await SkydiveLiveObserver.matchesLatest(first, latest: { nil }, compare: { _ in true })
+        #expect(!lost)
+    }
+
     @Test func displayTimePrecedesCallbackTimeForQueuedSamples() {
         let now = ContinuousClock.now
         let ticks = mach_absolute_time()
@@ -475,9 +651,9 @@ struct SkydiveLiveFramesTests {
         #expect(replacement.latest() == nil)
     }
 
-    private func buffer() throws -> CVPixelBuffer {
+    private func buffer(width: Int = 8, height: Int = 5) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
-        let result = CVPixelBufferCreate(nil, 8, 5, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let result = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
         try #require(result == kCVReturnSuccess)
         return try #require(buffer)
     }

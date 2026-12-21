@@ -188,8 +188,6 @@ package struct MainWindowView: View {
                 )
             case .skydiveHistory:
                 SkydiveChatHistoryView(history: model.skydive.history)
-            case .skydiveLearning:
-                SkydiveLearningView(session: model.skydive)
             }
         }
         .id(state.experimentPage)
@@ -1079,7 +1077,7 @@ struct ExperimentPanel<Content: View>: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 32).padding(.bottom, 24)
-        } else if page == .skydiveHistory || page == .skydiveLearning {
+        } else if page == .skydiveHistory {
             settings()
                 .mainCard().clipShape(RoundedRectangle(cornerRadius: 14))
                 .padding(.horizontal, 32).padding(.bottom, 24)

@@ -11,12 +11,6 @@ struct SkydiveWindowText: Sendable {
     }
     let size: CGSize
     let labels: [Label]
-    var overlay: SkydiveLiveFrames.Window?
-
-    @concurrent static func read(_ frame: SkydiveLiveFrames.Frame, hints: [String]) async throws -> Self {
-        try await read(image: frame.image, size: frame.bounds.size, hints: hints, confidence: 0.45)
-    }
-
     @concurrent static func read(image: CGImage, size: CGSize, hints: [String], confidence: Float) async throws -> Self
     {
         let sx = CGFloat(image.width) / size.width

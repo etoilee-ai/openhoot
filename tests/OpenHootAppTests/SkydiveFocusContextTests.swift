@@ -108,6 +108,35 @@ struct SkydiveFocusContextTests {
         #expect(Role("AXToolBar").container)
     }
 
+    @Test func nativePreviewRequiresAVisibleNonEditableDrawingSurface() throws {
+        for role in ["AXWindow", "AXGroup", "AXLayoutArea", "AXCanvas", "AXUnknown"] {
+            #expect(Role(role).drawingContainer)
+            #expect(!Role(role, protected: true).drawingContainer)
+            #expect(!Role(role, hidden: true).drawingContainer)
+        }
+        for role in ["AXTextArea", "AXTextField", "AXSearchField", "AXWebArea", "AXDocument", "AXButton"] {
+            #expect(!Role(role).drawingContainer)
+        }
+        typealias Reader = SkydiveFocusContext.Reader
+        var absent = AXError.attributeUnsupported
+        var timeout = AXError.cannotComplete
+        let unsupported = try #require(AXValueCreate(.axError, &absent))
+        let failed = try #require(AXValueCreate(.axError, &timeout))
+        #expect(Reader.absentOrFalse(unsupported))
+        #expect(Reader.absentOrFalse(false as NSNumber))
+        #expect(!Reader.absentOrFalse(true as NSNumber))
+        #expect(!Reader.absentOrFalse(failed))
+        var info = Info(pid: pid, app: "Demo", bundle: nil, focus: "window")
+        let window = AXUIElementCreateApplication(pid)
+        info.anchor = .init(window: window, field: window)
+        #expect(!info.nativeWindowCandidate)
+        info.drawingSurface = true
+        #expect(info.nativeWindowCandidate)
+        #expect(info.validated(front: pid, trusted: true, secureInput: true)?.nativeWindowCandidate == false)
+        info.webScope = .init(pid: pid, navigation: 7, viewport: .init(x: 0, y: 0, width: 300, height: 400))
+        #expect(!info.nativeWindowCandidate)
+    }
+
     @Test func centersAreScreenPointsAndMustBeInsideTheSameWindow() {
         let window = CGRect(x: -600, y: 40, width: 400, height: 300)
         let item = CGRect(x: -560, y: 70, width: 50, height: 24)

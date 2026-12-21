@@ -185,27 +185,35 @@ struct SkydiveGesturePlayerTests {
 
     @Test func changedWindowReleasesAtLastDeliveredPointAndSkipsRemainingPaths() async {
         let sink = Sink()
+        var overlay = [SkydivePointerEvent]()
         sink.accepts = { [weak sink] type in
             if type == .leftMouseDragged, sink?.positions(.leftMouseDown).count == 2 { sink?.ready = false }
             return true
         }
         let result = await SkydiveGesturePlayer.play(
-            [[a, b], [b, c, a], [c, b]], durationMS: 0, bounds: bounds, driver: sink.driver)
+            [[a, b], [b, c, a], [c, b]], durationMS: 0, bounds: bounds,
+            pointer: { overlay.append($0) }, driver: sink.driver)
         #expect(result == .interrupted(completed: 1, started: 2))
         #expect(sink.positions(.leftMouseDown) == [a, b])
         #expect(sink.positions(.leftMouseDragged) == [b, c])
         #expect(sink.positions(.leftMouseUp) == [b, c])
+        #expect(
+            overlay.compactMap(\.mouse) == [
+                .down(.left), .dragging(.left), .up(.left), .down(.left), .dragging(.left), .up(.left),
+            ])
     }
 
     @Test func failureBetweenPathsDoesNotConsumeTheNextPress() async {
         let sink = Sink()
+        var overlay = [SkydivePointerEvent]()
         sink.accepts = { [weak sink] type in
             type != .leftMouseDown || sink?.positions(.leftMouseDown).isEmpty == true
         }
         let result = await SkydiveGesturePlayer.play(
-            [[a, b], [b, c]], durationMS: 0, bounds: bounds, driver: sink.driver)
+            [[a, b], [b, c]], durationMS: 0, bounds: bounds, pointer: { overlay.append($0) }, driver: sink.driver)
         #expect(result == .interrupted(completed: 1, started: 1))
         #expect(sink.positions(.leftMouseUp) == [b])
+        #expect(overlay.compactMap(\.mouse) == [.down(.left), .dragging(.left), .up(.left)])
     }
 
     @Test func failedDragEventReleasesEvenBeforeAnyMotion() async {

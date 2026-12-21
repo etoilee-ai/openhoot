@@ -67,12 +67,13 @@ extension SkydiveChatHistoryViewTests {
         let id = UUID()
         func row(
             _ kind: String, _ title: String, _ start: Int, _ end: Int, _ status: String? = nil,
-            state: String = "observed", activity: String? = nil
+            state: String = "observed", activity: String? = nil, answer: String? = nil, evidence: String? = nil
         ) -> SkydiveChatRecord.Row {
             .init(
-                id: UUID(), kind: kind, text: title, detail: nil, state: state, activity: activity,
+                id: UUID(), kind: kind, text: title, detail: answer, state: state, activity: activity,
                 status: status, diagnostic: nil, taskFailed: false, milliseconds: nil, startOffsetMS: start,
-                endOffsetMS: end, associatedOffsetMS: kind == "user" ? end : nil, commandID: id)
+                endOffsetMS: end, associatedOffsetMS: kind == "user" ? end : nil, commandID: id, outputSummary: evidence
+            )
         }
         let goal = row("strategy", "Check the toolbar for export options", 870, 870)
         let saved = SkydiveChatRecord(
@@ -82,8 +83,14 @@ extension SkydiveChatHistoryViewTests {
                 row("user", "Export the document", 0, 560),
                 row("parallel", "Interpret window", 200, 1140, "Used by main task"),
                 row("step", "desktop_snapshot", 520, 855, "Observed", activity: "observation"),
+                row("step", "Frame #1", 856, 856, "desktop_snapshot", activity: "frame"),
+                row("step", "desktop_vision", 860, 1150, "Frame #1", activity: "observation"),
                 row("step", "Decision model", 565, 1300, "Returned", state: "completed"),
                 goal,
+                row(
+                    "reflection", "Is export available here?", 1150, 1225, "Frame #1",
+                    answer: "The toolbar has no export button.", evidence: "Only edit controls are visible."),
+                row("learning", "Export is available from the File menu", 1060, 1060, "Model finding"),
                 row("step", "desktop_find", 1305, 1460, "No usable result", state: "noResult", activity: "observation"),
                 row("strategy", "Use the File menu instead", 1520, 1520),
                 row("step", "desktop_click", 1540, 2150, "Executed", state: "completed", activity: "action"),
@@ -114,12 +121,16 @@ extension SkydiveChatHistoryViewTests {
         try await waitForLayout(in: host) { !history.loading && find(analysis, in: host) != nil }
         try #require(find(analysis, in: host)?.accessibilityPerformPress?() == true)
         try await waitForLayout(in: host) {
-            find(L10n.text("全部指令 (1)", "All commands (1)"), in: host) != nil
+            find(L10n.text("执行时间线", "Timeline"), in: host) != nil
         }
         try renderPreview("skydive-analysis", in: host)
         window.setContentSize(NSSize(width: 740, height: 675))
         host.layoutSubtreeIfNeeded()
         try renderPreview("skydive-analysis-narrow", in: host)
+        let learned = L10n.text("本次学习", "Learned")
+        try #require(find(learned, in: host)?.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: host) { find("Export is available from the File menu", in: host) != nil }
+        try renderPreview("skydive-learned", in: host)
         #expect(history.records == [saved] && !window.isVisible)
     }
 }

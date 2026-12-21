@@ -178,30 +178,6 @@ struct SkydiveGuidebookTests {
         #expect(book.records.first { $0.kind == .skill }?.issue == .corrected)
     }
 
-    @Test func observerCanOnlyLabelCurrentControlsAndPredictionsNeverBecomeSpeechMatches() throws {
-        let db = Storage()
-        let screen = screen()
-        let item = try practiced(screen)
-        try db.open(screen, data: [item])
-        let book = db.book
-        let roles = book.prepare(for: "Find", context: screen)
-        #expect(roles == ["searchfield"])
-        let perception = SkydivePerception()
-        perception.update(screen)
-        perception.prepare("Find")
-        #expect(perception.observationRoles(roles) == ["search_field"])
-        #expect(perception.consumeMatches(for: "Find").isEmpty)
-        let tags = [SkydiveControlTag(index: 0, category: .search), .init(index: 80, category: .edit)]
-        book.classify(tags, controls: [field], on: UUID(), context: screen)
-        #expect(book.records.allSatisfy { $0.semantic == nil })
-        book.classify(tags, controls: [field], on: screen.id, context: screen)
-        #expect(book.records.filter { $0.semantic == "search" }.count == 1)
-        let reload = Storage()
-        try reload.open(screen, data: book.records)
-        #expect(reload.book.prepare(for: "Find", context: screen) == roles)
-        #expect(reload.writes == 0)
-    }
-
     @Test func learnedTypingUsesOnlyTheNewLiteralWithNoArchivedArguments() throws {
         let catalog = try SkydiveMCPCatalog(
             Data(

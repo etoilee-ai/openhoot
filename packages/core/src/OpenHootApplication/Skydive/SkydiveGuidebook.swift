@@ -263,22 +263,6 @@ final class SkydiveGuidebook {
         Surface.digest(control.role + "|" + control.label)
     }
 
-    /// The observer can only classify existing static UI. No freeform output becomes a skill.
-    func classify(_ tags: [SkydiveControlTag], controls: [Control], on id: UUID, context: SkydiveScreenContext?) {
-        guard loaded, context?.id == id, let current, context?.knowledge == current else { return }
-        for tag in tags.prefix(12) where controls.indices.contains(tag.index) {
-            let control = controls[tag.index]
-            guard current.controls.contains(control),
-                var item = records.first(where: {
-                    $0.page == current.capabilityPage(control) && $0.kind == .capability && $0.control == control
-                }), item.semantic != tag.category.rawValue
-            else { continue }
-            item.semantic = tag.category.rawValue
-            upsert(item)
-        }
-        flush()
-    }
-
     private func rank() {
         guard let current else { return }
         predictions = records.filter {
@@ -292,13 +276,6 @@ final class SkydiveGuidebook {
         let age = max(0, Self.now - item.updated) / 86400
         return (previous != nil && item.previous == previous ? 25 : 0)
             + min(item.uses, 12) + min(item.successes, 8) - min(item.failures, 8) - min(age / 7, 10)
-    }
-
-    /// Prefetch only an observation. Predictions cannot enter the execution path.
-    func prepare(for words: String, context: SkydiveScreenContext?) -> [String] {
-        guard loaded, !words.isEmpty, let current, context?.knowledge == current else { return [] }
-        return records.filter { predictions.contains($0.id) && $0.control.located(in: current.controls) != nil }
-            .prefix(2).map { $0.control.role }
     }
 
     func hints(_ request: String, context: SkydiveScreenContext?, publish: Bool = false) -> String? {
@@ -321,7 +298,6 @@ final class SkydiveGuidebook {
             }
             let match =
                 query.contains(item.control.label.lowercased())
-                || item.semantic.map { query.contains($0) } == true
                 || item.steps.contains { query.contains($0.control.label.lowercased()) }
             let visible = live[item.id] != nil
             guard skill || match || predictions.contains(item.id) || visible else { continue }
@@ -356,7 +332,6 @@ final class SkydiveGuidebook {
             var info = ["role": item.control.role, "label": item.control.label, "source": item.kind.rawValue]
             info["shortcut"] = item.control.shortcut
             info["area"] = item.control.region
-            info["function"] = item.semantic
             info["effect"] = item.effect
             info["issue"] = item.issue?.rawValue
             info["failedStep"] = item.failedStep.map(String.init)
@@ -429,8 +404,7 @@ extension SkydiveGuidebook {
         actions = 0
     }
 
-    /// This check is also used to skip speculative inference on a familiar
-    /// partial utterance. Only the finalized request can bind a plan.
+    /// A finalized request must identify a single skill and a single current control.
     func match(_ request: String, context: SkydiveScreenContext?, id: UUID? = nil) -> Record? {
         guard loaded, let current, current.allowsPractice, context?.knowledge == current,
             !SkydiveUtterance.isReportedSpeech(request), !SkydiveUtterance.isCorrection(request),

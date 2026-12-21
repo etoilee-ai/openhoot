@@ -1,17 +1,5 @@
 import Foundation
 
-/// A read-only planner can propose dependencies, never labels, arguments or action references.
-package struct SkydivePlanOutline: Decodable, Sendable {
-    package typealias Role = SkydiveMemory.Role
-    package enum Operation: String, Decodable, CaseIterable, Sendable { case click, check, type, expect, until }
-    package struct Step: Decodable, Sendable {
-        package let op: Operation
-        package let role: Role
-        package let state: String
-    }
-    package let steps: [Step]
-}
-
 /// A wake-up condition for a scoped read. Never an action or a source of references.
 package struct SkydivePlanWait: Codable, Sendable, Equatable {
     package static let states = ["focused", "selected", "checked", "expanded", "collapsed", "empty"]

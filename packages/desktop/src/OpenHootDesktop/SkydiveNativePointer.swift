@@ -63,12 +63,12 @@ struct SkydiveNativePointer {
         guard window.bounds.contains(point) else { return nil }
     }
 
-    private static func integer(_ value: Any) -> Int? {
+    nonisolated static func integer(_ value: Any) -> Int? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         return Int(exactly: number.doubleValue)
     }
 
-    private static func lines(_ value: Any) -> Int32? {
+    nonisolated static func lines(_ value: Any) -> Int32? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
             abs(number.doubleValue) <= 1_000
         else { return nil }
@@ -164,19 +164,20 @@ struct SkydiveNativePointer {
             post(move)
             pointer?(.init(.move, at: point))
         case .click(let button, let count):
-            let types: (CGEventType, CGEventType) =
+            let types: (down: CGEventType, up: CGEventType, button: SkydivePointerEvent.Button) =
                 switch button {
-                case .left: (.leftMouseDown, .leftMouseUp)
-                case .right: (.rightMouseDown, .rightMouseUp)
-                default: (.otherMouseDown, .otherMouseUp)
+                case .left: (.leftMouseDown, .leftMouseUp, .left)
+                case .right: (.rightMouseDown, .rightMouseUp, .right)
+                default: (.otherMouseDown, .otherMouseUp, .middle)
                 }
             for index in 1...count {
                 if index > 1 { await Task.yield() }
                 guard !Task.isCancelled, valid(),
                     let down = CGEvent(
-                        mouseEventSource: source, mouseType: types.0, mouseCursorPosition: point, mouseButton: button),
+                        mouseEventSource: source, mouseType: types.down, mouseCursorPosition: point, mouseButton: button
+                    ),
                     let up = CGEvent(
-                        mouseEventSource: source, mouseType: types.1, mouseCursorPosition: point, mouseButton: button)
+                        mouseEventSource: source, mouseType: types.up, mouseCursorPosition: point, mouseButton: button)
                 else { return stopped() }
                 for event in [down, up] {
                     event.flags = flags
@@ -184,10 +185,12 @@ struct SkydiveNativePointer {
                 }
                 if index == 1 { post(move) }
                 post(down)
+                pointer?(.init(.mouse, mouse: .down(types.button)))
                 post(up)
+                pointer?(.init(.mouse, mouse: .up(types.button)))
                 posted += 1
-                pointer?(.init(.click, at: point, clickCount: index))
             }
+            pointer?(.init(.click, at: point, clickCount: count, mouse: .click(types.button, count)))
         case .wheel(var dx, var dy):
             while dx != 0 || dy != 0 {
                 if posted > 0 { try? await Task.sleep(for: .milliseconds(5)) }
@@ -202,7 +205,10 @@ struct SkydiveNativePointer {
                 if posted == 0 { post(move) }
                 post(wheel)
                 posted += 1
-                if posted == 1 { pointer?(.init(.scroll, at: point)) }
+                if posted == 1 {
+                    // The tool uses positive-up wheel lines. The strip uses positive-down screen coordinates.
+                    pointer?(.init(.scroll, at: point, mouse: .wheel(dx: Int(dx), dy: -Int(dy))))
+                }
                 dx -= x
                 dy -= y
             }

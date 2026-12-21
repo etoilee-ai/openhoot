@@ -49,10 +49,11 @@ extension SkydiveReasoningEffort {
 package final class SkydivePresentation {
     package let chat = SkydiveLiveChat()
     package let history = SkydiveChatHistory()
-    package let learning = SkydiveLearningPreferences()
+    @ObservationIgnored package var learning = SkydiveSessionLearning()
 
     package func beginSession(_ id: UUID) {
         guard !active else { return }
+        learning = SkydiveSessionLearning()
         history.begin(id, provider: usesOpenRouter ? .openRouter : .codex, selection: codexSelection, chat: chat)
         phase = .preparing
     }
@@ -93,9 +94,7 @@ package final class SkydivePresentation {
     @ObservationIgnored private var preferredFast = true
     package private(set) var codexSelection = SkydiveCodexSelection()
     package var reasoningEffort: SkydiveReasoningEffort { codexSelection.effort }
-    package private(set) var usesCodexObserver = true
-    private var codexSpeculationEnabled = true
-    package var usesCodexSpeculation: Bool { usesCodexObserver && codexSpeculationEnabled }
+    package private(set) var sharesWindowLabels = true
     package private(set) var codexVisionEnabled = true
     package var usesCodexVision: Bool { screenshotsEnabled && codexVisionEnabled }
     package private(set) var liveWindowEnabled = true
@@ -188,6 +187,7 @@ package final class SkydivePresentation {
                 taskText = nil
                 restoringSpeech = false
                 history.finish(chat: chat)
+                learning = SkydiveSessionLearning()
                 chat.clear()
                 previousSpeech = nil
                 microphoneActive = false
@@ -348,7 +348,6 @@ package final class SkydivePresentation {
     package func load(from defaults: UserDefaults, openRouter: Bool = false) {
         self.defaults = defaults
         history.loadPreferences(from: defaults)
-        learning.loadPreferences(from: defaults)
         enabled = AppPreferences.skydiveEnabled(in: defaults)
         preferredFast = defaults.object(forKey: AppPreferences.skydivePreferredFastKey) as? Bool ?? true
         codexSelection = .init(
@@ -360,8 +359,7 @@ package final class SkydivePresentation {
         alternateSelection = .init()
         alternateFast = true
         if openRouter { swapProvider() }
-        usesCodexObserver = defaults.object(forKey: AppPreferences.skydiveCodexObserverKey) as? Bool ?? true
-        codexSpeculationEnabled = defaults.object(forKey: AppPreferences.skydiveCodexSpeculationKey) as? Bool ?? true
+        sharesWindowLabels = defaults.object(forKey: AppPreferences.skydiveWindowLabelsKey) as? Bool ?? true
         codexVisionEnabled = AppPreferences.skydiveCodexPreviewsEnabled(in: defaults)
         liveWindowEnabled = defaults.object(forKey: AppPreferences.skydiveLiveWindowKey) as? Bool ?? true
         nativeWindowSharingEnabled =
@@ -456,26 +454,11 @@ package final class SkydivePresentation {
         if enabled { onPrepare?() }
     }
 
-    package func setCodexObserverEnabled(_ value: Bool) {
-        guard value != usesCodexObserver else { return }
+    package func setWindowLabelsEnabled(_ value: Bool) {
+        guard value != sharesWindowLabels else { return }
         if active { onStop?() }
-        usesCodexObserver = value
-        defaults?.set(value, forKey: AppPreferences.skydiveCodexObserverKey)
-    }
-
-    package func setLearningEnabled(_ value: Bool) {
-        guard value != learning.enabled else { return }
-        // Retire the observer, planner thread and any in-flight guide requests
-        // before changing which knowledge the next listening session receives.
-        if active { onStop?() }
-        learning.setEnabled(value)
-    }
-
-    package func setCodexSpeculationEnabled(_ value: Bool) {
-        guard value != codexSpeculationEnabled, !value || usesCodexObserver else { return }
-        if active { onStop?() }
-        codexSpeculationEnabled = value
-        defaults?.set(value, forKey: AppPreferences.skydiveCodexSpeculationKey)
+        sharesWindowLabels = value
+        defaults?.set(value, forKey: AppPreferences.skydiveWindowLabelsKey)
     }
 
     package func setCodexVisionEnabled(_ value: Bool) {
@@ -492,14 +475,13 @@ package final class SkydivePresentation {
         )
     }
 
-    package func startRequest(_ id: UUID, catalog: Data, memory: Data? = nil, directVisionEnabled: Bool = false)
+    package func startRequest(_ id: UUID, catalog: Data, directVisionEnabled: Bool = false)
         -> SkydiveRequest
     {
         .start(
             id, catalog: catalog, screenshots: screenshotsEnabled, codexVision: usesCodexVision,
-            codexObserver: usesCodexObserver, effort: reasoningEffort, model: codexSelection.model,
-            fast: codexSelection.fast, speculation: usesCodexSpeculation ? true : nil,
-            memory: learning.enabled ? memory : nil,
+            windowLabels: sharesWindowLabels, effort: reasoningEffort, model: codexSelection.model,
+            fast: codexSelection.fast, memory: Data(),
             directVision: directVisionEnabled && usesCodexVision && usesLiveWindow ? true : nil)
     }
 

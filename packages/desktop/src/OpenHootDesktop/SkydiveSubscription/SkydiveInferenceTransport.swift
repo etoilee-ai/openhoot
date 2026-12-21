@@ -21,7 +21,8 @@ package final class SkydiveInferenceTransport {
     private typealias Object = [String: Any]
     private typealias Job = (lane: SkydiveLane, task: Task<Void, Never>)
     private let selection: SkydiveCodexSelection
-    private let sockets: [SkydiveLane: any SkydiveInferenceLane]
+    private let makeLane: (SkydiveLane) -> any SkydiveInferenceLane
+    private var sockets = [SkydiveLane: any SkydiveInferenceLane]()
     private let run: (String) async throws -> String
     private let availableEfforts: () -> [SkydiveReasoningEffort]
     private var jobs: [UUID: Job] = [:]
@@ -57,16 +58,16 @@ package final class SkydiveInferenceTransport {
     }
 
     init(
-        selection: SkydiveCodexSelection, makeLane: (SkydiveLane) -> any SkydiveInferenceLane,
+        selection: SkydiveCodexSelection, makeLane: @escaping (SkydiveLane) -> any SkydiveInferenceLane,
         run: @escaping (String) async throws -> String, availableEfforts: @escaping () -> [SkydiveReasoningEffort]
     ) {
         self.selection = selection
-        self.sockets = Dictionary(uniqueKeysWithValues: SkydiveLane.allCases.map { ($0, makeLane($0)) })
+        self.makeLane = makeLane
         self.run = run
         self.availableEfforts = availableEfforts
     }
 
-    package var auxiliaryEffort: SkydiveReasoningEffort {
+    private var controlEffort: SkydiveReasoningEffort {
         let options = availableEfforts()
         if options.isEmpty || options.contains(.none) { return .none }
         return options.contains(.low) ? .low : selection.effort
@@ -88,16 +89,19 @@ package final class SkydiveInferenceTransport {
         allowMotion: @escaping @MainActor () -> Bool = { SkydiveInferenceTransport.motionAccess() },
         reply: @escaping @MainActor (SkydiveWireReply) -> Void
     ) {
-        guard !closed, jobs[ticket] == nil, let socket = sockets[lane] else { return reply(.failed(.isolation)) }
+        guard !closed, jobs[ticket] == nil else { return reply(.failed(.isolation)) }
         switch command {
         case .cancel(let target):
             if let job = jobs[target], job.lane == lane { job.task.cancel() }
             return reply(.done)
         case .close(let id):
-            socket.close(connection: id)
+            sockets[lane]?.close(connection: id)
             return reply(.done)
         default: break
         }
+        // Only an active command may initiate or consume a reflection.
+        // Teardown of an unused lane must not create a socket.
+        guard lane != .reflection || allowActions else { return reply(.failed(.isolation)) }
         let task = Task { [weak self] in
             guard let self else { return }
             defer { jobs[ticket] = nil }
@@ -106,8 +110,11 @@ package final class SkydiveInferenceTransport {
                 let response: SkydiveWireReply
                 switch command {
                 case .open:
+                    let socket = sockets[lane] ?? makeLane(lane)
+                    sockets[lane] = socket
                     response = .opened(try await socket.prepare(model: selection.model))
                 case .send(let id, let data):
+                    guard let socket = sockets[lane] else { throw SkydiveCodexIssue.isolation }
                     let payload = try await checked(
                         data, lane: lane, allowImages: allowImages, allowActions: allowActions, allowMotion: allowMotion
                     )
@@ -115,6 +122,7 @@ package final class SkydiveInferenceTransport {
                     try await socket.send(payload, connection: id)
                     response = .done
                 case .read(let id):
+                    guard let socket = sockets[lane] else { throw SkydiveCodexIssue.isolation }
                     let data = try await nextEvent(socket, id: id, lane: lane)
                     return try chunks(data, reply: reply)
                 case .shell(let command):
@@ -155,6 +163,28 @@ package final class SkydiveInferenceTransport {
                 socket.close(connection: id)
                 throw SkydiveCodexIssue.isolation
             }
+            if lane == .reflection {
+                // No streamed content, tool events, reasoning or steering can
+                // feed the other two readers. Only expose the final public reply.
+                switch type {
+                case "response.created", "response.failed", "response.cancelled", "error": return data
+                case "response.completed":
+                    guard let event = try? JSONSerialization.jsonObject(with: data) as? Object,
+                        var response = event["response"] as? Object, let output = response["output"] as? [Object]
+                    else { throw SkydiveCodexIssue.isolation }
+                    let messages = output.filter { $0["type"] as? String != "reasoning" }
+                    guard messages.count == 1, let item = messages.first,
+                        item["type"] as? String == "message", item["role"] as? String == "assistant",
+                        item["phase"] as? String != "commentary", let parts = item["content"] as? [Object],
+                        !parts.isEmpty,
+                        parts.allSatisfy({ $0["type"] as? String == "output_text" && $0["text"] is String })
+                    else { throw SkydiveCodexIssue.isolation }
+                    response["output"] = messages
+                    return try JSONSerialization.data(withJSONObject: ["type": type, "response": response] as Object)
+                case "response.incomplete": throw SkydiveCodexIssue.isolation
+                default: continue
+                }
+            }
             if lane == .control {
                 // Both visual routes validate the assistant item and sequence before
                 // a streamed line can move the pointer or press a key.
@@ -194,7 +224,7 @@ package final class SkydiveInferenceTransport {
         _ data: Data, lane: SkydiveLane, allowImages: Bool, allowActions: Bool, allowMotion: @MainActor () -> Bool
     ) async throws -> Data {
         guard data.count <= 12 * 1024 * 1024, var body = (try? JSONSerialization.jsonObject(with: data)) as? Object,
-            Self.validInput(body["input"], images: allowImages)
+            Self.validInput(body["input"], images: lane == .control && allowImages)
         else { throw SkydiveCodexIssue.isolation }
         switch body["type"] as? String {
         case "response.create":
@@ -204,24 +234,33 @@ package final class SkydiveInferenceTransport {
             else { throw SkydiveCodexIssue.isolation }
             if Self.isFalse(body["generate"]) {
                 guard (body["input"] as? [Any])?.isEmpty == true else { throw SkydiveCodexIssue.isolation }
-            } else if lane == .main && !allowActions {
+            } else if !allowActions {
                 throw SkydiveCodexIssue.isolation
             }
             var adjusted = false
-            if lane != .main, var reasoning = body["reasoning"] as? Object,
-                reasoning["effort"] as? String == "none", auxiliaryEffort != .none
+            if lane == .reflection {
+                guard allowActions, try Self.validReflection(body) else { throw SkydiveCodexIssue.isolation }
+                body["reasoning"] = ["effort": controlEffort.rawValue]
+                adjusted = true
+            } else if lane == .control, var reasoning = body["reasoning"] as? Object,
+                reasoning["effort"] as? String == "none", controlEffort != .none
             {
-                reasoning["effort"] = auxiliaryEffort.rawValue
+                reasoning["effort"] = controlEffort.rawValue
                 body["reasoning"] = reasoning
                 adjusted = true
             }
-            if lane == .control, allowImages, let pair = SkydiveMotionImages(body["input"]) {
-                guard allowMotion() else { throw SkydiveCodexIssue.isolation }
-                body["input"] = try await pair.messages()
-                try Task.checkCancellation()
-                // The command or sharing grant can change while ImageIO runs off the main actor.
-                guard allowMotion() else { throw SkydiveCodexIssue.isolation }
-                adjusted = true
+            if lane == .control, allowImages, let images = SkydiveMotionImages(body["input"]) {
+                // An explicit PNG stays available with live context disabled.
+                // Motion pairs always need the additional live sharing grant.
+                if allowMotion() {
+                    body["input"] = try await images.messages()
+                    try Task.checkCancellation()
+                    // The command or sharing grant can change while ImageIO runs off the main actor.
+                    guard allowMotion() else { throw SkydiveCodexIssue.isolation }
+                    adjusted = true
+                } else if images.isPair {
+                    throw SkydiveCodexIssue.isolation
+                }
             }
             if adjusted {
                 return try JSONSerialization.data(
@@ -236,6 +275,24 @@ package final class SkydiveInferenceTransport {
         return data
     }
 
+    private static func validReflection(_ body: Object) throws -> Bool {
+        // No continuation, warm-up, tool receipts, references or media. Pin
+        // the output contract rather than accepting arbitrary schema fields.
+        guard
+            Set(body.keys).isSubset(of: [
+                "type", "model", "store", "instructions", "input", "tools", "reasoning", "service_tier", "text",
+            ]), body["instructions"] is String, let input = body["input"] as? [[String: String]],
+            input.count == 1, let user = input.first, user.count == 2, user["role"] == "user",
+            user["content"]?.isEmpty == false,
+            body["service_tier"] == nil
+                || ["default", SkydiveResponsesAPI.fastTier].contains(body["service_tier"] as? String ?? ""),
+            let text = body["text"] as? Object
+        else { return false }
+        let expected = ["format": SkydiveResponsesAPI.reflectionFormat]
+        return try JSONSerialization.data(withJSONObject: text, options: [.sortedKeys])
+            == JSONSerialization.data(withJSONObject: expected, options: [.sortedKeys])
+    }
+
     private static func isFalse(_ value: Any?) -> Bool {
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }
         return !number.boolValue
@@ -245,13 +302,12 @@ package final class SkydiveInferenceTransport {
         switch tool["type"] as? String {
         case "web_search": return lane == .main
         case "namespace":
-            guard lane == .main || lane == .prediction, tool["name"] as? String == "desktop",
+            guard lane == .main, tool["name"] as? String == "desktop",
                 let functions = tool["tools"] as? [Object]
             else { return false }
             return functions.allSatisfy {
                 guard $0["type"] as? String == "function", let name = $0["name"] as? String else { return false }
-                if lane == .prediction { return SkydiveProposal.tools.contains(name) }
-                return name == "shell" || SkydiveAction.isDesktopTool(name)
+                return name == "shell" || SkydiveCapabilities.owner(of: name) != nil
             }
         default: return false
         }

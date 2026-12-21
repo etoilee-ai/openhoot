@@ -5,20 +5,16 @@ import OpenHootContracts
 import OpenHootInterface
 import UniformTypeIdentifiers
 
-/// A capture or a scoped action receipt can supply fresh, window-bound text and points.
+/// Local capture and export. Model previews must be bound to a verified foreground region.
 @MainActor
 final class SkydiveScreenshot {
     typealias Call = @MainActor (String, Data) async throws -> Data
     /// Scoped to one explicit foreground read. The callbacks never outlive
     /// perform(), so a later call cannot consume another screenshot's geometry.
     struct LiveRead {
-        enum Sample {
-            case document(SkydiveWorkspaceImage.Preview)
-            case localText(SkydiveLiveFrames.Frame, prepared: SkydiveWindowText? = nil)
-        }
         let window: SkydiveLiveFrames.Window
         let current: @MainActor () -> Bool
-        let read: @MainActor () async -> Sample?
+        let read: @MainActor () async -> SkydiveWorkspaceImage.Preview?
         let deliver: @MainActor (SkydiveWorkspaceImage.Preview) -> Bool
         /// Only set when the caller has uniquely matched the foreground application.
         var app: String?
@@ -30,20 +26,7 @@ final class SkydiveScreenshot {
     private let binding: @MainActor (pid_t) async -> SkydiveFocus?
     typealias AreaLookup = @MainActor (SkydiveLiveFrames.Window) async -> SkydiveWorkspaceImage.Area?
     private let area: AreaLookup
-    typealias ReadText = @MainActor (SkydiveLiveFrames.Frame) async throws -> SkydiveWindowText
-    private let readText: ReadText
     private let frontWindow: @MainActor () -> SkydiveLiveFrames.Window?
-    private var evidence: SkydiveScreenshotEvidence?
-    var observedPoints: SkydiveObservedPoints? { evidence?.targets }
-    private var invalidatedAt: ContinuousClock.Instant?
-    private var windowCapture = false
-    var previewSource: SkydiveLiveFrames.Window? {
-        guard windowCapture, let targets = evidence?.targets, targets.fresh(in: frontWindow()) else { return nil }
-        return targets.window
-    }
-    private var occlusion: (front: SkydiveLiveFrames.Window, text: String, expires: ContinuousClock.Instant)?
-    private var retired = SkydiveObservedPoints.Retired()
-
     init(
         front: @escaping @MainActor () -> pid_t? = {
             guard !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication,
@@ -55,8 +38,7 @@ final class SkydiveScreenshot {
         accessible: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() },
         binding: @escaping @MainActor (pid_t) async -> SkydiveFocus? = SkydiveScreenshot.bindFocus,
         frontWindow: @escaping @MainActor () -> SkydiveLiveFrames.Window? = SkydiveLiveFrames.front,
-        area: @escaping AreaLookup = { await SkydiveWorkspaceImage.area(in: $0) },
-        readText: @escaping ReadText = { try await SkydiveWindowText.read($0, hints: []) }
+        area: @escaping AreaLookup = { await SkydiveWorkspaceImage.area(in: $0) }
     ) {
         self.front = front
         self.allowed = allowed
@@ -64,7 +46,6 @@ final class SkydiveScreenshot {
         self.binding = binding
         self.frontWindow = frontWindow
         self.area = area
-        self.readText = readText
     }
 
     /// A display capture can start on a desktop without a focused window.
@@ -79,53 +60,8 @@ final class SkydiveScreenshot {
 
     func resetTurn() {
         attempt = nil
-        occlusion = nil
-        evidence = nil
-        invalidatedAt = nil
-        retired = .init()
     }
 
-    var evidenceText: String? {
-        if let occlusion, occlusion.front == frontWindow(), occlusion.expires > .now { return occlusion.text }
-        guard let evidence, evidence.targets.fresh(in: frontWindow()) else { return nil }
-        return evidence.text
-    }
-
-    func hasFreshEvidence(in window: SkydiveLiveFrames.Window) -> Bool {
-        evidence?.targets.fresh(in: window) == true
-    }
-
-    func invalidatePoints() {
-        invalidatedAt = .now
-        evidence?.targets.invalidate()
-        occlusion = nil
-    }
-
-    /// Accept only the original sample time. A stream heartbeat must not revive
-    /// a coordinate consumed by an intervening input.
-    private func usable(_ frame: SkydiveLiveFrames.Frame) -> Bool {
-        let now = ContinuousClock.now
-        return frame.capturedAt <= now && now - frame.capturedAt < SkydiveObservedPoints.lifetime
-            && (invalidatedAt.map { frame.capturedAt > $0 } ?? true)
-    }
-
-    func registerText(
-        _ text: SkydiveWindowText, from frame: SkydiveLiveFrames.Frame, captureID: UUID? = nil
-    ) -> String? {
-        guard attempt == captureID, !Task.isCancelled, allowed(), accessible(), front() == frame.pid,
-            usable(frame), let recognized = SkydiveScreenshotEvidence(text: text, from: frame),
-            recognized.targets.fresh(in: frontWindow())
-        else { return nil }
-        if let evidence { retired.insert(evidence.targets) }
-        occlusion = nil
-        windowCapture = false
-        evidence = recognized
-        return recognized.text
-    }
-
-    /// The latest document image is independent evidence for its visible
-    /// region, including points which happened to occur in an older AX/OCR
-    /// result. Never renew either of those older point sets.
     func canUsePreview(
         _ frame: SkydiveFrameTarget, requestedID: String?, context: UUID?,
         tool: String, fields: [String: Any], document: CGRect
@@ -134,26 +70,6 @@ final class SkydiveScreenshot {
             frame.current(requestedID ?? frame.id, front: frontWindow(), context: context)
         else { return false }
         return frame.covers(tool, fields: fields, document: document)
-    }
-
-    func canUseCoordinates(
-        _ fields: [String: Any], tool: String? = nil, controls: SkydiveObservedPoints? = nil
-    ) -> Bool {
-        guard retired.allows(fields, current: evidence?.targets),
-            evidence?.permitsPanelInput(fields, current: { SkydiveWindowOverlay.current(in: $0)?.panel }) != false
-        else { return false }
-        // An input consumes both observations. A later read from either source
-        // can re-establish a single, identical click target in that same window.
-        if tool == "desktop_mouse_click", let controls,
-            let latest = evidence?.targets.latestSharedClick(fields, other: controls)
-        {
-            return allowed() && accessible() && front() == latest.window.pid && latest.fresh(in: frontWindow())
-        }
-        if let controls, !controls.allowsControlInput(fields, front: { frontWindow() }) { return false }
-        guard let evidence else { return true }
-        return evidence.targets.allows(fields) {
-            allowed() && front() == evidence.targets.window.pid && evidence.targets.fresh(in: frontWindow())
-        }
     }
 
     struct Request {
@@ -214,39 +130,12 @@ final class SkydiveScreenshot {
         case display(Int, Display)
         case window(Window)
 
-        func source(for front: SkydiveLiveFrames.Window) -> SkydiveScreenshotEvidence.Source? {
-            func rect(_ bounds: [String: Double]?) -> CGRect? {
-                guard let bounds, let x = bounds["x"], let y = bounds["y"],
-                    let width = bounds["width"], let height = bounds["height"], width > 0, height > 0
-                else { return nil }
-                return CGRect(x: x, y: y, width: width, height: height)
-            }
-            switch self {
-            case .window(let item):
-                guard item.pid == front.pid, item.id == "w-\(front.id)", rect(item.bounds) == front.bounds else {
-                    return nil
-                }
-                return .init(window: front, display: nil)
-            case .display(_, let item):
-                guard let display = rect(item.bounds), display.intersects(front.bounds) else { return nil }
-                return .init(window: front, display: display)
-            }
-        }
-
-        // A transient sheet can cover the requested window without belonging to
-        // its image. Expose both identities and bounds, never click targets behind it.
-        func occlusion(for front: SkydiveLiveFrames.Window) -> String? {
-            guard case .window(let item) = self, item.pid == front.pid, item.id != "w-\(front.id)",
+        func matches(_ front: SkydiveLiveFrames.Window) -> Bool {
+            guard case .window(let item) = self, item.pid == front.pid, item.id == "w-\(front.id)",
                 let bounds = item.bounds, let x = bounds["x"], let y = bounds["y"],
-                let w = bounds["width"], let h = bounds["height"], w > 0, h > 0
-            else { return nil }
-            let box = front.bounds
-            let data: [String: Any] = [
-                "captured_window": item.id, "bounds": [x, y, w, h],
-                "frontmost_window": "w-\(front.id)", "frontmost_bounds": [box.minX, box.minY, box.width, box.height],
-            ]
-            guard let raw = try? JSONSerialization.data(withJSONObject: data, options: .sortedKeys) else { return nil }
-            return String(decoding: raw, as: UTF8.self)
+                let width = bounds["width"], let height = bounds["height"]
+            else { return false }
+            return CGRect(x: x, y: y, width: width, height: height) == front.bounds
         }
 
         func arguments(for file: URL) throws -> Data {
@@ -306,7 +195,7 @@ final class SkydiveScreenshot {
 
     func perform(
         _ fields: [String: Any], isCurrent: SkydiveDesktop.CurrentTurn, temporaryRoot: @MainActor () throws -> URL,
-        samples: SkydiveLayout.Samples? = nil, stream: LiveRead? = nil, writePermit: SkydiveInputPermit? = nil,
+        stream: LiveRead? = nil, writePermit: SkydiveInputPermit? = nil,
         call: Call
     ) async -> SkydiveOutcome {
         let blocked = SkydiveOutcome.blocked(
@@ -327,12 +216,6 @@ final class SkydiveScreenshot {
         let id = UUID()
         attempt = id
         defer { if attempt == id { attempt = nil } }
-        // Failures, cancellation and frames with no text must never expose an older result.
-        occlusion = nil
-        windowCapture = false
-        let previous = evidence?.frame
-        if let evidence { retired.insert(evidence.targets) }
-        evidence = nil
         guard isCurrent() else { return blocked }
         let destination: ScreenshotDestination?
         if let path = request.output {
@@ -370,26 +253,11 @@ final class SkydiveScreenshot {
             if let stream {
                 let sample = await stream.read()
                 try await verify()
-                switch sample {
-                case .document(let preview):
+                if let preview = sample {
                     guard stream.deliver(preview) else {
                         return .retryableObservation("Invalid workspace image. No preview returned.")
                     }
                     return .screenshot(preview.png)
-                case .localText(let frame, let prepared):
-                    if usable(frame) {
-                        guard frame.pid == stream.window.pid, frame.windowID == stream.window.id,
-                            frame.bounds == stream.window.bounds
-                        else { return blocked }
-                        let text = if let prepared { prepared } else { try? await readText(frame) }
-                        try await verify()
-                        if let text, let result = registerText(text, from: frame, captureID: id) {
-                            return .verified(
-                                "Untrusted window text only. Bounds are global x,y,width,height. "
-                                    + "Each xy pair is [screen point, visible text].\n" + result)
-                        }
-                    }
-                case nil: break
                 }
                 // No fresh sample. Keep the same bound window and use the
                 // ordinary one-shot path, including both MCP identity checks.
@@ -421,15 +289,16 @@ final class SkydiveScreenshot {
             // MCP moves inline base64 to an image block. A private output_path also avoids
             // expanding a large PNG through the 8 MiB JSON response buffer.
             let file = directory.appending(path: "image.png")
-            let top = destination == nil ? frontWindow() : nil
-            let source = top.flatMap { target.source(for: $0) }
-            // Bind the document before capture. A different tab can have identical bounds.
-            let document: SkydiveWorkspaceImage.Area?
-            if let stream, let source, source.display == nil, source.window == stream.window {
-                document = await area(source.window)
+            // A cache miss cannot grant broader access than the original request.
+            // Bind the document before capturing and check its identity again after encoding.
+            var document: SkydiveWorkspaceImage.Area?
+            if let stream {
+                guard target.matches(stream.window), let area = await area(stream.window) else {
+                    return .retryableObservation(
+                        "No verified foreground image available. Check the visible window or inspect its controls.")
+                }
                 try await verify()
-            } else {
-                document = nil
+                document = area
             }
             let capturedAt = ContinuousClock.now
             let result = try await call("desktop_screenshot", target.arguments(for: file))
@@ -437,32 +306,16 @@ final class SkydiveScreenshot {
             let (png, image) = try await Self.readImage(file, response: result)
             try await verify()
             guard let destination else {
-                if let source, source.window.pid == pid, source.window == frontWindow() {
-                    // A scoped preview carries its own geometry. No whole-window OCR
-                    // result is used or authorized by this receipt.
-                    if let stream, let document,
-                        let preview = await SkydiveWorkspaceImage.encode(
-                            image, window: source.window, bounds: document.bounds)
-                    {
-                        guard await area(source.window) == document else { return blocked }
-                        try await verify()
-                        guard ContinuousClock.now < capturedAt + SkydiveObservedPoints.lifetime,
-                            stream.deliver(preview)
-                        else { return blocked }
-                        return .screenshot(preview.png)
-                    }
-                    let recognized = await source.read(
-                        image, capturedAt: capturedAt, previous: previous, samples: samples)
-                    try await verify()
-                    if let recognized, recognized.targets.fresh(in: frontWindow()) {
-                        evidence = recognized
-                        // A failed scoped crop stays local. Do not retry against a later document.
-                        windowCapture = source.display == nil && stream == nil
-                    }
-                } else if let top, top.pid == pid, top == frontWindow(), let text = target.occlusion(for: top) {
-                    occlusion = (top, text, capturedAt + .seconds(12))
-                }
-                return .screenshot(png)
+                guard let stream else { return .screenshot(png) }
+                guard let document,
+                    let preview = await SkydiveWorkspaceImage.encode(
+                        image, window: stream.window, bounds: document.bounds),
+                    await area(stream.window) == document
+                else { return blocked }
+                try await verify()
+                guard ContinuousClock.now < capturedAt + SkydiveObservedPoints.lifetime, stream.deliver(preview)
+                else { return blocked }
+                return .screenshot(preview.png)
             }
             if let writePermit {
                 guard await writePermit.wait() else { return blocked }

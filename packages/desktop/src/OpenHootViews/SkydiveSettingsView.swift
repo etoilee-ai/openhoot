@@ -21,9 +21,7 @@ struct SkydiveSettingsView: View {
         VStack(alignment: .leading, spacing: 26) {
             listening
             SkydiveCodexControls(session: session, plan: .shared)
-            SkydiveModelSettings(session: session, speechModels: speechModels) {
-                openExperiment(.skydiveLearning)
-            }
+            SkydiveModelSettings(session: session, speechModels: speechModels)
             VStack(alignment: .leading, spacing: 12) {
                 EnvironmentHeading(title: L10n.text("权限", "Permissions"))
                 SkydivePermissions(permissions: permissions, session: session)
@@ -47,7 +45,6 @@ struct SkydiveSettingsView: View {
 struct SkydiveModelSettings: View {
     let session: SkydivePresentation
     let speechModels: TranscriptionModels
-    let openLearning: () -> Void
 
     var body: some View {
         SettingsSection(L10n.text("本地语音识别", "Local speech recognition")) {
@@ -55,9 +52,6 @@ struct SkydiveModelSettings: View {
         }
         SettingsSection(L10n.text("截图与视觉", "Screenshots & vision")) {
             SkydiveVisionControls(session: session).lineLimit(3)
-        }
-        SettingsSection(ExperimentPage.skydiveLearning.title) {
-            SkydiveLearningControls(session: session, open: openLearning).lineLimit(3)
         }
     }
 }
@@ -203,8 +197,8 @@ struct SkydiveCodexControls: View {
         let description =
             selected == nil || supports(session.reasoningEffort)
             ? L10n.text(
-                "默认不额外推理。提高强度可让主模型多花时间思考。并行观察优先选择“无”。",
-                "The default is None. Higher levels give the main model more time to reason. Parallel observation prefers None when available."
+                "默认不额外推理。提高强度可让主模型多花时间思考。",
+                "The default is None. Higher levels give the main model more time to reason."
             )
             : L10n.text(
                 "当前模型列表不支持已选强度。Skydive 会保留此选择，不会自动降低强度。",
@@ -319,13 +313,12 @@ struct SkydiveVisionControls: View {
     var body: some View {
         let routed = session.usesOpenRouter
         let provider = routed ? "OpenAI" : "ChatGPT"
-        let cost = routed ? L10n.text("额外计费。", "Additional charges apply.") : L10n.text("会额外消耗额度。", "Uses extra quota.")
         let title = L10n.text("允许截图", "Allow screenshots")
         SettingsControlRow(
             title,
             description: L10n.text(
-                "按需截图定位控件、核对结果。需要 macOS「屏幕录制」权限，不录制视频。",
-                "Use screenshots to find controls and check results. Requires Screen Recording permission. No video is recorded."
+                "按需截图定位控件、核对结果。需要 macOS「屏幕录制」权限，不录制视频。关闭后仍可共享文字和位置。",
+                "Use screenshots to find controls and check results. Requires Screen Recording. No video is recorded. Text and positions can still be shared when off."
             )
         ) {
             Toggle(
@@ -341,8 +334,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             previews,
             description: L10n.text(
-                "工作区预览可能包含隐私。关闭后仍向 \(provider) 发送文字和控件位置。",
-                "Workspace previews may show private information. When off, \(provider) still gets text and control positions."
+                "仅在执行指令时上传图片供「眼」查看。工作区预览可能包含隐私。观察结果变化时，「脑」的文字问答会额外消耗额度。",
+                "Only Eye receives images during a task. Workspace previews may show private information. Brain’s text checks on changes use extra quota."
             )
         ) {
             Toggle(
@@ -357,8 +350,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             live,
             description: L10n.text(
-                "监听时在本机持续查看当前窗口，不上传视频。关闭后仍可按需截图。",
-                "Follow the active window locally while listening. No video is sent. When off, screenshots remain available on request."
+                "在本机跟踪当前窗口变化，不上传视频。关闭后仍可按需截图。",
+                "Follow the active window locally. No video is sent. Turning this off still allows on-demand screenshots."
             )
         ) {
             Toggle(live, isOn: Binding(get: { session.usesLiveWindow }, set: { session.setLiveWindowEnabled($0) }))
@@ -370,8 +363,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             nativeWindow,
             description: L10n.text(
-                "没有可读取的焦点控件时，\(provider) 可在查看和操作时看到整个窗口，可能包含私密聊天。浏览器除外。",
-                "When no focused control is available, \(provider) can see the whole window during inspections and actions, including private chats. Excludes browsers."
+                "应用自绘界面或没有焦点控件时，\(provider) 可看到整个窗口，包括私密聊天。浏览器和敏感输入除外。",
+                "For custom views or no focused control, \(provider) may see the whole window, including private chats. Excludes browsers and sensitive input."
             )
         ) {
             Toggle(
@@ -382,35 +375,18 @@ struct SkydiveVisionControls: View {
             .accessibilityIdentifier("skydive.vision.nativeWindow")
         }
         SettingsDivider()
-        let observer = L10n.text("并行观察", "Parallel observation")
+        let labels = L10n.text("自动共享窗口控件文字", "Share window labels automatically")
         SettingsControlRow(
-            observer,
+            labels,
             description: L10n.text(
-                "只读 \(provider) 会话同步检查控件和已共享的预览，不接收音频。\(cost)",
-                "A read-only \(provider) session checks controls and shared previews in parallel. \(cost) No audio is sent."
+                "向 \(provider) 发送窗口标题和附近控件的名称、位置。关闭后仍可按需读取。",
+                "Share the window title, nearby labels and positions with \(provider). When off, on-demand reads remain available."
             )
         ) {
             Toggle(
-                observer,
-                isOn: Binding(get: { session.usesCodexObserver }, set: { session.setCodexObserverEnabled($0) })
+                labels, isOn: Binding(get: { session.sharesWindowLabels }, set: { session.setWindowLabelsEnabled($0) })
             )
-            .labelsHidden().toggleStyle(MainSwitchStyle()).accessibilityIdentifier("skydive.codex.observer")
-        }
-        SettingsDivider()
-        let speculation = L10n.text("说话时提前推理", "Plan while I speak")
-        SettingsControlRow(
-            speculation,
-            description: L10n.text(
-                "需开启并行观察。\(provider) 根据转写草稿和上下文提前规划，指令定稿后才执行。\(cost)",
-                "With parallel observation, \(provider) plans from draft text and context. Actions wait for the final command. \(cost)"
-            )
-        ) {
-            Toggle(
-                speculation,
-                isOn: Binding(get: { session.usesCodexSpeculation }, set: { session.setCodexSpeculationEnabled($0) })
-            )
-            .labelsHidden().toggleStyle(MainSwitchStyle()).disabled(!session.usesCodexObserver)
-            .accessibilityIdentifier("skydive.codex.speculation")
+            .labelsHidden().toggleStyle(MainSwitchStyle()).accessibilityIdentifier("skydive.vision.labels")
         }
     }
 }
@@ -517,13 +493,13 @@ struct SkydiveListeningControls: View {
     private var description: String {
         if session.usesOpenRouter {
             return L10n.text(
-                "语音在本机识别。指令、相关对话、前台应用信息和工具结果经 OpenRouter 发给 OpenAI。提前推理还会发送转写草稿。监听时可直接操作电脑、发消息和运行 Shell 命令，无需确认。按 Esc 中断。",
-                "Speech stays on this Mac. OpenRouter forwards commands, relevant dialogue, app context and tool results to OpenAI. Early planning also shares draft text. While listening, Skydive can control your Mac, send messages and run shell commands without confirmation. Press Esc to interrupt."
+                "语音在本机识别。指令、相关对话、前台应用信息、工具结果和已授权的预览经 OpenRouter 发给 OpenAI。监听时可直接操作电脑、发消息和运行 Shell 命令，无需确认。按 Esc 中断。",
+                "Speech stays on this Mac. OpenRouter forwards commands, relevant dialogue, app context, tool results and authorized previews to OpenAI. While listening, Skydive can control your Mac, send messages and run shell commands without confirmation. Press Esc to interrupt."
             )
         }
         return L10n.text(
-            "语音由本机 Qwen3-ASR 识别。ChatGPT 会收到指令、相关对话、前台应用信息和工具结果。默认开启「说话时提前推理」，会向 ChatGPT 发送未定稿的文字。监听时，Skydive 拥有最高权限（YOLO），可以直接操作电脑、发送消息、运行 Shell 命令和联网搜索，无需确认。按 Esc 可中断。",
-            "Qwen3-ASR recognizes speech on this Mac. ChatGPT receives commands, relevant dialogue, foreground app context and tool results. Plan while I speak is on by default and sends draft text to ChatGPT. While listening, Skydive has full access (YOLO) to control your Mac, send messages, run Shell commands and search the web without confirmation. Press Esc to interrupt."
+            "语音由本机 Qwen3-ASR 识别。ChatGPT 会收到指令、相关对话、前台应用信息、工具结果和已授权的预览。监听时，Skydive 拥有最高权限（YOLO），可以直接操作电脑、发送消息、运行 Shell 命令和联网搜索，无需确认。按 Esc 可中断。",
+            "Qwen3-ASR recognizes speech on this Mac. ChatGPT receives commands, relevant dialogue, foreground app context, tool results and authorized previews. While listening, Skydive has full access (YOLO) to control your Mac, send messages, run Shell commands and search the web without confirmation. Press Esc to interrupt."
         )
     }
 
@@ -566,38 +542,6 @@ struct SkydiveListeningControls: View {
                 }
             }
             .disabled(captureBusy)
-        }
-    }
-}
-
-private struct SkydiveLearningControls: View {
-    let session: SkydivePresentation
-    let open: () -> Void
-
-    var body: some View {
-        let memory = session.learning
-        let provider = session.usesOpenRouter ? "OpenAI" : "ChatGPT"
-        let title = L10n.text("学习应用和网站的操作", "Learn apps and websites")
-        SettingsControlRow(
-            title,
-            description: L10n.text(
-                "本机学习控件和操作，向 \(provider) 提供提示，不保存输入值。关闭后保留记录，助手不再读取或学习。",
-                "Learn controls and actions locally for \(provider) hints. Typed values are excluded. When off, the assistant neither reads nor updates saved knowledge."
-            )
-        ) {
-            HStack {
-                if memory.failed {
-                    Text(L10n.text("无法访问本地记录", "Local records unavailable")).foregroundStyle(.red)
-                } else if memory.cleared {
-                    Text(L10n.text("已清空", "Cleared")).foregroundStyle(.secondary)
-                }
-                Button(L10n.text("管理…", "Manage…"), action: open)
-                    .buttonStyle(MainButtonStyle())
-                    .accessibilityIdentifier("skydive.learning.open")
-                Toggle(title, isOn: Binding(get: { memory.enabled }, set: { session.setLearningEnabled($0) }))
-                    .labelsHidden().toggleStyle(MainSwitchStyle())
-                    .disabled(memory.busy)
-            }.disabled(session.active)
         }
     }
 }

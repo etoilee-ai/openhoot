@@ -923,26 +923,10 @@ private final class ScreenshotFixture {
     var afterLookup: (() -> Void)?
     var includeWindowBounds = false
     var lookup: SkydiveScreenshot.AreaLookup = { _ in nil }
-    var readText: SkydiveScreenshot.ReadText = { _ in
-        Issue.record("Unexpected text recognition")
-        throw CancellationError()
-    }
     lazy var operation = SkydiveScreenshot(
         front: { [unowned self] in pid }, allowed: { [unowned self] in permission },
         accessible: { [unowned self] in accessibility }, binding: { _ in nil },
-        frontWindow: { [unowned self] in window }, area: { [unowned self] in await lookup($0) },
-        readText: { [unowned self] in try await readText($0) })
-
-    func liveFrame(at time: ContinuousClock.Instant = .now) throws -> SkydiveLiveFrames.Frame {
-        // A scaled stream image, with the window on a secondary display.
-        let context = try #require(
-            CGContext(
-                data: nil, width: 600, height: 450, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let bounds = CGRect(x: -300, y: 20, width: 400, height: 300)
-        window = .init(pid: pid, id: 5, bounds: bounds)
-        return .init(image: try #require(context.makeImage()), pid: pid, windowID: 5, bounds: bounds, capturedAt: time)
-    }
+        frontWindow: { [unowned self] in window }, area: { [unowned self] in await lookup($0) })
 
     static var sample: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -1026,7 +1010,6 @@ extension SkydiveMCPClientTests {
             let result = await scene.run(["window_id": scene.windowID], stream: stream)
             #expect(checks == 2)
             #expect(scene.calls == ["desktop_list_windows", "desktop_list_windows", "desktop_screenshot"])
-            #expect(scene.operation.evidenceText == nil && scene.operation.previewSource == nil)
             if changed {
                 guard case .blocked = result else {
                     Issue.record("Document changed during capture")
@@ -1053,7 +1036,7 @@ extension SkydiveMCPClientTests {
         let preview = try #require(encoded)
         var delivered = [String]()
         let stream = SkydiveScreenshot.LiveRead(
-            window: window, current: { true }, read: { .document(preview) },
+            window: window, current: { true }, read: { preview },
             deliver: { image in
                 delivered.append(image.id)
                 return true
@@ -1062,117 +1045,18 @@ extension SkydiveMCPClientTests {
         let result = await scene.run(fields, stream: stream)
         #expect(result == .screenshot(preview.png))
         #expect(scene.calls.isEmpty && scene.tempFile == nil)
-        #expect(scene.operation.evidenceText == nil && scene.operation.previewSource == nil)
         #expect(delivered == [preview.id])
 
         let missing = SkydiveScreenshot.LiveRead(
             window: window, current: { true }, read: { nil }, deliver: stream.deliver)
         let fallback = await scene.run(fields, stream: missing)
-        #expect(fallback == .screenshot(source))
-        #expect(scene.calls == ["desktop_list_windows", "desktop_list_windows", "desktop_screenshot"])
-        #expect(delivered == [preview.id])
-    }
-
-    @Test @MainActor func liveWindowTextReturnsOnlyCurrentCoordinatesWithoutImageOrMCP() async throws {
-        for fields in [["app": "example"], ["window_id": "w-5"]] {
-            let scene = ScreenshotFixture()
-            let frame = try scene.liveFrame()
-            let window = try #require(scene.window)
-            let first = SkydiveWindowText(
-                size: window.bounds.size,
-                labels: [.init(text: "First", rect: CGRect(x: 10, y: 5, width: 40, height: 20))])
-            scene.readText = { _ in first }
-            let stream = SkydiveScreenshot.LiveRead(
-                window: window, current: { true }, read: { .localText(frame) },
-                deliver: { _ in
-                    Issue.record("Shared whole-window pixels")
-                    return false
-                }, app: "Example")
-            let result = await scene.run(fields, stream: stream)
-            guard case .verified(let observation) = result else {
-                Issue.record("Missing text-only result")
-                continue
-            }
-            #expect(scene.calls.isEmpty && scene.tempFile == nil)
-            #expect(observation.contains(#"["-270,35","First"]"#))
-            let capture = scene.operation
-            #expect(capture.previewSource == nil)
-            #expect(capture.canUseCoordinates(["xy": "-270,35"]))
-            capture.invalidatePoints()
-            #expect(capture.registerText(first, from: frame) == nil)
-            let next = try scene.liveFrame()
-            let second = SkydiveWindowText(
-                size: window.bounds.size,
-                labels: [.init(text: "Second", rect: CGRect(x: 50, y: 5, width: 40, height: 20))])
-            let response = try #require(capture.registerText(second, from: next))
-            #expect(response.contains(#"["-230,35","Second"]"#))
-            #expect(!capture.canUseCoordinates(["xy": "-270,35"]))
-            #expect(capture.canUseCoordinates(["xy": "-230,35"]))
-            scene.window = nil
-            #expect(!capture.canUseCoordinates(["xy": "-230,35"]))
-        }
-    }
-
-    @Test @MainActor func localPreparationIsBoundToPixelsAndDoesNotRepeatRecognition() async throws {
-        let scene = ScreenshotFixture()
-        let frame = try scene.liveFrame()
-        let window = try #require(scene.window)
-        let id = UUID()
-        let text = SkydiveWindowText(
-            size: window.bounds.size,
-            labels: [.init(text: "Toolbar", rect: CGRect(x: 10, y: 20, width: 35, height: 12))])
-        let prepared = SkydiveLiveObserver.PreparedText(
-            context: id, window: window, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
-            expires: .now + .seconds(3), text: text)
-        #expect(prepared.matches(frame, context: id))
-        #expect(!prepared.matches(frame, context: UUID()))
-        #expect(!prepared.matches(frame, context: id, now: prepared.expires))
-        let differentPixels = try scene.liveFrame(at: frame.capturedAt)
-        #expect(!prepared.matches(differentPixels, context: id))
-        scene.readText = { _ in
-            Issue.record("Repeated local recognition for a prepared frame")
-            return text
-        }
-        let stream = SkydiveScreenshot.LiveRead(
-            window: window, current: { true }, read: { .localText(frame, prepared: prepared.text) },
-            deliver: { _ in false }, app: "Editor")
-        let result = await scene.run(["app": "Editor"], stream: stream)
-        guard case .verified(let output) = result else {
-            Issue.record("Prepared text did not reach the model")
+        guard case .retryableObservation = fallback else {
+            Issue.record("A missing workspace must never return unscoped pixels")
             return
         }
-        #expect(output.contains("Toolbar") && scene.calls.isEmpty)
-    }
-
-    @Test @MainActor func liveTextRechecksAfterRecognitionAndPinsAppFallbackToTheSameWindow() async throws {
-        for reason in ["permission", "context", "window", "expired", "wrong app"] {
-            let scene = ScreenshotFixture()
-            let frame = try scene.liveFrame(at: .now - (reason == "expired" ? .seconds(15) : .zero))
-            let window = try #require(scene.window)
-            var current = true
-            scene.readText = { [unowned scene] _ in
-                switch reason {
-                case "permission": scene.permission = false
-                case "context": current = false
-                case "window": scene.window = nil
-                default: Issue.record("Read a stale or unrelated frame")
-                }
-                return .init(
-                    size: window.bounds.size,
-                    labels: [.init(text: "Private", rect: CGRect(x: 1, y: 1, width: 30, height: 10))])
-            }
-            let stream = SkydiveScreenshot.LiveRead(
-                window: window, current: { current }, read: { .localText(frame) }, deliver: { _ in false },
-                app: "Example")
-            scene.windowID = "w-9"
-            let result = await scene.run(["app": reason == "wrong app" ? "Other" : "Example"], stream: stream)
-            guard case .blocked = result else {
-                Issue.record("Accepted \(reason)")
-                continue
-            }
-            #expect(scene.calls == (reason == "expired" ? ["desktop_list_windows"] : []))
-            #expect(scene.operation.evidenceText == nil && scene.captured == nil)
-        }
+        #expect(scene.calls == ["desktop_list_windows", "desktop_list_windows"])
+        #expect(delivered == [preview.id])
+        #expect(scene.captured == nil)
     }
 
     @Test @MainActor func liveReadCannotOutliveItsFocusPermissionOrTurn() async {
@@ -1254,7 +1138,7 @@ extension SkydiveMCPClientTests {
             return
         }
         #expect(scene.calls == ["desktop_list_windows"])
-        #expect(scene.captured == nil && scene.operation.evidenceText == nil)
+        #expect(scene.captured == nil)
     }
 
     @Test @MainActor func eachExplicitCallCapturesItsOwnTargetAndCleansUp() async throws {

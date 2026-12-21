@@ -34,17 +34,13 @@ final class SkydiveArgumentTests: XCTestCase {
         return try SkydiveTools(catalog: JSONSerialization.data(withJSONObject: entries), previewCoordinates: true)
     }
 
-    @MainActor func testRequiredPayloadAndStandaloneSyntaxSurviveDraftAndMainSchemas() throws {
+    @MainActor func testMainSchemasKeepRequiredPayloadAndStandaloneSyntax() throws {
         let bridge = try SkydiveResponsePolicy(definitions: tools().plannerDefinitions)
         func schema(_ tools: [Object], _ name: String) throws -> Object {
             try XCTUnwrap(tools.first { $0["name"] as? String == "desktop_" + name }?["parameters"] as? Object)
         }
         let main = try schema(bridge.mainFunctions, "type")
         XCTAssertEqual(main["required"] as? [String], ["text"])
-        for (name, key) in [("type", "text"), ("set_value", "value")] {
-            let draft = try schema(bridge.predictionFunctions, name)
-            XCTAssertEqual(draft["required"] as? [String], ["ref_id", key])
-        }
         for (name, key) in [("hover", "ref_id"), ("mouse_click", "xy")] {
             let fields = try XCTUnwrap(schema(bridge.mainFunctions, name)["properties"] as? [String: Object])
             XCTAssertNotNil(fields[key]?["description"])

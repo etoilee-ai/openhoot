@@ -45,7 +45,8 @@ struct SkydiveEvidence {
         _ action: SkydiveAction, result: SkydiveOutcome, on id: UUID?, recovery: SkydiveTargetRecovery? = nil
     ) -> Bool {
         // The pointer may have come from pixels alone, without a prior AX tree.
-        if result == .displacedClick, action.target == "desktop_mouse_click" {
+        if result == .displacedPointer, action.target == "desktop_mouse_click" || action.target == "desktop_mouse_move"
+        {
             return recovery == .refresh && id != nil
         }
         guard recovery != .expired, let id, id == surface, !controls.isEmpty, !SkydiveProgress.isRead(action),

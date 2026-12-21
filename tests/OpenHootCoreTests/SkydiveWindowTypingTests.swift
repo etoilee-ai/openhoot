@@ -37,11 +37,8 @@ struct SkydiveWindowTypingTests {
         let catalog = try catalog()
         let tools = try SkydiveResponsePolicy(definitions: catalog.nativeDefinitions)
         let main = try #require(tools.mainFunctions.first?["parameters"] as? Object)
-        let draft = try #require(tools.predictionFunctions.first?["parameters"] as? Object)
         #expect((main["properties"] as? Object)?["window_id"] != nil)
         #expect(main["required"] as? [String] == ["text"])
-        #expect((draft["properties"] as? Object)?["window_id"] == nil)
-        #expect(draft["required"] as? [String] == ["ref_id", "text"])
         let fields = ["window_id": "w-8", "text": "Test"]
         let input = try JSONSerialization.data(withJSONObject: fields)
         #expect(catalog.wireArguments(type, arguments: input) == input)

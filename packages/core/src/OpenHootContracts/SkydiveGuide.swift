@@ -181,7 +181,6 @@ package struct SkydiveGuideRecord: Codable, Sendable, Identifiable, Equatable {
     package var issue: Issue?
     package var failedStep: Int?
     package var alternativeID: UUID?
-    package var semantic: String?
     // Salted fingerprints of command patterns. Never store a dictated value.
     package var intent: String?
     package var prefix: Int?
@@ -200,7 +199,7 @@ package struct SkydiveGuideRecord: Codable, Sendable, Identifiable, Equatable {
         id: UUID = UUID(), scope: String, name: String, page: String, revision: String, kind: Kind,
         control: SkydiveAffordance, steps: [Step] = [], successes: Int = 0, failures: Int = 0,
         uses: Int = 0, updated: Int = Int(Date.now.timeIntervalSince1970), status: Status = .discovered,
-        effect: String? = nil, issue: Issue? = nil, semantic: String? = nil,
+        effect: String? = nil, issue: Issue? = nil,
         intent: String? = nil, prefix: Int? = nil, suffix: Int? = nil, previous: String? = nil
     ) {
         self.id = id
@@ -218,19 +217,10 @@ package struct SkydiveGuideRecord: Codable, Sendable, Identifiable, Equatable {
         self.status = status
         self.effect = effect
         self.issue = issue
-        self.semantic = semantic
         self.intent = intent
         self.prefix = prefix
         self.suffix = suffix
         self.previous = previous
-    }
-
-    package var searchText: String {
-        [
-            name, control.label, control.role, control.shortcut, control.region, semantic, kind.rawValue,
-            status.rawValue, issue?.rawValue, effect, steps.map { $0.control.label }.joined(separator: " "),
-        ]
-        .compactMap { $0 }.joined(separator: " ")
     }
 
     package func validated() -> Bool {
@@ -241,7 +231,6 @@ package struct SkydiveGuideRecord: Codable, Sendable, Identifiable, Equatable {
             alternativeID != id,
             [successes, failures, uses].allSatisfy({ (0...1_000_000).contains($0) }),
             (0...253_402_300_799).contains(updated),
-            semantic.map({ SkydiveAffordance.safe($0, limit: 64) }) ?? true,
             effect.map({ SkydiveMemory.Role(rawValue: $0) != nil }) ?? true,
             [intent, previous].compactMap({ $0 }).allSatisfy(SkydiveSurfaceInfo.isDigest),
             (prefix == nil) == (suffix == nil),
@@ -253,20 +242,5 @@ package struct SkydiveGuideRecord: Codable, Sendable, Identifiable, Equatable {
                 && $0.control.valid
                 && ($0.state == nil || SkydivePlanWait.states.contains($0.state ?? ""))
         }
-    }
-}
-
-/// Closed classifications avoid persisting arbitrary text from a page or an observer.
-package struct SkydiveControlTag: Codable, Sendable {
-    package enum Category: String, Codable, Sendable, CaseIterable {
-        case search, navigation, settings, help, filter, sort, edit, view, create, share, export, importData
-        case select, format, history, account, tools, zoom, undo, redo, open, save, close, preferences
-    }
-    package let index: Int
-    package let category: Category
-
-    package init(index: Int, category: Category) {
-        self.index = index
-        self.category = category
     }
 }

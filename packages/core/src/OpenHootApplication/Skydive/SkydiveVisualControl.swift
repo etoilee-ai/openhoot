@@ -6,6 +6,8 @@ import OpenHootContracts
 @MainActor
 final class SkydiveVisualControl {
     typealias Frame = SkydiveActionPreview
+    typealias Observe = @MainActor (_ current: Frame, _ before: Frame?, _ focus: String) async throws -> String
+    typealias Decide = SkydiveServices.Decide
     typealias Execute = @MainActor (_ tool: String, _ arguments: Data) async throws -> Receipt
 
     struct Receipt {
@@ -28,8 +30,6 @@ final class SkydiveVisualControl {
         let decision: Decision
         let trace: SkydiveWorkTrace
         let updates: AsyncStream<SkydiveControlSpace.Command>
-        let opportunityRevision: Int?
-        let finding: SkydiveControlFeedback.Signal?
     }
     private var forecast: Forecast?
     private var sampleReceiver: ((Frame, Int) -> Void)?
@@ -114,8 +114,7 @@ final class SkydiveVisualControl {
             let captured = sample.capturedUptimeMS, captured >= timing.startedUptimeMS,
             captured < timing.startedUptimeMS + timing.durationMS,
             let after = release.capturedUptimeMS, after >= timing.startedUptimeMS + timing.durationMS,
-            !forecast.decision.cancelled, feedback.stillSupports(forecast.opportunityRevision),
-            !feedback.redirectsInput(for: release, seen: forecast.finding)
+            !forecast.decision.cancelled
         else {
             discardForecast()
             return nil
@@ -125,10 +124,16 @@ final class SkydiveVisualControl {
         return forecast
     }
 
+    // Budget for both a fresh observation and a text decision. Replacing
+    // the scene never restarts this deadline or extends coordinate validity.
+    private static func budget(_ medianMS: Int) -> Duration {
+        .milliseconds(min(12_000, max(10_000, 3 * medianMS)))
+    }
+
     private func prepareMotion(
         _ hold: SkydiveKeyHold, from current: Frame, space: SkydiveControlSpace,
         brief: SkydiveControlSpace.Brief, entered: ContinuousClock.Instant, delay: String, typicalDelay: Int,
-        stream: @escaping SkydiveServices.ControlStream, report: @escaping SkydiveWorkTrace.Report
+        observe: @escaping Observe, stream: @escaping Decide, report: @escaping SkydiveWorkTrace.Report
     ) {
         let issued = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
         sampleReceiver = { [weak self] sample, remainingMS in
@@ -136,7 +141,7 @@ final class SkydiveVisualControl {
             guard let self, sample.sameSurface(as: current, matchingPixels: true),
                 sample.frameID != current.frameID, sample.png != current.png,
                 let captured = sample.capturedUptimeMS, (issued...now).contains(captured),
-                (1...hold.durationMS).contains(remainingMS), !feedback.needsPlanner(for: current)
+                (1...hold.durationMS).contains(remainingMS)
             else { return }
             var space = space
             space.anticipating = true
@@ -145,15 +150,9 @@ final class SkydiveVisualControl {
             context.inputScope = space.inputScope
             context.contentPixels = nil
             context.recentInputs = feedback.inputs
-            feedback.expireOpportunity(afterInputIn: remainingMS)
-            context.earlierObservation = feedback.forecastObservation(for: current)
             context.sinceReleaseMS = nil
             context.previousIntent = feedback.strategy
             context.stageElapsedMS = Int((ContinuousClock.now - entered) / .milliseconds(1))
-            feedback.share(with: &context)
-            guard let goal = try? context.encoded() else { return }
-            let motion = Self.motionContext(
-                before: current.capturedUptimeMS, current: captured, dispatchTimes: feedback.dispatchTimes)
             let inFlight = """
 
                 Latest view is mid-input. \(hold.keys.joined(separator: "+")) is still held, about \
@@ -161,21 +160,20 @@ final class SkydiveVisualControl {
                 Predict one following movement only, or return control if the result needs inspection.
                 """
             let decision = Decision(
-                frame: sample, deadline: .now + .milliseconds(min(8000, max(5000, 3 * typicalDelay))))
+                frame: sample, deadline: .now + Self.budget(typicalDelay))
             let trace = SkydiveWorkTrace(.control, detail: "anticipating", report: report)
             let updates = decision.start(
-                space: space, goal: goal, before: current.png, recentInputs: delay + motion + inFlight, stream: stream)
-            forecast = Forecast(
-                decision: decision, trace: trace, updates: updates, opportunityRevision: feedback.opportunityRevision,
-                finding: feedback.currentFinding(for: current, includeProvisional: true))
+                space: space, brief: context, before: current, recentInputs: delay + inFlight,
+                dispatchTimes: feedback.dispatchTimes, observe: observe, stream: stream)
+            forecast = Forecast(decision: decision, trace: trace, updates: updates)
             reads += 1
         }
     }
 
     func run(
-        _ original: SkydiveControlSpace, initial: Frame? = nil, stream: @escaping SkydiveServices.ControlStream,
-        request: String? = nil, corrections: [String] = [], observer: SkydiveObservation? = nil,
-        route: (Frame) -> SkydiveServices.ControlStream? = { _ in nil },
+        _ original: SkydiveControlSpace, initial: Frame? = nil,
+        observe: @escaping Observe, stream: @escaping Decide,
+        request: String? = nil, corrections: [String] = [],
         milestone: (String) -> Void = { _ in }, report: @escaping SkydiveWorkTrace.Report = { _ in },
         permitted: @MainActor () -> Bool, changed: (String) -> Void = { _ in }, execute: Execute
     ) async throws -> Receipt {
@@ -214,7 +212,6 @@ final class SkydiveVisualControl {
                 "Control returned. Inputs dispatched: \(sent), visual decisions: \(reads), superseded: \(replacements). "
                 + "Dispatch does not establish success. " + reason + recentInputs
             if let intent = feedback.strategy { text += "\nLast intended action (unconfirmed): " + intent }
-            text += feedback.ruleSummary
             // A rejected choice can still hand the planner its exact view. A
             // delivery failure, an interruption or camera motion cannot.
             let current = frame.flatMap { view -> Frame? in
@@ -226,15 +223,7 @@ final class SkydiveVisualControl {
                 else { return nil }
                 return view
             }
-            if let current, let clue = feedback.takeFinding(for: current, forPlanner: true) {
-                text += "\nEarlier untrusted observation. Recheck in the current view: " + clue
-            }
             return Receipt(text: text, failed: failed, frame: current)
-        }
-        func reconsider() -> Receipt {
-            finish(
-                "A parallel observation suggests the current controls may be insufficient. Check the evidence against the goal using the full interface."
-            )
         }
         while !stopped && permitted() {
             try Task.checkCancellation()
@@ -250,7 +239,7 @@ final class SkydiveVisualControl {
                 return finish(
                     "Invalid workspace preview. Reassess from a fresh view without replaying inputs.", failed: true)
             }
-            feedback.bind(view, corrections: corrections, observer: observer)
+            feedback.bind(view, corrections: corrections)
             if let previous {
                 guard view.sameSurface(as: previous, matchingPixels: space.isPaths) else {
                     return finish("The visible area changed.")
@@ -265,7 +254,6 @@ final class SkydiveVisualControl {
                 }
                 if space.exhausted { return finish("No remaining key changed this view. Reassess the surface.") }
             }
-            if feedback.needsPlanner(for: view) { return reconsider() }
             // A navigation key may change a status indicator without moving the
             // selection. Give the decision both views, even when pixels changed.
             let before =
@@ -278,9 +266,6 @@ final class SkydiveVisualControl {
                 }
                 context += delay
                 if browser { context += "\nBrowser viewport only. The planner can adjust the view if needed." }
-                context += Self.motionContext(
-                    before: before?.capturedUptimeMS, current: view.capturedUptimeMS,
-                    dispatchTimes: feedback.dispatchTimes)
             }
             let prediction = acceptForecast(after: view, from: previous)
             previous = view
@@ -289,7 +274,7 @@ final class SkydiveVisualControl {
             // cancelling every inference before its own deadline.
             let firstDecision = inputDeadline == nil
             if !space.isPaths, firstDecision {
-                inputDeadline = .now + .milliseconds(min(8000, max(5000, 3 * typicalDelay)))
+                inputDeadline = .now + Self.budget(typicalDelay)
             }
             if let inputDeadline, .now >= inputDeadline {
                 return finish("The view changed while deciding. Reassess the current view before moving.")
@@ -299,11 +284,8 @@ final class SkydiveVisualControl {
             if prediction == nil { reads += 1 }
             let trace = prediction?.trace ?? SkydiveWorkTrace(.control, report: report)
             defer {
-                // Record inference separately from movement and from the read-only observer.
                 if decision.failure != nil {
                     trace.update(.failed)
-                } else if decision.redirected {
-                    trace.update(.discarded, detail: "new_evidence")
                 } else {
                     trace.update(.discarded, detail: decision.expired ? "timeout" : stopped ? nil : "superseded")
                 }
@@ -321,45 +303,11 @@ final class SkydiveVisualControl {
             brief.sinceReleaseMS = feedback.idleMS()
             brief.inputScope = space.inputScope
             brief.contentPixels = space.isPaths || space.clickScope != nil ? view.contentPixels : nil
-            // Only consume evidence included in the chosen request. A late advisory
-            // remains available to the next decision after a forecast is promoted.
-            if let prediction, prediction.finding != feedback.currentFinding(for: view) {
-                brief.earlierObservation = nil
-            } else {
-                brief.earlierObservation = feedback.takeFinding(for: view)
-            }
-            feedback.share(with: &brief)
-            let plannedAt: Int?
-            if let prediction {
-                plannedAt = prediction.opportunityRevision
-            } else {
-                plannedAt = feedback.opportunityRevision
-            }
-            if space.isMotion, observer != nil {
-                // An explicit redirect retires any pending movement immediately.
-                // A changed alternative may replace only the original decision.
-                let anticipated = prediction != nil
-                decision.newEvidence = { [feedback] midpointPassed in
-                    guard !feedback.needsPlanner(for: view) else { return false }
-                    if feedback.redirectsInput(for: view) { return true }
-                    return firstDecision && (anticipated || midpointPassed) && !feedback.stillSupports(plannedAt)
-                }
-            }
-            let onFinding: @MainActor (Bool) -> Void = { [weak self] needsPlanner in
-                // A finding may arrive one input later. Retire the live decision,
-                // never a gesture already being dispatched.
-                if needsPlanner {
-                    self?.pending?.reassess()
-                } else {
-                    self?.pending?.expireIfNeeded(at: .now)
-                }
-            }
-            feedback.watch(observer, brief: brief, frame: view, onFinding: onFinding)
-            let goal = try brief.encoded()
             let updates =
                 prediction?.updates
                 ?? decision.start(
-                    space: space, goal: goal, before: before?.png, recentInputs: context, stream: route(view) ?? stream)
+                    space: space, brief: brief, before: before, recentInputs: context,
+                    dispatchTimes: feedback.dispatchTimes, observe: observe, stream: stream)
             var moves = 0
             var moved: Bool { moves > 0 }
             do {
@@ -374,15 +322,9 @@ final class SkydiveVisualControl {
                         decision.invalidateView()
                         break
                     }
-                    if feedback.needsPlanner(for: current) {
-                        trace.update(.used, detail: "reassess")
-                        return reconsider()
-                    }
-                    if let prediction, !moved {
+                    if prediction != nil, !moved {
                         // Never promote a shortcut or a queue based on a mid-input picture.
-                        guard !decision.includesTap, decision.holds <= 1,
-                            feedback.stillSupports(prediction.opportunityRevision),
-                            !feedback.redirectsInput(for: current)
+                        guard !decision.includesTap, decision.holds <= 1
                         else {
                             // This release has already been compared with the pre-input
                             // image. Replan on it without counting a second dispatch.
@@ -412,20 +354,15 @@ final class SkydiveVisualControl {
                         if moved {
                             // Each segment consumes its own release, never the route's
                             // initial picture. A pan can support steering but not a click.
-                            guard feedback.stillSupports(plannedAt), !feedback.redirectsInput(for: current),
-                                let prior = previous, let id = prior.frameID,
+                            guard let prior = previous, let id = prior.frameID,
                                 current.stableSinceFrameID == id || current.motionSinceFrameID == id,
                                 current.showsChange(from: prior), (current.captureOffsetMS ?? -1) >= 0
                             else { break inputs }
                             if let lastInput { changed(lastInput) }
                             previous = current
-                            // The read-only observer follows the actual route, including
-                            // releases that didn't need a new model decision.
                             brief.recentInputs = feedback.inputs
                             brief.webContext = webContext
                             brief.previousIntent = feedback.strategy
-                            feedback.share(with: &brief)
-                            feedback.watch(observer, brief: brief, frame: current, onFinding: onFinding)
                         }
                         tool = SkydiveKeyHold.name
                         arguments = ["keys": hold.keys, "duration_ms": hold.durationMS]
@@ -450,12 +387,12 @@ final class SkydiveVisualControl {
                         tool = "desktop_drag"
                         arguments = ["frame_id": id, "paths": [points]]
                     }
-                    if case .hold(let hold) = input, hold.durationMS >= 450, observer != nil,
+                    if case .hold(let hold) = input, hold.durationMS >= 450,
                         moves + 1 == decision.holds, current.frameID != nil, current.capturedUptimeMS != nil
                     {
                         prepareMotion(
                             hold, from: current, space: space, brief: brief, entered: entered, delay: delay,
-                            typicalDelay: typicalDelay, stream: stream, report: report)
+                            typicalDelay: typicalDelay, observe: observe, stream: stream, report: report)
                     }
                     defer { sampleReceiver = nil }
                     trace.update(.used, detail: prediction == nil ? "input" : "anticipated")
@@ -476,9 +413,10 @@ final class SkydiveVisualControl {
                     if case .hold(let hold) = input {
                         let timing = receipt.frame.flatMap { $0.valid ? $0.holdTiming : nil }
                         var dispatchMS: Int?
-                        if !moved {
-                            let requested = Int((requestedAt - decision.started) / .milliseconds(1))
-                            let dispatch = timing.map { $0.startedUptimeMS - decision.startedUptimeMS } ?? requested
+                        if !moved, let deciding = decision.deciding {
+                            // The next sample age already accounts for observation time.
+                            let requested = Int((requestedAt - deciding.instant) / .milliseconds(1))
+                            let dispatch = timing.map { $0.startedUptimeMS - deciding.uptimeMS } ?? requested
                             dispatchMS = max(requested, dispatch)
                             if let timing {
                                 recordDelay(decision, excluding: timing.durationMS)
@@ -495,7 +433,7 @@ final class SkydiveVisualControl {
                         frame = next
                     }
                     if case .click(let x, let y) = input {
-                        feedback.invalidateView(observer)
+                        feedback.invalidateView()
                         feedback.record("click \(x),\(y)")
                         recordDelay(decision)
                         guard let frame, frame.frameID != current.frameID, frame.showsChange(from: current) else {
@@ -528,6 +466,11 @@ final class SkydiveVisualControl {
             try Task.checkCancellation()
             if stopped || !permitted() { break }
             if let failure = decision.failure {
+                if let issue = failure as? SkydiveCodexIssue, issue.failureNotice != nil { throw issue }
+                if decision.deciding == nil {
+                    return finish(
+                        "No visual facts were available for this view. Reassess from fresh evidence.", failed: true)
+                }
                 // Motion syntax is checked atomically before any input. Supply
                 // that error as new evidence within the same deadline. Never
                 // parse a valid-looking prefix or repeat a possibly sent action.
@@ -547,41 +490,14 @@ final class SkydiveVisualControl {
                     lastInput = nil
                     continue
                 }
-                if let issue = failure as? SkydiveCodexIssue, issue.failureNotice != nil { throw issue }
                 return finish(
                     "Invalid decision stream. Discarded queued input. Reassess without replaying delivered input.",
                     failed: true)
             }
-            if decision.reassessing {
-                trace.update(.used, detail: "reassess")
-                return reconsider()
-            }
             if decision.expired {
-                // Nothing was sent by this decision. A live checkpoint for the last
-                // completed hold can support a fresh decision under the same delegation.
-                // Never extend a timer on animation alone or reuse a timed-out choice.
+                // Nothing was sent. Return a fresh view so the planner can recover.
                 let refresh = try await execute("desktop_snapshot", Data("{}".utf8))
                 frame = refresh.frame.flatMap { $0.valid && $0.context == surface ? $0 : nil }
-                if space.isMotion, observer != nil, !stopped, !Task.isCancelled, permitted(),
-                    !decision.viewInvalidated, let key = lastInput, !space.allowsTap(key),
-                    let timing = view.holdTiming, !timing.interrupted,
-                    let released = view.capturedUptimeMS, released >= timing.startedUptimeMS + timing.durationMS,
-                    let before, view.showsChange(from: before),
-                    !refresh.failed, let latest = frame, latest.inputContext == nil,
-                    latest.sameSurface(as: view, matchingPixels: true), latest.frameID != nil,
-                    latest.frameID != view.frameID, latest.png != view.png,
-                    let sampled = latest.capturedUptimeMS, sampled > max(decision.startedUptimeMS, released),
-                    (0...1000).contains(Int(DispatchTime.now().uptimeNanoseconds / 1_000_000) - sampled),
-                    feedback.hasProgress(since: brief, on: view), !feedback.needsPlanner(for: latest)
-                {
-                    trace.update(.discarded, detail: "progress_observed")
-                    // Consume the receipt. Only a new dispatch can qualify again.
-                    lastInput = nil
-                    inputDeadline = nil
-                    comparison = view
-                    replacements += 1
-                    continue
-                }
                 trace.update(.discarded, detail: "timeout")
                 return finish(
                     "The key decision arrived too late. No keys were sent for it. Reassess the goal.",
@@ -594,11 +510,7 @@ final class SkydiveVisualControl {
                     )
                 }
                 replacements += 1
-                if prediction != nil, decision.redirected, !moved {
-                    comparison = before
-                } else {
-                    frame = nil
-                }
+                frame = nil
                 lastInput = nil
                 continue
             }
@@ -606,6 +518,8 @@ final class SkydiveVisualControl {
         }
         return finish("Speech, focus or permission changed. Reassess before any further input.", failed: true)
     }
+
+    private struct MissingObservation: Error {}
 
     private static func median(_ samples: [Int]) -> Int {
         guard !samples.isEmpty else { return 0 }
@@ -639,13 +553,10 @@ final class SkydiveVisualControl {
         private var motion = false
         private(set) var movementOnly = false
         let started = ContinuousClock.now
-        let startedUptimeMS = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        private(set) var deciding: (instant: ContinuousClock.Instant, uptimeMS: Int)?
         private let deadline: ContinuousClock.Instant?
         private var timer: Task<Void, Never>?
-        var newEvidence: ((_ midpointPassed: Bool) -> Bool)?
         private(set) var viewInvalidated = false
-        private(set) var redirected = false
-        private(set) var reassessing = false
         private(set) var expired = false
         var executing = false
         private(set) var failure: Error?
@@ -660,11 +571,8 @@ final class SkydiveVisualControl {
             // An idle picture emits no change notifications. Bound a stalled
             // inference independently of the much longer network timeout.
             if let deadline {
-                let midpoint = started + (deadline - started) / 2
                 timer = Task { [weak self, deadline] in
                     do {
-                        try await Task.sleep(until: midpoint, clock: .continuous)
-                        self?.expireIfNeeded(at: .now)
                         try await Task.sleep(until: deadline, clock: .continuous)
                         self?.expireIfNeeded(at: .now)
                     } catch {}
@@ -677,19 +585,7 @@ final class SkydiveVisualControl {
             if now >= deadline {
                 expired = true
                 cancel()
-            } else if newEvidence?(now >= started + (deadline - started) / 2) == true {
-                self.newEvidence = nil
-                redirected = true
-                cancel()
             }
-        }
-
-        // An observer can retire a pending decision, never interrupt a
-        // dispatched gesture or authorize a replacement.
-        func reassess() {
-            guard !executing, failure == nil, !cancelled else { return }
-            reassessing = true
-            cancel()
         }
 
         // A scene change takes precedence even when another callback already
@@ -708,7 +604,6 @@ final class SkydiveVisualControl {
 
         func invalidateView() {
             viewInvalidated = true
-            redirected = false
             cancel()
         }
 
@@ -736,14 +631,16 @@ final class SkydiveVisualControl {
         }
 
         func start(
-            space: SkydiveControlSpace, goal: String, before: Data?, recentInputs: String,
-            stream: @escaping SkydiveServices.ControlStream
+            space: SkydiveControlSpace, brief: SkydiveControlSpace.Brief, before: Frame?, recentInputs: String,
+            dispatchTimes: [Int], observe: @escaping Observe, stream: @escaping Decide
         )
             -> AsyncStream<SkydiveControlSpace.Command>
         {
             motion = space.isMotion
             let output = channel.continuation
-            let view = SkydiveServices.ControlView(current: frame.png, before: before)
+            // A matched release can replace the dispatch anchor during observation.
+            // Label the facts with the actual sample, never the later release.
+            let view = frame
             producer = Task { [weak self] in
                 let parser = SkydiveControlDecoder(space: space) { [weak self] command in
                     try Task.checkCancellation()
@@ -755,7 +652,30 @@ final class SkydiveVisualControl {
                     guard case .enqueued = output.yield(command) else { throw CancellationError() }
                 }
                 do {
-                    let result = try await stream(space.instructions + recentInputs, goal, view, parser.append)
+                    try Task.checkCancellation()
+                    // A single frame can reuse the planner's survey verbatim.
+                    // Only a comparison needs a mode-specific question.
+                    let question = before == nil ? SkydiveVision.survey : space.observationFocus
+                    let facts = try await observe(view, before, question)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    try Task.checkCancellation()
+                    guard let self, !cancelled else { return }
+                    guard !facts.isEmpty else { throw MissingObservation() }
+                    let now = ContinuousClock.now
+                    let decidingUptimeMS = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+                    deciding = (now, decidingUptimeMS)
+                    let waited = Int((now - started) / .milliseconds(1))
+                    var context = brief
+                    context.stageElapsedMS = context.stageElapsedMS.map { $0 + waited }
+                    context.sinceReleaseMS = context.sinceReleaseMS.map { $0 + waited }
+                    let goal = try context.encoded(current: view, before: before, facts: facts, now: decidingUptimeMS)
+                    let timing =
+                        space.isMotion
+                        ? SkydiveVisualControl.motionContext(
+                            before: before?.capturedUptimeMS, current: view.capturedUptimeMS,
+                            dispatchTimes: dispatchTimes, now: decidingUptimeMS)
+                        : ""
+                    let result = try await stream(space.instructions + recentInputs + timing, goal, parser.append)
                     try Task.checkCancellation()
                     try parser.finish(result)
                     output.finish()

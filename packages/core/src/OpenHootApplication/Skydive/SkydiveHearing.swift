@@ -18,8 +18,6 @@ final class SkydiveHearing {
     private var stream: AsyncStream<Void>?
     private var unchangedBytes = 0
     private(set) var revision = 0
-    private var draftEndMS: Double?
-    private(set) var stablePrefix = ""
 
     func note(at ms: Double, _ update: (inout Moment) -> Void) {
         let old = current
@@ -46,39 +44,6 @@ final class SkydiveHearing {
     /// frames. Only new words count as progress, never another acoustic pause.
     func wordsChanged() { unchangedBytes = 0 }
 
-    /// Only a scheduling hint for read-only planning. Two decodes can
-    /// arrive together after a stall, so compare the audio they cover.
-    func project(from previous: String, to latest: String, through endMS: Double?) {
-        stablePrefix = ""
-        guard !latest.isEmpty, let endMS, endMS.isFinite, endMS >= 0 else {
-            draftEndMS = nil
-            return
-        }
-        defer { self.draftEndMS = endMS }
-        guard let draftEndMS, endMS - draftEndMS >= 180 else { return }
-        let before = Self.comparable(previous)
-        let after = Self.comparable(latest)
-        var shared = String(zip(before, after).prefix(while: { $0 == $1 }).map(\.0))
-        let count = shared.count
-        guard count >= 3 else { return }
-        // An incomplete identifier can still grow into another control.
-        if before.dropFirst(count).first?.isIdentifierPart == true
-            || after.dropFirst(count).first?.isIdentifierPart == true
-        {
-            while shared.last?.isIdentifierPart == true { shared.removeLast() }
-        }
-        while let last = shared.last, last.isWhitespace || last.isPunctuation { shared.removeLast() }
-        if shared.count >= 3 { stablePrefix = shared }
-    }
-
-    /// A recognizer can revise spaces at script boundaries. Leave spaces
-    /// between words intact and never use this representation to authorize input.
-    private static func comparable(_ words: String) -> String {
-        guard words.contains(" "), !words.utf8.allSatisfy({ $0 < 128 }) else { return words }
-        return words.replacing(#/(\p{Han}) +(?=[A-Za-z0-9_])/#) { String($0.output.1) }
-            .replacing(#/([A-Za-z0-9_]) +(?=\p{Han})/#) { String($0.output.1) }
-    }
-
     func stalled(afterConsuming bytes: Int) -> Bool {
         guard onset != nil else { return false }
         unchangedBytes += bytes
@@ -87,8 +52,6 @@ final class SkydiveHearing {
 
     func end() {
         onset = nil
-        draftEndMS = nil
-        stablePrefix = ""
         gate?.finish()
         gate = nil
         stream = nil
@@ -174,8 +137,4 @@ final class SkydiveHearing {
         }
         return notes.isEmpty ? nil : notes.joined(separator: " ")
     }
-}
-
-extension Character {
-    fileprivate var isIdentifierPart: Bool { isASCII && (isLetter || isNumber || self == "_") }
 }

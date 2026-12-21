@@ -220,11 +220,12 @@ extension SkydiveInferenceTransport {
                             channel.yield(data)
                             return
                         }
-                        if lane == .control
-                            || [
-                                "response.created", "response.output_item.done",
-                                "response.reasoning_summary_text.delta",
-                            ].contains(type)
+                        if lane == .control || type == "response.created"
+                            || (lane == .main
+                                && [
+                                    "response.output_item.done", "response.reasoning_summary_text.delta",
+                                    "response.web_search_call.in_progress",
+                                ].contains(type))
                         {
                             channel.yield(data)
                         }
@@ -253,6 +254,7 @@ extension SkydiveInferenceTransport {
             let fast = raw["service_tier"] as? String == SkydiveResponsesAPI.fastTier
             let tools = (raw["tools"] as? [Object] ?? []).flatMap { item -> [Object] in
                 switch item["type"] as? String {
+                case "web_search": return [["type": "openrouter:web_search"]]
                 case "namespace": return item["tools"] as? [Object] ?? []
                 default: return []
                 }

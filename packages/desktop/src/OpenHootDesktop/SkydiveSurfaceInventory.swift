@@ -189,8 +189,9 @@ extension SkydiveFocusContext.Reader {
         guard let item = attributes(app, [kAXMenuBarAttribute])?.first, let bar = element(item) else { return [] }
         var commands = [SkydiveAffordance]()
         let fields = [kAXTitleAttribute, kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute, "AXHidden"]
-        // Do not descend into recent documents, histories, bookmarks or window lists.
-        for top in children(bar, limit: 12) {
+        // The first menu belongs to macOS. Even its shortcut labels can contain
+        // the signed-in user's name. Skip it before reading any commands.
+        for top in children(bar, limit: 12).dropFirst() {
             guard .now < deadline, !Task.isCancelled, commands.count < 32 else { break }
             guard let menu = children(top, limit: 1).first else { continue }
             for command in children(menu, limit: 22) {

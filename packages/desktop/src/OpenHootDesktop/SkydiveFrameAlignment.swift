@@ -6,11 +6,10 @@ import OpenHootContracts
 /// Estimate translation on the shared workspace only. Require both broad agreement
 /// after alignment and an independently consistent center to reject new panels.
 enum SkydiveFrameAlignment {
-    /// The exact tile test also detects a pulsing fill. Only tolerate small
-    /// channel changes around a distinctive stationary mark. Never search for
-    /// a nearby match, move the click or match a flat background or border.
+    /// A control can pulse at the same point. Compare only the visible patch
+    /// centered on the requested click. Never search for a nearby match.
     @concurrent static func stationaryLabel(
-        _ png: Data, pixels: [Int], bounds: CGRect, current: CGImage, at point: CGPoint
+        _ png: Data, pixels: [Int], bounds: CGRect, current: CGImage, at point: CGPoint, masks: [CGRect] = []
     ) async -> Bool {
         guard !Task.isCancelled, pixels.count == 4, bounds.contains(point),
             let source = CGImageSourceCreateWithData(png as CFData, nil),
@@ -22,12 +21,23 @@ enum SkydiveFrameAlignment {
         let center = CGPoint(x: (point.x - bounds.minX) * sx, y: (point.y - bounds.minY) * sy)
         let patch = CGRect(x: center.x - 24 * sx, y: center.y - 16 * sy, width: 48 * sx, height: 32 * sy).integral
         let full = CGRect(origin: .zero, size: area.size)
-        guard full.contains(patch), patch.width >= 12, patch.height >= 10, patch.width <= 128, patch.height <= 128,
-            let original = old.cropping(to: patch.offsetBy(dx: area.minX, dy: area.minY))
+        // Expand occlusion masks in the same pixel grid as the published preview.
+        func visible(_ region: CGRect) -> Bool {
+            full.contains(region)
+                && !masks.contains { mask in
+                    let rect = CGRect(
+                        x: (mask.minX - bounds.minX) * sx, y: (mask.minY - bounds.minY) * sy,
+                        width: mask.width * sx, height: mask.height * sy)
+                    return rect.integral.insetBy(dx: -2, dy: -2).intersects(region)
+                }
+        }
+        guard patch.width >= 12, patch.height >= 10, patch.width <= 128, patch.height <= 128
         else { return false }
         let w = Int(patch.width)
         let h = Int(patch.height)
-        func render(_ image: CGImage, _ rect: CGRect) -> [UInt8]? {
+        func render(_ image: CGImage, _ rect: CGRect, size: CGSize) -> [UInt8]? {
+            let w = Int(size.width)
+            let h = Int(size.height)
             var pixels = [UInt8](repeating: 0, count: w * h * 4)
             let ok = pixels.withUnsafeMutableBytes { bytes -> Bool in
                 guard
@@ -43,14 +53,23 @@ enum SkydiveFrameAlignment {
         }
         // Quartz draws from the lower left. Both grids must be sampled at
         // exactly the published scale, even on a Retina display.
-        guard let before = render(original, CGRect(origin: .zero, size: patch.size)),
-            let after = render(current, full.offsetBy(dx: -patch.minX, dy: patch.maxY - full.height))
-        else { return false }
+        func samples(_ region: CGRect) -> ([UInt8], [UInt8])? {
+            guard visible(region),
+                let original = old.cropping(to: region.offsetBy(dx: area.minX, dy: area.minY)),
+                let before = render(original, CGRect(origin: .zero, size: region.size), size: region.size),
+                let after = render(
+                    current, full.offsetBy(dx: -region.minX, dy: region.maxY - full.height), size: region.size)
+            else { return nil }
+            return (before, after)
+        }
+        guard let (before, after) = samples(patch) else { return false }
         var horizontal = 0
         var vertical = 0
         for i in 0..<(w * h) {
             let p = i * 4
-            for c in p..<(p + 3) where abs(Int(before[c]) - Int(after[c])) > 28 { return false }
+            for c in p..<(p + 3) where abs(Int(before[c]) - Int(after[c])) > 28 {
+                return centeredDetail(before, after, width: w, height: h)
+            }
             let x = i % w
             let y = i / w
             guard (w / 6..<(w - w / 6)).contains(x), (h / 6..<(h - h / 6)).contains(y) else { continue }
@@ -62,7 +81,162 @@ enum SkydiveFrameAlignment {
             if edge(4) { horizontal += 1 }
             if edge(w * 4) { vertical += 1 }
         }
-        return horizontal >= 4 && vertical >= 4
+        if (horizontal >= 4 && vertical >= 4) || centeredDetail(before, after, width: w, height: h) { return true }
+        // Wide controls often have a solid center and a label to one side.
+        // Only widen the comparison for a uniform fill, never a changed glyph.
+        for i in stride(from: 4, to: before.count, by: 4) {
+            for c in 0..<3
+            where abs(Int(before[i + c]) - Int(before[c])) > 4
+                || abs(Int(after[i + c]) - Int(after[c])) > 4
+            { return false }
+        }
+        let band = patch.insetBy(dx: -4 * patch.width, dy: -1.5 * patch.height).integral.intersection(full)
+        guard !Task.isCancelled, let (a, b) = samples(band) else { return false }
+        return stationaryRow(
+            a, b, width: Int(band.width), height: Int(band.height),
+            x: Int(center.x - band.minX), y: Int(center.y - band.minY))
+    }
+
+    /// A matching fill alone is never sufficient. Trace the band containing
+    /// the actual point and require matching borders and interior lettering.
+    private static func stationaryRow(_ a: [UInt8], _ b: [UInt8], width: Int, height: Int, x: Int, y: Int) -> Bool {
+        func offset(_ col: Int, _ row: Int) -> Int { (row * width + col) * 4 }
+        let seed = offset(x, y)
+        func extent(_ pixels: [UInt8]) -> CGRect? {
+            func filled(_ col: Int, _ row: Int) -> Bool {
+                let i = offset(col, row)
+                return (0..<3).allSatisfy { abs(Int(pixels[i + $0]) - Int(pixels[seed + $0])) <= 10 }
+            }
+            var top = y
+            var bottom = y
+            while top > 0 && filled(x, top - 1) { top -= 1 }
+            while bottom < height - 1 && filled(x, bottom + 1) { bottom += 1 }
+            guard top > 0, bottom < height - 1, bottom - top >= 10 else { return nil }
+            func connected(_ col: Int) -> Bool { filled(col, top + 2) && filled(col, bottom - 2) }
+            var left = x
+            var right = x
+            while left > 0 && connected(left - 1) { left -= 1 }
+            while right < width - 1 && connected(right + 1) { right += 1 }
+            guard left > 0, right < width - 1, right - left > bottom - top else { return nil }
+            return CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
+        }
+        guard let rect = extent(a), extent(b) == rect else { return false }
+        var horizontal = 0
+        var vertical = 0
+        for row in Int(rect.minY) + 2..<Int(rect.maxY) - 2 {
+            for col in Int(rect.minX) + 2..<Int(rect.maxX) - 2 {
+                let i = offset(col, row)
+                for c in i..<(i + 3) where abs(Int(a[c]) - Int(b[c])) > 28 { return false }
+                func edge(_ stride: Int) -> Bool {
+                    let u = Int(a[i + 1]) - Int(a[i + 1 - stride])
+                    let v = Int(b[i + 1]) - Int(b[i + 1 - stride])
+                    return min(abs(u), abs(v)) >= 48 && u.signum() == v.signum()
+                }
+                if edge(4) { horizontal += 1 }
+                if edge(width * 4) { vertical += 1 }
+            }
+        }
+        return horizontal >= 8 && vertical >= 8
+    }
+
+    /// Test the original size and modest scaling around the fixed center.
+    /// Require two-dimensional detail, matching colors, and strong correlation
+    /// across the whole patch. A single flat edge or a translated label fails.
+    private static func centeredDetail(_ before: [UInt8], _ after: [UInt8], width: Int, height: Int) -> Bool {
+        func distinctive(_ pixels: [UInt8], channel: Int) -> Bool {
+            var edges = [Int](repeating: 0, count: 4)
+            for y in height / 6..<(height - height / 6) {
+                for x in width / 6..<(width - width / 6) {
+                    let i = (y * width + x) * 4 + channel
+                    let dx = Int(pixels[i + 4]) - Int(pixels[i - 4])
+                    let dy = Int(pixels[i + width * 4]) - Int(pixels[i - width * 4])
+                    if abs(dx) >= 48 { edges[dx > 0 ? 0 : 1] += 1 }
+                    if abs(dy) >= 48 { edges[dy > 0 ? 2 : 3] += 1 }
+                }
+            }
+            return edges.allSatisfy { $0 >= 4 }
+        }
+        func sharedDetail(_ channel: Int) -> Bool {
+            distinctive(before, channel: channel) && distinctive(after, channel: channel)
+        }
+        let cx = Double(width - 1) * 0.5
+        let cy = Double(height - 1) * 0.5
+        // Cubic interpolation keeps thin strokes distinct when a small
+        // glyph expands. Linear interpolation blurs them a second time.
+        func cubic(_ a: Double, _ b: Double, _ c: Double, _ d: Double, _ t: Double) -> Double {
+            let c1 = 0.5 * (c - a)
+            let c2 = a - 2.5 * b + 2 * c - 0.5 * d
+            let c3 = 0.5 * (d - a) + 1.5 * (b - c)
+            return ((c3 * t + c2) * t + c1) * t + b
+        }
+        func matches(_ large: [UInt8], _ small: [UInt8], scale: Double, detail: Int = 1) -> Bool {
+            var a = 0.0
+            var b = 0.0
+            var aa = 0.0
+            var bb = 0.0
+            var ab = 0.0
+            var error = 0.0
+            for y in 0..<height {
+                let py = cy + (Double(y) - cy) * scale
+                // At scale 1 the last row and column are exact endpoints.
+                let row = min(Int(py), height - 2)
+                let fy = py - Double(row)
+                for x in 0..<width {
+                    let px = cx + (Double(x) - cx) * scale
+                    let column = min(Int(px), width - 2)
+                    let fx = px - Double(column)
+                    let i = (y * width + x) * 4
+                    for channel in 0..<3 {
+                        func line(_ y: Int) -> Double {
+                            let p = (min(height - 1, max(0, y)) * width + column) * 4 + channel
+                            let left = column > 0 ? p - 4 : p
+                            let right = column + 2 < width ? p + 8 : p + 4
+                            return cubic(
+                                Double(small[left]), Double(small[p]), Double(small[p + 4]), Double(small[right]), fx)
+                        }
+                        let first = Double(large[i + channel])
+                        let second =
+                            scale == 1
+                            ? Double(small[i + channel])
+                            : cubic(line(row - 1), line(row), line(row + 1), line(row + 2), fy)
+                        let difference = abs(first - second)
+                        guard difference <= (detail == 1 ? 64 : 40) else { return false }
+                        error += difference
+                        if channel == detail {
+                            a += first
+                            b += second
+                            aa += first * first
+                            bb += second * second
+                            ab += first * second
+                        }
+                    }
+                }
+            }
+            let n = Double(width * height)
+            let varianceA = aa - a * a / n
+            let varianceB = bb - b * b / n
+            return error <= n * 3 * 20 && min(varianceA, varianceB) >= n * 400
+                && ab - a * b / n >= 0.96 * sqrt(varianceA * varianceB)
+        }
+        // A moving background can trip the strict pixel check while the
+        // label stays fixed. Rescaling first would displace its sharp edges.
+        let green = sharedDetail(1)
+        if green && matches(before, after, scale: 1) { return true }
+        // A tinted control can pulse in green while retaining a sharply
+        // defined label in red or blue. Require exact registration with a
+        // tighter per-channel bound. Do not combine this with scaling.
+        for channel in [0, 2] where sharedDetail(channel) {
+            if matches(before, after, scale: 1, detail: channel) { return true }
+        }
+        guard green else { return false }
+        // A 2.5% increment moves an edge 20 pixels from the center by half
+        // a pixel. Bound the size ratio to 1.5 in both directions.
+        for step in 1...20 {
+            guard !Task.isCancelled else { return false }
+            let scale = 1 / (1 + Double(step) * 0.025)
+            if matches(before, after, scale: scale) || matches(after, before, scale: scale) { return true }
+        }
+        return false
     }
 
     /// Local comparison data for one authorized crop. The grid excludes

@@ -198,7 +198,7 @@ package final class SkydiveMCPClient {
                 try connections[request.headed]
                 ?? MCPConnection(executable: executable, headed: request.headed, home: directory)
             connections[request.headed] = server
-            pointer.begin(request.name, arguments: request.arguments)
+            pointer.begin(request.name, arguments: request.arguments, headed: request.headed)
             let timeout = callTimeout(request.name, arguments: request.arguments)
             deadline = Task { [weak self] in
                 do { try await Task.sleep(for: timeout) } catch { return }

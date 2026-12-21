@@ -17,7 +17,7 @@ extension SkydivePresentation {
             if operation != SkydiveKeyHold.name { actionLabel = L10n.text("正在按键", "Pressing a key") }
         case .working:
             if actionLabel == nil && operation == nil { actionLabel = L10n.text("正在处理", "Working") }
-        case .success, .failure, .hidden: break
+        case .mouse, .success, .failure, .hidden: break
         }
     }
 }

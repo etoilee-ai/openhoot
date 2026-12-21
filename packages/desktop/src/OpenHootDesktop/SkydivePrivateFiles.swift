@@ -1,15 +1,13 @@
 import Darwin
 import Foundation
 
-/// Learning, history and sign-in have separate lifetimes. Share the same
-/// descriptor-relative reads and atomic replacements across all three.
+/// History and sign-in share descriptor-relative reads and atomic replacements.
 struct SkydivePrivateFiles: Sendable {
     enum Area {
-        case memory, history, credentials
+        case history, credentials
 
         var components: [String] {
             switch self {
-            case .memory: ["skydive"]
             case .history: ["skydive", "history"]
             case .credentials: ["skydive", "credentials"]
             }

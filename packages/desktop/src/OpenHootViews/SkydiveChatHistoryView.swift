@@ -3,6 +3,8 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
+private enum HistoryMode { case chat, analysis, learning }
+
 struct SkydiveChatHistoryRow: View {
     let history: SkydiveChatHistory
     let open: () -> Void
@@ -28,7 +30,7 @@ struct SkydiveChatHistoryView: View {
     @State private var query = ""
     @State private var filter = Filter.all
     @State private var selection: UUID?
-    @State private var analyzing = false
+    @State private var mode = HistoryMode.chat
 
     var body: some View {
         let matches = history.matching(query, filter: filter)
@@ -64,7 +66,7 @@ struct SkydiveChatHistoryView: View {
                     .frame(width: min(260, max(180, proxy.size.width * 0.32))).background(MainTheme.side)
                     Divider()
                     if let selected {
-                        SavedConversation(history: history, record: selected, analyzing: $analyzing).id(selected.id)
+                        SavedConversation(history: history, record: selected, mode: $mode).id(selected.id)
                     } else {
                         empty
                     }
@@ -172,7 +174,7 @@ struct SkydiveChatHistoryView: View {
 private struct SavedConversation: View {
     let history: SkydiveChatHistory
     let record: SkydiveChatRecord
-    @Binding var analyzing: Bool
+    @Binding var mode: HistoryMode
     @State private var confirmingDeletion = false
 
     var body: some View {
@@ -190,9 +192,11 @@ private struct SavedConversation: View {
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
             Divider()
-            if analyzing {
+            switch mode {
+            case .learning: SessionFindings(record: record)
+            case .analysis:
                 SkydiveAnalysisView(record: record)
-            } else {
+            case .chat:
                 ScrollView {
                     SkydiveConversationRows(entries: history.entries(for: record))
                         .padding(.horizontal, 10).font(.system(size: 14))
@@ -222,8 +226,11 @@ private struct SavedConversation: View {
     private var controls: some View {
         HStack(spacing: 16) {
             MainSegmentedControl(
-                options: [(false, L10n.text("对话", "Chat")), (true, L10n.text("执行分析", "Analysis"))],
-                selection: analyzing, select: { analyzing = $0 }
+                options: [
+                    (HistoryMode.chat, L10n.text("对话", "Chat")), (.analysis, L10n.text("执行分析", "Analysis")),
+                    (.learning, L10n.text("本次学习", "Learned")),
+                ],
+                selection: mode, select: { mode = $0 }
             )
             .accessibilityIdentifier("skydive.history.mode")
             Button {
@@ -243,5 +250,42 @@ private struct SavedConversation: View {
         let effort = SkydiveReasoningEffort(rawValue: record.effort)?.title.text ?? record.effort
         return [record.provider?.rawValue, model, effort, record.fast ? "Fast" : nil].compactMap { $0 }.joined(
             separator: " · ")
+    }
+}
+
+private struct SessionFindings: View {
+    let record: SkydiveChatRecord
+
+    var body: some View {
+        let rows = record.entries.filter { $0.kind == "learning" }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Label(
+                    L10n.text(
+                        "这些发现仅供本次监听使用。新会话不会读取历史。",
+                        "These findings were available during this session only. New sessions do not read history."),
+                    systemImage: "book.closed"
+                )
+                .font(.callout).foregroundStyle(MainTheme.muted).padding(.bottom, 18)
+                if rows.isEmpty {
+                    Text(L10n.text("这次监听没有记录学习内容。", "No findings recorded for this session."))
+                        .foregroundStyle(MainTheme.muted)
+                }
+                ForEach(rows) { row in
+                    Divider()
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Text(verbatim: row.status ?? "").foregroundStyle(MainTheme.accent)
+                            Spacer()
+                            if let ms = row.startOffsetMS {
+                                Text(verbatim: SkydiveTimeline.time(ms)).foregroundStyle(MainTheme.muted)
+                                    .monospacedDigit()
+                            }
+                        }.font(.caption.weight(.medium))
+                        Text(verbatim: row.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.vertical, 14)
+                }
+            }.padding(20).frame(maxWidth: 880, alignment: .leading)
+        }.frame(maxWidth: .infinity)
     }
 }

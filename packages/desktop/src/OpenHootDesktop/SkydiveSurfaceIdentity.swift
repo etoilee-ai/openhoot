@@ -28,14 +28,7 @@ struct SkydiveSurfaceIdentity: Sendable {
         return metadata(code, bundle: bundle, guest: guest)
     }
 
-    /// Display-only lookup, even after the app quits. Never authorizes a live session.
-    static func searchScope(for app: SkydiveApplications.Candidate) -> String? {
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(app.url as CFURL, [], &code) == errSecSuccess, let code else { return nil }
-        return metadata(code, bundle: app.identifier)?.app
-    }
-
-    private static func metadata(_ code: SecStaticCode, bundle: String, guest: SecCode? = nil) -> Self? {
+    private static func metadata(_ code: SecStaticCode, bundle: String, guest: SecCode) -> Self? {
         var signing: CFDictionary?
         let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
         guard SecCodeCopySigningInformation(code, flags, &signing) == errSecSuccess,
@@ -49,10 +42,7 @@ struct SkydiveSurfaceIdentity: Sendable {
             guard SecRequirementCreateWithString("anchor apple" as CFString, [], &apple) == errSecSuccess,
                 let apple
             else { return nil }
-            let valid =
-                guest.map { SecCodeCheckValidity($0, [], apple) }
-                ?? SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSBasicValidateOnly), apple)
-            guard valid == errSecSuccess else { return nil }
+            guard SecCodeCheckValidity(guest, [], apple) == errSecSuccess else { return nil }
             publisher = "platform"
         }
         let plist = values[kSecCodeInfoPList as String] as? [String: Any]

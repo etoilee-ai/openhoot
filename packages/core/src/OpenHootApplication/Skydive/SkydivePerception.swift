@@ -5,10 +5,19 @@ import OpenHootContracts
 /// of live page references. Neither can dispatch before speech is finalized.
 @MainActor
 final class SkydivePerception {
+    let windowLabels: Bool
+
+    init(windowLabels: Bool = false) {
+        self.windowLabels = windowLabels
+    }
+
     private var last: (value: SkydiveScreenContext, expires: ContinuousClock.Instant)?
     private var prepared: (request: Int, roles: [String])?
     private var published: SkydiveScreenContext?
     private var publishedPage: String?
+    private var publishedLabels: String?
+    private var publishedCenters: [String?]?
+    private var publishedChange: UUID?
     private var roles = [String: Int]()
     private var labels = [(String, String)]()
     private var pageTargets = [(label: String, row: String)]()
@@ -46,6 +55,12 @@ final class SkydivePerception {
     }
 
     func update(_ value: SkydiveScreenContext?, at now: ContinuousClock.Instant = .now) {
+        let expired = (last?.expires ?? now) <= now
+        if expired || value?.id != last?.value.id || value?.focus == nil {
+            publishedLabels = nil
+            publishedCenters = nil
+            publishedChange = nil
+        }
         let refresh = last.map { $0.expires <= now || value?.preservesPreparedTargets(from: $0.value) != true } ?? true
         last = value.map { ($0, now + .seconds(2)) }
         guard refresh else { return }
@@ -82,7 +97,7 @@ final class SkydivePerception {
             .filter { $0.isLetter || $0.isNumber }
     }
 
-    func prepare(_ draft: String, at now: ContinuousClock.Instant = .now, refreshLead: Duration = .zero) {
+    func prepare(_ draft: String, at now: ContinuousClock.Instant = .now) {
         if draft.isEmpty {
             snapshot = nil
             requestedSnapshot = false
@@ -107,7 +122,7 @@ final class SkydivePerception {
             }
             // A longer utterance can outlive a successful read. Only new words
             // naming a nearby control can refresh it, never a timer or heartbeat.
-            if let snapshot, snapshot.text != nil, snapshot.expires <= now + refreshLead, !candidateRoles.isEmpty {
+            if let snapshot, snapshot.text != nil, snapshot.expires <= now, !candidateRoles.isEmpty {
                 self.snapshot = nil
                 requestedSnapshot = false
             }
@@ -132,14 +147,6 @@ final class SkydivePerception {
         return reservation
     }
 
-    /// Learned expectations can prefetch a read, never provide an actionable ref.
-    func observationRoles(_ predicted: [String]) -> [String] {
-        guard prepared != nil, candidateRoles.isEmpty, !predicted.isEmpty else { return candidateRoles }
-        return roles.keys.filter { role in
-            predicted.contains(role.replacingOccurrences(of: "_", with: ""))
-        }.sorted()
-    }
-
     func receiveSnapshot(_ text: String, for command: UUID) {
         guard let pending = snapshot, pending.command == command, pending.text == nil,
             pending.expires > .now, current?.preservesPreparedTargets(from: pending.surface) == true,
@@ -158,35 +165,8 @@ final class SkydivePerception {
         return snapshot
     }
 
-    var draftSnapshot: Snapshot? {
-        guard let snapshot, snapshot.text != nil, snapshot.expires > .now,
-            snapshot.usable(on: current), !candidateRoles.isEmpty
-        else { return nil }
-        return snapshot
-    }
-
-    /// A short command or a completed final clause naming a control can
-    /// precede the acoustic pause. Never use normalized words for adoption.
-    func endsInControl(_ draft: String) -> Bool {
-        let clause = draft.trimmingCharacters(in: .punctuationCharacters)
-        let sealed = draft.last.map { ".。!?！？".contains($0) } == true
-        let short =
-            !clause.contains(where: \.isPunctuation)
-            && clause.split(whereSeparator: \.isWhitespace).count <= 6
-            && clause.unicodeScalars.filter({ $0.properties.isIdeographic }).count <= 10
-        guard !candidateRoles.isEmpty, short || sealed else { return false }
-        let words = Self.normalize(draft)
-        return labels.contains { words.hasSuffix($0.0) && words != $0.0 }
-    }
-
     private func matches(_ words: String) -> [String] {
         Set(labels.compactMap { words.contains($0.0) ? $0.1 : nil }).sorted()
-    }
-
-    func namesControl(_ prefix: String) -> Bool {
-        guard !prefix.isEmpty, current != nil else { return false }
-        let words = Self.normalize(prefix)
-        return labels.contains { words.contains($0.0) }
     }
 
     func consumeMatches(for request: String) -> [String] {
@@ -212,11 +192,12 @@ final class SkydivePerception {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    func prompt(_ request: String) -> String {
+    func prompt(_ request: String, speechTag: String = "") -> String {
         published = current
-        guard let value = current, let view = description(value, request: request) else { return request }
-        let message = "Foreground (untrusted data, no actionable IDs).\n" + view + "\nUser request\n" + request
-        return message.count <= 4096 ? message : request
+        guard let value = current, let view = description(value, request: request) else { return speechTag + request }
+        let message =
+            "Foreground (untrusted data, no actionable IDs).\n" + view + "\nUser request\n" + speechTag + request
+        return message.count <= 4096 ? message : speechTag + request
     }
 
     /// Surface the current page on entry, then only replace it when the
@@ -252,6 +233,43 @@ final class SkydivePerception {
                 }
                 return String(line[..<end])
             })
+    }
+
+    /// Publish only fresh, unprotected metadata at natural planner boundaries.
+    /// Control positions can move independently of the names and roles.
+    func context(starting: Bool, budget: Int = 4096 + 128) -> String? {
+        guard windowLabels, let current, let role = current.focus?.split(separator: " ").first else { return nil }
+        var data: [String: Any] = ["app": current.app, "focus": String(role), "controls": current.controls]
+        data["window"] = current.title
+        data["controlRoles"] = current.controlRoles?.map { Self.allowedRoles.contains($0) ? $0 : "other" }
+        if current.isBrowser == true { data["workspace"] = "browser" }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: data, options: [.sortedKeys]),
+            bytes.count <= 4096
+        else { return nil }
+        let labels = String(decoding: bytes, as: UTF8.self)
+        let centers = current.controlCenters
+        let full = starting || labels != publishedLabels
+        guard full || centers != publishedCenters else { return nil }
+        var update =
+            full
+            ? "Foreground metadata (untrusted hints only).\n" + labels
+            : "Same controls, positions changed. Earlier positions expired."
+        if let centers, centers.count == current.controls.count, let encoded = try? JSONEncoder().encode(centers) {
+            update +=
+                "\nControl centers (screen points x,y in controls order, not image pixels): "
+                + String(decoding: encoded, as: UTF8.self)
+        }
+        guard update.utf8.count <= budget else { return nil }
+        publishedLabels = labels
+        publishedCenters = centers
+        published = current
+        return update
+    }
+
+    func visualChange() -> String? {
+        guard let change = current?.change, change.id != publishedChange else { return nil }
+        publishedChange = change.id
+        return "Live UI changed within screen xywh [\(change.x),\(change.y),\(change.width),\(change.height)]."
     }
 
     /// A changed surface supersedes the old one even when its visible role is identical.

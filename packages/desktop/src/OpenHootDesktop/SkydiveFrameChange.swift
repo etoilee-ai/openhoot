@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Compare observations from the same source and window. Retain hashes and
-/// optional appearance labels, never a bitmap. A change alone cannot prove success.
+/// Compare observations from the same source and window. Retain only hashes.
+/// A change alone cannot prove success.
 struct SkydiveFrameChange: Sendable {
     let window: SkydiveLiveFrames.Window
     let region: CGRect
@@ -11,18 +11,7 @@ struct SkydiveFrameChange: Sendable {
     private let sourceSize: CGSize
     private let hashes: [Int]
 
-    struct Appearance: Sendable {
-        let point: CGPoint
-        let rgb: String
-    }
-
-    let appearances: [Appearance]
-    let flatRegions: String
-
-    init?(
-        window: SkydiveLiveFrames.Window, region: CGRect, image: CGImage, centers: [CGPoint] = [],
-        measureRegions: Bool = false
-    ) {
+    init?(window: SkydiveLiveFrames.Window, region: CGRect, image: CGImage) {
         guard !region.isEmpty, window.bounds.contains(region) else { return nil }
         self.window = window
         self.region = region
@@ -43,42 +32,6 @@ struct SkydiveFrameChange: Sendable {
         else { return nil }
         bitmap.interpolationQuality = .high
         bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        // Label only uniform opaque neighborhoods at actual AX centers. Quantize
-        // to 12-bit RGB and retain one location per distinct appearance.
-        func color(_ index: Int) -> Int? {
-            let rgba = base.advanced(by: index * 4).assumingMemoryBound(to: UInt8.self)
-            guard rgba[3] == 255 else { return nil }
-            return (Int(rgba[0] >> 4) << 8) | (Int(rgba[1] >> 4) << 4) | Int(rgba[2] >> 4)
-        }
-        var labels = [Appearance]()
-        var seen = Set<Int>()
-        for point in centers where region.contains(point) {
-            let x = Int((point.x - region.minX) / region.width * CGFloat(width))
-            let y = Int((point.y - region.minY) / region.height * CGFloat(height))
-            guard x > 0, y > 0, x < width - 1, y < height - 1 else { continue }
-            let index = y * width + x
-            guard let rgb = color(index), !seen.contains(rgb),
-                (-1...1).allSatisfy({ row in (-1...1).allSatisfy { col in color(index + row * width + col) == rgb } })
-            else { continue }
-            seen.insert(rgb)
-            labels.append(Appearance(point: point, rgb: String(format: "#%03X", rgb)))
-            if labels.count == 24 { break }
-        }
-        appearances = labels.count > 1 ? labels : []
-        // Consecutive rows of equal fill provide visual landmarks even when no
-        // accessibility node describes the surface. Avoid transmitting a pixel grid.
-        if measureRegions {
-            flatRegions = Self.flatAreas(columns: columns, rows: rows, region: region) { column, row in
-                let origin = (row * side * width) + column * side
-                guard let first = color(origin + 2 * width + 2) else { return nil }
-                for y in [2, 6, 10] {
-                    for x in [2, 6, 10] where color(origin + y * width + x) != first { return nil }
-                }
-                return first
-            }
-        } else {
-            flatRegions = ""
-        }
         var fingerprints = [Int]()
         fingerprints.reserveCapacity(columns * rows)
         for y in 0..<rows {
@@ -92,47 +45,6 @@ struct SkydiveFrameChange: Sendable {
             }
         }
         hashes = fingerprints
-    }
-
-    private static func flatAreas(columns: Int, rows: Int, region: CGRect, sample: (Int, Int) -> Int?) -> String {
-        struct Run: Hashable {
-            let x: Int
-            let end: Int
-            let rgb: Int
-        }
-        var active = [Run: Int]()
-        var areas = [(count: Int, text: String)]()
-        for row in 0...rows {
-            var next = [Run: Int]()
-            if row < rows {
-                var x = 0
-                while x < columns {
-                    let start = x
-                    let fill = sample(x, row)
-                    x += 1
-                    guard let fill else { continue }
-                    while x < columns && sample(x, row) == fill { x += 1 }
-                    guard x - start > 1 else { continue }
-                    let run = Run(x: start, end: x, rgb: fill)
-                    next[run] = active.removeValue(forKey: run) ?? row
-                }
-            }
-            for (run, y) in active {
-                let size = (row - y) * (run.end - run.x)
-                guard row - y > 1, size * 32 >= rows * columns else { continue }
-                let w = region.width / CGFloat(columns)
-                let h = region.height / CGFloat(rows)
-                let bounds = [
-                    region.minX + CGFloat(run.x) * w, region.minY + CGFloat(y) * h,
-                    CGFloat(run.end - run.x) * w, CGFloat(row - y) * h,
-                ]
-                let coords = bounds.map { String(Int($0.rounded())) }.joined(separator: ",")
-                areas.append((size, "[\"" + String(format: "#%03X", run.rgb) + "\"," + coords + "]"))
-            }
-            active = next
-        }
-        areas.sort { $0.count == $1.count ? $0.text < $1.text : $0.count > $1.count }
-        return areas.prefix(4).map(\.text).joined(separator: ",")
     }
 
     /// Count changed tiles near the intended screen point, independently of

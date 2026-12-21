@@ -56,8 +56,36 @@ struct SkydiveBatchTests {
                 step(4, "press", delivery: "not_delivered", error: "SKIPPED", skipped: true),
             ], stop: "stop_on_error")
         let reply = try SkydiveDesktopServer.batchResult(body, commands: commands)
-        #expect(reply.keyEvents.map(\.keys) == [["⌘", "F"], ["1"]])
-        #expect(try SkydiveDesktopServer.batchResult(body, commands: "[]").keyEvents.isEmpty)
+        #expect(reply.inputEvents.map(\.keys) == [["⌘", "F"], ["1"]])
+        #expect(try SkydiveDesktopServer.batchResult(body, commands: "[]").inputEvents.isEmpty)
+    }
+
+    @Test func deliveredMouseAndKeyStepsShareOneOrderedStrip() throws {
+        let commands = """
+            [{"command":"mouse-click","args":{"button":"middle"}},
+             {"command":"press","args":{"combo":"tab"}},
+             {"command":"mouse-wheel","args":{"dy":-4}},
+             {"command":"click","args":{"ref_id":"@x:e2"}}]
+            """
+        let body = receipt(
+            [
+                step(0, "mouse-click", delivery: "delivered_verified", data: ["button": "right"]),
+                step(1, "press", delivery: "delivered_unverified"),
+                step(2, "mouse-wheel", delivery: "delivered_verified"),
+                step(3, "click", delivery: "not_delivered", error: "STALE_REF"),
+            ], stop: "stop_on_error")
+        let inputs = try SkydiveDesktopServer.batchResult(body, commands: commands).inputEvents
+        #expect(inputs.map(\.kind) == [.mouse, .key, .mouse])
+        #expect(inputs.compactMap(\.mouse) == [.click(.middle, 1), .wheel(dx: 0, dy: 4)])
+    }
+
+    @Test func incompleteInputDoesNotFlashACompleteClick() throws {
+        let body = receipt(
+            [step(0, "click", delivery: "delivered_unverified", error: "ACTION_FAILED")],
+            stop: "stop_on_error")
+        let commands = #"[{"command":"click","args":{"ref_id":"@x:e1"}}]"#
+        let result = try SkydiveDesktopServer.batchResult(body, commands: commands)
+        #expect(result.inputEvents.isEmpty)
     }
 
     @Test func completedBatchPreservesTheLeastCertainDelivery() throws {

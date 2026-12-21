@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import OpenHootContracts
 
-/// Both AX snapshots and screenshot labels may supply global mouse targets.
+/// Coordinates supplied by a foreground accessibility snapshot.
 struct SkydiveObservedPoints: Sendable {
     typealias Window = SkydiveLiveFrames.Window
     let window: Window
@@ -23,37 +23,6 @@ struct SkydiveObservedPoints: Sendable {
                 ]
             })
         self.capturedAt = capturedAt
-    }
-
-    /// Keep only coordinates, never text or frames. If the set fills, require fresh
-    /// evidence for coordinates instead of forgetting which old points are stale.
-    struct Retired {
-        private var positions = Set<Position>()
-        private var requiresFreshPoints = false
-
-        mutating func insert(_ targets: SkydiveObservedPoints) {
-            guard !requiresFreshPoints else { return }
-            positions.formUnion(targets.points)
-            if positions.count > 8192 {
-                positions.removeAll()
-                requiresFreshPoints = true
-            }
-        }
-
-        func allows(_ fields: [String: Any], current: SkydiveObservedPoints?) -> Bool {
-            guard requiresFreshPoints || !positions.isEmpty else { return true }
-            func valid(_ args: [String: Any]) -> Bool {
-                SkydiveObservedPoints.positions(in: args).allSatisfy { point in
-                    current?.points.contains(point) == true || (!requiresFreshPoints && !positions.contains(point))
-                }
-            }
-            if let raw = fields["commands_json"] as? String,
-                let batch = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]]
-            {
-                return batch.allSatisfy { valid($0["args"] as? [String: Any] ?? [:]) }
-            }
-            return valid(fields)
-        }
     }
 
     /// A native pointer batch can use distinct AX points on one verified surface.
@@ -100,20 +69,6 @@ struct SkydiveObservedPoints: Sendable {
     private var invalidated = false
 
     mutating func invalidate() { invalidated = true }
-
-    /// Compare the two readings without renewing the older one or any other points.
-    func latestSharedClick(_ fields: [String: Any], other: Self) -> Self? {
-        guard window == other.window, capturedAt != other.capturedAt, fields["commands_json"] == nil else { return nil }
-        if fields["window_xy"] != nil {
-            guard fields["xy"] == nil, fields["window_id"] as? String == "w-\(window.id)" else { return nil }
-        } else {
-            guard fields["xy"] != nil, fields["window_id"] == nil else { return nil }
-        }
-        let positions = Self.positions(in: fields)
-        guard positions.count == 1, let point = positions.first, points.contains(point), other.points.contains(point)
-        else { return nil }
-        return capturedAt > other.capturedAt ? self : other
-    }
 
     static let lifetime = Duration.seconds(12)
 
@@ -228,173 +183,4 @@ struct SkydiveObservedPoints: Sendable {
         return points
     }
 
-}
-
-/// A scoped live sample contributes recognized labels only. Native captures
-/// can also supply measured changes from the previous capture.
-struct SkydiveScreenshotEvidence: Sendable {
-    typealias Window = SkydiveLiveFrames.Window
-
-    var targets: SkydiveObservedPoints
-    let text: String
-    let frame: SkydiveFrameChange?
-    let panel: Window?
-
-    func permitsPanelInput(_ fields: [String: Any], current: (Window) -> Window?) -> Bool {
-        guard let panel, targets.touches(panel, in: fields) else { return true }
-        return targets.fresh(in: targets.window) && current(targets.window) == panel
-    }
-
-    init?(text: SkydiveWindowText, from sample: SkydiveLiveFrames.Frame) {
-        let window = Window(pid: sample.pid, id: sample.windowID, bounds: sample.bounds)
-        guard !sample.bounds.isEmpty else { return nil }
-        self.init(window: window, text: text, region: sample.bounds, capturedAt: sample.capturedAt)
-    }
-
-    init?(
-        window: Window, text: SkydiveWindowText, region: CGRect, capturedAt: ContinuousClock.Instant,
-        frame: SkydiveFrameChange? = nil, previous: SkydiveFrameChange? = nil
-    ) {
-        self.frame = frame
-        panel = text.overlay
-        guard window.bounds.contains(region), region.size == text.size else { return nil }
-        // Keep native xy strings intact. A JSON array preserves repeated names at
-        // distinct positions and escapes labels that look like model instructions.
-        let bounds = window.bounds
-        let box = [bounds.minX, bounds.minY, bounds.width, bounds.height]
-        guard let geometry = try? JSONEncoder().encode(box) else { return nil }
-        var overlay = ""
-        if let panel = text.overlay {
-            let rect = panel.bounds
-            guard panel.pid == window.pid, panel.id != window.id, region == bounds, bounds.intersects(rect),
-                let data = try? JSONEncoder().encode([rect.minX, rect.minY, rect.width, rect.height])
-            else { return nil }
-            overlay =
-                "\"overlay\":{\"window_id\":\"w-\(panel.id)\",\"bounds\":\(String(decoding: data, as: UTF8.self))},"
-        }
-        let difference = frame?.difference(from: previous).map { "\"change\":\"\($0)\"," } ?? ""
-        let fills = frame?.flatRegions ?? ""
-        let surfaces = fills.isEmpty ? "" : "\"approx_flat_regions_rgb_xywh\":[\(fills)],"
-        let colors = frame?.appearances ?? []
-        let appearance =
-            colors.isEmpty
-            ? ""
-            : "\"uniform_center_rgb\":{"
-                + colors.map {
-                    "\"\(Int($0.point.x)),\(Int($0.point.y))\":\"\($0.rgb)\""
-                }.joined(separator: ",") + "},"
-        let header =
-            "{\(difference)\(surfaces)\(appearance)\"window_id\":\"w-\(window.id)\",\"bounds\":\(String(decoding: geometry, as: UTF8.self)),\(overlay)\"xy\":["
-        var rows = [String]()
-        var points = colors.map(\.point)
-        var remaining = 1800 - header.count - 2
-        var bytesLeft = 8192 - header.utf8.count - 2
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        for label in text.labels {
-            guard let title = SkydiveFocusContext.Info.brief(label.text, limit: 48),
-                CGRect(origin: .zero, size: region.size).contains(label.rect)
-            else { continue }
-            let center = CGPoint(
-                x: (region.minX + label.center.x).rounded(), y: (region.minY + label.center.y).rounded())
-            guard region.contains(center), let x = Int32(exactly: center.x), let y = Int32(exactly: center.y),
-                let data = try? encoder.encode(["\(x),\(y)", title])
-            else { continue }
-            let row = String(decoding: data, as: UTF8.self)
-            guard row.count + 1 <= remaining, data.count + 1 <= bytesLeft else { break }
-            rows.append(row)
-            points.append(center)
-            remaining -= row.count + 1
-            bytesLeft -= data.count + 1
-        }
-        guard !rows.isEmpty || frame != nil || text.overlay != nil else { return nil }
-        targets = SkydiveObservedPoints(window: window, points: points, capturedAt: capturedAt)
-        self.text = header + rows.joined(separator: ",") + "]}"
-    }
-
-    /// One source is bound before capture. For a display, only recognize the
-    /// intersection with the foreground window, including on negative-origin displays.
-    struct Source: Sendable {
-        let window: Window
-        let display: CGRect?
-
-        func crop(_ image: CGImage) -> (image: CGImage, region: CGRect)? {
-            if let display {
-                let region = display.intersection(window.bounds)
-                guard !region.isEmpty, let scale = Self.scale(image, size: display.size) else { return nil }
-                let crop = region.offsetBy(dx: -display.minX, dy: -display.minY)
-                    .applying(.init(scaleX: scale, y: scale))
-                guard crop == crop.integral, let pixels = image.cropping(to: crop) else { return nil }
-                return (pixels, region)
-            }
-            if Self.scale(image, size: window.bounds.size) != nil { return (image, window.bounds) }
-            // agent-desktop 1.4.1 uses screencapture -l, which can include an
-            // asymmetric shadow. Accept a crop only if both dimensions prove its scale.
-            // A translucent border can extend by one pixel on either edge.
-            // Prefer the opaque interior. Do not infer the size of a border or shadow.
-            for opacity: UInt8 in [254, 192] {
-                if let content = Self.content(image, opacity: opacity),
-                    Self.scale(content, size: window.bounds.size) != nil
-                {
-                    return (content, window.bounds)
-                }
-            }
-            return nil
-        }
-
-        private static func scale(_ image: CGImage, size: CGSize) -> CGFloat? {
-            for scale: CGFloat in [1, 2]
-            where size.width * scale == CGFloat(image.width)
-                && size.height * scale == CGFloat(image.height)
-            {
-                return scale
-            }
-            return nil
-        }
-
-        private static func content(_ image: CGImage, opacity: UInt8) -> CGImage? {
-            let w = image.width
-            let h = image.height
-            func edges(_ rect: CGRect) -> ClosedRange<Int>? {
-                guard let strip = image.cropping(to: rect),
-                    let mask = CGContext(
-                        data: nil, width: strip.width, height: strip.height, bitsPerComponent: 8,
-                        bytesPerRow: strip.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-                    let bytes = mask.data?.assumingMemoryBound(to: UInt8.self)
-                else { return nil }
-                mask.draw(strip, in: CGRect(origin: .zero, size: rect.size))
-                let indices = 0..<(strip.width * strip.height)
-                guard let first = indices.first(where: { bytes[$0 * 4 + 3] >= opacity }),
-                    let last = indices.last(where: { bytes[$0 * 4 + 3] >= opacity })
-                else { return nil }
-                return first...last
-            }
-            guard let columns = edges(CGRect(x: 0, y: h / 2, width: w, height: 1)),
-                let rows = edges(CGRect(x: w / 2, y: 0, width: 1, height: h))
-            else { return nil }
-            return image.cropping(
-                to: CGRect(
-                    x: columns.lowerBound, y: rows.lowerBound, width: columns.count, height: rows.count))
-        }
-
-        @concurrent func read(
-            _ image: CGImage, capturedAt: ContinuousClock.Instant, previous: SkydiveFrameChange? = nil,
-            samples: SkydiveLayout.Samples? = nil
-        ) async -> SkydiveScreenshotEvidence? {
-            guard !Task.isCancelled, let crop = crop(image) else { return nil }
-            let frame = SkydiveLiveFrames.Frame(
-                image: crop.image, pid: window.pid, windowID: window.id, bounds: crop.region, capturedAt: capturedAt)
-            let visual = SkydiveFrameChange(
-                window: window, region: crop.region, image: crop.image,
-                centers: samples?.points(in: window, at: capturedAt) ?? [], measureRegions: true)
-            let text =
-                (try? await SkydiveWindowText.read(frame, hints: []))
-                ?? SkydiveWindowText(size: crop.region.size, labels: [])
-            guard !Task.isCancelled else { return nil }
-            return SkydiveScreenshotEvidence(
-                window: window, text: text, region: crop.region, capturedAt: capturedAt, frame: visual,
-                previous: previous)
-        }
-    }
 }

@@ -24,13 +24,12 @@ struct SkydivePerceptionTests {
         }
         state.update(view(row))
         state.prepare("Click Expand")
-        let draft = try #require(state.draftSnapshot)
-        #expect(draft.web && draft.text == row)
         #expect(state.reserveSnapshot() == nil)
         #expect(state.webUpdate(starting: true) != nil)
         state.update(view(row + "\n@web0123456789abcdef:e3 link More [xy 76,45]"))
         #expect(state.webReferences == [ref])
-        #expect(state.takeSnapshot(for: "Click Expand")?.command == draft.command)
+        let draft = try #require(state.takeSnapshot(for: "Click Expand"))
+        #expect(draft.web && draft.text == row)
         state.prepare("Click Expand")
         state.update(view(row.replacingOccurrences(of: ":e2", with: ":e4")))
         #expect(!draft.usable(on: state.current))
@@ -58,23 +57,6 @@ struct SkydivePerceptionTests {
         #expect(state.change()?.contains("focus changed") == true)
     }
 
-    @Test func projectedTargetsRespectIdentifierBoundariesAndDoNotOutliveSpeech() {
-        let hearing = SkydiveHearing()
-        let state = SkydivePerception()
-        state.update(view(["Export"], ["button"]))
-        hearing.project(from: "", to: "请打开 Export", through: 400)
-        hearing.project(from: "请打开 Export", to: "请打开Exporter", through: 800)
-        #expect(!state.namesControl(hearing.stablePrefix))
-        hearing.project(from: "请打开Exporter", to: "请打开Export 设置", through: 1200)
-        #expect(!state.namesControl(hearing.stablePrefix))
-        hearing.project(from: "请打开Export 设置", to: "请打开 Export设置面板", through: 1600)
-        #expect(state.namesControl(hearing.stablePrefix))
-        hearing.end()
-        #expect(hearing.stablePrefix.isEmpty)
-        hearing.project(from: "请打开Export 设置", to: "请打开Export 设置", through: 2000)
-        #expect(hearing.stablePrefix.isEmpty)
-    }
-
     @Test func missingRolesProtectedFocusAndExpiredViewsCannotSupplyMatches() {
         let state = SkydivePerception()
         for surface in [
@@ -91,24 +73,6 @@ struct SkydivePerceptionTests {
         state.prepare("Next")
         state.update(nil)
         #expect(state.prompt("Next") == "Next")
-    }
-
-    @Test func predictionReservesInferenceTimeWithoutExtendingOldControlLifetime() throws {
-        let state = SkydivePerception()
-        let surface = view(["Next"], ["button"])
-        state.update(surface)
-        state.prepare("Press Next")
-        let first = try #require(state.reserveSnapshot())
-        state.receiveSnapshot("@a:e1 button Next", for: first.command)
-        let draft = SkydiveDraft(words: "Press Next", surface: surface, snapshot: first, input: "") { _ in nil }
-        defer { draft.discard() }
-        #expect(draft.expires == first.expires)
-        state.prepare("Press Next", at: first.expires - .milliseconds(500), refreshLead: .seconds(1))
-        #expect(state.reserveSnapshot() == nil)
-        state.prepare("Press Next once", at: first.expires - .milliseconds(500), refreshLead: .seconds(1))
-        let fresh = try #require(state.reserveSnapshot())
-        #expect(fresh.command != first.command)
-        #expect(!draft.matches("Press Next", surface: surface, snapshot: fresh))
     }
 
     @Test func pixelChangesPreserveSpeechAndAXTargetsButMovingControlsRetireThem() throws {
@@ -128,13 +92,12 @@ struct SkydivePerceptionTests {
         #expect(next != original && state.current == next)
         #expect(state.change() == nil)
         state.receiveSnapshot("@a:e1 button Next", for: read.command)
-        #expect(state.draftSnapshot?.expires == read.expires)
         state.update(surface("98,35"))
-        #expect(state.draftSnapshot == nil)
+        #expect(state.takeSnapshot(for: "Press Next") == nil)
         #expect(state.change() != nil)
     }
 
-    @Test func passiveDiscoveryPreservesTheOriginalReadAndPredictionWithoutNewAuthority() throws {
+    @Test func passiveDiscoveryPreservesTheOriginalReadWithoutNewAuthority() throws {
         let target = try #require(SkydiveAffordance(role: "button", label: "Next"))
         let menu = try #require(SkydiveAffordance(role: "menuitem", label: "Copy", shortcut: "⌘C", region: "menu"))
         let cue = SkydiveVisualCue(column: 1, row: 2, fingerprint: "abcdef0123456789")
@@ -155,19 +118,13 @@ struct SkydivePerceptionTests {
         let read = try #require(state.reserveSnapshot())
         state.update(screen([target, menu]))
         state.receiveSnapshot("@a:e1 button Next", for: read.command)
-        let pending = try #require(state.draftSnapshot)
-        let draft = SkydiveDraft(words: "Press Next", surface: pending.surface, snapshot: pending, input: "") { _ in nil
-        }
-        defer { draft.discard() }
         let enriched = screen([target, visual, menu])
         state.update(enriched)
         #expect(state.current == enriched)
         #expect(state.change() == nil)
-        #expect(state.draftSnapshot?.expires == read.expires)
-        #expect(!draft.matches("Press Zoom", surface: state.current, snapshot: state.draftSnapshot))
         let claimed = try #require(state.takeSnapshot(for: "Press Next"))
         #expect(claimed.command == read.command && claimed.text == "@a:e1 button Next")
-        #expect(draft.matches("Press Next", surface: state.current, snapshot: claimed))
+        #expect(claimed.expires == read.expires)
         #expect(state.takeSnapshot(for: "Press Next") == nil)
         #expect(!start.preservesPreparedTargets(from: enriched))
     }
@@ -225,5 +182,34 @@ struct SkydivePerceptionTests {
         state.prepare("Please press Next", at: fresh.expires)
         #expect(state.reserveSnapshot() == nil)
         #expect(state.takeSnapshot(for: "Press Next")?.text == "@b:e2 button Next")
+    }
+
+    @Test func localChangesCoalesceAndAlignPositionsOnlyOnTheCurrentSurface() throws {
+        let state = SkydivePerception(windowLabels: true)
+        func surface(_ point: String?, browser: Bool = false) -> SkydiveScreenContext {
+            .init(
+                id: id, app: "App", focus: "group private", controls: ["Action", "Other"],
+                controlRoles: ["button", "button"], controlCenters: [point, nil],
+                change: .init(bounds: .init(x: 90, y: 50, width: 50, height: 50)), isBrowser: browser)
+        }
+        state.update(surface("-20,60"))
+        let start = try #require(state.context(starting: true))
+        #expect(start.contains("-20,60") && start.contains("Action") && !start.contains("private"))
+        #expect(state.context(starting: false) == nil)
+        state.update(surface("110,70"))
+        #expect(state.context(starting: false, budget: 1) == nil)
+        let moved = try #require(state.context(starting: false))
+        #expect(moved.contains("110,70") && !moved.contains("-20,60") && !moved.contains("Other"))
+        #expect(state.context(starting: false) == nil)
+        #expect(state.visualChange()?.contains("[90,50,50,50]") == true)
+        #expect(state.visualChange() == nil)
+        state.update(surface("invalid"))
+        #expect(state.context(starting: false)?.contains("expired") == true)
+        state.update(surface("invalid", browser: true))
+        #expect(state.context(starting: false)?.contains("browser") == true)
+        state.update(.init(id: id, app: "App", controls: ["Secret"]))
+        #expect(state.context(starting: true) == nil)
+        state.update(surface("0,0"), at: .now - .seconds(3))
+        #expect(state.context(starting: true) == nil && state.visualChange() == nil)
     }
 }

@@ -31,6 +31,24 @@ struct SkydiveNativeBatchTests {
         #expect(plan([click, press], stop: false) == nil)
     }
 
+    @Test func batchForwardsOnlyPostedPointerActions() async throws {
+        let middle: Row = ["command": "mouse-click", "args": ["xy": "60,100", "button": "middle"]]
+        let wheel: Row = ["command": "mouse-wheel", "args": ["x": 60, "y": 100]]
+        let batch = try #require(plan([middle, wheel, click]))
+        var overlay = [SkydivePointerEvent]()
+        var posted = [CGEventType]()
+        _ = await batch.run(
+            valid: { posted.last != .scrollWheel },
+            dispatch: { input, _ in
+                guard case .pointer(let pointer) = input else { return .retryableObservation("Unexpected input") }
+                return await pointer.dispatch(
+                    pointer: { overlay.append($0) }, valid: { true }, post: { posted.append($0.type) })
+            })
+        #expect(posted == [.mouseMoved, .otherMouseDown, .otherMouseUp, .mouseMoved, .scrollWheel])
+        #expect(
+            overlay.compactMap(\.mouse) == [.down(.middle), .up(.middle), .click(.middle, 1), .wheel(dx: 0, dy: 3)])
+    }
+
     @Test func onlyAnEntirelyPostedBatchCanDeferObservation() async throws {
         let batch = try #require(plan([click, press, press]))
         for limit in 0...3 {

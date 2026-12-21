@@ -13,6 +13,17 @@ package enum SkydiveToolArguments {
         "clipboard", "raw", "value", "values", "trace", "path",
     ])
 
+    /// A single public sentence. Drop the check if any field is unsuitable for a history entry.
+    package static func publicText(_ text: String) -> String? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, publishable(value) else { return nil }
+        return value
+    }
+
+    private static func publishable(_ text: String) -> Bool {
+        !sensitive(text) && !text.contains("/Users/") && text.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
     /// Live, desktop-only preview. Never pass a model response, a raw MCP envelope
     /// or a screenshot here. The archive keeps a separate app-generated summary.
     package static func outputPreview(_ text: String) -> String? {
@@ -32,10 +43,7 @@ package enum SkydiveToolArguments {
                 // Some receipts prefix a JSON result with a line of window changes.
                 safe = outputJSON(value) ?? omitted
             } else {
-                safe =
-                    sensitive(value) || value.contains("/Users/")
-                        || value.rangeOfCharacter(from: .controlCharacters) != nil
-                    ? hidden : value
+                safe = publishable(value) ? value : hidden
             }
             let separator = preview.isEmpty ? "" : "\n"
             guard preview.utf8.count + separator.utf8.count + safe.utf8.count <= 4092 else {

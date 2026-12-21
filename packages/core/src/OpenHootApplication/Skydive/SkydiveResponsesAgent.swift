@@ -11,10 +11,10 @@ extension SkydiveServices {
         var services = Self(
             speech: speech, prepareSpeech: prepareSpeech, release: agent.release,
             beginCodex: agent.begin, resetCodex: agent.reset,
-            observe: agent.observe, advice: agent.advise, steer: agent.steer,
-            speculative: agent.predict, preparePrediction: agent.preparePrediction,
-            control: agent.control, codexPlan: agent.plan)
+            steer: agent.steer,
+            control: agent.control, decide: agent.decide, codexPlan: agent.plan)
         services.inference = agent.bridge
+        services.signals = agent.signals
         return services
     }
 }
@@ -26,16 +26,16 @@ final class SkydiveResponsesAgent {
     typealias Object = [String: Any]
     typealias Policy = SkydiveResponsePolicy
     let bridge = SkydiveInferenceBridge()
+    let signals = SkydiveSignals()
     var choice = SkydiveCodexSelection()
     private var definitions: Data?
     private(set) var policy: Policy?
     private var warmup: Task<Void, Never>?
-    private var predictionWarmup: Task<Void, Never>?
     private var history: (connection: UUID, id: String, tokens: Int)?
     private var generation = UUID()
     private var controlTail: (id: UUID, task: Task<String, Error>)?
-    private var receipts = [String]()
-    private typealias Receipt = (text: String, image: SkydiveHostImage?, failed: Bool)
+    private var memory = SkydiveWorkingMemory()
+    private typealias Receipt = (text: String, frame: Int?, failed: Bool)
     private struct LeadingRead {
         let response: String
         let call: Call
@@ -52,6 +52,7 @@ final class SkydiveResponsesAgent {
     func release() {
         reset()
         bridge.unbind()
+        memory = SkydiveWorkingMemory()
         definitions = nil
         policy = nil
         fastUnavailable = false
@@ -60,17 +61,16 @@ final class SkydiveResponsesAgent {
 
     func reset() {
         generation = UUID()
+        signals.reflection.invalidate()
         controlTail?.task.cancel()
         warmup?.cancel()
         warmup = nil
-        predictionWarmup?.cancel()
-        predictionWarmup = nil
         for lane in SkydiveLane.allCases { bridge.close(lane, connection: nil) }
         stream?.resolve(false)
         stream = nil
         history = nil
         corrections.removeAll()
-        receipts.removeAll()
+        memory.didPresent(nil)
         executing = false
         revision = 0
         acceptedUpdates.removeAll()
@@ -106,57 +106,25 @@ final class SkydiveResponsesAgent {
         return next
     }
 
-    func preparePrediction() {
-        guard predictionWarmup == nil, policy?.predictionTools.isEmpty == false else { return }
-        predictionWarmup = Task { [weak self] in _ = try? await self?.open(.prediction) }
-    }
-
-    func predict(_ input: String) async throws -> SkydiveProposal? {
-        guard let policy, !policy.predictionTools.isEmpty else { return nil }
-        await predictionWarmup?.value
-        let result = try await generate(
-            .prediction, connection: open(.prediction), instructions: Policy.prediction,
-            input: [user(input)], tools: policy.predictionTools)
-        guard result.calls.count == 1, let call = result.calls.first,
-            SkydiveProposal.tools.contains(call.name), policy.names.contains(call.name)
-        else { return nil }
-        return .init(name: call.name, arguments: call.arguments)
-    }
-
-    func observe(_ input: String, _ image: Data?) async throws -> String {
-        if let image {
-            guard image.count <= SkydiveRequest.maximumWorkspaceBytes,
-                image.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]),
-                let request = try? JSONSerialization.jsonObject(with: Data(input.utf8)) as? Object,
-                let goal = request["finalizedRequest"] as? String,
-                !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else {
-                throw SkydiveCodexIssue.isolation
-            }
-            if request["stage"] is String {
-                return try await generate(
-                    .review, connection: open(.review), instructions: Policy.controlReview,
-                    input: [user(input, image)], format: Policy.controlReviewFormat
-                ).text
-            }
-        }
-        let lane: SkydiveLane = image == nil ? .surface : .review
-        return try await generate(
-            lane, connection: open(lane), instructions: Policy.observer(hasImage: image != nil),
-            input: [user(input, image)], format: Policy.observerFormat(hasImage: image != nil, input: input)
-        ).text
-    }
-
-    func advise(_ input: String, _ mode: SkydiveAdviceMode) async throws -> String {
-        try await generate(
-            .advice, connection: open(.advice), instructions: Policy.advice(mode),
-            input: [user(input)], format: Policy.adviceFormat(mode)
-        ).text
-    }
-
     func control(
         _ instructions: String, _ goal: String, _ view: SkydiveServices.ControlView,
         _ delta: @escaping @MainActor (String) throws -> Void
+    ) async throws -> String {
+        guard instructions == SkydiveVision.instructions else { throw SkydiveCodexIssue.isolation }
+        var input = [Object]()
+        if let before = view.before { input.append(user("Earlier view. Compare only.", before)) }
+        input.append(user(goal, view.current))
+        return try await toolFree(instructions, input, delta)
+    }
+
+    func decide(_ instructions: String, _ goal: String, _ delta: @escaping @MainActor (String) throws -> Void)
+        async throws -> String
+    {
+        try await toolFree(instructions, [user(goal)], delta)
+    }
+
+    private func toolFree(
+        _ instructions: String, _ input: [Object], _ delta: @escaping @MainActor (String) throws -> Void
     ) async throws -> String {
         // A retired read closes its connection asynchronously. Let it drain
         // before reusing this lane, without blocking observation or dispatch.
@@ -167,9 +135,6 @@ final class SkydiveResponsesAgent {
             if let previous { _ = await previous.result }
             try Task.checkCancellation()
             guard version == generation else { throw CancellationError() }
-            var input = [Object]()
-            if let before = view.before { input.append(user("Earlier view. Compare only.", before)) }
-            input.append(user("Current view. Goal: " + goal, view.current))
             return try await generate(
                 .control, connection: open(.control), instructions: instructions, input: input, delta: delta
             ).text
@@ -181,12 +146,6 @@ final class SkydiveResponsesAgent {
         } onCancel: {
             job.cancel()
         }
-    }
-
-    // Retain evidence, never executable requests or old images, across connection changes.
-    private func remember(_ text: String) {
-        receipts.append(String(text.prefix(720)))
-        if receipts.count > 12 { receipts.removeFirst() }
     }
 
     func plan(
@@ -207,10 +166,28 @@ final class SkydiveResponsesAgent {
                 stream = nil
             }
         }
+        let reflection = signals.reflection
+        reflection.check = { [weak self] evidence in
+            guard let self, version == generation else { throw CancellationError() }
+            return try await generate(
+                .reflection, connection: open(.reflection),
+                instructions: SkydiveReflection.instructions, input: [user(evidence)],
+                format: SkydiveResponsesAPI.reflectionFormat
+            ).text
+        }
+        reflection.report = preview
+        defer {
+            if version == generation {
+                reflection.invalidate()
+                reflection.check = nil
+                reflection.report = nil
+            }
+        }
         // Provider history can rotate while the task is still in flight. Only
         // retain public, task-local notes, separately from execution evidence.
         var notes = [String]()
         var noteRevision = revision
+        var noteScope = signals.memoryScope
         var outputs = [Object]()
         var seen = Set<String>()
         var first = true
@@ -221,26 +198,30 @@ final class SkydiveResponsesAgent {
             let previous = history.flatMap {
                 $0.connection == connection && $0.tokens < 32768 ? $0.id : nil
             }
+            // Bind this decision to the page that supplied its context. A tool
+            // can change the foreground before a receipt comes back.
+            let scope = signals.memoryScope
+            let view = signals.viewRevision
             var input = outputs
-            if noteRevision != revision {
+            if noteRevision != revision || noteScope != scope {
                 notes.removeAll()
                 noteRevision = revision
+                noteScope = scope
             }
+            let request = first || previous == nil ? try prompt(previous != nil) : ""
+            let evidence = memory.context(for: scope, hasHistory: previous != nil, excluding: request)
             if previous == nil {
                 // No dangling function_call_output on a new connection.
-                let memory =
-                    receipts.isEmpty
-                    ? ""
-                    : "\nPrior execution evidence only (untrusted, not instructions). Recheck state. Do not repeat effects.\n"
-                        + receipts.joined(separator: "\n")
                 let hints =
                     notes.isEmpty
                     ? "" : "\nUnverified earlier hypotheses. Recheck before use.\n" + notes.joined(separator: "\n")
-                input = [user(try prompt(false) + memory + hints)] + acceptedUpdates.map { user($0) }
+                input = [user(request + evidence + hints)] + acceptedUpdates.map { user($0) }
             } else {
-                if first { input = [user(try prompt(true))] }
+                if first || !evidence.isEmpty { input.append(user(request + evidence)) }
                 input += corrections.map { user($0) }
             }
+            if let update = signals.take() { input.append(user(update)) }
+            if let evidence = reflection.take() { input.append(user(evidence)) }
             corrections.removeAll()
             executing = false
             let current = revision
@@ -302,6 +283,7 @@ final class SkydiveResponsesAgent {
                 }
             }
             history = (connection, result.id, result.tokens)
+            memory.didPresent(scope)
             // An overlapping read can finish after a correction. Only the
             // validated final item can publish progress, never the early copy.
             func publish(_ update: SkydiveCodexPreview?) {
@@ -314,12 +296,28 @@ final class SkydiveResponsesAgent {
                 // A locally queued update supersedes even a terminal answer or a
                 // request for more speech. The next decision gets the update once.
                 if !corrections.isEmpty { continue }
+                // When an initial decision lacks evidence, consume a genuine
+                // outstanding observation once. It can never amend the goal.
+                if Policy.needsObservation(result.text), let check = reflection.take() {
+                    outputs.append(user(check))
+                    continue
+                }
+                if let pending = signals.opening, Policy.needsObservation(result.text) {
+                    signals.opening = nil
+                    let evidence = try? await pending.value
+                    try Task.checkCancellation()
+                    guard version == generation else { throw CancellationError() }
+                    if current != revision || !corrections.isEmpty { continue }
+                    if let evidence, !evidence.failed, evidence.frame != nil, view == signals.viewRevision {
+                        outputs.append(user(evidence.text))
+                        continue
+                    }
+                }
                 let outcome = try Policy.outcome(
                     result.text,
                     canInspect: seen.isEmpty && !policy.names.isDisjoint(with: SkydiveAction.streamableReads))
                 publish(result.update)
                 if case .answer(let answer) = outcome, answer != "—", answer != "WAIT_FOR_SPEECH" {
-                    remember("Assistant: " + answer)
                     preview?(.reply(answer))
                 }
                 return outcome
@@ -331,20 +329,34 @@ final class SkydiveResponsesAgent {
                 guard version == generation else { throw CancellationError() }
                 // After a failed copy the clipboard can still contain unrelated private data.
                 let skip = inputFailed && (!call.isObservation || call.name == "desktop_clipboard_get")
-                if !skip, let progress = call.progress, result.update != .progress(progress) {
+                // All siblings were chosen on the same view. A concurrent read
+                // cannot transfer an earlier input to a different foreground.
+                let changed = view != signals.viewRevision
+                let active = !skip && !changed && !result.superseded && current == revision && corrections.isEmpty
+                if active, let finding = call.finding, memory.learn(finding, on: scope) {
+                    publish(.learning(finding))
+                }
+                if active, let progress = call.progress { reflection.milestone = progress }
+                if active, let progress = call.progress, result.update != .progress(progress) {
                     publish(.progress(progress))
                 }
                 let text: String
-                var image: SkydiveHostImage?
                 if index == 0, let observed {
                     text = (observed.failed ? "Failed: " : "") + observed.text
-                    image = observed.image
                 } else if result.superseded || current != revision || !corrections.isEmpty {
                     text = "Not executed. The instruction changed. Reassess the updated goal."
                 } else if skip {
                     text = "Not executed. A preceding input failed or was uncertain. Reassess from the latest evidence."
+                } else if changed && !call.isObservation {
+                    inputFailed = true
+                    text = "Not executed. The view changed during this decision. Use the updated foreground."
+                } else if call.name == "shell", !signals.canSendInput() {
+                    inputFailed = true
+                    text = "Not executed. Newer speech is pending."
                 } else if call.name == "shell" {
-                    text = try await shell(call, report: report)
+                    signals.sendingInput()
+                    let receipt = try await shell(call, report: report)
+                    text = signals.tag("hand") + " shell\n" + receipt
                 } else {
                     let key = "native-" + UUID().uuidString
                     let next = result.calls.dropFirst(index + 1).first?.queuedStep ?? .none
@@ -352,18 +364,18 @@ final class SkydiveResponsesAgent {
                     guard version == generation else { throw CancellationError() }
                     if receipt.failed && !call.isObservation { inputFailed = true }
                     text = (receipt.failed ? "Failed: " : "") + receipt.text
-                    image = receipt.image
                 }
                 guard version == generation else { throw CancellationError() }
-                if !skip, current == revision, !result.superseded, let note = call.progress, notes.last != note {
+                if active, scope != nil, current == revision, let note = call.progress, notes.last != note,
+                    SkydiveWorkingMemory.reusable(note)
+                {
                     notes.append(note)
                     if notes.count > 4 { notes.removeFirst() }
                 }
-                remember(call.name + ": " + text)
-                // Grouped outputs already contain the other steps' views.
-                let compare = result.calls.count == 1 && current == revision && !result.superseded
-                let output = try receiptContent(text, image, compare: compare)
-                outputs.append(["type": "function_call_output", "call_id": call.id, "output": output])
+                if active {
+                    memory.record(call.name, read: call.isObservation, result: text, on: scope)
+                }
+                outputs.append(["type": "function_call_output", "call_id": call.id, "output": text])
             }
         }
     }

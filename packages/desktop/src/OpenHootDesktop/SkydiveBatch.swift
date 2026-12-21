@@ -48,7 +48,7 @@ extension SkydiveDesktopServer {
     struct BatchReceipt: Sendable {
         let receipt: SkydiveOutcome
         var observation: (controls: SkydiveMCPControls, outcome: SkydiveOutcome)?
-        var keyEvents = [SkydivePointerEvent]()
+        var inputEvents = [SkydivePointerEvent]()
     }
 
     /// The outer MCP reply says only that the batch ran. It is non-atomic. Even a
@@ -91,7 +91,7 @@ extension SkydiveDesktopServer {
         var refusedControl: Int?
         var results = [[Any]]()
         var observations = [String: Object]()
-        var confirmedKeys = [(index: Int, command: String)]()
+        var confirmedInputs = [(index: Int, command: String)]()
         for (index, entry) in entries.enumerated() {
             guard count(entry["index"]) == index, let name = entry["command"] as? String,
                 name.wholeMatch(of: #/[a-z][a-z0-9_-]{0,31}/#) != nil,
@@ -120,9 +120,9 @@ extension SkydiveDesktopServer {
                         written = true
                         if delivery == "delivered_unverified" { unverified = true }
                         result.append(delivery ?? "unknown")
-                        if ["press", "key-down", "key-up", "key_down", "key_up"].contains(name) {
-                            confirmedKeys.append((index, name))
-                        }
+                        // A failed step may have posted only part of its input.
+                        // Keep its delivery status, but don't depict a completed gesture.
+                        if ok.boolValue { confirmedInputs.append((index, name)) }
                     case ("not_delivered", "safe"):
                         notDelivered = true
                         result.append("not_delivered")
@@ -195,26 +195,26 @@ extension SkydiveDesktopServer {
             return data.count <= 8192 ? String(decoding: data, as: UTF8.self) : nil
         }
         guard let plain = try summary(report) else { return invalid }
-        // The MCP batch emits no live step events. Only expose key names from requested steps
-        // that have matching delivery receipts. Never echo text from the provider's response.
-        var keyEvents = [SkydivePointerEvent]()
-        if !confirmedKeys.isEmpty, let commands,
+        // Match delivered steps to requested arguments. Never echo provider text.
+        var inputEvents = [SkydivePointerEvent]()
+        if !confirmedInputs.isEmpty, let commands,
             let rows = try? JSONSerialization.jsonObject(with: Data(commands.utf8)) as? [Object], rows.count == total
         {
-            for (index, name) in confirmedKeys {
+            for (index, name) in confirmedInputs {
+                let tool = "desktop_" + name.replacingOccurrences(of: "-", with: "_")
                 guard rows[index]["command"] as? String == name, let args = rows[index]["args"] as? Object,
-                    let key = args[name == "press" ? "combo" : "key"] as? String
+                    let event = SkydivePointerEvent.feedback(for: tool, fields: args)
                 else { continue }
-                keyEvents.append(.init(.key, keys: [key]))
+                inputEvents.append(event)
             }
         }
-        if uncertain { return BatchReceipt(receipt: .uncertain(plain), keyEvents: keyEvents) }
+        if uncertain { return BatchReceipt(receipt: .uncertain(plain), inputEvents: inputEvents) }
         if partial {
             return BatchReceipt(
-                receipt: written ? .delivered(plain) : .retryableObservation(plain), keyEvents: keyEvents)
+                receipt: written ? .delivered(plain) : .retryableObservation(plain), inputEvents: inputEvents)
         }
         func outcome(_ text: String) -> SkydiveOutcome { unverified ? .delivered(text) : .verified(text) }
-        var reply = BatchReceipt(receipt: outcome(plain), keyEvents: keyEvents)
+        var reply = BatchReceipt(receipt: outcome(plain), inputEvents: inputEvents)
 
         // In 1.4.1 each completed entry is a standalone envelope. Only the requested
         // final read can still be current. Keep the receipt even if that read is unusable.

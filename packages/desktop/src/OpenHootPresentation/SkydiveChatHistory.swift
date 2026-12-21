@@ -176,7 +176,7 @@ package final class SkydiveChatHistory {
 
     package func entries(for record: SkydiveChatRecord) -> [SkydiveLiveChat.Entry] {
         record.entries.compactMap {
-            $0.kind == SkydiveLiveChat.Entry.Kind.strategy.rawValue ? nil : SkydiveLiveChat.Entry(record: $0)
+            ["strategy", "decision", "learning"].contains($0.kind) ? nil : SkydiveLiveChat.Entry(record: $0)
         }
     }
 }

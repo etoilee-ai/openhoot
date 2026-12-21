@@ -31,12 +31,15 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
         /// unassigned rows have no value. This is not a tool execution time.
         package let associatedOffsetMS: Int?
         package let commandID: UUID?
+        /// New images in this model request. Historical images are not counted.
+        package let inputImages: Int?
 
         package init(
             id: UUID, kind: String, text: String, detail: String?, state: String, activity: String?,
             status: String?, diagnostic: String?, taskFailed: Bool, milliseconds: Int?,
             startOffsetMS: Int? = nil, endOffsetMS: Int? = nil, associatedOffsetMS: Int? = nil, commandID: UUID? = nil,
-            arguments: String? = nil, outputSummary: String? = nil, requestedScreenPoints: String? = nil
+            arguments: String? = nil, outputSummary: String? = nil, requestedScreenPoints: String? = nil,
+            inputImages: Int? = nil
         ) {
             self.id = id
             self.kind = kind
@@ -55,6 +58,7 @@ package struct SkydiveChatRecord: Codable, Sendable, Equatable, Identifiable {
             self.endOffsetMS = endOffsetMS
             self.associatedOffsetMS = associatedOffsetMS
             self.commandID = commandID
+            self.inputImages = inputImages
         }
     }
 

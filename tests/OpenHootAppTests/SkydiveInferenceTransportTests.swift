@@ -13,7 +13,7 @@ struct SkydiveInferenceTransportTests {
     private typealias Lane = SkydiveResponseLane
 
     #if DEBUG
-        @Test func routerOnlyFlattensDesktopFunctionsAndPreservesEffort() throws {
+        @Test func routerForwardsDesktopAndHostedSearchAndPreservesEffort() throws {
             let raw: Object = [
                 "tools": [
                     namespace("desktop_snapshot"), ["type": "tool_search", "execution": "client"],
@@ -24,7 +24,7 @@ struct SkydiveInferenceTransportTests {
             let bytes = try SkydiveRouterLane.payload(raw, input: [])
             let request = try #require(try JSONSerialization.jsonObject(with: bytes) as? Object)
             let tools = try #require(request["tools"] as? [Object])
-            #expect(tools.compactMap { $0["type"] as? String } == ["function"])
+            #expect(tools.compactMap { $0["type"] as? String } == ["function", "openrouter:web_search"])
             #expect((request["reasoning"] as? Object)?["effort"] as? String == "none")
             #expect(request["previous_response_id"] == nil)
             #expect(request["store"] as? Bool == false)
@@ -76,13 +76,15 @@ struct SkydiveInferenceTransportTests {
     }
 
     @MainActor private final class Fixture {
+        var created = [SkydiveLane]()
         var wires = [SkydiveLane: Wire]()
         var commands = [String]()
         var allowMotion: @MainActor () -> Bool = { true }
         lazy var transport = SkydiveInferenceTransport(
             selection: .init(model: "sample", effort: .high),
-            makeLane: { key in
-                Lane(
+            makeLane: { [weak self] key in
+                self?.created.append(key)
+                return Lane(
                     readTimeout: .seconds(3),
                     authenticate: { model in
                         .init(
@@ -129,8 +131,10 @@ struct SkydiveInferenceTransportTests {
             throw VoiceServiceError.timeout
         }
 
-        func open(_ lane: SkydiveLane) async throws -> UUID {
-            guard case .opened(let id) = try await request(lane, .open) else { throw VoiceServiceError.format }
+        func open(_ lane: SkydiveLane, actions: Bool = false) async throws -> UUID {
+            guard case .opened(let id) = try await request(lane, .open, actions: actions) else {
+                throw VoiceServiceError.format
+            }
             return id
         }
     }
@@ -147,17 +151,19 @@ struct SkydiveInferenceTransportTests {
         ["type": "namespace", "name": "desktop", "tools": [["type": "function", "name": name]]]
     }
 
-    private func motionPNG() throws -> String {
+    private func motionPNG(width: Int = 512, height: Int = 256, binary: Bool = false) throws -> String {
         // Deterministic texture, drawn in memory without reading the desktop.
         let bitmap = try #require(
             CGContext(
-                data: nil, width: 512, height: 256, bitsPerComponent: 8, bytesPerRow: 512 * 4,
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        let pixels = try #require(bitmap.data).bindMemory(to: UInt8.self, capacity: 512 * 256 * 4)
+        let pixels = try #require(bitmap.data).bindMemory(to: UInt8.self, capacity: width * height * 4)
         var seed: UInt64 = 11
-        for offset in stride(from: 0, to: 512 * 256 * 4, by: 4) {
+        for offset in stride(from: 0, to: width * height * 4, by: 4) {
             seed = seed &* 6_364_136_223_846_793_005 &+ 1
-            for channel in 0..<3 { pixels[offset + channel] = UInt8(seed >> 59) }
+            for channel in 0..<3 {
+                pixels[offset + channel] = binary ? UInt8(seed >> 63) * 255 : UInt8(seed >> 59)
+            }
         }
         return try encodedPNG(bitmap)
     }
@@ -168,6 +174,13 @@ struct SkydiveInferenceTransportTests {
         CGImageDestinationAddImage(writer, try #require(bitmap.makeImage()), nil)
         try #require(CGImageDestinationFinalize(writer))
         return "data:image/png;base64," + (bytes as Data).base64EncodedString()
+    }
+
+    private func frame(_ label: String, _ image: String) -> Object {
+        [
+            "role": "user",
+            "content": [["type": "input_text", "text": label], ["type": "input_image", "image_url": image]],
+        ]
     }
 
     // A textured plane and an independently movable patch, in top-left screen coordinates.
@@ -241,20 +254,76 @@ struct SkydiveInferenceTransportTests {
         #expect(!text.contains("Local"))
     }
 
+    @Test func largeSingleViewKeepsFullResolutionAndNeverExpandsPairAuthority() async throws {
+        let fixture = Fixture()
+        defer { fixture.transport.close() }
+        let id = try await fixture.open(.control)
+        let wire = try #require(fixture.wires[.control])
+        let png = try motionPNG(width: 1024, height: 384)
+        let source = try #require(Data(base64Encoded: String(png.dropFirst("data:image/png;base64,".count))))
+        try #require(source.count > SkydiveRequest.screenshotChunkBytes)
+        let question = frame("Read the label at the given coordinates.", png)
+        let request = try create(id, ["input": [question]])
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await fixture.request(.control, request, actions: true)
+        }
+        var checks = 0
+        fixture.allowMotion = {
+            checks += 1
+            return checks == 1
+        }
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await fixture.request(.control, request, images: true, actions: true)
+        }
+        #expect(checks == 2 && wire.sent.isEmpty)
+        fixture.allowMotion = { true }
+        let pair = try create(id, ["input": [question, question]])
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await fixture.request(.control, pair, images: true, actions: true)
+        }
+        _ = try await fixture.request(.control, request, images: true, actions: true)
+        let sent = try #require(wire.sent.last)
+        let body = try #require(try JSONSerialization.jsonObject(with: Data(sent.utf8)) as? Object)
+        let input = try #require(body["input"] as? [Object])
+        let content = try #require(input.first?["content"] as? [[String: String]])
+        #expect(input.count == 1 && content.first?["text"] == "Read the label at the given coordinates.")
+        let url = try #require(content.last?["image_url"])
+        let prefix = "data:image/jpeg;base64,"
+        try #require(url.hasPrefix(prefix))
+        let bytes = try #require(Data(base64Encoded: String(url.dropFirst(prefix.count))))
+        let encoded = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(encoded, 0, nil))
+        #expect(bytes.count * 5 <= source.count * 4 && image.width == 1024 && image.height == 384)
+        // JPEG is an internal transport choice, never a new helper input format.
+        let replay = try create(id, ["input": input])
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await fixture.request(.control, replay, images: true, actions: true)
+        }
+    }
+
+    @Test func singleViewPreservesSmallOrMoreCompactOriginals() async throws {
+        let tiny = try scene(flat: true)
+        #expect(SkydiveMotionImages([frame("Small", tiny)]) == nil)
+        let png = try motionPNG(width: 768, height: 320, binary: true)
+        let view = try #require(SkydiveMotionImages([frame("Fine detail", png)]))
+        let messages = try await view.messages()
+        let content = try #require(messages.first?["content"] as? [[String: String]])
+        #expect(content.last?["image_url"] == png)
+    }
+
     @Test func onlyAuthorizedControlPairsShrinkHistoryAndKeepCurrentResolution() async throws {
         let fixture = Fixture()
         defer { fixture.transport.close() }
         let png = try motionPNG()
-        func frame(_ label: String, _ image: String) -> Object {
-            [
-                "role": "user",
-                "content": [["type": "input_text", "text": label], ["type": "input_image", "image_url": image]],
-            ]
-        }
         let input = [frame("Before", png), frame("Current", png)]
         let control = try await fixture.open(.control)
         let request = try create(control, ["input": input])
-        await #expect(throws: SkydiveCodexIssue.isolation) { try await fixture.request(.control, request) }
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await fixture.request(.control, request, actions: true)
+        }
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await fixture.request(.control, request, images: true)
+        }
         let wire = try #require(fixture.wires[.control])
         var checks = 0
         fixture.allowMotion = {
@@ -262,11 +331,11 @@ struct SkydiveInferenceTransportTests {
             return checks == 1
         }
         await #expect(throws: SkydiveCodexIssue.isolation) {
-            try await fixture.request(.control, request, images: true)
+            try await fixture.request(.control, request, images: true, actions: true)
         }
         #expect(checks == 2 && wire.sent.isEmpty)
         fixture.allowMotion = { true }
-        _ = try await fixture.request(.control, request, images: true)
+        _ = try await fixture.request(.control, request, images: true, actions: true)
         let sent = try #require(wire.sent.last)
         #expect(sent.utf8.count < 2 * png.utf8.count)
         let body = try #require(try JSONSerialization.jsonObject(with: Data(sent.utf8)) as? Object)
@@ -286,23 +355,29 @@ struct SkydiveInferenceTransportTests {
             #expect(image.height == (index == 0 ? 192 : 256))
         }
         let bad = frame("Before", "data:image/png;base64,iVBORw0KGgo=")
-        _ = try await fixture.request(.control, create(control, ["input": [bad, input[1]]]), images: true)
-        let fallback = wire.sent.last
-        _ = try await fixture.request(.control, create(control, ["input": [input[1]]]), images: true)
-        #expect(fallback == wire.sent.last && fallback?.contains(png) == true)
+        _ = try await fixture.request(
+            .control, create(control, ["input": [bad, input[1]]]), images: true, actions: true)
+        let fallback = try #require(wire.sent.last)
+        let requestBody = try #require(try JSONSerialization.jsonObject(with: Data(fallback.utf8)) as? Object)
+        let remaining = try #require(requestBody["input"] as? [Object])
+        try #require(remaining.count == 1)
+        let content = try #require(remaining[0]["content"] as? [[String: String]])
+        #expect(content.first?["text"]?.contains("previous frame is unavailable") == true)
+        #expect(content.last?["image_url"] == png)
         let invalidCurrent = try create(control, ["input": [input[0], bad]])
         await #expect(throws: SkydiveCodexIssue.isolation) {
-            try await fixture.request(.control, invalidCurrent, images: true)
+            try await fixture.request(.control, invalidCurrent, images: true, actions: true)
         }
         let injected = frame("Before", "data:image/jpeg;base64,/9j/")
         let untrusted = try create(control, ["input": [injected, input[1]]])
         await #expect(throws: SkydiveCodexIssue.isolation) {
-            try await fixture.request(.control, untrusted, images: true)
+            try await fixture.request(.control, untrusted, images: true, actions: true)
         }
-        let review = try await fixture.open(.review)
-        _ = try await fixture.request(.review, create(review, ["input": input]), images: true)
-        let unchanged = try #require(fixture.wires[.review]?.sent.last)
-        #expect(unchanged.components(separatedBy: png).count == 3)
+        let main = try await fixture.open(.main)
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await fixture.request(.main, create(main, ["input": input]), images: true, actions: true)
+        }
+        #expect(fixture.wires[.main]?.sent.isEmpty == true)
     }
 
     @Test func warmupAllowsDefinitionsButGenerationAndShellRequireActiveMainScope() async throws {
@@ -324,7 +399,7 @@ struct SkydiveInferenceTransportTests {
         }
         await #expect(throws: SkydiveCodexIssue.isolation) { try await f.request(.main, .shell("test")) }
         await #expect(throws: SkydiveCodexIssue.isolation) {
-            try await f.request(.review, .shell("test"), actions: true)
+            try await f.request(.control, .shell("test"), actions: true)
         }
         #expect(f.commands.isEmpty && f.wires[.main]?.sent.count == 1)
         _ = try await f.request(.main, create(id, ["tools": tools]), actions: true)
@@ -333,28 +408,106 @@ struct SkydiveInferenceTransportTests {
         #expect(f.commands == ["test"] && String(decoding: bytes, as: UTF8.self) == "sample result")
     }
 
-    @Test func proposalsStayIsolatedAndUseAnAvailableAuxiliaryEffort() async throws {
+    @Test func delegatedControlCannotClaimMainToolsEvenDuringAnActiveTurn() async throws {
         let f = Fixture()
         defer { f.transport.close() }
-        let id = try await f.open(.prediction)
-        let call = try create(id, ["tools": [namespace("desktop_click")]])
-        _ = try await f.request(.prediction, call)
-        let sent = try #require(f.wires[.prediction]?.sent.first)
-        let body = try #require(try JSONSerialization.jsonObject(with: Data(sent.utf8)) as? Object)
-        #expect((body["reasoning"] as? Object)?["effort"] as? String == "low")
-        for tool in [namespace("shell"), namespace("desktop_press"), ["type": "web_search"]] {
+        let id = try await f.open(.control)
+        for tool in [
+            namespace("desktop_click"), namespace("shell"), namespace("desktop_press"), ["type": "web_search"],
+        ] {
             let request = try create(id, ["tools": [tool]])
             await #expect(throws: SkydiveCodexIssue.isolation) {
-                try await f.request(.prediction, request, actions: true)
+                try await f.request(.control, request, actions: true)
             }
         }
-        let surface = try await f.open(.surface)
-        let packet = try create(surface, ["tools": [namespace("desktop_click")]])
-        await #expect(throws: SkydiveCodexIssue.isolation) { try await f.request(.surface, packet, actions: true) }
-        #expect(f.wires[.surface]?.sent.isEmpty == true && f.wires[.prediction]?.sent.count == 1)
+        #expect(f.wires[.control]?.sent.isEmpty == true)
     }
 
-    @Test func screenshotsRequirePermissionEvenInsideToolOutputsAndSteering() async throws {
+    @Test func reflectionOpensOnDemandForOneTextQuestionWithoutToolsOrHistory() async throws {
+        let f = Fixture()
+        defer { f.transport.close() }
+        let main = try await f.open(.main)
+        let control = try await f.open(.control)
+        _ = try await f.request(.reflection, .close(nil))
+        await #expect(throws: SkydiveCodexIssue.isolation) { try await f.open(.reflection) }
+        #expect(f.created == [.main, .control])
+        let id = try await f.open(.reflection, actions: true)
+        let wire = try #require(f.wires[.reflection])
+        #expect(id != main && id != control && f.created == [.main, .control, .reflection])
+        let image = ["type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="]
+        let user = ["role": "user", "content": "A badge appeared"]
+        let fields: Object = [
+            "instructions": "Describe the change.", "input": [user],
+            "text": ["format": SkydiveResponsesAPI.reflectionFormat], "service_tier": "priority",
+            "reasoning": ["effort": "high"],
+        ]
+        let good = try create(id, fields)
+        await #expect(throws: SkydiveCodexIssue.isolation) { try await f.request(.reflection, good) }
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await f.request(.reflection, .shell("test"), actions: true)
+        }
+        var schema = SkydiveResponsesAPI.reflectionFormat
+        schema["strict"] = false
+        for extra: Object in [
+            ["tools": [namespace("desktop_click")]], ["tools": [namespace("shell")]],
+            ["tools": [["type": "web_search"]]], ["input": [["role": "user", "content": [image]] as Object]],
+            ["input": [["type": "function_call_output", "output": "details"]]],
+            ["input": [user, user]], ["input": []], ["previous_response_id": "other"],
+            ["type": "response.steer"], ["generate": false], ["text": ["format": schema]],
+            ["instructions": [image]], ["tool_choice": "auto"],
+        ] {
+            let bad = try create(id, fields.merging(extra) { _, new in new })
+            await #expect(throws: SkydiveCodexIssue.isolation) {
+                try await f.request(.reflection, bad, images: true, actions: true)
+            }
+        }
+        #expect(wire.sent.isEmpty && f.commands.isEmpty)
+        _ = try await f.request(.reflection, good, actions: true)
+        let bytes = Data(try #require(wire.sent.first).utf8)
+        let body = try #require(try JSONSerialization.jsonObject(with: bytes) as? Object)
+        #expect(body["model"] as? String == "sample")
+        #expect((body["reasoning"] as? [String: String])?["effort"] == "low")
+        #expect(body["input"] as? [[String: String]] == [user])
+        #expect((body["tools"] as? [Object])?.isEmpty == true)
+        #expect(f.wires[.main]?.sent.isEmpty == true && f.wires[.control]?.sent.isEmpty == true)
+        _ = try await f.request(.reflection, .close(id))
+        #expect(!wire.usable && f.wires[.main]?.usable == true && f.wires[.control]?.usable == true)
+    }
+
+    @Test func reflectionFiltersIntermediateEventsAndRejectsCallsInTheFinalAnswer() async throws {
+        let f = Fixture()
+        defer { f.transport.close() }
+        let id = try await f.open(.reflection, actions: true)
+        let wire = try #require(f.wires[.reflection])
+        let message: Object = [
+            "type": "message", "role": "assistant",
+            "content": [["type": "output_text", "text": "public"]],
+        ]
+        func completed(_ items: [Object]) throws -> Data {
+            let response: Object = ["id": "r", "status": "completed", "output": items]
+            return try JSONSerialization.data(
+                withJSONObject: ["type": "response.completed", "response": response] as Object)
+        }
+        wire.events = try [
+            Data(#"{"type":"response.output_text.delta","delta":"draft"}"#.utf8),
+            Data(#"{"type":"response.steer.accepted"}"#.utf8),
+            Data(#"{"type":"response.web_search_call.in_progress"}"#.utf8),
+            Data(#"{"type":"response.reasoning_summary_text.delta","delta":"note"}"#.utf8),
+            completed([["type": "reasoning"], message]),
+            completed([["type": "function_call", "name": "shell"], message]),
+        ]
+        guard case .chunk(let bytes, true) = try await f.request(.reflection, .read(id), actions: true) else {
+            throw VoiceServiceError.format
+        }
+        let response = try #require((try JSONSerialization.jsonObject(with: bytes) as? Object)?["response"] as? Object)
+        let output = try #require(response["output"] as? [Object])
+        #expect(output.count == 1 && output.first?["role"] as? String == "assistant")
+        await #expect(throws: SkydiveCodexIssue.isolation) {
+            try await f.request(.reflection, .read(id), actions: true)
+        }
+    }
+
+    @Test func plannerRejectsImagesEvenWithPermissionInsideToolOutputsAndSteering() async throws {
         let f = Fixture()
         defer { f.transport.close() }
         let id = try await f.open(.main)
@@ -363,9 +516,11 @@ struct SkydiveInferenceTransportTests {
         let steer: Object = ["type": "response.steer", "previous_response_id": "r", "input": input]
         for packet in try [create(id, ["input": input]), .send(id, JSONSerialization.data(withJSONObject: steer))] {
             await #expect(throws: SkydiveCodexIssue.isolation) { try await f.request(.main, packet, actions: true) }
-            _ = try await f.request(.main, packet, images: true, actions: true)
+            await #expect(throws: SkydiveCodexIssue.isolation) {
+                try await f.request(.main, packet, images: true, actions: true)
+            }
         }
-        #expect(f.wires[.main]?.sent.count == 2)
+        #expect(f.wires[.main]?.sent.isEmpty == true)
     }
 
     @Test func mainLaneCannotPublishToolsInTheMiddleOfATurn() async throws {
@@ -442,7 +597,8 @@ struct SkydiveInferenceTransportTests {
         var started = old.waiting.stream.makeAsyncIterator()
         let reading = await started.next() != nil
         try #require(reading)
-        _ = try await f.request(.surface, .cancel(ticket))
+        _ = try await f.request(.control, .cancel(ticket))
+        _ = try await f.request(.reflection, .cancel(ticket))
         #expect(old.usable)
         _ = try await f.request(.main, .cancel(ticket))
         let ended = await started.next() == nil

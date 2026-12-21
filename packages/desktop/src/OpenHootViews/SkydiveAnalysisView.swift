@@ -4,40 +4,10 @@ import SwiftUI
 
 struct SkydiveAnalysisView: View {
     let record: SkydiveChatRecord
-    @State private var command: UUID?
-
     var body: some View {
-        let commands = SkydiveTimeline.commands(in: record)
-        let selection = commands.first { $0.id == command }
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(L10n.text("执行时间线", "Timeline")).font(.headline)
-                Spacer(minLength: 0)
-                if !commands.isEmpty {
-                    let all = L10n.text("全部指令 (\(commands.count))", "All commands (\(commands.count))")
-                    Menu {
-                        Button(all) { command = nil }
-                        Divider()
-                        ForEach(commands) { item in
-                            Button(String(item.title.prefix(80))) { command = item.id }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(verbatim: selection?.title ?? all).lineLimit(1).truncationMode(.middle)
-                            Image(systemName: "chevron.down").font(.caption2)
-                        }
-                        .foregroundStyle(MainTheme.accent)
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("skydive.history.commands")
-                }
-            }
-            .padding(.horizontal, 20).padding(.vertical, 12)
-            TimelineReport(timeline: SkydiveTimeline(record, command: command), commands: commands)
-                .id(command)
-        }
-        .frame(maxWidth: 880)
-        .frame(maxWidth: .infinity)
+        TimelineReport(timeline: SkydiveTimeline(record), commands: SkydiveTimeline.commands(in: record))
+            .frame(maxWidth: 1000)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -56,63 +26,88 @@ private struct TimelineReport: View {
         }
     }
 
+    @State private var selected: UUID?
+    @State private var zoom: CGFloat = 1
+    @State private var jump: UUID?
+
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                VStack(spacing: 12) {
-                    metrics
-                    Divider()
-                    SkydiveTimelineChart(timeline: timeline) { inspected = $0 }
-                    if let longest = timeline.longest, let duration = longest.duration {
-                        Divider()
+        VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                metrics
+                Divider()
+                HStack {
+                    Text(L10n.text("执行时间线", "Timeline")).font(.headline)
+                    Spacer()
+                    if timeline.span != nil {
                         Button {
-                            inspected = longest
+                            zoom = max(zoom / 2, 0.0625)
                         } label: {
-                            HStack {
-                                Text(L10n.text("最长步骤", "Longest step")).foregroundStyle(MainTheme.muted)
-                                Text(verbatim: longest.row.text).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 0)
-                                Text(verbatim: SkydiveTimeline.time(duration)).monospacedDigit().fontWeight(.medium)
-                                Image(systemName: "chevron.right").foregroundStyle(MainTheme.muted).font(.caption2)
-                            }
-                            .font(.system(size: 12)).contentShape(Rectangle())
+                            Image(systemName: "minus.magnifyingglass")
                         }
-                        .buttonStyle(.plain)
+                        .disabled(zoom <= 0.0625)
+                        Button {
+                            zoom = 1
+                        } label: {
+                            Text(verbatim: "\(Int((zoom * 100).rounded()))%").monospacedDigit().frame(width: 48)
+                        }.help(L10n.text("重置缩放", "Reset zoom"))
+                        Button {
+                            zoom = min(zoom * 2, 16)
+                        } label: {
+                            Image(systemName: "plus.magnifyingglass")
+                        }
+                        .disabled(zoom >= 16)
                     }
-                }
-                .padding(14)
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(MainTheme.line))
-                .padding(.horizontal, 18)
-                Section {
-                    if events.isEmpty {
-                        Text(
-                            filter == .strategy
-                                ? L10n.text("没有记录公开的策略更新。", "No public strategy updates were recorded.")
-                                : L10n.text("没有需要关注的事件。", "No events need attention.")
-                        )
-                        .foregroundStyle(MainTheme.muted).padding(20)
-                    }
-                    ForEach(events) { event in
-                        TimelineRow(event: event, origin: timeline.origin) { inspected = event }
-                    }
-                } header: {
-                    HStack(spacing: 16) {
-                        tab(.all, L10n.text("事件", "Events"), timeline.events.count)
-                        tab(.strategy, L10n.text("策略", "Strategy"), timeline.strategies.count)
-                        tab(.attention, L10n.text("需关注", "Attention"), timeline.attention.count)
-                    }
-                    .padding(.horizontal, 20).padding(.top, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(MainTheme.panel)
-                    .overlay(alignment: .bottom) { Divider() }
+                }.buttonStyle(.plain)
+                SkydiveTimelineChart(timeline: timeline, selected: selected, zoom: $zoom) { event in
+                    if !events.contains(where: { $0.id == event.id }) { filter = .all }
+                    selected = event.id
+                    jump = event.id
                 }
             }
-            .padding(.bottom, 14)
+            .padding(14)
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(MainTheme.line))
+            .padding(.horizontal, 18).padding(.top, 12)
+            HStack(spacing: 16) {
+                tab(.all, L10n.text("事件", "Events"), timeline.events.count)
+                tab(.strategy, L10n.text("策略", "Strategy"), timeline.strategies.count)
+                tab(.attention, L10n.text("需关注", "Attention"), timeline.attention.count)
+            }
+            .padding(.horizontal, 20).padding(.top, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .bottom) { Divider() }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if events.isEmpty {
+                            Text(
+                                filter == .strategy
+                                    ? L10n.text(
+                                        "没有记录策略更新或证据问答。", "No strategy updates or evidence checks were recorded.")
+                                    : L10n.text("没有需要关注的事件。", "No events need attention.")
+                            )
+                            .foregroundStyle(MainTheme.muted).padding(20)
+                        }
+                        ForEach(events) { event in
+                            TimelineRow(event: event, origin: timeline.origin) {
+                                selected = event.id
+                                inspected = event
+                            }
+                            .background(selected == event.id ? MainTheme.accent.opacity(0.10) : .clear)
+                            .id(event.id)
+                        }
+                    }.padding(.bottom, 14)
+                }
+                .onChange(of: jump) { _, id in
+                    guard let id else { return }
+                    proxy.scrollTo(id, anchor: .center)
+                    jump = nil
+                }
+            }
         }
         .sheet(item: $inspected) { event in
             TimelineDetail(
                 event: event, command: commands.first { $0.id == event.row.commandID }?.title,
-                goal: timeline.precedingStrategy(for: event))
+                goal: timeline.precedingStrategy(for: event), frame: timeline.evidenceFrame(for: event))
         }
     }
 
@@ -153,11 +148,19 @@ private struct TimelineReport: View {
                     "From command acceptance to the start of the first action. Based on \(samples.count) commands with action receipts."
                 ))
             Divider()
-            metric(
-                L10n.text("并行采用", "Parallel used"),
-                timeline.parallelTotal == 0 ? nil : "\(timeline.parallelUsed) / \(timeline.parallelTotal)"
-            )
-            .help(L10n.text("主任务采用的结果数 / 全部并行任务数。", "Results used by the main task / all parallel tasks."))
+            if timeline.visionCalls == 0 && timeline.withImages > 0 {
+                metric(L10n.text("请求附图", "With images"), "\(timeline.withImages) / \(timeline.requestCount)")
+                    .help(L10n.text("旧版主模型收到新图片的请求数 / 总请求数。", "Earlier model requests with new images / all requests."))
+            } else {
+                metric(
+                    L10n.text("视觉调用", "Vision calls"),
+                    timeline.visionCalls > 0 || timeline.requestCount > 0 ? String(timeline.visionCalls) : nil
+                )
+                .help(
+                    L10n.text(
+                        "按视觉观察的回执计数，包含失败。单独截图不计入。",
+                        "Counts recorded visual checks, including failures. Captures alone are excluded."))
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -181,18 +184,22 @@ private struct TimelineRow: View {
     var body: some View {
         let row = event.row
         let strategy = row.kind == "strategy"
+        let check = event.source == .reflection
+        let emphasis = strategy || check
+        let icon = strategy ? "flag.fill" : (check ? "questionmark.bubble" : event.lane.symbol)
+        let background: Color = hovering ? MainTheme.hover : (emphasis ? MainTheme.stage : .clear)
         let time = event.start.map { SkydiveTimeline.time($0 - (origin ?? 0)) }
         Button(action: inspect) {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Text(verbatim: time ?? "—").font(.caption.monospacedDigit()).foregroundStyle(MainTheme.muted)
                     .frame(width: 55, alignment: .trailing).lineLimit(1).minimumScaleFactor(0.75)
-                Image(systemName: strategy ? "flag.fill" : event.lane.symbol)
+                Image(systemName: icon)
                     .foregroundStyle(event.lane.tint).frame(width: 15).accessibilityLabel(event.label)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: row.text).lineLimit(strategy ? 3 : 2)
-                        .fontWeight(strategy ? .semibold : .medium)
+                        .fontWeight(emphasis ? .semibold : .medium)
                         .foregroundStyle(strategy ? MainTheme.accent : MainTheme.text)
-                    if let status = event.summary {
+                    if let status = event.summary(includeSource: true) {
                         Text(verbatim: status).font(.system(size: 11.5)).foregroundStyle(event.statusColor).lineLimit(2)
                     }
                 }
@@ -205,9 +212,7 @@ private struct TimelineRow: View {
             }
             .font(.system(size: 12.5))
             .padding(.horizontal, 9).padding(.vertical, 9)
-            .background(
-                hovering ? MainTheme.hover : strategy ? MainTheme.stage : .clear, in: RoundedRectangle(cornerRadius: 8)
-            )
+            .background(background, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).onHover { hovering = $0 }
@@ -217,7 +222,36 @@ private struct TimelineRow: View {
 }
 
 extension SkydiveTimeline.Event {
-    fileprivate var label: String { row.kind == "strategy" ? L10n.text("策略更新", "Strategy update") : lane.title }
+    var label: String {
+        if row.kind == "strategy" { return L10n.text("策略更新", "Strategy update") }
+        return sourceLabel ?? lane.title
+    }
+
+    fileprivate var sourceLabel: String? {
+        switch source {
+        case .reflection: L10n.text("证据问答", "Evidence check")
+        case .image: L10n.text("工作区画面", "Workspace image")
+        case .visualCheck: L10n.text("视觉问答", "Visual check")
+        case .controlRead: L10n.text("读取控件", "Control read")
+        case .pageRead: L10n.text("读取网页节点", "Page element read")
+        case .workspaceRead: L10n.text("读取环境信息", "Workspace read")
+        case .search: L10n.text("联网搜索", "Web search")
+        case .input: L10n.text("键鼠输入", "Keyboard or pointer")
+        case .appAction: L10n.text("应用与窗口操作", "App or window action")
+        case .controlAction: L10n.text("程序化操作", "Programmatic action")
+        case .shell: L10n.text("Shell 命令", "Shell command")
+        case .export: L10n.text("导出文件", "File export")
+        case .reply: L10n.text("回复", "Reply")
+        case .background: L10n.text("后台辅助", "Background check")
+        case .pageInput: L10n.text("网页节点定位 · 键鼠", "Page target · Input")
+        case .accessibilityInput: L10n.text("辅助功能定位 · 键鼠", "Accessibility target · Input")
+        case .frameInput: L10n.text("画面定位 · 键鼠", "Image target · Input")
+        case .batch: L10n.text("批量操作", "Batch")
+        case .plan: L10n.text("条件检查与操作", "Checks and input")
+        case .continuous: L10n.text("连续控制", "Continuous input")
+        default: nil
+        }
+    }
 
     fileprivate var statusColor: Color {
         if row.state == "failed" || row.state == "notExecuted" { return MainTheme.danger }
@@ -225,9 +259,13 @@ extension SkydiveTimeline.Event {
         return MainTheme.muted
     }
 
-    fileprivate var summary: String? {
+    fileprivate func summary(includeSource: Bool = false) -> String? {
         let incomplete = row.taskFailed ? L10n.text("任务未完成", "Task incomplete") : nil
-        let details = [incomplete, row.status, row.detail].compactMap { $0 }
+        let output = row.kind == "decision" ? row.outputSummary?.replacingOccurrences(of: "\n", with: ", ") : nil
+        let detail =
+            source == .background && row.detail?.hasPrefix("desktop_") == true
+            ? row.detail.map { L10n.text("相关工具 · \($0)", "Related tool · \($0)") } : row.detail
+        let details = [includeSource ? sourceLabel : nil, incomplete, row.status, detail, output].compactMap { $0 }
         return details.isEmpty ? nil : details.joined(separator: " · ")
     }
 }
@@ -236,6 +274,7 @@ private struct TimelineDetail: View {
     let event: SkydiveTimeline.Event
     let command: String?
     let goal: String?
+    let frame: SkydiveChatRecord.Row?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -251,11 +290,16 @@ private struct TimelineDetail: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(verbatim: row.text).font(.headline)
-                    if let summary = event.summary {
-                        Text(verbatim: summary).foregroundStyle(event.statusColor)
+                    if event.source == .reflection {
+                        SkydiveEvidenceCheck(entry: .init(record: row), showEvidence: true)
+                    } else {
+                        Text(verbatim: row.text).font(.headline)
+                        if let summary = event.summary() {
+                            Text(verbatim: summary).foregroundStyle(event.statusColor)
+                        }
                     }
                     Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
+                        if let source = frame?.status { field(L10n.text("画面来源", "Frame source"), source) }
                         if let command, command != row.text { field(L10n.text("关联指令", "Command"), command) }
                         if let goal {
                             field(L10n.text("上一条策略", "Prior strategy"), goal)
@@ -273,7 +317,7 @@ private struct TimelineDetail: View {
                     }
                     if row.kind == "step",
                         row.arguments != nil || row.outputSummary != nil || row.diagnostic != nil
-                            || row.requestedScreenPoints != nil || event.lane == .tool || event.lane == .observation
+                            || row.requestedScreenPoints != nil || event.lane == .hand || event.lane == .eye
                     {
                         Divider()
                         SkydiveToolReceipt(entry: SkydiveLiveChat.Entry(record: row))
@@ -283,7 +327,7 @@ private struct TimelineDetail: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }
         }
-        .frame(width: 540, height: 420)
+        .frame(width: 590, height: 490)
         .background(MainTheme.panel).foregroundStyle(MainTheme.text)
     }
 

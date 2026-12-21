@@ -33,11 +33,17 @@ package enum SkydiveFocusContext {
         package let secure: Bool
         var anchor: Anchor?
         var menuWindow: MenuWindow?
+        var drawingSurface = false
         var location: SkydiveLocation?
         var webScope: SkydiveWebPage.Scope?
         var monitoredFieldHasText: Bool?
 
         var window: AXUIElement? { anchor?.window ?? menuWindow?.window }
+
+        var nativeWindowCandidate: Bool {
+            !secure && webScope == nil && location?.site == nil
+                && (anchor == nil ? menuWindow != nil : drawingSurface)
+        }
 
         func sameFocus(as other: Info) -> Bool {
             pid == other.pid && title == other.title && focus == other.focus
@@ -160,6 +166,10 @@ package enum SkydiveFocusContext {
         var container: Bool {
             !secure && !hidden
                 && ["group", "toolbar", "splitgroup", "scrollarea", "region", "navigation"].contains(kind)
+        }
+
+        var drawingContainer: Bool {
+            !secure && !hidden && ["window", "group", "layoutarea", "canvas", "unknown"].contains(nativeName)
         }
     }
 
@@ -294,6 +304,37 @@ package enum SkydiveFocusContext {
             return nearby
         }
 
+        /// A custom renderer may report the window itself or its content view
+        /// as the focused element. Require a native, non-editable ancestry.
+        /// Failure to locate a document alone must never authorize more pixels.
+        private func drawsWindow(_ window: AXUIElement, focused: AXUIElement) -> Bool {
+            var node = focused
+            for _ in 0..<12 {
+                guard
+                    let row = attributes(
+                        node,
+                        [
+                            kAXRoleAttribute, kAXSubroleAttribute, "AXProtectedContent", "AXHidden", "AXEditable",
+                            kAXParentAttribute,
+                        ]), let name = row[0] as? String,
+                    Role(name, subrole: row[1] as? String).drawingContainer,
+                    row[2...4].allSatisfy(Self.absentOrFalse)
+                else { return false }
+                if CFEqual(node, window) { return name == kAXWindowRole }
+                guard name != kAXWindowRole, let parent = element(row[5]) else { return false }
+                node = parent
+            }
+            return false
+        }
+
+        static func absentOrFalse(_ value: AnyObject) -> Bool {
+            if let flag = value as? Bool { return !flag }
+            var error = AXError.failure
+            return CFGetTypeID(value) == AXValueGetTypeID()
+                && AXValueGetValue(value as! AXValue, .axError, &error)
+                && (error == .noValue || error == .attributeUnsupported)
+        }
+
         func read(
             includeNearby: Bool, learning: Bool = false, resampleFocus: Bool = true, watching: Anchor? = nil,
             checkWindow: Bool = false, observingWeb: Bool = false
@@ -318,7 +359,8 @@ package enum SkydiveFocusContext {
             guard let kind = role(focused) else { return app }
             guard !kind.secure else { return app.validated(front: app.pid, trusted: true, secureInput: true) }
             let fields = [kAXTitleAttribute, kAXDocumentAttribute]
-            let keysForWindow = learning || observingWeb ? fields + Self.locationFields : fields
+            let inspectSurface = checkWindow && kind.drawingContainer
+            let keysForWindow = learning || observingWeb || inspectSurface ? fields + Self.locationFields : fields
             let metadata = attributes(
                 window, keysForWindow + (includeNearby ? [kAXPositionAttribute, kAXSizeAttribute] : []))
             let title = Info.windowTitle(metadata?[0] as? String, document: metadata?[1] as? String)
@@ -326,10 +368,13 @@ package enum SkydiveFocusContext {
             // Reserve time for revalidating the window, field and secure-input
             // state even when the final node exhausts its AX messaging timeout.
             let scan = Reader(app: app, deadline: deadline - .milliseconds(25))
+            let windowData = metadata.map { Array($0.prefix(keysForWindow.count)) }
+            let drawingSurface =
+                inspectSurface && windowData.map(Self.allowsNativeMenu) == true
+                && scan.drawsWindow(window, focused: focused)
             let document =
                 learning || observingWeb
-                ? scan.location(
-                    window: window, focused: focused, metadata: metadata.map { Array($0.prefix(keysForWindow.count)) })
+                ? scan.location(window: window, focused: focused, metadata: windowData)
                 : nil
             let location = document?.address
             let viewport =
@@ -357,7 +402,8 @@ package enum SkydiveFocusContext {
             if !CFEqual(focused, current) {
                 guard resampleFocus,
                     let fresh = read(
-                        includeNearby: false, learning: learning, resampleFocus: false, observingWeb: observingWeb),
+                        includeNearby: false, learning: learning, resampleFocus: false,
+                        checkWindow: checkWindow, observingWeb: observingWeb),
                     let anchor = fresh.anchor, CFEqual(window, anchor.window)
                 else { return nil }
                 return fresh
@@ -370,6 +416,8 @@ package enum SkydiveFocusContext {
                 if result.controlRoles != nil { result.controlCenters = nearby.map(\.center) }
                 result.monitoredFieldHasText = !latest.hidden && latest.kind == kind.kind ? hasText : nil
                 result.anchor = Anchor(window: window, field: focused)
+                result.drawingSurface =
+                    drawingSurface && latest.drawingContainer && latest.nativeName == kind.nativeName
                 result.location = learning ? location : nil
                 if let viewport, let location, !location.chrome, let site = location.site {
                     result.webScope = .init(pid: app.pid, navigation: site.navigation, viewport: viewport)

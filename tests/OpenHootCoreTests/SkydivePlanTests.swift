@@ -68,7 +68,6 @@ struct SkydivePlanTests {
         #expect(supported.catalog?.contains("desktop_plan") == false)
         let native = try SkydiveResponsePolicy(definitions: supported.plannerDefinitions)
         #expect(native.mainFunctions.contains { $0["name"] as? String == "desktop_plan" })
-        #expect(!native.predictionFunctions.contains { $0["name"] as? String == "desktop_plan" })
         for invalid in [
             #""op":"check""#, #""op":"click","ref_id":"@old:e1""#, #""op":"type","text":"\n""#,
             #""op":"click","unless":{"label":"x"}"#, #""op":"click","state":"unknown""#,
@@ -93,7 +92,7 @@ struct SkydivePlanTests {
             let plan = try #require(native.mainFunctions.first { $0["name"] as? String == "desktop_plan" })
             let schema = try #require(plan["parameters"] as? Object)
             #expect(schema["minProperties"] as? Int == 2)
-            #expect(schema["maxProperties"] as? Int == 2)
+            #expect(schema["maxProperties"] as? Int == 3)
             #expect(schema["required"] as? [String] == ["progress"])
             let root = try #require(schema["properties"] as? [String: Object])
             let steps = try #require(root["steps"]?["items"] as? Object)

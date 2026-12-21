@@ -75,8 +75,8 @@ package enum SkydiveRequest: Codable, Sendable {
     case release
     case start(
         UUID, catalog: Data? = nil, screenshots: Bool = false, codexVision: Bool = false,
-        codexObserver: Bool = false, effort: SkydiveReasoningEffort = .none, model: String? = nil, fast: Bool? = nil,
-        speculation: Bool? = nil, memory: Data? = nil, directVision: Bool? = nil)
+        windowLabels: Bool = false, effort: SkydiveReasoningEffort = .none, model: String? = nil, fast: Bool? = nil,
+        memory: Data? = nil, directVision: Bool? = nil)
     case visualReply(UUID, epoch: UInt64, command: UUID, ticket: UUID, part: SkydiveVisualPart)
     case vision(UUID, screenshots: Bool)
     /// Transient front-window observations. A nil value invalidates the previous surface.
@@ -179,44 +179,14 @@ package struct SkydiveCodexActivity: Codable, Sendable, Equatable {
 /// may have exited while the next utterance was being transcribed.
 package typealias SkydivePlanPrompt = @MainActor (_ hasHistory: Bool) throws -> String
 
-package enum SkydiveAdviceMode: String, Sendable { case anticipate, recover, continuation }
-
-/// An unexecuted native tool RPC. This value cannot be constructed from model reply text.
-package struct SkydiveProposal: Sendable {
-    package static let tools: Set<String> = [
-        "desktop_batch", "desktop_click", "desktop_type", "desktop_set_value", "desktop_launch",
-    ]
-    package let name: String
-    package let arguments: Data
-
-    package init(name: String, arguments: Data) {
-        self.name = name
-        self.arguments = arguments
-    }
-}
-
-/// Keep the trusted preflight refusal distinct from arbitrary tool receipt text.
-package enum SkydiveHostImage: Sendable {
-    case workspace(Data)
-    /// Earlier pixels are for one motion comparison only. They cannot establish the result or bind a target.
-    case motion(before: Data, current: Data)
-    case refusedKey(Data)
-    case displacedClick(Data)
-
-    package var png: Data {
-        switch self {
-        case .workspace(let png), .motion(_, let png), .refusedKey(let png), .displacedClick(let png): png
-        }
-    }
-}
-
 /// Lookahead within one ordered model response. This never authorizes an input.
 package enum SkydiveQueuedStep: Sendable { case none, input, snapshot }
 
-/// Only native function calls can request a host operation. Assistant text is never parsed as a tool call.
+/// The planner can request a typed operation. The only visual data crossing back
+/// is a public observation and its local reference. No pixel payload exists here.
 package typealias SkydiveHost =
     @MainActor (_ key: String, _ name: String, _ arguments: Data, _ next: SkydiveQueuedStep) async throws -> (
-        text: String, image: SkydiveHostImage?, failed: Bool
+        text: String, frame: Int?, failed: Bool
     )
 
 /// The process-local signature is for progress detection only. It never reaches the desktop or storage.
@@ -226,6 +196,9 @@ package typealias SkydiveCodexReporter = @MainActor (SkydiveCodexActivity, _ sig
 package enum SkydiveCodexPreview: Equatable, Sendable {
     case readyForSpeech
     /// A public milestone, independent of the current request's streamed reply.
+    case reflection(question: String, answer: String, evidence: String, milliseconds: Int, frame: Int?)
+    case learning(String)
+    case decision(milliseconds: Int, images: Int, calls: [String], failed: Bool)
     case progress(String)
     case thinking(String)
     case reply(String)
@@ -300,6 +273,13 @@ package enum SkydiveEvent: Codable, Sendable {
     /// Associates accepted speech with a command. Never append this text to the transcript twice.
     case recognized(UUID, command: UUID, text: String)
     case inference(UUID, command: UUID, model: String)
+    case frame(UUID, command: UUID, number: Int, frameID: String?, stamp: String, source: String)
+    case visualAnswer(
+        UUID, command: UUID, number: Int, question: String, answer: String, milliseconds: Int, failed: Bool)
+    case reflection(
+        UUID, command: UUID, question: String, answer: String, evidence: String, milliseconds: Int, frame: Int?)
+    case learning(UUID, command: UUID, text: String)
+    case decision(UUID, command: UUID, milliseconds: Int, images: Int, calls: [String], failed: Bool)
     case progress(UUID, command: UUID, text: String)
     case thinking(UUID, command: UUID, text: String)
     case response(UUID, command: UUID, text: String)
@@ -325,8 +305,8 @@ package enum SkydiveTargetRecovery: String, Codable, Sendable {
 
 package enum SkydiveOutcome: Codable, Sendable, Equatable {
     /// Only issued by local preflight before dispatch, with the original focus still current.
-    package static let displacedClick = Self.retryableObservation(
-        "Visual target changed before the click. No input sent. Discard the old coordinates.")
+    package static let displacedPointer = Self.retryableObservation(
+        "Visual target changed before pointer dispatch. No input sent. Discard the old coordinates.")
 
     case verified(String)
     case blocked(String)
@@ -394,6 +374,8 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
     package let captureOffsetMS: Int?
     /// A later stream heartbeat confirmed the same pixels. Never redate a frame.
     package let unchangedAfterReturn: Bool?
+    /// The observer sampled a UI transition, not a settled destination.
+    package var transitioning: Bool? = nil
     /// The immediately preceding preview had the same geometry and few changed tiles.
     /// This neither verifies an input nor renews the prior frame's authority.
     package let stableSinceFrameID: String?
@@ -468,7 +450,8 @@ package struct SkydiveActionPreview: Codable, Sendable, Equatable {
 
     package static let tools: Set<String> = [
         "desktop_snapshot", "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_drag",
-        "desktop_mouse_click", "desktop_mouse_move", "desktop_mouse_up", "desktop_mouse_wheel", "desktop_scroll",
+        "desktop_mouse_click", "desktop_mouse_move", "desktop_hover", "desktop_mouse_up", "desktop_mouse_wheel",
+        "desktop_scroll",
         "desktop_batch", "desktop_press", SkydiveKeyHold.name,
     ]
 }
@@ -512,7 +495,8 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
     /// These names may proceed while speech is changing. Private reads stay
     /// behind the speech gate even when their arguments have no side effects.
     package static let readOnlyTools: Set<String> = [
-        "desktop_snapshot", "desktop_find", "desktop_get", "desktop_is", "desktop_list_apps", "desktop_list_displays",
+        "desktop_vision", "desktop_snapshot", "desktop_find", "desktop_get", "desktop_is", "desktop_list_apps",
+        "desktop_list_displays",
         "desktop_list_windows", "desktop_list_surfaces", "desktop_status", "desktop_version", "desktop_skills_list",
         "desktop_skills_get", "desktop_skills_path", "desktop_wait", "desktop_session_list", "desktop_sandbox_list",
         "desktop_sandbox_status", "desktop_trace_show",
@@ -562,7 +546,7 @@ package struct SkydiveAction: Codable, Sendable, Equatable {
         case .verified, .delivered: return true
         case .retryableObservation(let reason):
             guard !focusChanged, focusID == nil else { return false }
-            if target == "desktop_mouse_click" { return result == .displacedClick }
+            if target == "desktop_mouse_click" || target == "desktop_mouse_move" { return result == .displacedPointer }
             return target == "desktop_press" && frameID == nil && result.keyFocusRefused
                 && !reason.hasPrefix("KEY_TARGET_CHANGED ")
         default: return false

@@ -37,13 +37,12 @@ package enum MainSection: String, CaseIterable, Identifiable {
 
 /// Main-panel routes under Experiment, including pages inside each experiment.
 package enum ExperimentPage: String {
-    case skydive, skydiveHistory, skydiveLearning
+    case skydive, skydiveHistory
 
     var title: String {
         switch self {
         case .skydive: SkydiveSettingsView.title
         case .skydiveHistory: L10n.text("对话历史", "Chat history")
-        case .skydiveLearning: L10n.text("本地学习", "Local learning")
         }
     }
 }

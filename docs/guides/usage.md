@@ -52,11 +52,13 @@ Skydive keeps its sign-in in a local file under `~/Library/Application Support/O
 
 Select a vision model under **Model**. The default is GPT-6.1 Terra. If that model is missing, refresh the list or choose another available model. Skydive checks your selection before listening. **Fast** is on by default when supported and can use more quota. Turn it off to request standard service. Actual availability depends on your plan and model. If you reach the subscription sharing limit, open **Connected → Manage usage**. Signing in again does not reset your quota.
 
-Choose **Reasoning effort** before listening. The default is **None**. Depending on the model, you can select **Low**, **Medium**, **High** or **Extra high**. Changing the model keeps a supported effort or selects the lowest available level. Parallel observation uses the same model and prefers **None**, then **Low**.
+Choose **Reasoning effort** before listening. The default is **None**. Depending on the model, you can select **Low**, **Medium**, **High** or **Extra high**. Changing the model keeps a supported effort or selects the lowest available level.
+
+Development builds also support **OpenRouter**. A key in `.env.local` selects OpenRouter at startup. You can enter a key or switch providers for this launch. OpenRouter forwards requests and shared images to OpenAI and bills the key.
 
 **While listening, Skydive can act without confirmation.** Shell commands run with your macOS permissions. They can read and change files, including files outside their temporary working directory. Screenshot settings control the images Skydive shares. They do not restrict Shell access. If your account supports web search, queries can leave your Mac.
 
-ChatGPT can receive your request, app and control information, action summaries and tool results. These can include file contents, window labels, recognized text, screen coordinates, sampled colors and regions that changed during an action. Microphone audio and live video stay on your Mac. The **Screenshots & vision** settings below control whether Skydive can attach a cropped image.
+Your selected provider can receive your request, relevant dialogue, app and control information, action summaries and tool results. These can include private text, file contents, window labels, screen coordinates and descriptions of the screen. The **Screenshots & vision** settings control which images Skydive can share. Microphone audio and live video stay on your Mac.
 
 **Optional Chrome page controls for development builds**
 
@@ -78,27 +80,38 @@ When you start speaking, Skydive holds pending desktop inputs while it listens. 
 
 If you pause mid-command, the island and live chat can show **Listening for more…**. Continue within 12 seconds or restate the full instruction. The island switches back to **Listening…** when it detects your voice. If a word such as “type” signals missing text, Skydive can wait up to 45 seconds. Keep the intended field focused. Press **Esc** to discard an unfinished request.
 
-You can add details while ChatGPT works. Skydive waits for each phrase to finish before adding it to the active request. If that turn has ended, the next phrase can start another turn. Press **Esc** to stop an action immediately. A spoken correction cannot undo input already delivered.
+You can add details while Skydive works. Skydive waits for each phrase to finish before adding it to the active request. If that turn has ended, the next phrase can start another turn. Press **Esc** to stop an action immediately. A spoken correction cannot undo input already delivered.
 
-The island shows your words as you speak. During a command, the top line shows the task or your latest speech. The second line shows the current action, brief tool result, public thinking summary when available, or reply. The final result stays for up to three seconds or until you speak again. The virtual pointer moves to the target and pulses when it clicks.
+The island shows your words as you speak. During a command, the top line shows the task or your latest speech. The second line shows the current action, brief tool result, public thinking summary when available, or reply. The final result stays for up to three seconds or until you speak again. The virtual pointer moves to the target and pulses when it clicks. The input strip shows key presses, mouse button presses and releases, click counts, drags and scroll direction. For tools that report only after delivery, the strip shows the completed gesture.
 
 While listening, live chat fills the panel below the status and stop controls. Each finalized utterance appears immediately, including instructions queued behind a long action. An unconfirmed draft stays visible and does not run. If a command stops, live chat shows the reason. After an interruption, **Restoring speech** stays visible until audio processing resumes. If Skydive detects speech but gets no transcript, it reports the gap and restarts recognition without replaying the audio.
 
-Live Chat shows public progress summaries when available and the final reply. **Observed only** means Skydive checked the screen or app. **Action taken** means it performed an operation. Check the reply to see whether it verified the outcome. Running or failed steps expand automatically. Select **desktop_plan** to see the chosen branches and skipped steps. **Shell** and **web_search** show activity status. Output stays out of chat.
+Live Chat shows public progress updates, tool receipts and the final reply. **Observed only** means Skydive inspected the app. **Action taken** means it performed an operation. A dispatch alone cannot prove the app responded. Select **desktop_plan** to see the chosen branches and skipped steps.
 
-**Parallel** lists work that can overlap the main task. It includes control reads, predictions, visual checks and recovery suggestions. With local learning on, it also shows when Skydive loads app knowledge, learns controls, reuses a skill or reassesses learned steps. **Ready** means a result is available. **Used by main task** means it reached the task. An unused suggestion or a failed check does not mark the task as failed. Expand the list to review older results. Use **Jump to latest** to resume automatic scrolling. **Stop Listening** clears the live conversation and returns to the page you had open.
+**Evidence check** shows a question and a short answer about a change on screen. Choose **Evidence** to see what supports the answer. Once Skydive has a current step and a baseline view, a change in the visual observer’s report can trigger this extra text request. It uses additional provider quota. The check receives no images, cannot operate your Mac and runs without delaying the next action.
 
-**Work continuously in one window.** With the target window in front, start a request with “As I speak” and describe the ongoing edit. Wait for Skydive to confirm the window, then speak the material. Skydive reads the controls again for each update. A window change stops the task. Say “stop” or press **Esc** to return to ordinary commands. Skydive shares the goal, recent speech from this task and current control labels with ChatGPT automatically.
+**Background** groups supporting work such as reading nearby controls. A **Related tool** label identifies the subject of a check. Look for a separate action receipt to see whether an input ran. Use **Jump to latest** to resume automatic scrolling. **Stop Listening** clears the live conversation and returns to the previous page.
+
+**Work continuously in one window.** With the target window in front, start a request with “As I speak” and describe the ongoing edit. Wait for Skydive to confirm the window, then speak the material. Skydive reads the controls again for each update. A window change stops the task. Say “stop” or press **Esc** to return to ordinary commands. Skydive shares the goal, recent speech from this task and current control labels with the selected provider automatically.
 
 After listening stops, select **Chat history** under **Listening** to open its own page. New sessions show the provider next to the model. Search by provider, transcript, reply, strategy update, app, model, tool, argument preview or status. Filter by **Incomplete tasks** or choose a tool under **Chats with step issues**. Counts refer to matching sessions. A session can include a failed step even when the task later succeeded. Viewing a session cannot run commands. Use the breadcrumb to return to **Skydive Beta**.
 
-Choose **Analysis** to compare speech, decisions, observations, tools, parallel work and replies on one timeline. Select a command to zoom in. The full session also includes activity with no associated command. Click a bar or an event for timing and available details. **Strategy** shows recorded public milestones. **Attention** includes incomplete tasks, interrupted work and step issues. An unused prediction alone does not indicate failure. Older records may lack milestones or timestamps.
+Choose **Analysis** for a timeline of the listening session. Select a command to focus on it, or view the whole session to include unassigned events. Click a bar or an event for details. **Strategy** shows public milestones and evidence checks. Open a check to see the related command, prior strategy, timing and frame source when available. **Attention** lists incomplete tasks, interruptions and step issues. Older records may lack milestones or timestamps.
 
-**Event span** includes idle gaps and counts overlapping time once. **First action** measures from command acceptance to the start of the first step with an action receipt. The session shows the median when several commands qualify. A dispatch does not prove the intended effect. **Parallel used** counts results adopted by the main task.
+The timeline groups events by role. A track appears when it has timed events.
 
-In Live Chat, expand the steps and click a tool to see the result above the arguments. You can copy each separately. Live desktop calls can show up to 4 KiB of filtered text. Previews hide common credentials but can still contain private text. Screenshots and internal checks show summaries only. Shell shows the exit status and output size. Web search shows a source count when available. Saved chats keep result summaries and argument previews. Older chats may lack these fields. A late reply or tool group for a previous instruction shows its source.
+- **Ear · Speech** shows spoken instructions and corrections that can replace pending actions.
+- **Eye · Perception** shows read-only work, including images, visual checks, app and window details, Accessibility controls, Chrome page elements and web search.
+- **Brain · Decisions** shows model decisions, public strategy updates, evidence checks and replies.
+- **Hand · Actions** shows keyboard and pointer input, app and window operations, direct control changes, Shell commands and file exports.
 
-Skydive saves nonempty conversations on this Mac by default when listening stops. You can delete individual chats or turn off **Save new chats** without removing older sessions. Records distinguish when a phrase was transcribed from when it joined a command. The archive excludes microphone audio, screenshots, raw results and reasoning summaries. OpenHoot does not send saved history to ChatGPT. The former **Command history** files and preferences stay untouched.
+For example, reading a page button belongs to **Eye**. Only **Brain** can authorize **Hand** to hover over or click the button. The event identifies the target source when available. Check its status to see whether the request ran.
+
+**Event span** includes idle gaps and counts overlapping time once. **First action** measures from command acceptance to the start of the first step with an action receipt. The session shows the median when several commands qualify. **Vision calls** counts recorded visual checks, including failures. Taking a screenshot or running a text-only evidence check does not count. Older sessions can show **With images** for requests that included a new image. A numbered frame records when a view was available. Look for a **desktop_vision** result to see the question and the observer’s answer. A decision can use that answer without receiving the image itself.
+
+Open a tool in Live Chat or history to inspect its result, arguments and available diagnostics. **Fields** groups structured data by key or batch step. **Source** and the copy buttons use the same filtered data. Live desktop results can show up to 4 KiB of text. Shell shows exit information and output size. Web search shows a source count when available. Requested click coordinates alone cannot confirm a hit.
+
+Skydive saves nonempty conversations on this Mac by default when listening stops. Saved chats may contain private text, including argument previews, visual descriptions and session notes. They exclude audio, images, raw tool output and private reasoning. You can delete individual chats or turn off **Save new chats** without removing earlier sessions. Opening a record never runs a command or supplies context to a new session.
 
 While listening, expand a group in live chat to see which tools ran and what happened. Skydive uses Model Context Protocol (MCP) to discover and call agent-desktop tools locally. Accessibility-based actions work without Screen Recording permission.
 
@@ -106,7 +119,7 @@ The model can give Skydive several steps at once. Skydive can wait for controls 
 
 | Service | What it does |
 | --- | --- |
-| **agent-desktop MCP** | Inspect accessible controls, work with apps and windows, navigate, enter text, manage the clipboard and use other available native tools. This build provides 75 tools with screenshots on and 74 with them off. Some actions need Accessibility or physical input support. |
+| **agent-desktop MCP** | Inspect accessible controls, work with apps and windows, navigate, enter text, manage the clipboard and use other available native tools. Some actions need Accessibility or physical input support. |
 | **Shell** | OpenHoot runs each command in a fresh temporary directory with a minimal environment, a 15-second timeout and up to 16 KiB of output. |
 | **web_search** | ChatGPT can search the web if the current account and model support it. Other tools remain available when search is unsupported. |
 
@@ -114,17 +127,9 @@ Skydive can continue an unfinished task across several stages when new tool resu
 
 Skydive keeps the current conversation in memory while you listen. After a reset, Skydive can supply a brief summary of up to four recent exchanges. The summary lasts for three minutes after a command with tool results or 45 seconds after a reply without tools. You can follow up with the name of an app, the intended contact or the text you want to enter. If speech recognition misses a name, try the spelling shown in the app.
 
-**Local learning → Learn apps and websites** is on by default and respects your saved choice. To compare results, stop listening, turn learning off and start a new session. Skydive keeps your records but skips loading, using and updating them. It can still use the current screen and conversation. **Chat history** has separate settings and can include private text.
+**Learning during a session.** As you use an app, Skydive can remember controls, shortcuts, useful steps and how long a control took to become ready. Browser controls and page controls are separate. Skydive checks the current view before reusing a target. You can switch away and return during the same listening session.
 
-While listening with learning on, Skydive remembers controls, shortcuts and steps that led to visible changes. For example, it can learn which button reveals a search field without saving the search term. Your demonstrations and verified agent steps can give ChatGPT hints next time. A correction or changed interface can put a skill in **Needs review**. If another approach works, Skydive can link it to the failed one.
-
-With **Allow screenshots** and **Live window context** on, Skydive also looks for toolbar commands locally. A visual entry can include the label, its approximate area and a short signature of its appearance. Guides exclude raw URLs, field values, transcripts, images, audio and exact click locations. **Parallel observation** lets ChatGPT classify controls. Screenshot sharing has its own switch.
-
-Skydive keeps browser controls separate from websites. If it verifies a public HTTPS site but cannot confirm the browser profile or browsing mode, it remembers only static controls. Less certain sites can provide temporary hints. Skydive skips detected private windows.
-
-After verifying the same action in three separate requests, Skydive can focus a named field or select a tab locally when your final command and the current controls match. It checks the result. Skydive also learns wait times after two verified transitions and proceeds as soon as a control is ready.
-
-After listening stops, choose **Manage…** under **Local learning**. The list refreshes when Skydive saves new records. Search by app, site or action. An installed app’s localized names also match its records. Filter by **Controls**, **Demonstrations**, **Skills** or **Needs review**. **All records** also includes older action patterns and wait times. You can delete selected items or clear all records even with learning off. Deleting learned records leaves chat history intact.
+Stopping listening clears the working knowledge. With chat saving on, **Chat history → Learned** shows recorded findings from that session, including their source. These notes are for review only. Skydive starts the next session without them.
 
 **Sending messages.** Name the app, contact and intended action. The model uses the same desktop tools to locate controls and check the selected conversation in each app. Some apps expose only part of their interface to Accessibility. Skydive looks for more evidence when the target is unclear. If it cannot verify the recipient or content, it reports the obstacle without sending.
 
@@ -132,33 +137,19 @@ After listening stops, choose **Manage…** under **Local learning**. The list r
 
 **Screenshots & vision**
 
-All six settings start on. Skydive keeps your saved choices. Turn off **Share the active native app window** to limit shared images to verified document areas.
+These settings start on. Skydive keeps your saved choices.
 
-- **Allow screenshots** lets Skydive request an image to locate controls or check a result. Grant macOS access under **Permissions → Screen & System Audio Recording**. Turning this off also disables live images and previews while preserving those choices.
-- **Live window context** lets Skydive compare the front window before and after an action. Skydive can prepare a cropped preview or recognize text locally while you speak and throughout active commands. A change alone cannot confirm success. With live context off, explicit screenshots still work.
-- **Send screenshot previews to ChatGPT** lets an active request share a verified crop of the visible document, web page or editor. It may contain private information. With live context enabled, supported inspections, mouse actions, key presses and batches can also include a preview. Changing this setting stops listening.
-- **Share the active native app window** requires the three settings above. When no focused control is available, inspections and action results can share the entire front window of a native app. This may expose private chats. Browser windows and other apps are excluded. Changes stop listening.
-- If sharing is off or the app cannot verify a preview, ChatGPT can still use Accessibility data, text recognized locally in an authorized screenshot, positions and measured changes.
+- **Allow screenshots** lets Skydive request an image. Grant macOS access under **Permissions → Screen & System Audio Recording**. Turning this off also disables live images and previews.
+- **Send screenshot previews to ChatGPT** or **Share screenshot previews via OpenRouter** lets the visual observer inspect a verified document, editor or web page during a command. Shared views may contain private information.
+- **Live window context** follows the front window locally and can prepare an updated view after an action. With it off, Skydive can still request a verified document image.
+- **Share the active native app window** requires the three settings above. A custom-drawn interface or a window with no accessible focused control may require the whole foreground window, including private chats. This option excludes browsers and sensitive input. Turn it off to restrict sharing to verified document areas.
+- **Share window labels automatically** includes the window title and nearby control names and locations with requests. If disabled, tools can still inspect controls on demand.
 
-Skydive removes temporary images. Request a new PNG path explicitly to keep a screenshot. Skydive never saves a video.
+Only the visual observer receives shared images. It describes visible controls, shapes and positions. **Brain** receives text, coordinates and frame references alongside recent conversation and observations. It can ask about an earlier view of the same workspace. Skydive needs current evidence before acting on a target. If it cannot share an image, it explains why and can still read Accessibility or Chrome page controls. Skydive never saves video. To keep a screenshot, explicitly request a new PNG file.
 
-**Parallel observation** is on by default. While listening, Skydive warms up Accessibility with one local read of the front window and discards the result. It uses extra ChatGPT plan allowance for read-only conversations with the selected model. They prefer **None**, then **Low**, then your chosen effort. One analyzes Accessibility text, including the app name, window title, focus and up to ten nearby control labels. Titles and labels can contain personal information. While listening, it can analyze interface changes even before you speak. As you speak, it can receive possible control types, such as a checkbox. The observer never receives draft words.
+For continuous input, **Brain** can delegate a limited set of keys or pointer gestures in the current window. The controller chooses among them using the observer’s reports. Only **Hand** sends input. New speech or a change of focus interrupts queued actions. Visual checks and decisions can use additional provider quota.
 
-**Plan while I speak** is on by default and requires **Parallel observation**. To keep drafts on this Mac, turn it off under **Screenshots & vision**. Skydive remembers this choice. When your words match controls in the current window, a separate read-only ChatGPT conversation can plan the first step while you speak. It may receive unfinished words, recent dialogue, the app name and matching controls, even if you later change your mind. It receives no audio or images. This uses extra plan allowance. Skydive waits for the final words and checks the window and controls before acting. If they no longer match, it discards the suggestion. Changing the setting stops listening.
-
-With both settings on, Skydive can use a second prediction if the transcript changes. For a named field, it can prepare the action while you dictate a quoted value. It fills the value only from your final speech. During the first decision, an action or recovery from a failed call, read-only ChatGPT conversations can look for the next step or missing evidence using your final instruction, corrections, app name, control types and recent tool names. While a multi-step plan runs, a read-only conversation can also use an outline of its actions and control types to suggest what comes next. Skydive checks the suggestion against the current window before passing it to the main conversation. These checks use extra quota and receive no screenshots or audio.
-
-You can add details or correct a request while Skydive works. It uses the latest correction, keeps compatible parts of the request and checks what already happened. It can prepare the next step while waiting for dictated text.
-
-Skydive compares each phrase with recent command volume and changes in the recognition draft. It keeps the transcript visible even when it skips likely background speech. An uncertain phrase can still reach the main model for interpretation against the current task. This check cannot identify who is speaking. Stop listening before a private conversation.
-
-Skydive also prepares a local list of controls while you speak. When your final instruction names a nearby control on the same window, the main model can receive this list with your request. Live chat marks the read as **Prefetched**. If the list is missing or out of date, the model can inspect the window as usual.
-
-When previews are shared, a separate read-only conversation can check the finalized request against the same authorized preview the main conversation receives. It can run while ChatGPT analyzes window text. With sharing off, only the text analysis runs. Neither observer can control the Mac, take extra screenshots or receive audio. The main conversation keeps working during review. If the observer identifies a visible discrepancy or missing evidence, Skydive can check the result and continue in the same conversation. During continuous control the observer can share what a control appears to do and mark visible progress. The observer can also flag an alternative and the visible condition that would make it useful. Skydive keeps these notes for the current task and workspace. A correction clears them.
-
-When repeated checks show no new progress, the observer can set aside the current plan and look for a missed requirement in the same view.
-
-Skydive can plan up to three directional movements together, lasting up to 2.5 seconds in total. It checks the view before each turn and drops the remaining movements if the scene changes unexpectedly. With live previews and parallel observation on, Skydive can plan ahead while the last direction key is still down. It may share one additional workspace preview from the live stream. It checks the result after release before moving again. A plan that gets discarded can still use model quota.
+Skydive compares speech volume and draft changes with the current command. It keeps a transcript visible even when it skips likely background speech. It cannot identify who is speaking. Stop listening before a private conversation.
 
 **Event traces** are off by default. You can request an events-only session, inspect the temporary timeline with `desktop_trace_show` or export a new HTML file with `desktop_trace_export`. Traces can contain sensitive action details. Stopping listening removes the temporary trace. An export stays on your Mac.
 
@@ -273,8 +264,7 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 | --- | --- |
 | `openhoot-input/history.json` | Recent dictation text, subject to a 30-day retention period. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |
-| `skydive/guides.sqlite` and `skydive/memory.json` | Optional app and website guides, action patterns and wait estimates. |
-| `skydive/history/` | Saved Skydive chat sessions. |
+| `skydive/history/` | Saved Skydive chat sessions, including session notes when available. |
 | `context/captures/` | Voice Assistant source transcripts for follow-ups. Earlier versions may also have left dictation files here. |
 | `tasks/` | Task workspaces and results, including older versions. |
 | `models/transcription/` and `models/polish/` | Installed speech and polish files. |

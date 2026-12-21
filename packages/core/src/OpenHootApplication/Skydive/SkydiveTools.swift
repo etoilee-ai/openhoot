@@ -28,14 +28,17 @@ struct SkydiveTools: Sendable {
             planCatalog = nil
             base = catalog?.nativeDefinitions ?? Data("[]".utf8)
         }
-        if control, self.previewCoordinates, let catalog, catalog.supportsVisualControl,
-            !catalog.contains(SkydiveControlSpace.name),
+        if control, self.previewCoordinates, let catalog,
+            !catalog.contains(SkydiveVision.name), !catalog.contains(SkydiveControlSpace.name),
             var entries = try JSONSerialization.jsonObject(with: base) as? [[String: Any]]
         {
-            entries.append(SkydiveControlSpace.definition(pointer: catalog.supportsPointClick))
-            entries.append(SkydiveKeyHold.definition)
+            if catalog.contains("desktop_screenshot") { entries.append(SkydiveVision.definition) }
+            if catalog.supportsVisualControl {
+                entries.append(SkydiveControlSpace.definition(pointer: catalog.supportsPointClick))
+                entries.append(SkydiveKeyHold.definition)
+            }
             plannerDefinitions = try JSONSerialization.data(withJSONObject: entries, options: [.sortedKeys])
-            supportsControl = true
+            supportsControl = catalog.supportsVisualControl
         } else {
             plannerDefinitions = base
             supportsControl = false

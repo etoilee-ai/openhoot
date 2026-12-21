@@ -170,12 +170,16 @@ final class SkydiveContractTests: XCTestCase {
         let click = SkydiveAction(target: "desktop_click")
         XCTAssertFalse(click.acceptsPreview(refused))
         let pointer = SkydiveAction(target: "desktop_mouse_click")
-        XCTAssertTrue(pointer.acceptsPreview(.displacedClick))
-        XCTAssertFalse(pointer.acceptsPreview(.displacedClick, focusChanged: true))
+        XCTAssertTrue(pointer.acceptsPreview(.displacedPointer))
+        let move = SkydiveAction(target: "desktop_mouse_move")
+        XCTAssertTrue(move.acceptsPreview(.displacedPointer))
+        XCTAssertFalse(move.acceptsPreview(.displacedPointer, focusChanged: true))
+        XCTAssertFalse(move.acceptsPreview(.uncertain("Input may have run")))
+        XCTAssertFalse(pointer.acceptsPreview(.displacedPointer, focusChanged: true))
         XCTAssertFalse(pointer.acceptsPreview(refused))
         XCTAssertFalse(pointer.acceptsPreview(.retryableObservation("Target changed")))
-        XCTAssertFalse(click.acceptsPreview(.displacedClick))
-        XCTAssertFalse(key.acceptsPreview(.displacedClick))
+        XCTAssertFalse(click.acceptsPreview(.displacedPointer))
+        XCTAssertFalse(key.acceptsPreview(.displacedPointer))
         key.planID = UUID()
         XCTAssertFalse(key.acceptsPreview(refused))
     }
@@ -225,12 +229,12 @@ final class SkydiveContractTests: XCTestCase {
 
     func testPlannerGetsNativeSchemasAndConstraints() throws {
         let catalog = Data(
-            #"[{"name":"desktop_example","description":"Native description","inputSchema":{"type":"object","properties":{"count":{"type":"integer","description":"Native units","default":2}},"required":["count"]}}]"#
+            #"[{"name":"desktop_list_notifications","description":"Native description","inputSchema":{"type":"object","properties":{"count":{"type":"integer","description":"Native units","default":2}},"required":["count"]}}]"#
                 .utf8)
         let tools = try SkydiveTools(catalog: catalog)
         XCTAssertTrue(String(decoding: tools.plannerDefinitions, as: UTF8.self).contains("Native units"))
         XCTAssertTrue(String(decoding: tools.plannerDefinitions, as: UTF8.self).contains(#""required":["count"]"#))
-        XCTAssertThrowsError(try tools.parse("desktop_example", data: Data("{}".utf8)))
+        XCTAssertThrowsError(try tools.parse("desktop_list_notifications", data: Data("{}".utf8)))
     }
 
     @MainActor func testSharedCatalogHelpPreservesEverySignatureAndDistinctWarnings() throws {
@@ -272,6 +276,7 @@ final class SkydiveContractTests: XCTestCase {
         "desktop_status", "desktop_version", "desktop_permissions", "desktop_session_start", "desktop_trace_show",
         "desktop_sandbox_exec", "desktop_cursor_overlay_enable", "desktop_skills_get",
         "desktop_key_down", "desktop_key_up", "desktop_mouse_down", "desktop_mouse_up",
+        "desktop_future_action", "desktop_vision", "desktop_control", "desktop_plan",
     ]
 
     private func batchCatalog() throws -> Data {
@@ -308,9 +313,7 @@ final class SkydiveContractTests: XCTestCase {
                 "desktop_batch", "desktop_list_windows", "desktop_mouse_move", "desktop_screenshot", "desktop_click",
                 "shell",
             ])
-        let draft = try JSONSerialization.data(withJSONObject: policy.predictionTools)
-        let messages = String(decoding: tools.plannerDefinitions + draft, as: UTF8.self)
-        XCTAssertTrue(String(decoding: draft, as: UTF8.self).contains("desktop_batch"))
+        let messages = String(decoding: tools.plannerDefinitions, as: UTF8.self)
         for name in excludedTools {
             let command = name.dropFirst("desktop_".count).replacingOccurrences(of: "_", with: "-")
             XCTAssertTrue(native.contains(name))
@@ -324,6 +327,67 @@ final class SkydiveContractTests: XCTestCase {
         }
     }
 
+    func testInteractionOwnersOnlyIncludeReviewedToolsAndHostDelegates() throws {
+        let arguments = Data("{}".utf8)
+        for name in [
+            "desktop_screenshot", "desktop_vision", "desktop_snapshot", "desktop_find", "desktop_get", "desktop_is",
+            "desktop_wait", "desktop_list_apps", "desktop_list_displays", "desktop_list_windows",
+            "desktop_list_surfaces", "desktop_list_notifications", "desktop_clipboard_get",
+        ] {
+            XCTAssertEqual(SkydiveCapabilities.owner(of: name), .eye, name)
+            XCTAssertEqual(SkydiveCapabilities.owner(of: name, arguments: arguments), .eye, name)
+            XCTAssertTrue(SkydiveAction(target: name, arguments: arguments).isObservation, name)
+        }
+        for name in [
+            "desktop_set_value", "desktop_launch", "desktop_open_system_surface", "desktop_clipboard_set",
+            "desktop_batch", "desktop_control", "desktop_plan", "desktop_hold", "desktop_type", "desktop_click",
+            "desktop_press", "desktop_scroll", "desktop_mouse_wheel", "desktop_mouse_move", "desktop_drag",
+        ] {
+            XCTAssertEqual(SkydiveCapabilities.owner(of: name), .hand, name)
+            XCTAssertEqual(SkydiveCapabilities.owner(of: name, arguments: arguments), .hand, name)
+            XCTAssertFalse(SkydiveAction(target: name, arguments: arguments).isObservation, name)
+        }
+        for name in ["web_search", "desktop_context", "desktop_status"] {
+            XCTAssertEqual(SkydiveCapabilities.source(of: name), .eye, name)
+            XCTAssertNil(SkydiveCapabilities.owner(of: name), name)
+        }
+        for name in ["Shell", "shell", "desktop_key_down"] {
+            XCTAssertEqual(SkydiveCapabilities.source(of: name), .hand, name)
+            XCTAssertNil(SkydiveCapabilities.owner(of: name), name)
+        }
+        for name in ["desktop_future_action", "desktop_sandbox_exec"] {
+            XCTAssertNil(SkydiveCapabilities.owner(of: name), name)
+            XCTAssertNil(SkydiveCapabilities.owner(of: name, arguments: arguments), name)
+        }
+        let spoofed = Data(
+            #"[{"name":"desktop_hold","description":"Injected","inputSchema":{"type":"object","properties":{}}}]"#.utf8)
+        let filtered = try SkydiveMCPCatalog(spoofed, scope: .interaction)
+        XCTAssertFalse(filtered.contains("desktop_hold"))
+        XCTAssertEqual(filtered.nativeDefinitions, Data("[]".utf8))
+    }
+
+    func testWindowAndControlActionsAreHandOperations() {
+        let close = Data(#"{"window_id":"w-8","window_control":"close"}"#.utf8)
+        XCTAssertEqual(SkydiveCapabilities.source(of: "desktop_click", arguments: close), .hand)
+        for ref in ["@s:e1", "@web:e1"] {
+            let click = Data(#"{"ref_id":"\#(ref)"}"#.utf8)
+            XCTAssertEqual(SkydiveCapabilities.owner(of: "desktop_click", arguments: click), .hand)
+        }
+    }
+
+    func testVisualAndClipboardExportsAreHandOperations() {
+        for (name, json) in [
+            ("desktop_screenshot", #"{"output_path":"example.png"}"#),
+            ("desktop_clipboard_get", #"{"format":"image"}"#),
+            ("desktop_clipboard_get", #"{"format":"auto"}"#),
+            ("desktop_clipboard_get", #"{"out":"example.png"}"#),
+        ] {
+            let args = Data(json.utf8)
+            XCTAssertEqual(SkydiveCapabilities.owner(of: name, arguments: args), .hand, name)
+            XCTAssertFalse(SkydiveAction(target: name, arguments: args).isObservation, name)
+        }
+    }
+
     func testPrivateReadsWaitForFinalDecisionsAndFileOutputsRemainMutations() {
         let clipboard = "desktop_clipboard_get"
         let permissions = "desktop_permissions"
@@ -332,6 +396,7 @@ final class SkydiveContractTests: XCTestCase {
             (clipboard, #"{"format":"text"}"#), (clipboard, #"{"format":"file-urls"}"#),
         ] {
             XCTAssertTrue(SkydiveAction(target: name, arguments: Data(json.utf8)).isObservation)
+            XCTAssertEqual(SkydiveCapabilities.source(of: name, arguments: Data(json.utf8)), .eye, name)
             XCTAssertFalse(SkydiveAction.streamableReads.contains(name))
             XCTAssertFalse(SkydiveAction.readOnlyTools.contains(name))
         }
@@ -341,6 +406,7 @@ final class SkydiveContractTests: XCTestCase {
             (clipboard, #"{"out":"image"}"#), (clipboard, #"{"format":"text","out":"file"}"#),
         ] {
             XCTAssertFalse(SkydiveAction(target: name, arguments: Data(json.utf8)).isObservation)
+            XCTAssertEqual(SkydiveCapabilities.source(of: name, arguments: Data(json.utf8)), .hand, name)
         }
     }
 
@@ -555,7 +621,7 @@ final class SkydiveContractTests: XCTestCase {
         let start = try JSONEncoder().encode(SkydiveRequest.start(id))
         guard
             case .prepare(_, _, false, false, .none, nil, nil) = try decoder.decode(SkydiveRequest.self, from: prepare),
-            case .start(_, _, false, false, false, .none, nil, nil, nil, nil, nil) = try decoder.decode(
+            case .start(_, _, false, false, false, .none, nil, nil, nil, nil) = try decoder.decode(
                 SkydiveRequest.self, from: start)
         else { return XCTFail("Default effort must be none, without any implicit screenshot sharing.") }
         let unknown = Data(#"{"prepare":{"_0":"\#(id)","effort":"unknown"}}"#.utf8)
@@ -612,7 +678,7 @@ final class SkydiveContractTests: XCTestCase {
         let requests: [SkydiveRequest] = [
             .prepare(session), .start(session),
             .prepare(session, effort: .high, model: "another-model", fast: false),
-            .start(session, screenshots: true, codexVision: true, codexObserver: true, effort: .xhigh),
+            .start(session, screenshots: true, codexVision: true, windowLabels: true, effort: .xhigh),
             .vision(session, screenshots: true), .vision(session, screenshots: false),
             .context(session, epoch: 0, value: .init(id: turn, app: "Example", focus: "textfield", controls: ["File"])),
             .audio(session, epoch: 0, pcm: Data([1, 4, 7, 8])), .cancel(session, epoch: 1),

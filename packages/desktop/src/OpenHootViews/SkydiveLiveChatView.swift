@@ -75,7 +75,7 @@ struct SkydiveConversationRows: View {
             if !work || result.last?.isWork != true || result.last?.first.commandID != command {
                 var earlierRequest: SkydiveLiveChat.Entry?
                 if let command, command != latestCommand,
-                    work || (entry.kind == .assistant && entry.state != .noResult)
+                    work || entry.kind == .reflection || (entry.kind == .assistant && entry.state != .noResult)
                 {
                     earlierRequest = requests[command]
                 }
@@ -124,14 +124,20 @@ struct SkydiveParallelWork: View {
     var body: some View {
         let earlier = Set(entries.filter { $0.state != .running }.dropLast(2).map(\.id))
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(L10n.text("并行", "Parallel")).font(.caption.weight(.medium))
+            Text(L10n.text("后台分析", "Background")).font(.caption.weight(.medium))
                 .textSelection(.enabled).foregroundStyle(MainTheme.accent)
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(MainTheme.accentSoft, in: RoundedRectangle(cornerRadius: 5)).fixedSize()
+                .help(
+                    L10n.text(
+                        "工具名表示分析对象。实际操作单独列出。", "Tool names identify what was analyzed. Actions are listed separately."))
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(expanded ? entries : entries.filter { !earlier.contains($0.id) }) { entry in
                     if let detail = entry.detail, !detail.isEmpty {
-                        let description = Text(verbatim: detail).textSelection(.enabled).help(detail)
+                        let context =
+                            SkydiveAction.isDesktopTool(detail)
+                            ? L10n.text("相关工具 · \(detail)", "Related tool · \(detail)") : detail
+                        let description = Text(verbatim: context).textSelection(.enabled).help(context)
                         ViewThatFits(in: .horizontal) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 stepTitle(entry)
@@ -262,6 +268,8 @@ private struct ConversationMessage: View {
                     entry.state == .noResult ? MainTheme.soft : MainTheme.accentSoft,
                     in: RoundedRectangle(cornerRadius: 16))
             }
+        } else if entry.kind == .reflection {
+            SkydiveEvidenceCheck(entry: entry)
         } else if entry.kind == .notice {
             notice(entry.text, symbol: entry.state == .observed ? "waveform" : "stop.circle").font(.system(size: 13))
         } else if entry.state == .noResult {
@@ -295,6 +303,52 @@ private struct ConversationMessage: View {
     }
 }
 
+/// A public question and finding, separate from the assistant's final answer.
+struct SkydiveEvidenceCheck: View {
+    let entry: SkydiveLiveChat.Entry
+    var showEvidence = false
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Label(
+                    showEvidence ? L10n.text("问题", "Question") : L10n.text("证据问答", "Evidence check"),
+                    systemImage: "questionmark.bubble"
+                )
+                .foregroundStyle(MainTheme.accent)
+                if let frame = entry.status { Text(verbatim: frame).monospacedDigit() }
+                Spacer(minLength: 4)
+                if !showEvidence, entry.outputSummary != nil {
+                    Button {
+                        expanded.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(L10n.text("依据", "Evidence"))
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("skydive.chat.evidence.\(entry.id)")
+                }
+            }
+            .font(.caption.weight(.medium)).foregroundStyle(MainTheme.muted)
+            Text(verbatim: entry.text).fontWeight(.medium)
+            if let answer = entry.detail { Text(verbatim: answer).foregroundStyle(MainTheme.text) }
+            if showEvidence || expanded, let evidence = entry.outputSummary {
+                Divider().padding(.vertical, 2)
+                Text(L10n.text("判断依据", "Supporting evidence")).font(.caption.weight(.medium))
+                    .foregroundStyle(MainTheme.muted)
+                Text(verbatim: evidence).font(.callout)
+            }
+        }
+        .font(.system(size: 13)).textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 13).padding(.vertical, 10)
+        .background(MainTheme.stage, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
 /// Each run of steps can be inspected independently, even while later replies stream.
 struct SkydiveConversationSteps: View {
     let steps: [SkydiveLiveChat.Entry]
@@ -316,7 +370,7 @@ struct SkydiveConversationSteps: View {
 
     private var observedOnly: Bool {
         let activities = steps.compactMap(\.activity)
-        return !activities.isEmpty && activities.allSatisfy { $0 == .observation }
+        return !activities.isEmpty && activities.allSatisfy { $0 == .observation || $0 == .frame }
     }
 
     func summary(_ state: SkydiveLiveChat.Entry.State) -> String {
@@ -437,8 +491,9 @@ struct SkydiveToolDetails: View {
                     .padding(20)
             }
         }
-        .frame(width: 540, height: 420)
+        .frame(width: 590, height: 490)
         .background(MainTheme.panel).foregroundStyle(MainTheme.text)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("skydive.chat.arguments.detail")
     }
 }
@@ -454,49 +509,30 @@ struct SkydiveToolReceipt: View {
         }
     }
 
-    @ViewBuilder
-    private func section(_ title: String, value: String?, placeholder: String, copyTitle: String, id: String)
-        -> some View
-    {
-        HStack {
-            Text(verbatim: title).font(.headline)
-            Spacer()
-            if let value {
-                CopyTextButton(text: value, title: copyTitle)
-                    .accessibilityIdentifier("skydive.chat.\(id).copy")
-            }
-        }
-        if let value {
-            Text(verbatim: value).font(.system(size: 12.5, design: .monospaced))
-                .lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityIdentifier("skydive.chat.\(id).text")
-        } else {
-            Text(verbatim: placeholder).foregroundStyle(MainTheme.muted).textSelection(.enabled)
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 18) {
             let preview = entry.outputPreview
             let output = preview ?? entry.outputSummary
-            if let diagnostic = entry.diagnostic, output != nil {
-                Text(verbatim: diagnostic).foregroundStyle(color(entry.state))
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if let diagnostic = entry.diagnostic, output != nil, diagnostic != output {
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    icon(entry.state)
+                    Text(verbatim: diagnostic).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                .foregroundStyle(color(entry.state))
+                .background(color(entry.state).opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
             }
-            section(
-                preview == nil ? L10n.text("返回摘要", "Result summary") : L10n.text("返回内容", "Output preview"),
-                value: output ?? entry.diagnostic, placeholder: missingOutput,
-                copyTitle: L10n.text("复制结果", "Copy output"), id: "output")
-            Divider()
-            section(
-                L10n.text("调用参数", "Arguments"), value: entry.arguments,
+            SkydiveReceiptSection(
+                title: preview == nil ? L10n.text("返回摘要", "Result summary") : L10n.text("返回内容", "Output preview"),
+                value: output ?? entry.diagnostic, note: preview == nil ? nil : entry.outputSummary,
+                placeholder: missingOutput, copyTitle: L10n.text("复制结果", "Copy output"), id: "output")
+            SkydiveReceiptSection(
+                title: L10n.text("调用参数", "Arguments"), value: entry.arguments,
                 placeholder: L10n.text("这一步没有记录参数。", "No arguments were recorded for this step."),
                 copyTitle: L10n.text("复制参数", "Copy arguments"), id: "arguments")
             if let points = entry.requestedScreenPoints {
-                section(
-                    L10n.text("请求点击的屏幕坐标", "Requested clicks in screen points"),
+                SkydiveReceiptSection(
+                    title: L10n.text("请求点击的屏幕坐标", "Requested clicks in screen points"),
                     value: points, placeholder: "", copyTitle: L10n.text("复制坐标", "Copy coordinates"),
                     id: "screenPoints")
                 Text(

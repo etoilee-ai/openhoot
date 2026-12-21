@@ -490,6 +490,68 @@ struct SkydiveLiveChatTests {
         return (node.accessibilityChildren?() ?? []).contains { shows(text, in: $0 as AnyObject) }
     }
 
+    @Test func publicChecksKeepTheirEvidenceSeparateFromRepliesInLiveChatAndHistory() async throws {
+        let session = SkydivePresentation()
+        let chat = session.chat
+        chat.startArchive()
+        session.phase = .understanding
+        chat.commandID = UUID()
+        session.transcribed("Export the document")
+        session.associateSpeech("Export the document")
+        let question = "Is export available?"
+        let answer = "Yes, in the File menu."
+        let evidence = "Export is enabled."
+        chat.reflection(question: question, answer: answer, evidence: evidence, milliseconds: 60, frame: 4)
+        let row = try #require(chat.entries.last)
+        #expect(row.kind == .reflection)
+        let (window, host) = offscreenChat(session)
+        defer { window.contentView = nil }
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
+            shows(question, in: host) && shows(answer, in: host)
+        }
+        #expect(shows(question, in: host) && shows(answer, in: host))
+        #expect(shows(L10n.text("画面 #4", "Frame #4"), in: host))
+        #expect(!shows(evidence, in: host))
+        // Offscreen scroll views can expose selectable text but virtualize the
+        // buttons. Exercise the same disclosure outside the scroll view.
+        let card = NSHostingView(
+            rootView: SkydiveEvidenceCheck(entry: row).environment(\.accessibilityEnabled, true))
+        window.contentView = card
+        let id = "skydive.chat.evidence.\(row.id)"
+        try await waitForLayout(in: card, timeout: .milliseconds(200)) {
+            accessibilityNode(id, in: card) != nil
+        }
+        let button = try #require(accessibilityNode(id, in: card))
+        try #require(button.accessibilityPerformPress?() == true)
+        try await waitForLayout(in: card, timeout: .milliseconds(200)) { shows(evidence, in: card) }
+        #expect(shows(evidence, in: card))
+        chat.reply("Exported.")
+        let rows = chat.finishArchive()
+        #expect(rows.map(\.kind) == ["user", "reflection", "assistant"])
+        let saved = try #require(rows.first { $0.id == row.id })
+        let restored = SkydiveLiveChat.Entry(record: saved)
+        #expect(restored.text == question && restored.detail == answer && restored.outputSummary == evidence)
+        #expect(restored.milliseconds == 60 && restored.status == row.status && restored.diagnostic == nil)
+        #expect(!window.isVisible)
+    }
+
+    @Test func checksDiscardMissingOrUnsafeFieldsAndNeverGuessAFrame() {
+        let chat = SkydiveLiveChat()
+        func check(_ evidence: String) {
+            chat.reflection(question: "Is it active?", answer: "Yes.", evidence: evidence, milliseconds: 20, frame: nil)
+        }
+        check("No active command.")
+        chat.commandID = UUID()
+        check("   ")
+        check("Bearer synthetic-example")
+        check("/Users/sample/file")
+        check("A line\nwith another line")
+        #expect(chat.entries.isEmpty)
+        check("  The control is enabled.  ")
+        #expect(chat.entries.count == 1 && chat.entries.first?.status == nil)
+        #expect(chat.entries.first?.outputSummary == "The control is enabled.")
+    }
+
     @Test func liveProgressDoesNotEnterHistoryAndParallelFailureLeavesMainStepsCollapsed() async throws {
         let session = SkydivePresentation()
         let chat = session.chat
@@ -512,7 +574,7 @@ struct SkydiveLiveChatTests {
         try await waitForLayout(in: host, timeout: .milliseconds(300)) {
             shows(running, in: host) && shows("Checking the selected item", in: host)
         }
-        #expect(shows(L10n.text("并行", "Parallel"), in: host))
+        #expect(shows(L10n.text("后台分析", "Background"), in: host))
         chat.parallel(.init(id: review, kind: .review, state: .failed, detail: "unknown", milliseconds: 72))
         session.responding("Checked")
         try await waitForLayout(in: host, timeout: .milliseconds(300)) {
@@ -537,6 +599,9 @@ struct SkydiveLiveChatTests {
         session.transcribed("First")
         session.associateSpeech("First")
         session.transcribed("Next")
+        let analysis = UUID()
+        chat.parallel(.init(id: analysis, kind: .recovery, state: .started, detail: "desktop_mouse_click"))
+        chat.parallel(.init(id: analysis, kind: .recovery, state: .ready, milliseconds: 40))
         for name in ["Editor", "Viewer", "Browser"] {
             let id = UUID()
             chat.parallel(.init(id: id, kind: .surface, state: .started, detail: name))
@@ -560,6 +625,7 @@ struct SkydiveLiveChatTests {
         let button = try #require(accessibilityNode(more, in: host))
         try #require(button.accessibilityPerformPress?() == true)
         try await waitForLayout(in: host, timeout: .milliseconds(300)) { shows("Editor", in: host) }
+        #expect(shows(L10n.text("相关工具 · desktop_mouse_click", "Related tool · desktop_mouse_click"), in: host))
         #expect(shows("Editor", in: host) && !window.isVisible)
     }
 
@@ -757,6 +823,20 @@ struct SkydiveLiveChatTests {
         #expect(!showsDetail() && !window.isVisible)
     }
 
+    @Test func receiptGroupsKeepStepOrderAndNeverReconstructRedactedArguments() throws {
+        let args =
+            #"{"commands_json":"[{\"command\":\"press\",\"args\":{\"key\":\"secret\"}},{\"command\":\"mouse-click\",\"args\":{\"xy\":[10,20]}}]","stop_on_error":true}"#
+        let input = try #require(SkydiveToolArguments.preview(Data(args.utf8)))
+        let groups = try #require(SkydiveReceiptFields(input)?.groups)
+        #expect(groups.compactMap(\.title) == ["#1  press", "#2  mouse-click"])
+        #expect(groups.map { $0.fields.map(\.value) } == [["true"], ["[redacted]"], ["[10,20]"]])
+        let output = #"{"results":[[0,"press","delivered_verified"],[1,"mouse-click","not_delivered","STALE_REF"]]}"#
+        let results = try #require(SkydiveReceiptFields(output)?.groups)
+        #expect(results.compactMap(\.title) == groups.compactMap(\.title))
+        #expect(results.last?.fields.map(\.value) == ["not_delivered", "STALE_REF"])
+        #expect(SkydiveReceiptFields("truncated …") == nil)
+    }
+
     @Test(arguments: [false, true])
     func toolDetailsFollowTheSelectedCallAndKeepItsFailureReason(hasArguments: Bool) async throws {
         let chat = SkydiveLiveChat()
@@ -786,13 +866,16 @@ struct SkydiveLiveChatTests {
         // Host the real sheet content offscreen. Opening an AppKit sheet would order a window on screen.
         let details = NSHostingView(
             rootView: SkydiveToolDetails(entry: entry).environment(\.accessibilityEnabled, true))
-        window.setContentSize(.init(width: 540, height: 420))
+        window.setContentSize(.init(width: 590, height: 490))
         window.contentView = details
         let missing = L10n.text("这一步没有记录参数。", "No arguments were recorded for this step.")
         let running = L10n.text("进行中", "Running")
         let waiting = L10n.text("等待工具返回…", "Waiting for the tool…")
         try await waitForLayout(in: details, timeout: .milliseconds(200)) { shows(running, in: details) }
-        #expect(shows("desktop_click", in: details) && shows(hasArguments ? args : missing, in: details))
+        #expect(shows("desktop_click", in: details) && shows(hasArguments ? "ref_id" : missing, in: details))
+        if hasArguments {
+            #expect(shows("e3", in: details))
+        }
         #expect(shows(waiting, in: details))
         chat.end(
             id, status: "Failed", state: .failed, diagnostic: "Control changed", milliseconds: 21,
@@ -800,7 +883,22 @@ struct SkydiveLiveChatTests {
         try await waitForLayout(in: details, timeout: .milliseconds(200)) { shows("Control changed", in: details) }
         #expect(shows("Failed", in: details) && shows("21 ms", in: details))
         #expect(shows("STALE_REF", in: details) && !shows(waiting, in: details))
-        #expect(shows(hasArguments ? args : missing, in: details) && !shows("Other failure", in: details))
+        #expect(shows(hasArguments ? "e3" : missing, in: details) && !shows("Other failure", in: details))
+        // SwiftUI virtualizes controls in an offscreen scroll view. Exercise the
+        // reusable receipt directly at its smallest width as well.
+        if hasArguments {
+            let receipt = NSHostingView(
+                rootView: SkydiveToolReceipt(entry: entry).frame(width: 460).environment(\.accessibilityEnabled, true))
+            window.contentView = receipt
+            let sourceID = "skydive.chat.arguments.source"
+            try await waitForLayout(in: receipt, timeout: .milliseconds(200)) {
+                accessibilityNode(sourceID, in: receipt) != nil
+            }
+            let source = try #require(accessibilityNode(sourceID, in: receipt))
+            try #require(source.accessibilityPerformPress?() == true)
+            try await waitForLayout(in: receipt, timeout: .milliseconds(200)) { shows(args, in: receipt) }
+            #expect(shows(args, in: receipt))
+        }
         #expect(!window.isVisible)
     }
 

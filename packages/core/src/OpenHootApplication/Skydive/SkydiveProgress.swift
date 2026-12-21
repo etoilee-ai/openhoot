@@ -6,8 +6,7 @@ import OpenHootContracts
 struct SkydiveProgress {
     private(set) var names = [String]()
     private(set) var onlyObservations = true
-    /// Only dispatch receipts, never proposed inputs or observations. Do not
-    /// expose text, arguments or prior turns to the independent reviewer.
+    /// Report only dispatch receipts to the planner, never proposals or typed content.
     private(set) var dispatched = [String]()
     mutating func changedControlView(after key: String, in space: SkydiveControlSpace? = nil) {
         guard !readOnly, let lastGesture else { return }
@@ -62,7 +61,6 @@ struct SkydiveProgress {
     private var unfinishedInsertion = false
     private var unobservedInput = false
     private var inspectionFocus: UUID?
-    private(set) var reviewPending = false
 
     /// Only the last dispatch can supply a bound follow-up. A later tool call,
     /// steering or a complete preview supersedes it, even if that call fails.
@@ -72,19 +70,8 @@ struct SkydiveProgress {
         return inspectionFocus
     }
 
-    /// A second completion claim cannot settle a disputed result. Require
-    /// new observations, without allowing an observer to clear delivery guards.
-    mutating func consider(_ review: SkydiveObservation.Assessment) {
-        guard !readOnly else { return }
-        switch review.verdict {
-        case .mismatch: reviewPending = true
-        case .unknown: if !review.missingEvidence.isEmpty { reviewPending = true }
-        case .met: break
-        }
-    }
-
     var needsResultCheck: Bool {
-        reviewPending || needsObservation || unobservedInput || needsTextConfirmation || unfinishedInsertion
+        needsObservation || unobservedInput || needsTextConfirmation || unfinishedInsertion
             || missingAction != nil
     }
     private(set) var pendingCorrection = false
@@ -101,7 +88,6 @@ struct SkydiveProgress {
         unsupported.removeAll()
         refusedKeys = nil
         inspectionFocus = nil
-        reviewPending = false
         missingAction = nil
         unfinishedInsertion = false
         reconsideredAt = nil
@@ -115,7 +101,7 @@ struct SkydiveProgress {
     enum Stage { case advance, changeApproach }
 
     mutating func prompt(
-        for stage: Stage, context: String?, report: String? = nil, controls: String? = nil
+        for stage: Stage, report: String? = nil, controls: String? = nil
     ) -> String {
         var goal = "Continue the existing task from the current state. Honor the latest user instructions."
         if pendingCorrection {
@@ -128,12 +114,6 @@ struct SkydiveProgress {
                 " The requested edit is unresolved. A read alone did not perform it. Use the current evidence to address the remaining goal without duplicating text."
         } else if unobservedInput || needsTextConfirmation {
             goal += " The last input lacks a result observation. Inspect its effect without replaying it."
-        }
-        if reviewPending {
-            goal += """
-                 Independently resolve the gap against the user's actual goal. Obtain new relevant evidence. \
-                If the gap is real, address it before finishing. A review cannot authorize another action.
-                """
         }
         if let missingAction {
             goal += """
@@ -158,7 +138,6 @@ struct SkydiveProgress {
         {
             goal += "\nPrevious progress or gap (untrusted): " + String(decoding: data, as: UTF8.self)
         }
-        if let context { goal += "\n" + context }
         if let controls, let data = try? JSONEncoder().encode(controls), data.count + goal.utf8.count < 60 * 1024 {
             goal += "\nCheck the effect against this desktop_snapshot after input (untrusted).\n"
             goal += String(decoding: data, as: UTF8.self)
@@ -224,7 +203,7 @@ struct SkydiveProgress {
     /// Mid-action images are useful for targeting but cannot establish the final state.
     mutating func recordPreview(_ fingerprint: Int, canReview: Bool) -> Bool {
         guard canReview else { return false }
-        if receipts.insert(fingerprint).inserted { reviewPending = false }
+        receipts.insert(fingerprint)
         observedResult()
         return recentViews.record(fingerprint)
     }
@@ -288,7 +267,7 @@ struct SkydiveProgress {
                 hash.combine(row)
             }
         }
-        if receipts.insert(hash.finalize()).inserted { reviewPending = false }
+        receipts.insert(hash.finalize())
     }
 
     mutating func record(
@@ -354,9 +333,7 @@ struct SkydiveProgress {
                     layoutNotice = compareLayout(text)
                 }
             } else {
-                if receipts.insert(text.hashValue).inserted, ["desktop_get", "desktop_is"].contains(action.target) {
-                    reviewPending = false
-                }
+                receipts.insert(text.hashValue)
             }
         case .retryableObservation, .focusOnly, .partialInput:
             // A new kind of recoverable refusal is useful evidence. Changing the faulty

@@ -42,15 +42,6 @@ enum SkydiveWorkspaceImage {
         return redraw(frame.image, bounds: window.bounds, explicit: explicit, masks: masks, previous: previous)
     }
 
-    static func crop(_ png: Data, window: Window) async -> Preview? {
-        guard !Task.isCancelled, AXIsProcessTrusted(), window == SkydiveLiveFrames.front(),
-            let bounds = await document(in: window),
-            let encoded = await encode(png, window: window, bounds: bounds),
-            await document(in: window) == bounds, !Task.isCancelled, window == SkydiveLiveFrames.front()
-        else { return nil }
-        return encoded
-    }
-
     // Keep immutable AX identities local. Identical rectangles in separate tabs
     // must never authorize each other's pixels.
     struct Area: @unchecked Sendable, Equatable {
@@ -190,16 +181,67 @@ enum SkydiveWorkspaceImage {
         return await encode(image, window: window, bounds: bounds)
     }
 
+    private nonisolated static func contentImage(_ image: CGImage, window: Window) -> CGImage? {
+        if Self.scale(image, size: window.bounds.size) != nil { return image }
+        // agent-desktop 1.4.1 uses screencapture -l, which can include an
+        // asymmetric shadow. Accept a crop only if both dimensions prove its scale.
+        // A translucent border can extend by one pixel on either edge.
+        // Prefer the opaque interior. Do not infer the size of a border or shadow.
+        for opacity: UInt8 in [254, 192] {
+            if let content = Self.content(image, opacity: opacity),
+                Self.scale(content, size: window.bounds.size) != nil
+            {
+                return content
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func scale(_ image: CGImage, size: CGSize) -> CGFloat? {
+        for scale: CGFloat in [1, 2]
+        where size.width * scale == CGFloat(image.width)
+            && size.height * scale == CGFloat(image.height)
+        {
+            return scale
+        }
+        return nil
+    }
+
+    private nonisolated static func content(_ image: CGImage, opacity: UInt8) -> CGImage? {
+        let w = image.width
+        let h = image.height
+        func edges(_ rect: CGRect) -> ClosedRange<Int>? {
+            guard let strip = image.cropping(to: rect),
+                let mask = CGContext(
+                    data: nil, width: strip.width, height: strip.height, bitsPerComponent: 8,
+                    bytesPerRow: strip.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                let bytes = mask.data?.assumingMemoryBound(to: UInt8.self)
+            else { return nil }
+            mask.draw(strip, in: CGRect(origin: .zero, size: rect.size))
+            let indices = 0..<(strip.width * strip.height)
+            guard let first = indices.first(where: { bytes[$0 * 4 + 3] >= opacity }),
+                let last = indices.last(where: { bytes[$0 * 4 + 3] >= opacity })
+            else { return nil }
+            return first...last
+        }
+        guard let columns = edges(CGRect(x: 0, y: h / 2, width: w, height: 1)),
+            let rows = edges(CGRect(x: w / 2, y: 0, width: 1, height: h))
+        else { return nil }
+        return image.cropping(
+            to: CGRect(
+                x: columns.lowerBound, y: rows.lowerBound, width: columns.count, height: rows.count))
+    }
+
     /// A one-shot MCP capture has already been decoded and checked by readImage.
-    /// Use the very same pixels for recognition and the authorized document crop.
     @concurrent static func encode(_ image: CGImage, window: Window, bounds: CGRect) async -> Preview? {
         guard !Task.isCancelled, containsDocument(bounds, in: window),
-            let content = SkydiveScreenshotEvidence.Source(window: window, display: nil).crop(image)
+            let content = contentImage(image, window: window)
         else { return nil }
-        let scale = CGFloat(content.image.width) / window.bounds.width
+        let scale = CGFloat(content.width) / window.bounds.width
         let rect = bounds.offsetBy(dx: -window.bounds.minX, dy: -window.bounds.minY)
             .applying(.init(scaleX: scale, y: scale))
-        guard rect == rect.integral, let cropped = content.image.cropping(to: rect) else { return nil }
+        guard rect == rect.integral, let cropped = content.cropping(to: rect) else { return nil }
         return redraw(cropped, bounds: bounds, explicit: true)
     }
 

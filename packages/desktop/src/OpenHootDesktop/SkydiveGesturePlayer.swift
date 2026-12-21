@@ -143,6 +143,7 @@ enum SkydiveGesturePlayer {
         cursor = driver.origin
         var started = 0
         var completed = 0
+        var dragging = false
         func send(_ type: CGEventType, position: (ContinuousClock.Instant) -> CGPoint) async throws {
             guard !Task.isCancelled, driver.now() < deadline, await driver.ready(type)
             else { throw CancellationError() }
@@ -150,9 +151,16 @@ enum SkydiveGesturePlayer {
             let point = position(now)
             guard !Task.isCancelled, now < deadline, valid(), driver.post(type, point)
             else { throw CancellationError() }
-            if type == .leftMouseDown { started += 1 }
             cursor = point
-            if type != .leftMouseDown { pointer?(.init(.move, at: point)) }
+            if type == .leftMouseDown {
+                started += 1
+                dragging = false
+                pointer?(.init(.mouse, mouse: .down(.left)))
+            } else {
+                let firstMotion = type == .leftMouseDragged && !dragging
+                if firstMotion { dragging = true }
+                pointer?(.init(.move, at: point, mouse: firstMotion ? .dragging(.left) : nil))
+            }
         }
 
         // Schedule against the motion's start to avoid adding dispatch time to every
@@ -192,7 +200,10 @@ enum SkydiveGesturePlayer {
                 try await move(to: path[0], duration: approach, held: false)
                 offset += approach
                 try await send(.leftMouseDown) { _ in path[0] }
-                defer { driver.release(cursor) }
+                defer {
+                    driver.release(cursor)
+                    pointer?(.init(.mouse, mouse: .up(.left)))
+                }
                 for vertex in path.dropFirst() {
                     let seconds = timing.travel * scale * (distance(cursor, vertex) / timing.length)
                     try await move(to: vertex, duration: seconds, held: true)

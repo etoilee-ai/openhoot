@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 import Testing
 
 @testable import OpenHootDesktop
@@ -209,6 +210,127 @@ struct SkydivePointerOverlayTests {
         #expect(keyboard.feedback.held == ["→"])
         keyboard.hide()
         #expect(keyboard.feedback.held.isEmpty && keyboard.feedback.tap == nil)
+    }
+
+    @Test func mouseDownIsReadableBeforeQuickReleaseAndRealHoldsSurviveOtherInput() throws {
+        var mouse = SkydiveMouseFeedback()
+        mouse.update(.down(.left), at: 0)
+        mouse.update(.up(.left), at: 0.012)
+        #expect(mouse.badges.first?.phase == .down)
+        let reveal = try #require(mouse.deadline)
+        #expect(reveal >= 0.25)
+        mouse.advance(to: reveal)
+        #expect(mouse.badges.first?.phase == .up)
+        mouse.update(.down(.right), at: 1)
+        mouse.update(.wheel(dx: 0, dy: -1), at: 1.4)
+        #expect(mouse.badges.map(\.phase) == [.up, .held, .wheel("↑")])
+        mouse.advance(to: 10)
+        #expect(mouse.badges.map(\.id) == [.right])
+        #expect(mouse.deadline == nil)
+        mouse.update(.up(.right), at: 11)
+        #expect(mouse.badges.first?.phase == .up)
+        mouse.advance(to: 13)
+        #expect(mouse.badges.isEmpty)
+    }
+
+    @Test func aNativeDragStaysHeldUntilReleaseWithoutShowingASecondPress() {
+        var mouse = SkydiveMouseFeedback()
+        mouse.update(.down(.left), at: 0)
+        mouse.update(.dragging(.left), at: 0.15)
+        mouse.advance(to: 2)
+        #expect(mouse.badges.first?.phase == .held && mouse.badges.first?.drag == true)
+        mouse.update(.up(.left), at: 3)
+        #expect(mouse.badges.first?.phase == .up && mouse.badges.first?.drag == true)
+        mouse.advance(to: 5)
+        #expect(mouse.badges.isEmpty)
+    }
+
+    @Test func completedGesturesKeepTheButtonAndCountAndScrollPreservesDirection() {
+        var mouse = SkydiveMouseFeedback()
+        mouse.update(.click(.middle, 2), at: 0)
+        mouse.update(.drag(.left), at: 0.01)
+        #expect(mouse.badges.map(\.phase) == [.down, .down])
+        mouse.advance(to: 0.5)
+        #expect(mouse.badges.map(\.phase) == [.up, .up])
+        #expect(mouse.badges.map(\.id) == [.middle, .left])
+        #expect(mouse.badges.first?.count == 2 && mouse.badges.last?.drag == true)
+        mouse.advance(to: 2.1)
+        for (dx, dy, symbol) in [(1, 0, "→"), (-2, 1, "↙"), (0, 3, "↓"), (Int.min, 0, "←"), (0, 0, "")] {
+            var mouse = SkydiveMouseFeedback()
+            mouse.update(.wheel(dx: dx, dy: dy), at: 3)
+            #expect(mouse.badges.map(\.phase) == [.wheel(symbol)])
+        }
+    }
+
+    @Test func mouseAndKeyboardCoexistAndCancelBeforeRendering() {
+        let overlay = SkydiveKeyOverlay()
+        overlay.show(.init(.key, keys: ["up"], held: true))
+        overlay.show(.init(.mouse, mouse: .down(.right)))
+        overlay.show(.init(.key, keys: ["escape"]))
+        let revision = overlay.feedback.revision
+        overlay.show(.init(.scroll, mouse: .wheel(dx: 1, dy: 1)))
+        #expect(overlay.feedback.revision == revision)
+        #expect(overlay.feedback.held == ["↑"] && overlay.feedback.tap == ["Esc"])
+        #expect(overlay.mouse.badges.map(\.id) == [.right, nil])
+        overlay.hide()
+        #expect(!overlay.feedback.visible && overlay.mouse.badges.isEmpty)
+    }
+
+    @Test func rapidBatchInputsKeepCountsAndRecentWheelChanges() {
+        var mouse = SkydiveMouseFeedback()
+        mouse.update(.click(.left, 1), at: 0)
+        mouse.update(.click(.left, 1), at: 0.01)
+        mouse.update(.wheel(dx: 0, dy: -1), at: 0.01)
+        mouse.update(.wheel(dx: 0, dy: 3), at: 0.02)
+        #expect(mouse.badges.first?.count == 2)
+        #expect(mouse.badges.last?.phase == .wheel("↑↓"))
+        mouse.update(.down(.left), at: 0.03)
+        mouse.update(.up(.left), at: 0.05)
+        mouse.update(.click(.left, 1), at: 0.05)
+        #expect(mouse.badges.first?.count == 1)
+    }
+
+    @Test func interruptionClearsOnlyUnfinishedHolds() {
+        let overlay = SkydiveKeyOverlay()
+        defer { overlay.hide() }
+        overlay.show(.init(.mouse, mouse: .down(.left)))
+        #expect(overlay.hasPendingHold)
+        overlay.show(.init(.mouse, mouse: .up(.left)))
+        #expect(!overlay.hasPendingHold)
+        overlay.show(.init(.mouse, mouse: .click(.right, 2)))
+        #expect(!overlay.hasPendingHold)
+        overlay.show(.init(.key, keys: ["right"], held: true))
+        #expect(overlay.hasPendingHold)
+    }
+
+    @Test func renderCombinedInputFeedbackOffscreen() throws {
+        var keys = SkydiveKeyFeedback()
+        keys.update(.init(.key, keys: ["right"], held: true))
+        var mouse = SkydiveMouseFeedback()
+        mouse.update(.click(.left, 2), at: 0)
+        let down = mouse
+        mouse.advance(to: 0.5)
+        let up = mouse
+        mouse.update(.down(.right), at: 3)
+        mouse.update(.wheel(dx: 0, dy: 1), at: 3.5)
+        let held = mouse
+        keys.update(.init(.key, keys: ["shift+cmd+t"]))
+        mouse.update(.click(.middle, 1), at: 3.6)
+        let view = VStack(spacing: 6) {
+            SkydiveKeyStrip(state: .init(), mouse: down)
+            SkydiveKeyStrip(state: .init(), mouse: up)
+            SkydiveKeyStrip(state: keys, mouse: held)
+            SkydiveKeyStrip(state: keys, mouse: mouse).frame(width: 410)
+        }.frame(width: 560).padding(12).background(Color(white: 0.91))
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 584, height: 416),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        try renderPreview("skydive-input-feedback", in: host)
+        #expect(!window.isVisible)
     }
 
     @Test func panelIsClickThroughAndOnlyAnimatesKnownClicks() throws {

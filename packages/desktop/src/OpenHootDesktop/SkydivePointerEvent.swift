@@ -4,7 +4,19 @@ import OpenHootContracts
 
 /// Coordinates are global Quartz points, measured from the top left of the main display.
 package struct SkydivePointerEvent: Sendable {
-    package enum Kind: Sendable { case move, click, typing, scroll, key, working, success, failure, hidden }
+    package enum Kind: Sendable { case move, click, typing, scroll, key, mouse, working, success, failure, hidden }
+    package enum Button: String, Sendable, Equatable { case left, right, middle }
+    package enum Mouse: Sendable, Equatable {
+        case down(Button)
+        case up(Button)
+        case click(Button, Int)
+        case dragging(Button)
+        case drag(Button)
+        /// Screen direction, positive towards the right and bottom. Zero on both axes means direction unknown.
+        case wheel(dx: Int, dy: Int)
+    }
+
+    package let mouse: Mouse?
     package let kind: Kind
     package let point: CGPoint?
     package let clickCount: Int
@@ -13,14 +25,67 @@ package struct SkydivePointerEvent: Sendable {
     package let held: Bool
 
     package init(
-        _ kind: Kind, at point: CGPoint? = nil, clickCount: Int = 1, keys: [String] = [], held: Bool = false
+        _ kind: Kind, at point: CGPoint? = nil, clickCount: Int = 1, keys: [String] = [], held: Bool = false,
+        mouse: Mouse? = nil
     ) {
+        self.mouse = mouse
         self.kind = kind
         self.point = point
         self.clickCount = kind == .click ? min(3, max(1, clickCount)) : 1
         let caps = kind == .key ? Self.keycaps(keys, held: held) : []
         self.keys = caps
         self.held = kind == .key && held && (keys.isEmpty || !caps.isEmpty)
+    }
+
+    package var endsHold: Bool {
+        if case .up = mouse { return true }
+        return held && keys.isEmpty
+    }
+
+    /// Sanitize a requested input. Only publish it when its matching delivery arrives.
+    static func feedback(for name: String, fields: [String: Any]) -> Self? {
+        let input: Mouse
+        switch name {
+        case "desktop_press", "desktop_key_down", "desktop_key_up":
+            guard let key = fields[name == "desktop_press" ? "combo" : "key"] as? String else { return nil }
+            return .init(.key, keys: [key])
+        case "desktop_click": input = .click(.left, 1)
+        case "desktop_double_click": input = .click(.left, 2)
+        case "desktop_triple_click": input = .click(.left, 3)
+        case "desktop_right_click": input = .click(.right, 1)
+        case "desktop_mouse_click", "desktop_mouse_down", "desktop_mouse_up":
+            guard let raw = (fields["button"] ?? "left") as? String, let button = Button(rawValue: raw) else {
+                return nil
+            }
+            if name == "desktop_mouse_down" {
+                input = .down(button)
+            } else if name == "desktop_mouse_up" {
+                input = .up(button)
+            } else {
+                guard let count = SkydiveNativePointer.integer(fields["count"] ?? 1), (1...100).contains(count)
+                else { return nil }
+                input = .click(button, count)
+            }
+        case "desktop_drag": input = .drag(.left)
+        case "desktop_mouse_wheel":
+            guard let dx = SkydiveNativePointer.lines(fields["dx"] ?? 0),
+                let dy = SkydiveNativePointer.lines(fields["dy"] ?? (fields["dx"] == nil ? -3 : 0)),
+                dx != 0 || dy != 0
+            else { return nil }
+            input = .wheel(dx: Int(dx), dy: -Int(dy))
+        case "desktop_scroll":
+            guard let amount = SkydiveNativePointer.integer(fields["amount"] ?? 3), amount > 0 else { return nil }
+            switch (fields["direction"] ?? "down") as? String {
+            case "up": input = .wheel(dx: 0, dy: -amount)
+            case "down": input = .wheel(dx: 0, dy: amount)
+            case "left": input = .wheel(dx: -amount, dy: 0)
+            case "right": input = .wheel(dx: amount, dy: 0)
+            default: return nil
+            }
+        case "desktop_scroll_to": input = .wheel(dx: 0, dy: 0)
+        default: return nil
+        }
+        return .init(.mouse, mouse: input)
     }
 
     private static let symbols = [
@@ -80,8 +145,8 @@ final class SkydivePointerTargets {
     private var points = [String: CGPoint]()
     private(set) var observation: Task<Void, Never>?
     private var inFlight = false
-    private var pending: (kind: SkydivePointerEvent.Kind, ref: String, clicks: Int)?
-    private var pendingKey: (tool: String, event: SkydivePointerEvent)?
+    private var pending: (kind: SkydivePointerEvent.Kind, ref: String)?
+    private var pendingFeedback: (tool: String, event: SkydivePointerEvent, point: CGPoint?)?
     private var destination: CGPoint?
 
     private func clearObservation() {
@@ -96,7 +161,7 @@ final class SkydivePointerTargets {
         points = targets
         windows.removeAll()
         inFlight = false
-        pendingKey = nil
+        pendingFeedback = nil
         destination = nil
     }
 
@@ -107,53 +172,49 @@ final class SkydivePointerTargets {
     }
 
     /// Called when the serialized MCP request starts, after queueing and before writing to stdin.
-    func begin(_ name: String?, arguments: Data) {
-        pendingKey = nil
+    func begin(_ name: String?, arguments: Data, headed: Bool = true) {
+        pendingFeedback = nil
         guard let name, let onPointer else { return }
-        // Keep only sanitized keycaps until this request has a delivery receipt.
-        // The native cursor replaces only the mouse overlay.
-        if name == "desktop_press" || name == "desktop_key_down" || name == "desktop_key_up" {
-            let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
-            let combo = fields?[name == "desktop_press" ? "combo" : "key"] as? String
-            pendingKey = (name, .init(.key, keys: combo.map { [$0] } ?? []))
-            return
-        }
-        guard !nativePointerVisible else { return }
-        switch name {
-        case "desktop_snapshot", "desktop_find":
-            clearObservation()
-        case "desktop_list_windows", "desktop_resize_window", "desktop_move_window", "desktop_minimize",
-            "desktop_maximize", "desktop_restore", "desktop_close_app":
-            reset()
-        default: break
-        }
-        inFlight = true
         let kind: SkydivePointerEvent.Kind
         switch name {
+        case "desktop_press", "desktop_key_down", "desktop_key_up":
+            kind = .key
         case "desktop_click", "desktop_double_click", "desktop_triple_click", "desktop_right_click",
             "desktop_mouse_down", "desktop_mouse_click", "desktop_select", "desktop_check", "desktop_uncheck",
-            "desktop_toggle", "desktop_expand", "desktop_collapse":
-            kind = .click
+            "desktop_toggle", "desktop_expand", "desktop_collapse", "desktop_scroll", "desktop_scroll_to",
+            "desktop_mouse_wheel", "desktop_hover", "desktop_mouse_move", "desktop_mouse_up", "desktop_focus",
+            "desktop_drag":
+            // Approach immediately. A click ripple or wheel flash needs a receipt.
+            kind = .move
         case "desktop_type", "desktop_set_value", "desktop_clear": kind = .typing
-        case "desktop_scroll", "desktop_scroll_to", "desktop_mouse_wheel": kind = .scroll
-        case "desktop_hover", "desktop_mouse_move", "desktop_mouse_up", "desktop_focus", "desktop_drag": kind = .move
         default:
+            guard !nativePointerVisible else { return }
+            switch name {
+            case "desktop_snapshot", "desktop_find": clearObservation()
+            case "desktop_list_windows", "desktop_resize_window", "desktop_move_window", "desktop_minimize",
+                "desktop_maximize", "desktop_restore", "desktop_close_app":
+                reset()
+            default: break
+            }
+            inFlight = true
             onPointer(.init(.working))
             return
         }
-        let args = (try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]) ?? [:]
-        let clicks: Int =
-            switch name {
-            case "desktop_double_click": 2
-            case "desktop_triple_click": 3
-            case "desktop_mouse_click": args["count"] as? Int ?? 1
-            default: 1
-            }
+        let fields = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
+        // A semantic AX activation can still indicate its target, but never
+        // implies a physical left-button press.
+        if headed, let fields, let event = SkydivePointerEvent.feedback(for: name, fields: fields) {
+            pendingFeedback = (name, event, nil)
+        }
+        // A native cursor replaces the virtual pointer, never the input strip.
+        guard !nativePointerVisible, kind != .key else { return }
+        inFlight = true
+        let args = fields ?? [:]
         let ref = args[name == "desktop_drag" ? "from" : "ref_id"] as? String
         let point: CGPoint?
         if let ref {
             point = points[ref]
-            if point == nil, observation != nil { pending = (kind, ref, clicks) }
+            if point == nil, observation != nil { pending = (kind, ref) }
         } else if let id = args["window_id"] as? String, let xy = PointerGeometry.xy(args["window_xy"]) {
             point = PointerGeometry.absolute(xy, in: windows[id])
         } else if name == "desktop_mouse_wheel" {
@@ -164,20 +225,21 @@ final class SkydivePointerTargets {
         if name == "desktop_drag" {
             destination = (args["to"] as? String).flatMap { points[$0] } ?? PointerGeometry.xy(args["to_xy"])
         }
-        onPointer(.init(kind, at: point, clickCount: clicks))
+        pendingFeedback?.point = point
+        onPointer(.init(kind, at: point))
     }
 
     func finish(_ name: String?, result: Data?, home: URL?) {
-        let key = pendingKey
-        pendingKey = nil
+        let feedback = pendingFeedback
+        pendingFeedback = nil
         defer {
             pending = nil
             inFlight = false
             destination = nil
         }
         guard let name, let result else { return }
-        if let key {
-            guard key.tool == name, !Task.isCancelled,
+        if let feedback {
+            guard feedback.tool == name, !Task.isCancelled || feedback.event.endsHold,
                 let receipt = try? JSONSerialization.jsonObject(with: result) as? [String: Any],
                 let ok = receipt["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue,
                 let command = receipt["command"] as? String,
@@ -187,8 +249,14 @@ final class SkydivePointerTargets {
                 let delivery = disposition["delivery"] as? String,
                 delivery == "delivered_verified" || delivery == "delivered_unverified"
             else { return }
-            onPointer?(key.event)
-            return
+            switch (feedback.point, feedback.event.mouse) {
+            case (let point?, .click(_, let count)):
+                onPointer?(.init(.click, at: point, clickCount: count, mouse: feedback.event.mouse))
+            case (let point?, .wheel):
+                onPointer?(.init(.scroll, at: point, mouse: feedback.event.mouse))
+            default:
+                onPointer?(feedback.event)
+            }
         }
         switch name {
         case "desktop_session_start", "desktop_cursor_overlay_enable", "desktop_session_end",
@@ -235,7 +303,8 @@ final class SkydivePointerTargets {
         observation = nil
         // The action may have started while the lookup was running. Never replay a finished action.
         if let pending, let point = points[pending.ref] {
-            onPointer?(.init(pending.kind, at: point, clickCount: pending.clicks))
+            pendingFeedback?.point = point
+            onPointer?(.init(pending.kind, at: point))
         }
     }
 }
