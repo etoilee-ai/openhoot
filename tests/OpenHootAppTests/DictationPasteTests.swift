@@ -15,16 +15,20 @@ struct DictationPasteTests {
                 browser: true, role: "AXWebArea", enabled: true, privacy: .unknown, editable: true) == .manualCopy)
     }
 
-    @Test func nativeAndBrowserEditorsCanPasteWithoutExposingWritableSelectedText() {
+    @Test func aBrowserTextRoleAloneDoesNotProveEditability() {
         for browser in [true, false] {
             for role in [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"] {
                 #expect(
                     DictationPaste.destination(
-                        browser: browser, role: role, enabled: true, privacy: .standard, editable: false) == .editor)
+                        browser: browser, role: role, enabled: true, privacy: .standard, editable: false)
+                        == (browser ? .manualCopy : .editor))
                 #expect(
                     DictationPaste.destination(
                         browser: browser, role: role, enabled: true, privacy: .sensitive, editable: false)
-                        == .privatePaste)
+                        == (browser ? .manualCopy : .privatePaste))
+                #expect(
+                    DictationPaste.destination(
+                        browser: browser, role: role, enabled: true, privacy: .standard, editable: true) == .editor)
             }
             #expect(
                 DictationPaste.destination(
@@ -59,7 +63,8 @@ struct DictationPasteTests {
         #expect(board.types?.contains(TextPasteboard.concealedType) == true)
     }
 
-    @Test func aSinglePasteUsesCurrentFocusAndRestoresAllClipboardItemsWithoutARead() async {
+    @Test(arguments: [true, false])
+    func aSinglePasteRestoresTheClipboardOnlyAfterConfirmation(accepted: Bool) async {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let first = NSPasteboardItem()
@@ -71,13 +76,20 @@ struct DictationPasteTests {
         var foreground: pid_t = 11
         var delays: [Duration] = []
         var recipients: [pid_t] = []
+        var postedCopy: Int?
         let result = await DictationPaste.send(
             "你好 🌱", board: board, sensitive: false,
             current: { foreground == 22 ? .editor : .manualCopy },
             post: {
                 recipients.append(foreground)
+                postedCopy = board.changeCount
                 #expect(delays == [.milliseconds(60)])
                 return true
+            },
+            confirmed: {
+                #expect(recipients == [22])
+                #expect(board.string(forType: .string) == "你好 🌱")
+                return accepted
             },
             wait: { delay in
                 foreground = 22
@@ -88,8 +100,62 @@ struct DictationPasteTests {
         #expect(delays == [.milliseconds(60), .milliseconds(60)])
         #expect(recipients == [22])
         #expect(result == .pasteSent(concealed: false))
-        #expect(board.pasteboardItems?.compactMap { $0.string(forType: .string) } == ["one", "two"])
-        #expect(board.string(forType: .html) == "<b>one</b>")
+        let strings = board.pasteboardItems?.compactMap { $0.string(forType: .string) }
+        if accepted {
+            #expect(strings == ["one", "two"])
+            #expect(board.string(forType: .html) == "<b>one</b>")
+        } else {
+            #expect(board.changeCount == postedCopy)
+            #expect(strings == ["你好 🌱"])
+            #expect(board.string(forType: .html) == nil)
+        }
+    }
+
+    @Test func onlyTheExpectedRangeAndTextCanConfirmAReplacement() {
+        let selection = CFRange(location: 2, length: 1)
+        let cursor = CFRange(location: 6, length: 0)
+        for returned in [nil, "你好🌳", "你好🌱"] {
+            var reads = 0
+            let result = PasteVerification.matches("你好🌱", replacing: selection, cursor: cursor) { range in
+                reads += 1
+                #expect(range.location == 2)
+                #expect(range.length == 4)
+                return returned
+            }
+            #expect(reads == 1)
+            #expect(result == (returned == "你好🌱"))
+        }
+    }
+
+    @Test func anUnexpectedOrUnavailableCaretDoesNotReadTheField() {
+        for (start, cursor) in [
+            (2, nil), (2, CFRange(location: 2, length: 0)), (2, CFRange(location: 4, length: 1)),
+            (-1, CFRange(location: 1, length: 0)), (Int.max, CFRange(location: 0, length: 0)),
+        ] {
+            let result = PasteVerification.matches(
+                "🌱", replacing: CFRange(location: start, length: 0), cursor: cursor
+            ) { _ in
+                Issue.record("Read unrelated text")
+                return nil
+            }
+            #expect(!result)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aNewerCopyDuringVerificationAlwaysWins(accepted: Bool) async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("previous", forType: .string)
+        let result = await DictationPaste.send(
+            "sample", board: board, sensitive: false, current: { .editor }, post: { true },
+            confirmed: {
+                board.clearContents()
+                board.setString("newer", forType: .string)
+                return accepted
+            }, wait: { _ in })
+        #expect(result == .unconfirmedPaste(concealed: false))
+        #expect(board.string(forType: .string) == "newer")
     }
 
     @Test func anUnidentifiedOrSecureEditorStillGetsOnePasteWithoutHistory() async {
@@ -108,11 +174,17 @@ struct DictationPasteTests {
                     posts += 1
                     #expect(board.string(forType: .string) == "sample")
                     return true
+                },
+                confirmed: {
+                    Issue.record("Read a private destination")
+                    return true
                 }, wait: { _ in })
             #expect(posts == 1)
             #expect(result == .pasteSent(concealed: true))
             #expect(result.concealed)
-            #expect(board.string(forType: .string) == nil)
+            #expect(board.string(forType: .string) == "sample")
+            #expect(board.types?.contains(TextPasteboard.concealedType) == true)
+            #expect(board.types?.contains(TextPasteboard.transientType) == true)
         }
     }
 
@@ -128,10 +200,14 @@ struct DictationPasteTests {
                 posts += 1
                 #expect(board.string(forType: .string) == "你好 🌱")
                 return true
+            },
+            confirmed: {
+                Issue.record("Read a private dictation")
+                return true
             }, wait: { _ in #expect(board.string(forType: .string) == "你好 🌱") })
         #expect(posts == 1)
         #expect(result == .pasteSent(concealed: true))
-        #expect(board.string(forType: .string) == "original")
+        #expect(board.string(forType: .string) == "你好 🌱")
     }
 
     @Test func aNewerCopyWinsBeforeOrAfterPosting() async {
@@ -214,28 +290,22 @@ struct DictationPasteTests {
     }
 
     @Test(arguments: [true, false])
-    func aMissingFormatStillAllowsRestoringReadableText(hasText: Bool) async throws {
+    func incompleteSnapshotsStillAllowPasteAndLeaveAManualCopy(hasText: Bool) async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let missing = NSPasteboard.PasteboardType("org.openhoot.tests.unavailable")
         board.declareTypes(hasText ? [.string, missing] : [missing], owner: nil)
         if hasText { #expect(board.setString("previous", forType: .string)) }
         try #require(!Clipboard.snapshot(from: board).complete)
-        let previous = board.changeCount
         var posts = 0
         let result = await DictationPaste.send(
             "sample", board: board, sensitive: false, current: { .editor },
             post: {
                 posts += 1
                 return true
-            }, wait: { _ in })
-        #expect(posts == (hasText ? 1 : 0))
-        if hasText {
-            #expect(result == .pasteSent(concealed: false))
-            #expect(board.string(forType: .string) == "previous")
-        } else {
-            #expect(result == .copyFailed(concealed: true))
-            #expect(board.changeCount == previous)
-        }
+            }, confirmed: { true }, wait: { _ in })
+        #expect(posts == 1)
+        #expect(result == .pasteSent(concealed: false))
+        #expect(board.string(forType: .string) == "sample")
     }
 }

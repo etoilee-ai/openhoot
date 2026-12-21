@@ -185,7 +185,7 @@ extension AppController {
             finish(.empty)
             return dictation.hide()
         }
-        // Keep the capsule visible until the paste shortcut and clipboard restoration finish.
+        // Keep the capsule visible until the paste shortcut and clipboard check finish.
         let id = value.id
         let spoken = dictation.speakingTime()
         dictationAttempt = nil
@@ -212,7 +212,7 @@ extension AppController {
         if outcome.countsAsDelivery, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
         }
-        // Words said at a password field or under secure input are not kept.
+        // Private dictations stay out of OpenHoot History.
         if !outcome.concealed, !sensitive, let id {
             openHootInputHistory.record(text, id: id)
         }

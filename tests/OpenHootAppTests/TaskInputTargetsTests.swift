@@ -85,7 +85,7 @@ final class TaskInputTargetsTests: XCTestCase {
                 }, wait: { _ in })
             XCTAssertEqual(posts, 1)
             XCTAssertEqual(outcome, .pasteSent(concealed: sensitive))
-            XCTAssertNil(board.string(forType: .string))
+            XCTAssertEqual(board.string(forType: .string), "sample")
         }
     }
 

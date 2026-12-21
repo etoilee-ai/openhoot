@@ -149,9 +149,7 @@ package enum TextInsertion {
                 text, view: NSApp?.keyWindow?.firstResponder as? NSTextView, board: board, sensitive: sensitive)
         }
         guard AXIsProcessTrusted() else { return copy(text, to: board, concealed: true) }
-        let result = await DictationPaste.send(
-            text, board: board, sensitive: sensitive, current: DictationPaste.destination,
-            post: PasteShortcut.send)
+        let result = await DictationPaste.send(text, board: board, sensitive: sensitive)
         if !result.concealed {
             InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")
         }

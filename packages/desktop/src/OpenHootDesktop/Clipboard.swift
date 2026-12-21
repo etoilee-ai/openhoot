@@ -61,7 +61,7 @@ enum Clipboard {
         return copied
     }
 
-    /// Dictation can decline to borrow the clipboard if a promised representation is unavailable.
+    /// Only a complete snapshot can replace a confirmed dictation without losing formats.
     static func snapshot(from board: NSPasteboard) -> (items: Items, complete: Bool) {
         guard let items = board.pasteboardItems else { return ([], board.types?.isEmpty != false) }
         var complete = true

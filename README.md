@@ -120,7 +120,7 @@ The website counts visits and download requests without analytics cookies.
 ## Known limitations
 
 - Dictation needs a verified speech model. If polish is unavailable, you get the original transcript.
-- [Dictation](docs/guides/usage.md#dictation) pastes wherever the cursor is when the text is ready, even if you switch apps or move to a password field. Keep the intended field active and avoid dictating secrets. [Troubleshooting](docs/guides/usage.md#troubleshooting)
+- [Dictation](docs/guides/usage.md#dictation) pastes at the current cursor, even if you switch apps or move to a password field. If OpenHoot cannot confirm the paste, it leaves the dictated text on your clipboard for manual pasting. Keep the intended field active and avoid dictating secrets. [Troubleshooting](docs/guides/usage.md#troubleshooting)
 - OpenHoot leaves older `Voice.app` data and preferences untouched and doesn’t import them.
 
 ## Development
