@@ -1132,11 +1132,8 @@ final class AppElements: @unchecked Sendable {
     }
 
     private func selectedRange(_ element: AXUIElement) -> CFRange? {
-        guard let value = attribute(element, kAXSelectedTextRangeAttribute),
-            CFGetTypeID(value) == AXValueGetTypeID()
-        else { return nil }
-        var range = CFRange()
-        return AXValueGetValue(value as! AXValue, .cfRange, &range) ? range : nil
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+        return element.selectedTextRange()
     }
 
     private func url(_ element: AXUIElement, _ name: String) -> String? {
@@ -1179,16 +1176,7 @@ final class AppElements: @unchecked Sendable {
         } else {
             return nil
         }
-        var bounded = range
-        guard let parameter = AXValueCreate(.cfRange, &bounded) else { return nil }
-        var text: CFTypeRef?
-        guard
-            AXUIElementCopyParameterizedAttributeValue(
-                element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &text)
-                == .success,
-            let text = text as? String, !text.isEmpty
-        else { return nil }
-        return text
+        return element.string(in: range)
     }
 
     private static func trimmed(_ value: CFTypeRef?, limit: Int) -> String? {

@@ -115,12 +115,12 @@ struct CopyResultTests {
         defer { board.releaseGlobally() }
         for concealed in [false, true] {
             let copied = TextInsertion.copy("words", to: board, concealed: concealed)
-            #expect(copied.deliveryConfirmed && copied.concealed == concealed)
+            #expect(copied.countsAsDelivery && copied.concealed == concealed)
             let failed = TextInsertion.copy("", to: board, concealed: concealed)
-            #expect(!failed.deliveryConfirmed && failed.concealed == concealed)
+            #expect(!failed.countsAsDelivery && failed.concealed == concealed)
             #expect(board.string(forType: .string) == "words")
         }
-        #expect(TextInsertion.Outcome.inserted(app: "Editor").deliveryConfirmed)
+        #expect(TextInsertion.Outcome.inserted(app: "Editor").countsAsDelivery)
     }
 
     @Test func emptyTextLeavesThePasteboardAlone() {

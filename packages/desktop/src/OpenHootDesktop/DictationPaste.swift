@@ -1,105 +1,102 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Ordinary dictation only. The receiving app routes ⌘V to its current editor, which may
-/// change after the last focus check. A Voice Assistant reply must never use this path.
+/// Ordinary dictation follows the current keyboard focus. Voice Assistant never posts keys.
 @MainActor
 enum DictationPaste {
-    enum Check {
-        case destination
-        case beforePosting
+    enum Destination: Sendable {
+        case editor, privatePaste, manualCopy
     }
 
-    /// Chrome and Electron can expose an editor without making AXSelectedText writable.
-    /// A page alone can also read paste events, so require evidence of a text destination.
-    nonisolated static func acceptsText(_ element: AXUIElement) -> Bool {
-        func value(_ name: String) -> CFTypeRef? {
-            var result: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success else { return nil }
+    /// A browser can dispatch paste to page scripts when no editor has focus.
+    /// Native and Electron apps can instead own editors invisible to Accessibility.
+    private static func destination(_ check: PasteVerification, sensitive: Bool) async -> Destination {
+        for _ in 0..<2 {
+            guard let app = NSWorkspace.shared.frontmostApplication else { return .manualCopy }
+            let pid = app.processIdentifier
+            let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
+            let browser = handlesWebLinks(bundle?.object(forInfoDictionaryKey: "CFBundleURLTypes"))
+            let result = await check.inspect(pid, browser: browser, sensitive: sensitive)
+            // A switch during the lookup needs a fresh decision for the new app.
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
+            if result == .editor && IsSecureEventInputEnabled() { return .privatePaste }
             return result
         }
-        return acceptsText(
-            role: value(kAXRoleAttribute) as? String, enabled: value(kAXEnabledAttribute) as? Bool,
-            editable: value("AXEditable") as? Bool == true || value("AXEditableAncestor") != nil
-                || element.isAttributeSettable(kAXSelectedTextAttribute))
+        return .manualCopy
     }
 
-    nonisolated static func acceptsText(role: String?, enabled: Bool?, editable: @autoclosure () -> Bool) -> Bool {
-        guard let role, !role.isEmpty, role != kAXUnknownRole, role != "AXWebArea", enabled != false else {
-            return false
+    static func handlesWebLinks(_ types: Any?) -> Bool {
+        guard let types = types as? [[String: Any]] else { return false }
+        return types.contains { item in
+            let schemes = item["CFBundleURLSchemes"] as? [String] ?? []
+            return schemes.contains { ["http", "https"].contains($0.lowercased()) }
         }
-        return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"].contains(role) || editable()
+    }
+
+    nonisolated static func destination(
+        browser: Bool, role: String?, enabled: Bool?, privacy: FieldPrivacy, editable: @autoclosure () -> Bool
+    ) -> Destination {
+        let textRoles = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"]
+        guard let role, role != kAXUnknownRole, role != "AXWebArea", !role.isEmpty, enabled != false,
+            (!browser && textRoles.contains(role)) || editable()
+        else { return browser ? .manualCopy : .privatePaste }
+        return privacy == .standard ? .editor : .privatePaste
+    }
+
+    static func send(_ text: String, board: NSPasteboard, sensitive: Bool) async -> TextInsertion.Outcome {
+        let check = PasteVerification()
+        return await send(
+            text, board: board, sensitive: sensitive,
+            current: { await destination(check, sensitive: sensitive) },
+            post: PasteShortcut.send, confirmed: { await check.confirmed(text) })
     }
 
     static func send(
-        _ text: String, to pid: pid_t, app: String, board: NSPasteboard, ifStill previous: Int,
-        privateOrigin: Bool, active: () -> Bool, verified: (Check) async -> Bool,
-        post: (pid_t) -> Bool = { postPaste(to: $0) },
-        timing: PasteRead.Timing = .standard, restoreDelay: Duration = .milliseconds(250),
-        answers: @escaping @Sendable (pid_t) async -> Bool = PasteRead.answers
+        _ text: String, board: NSPasteboard, sensitive: Bool,
+        current: @MainActor () async -> Destination, post: @MainActor () async -> Bool,
+        confirmed: @MainActor () async -> Bool = { false },
+        wait: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        write: (NSPasteboard, NSPasteboardItem) -> Bool = { $0.writeObjects([$1]) }
     ) async -> TextInsertion.Outcome {
-        func sameDestination(_ check: Check = .destination) async -> Bool {
-            guard active(), await verified(check) else { return false }
-            return active() && !Task.isCancelled
-        }
-        func current(_ count: Int, check: Check = .destination) async -> Bool {
-            guard board.changeCount == count, await sameDestination(check) else { return false }
-            return board.changeCount == count
-        }
-        func fallback(_ count: Int) -> TextInsertion.Outcome {
-            guard board.changeCount == count else { return .copyFailed(concealed: true) }
-            return TextInsertion.copy(text, to: board, concealed: true)
-        }
-        guard !text.isEmpty, pid > 0, await current(previous) else { return fallback(previous) }
-
-        // Reading a promised item can take time. Recheck both focus and clipboard ownership.
+        guard !text.isEmpty, !Task.isCancelled else { return .copyFailed(concealed: true) }
+        let previous = board.changeCount
         let saved = Clipboard.snapshot(from: board)
-        guard saved.complete else {
-            // Private dictation has no History entry. Preserve its manual copy when
-            // we cannot safely borrow and restore every representation.
-            return privateOrigin ? fallback(previous) : .copyFailed(concealed: true)
+        // We can still paste when the previous clipboard has an unavailable format.
+        guard let item = TextPasteboard.concealedItem(text), board.changeCount == previous, !Task.isCancelled
+        else { return .copyFailed(concealed: true) }
+        let cleared = board.prepareForNewContents(with: .currentHostOnly)
+        guard write(board, item) else {
+            Clipboard.restore(saved.items, to: board, ifUnchangedSince: cleared, clearIfEmpty: true, localOnly: true)
+            return .copyFailed(concealed: true)
         }
-        guard await current(previous) else { return fallback(previous) }
-        let read = PasteRead(text: text)
-        guard read.write(to: board), let posted = read.changeCount else {
-            return fallback(read.changeCount ?? previous)
-        }
-        guard await current(posted, check: .beforePosting), read.beginPosting(), post(pid) else {
-            return fallback(posted)
+        let ours = board.changeCount
+        func rollBackCancelledPaste() -> TextInsertion.Outcome {
+            Clipboard.restore(saved.items, to: board, ifUnchangedSince: ours, clearIfEmpty: true, localOnly: true)
+            return .copyFailed(concealed: true)
         }
 
-        let verdict = await read.verdict(timing: timing) { await answers(pid) }
-        switch verdict {
-        case .notRead, .notResponding:
-            guard board.changeCount == posted else {
-                // A newer copy prevents a fallback. It tells us nothing about the field's privacy.
-                return .unconfirmedPaste(concealed: !(await sameDestination()))
-            }
-            return fallback(posted)
-        case .read:
-            // Keep this delivery open until restoration so a second dictation cannot borrow
-            // the temporary item as its own clipboard snapshot.
-            try? await Task.sleep(for: restoreDelay)
-            Clipboard.restore(saved.items, to: board, ifUnchangedSince: posted, clearIfEmpty: true, localOnly: true)
-            guard await sameDestination() else { return .unconfirmedPaste(concealed: true) }
-            return .inserted(app: app)
+        // Match Handy's default macOS paste timing. A clipboard manager reading
+        // the text does not tell us whether the editor accepted the shortcut.
+        await wait(.milliseconds(60))
+        let destination = await current()
+        guard board.changeCount == ours else { return .copyFailed(concealed: true) }
+        guard !Task.isCancelled else { return rollBackCancelledPaste() }
+        guard destination != .manualCopy else { return .copiedPrivately }
+        guard await post() else {
+            if Task.isCancelled { return rollBackCancelledPaste() }
+            return board.changeCount == ours ? .copiedPrivately : .copyFailed(concealed: true)
         }
-    }
+        await wait(.milliseconds(60))
 
-    // A focus change between key-down and key-up must not redirect either event.
-    static func postPaste(
-        to pid: pid_t, send: (CGEvent, pid_t) -> Void = { $0.postToPid($1) }
-    ) -> Bool {
-        let source = CGEventSource(stateID: .combinedSessionState)
-        let v = CGKeyCode(kVK_ANSI_V)
-        guard pid > 0,
-            let down = CGEvent(keyboardEventSource: source, virtualKey: v, keyDown: true),
-            let up = CGEvent(keyboardEventSource: source, virtualKey: v, keyDown: false)
-        else { return false }
-        for event in [down, up] {
-            event.flags = .maskCommand
-            send(event, pid)
+        // A private start or destination rules out reading back any text.
+        let concealed = sensitive || destination != .editor
+        guard board.changeCount == ours else { return .unconfirmedPaste(concealed: concealed) }
+        let restore = !concealed && saved.complete ? await confirmed() : false
+        // Verification can take time. Preserve newer copies and never retry the shortcut.
+        guard board.changeCount == ours else { return .unconfirmedPaste(concealed: concealed) }
+        if restore {
+            Clipboard.restore(saved.items, to: board, ifUnchangedSince: ours, clearIfEmpty: true, localOnly: true)
         }
-        return true
+        return .pasteSent(concealed: concealed)
     }
 }

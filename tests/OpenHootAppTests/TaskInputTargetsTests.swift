@@ -73,14 +73,19 @@ final class TaskInputTargetsTests: XCTestCase {
             current.withLock { $0 = .standard }
             let sensitive = await invocation.privacy.requiresPrivateDictation
             XCTAssertEqual(sensitive, initial != .standard)
-            guard sensitive else { continue }
             board.clearContents()
-            let outcome = await TextInsertion.insert("sample", privateOrigin: invocation, board: board)
-            XCTAssertEqual(outcome, .copiedPrivately)
-            XCTAssertTrue(board.types?.contains(TextPasteboard.concealedType) == true)
-            XCTAssertTrue(board.types?.contains(TextPasteboard.transientType) == true)
-            let failed = await TextInsertion.insert("", privateOrigin: invocation, board: board)
-            XCTAssertEqual(failed, .copyFailed(concealed: true))
+            var posts = 0
+            let outcome = await DictationPaste.send(
+                "sample", board: board, sensitive: sensitive, current: { .editor },
+                post: {
+                    posts += 1
+                    XCTAssertEqual(board.string(forType: .string), "sample")
+                    XCTAssertTrue(board.types?.contains(TextPasteboard.concealedType) == true)
+                    return true
+                }, wait: { _ in })
+            XCTAssertEqual(posts, 1)
+            XCTAssertEqual(outcome, .pasteSent(concealed: sensitive))
+            XCTAssertEqual(board.string(forType: .string), "sample")
         }
     }
 
@@ -149,6 +154,22 @@ final class TaskInputTargetsTests: XCTestCase {
         _ = CaptureOrigin.capture(pid: 11, secure: true) { _, _, _ in
             XCTFail("Secure input must not inspect the control")
             return nil
+        }
+    }
+
+    @MainActor
+    func testWindowAloneOrForeignControlCannotBecomeAVoiceAssistantTarget() async {
+        for missing in [true, false] {
+            let origin = CaptureOrigin.capture(pid: 11, secure: false) { _, _, _ in
+                var error = AXError.noValue
+                let control: AnyObject = missing ? AXValueCreate(.axError, &error)! : AXUIElementCreateApplication(22)
+                return [control, AXUIElementCreateApplication(11)]
+            }
+            let privacy = await origin.privacy
+            XCTAssertEqual(privacy, .unknown)
+            let field = await origin.field.value
+            let matches = await field.stillCurrent()
+            XCTAssertFalse(matches)
         }
     }
 
