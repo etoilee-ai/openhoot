@@ -149,7 +149,7 @@ package final class SkydivePresentation {
     /// Only the latest public note is eligible. An older objective must not
     /// reappear when a finding expires or the next action starts.
     private enum PublicNote {
-        case goal(String)
+        case goal(String, inChat: Bool)
         case summary(String)
     }
     private var note: PublicNote? {
@@ -255,10 +255,15 @@ package final class SkydivePresentation {
         return false
     }
 
+    package var chatCaption: String? {
+        if case .goal(_, true) = note { return nil }
+        return isThinking ? streamedCaption : stage
+    }
+
     package var stage: String? {
         guard phase == .acting || phase == .codex, streamedCaption == nil else { return nil }
         let title: String
-        if case .goal(let text) = note {
+        if case .goal(let text, _) = note {
             title = text
         } else if planStep != nil, phase == .acting, activeCall != nil, let operation {
             title = actionLabel ?? Self.toolLabels(operation).active
@@ -585,6 +590,15 @@ package final class SkydivePresentation {
     /// The helper sends only short, public progress. Never read arguments,
     /// private reasoning, or tool output to construct the island caption.
     package func showProgress(_ text: String, for lifetime: Duration = .seconds(4)) {
+        // A local condition can resolve before the model starts or while its reply is streaming.
+        if text.hasPrefix("[") {
+            guard phase == .codex || phase == .acting || phase == .understanding, chat.commandID != nil,
+                let milestone = SkydiveLiveChat.Entry.Activity.milestone(text)
+            else { return }
+            chat.archiveStrategy(milestone.label, activity: milestone.activity)
+            if streamedReply == nil { showNote(.goal(milestone.label, inChat: true), for: lifetime) }
+            return
+        }
         guard phase == .codex || phase == .acting, codexModel != nil, streamedReply == nil else { return }
         // Visual control has handed the task back. Keep the actual receipt visible.
         if text.isEmpty {
@@ -594,7 +608,7 @@ package final class SkydivePresentation {
         guard let label = publicCaption(text) else { return }
         let goal = String(label.prefix(120))
         chat.archiveStrategy(goal)
-        showNote(.goal(goal), for: lifetime)
+        showNote(.goal(goal, inChat: false), for: lifetime)
     }
 
     /// Drop an echo of the first line or a bare phase label. A finding

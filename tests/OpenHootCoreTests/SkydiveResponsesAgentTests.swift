@@ -320,6 +320,66 @@ final class SkydiveResponsesAgentTests: XCTestCase {
         }
     }
 
+    func testIncidentalReportsWaitForTheNextDecisionInsteadOfStartingOne() async throws {
+        let f = Fixture()
+        let status = #"{"state":"inProgress","remaining":"Compare options","barrier":"clear","message":"Review"}"#
+        f.queue(
+            "first", [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": status]]]])
+        f.queue("second", [f.message()])
+        f.onSend = { [weak f] _ in
+            guard let f, f.messages.count == 1 else { return }
+            f.agent.signals.eye.supplement {
+                .init(tag: "#5", facts: "Shortcut F2", raw: "! Shortcut F2")
+            }
+        }
+        let result = try await f.run(definitions)
+        XCTAssertEqual(f.messages.count, 1)
+        guard f.messages.count == 1 else { return }
+        XCTAssertEqual(result, .inProgress("Compare options"))
+        let next = try await f.run(definitions)
+        XCTAssertEqual(next, .answer("Verified"))
+        XCTAssertTrue(String(describing: f.messages[1]["input"]).contains("Shortcut F2"))
+        XCTAssertNil(f.agent.signals.take())
+    }
+
+    func testBackgroundReportsDoNotRestartACompletedDecision() async throws {
+        let f = Fixture()
+        f.queue("first", [f.message()])
+        f.onSend = { [weak f] _ in
+            guard let f else { return }
+            for index in 1...100 {
+                f.agent.signals.push(controls: "Current control \(index)", page: nil)
+            }
+        }
+        let result = try await f.run(definitions)
+        XCTAssertEqual(result, .answer("Verified"))
+        XCTAssertEqual(f.messages.count, 1)
+        let update = try XCTUnwrap(f.agent.signals.take())
+        XCTAssertTrue(update.contains("Current control 100"))
+        XCTAssertFalse(update.contains("Current control 99"))
+    }
+
+    func testFreshEvidenceReachesThePlannerOnceEvenWhenTheDecisionWasAlreadyInFlight() async throws {
+        let f = Fixture()
+        let blocked = #"{"state":"blocked","remaining":"missing state","barrier":"missingInput","message":"Unknown"}"#
+        f.queue(
+            "first", [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": blocked]]]])
+        f.queue("second", [f.call("a")])
+        f.queue("done", [f.message()])
+        f.onSend = { [weak f] _ in
+            guard let f, f.messages.count == 1 else { return }
+            f.agent.signals.eye.supplement {
+                await Task.yield()
+                return .init(tag: "#3", facts: "Filter appeared", raw: "Filter appeared")
+            }
+        }
+        let result = try await f.run(definitions)
+        XCTAssertEqual(result, .answer("Verified"))
+        XCTAssertEqual(f.callbacks, 1)
+        XCTAssertTrue(String(describing: f.messages[1]["input"]).contains("Filter appeared"))
+        XCTAssertFalse(String(describing: f.messages[2]["input"]).contains("Filter appeared"))
+    }
+
     func testPendingEvidenceCanResolveAnOtherwiseBlockedDecisionOnce() async throws {
         let f = Fixture()
         f.agent.signals.opening = Task { ("Observation of a newly available control", 1, false) }

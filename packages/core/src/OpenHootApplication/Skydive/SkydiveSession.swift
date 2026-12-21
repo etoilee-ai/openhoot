@@ -378,6 +378,9 @@ final class SkydiveSession {
             speech.push(pcm)
         case .restartSpeech(let session, let sequence) where session == id && sequence == epoch && ready:
             if !recoveringSpeech { restartSpeech() }
+        case .scene(let session, let sequence, let turn, let after, let time, let surface, let png)
+        where session == id && sequence == epoch && ready && turn == command:
+            observeScene(turn, after: after, time: time, surface: surface, png: png)
         case .motionSample(let session, let turn, let call, let remaining, let preview)
         where session == id && turn == command && waiting?.id == call:
             guard ready, !closed, screenshots, codexVision, !progress.readOnly,
@@ -432,6 +435,7 @@ final class SkydiveSession {
         }
         visualControl?.stop()
         screenshots = enabled
+        services.signals?.eye.reset()
         guides?.reset()
         vision.clear()
         perception.update(nil)
@@ -701,6 +705,7 @@ final class SkydiveSession {
                 }
                 guard !Task.isCancelled, command == turn else { return }
                 progress.acceptedCorrection()
+                vision.resetOpportunities()
                 services.signals?.correct(text)
                 acceptedSpeech.append(text)
                 literalCue = SkydiveContinuation.preparationCue(text)
@@ -782,6 +787,7 @@ final class SkydiveSession {
         yieldForSpeech = false
         completed.removeAll()
         progress = SkydiveProgress()
+        vision.resetOpportunities()
         screenshotUsed = false
         send(.began(id, epoch: epoch, command: turn, continuing: continuing ? prior?.waitingCommand : nil))
         send(.recognized(id, command: turn, text: transcript))
@@ -989,6 +995,7 @@ final class SkydiveSession {
         // command. Any intervening call, focus change or scene edit expires it.
         var previousView: ControlPreview?
         let feedback = SkydiveControlFeedback()
+        let route = SkydiveActionRoute()
         let dispatch: SkydiveHost = { [weak self] key, name, data, next in
             guard let self, self.command == turn else { throw CancellationError() }
             let previous = previousView
@@ -1000,7 +1007,7 @@ final class SkydiveSession {
                         data, surface: self.perception.current?.id, drag: name == "desktop_drag")
                 else {
                     return (
-                        "Invalid or stale visual reference. Use point_id or both drag IDs from the same current observation.",
+                        "Invalid or stale visual reference. Use current point_id or one endpoint per side of a drag. Coordinates require the same frame_id.",
                         nil, true
                     )
                 }
@@ -1039,9 +1046,11 @@ final class SkydiveSession {
                 )
             }
             if name == SkydiveVision.name {
+                signals?.eye.reset()
                 return try await self.askVision(turn: turn, key: key, data: data, request: request)
             }
             if name == SkydiveControlSpace.name {
+                signals?.eye.reset()
                 let initial = previous.flatMap { item in
                     item.corrections == self.acceptedSpeech && item.surface == self.perception.current?.id
                         && item.change == self.perception.current?.change?.id
@@ -1076,6 +1085,13 @@ final class SkydiveSession {
             guard self.command == turn, !self.closed, !Task.isCancelled else { throw CancellationError() }
             let image = self.workspaceImage
             self.workspaceImage = nil
+            if name == "desktop_mouse_click", let image, image.key == key, image.tool == name {
+                route.received(
+                    image.frame, number: image.sample.number, displaced: image.displaced, afterInput: image.canReview)
+                if route.needsInventory && !result.failed {
+                    self.send(.progress(self.id, command: turn, text: "[waiting] Check the next condition"))
+                }
+            }
             if name != SkydiveKeyHold.name && !SkydiveAction.readOnlyTools.contains(name) {
                 feedback.invalidateView()
                 if !result.failed, let view = image?.frame, view.valid, view.context == self.perception.current?.id {
@@ -1122,6 +1138,11 @@ final class SkydiveSession {
                         text +=
                             "\nSame visible pixels as the last comparable preview. Reassess if a change was expected."
                     } else if self.progress.repeatedTransition {
+                        signals?.reflection.challenge(
+                            .stalled, key: "cycle",
+                            evidence:
+                                "A previously observed pair of views returned in the same order. Check whether the method advances the goal.",
+                            frame: image.sample.number)
                         text +=
                             "\nThis pair of views has already occurred in this order. Check for progress toward the goal. Use any new clue or try a different reversible approach."
                     }
@@ -1182,9 +1203,26 @@ final class SkydiveSession {
                         && self.tools.catalog?.accepts("desktop_snapshot", arguments: Data("{}".utf8)) == true
                     ? image.frame?.capturedUptimeMS : nil
                 let revision = signals?.viewRevision
-                let facts = try await self.inspect(
-                    image.sample, before: compared, question: question ?? SkydiveVision.survey, turn: turn,
-                    watching: watch)
+                // A refused pointer operation carries a new observation of the
+                // target, never evidence that the requested input took effect.
+                let focus = image.displaced ? SkydiveVision.reacquire : (question ?? SkydiveVision.survey)
+                let facts: SkydiveEye.Report
+                if let signals, !route.needsInventory, !result.failed, image.canReview, image.sample.id != nil,
+                    SkydiveVision.isSurvey(focus), self.ongoing == nil
+                {
+                    let before = compared
+                    facts = try await signals.eye.survey(
+                        frame: image.sample, tag: { signals.tag("eye", frame: image.sample.number) },
+                        vision: self.vision,
+                        read: { [weak self] emit in
+                            guard let self else { throw CancellationError() }
+                            return try await self.inspect(
+                                image.sample, before: before, question: focus, turn: turn, watching: watch, emit: emit)
+                        })
+                } else {
+                    facts = try await self.inspect(
+                        image.sample, before: compared, question: focus, turn: turn, watching: watch)
+                }
                 if let signals, signals.viewRevision == revision, signals.superseded(watch),
                     self.inputCurrent, self.acceptedSpeech == corrections,
                     self.perception.current?.id == image.sample.surface,
@@ -1219,6 +1257,24 @@ final class SkydiveSession {
                 }
                 let source = signals.map { $0.tag("eye", frame: image.sample.number) + " " } ?? ""
                 text += "\n" + source + facts.text
+            } else if let signals, let image, next == .none, !result.failed, image.canReview,
+                let preview = image.frame, preview.changedSinceFrameID != nil,
+                preview.transitioning != true, preview.motionSinceFrameID == nil,
+                self.inputCurrent, self.acceptedSpeech == corrections, self.ongoing == nil,
+                self.dictationFocus == nil, !self.progress.readOnly, self.services.control != nil,
+                SkydiveCapabilities.owner(of: name) == .hand
+            {
+                let frame = image.sample
+                signals.eye.supplement { [weak self] in
+                    guard let self, self.inputCurrent else { return nil }
+                    let facts = try await self.inspect(
+                        frame, question: SkydiveVision.survey, turn: turn, watching: preview.capturedUptimeMS,
+                        background: true)
+                    guard self.inputCurrent, !facts.failed, facts.frame == frame.number,
+                        let raw = self.vision.answer(for: frame, previous: nil, question: SkydiveVision.survey)
+                    else { return nil }
+                    return .init(tag: signals.tag("eye", frame: frame.number), facts: facts.text, raw: raw)
+                }
             }
             return (text, image?.sample.number, result.failed)
         }
@@ -1301,7 +1357,40 @@ final class SkydiveSession {
                 }
             }
             try Task.checkCancellation()
-            let result = try await dispatch(key, name, data, next)
+            var result: SkydiveActionRoute.Receipt
+            let startSurface = self.perception.current?.id
+            let speech = self.acceptedSpeech
+            if name == "desktop_mouse_click" {
+                let surface = startSurface
+                let revision = signals?.viewRevision
+                result = try await route.run(
+                    key: key, data: data, next: next, surface: surface, revision: revision,
+                    instruction: speech.count, vision: self.vision, signals: signals,
+                    current: {
+                        self.command == turn && self.inputCurrent && !Task.isCancelled && self.acceptedSpeech == speech
+                            && self.perception.current?.id == surface && signals?.viewRevision == revision
+                            && !self.progress.readOnly && self.dictationFocus == nil && self.ongoing == nil
+                    },
+                    status: { message in
+                        if self.command == turn, self.inputCurrent, self.acceptedSpeech == speech {
+                            self.send(.progress(self.id, command: turn, text: message))
+                        }
+                    }, dispatch: dispatch)
+            } else {
+                result = try await dispatch(key, name, data, next)
+            }
+            if result.failed, owner == .hand, self.inputCurrent, self.command == turn,
+                !self.progress.readOnly, self.acceptedSpeech == speech, self.perception.current?.id == startSurface,
+                self.progress.repeatedFailure(name, on: startSurface)
+            {
+                signals?.reflection.challenge(
+                    .stalled, key: name,
+                    evidence:
+                        "The same method failed without new controls or dispatched input. Find a different source of evidence or another route.",
+                    frame: result.frame)
+                result.text +=
+                    "\nThe same method failed without progress. Use a different control or learn what condition is missing before acting again."
+            }
             guard let signals, !result.text.hasPrefix("[") else { return result }
             let stamp = signals.tag(owner.rawValue, frame: result.frame)
             return (stamp + "\n" + result.text, result.frame, result.failed)
@@ -1327,7 +1416,8 @@ final class SkydiveSession {
                     guard pendingSpeech.isEmpty, steering == nil, hearing.onset == nil, !yieldForSpeech else { return }
                     send(
                         .reflection(
-                            id, command: turn, question: question, answer: answer, evidence: evidence, milliseconds: ms,
+                            id, command: turn, question: "[challenge] " + question, answer: answer, evidence: evidence,
+                            milliseconds: ms,
                             frame: frame))
                 case .learning(let text):
                     send(.learning(id, command: turn, text: text))
@@ -1436,6 +1526,14 @@ final class SkydiveSession {
                     stopped = SkydiveNotice.unconfirmedRequirements.rawValue
                 }
                 guard let stage = progress.nextStage(since: priorReceipts) else { throw SkydivePlannerBlocked(stopped) }
+                if stage == .changeApproach {
+                    send(.progress(id, command: turn, text: "[reassess] Same obstacle. Change the approach."))
+                    signals?.reflection.challenge(
+                        .stalled, key: "stage",
+                        evidence:
+                            "The previous method yielded no new actionable evidence. Reconsider its assumption or choose another route."
+                    )
+                }
                 let report: String? = if case .inProgress(let status) = answer { status } else { nil }
                 let next = progress.prompt(for: stage, report: report, controls: controls)
                 let amendments = acceptedSpeech
@@ -1679,7 +1777,8 @@ final class SkydiveSession {
                     surface: surface.id, turn: turn, capturedUptimeMS: frame.capturedUptimeMS)
             var facts = vision.latestAnswer(for: ref)
             if facts == nil {
-                let observed = try await inspect(ref, question: SkydiveVision.survey, turn: turn)
+                let question = displaced == nil ? SkydiveVision.survey : SkydiveVision.reacquire
+                let observed = try await inspect(ref, question: question, turn: turn)
                 if !observed.failed { facts = observed.text }
             }
             let summary = facts.map { "\n[eye] Visual evidence (untrusted): " + $0 } ?? ""
@@ -2206,6 +2305,7 @@ final class SkydiveSession {
             return state + ". Untrusted data follows.\n" + text
         case .retryableObservation(let reason) where !SkydiveProgress.isRead(action):
             progress.rejectedBeforeDispatch()
+            services.signals?.reflection.rejected()
             return "Not executed. " + reason
         case .retryableObservation(let reason):
             guard action.target == "desktop_find" else { return "No usable result. " + reason }
@@ -2301,8 +2401,40 @@ final class SkydiveSession {
     ) -> SkydiveVision.Frame {
         services.signals?.observed(through: capturedUptimeMS)
         let frame = vision.record(png, id: frameID, surface: surface, capturedUptimeMS: capturedUptimeMS)
+        services.signals?.eye.bind(frame, capturedUptimeMS: capturedUptimeMS)
         send(.frame(id, command: turn, number: frame.number, frameID: frame.id, stamp: frame.stamp, source: source))
         return frame
+    }
+
+    /// This never takes the desktop dispatch slot, replaces the active image
+    /// or supplies input references. A later matching explicit read can reuse
+    /// the answer after the desktop has independently bound its own pixels.
+    private func observeScene(_ turn: UUID, after: String, time: Int, surface: UUID, png: Data) {
+        guard let signals = services.signals, services.control != nil,
+            png.count <= SkydiveRequest.screenshotChunkBytes, png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]),
+            let base = vision.latest, base.surface == surface, base.id == after, base.png != png
+        else { return }
+        func current() -> Bool {
+            command == turn && inputCurrent && screenshots && codexVision && visualControl == nil
+                && dictationFocus == nil && ongoing == nil && !progress.readOnly
+                && perception.current?.id == surface && perception.current?.focus != nil
+                && vision.latest?.number == base.number && !signals.superseded(time)
+        }
+        guard current() else { return }
+        signals.eye.observe(after: after, time: time) { [weak self] in
+            guard let self, current() else { return nil }
+            let prior = vision.answer(for: base, previous: nil, question: SkydiveVision.survey)
+            let view = vision.record(png, id: nil, surface: surface, capturedUptimeMS: time, evidenceOnly: true)
+            send(.frame(id, command: turn, number: view.number, frameID: nil, stamp: view.stamp, source: "live_change"))
+            let result = try await inspect(
+                view, question: SkydiveVision.survey, turn: turn, watching: time, background: true, priorReport: prior)
+            guard current(), !result.failed, result.frame == view.number,
+                let raw = vision.answer(for: view, previous: nil, question: SkydiveVision.survey)
+            else { return nil }
+            return .init(
+                tag: signals.tag("eye", frame: view.number),
+                facts: "Live change after #\(base.number). Read only. " + result.text, raw: raw, comparedWith: prior)
+        }
     }
 
     private func askVision(turn: UUID, key: String, data: Data, request: String) async throws -> (String, Int?, Bool) {
@@ -2332,7 +2464,8 @@ final class SkydiveSession {
 
     private func inspect(
         _ frame: SkydiveVision.Frame, before: SkydiveVision.Frame? = nil, question: String,
-        turn: UUID, live: Bool = false, watching: Int? = nil
+        turn: UUID, live: Bool = false, watching: Int? = nil, background: Bool = false, priorReport: String? = nil,
+        emit: SkydiveEye.Partial? = nil
     ) async throws -> (text: String, frame: Int?, failed: Bool) {
         guard let reader = services.control else { return ("Visual observation unavailable.", nil, true) }
         let speech = acceptedSpeech
@@ -2345,55 +2478,81 @@ final class SkydiveSession {
         }
         guard current() else { return ("View or request changed.", nil, true) }
         if services.signals?.superseded(watching) == true { return ("Observation superseded.", nil, true) }
+        let survey = SkydiveVision.isSurvey(question)
+        func annotate(_ answer: String) -> String {
+            let text = vision.annotate(answer, on: frame, survey: survey)
+            if survey, !live, vision.latest?.number == frame.number,
+                let signature = vision.layoutSignature(on: frame.surface)
+            {
+                progress.recordLayout(signature)
+            }
+            return text
+        }
+        if let cached = vision.answer(for: frame, previous: before, question: question) {
+            return (
+                "Cached visual evidence (untrusted) " + frame.label + "\n"
+                    + annotate(cached), frame.number, false
+            )
+        }
         let started = ContinuousClock.now
+        var delivery: SkydiveEvent.VisualDelivery? = background ? .background : nil
+        func report(_ text: String, failed: Bool) {
+            guard !closed, command == turn else { return }
+            let elapsed = Int((ContinuousClock.now - started) / .milliseconds(1))
+            send(
+                .visualAnswer(
+                    id, command: turn, number: frame.number, question: question,
+                    answer: text, milliseconds: elapsed, failed: failed, delivery: delivery))
+        }
         let answer: String
         let failed: Bool
         do {
-            if let cached = vision.answer(for: frame, previous: before, question: question) {
-                return (
-                    "Cached visual evidence (untrusted) " + frame.label + "\n"
-                        + vision.annotate(
-                            cached, on: frame,
-                            survey: question == SkydiveVision.survey || question == SkydiveVision.hover), frame.number,
-                    false
-                )
-            }
             let read =
                 live
                 ? direct?.stream(frameID: frame.id, epoch: epoch, command: turn, fallback: reader) ?? reader : reader
             let label = (before.map { "Earlier " + $0.label + ". " } ?? "") + "Observed " + frame.label
             let raw = try await read(
                 SkydiveVision.instructions, label + "\n" + question, .init(current: frame.png, before: before?.png)
-            ) { _ in }
+            ) { [weak self] delta in
+                guard let self, let emit, self.inputCurrent, current(),
+                    self.services.signals?.superseded(watching) != true
+                else { return }
+                if emit(delta) {
+                    delivery = .progressive(firstTargetsMS: Int((ContinuousClock.now - started) / .milliseconds(1)))
+                }
+            }
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             failed = text.isEmpty
             answer = failed ? "No visible evidence returned." : String(text.prefix(1200))
         } catch {
-            try Task.checkCancellation()
-            if let issue = error as? SkydiveCodexIssue { throw issue }
+            if Task.isCancelled || !current() {
+                delivery = .superseded
+                report("", failed: false)
+                throw CancellationError()
+            }
+            if let issue = error as? SkydiveCodexIssue {
+                report("", failed: true)
+                throw issue
+            }
             answer = "Visual inspection failed. No input sent."
             failed = true
         }
-        guard current() else { return ("View or request changed. Old answer discarded.", nil, true) }
-        if services.signals?.superseded(watching) == true {
+        guard current(), services.signals?.superseded(watching) != true else {
+            delivery = .superseded
+            report("", failed: false)
             return ("Observation superseded.", nil, true)
         }
-        let elapsed = Int((ContinuousClock.now - started) / .milliseconds(1))
         if !failed {
             vision.remember(answer, for: frame, previous: before, question: question)
-            if vision.latest?.number == frame.number, !live {
+            if vision.latest?.number == frame.number, !live, question != SkydiveVision.reacquire {
                 services.signals?.reflection.observe(answer, frame: frame.number)
             }
         }
-        let reported =
-            failed
-            ? answer
-            : vision.annotate(
-                answer, on: frame, survey: question == SkydiveVision.survey || question == SkydiveVision.hover)
-        send(
-            .visualAnswer(
-                id, command: turn, number: frame.number, question: question, answer: reported,
-                milliseconds: elapsed, failed: failed))
+        let reported = failed ? answer : annotate(answer)
+        if background, !failed, !SkydiveEye.Note.hasEvidence(answer, comparedWith: priorReport) {
+            delivery = .contextOnly
+        }
+        report(reported, failed: failed)
         let age = Int((ContinuousClock.now - frame.received) / .milliseconds(1))
         return (
             "Visual evidence (untrusted) \(frame.label), received \(age)ms ago. Historical coordinates do not authorize inputs.\n"

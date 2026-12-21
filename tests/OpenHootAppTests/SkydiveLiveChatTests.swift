@@ -31,6 +31,30 @@ struct SkydiveLiveChatTests {
         }
     }
 
+    @Test func visualCheckShowsEarlyTargetsAndBackgroundWorkWithoutDuplicatingCalls() {
+        let chat = SkydiveLiveChat()
+        chat.commandID = UUID()
+        chat.visualAnswer(
+            number: 3, question: "Where?", answer: "Input", milliseconds: 940, failed: false,
+            delivery: .progressive(firstTargetsMS: 350))
+        chat.visualAnswer(
+            number: 4, question: "Changes?", answer: "Menu", milliseconds: 550, failed: false,
+            delivery: .background)
+        chat.visualAnswer(
+            number: 5, question: "Changes?", answer: "", milliseconds: 110, failed: false,
+            delivery: .superseded)
+        #expect(chat.entries.map(\.milliseconds) == [940, 550, 110])
+        #expect(chat.entries.first?.detail?.contains("350 ms") == true)
+        #expect(chat.entries.first?.status == L10n.text("画面 #3", "Frame #3"))
+        #expect(chat.entries[1].detail == L10n.text("主动观察", "Proactive observation"))
+        #expect(chat.entries.last?.state == .noResult && chat.entries.last?.outputSummary == nil)
+        chat.visualAnswer(
+            number: 6, question: "Changes?", answer: "No change", milliseconds: 80, failed: false,
+            delivery: .contextOnly)
+        #expect(chat.entries.last?.detail == L10n.text("仅补充上下文", "Context only"))
+        #expect(chat.entries.last?.outputSummary?.contains("No change") == true)
+    }
+
     @Test func decisionTimeIsSeparateFromTheObserverAndActualInput() {
         let chat = SkydiveLiveChat()
         let decision = UUID()
@@ -488,6 +512,24 @@ struct SkydiveLiveChatTests {
         let value: Any? = node.accessibilityValue?()
         if value as? String == text || node.accessibilityLabel?() == text { return true }
         return (node.accessibilityChildren?() ?? []).contains { shows(text, in: $0 as AnyObject) }
+    }
+
+    @Test func milestonesAppearLiveWithoutAnArchiveOrFinalReply() async throws {
+        let session = SkydivePresentation()
+        session.phase = .understanding
+        session.chat.commandID = UUID()
+        session.showInference("Model")
+        let (window, host) = offscreenChat(session)
+        defer { window.contentView = nil }
+        session.showProgress("[reassess] Input was not sent. Checking the target again.")
+        let first = try #require(session.chat.entries.last?.text)
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) { shows(first, in: host) }
+        session.showProgress("[ready] Target relocated. Using the current view.")
+        let next = try #require(session.chat.entries.last?.text)
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) { shows(next, in: host) }
+        #expect(first != next && shows(first, in: host) && shows(next, in: host))
+        #expect(session.chat.finishArchive().isEmpty)
+        #expect(!window.isVisible)
     }
 
     @Test func publicChecksKeepTheirEvidenceSeparateFromRepliesInLiveChatAndHistory() async throws {

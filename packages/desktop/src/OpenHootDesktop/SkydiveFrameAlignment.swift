@@ -82,12 +82,13 @@ enum SkydiveFrameAlignment {
             if edge(w * 4) { vertical += 1 }
         }
         if (horizontal >= 4 && vertical >= 4) || centeredDetail(before, after, width: w, height: h) { return true }
-        // Wide controls often have a solid center and a label to one side.
-        // Only widen the comparison for a uniform fill, never a changed glyph.
-        for i in stride(from: 4, to: before.count, by: 4) {
+        // A lightly textured fill can change under a fixed label. Widen only
+        // within the same fill tolerance used to trace the enclosing row.
+        let seed = (h / 2 * w + w / 2) * 4
+        for i in stride(from: 0, to: before.count, by: 4) {
             for c in 0..<3
-            where abs(Int(before[i + c]) - Int(before[c])) > 4
-                || abs(Int(after[i + c]) - Int(after[c])) > 4
+            where abs(Int(before[i + c]) - Int(before[seed + c])) > fillTolerance
+                || abs(Int(after[i + c]) - Int(after[seed + c])) > fillTolerance
             { return false }
         }
         let band = patch.insetBy(dx: -4 * patch.width, dy: -1.5 * patch.height).integral.intersection(full)
@@ -97,6 +98,8 @@ enum SkydiveFrameAlignment {
             x: Int(center.x - band.minX), y: Int(center.y - band.minY))
     }
 
+    private static let fillTolerance = 10
+
     /// A matching fill alone is never sufficient. Trace the band containing
     /// the actual point and require matching borders and interior lettering.
     private static func stationaryRow(_ a: [UInt8], _ b: [UInt8], width: Int, height: Int, x: Int, y: Int) -> Bool {
@@ -105,7 +108,7 @@ enum SkydiveFrameAlignment {
         func extent(_ pixels: [UInt8]) -> CGRect? {
             func filled(_ col: Int, _ row: Int) -> Bool {
                 let i = offset(col, row)
-                return (0..<3).allSatisfy { abs(Int(pixels[i + $0]) - Int(pixels[seed + $0])) <= 10 }
+                return (0..<3).allSatisfy { abs(Int(pixels[i + $0]) - Int(pixels[seed + $0])) <= fillTolerance }
             }
             var top = y
             var bottom = y

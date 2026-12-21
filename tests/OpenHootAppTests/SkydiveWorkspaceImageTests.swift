@@ -198,6 +198,41 @@ struct SkydiveWorkspaceImageTests {
         #expect(await !matches(try view(0.4), masks: [CGRect(x: bounds.minX + 20, y: point.y, width: 10, height: 10)]))
     }
 
+    @Test func aTexturedRowNeedsTheSameInteriorAndLabelAtCompactScale() async throws {
+        let bounds = CGRect(x: -720, y: 42, width: 1000, height: 600)
+        let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        func view(phase: Int, offset: Int = 0, shift: Int = 0, filled: Bool = false) throws -> CGImage {
+            let context = try #require(
+                CGContext(
+                    data: nil, width: 320, height: 192, bitsPerComponent: 8, bytesPerRow: 1280,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: 0.1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 320, height: 192))
+            context.setFillColor(gray: 0.38, alpha: 1)
+            context.fill(CGRect(x: 114, y: 84 + shift, width: 92, height: 24))
+            context.setFillColor(gray: 0.41, alpha: 1)
+            context.fill(CGRect(x: 152 + phase, y: 84 + shift, width: 6, height: 24))
+            context.setFillColor(gray: 0.91, alpha: 1)
+            for x in [121, 127, 133] {
+                context.fill(CGRect(x: x + offset, y: 90 + shift, width: 3, height: 12))
+            }
+            if filled { context.fill(CGRect(x: 157, y: 93, width: 6, height: 6)) }
+            return try #require(context.makeImage())
+        }
+        let bytes = NSMutableData()
+        let writer = try #require(CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try view(phase: 0), nil)
+        try #require(CGImageDestinationFinalize(writer))
+        func matches(_ image: CGImage) async -> Bool {
+            await SkydiveFrameAlignment.stationaryLabel(
+                bytes as Data, pixels: [0, 0, 320, 192], bounds: bounds, current: image, at: point)
+        }
+        #expect(await matches(try view(phase: 9)))
+        #expect(await !matches(try view(phase: 9, offset: 1)))
+        #expect(await !matches(try view(phase: 9, shift: 1)))
+        #expect(await !matches(try view(phase: 9, filled: true)))
+    }
+
     @Test func centeredAnimationNeedsConsistentDetailAndAVisibleClickPatch() async throws {
         let bounds = window.bounds
         let point = CGPoint(x: bounds.midX, y: bounds.midY)
@@ -842,6 +877,36 @@ struct SkydiveWorkspaceImageTests {
 }
 
 extension SkydiveWorkspaceImageTests {
+    @MainActor @Test func sceneUpdatesUseOnlyChangedPixelsFromTheSameSharedDocument() throws {
+        let now = ContinuousClock.now
+        let id = UUID()
+        let area = SkydiveWorkspaceImage.Area(window: window, node: AXUIElementCreateApplication(77), bounds: body)
+        let original = try bitmap(width: 200, height: 120)
+        let next = try bitmap(width: 200, height: 120, inset: 54)
+        let before = try #require(SkydiveFrameChange(window: window, region: window.bounds, image: original))
+        let after = try #require(SkydiveFrameChange(window: window, region: window.bounds, image: next))
+        let sample = SkydiveLiveObserver.InputBaseline(
+            context: id, before: before, boundary: now, capturedAt: now - .milliseconds(300))
+        let originalView = SkydiveLiveObserver.PublishedPreview(
+            id: "a01234567890", sample: sample, scope: .document(area), bounds: body, pixels: [0, 0, 180, 90])
+        let full = Data(repeating: 1, count: SkydiveRequest.screenshotChunkBytes + 1)
+        let compact = Data([1, 2])
+        var cache = SkydiveLiveObserver.PreparedFrame(
+            context: id, scope: .document(area), capturedAt: now, imageID: ObjectIdentifier(next),
+            expires: now + .seconds(3), preview: .init(png: full, bounds: body, pixels: originalView.pixels),
+            baseline: after)
+        #expect(cache.scenePNG(after: originalView, motionSince: nil) == nil)
+        cache.compact = .init(png: compact, bounds: body, pixels: [0, 0, 90, 45])
+        #expect(cache.scenePNG(after: originalView, motionSince: nil) == compact)
+        #expect(cache.scenePNG(after: originalView, motionSince: originalView.id) == nil)
+        let other = SkydiveWorkspaceImage.Area(window: window, node: AXUIElementCreateApplication(78), bounds: body)
+        let otherTab = SkydiveLiveObserver.PublishedPreview(
+            id: originalView.id, sample: sample, scope: .document(other), bounds: body, pixels: originalView.pixels)
+        #expect(cache.scenePNG(after: otherTab, motionSince: nil) == nil)
+        cache.baseline = before
+        #expect(cache.scenePNG(after: originalView, motionSince: nil) == nil)
+    }
+
     @MainActor @Test func preparedNativeImageRequiresIdenticalMasksAndFitsTheSelectedTransport() throws {
         let now = ContinuousClock.now
         let id = UUID()
@@ -872,6 +937,28 @@ extension SkydiveWorkspaceImageTests {
         let receipt = try #require(cache.publish(explicit: false))
         #expect(receipt.png == Data([2]) && receipt.pixels == [0, 0, 100, 60])
         #expect(receipt.id != cache.publish(explicit: false)?.id)
+        #expect(cache.pointReference(for: receipt, frame: frame, context: id, scope: .native(masked)).id == receipt.id)
+    }
+
+    @MainActor @Test func compactTargetUsesLocalDetailOnlyForTheExactUnmaskedSample() throws {
+        let now = ContinuousClock.now
+        let id = UUID()
+        let area = SkydiveWorkspaceImage.Area(window: window, node: AXUIElementCreateApplication(77), bounds: body)
+        let image = try bitmap(width: 200, height: 120)
+        func sample(_ time: ContinuousClock.Instant) -> SkydiveLiveFrames.Frame {
+            .init(image: image, pid: window.pid, windowID: window.id, bounds: window.bounds, capturedAt: time)
+        }
+        let cache = SkydiveLiveObserver.PreparedFrame(
+            context: id, scope: .document(area), capturedAt: now, imageID: ObjectIdentifier(image),
+            expires: now + .seconds(3),
+            preview: .init(png: Data([1]), bounds: body, pixels: [0, 0, 180, 90]))
+        let small = SkydiveWorkspaceImage.Preview(png: Data([2]), bounds: body, pixels: [0, 0, 36, 18])
+        func reference(_ frame: SkydiveLiveFrames.Frame, context: UUID) -> String {
+            cache.pointReference(for: small, frame: frame, context: context, scope: .document(area)).id
+        }
+        #expect(reference(sample(now), context: id) == cache.preview.id)
+        #expect(reference(sample(now), context: UUID()) == small.id)
+        #expect(reference(sample(now + .milliseconds(1)), context: id) == small.id)
     }
 
     @MainActor @Test func preparedCropIsBoundToTheOriginalFrameFocusDocumentAndDeadline() throws {

@@ -15,7 +15,46 @@ package final class SkydiveLiveChat {
         package enum State: String {
             case running, completed, observed, noResult, notExecuted, dispatched, uncertain, failed, cancelled
         }
-        package enum Activity: String { case observation, frame, action, unknown }
+        package enum Activity: String {
+            case observation, frame, action, unknown
+            case waiting, ready, reassess, progress, challenge
+
+            package var stageLabel: String? {
+                switch self {
+                case .waiting: L10n.text("等待条件", "Waiting")
+                case .ready: L10n.text("条件满足", "Ready")
+                case .reassess: L10n.text("调整方案", "Reassessing")
+                case .progress: L10n.text("进展", "Progress")
+                case .challenge: L10n.text("策略复核", "Strategy check")
+                default: nil
+                }
+            }
+
+            /// Only fixed helper milestones enter Chat. Free-form captions stay in the timeline.
+            static func milestone(_ text: String) -> (activity: Self, label: String)? {
+                let chinese: String
+                let activity: Self
+                switch text {
+                case "[waiting] Check the next condition":
+                    (activity, chinese) = (.waiting, "正在检查下一步的执行条件。")
+                case "[ready] Condition met. Running the next action.":
+                    (activity, chinese) = (.ready, "条件已满足，正在执行下一步。")
+                case "[ready] Target relocated. Using the current view.":
+                    (activity, chinese) = (.ready, "已在当前画面中重新定位目标。")
+                case "[reassess] Input was not sent. Checking the target again.":
+                    (activity, chinese) = (.reassess, "输入未发出，正在重新检查目标。")
+                case "[reassess] Same obstacle. Change the approach.":
+                    (activity, chinese) = (.reassess, "再次遇到同一障碍，准备换一种方法。")
+                case "[reassess] Condition unmet. Remaining actions skipped.":
+                    (activity, chinese) = (.reassess, "条件未满足，已跳过剩余操作。")
+                case "[progress] Conditional actions dispatched. Checking the result.":
+                    (activity, chinese) = (.progress, "已发出操作，正在核对结果。")
+                default: return nil
+                }
+                let english = text.dropFirst("[\(activity.rawValue)] ".count)
+                return (activity, L10n.text(chinese, String(english)))
+            }
+        }
 
         package let id: UUID
         package let kind: Kind
@@ -71,18 +110,22 @@ package final class SkydiveLiveChat {
         archive = nil
     }
 
-    /// Only the public stage label shown on the island belongs here. Keep it
-    /// off the live transcript and preserve a return to a previous strategy.
-    func archiveStrategy(_ label: String) {
-        guard archive != nil, let commandID else { return }
-        if let previous = archive?.last(where: { $0.kind == .strategy }),
-            previous.commandID == commandID, previous.text == label
+    /// Milestones are visible live even with history disabled. Ordinary island notes are timeline-only.
+    func archiveStrategy(_ label: String, activity: Entry.Activity? = nil) {
+        guard activity != nil || archive != nil, let commandID else { return }
+        if let previous = (archive ?? entries).last(where: { $0.kind == .strategy }),
+            previous.commandID == commandID, previous.activity == activity, previous.text == label
         {
             return
         }
         let event = Entry(.strategy, text: label, state: .observed)
-        event.commandID = commandID
-        archive?.append(event)
+        if let activity {
+            event.activity = activity
+            append(event)
+        } else {
+            event.commandID = commandID
+            archive?.append(event)
+        }
     }
 
     private static func frameTitle(_ number: Int) -> String {
@@ -94,14 +137,30 @@ package final class SkydiveLiveChat {
         let row = Entry(.step, text: Self.frameTitle(number), state: .observed)
         row.commandID = commandID
         row.activity = .frame
+        let source = source == "live_change" ? L10n.text("实时画面变化", "Live view change") : source
         row.status = source + (frameID.map { " · " + $0 } ?? "")
         row.outputSummary = stamp + (frameID.map { "\nframe_id = " + $0 } ?? "")
         archive?.append(row)
     }
 
-    package func visualAnswer(number: Int, question: String, answer: String, milliseconds: Int, failed: Bool) {
+    package func visualAnswer(
+        number: Int, question: String, answer: String, milliseconds: Int, failed: Bool,
+        delivery: SkydiveEvent.VisualDelivery? = nil
+    ) {
         guard commandID != nil else { return }
         let row = Entry(.step, text: "desktop_vision", state: failed ? .failed : .observed)
+        switch delivery {
+        case .progressive(let first):
+            row.detail = L10n.text("首批目标 \(first) ms", "First targets in \(first) ms")
+        case .background:
+            row.detail = L10n.text("主动观察", "Proactive observation")
+        case .contextOnly:
+            row.detail = L10n.text("仅补充上下文", "Context only")
+        case .superseded:
+            row.state = .noResult
+            row.detail = L10n.text("画面或指令已更新", "View or instruction changed")
+        case nil: break
+        }
         row.activity = .observation
         row.milliseconds = milliseconds
         row.finish = .now
@@ -110,7 +169,7 @@ package final class SkydiveLiveChat {
         if let data = try? JSONSerialization.data(withJSONObject: ["reference": "#\(number)", "question": question]) {
             row.arguments = SkydiveToolArguments.preview(data)
         }
-        if let data = try? JSONSerialization.data(withJSONObject: ["observation": answer]) {
+        if !answer.isEmpty, let data = try? JSONSerialization.data(withJSONObject: ["observation": answer]) {
             row.outputSummary = SkydiveToolArguments.preview(data)
         }
         append(row)
@@ -119,12 +178,16 @@ package final class SkydiveLiveChat {
     /// Public checks have their own row. They never replace the reply, count as
     /// a tool result, or include the image the observation was based on.
     package func reflection(question: String, answer: String, evidence: String, milliseconds: Int, frame: Int?) {
+        let prefix = "[challenge] "
+        let challenge = question.hasPrefix(prefix)
         guard commandID != nil, milliseconds >= 0,
-            let question = SkydiveToolArguments.publicText(question),
+            let question = SkydiveToolArguments.publicText(
+                challenge ? String(question.dropFirst(prefix.count)) : question),
             let answer = SkydiveToolArguments.publicText(answer),
             let evidence = SkydiveToolArguments.publicText(evidence)
         else { return }
         let row = Entry(.reflection, text: question, state: .observed)
+        if challenge { row.activity = .challenge }
         row.detail = answer
         row.outputSummary = evidence
         if let frame, frame > 0 { row.status = Self.frameTitle(frame) }

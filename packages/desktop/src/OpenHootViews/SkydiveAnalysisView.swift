@@ -186,7 +186,8 @@ private struct TimelineRow: View {
         let strategy = row.kind == "strategy"
         let check = event.source == .reflection
         let emphasis = strategy || check
-        let icon = strategy ? "flag.fill" : (check ? "questionmark.bubble" : event.lane.symbol)
+        let icon =
+            event.stage?.stageSymbol ?? (strategy ? "flag.fill" : (check ? "questionmark.bubble" : event.lane.symbol))
         let background: Color = hovering ? MainTheme.hover : (emphasis ? MainTheme.stage : .clear)
         let time = event.start.map { SkydiveTimeline.time($0 - (origin ?? 0)) }
         Button(action: inspect) {
@@ -222,13 +223,19 @@ private struct TimelineRow: View {
 }
 
 extension SkydiveTimeline.Event {
+    fileprivate var stage: SkydiveLiveChat.Entry.Activity? {
+        guard row.kind == "strategy" || source == .reflection else { return nil }
+        return row.activity.flatMap(SkydiveLiveChat.Entry.Activity.init(rawValue:))
+    }
+
     var label: String {
-        if row.kind == "strategy" { return L10n.text("策略更新", "Strategy update") }
+        if row.kind == "strategy" { return stage?.stageLabel ?? L10n.text("策略更新", "Strategy update") }
         return sourceLabel ?? lane.title
     }
 
     fileprivate var sourceLabel: String? {
-        switch source {
+        if let label = stage?.stageLabel { return label }
+        return switch source {
         case .reflection: L10n.text("证据问答", "Evidence check")
         case .image: L10n.text("工作区画面", "Workspace image")
         case .visualCheck: L10n.text("视觉问答", "Visual check")

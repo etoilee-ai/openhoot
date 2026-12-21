@@ -186,6 +186,14 @@ final class SkydiveContractTests: XCTestCase {
 
     func testImageFramesRespectTransportLimitAndRejectGapsOrLengthChanges() throws {
         let bytes = Data(repeating: 255, count: SkydiveRequest.screenshotChunkBytes)
+        let live = AppMessage.skydive(
+            .scene(
+                UUID(), epoch: 2, command: UUID(), after: "abcdef123456", capturedUptimeMS: 200, context: UUID(),
+                png: bytes))
+        XCTAssertLessThan(live.json.utf8.count, 1024 * 1024)
+        let sample = try JSONDecoder().decode(AppMessage.self, from: Data(live.json.utf8))
+        guard case .skydive(.scene(_, 2, _, "abcdef123456", 200, _, let png)) = sample else { return XCTFail() }
+        XCTAssertEqual(png, bytes)
         let frame = AppMessage.skydive(
             .screenshotPart(
                 UUID(), command: UUID(), call: UUID(),

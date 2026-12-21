@@ -6,6 +6,52 @@ import Testing
 
 @MainActor
 struct SkydiveChatHistoryStrategyTests {
+    @Test func milestonesAndStrategyChecksStayInCommandOrderAcrossChatAndHistory() throws {
+        let state = SkydivePresentation()
+        let chat = state.chat
+        chat.startArchive()
+        state.phase = .understanding
+        let first = UUID()
+        chat.commandID = first
+        state.transcribed("Export the document")
+        state.associateSpeech("Export the document")
+        let waiting = "[waiting] Check the next condition"
+        state.showProgress(waiting)
+        state.showInference("Model")
+        state.showProgress(waiting)
+        state.showProgress("[ready] Condition met. Running the next action.")
+        #expect(state.stage == L10n.text("条件已满足，正在执行下一步。", "Condition met. Running the next action."))
+        #expect(state.chatCaption == nil)
+        state.showProgress("[progress] Conditional actions dispatched. Checking the result.")
+        state.showProgress("[reassess] Same obstacle. Change the approach.")
+        state.showProgress("[reassess] /Users/sample/private")
+        chat.reflection(
+            question: "[challenge] Is another path available?", answer: "The menu is enabled.",
+            evidence: "Two actions are visible.", milliseconds: 30, frame: 9)
+        let check = try #require(chat.entries.last)
+        #expect(check.text == "Is another path available?" && check.outputSummary == "Two actions are visible.")
+        #expect(chat.entries.allSatisfy { $0.commandID == first && !$0.text.hasPrefix("[") })
+        state.showProgress("[reassess] Same obstacle. Change the approach.")
+        state.transcribed("Use the menu")
+        let second = UUID()
+        chat.commandID = second
+        state.associateSpeech("Use the menu")
+        state.showProgress("[reassess] Same obstacle. Change the approach.")
+        state.showProgress("Open menu")
+        #expect(state.chatCaption == "Open menu")
+        state.phase = .listening
+        state.showProgress(waiting)
+        let record = SkydiveChatRecord(
+            id: UUID(), startedAt: .now, endedAt: .now, model: "Model", effort: "low", fast: false,
+            entries: chat.finishArchive())
+        let restored = state.history.entries(for: record)
+        #expect(restored.map(\.id) == chat.entries.map(\.id))
+        #expect(restored.map(\.activity) == [nil, .waiting, .ready, .progress, .reassess, .challenge, nil, .reassess])
+        #expect(restored.last?.commandID == second)
+        #expect(record.entries.last?.text == "Open menu")
+        #expect(record.entries.allSatisfy { !$0.text.contains("/Users/") })
+    }
+
     @Test func publicStagesAreSearchableTimelineEventsOnly() async throws {
         let state = SkydivePresentation()
         let chat = state.chat

@@ -6,9 +6,11 @@ import OpenHootContracts
 @MainActor
 final class SkydiveSignals {
     let reflection = SkydiveReflection()
+    let eye = SkydiveEye()
     private let start = ContinuousClock.now
     private var order = 0
     private var owner: UUID?
+    var commandActive: Bool { owner != nil }
     private var surface: UUID?
     private var sequence = 0
     private(set) var viewRevision = UUID()
@@ -60,6 +62,7 @@ final class SkydiveSignals {
 
     private func clearView() {
         viewRevision = UUID()
+        eye.reset()
         reflection.invalidate()
         opening?.cancel()
         opening = nil
@@ -73,6 +76,7 @@ final class SkydiveSignals {
     }
 
     func correct(_ text: String) {
+        eye.reset()
         instruction += 1
         transition = nil
         reflection.invalidate()
@@ -95,6 +99,7 @@ final class SkydiveSignals {
     /// Input order describes dispatch, never causation. A delayed frame from
     /// before dispatch must not be reported as the result of this action.
     func sendingInput() {
+        eye.dispatched()
         hand += 1
         transition = nil
         reflection.dispatched()
@@ -153,7 +158,7 @@ final class SkydiveSignals {
             page = nil
             visual = nil
         }
-        let reports = [controls, page, visual].compactMap { $0 }
+        let reports = [controls, page, visual, eye.take()].compactMap { $0 }
         return reports.isEmpty ? nil : reports.joined(separator: "\n")
     }
 }

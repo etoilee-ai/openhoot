@@ -334,8 +334,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             previews,
             description: L10n.text(
-                "仅在执行指令时上传图片供「眼」查看。工作区预览可能包含隐私。观察结果变化时，「脑」的文字问答会额外消耗额度。",
-                "Only Eye receives images during a task. Workspace previews may show private information. Brain’s text checks on changes use extra quota."
+                "仅在执行指令时向视觉模型发送图片。工作区预览可能包含隐私。主动观察和文字核对会额外消耗额度。",
+                "Only the visual observer receives images during a task. Workspace previews may show private information. Background checks use extra quota."
             )
         ) {
             Toggle(
@@ -350,8 +350,8 @@ struct SkydiveVisionControls: View {
         SettingsControlRow(
             live,
             description: L10n.text(
-                "在本机跟踪当前窗口变化，不上传视频。关闭后仍可按需截图。",
-                "Follow the active window locally. No video is sent. Turning this off still allows on-demand screenshots."
+                "本机跟踪窗口变化，不上传视频。开启预览共享后，重要变化可自动发送单帧。关闭后仍可按需截图。",
+                "Track changes locally. With preview sharing on, important changes can send a still image. No video is sent. On-demand screenshots work when off."
             )
         ) {
             Toggle(live, isOn: Binding(get: { session.usesLiveWindow }, set: { session.setLiveWindowEnabled($0) }))

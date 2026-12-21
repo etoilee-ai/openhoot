@@ -8,6 +8,14 @@ import Testing
 
 @MainActor
 struct SkydiveChatHistoryViewTests {
+    // macOS exposes selectable text inside a scroll area even when the
+    // offscreen window has no interactive accessibility buttons in that area.
+    private func shows(_ text: String, in node: AnyObject) -> Bool {
+        let value: Any? = node.accessibilityValue?()
+        if value as? String == text || node.accessibilityLabel?() == text { return true }
+        return (node.accessibilityChildren?() ?? []).contains { shows(text, in: $0 as AnyObject) }
+    }
+
     @Test func browsingAutomaticallyShowsFailedStepsWithoutRunningOrModifyingThem() async throws {
         let live = SkydiveLiveChat()
         live.startArchive()
@@ -36,13 +44,6 @@ struct SkydiveChatHistoryViewTests {
         window.contentView = host
         defer { window.contentView = nil }
         history.refresh()
-        // macOS exposes selectable text inside a scroll area even when the
-        // offscreen window has no interactive accessibility buttons in that area.
-        func shows(_ text: String, in node: AnyObject) -> Bool {
-            let value: Any? = node.accessibilityValue?()
-            if value as? String == text || node.accessibilityLabel?() == text { return true }
-            return (node.accessibilityChildren?() ?? []).contains { shows(text, in: $0 as AnyObject) }
-        }
         try await waitForLayout(in: host) { !history.loading && shows("Observed", in: host) }
         for text in [
             "OpenRouter · sample-model · " + L10n.text("中", "Medium"), "Inspect the window", "desktop_snapshot",
@@ -126,6 +127,12 @@ extension SkydiveChatHistoryViewTests {
         try renderPreview("skydive-analysis", in: host)
         window.setContentSize(NSSize(width: 740, height: 675))
         host.layoutSubtreeIfNeeded()
+        for label in [
+            L10n.text("语音", "Speech"), L10n.text("感知", "Perception"),
+            L10n.text("决策", "Decisions"), L10n.text("执行", "Actions"),
+        ] {
+            #expect(shows(label, in: host))
+        }
         try renderPreview("skydive-analysis-narrow", in: host)
         let learned = L10n.text("本次学习", "Learned")
         try #require(find(learned, in: host)?.accessibilityPerformPress?() == true)

@@ -175,8 +175,11 @@ package final class SkydiveChatHistory {
     }
 
     package func entries(for record: SkydiveChatRecord) -> [SkydiveLiveChat.Entry] {
-        record.entries.compactMap {
-            ["strategy", "decision", "learning"].contains($0.kind) ? nil : SkydiveLiveChat.Entry(record: $0)
+        record.entries.compactMap { row in
+            guard row.kind != "decision", row.kind != "learning" else { return nil }
+            let entry = SkydiveLiveChat.Entry(record: row)
+            if entry.kind == .strategy && entry.activity?.stageLabel == nil { return nil }
+            return entry
         }
     }
 }

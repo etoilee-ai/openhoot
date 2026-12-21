@@ -11,6 +11,21 @@ final class SkydiveProgressTests: XCTestCase {
         target: "desktop_click", arguments: Data(#"{"ref_id":"@s2:e8"}"#.utf8))
     private let snapshot = SkydiveAction(target: "desktop_snapshot")
 
+    func testFailureNeedsANewMethodOrNewEvidenceEvenAsFramesChange() {
+        var progress = SkydiveProgress()
+        let scope = UUID()
+        _ = progress.recordPreview(1, canReview: true)
+        XCTAssertFalse(progress.repeatedFailure("desktop_click", on: scope))
+        _ = progress.recordPreview(2, canReview: true)
+        XCTAssertTrue(progress.repeatedFailure("desktop_click", on: scope))
+        XCTAssertFalse(progress.repeatedFailure("desktop_press", on: scope))
+        progress.recordLayout(998)
+        XCTAssertFalse(progress.repeatedFailure("desktop_click", on: scope))
+        progress.acceptedCorrection()
+        XCTAssertFalse(progress.repeatedFailure("desktop_click", on: scope))
+        XCTAssertFalse(progress.repeatedFailure("desktop_click", on: UUID()))
+    }
+
     func testUncertainDeliveryAllowsConditionChecksButSleepCannotResolveIt() {
         let delay = SkydiveAction(target: "desktop_wait", arguments: Data(#"{"ms":3000}"#.utf8))
         let event = SkydiveAction(target: "desktop_wait", arguments: Data(#"{"text":"ready","timeout":3000}"#.utf8))
@@ -505,7 +520,12 @@ final class SkydiveProgressTests: XCTestCase {
         XCTAssertFalse(progress.needsResultCheck)
         XCTAssertEqual(progress.receiptCount, count)
         XCTAssertFalse(progress.recordPreview(3, canReview: true))
+        XCTAssertEqual(progress.receiptCount, count)
+        progress.recordLayout(42)
+        progress.recordLayout(42)
         XCTAssertEqual(progress.receiptCount, count + 1)
+        progress.recordLayout(43)
+        XCTAssertEqual(progress.receiptCount, count + 2)
     }
 
     func testCompletedPreviewCanRevealAPartialBatchWithoutProvingCompletionOrReplayingIt() {

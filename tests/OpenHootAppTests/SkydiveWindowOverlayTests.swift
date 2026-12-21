@@ -56,6 +56,18 @@ struct SkydiveWindowOverlayTests {
         #expect(!scene.permits(["xy": "-752,112"]))
     }
 
+    @Test func targetComparisonRequiresVisibilityInBothViews() throws {
+        let left = CGRect(x: -790, y: 104, width: 66, height: 22)
+        let right = left.offsetBy(dx: 200, dy: 0)
+        let earlier = try stack([row(42, left, layer: 0)])
+        let later = try stack([row(42, right, layer: 0)])
+        #expect(later.comparisonMasks(with: earlier) == [left, right])
+        #expect(later.comparisonMasks(with: later) == [right])
+        let modal = try stack([row(44, panel)])
+        #expect(modal.comparisonMasks(with: later) == nil)
+        #expect(later.comparisonMasks(with: modal) == nil)
+    }
+
     @Test func foreignOverlappingHiddenAndOffWindowPanelsAreNeverSelected() throws {
         let stranger = row(43, panel, pid: host.pid + 1)
         let secondary = row(42, panel)

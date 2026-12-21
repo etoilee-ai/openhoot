@@ -5,10 +5,10 @@ import SwiftUI
 extension SkydiveTimeline.Lane {
     var title: String {
         switch self {
-        case .ear: L10n.text("耳 · 语音", "Ear · Speech")
-        case .eye: L10n.text("眼 · 感知", "Eye · Perception")
-        case .brain: L10n.text("脑 · 决策", "Brain · Decisions")
-        case .hand: L10n.text("手 · 执行", "Hand · Actions")
+        case .ear: L10n.text("语音", "Speech")
+        case .eye: L10n.text("感知", "Perception")
+        case .brain: L10n.text("决策", "Decisions")
+        case .hand: L10n.text("执行", "Actions")
         }
     }
 

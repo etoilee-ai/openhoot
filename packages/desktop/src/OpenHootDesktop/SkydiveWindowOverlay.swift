@@ -18,6 +18,13 @@ struct SkydiveWindowOverlay: Sendable, Equatable {
         return covers.map { host.bounds.intersection($0.bounds) }
     }
 
+    /// Compare only pixels visible at both instants. A floating accessory
+    /// elsewhere in the window can move between observation and dispatch.
+    func comparisonMasks(with earlier: Self) -> [CGRect]? {
+        guard host == earlier.host, let masks, let previous = earlier.masks else { return nil }
+        return masks == previous ? masks : previous + masks
+    }
+
     func permits(_ fields: [String: Any]) -> Bool {
         let points = SkydiveObservedPoints(window: host, points: [])
         return masks != nil && !covers.contains { points.touches($0, in: fields) }

@@ -27,11 +27,17 @@ package final class SkydiveLiveObserver {
     private(set) var sceneRevision: UInt64 = 0
     private var change: SkydiveScreenContext.Change?
     private var published: PublishedPreview? {
-        didSet { pointReference = nil }
+        didSet {
+            pointReference = nil
+            stopScene()
+        }
     }
+    private var sceneAfter: String?
+    private var sceneReport: ((UUID, Int, Data) -> Void)?
+    private var sceneTask: Task<Void, Never>?
     // Share the already-authorized encoding only while its click target is
     // current. Never put it in the history that survives a write.
-    private var pointReference: Data?
+    private var pointReference: SkydiveWorkspaceImage.Preview?
     private var lastPreview: PublishedPreview?
     var motionBaseline: (id: String, grid: SkydiveFrameAlignment.Grid, time: ContinuousClock.Instant)? {
         guard let lastPreview, let grid = lastPreview.motionGrid, let time = lastPreview.sample.capturedAt
@@ -73,6 +79,7 @@ package final class SkydiveLiveObserver {
         didSet {
             guard oldValue != commandActive else { return }
             commandRevision = UUID()
+            stopScene()
             motionWatch = nil
             change = nil
             lastPreview = nil
@@ -649,14 +656,49 @@ package final class SkydiveLiveObserver {
         var compact: SkydiveWorkspaceImage.Preview?
         var baseline: SkydiveFrameChange?
 
+        private func encoding(explicit: Bool) -> SkydiveWorkspaceImage.Preview? {
+            let limit = explicit ? SkydiveRequest.maximumWorkspaceBytes : SkydiveRequest.screenshotChunkBytes
+            guard let image = preview.png.count <= limit ? preview : compact, !image.png.isEmpty,
+                image.png.count <= limit
+            else {
+                return nil
+            }
+            return image
+        }
+
         // Each published preview gets an independent frame ID. Reusing the
         // encoding must never resurrect a retired pointer target.
         func publish(explicit: Bool) -> SkydiveWorkspaceImage.Preview? {
-            let limit = explicit ? SkydiveRequest.maximumWorkspaceBytes : SkydiveRequest.screenshotChunkBytes
-            guard let image = preview.png.count <= limit ? preview : compact, image.png.count <= limit else {
-                return nil
-            }
+            guard let image = encoding(explicit: explicit) else { return nil }
             return .init(png: image.png, bounds: image.bounds, pixels: image.pixels, motionGrid: image.motionGrid)
+        }
+
+        /// A compact receipt can lose the detail needed to recognize a label.
+        /// Compare in the local encoding of that exact sample, never a newer
+        /// one. Keep the shared grid when it carries pixel-expanded masks.
+        func pointReference(
+            for shared: SkydiveWorkspaceImage.Preview, frame: SkydiveLiveFrames.Frame, context: UUID, scope: Scope
+        ) -> SkydiveWorkspaceImage.Preview {
+            guard scope.masks.isEmpty, preview.bounds == shared.bounds,
+                preview.pixels.count == 4, shared.pixels.count == 4, preview.pixels[2] > shared.pixels[2],
+                matches(frame, context: context, scope: scope)
+            else { return shared }
+            return preview
+        }
+
+        /// A transient overlay may have disappeared by the time the stream settles.
+        /// Compare with the original shared frame, including its exact visibility mask.
+        func scenePNG(after reference: PublishedPreview, motionSince: String?) -> Data? {
+            guard expires > .now, motionSince != reference.id, let then = reference.sample.capturedAt,
+                capturedAt > then,
+                reference.sample.context == context,
+                let baseline, let image = encoding(explicit: false),
+                reference.matches(scope: scope, bounds: image.bounds, measured: baseline),
+                let difference = baseline.visibleDifference(
+                    from: reference.sample.before, inside: image.bounds, masks: scope.masks),
+                difference.bounds != nil, difference.percent >= 5
+            else { return nil }
+            return image.png
         }
 
         func matches(
@@ -751,8 +793,7 @@ package final class SkydiveLiveObserver {
                 prepared = PreparedFrame(
                     context: id, scope: scope, capturedAt: frame.capturedAt, imageID: ObjectIdentifier(frame.image),
                     expires: .now + .seconds(3), preview: image, compact: compact, baseline: measured)
-                // This is a context update, never an input or an extra model
-                // request. Keep only the latest revision until the next receipt.
+                // Keep only the latest local change until the next receipt.
                 if commandActive, let published, published.sample.context == id, let measured,
                     let previous = published.sample.capturedAt, previous < frame.capturedAt,
                     !published.matches(scope: scope, bounds: image.bounds, measured: measured)
@@ -797,6 +838,9 @@ package final class SkydiveLiveObserver {
                         refresh?()
                     }
                 }
+                // A transition can end with a quiet frame that emits no change.
+                // Compare the final encoding with the shared view even then.
+                scheduleScene()
             }
         }
     }
@@ -939,9 +983,11 @@ package final class SkydiveLiveObserver {
         }
         let previous = lastPreview
         published = signature
-        // The published PNG is already redacted. Keep the local reference for
-        // exposed targets even when a distant part of the window is masked.
-        if signature != nil { pointReference = preview.png }
+        if signature != nil {
+            pointReference =
+                prepared?.pointReference(for: preview, frame: frame, context: contextID, scope: scope)
+                ?? preview
+        }
         lastPreview = published
         return published?.comparison(with: previous)
     }
@@ -1074,18 +1120,28 @@ package final class SkydiveLiveObserver {
             let start = published.sample.capturedAt, start < frame.capturedAt
         else { return true }
         let revision = commandRevision
-        func authorized() -> Bool {
-            guard commandActive, revision == commandRevision, preparePreviews, focus?.secure == false,
-                self.published?.id == id, contextID == current.context, self.pointReference != nil
-            else { return false }
-            if case .native(let layers) = published.scope {
-                return layers.masks != nil && SkydiveWindowOverlay.current(in: layers.host) == layers
-            }
-            return true
+        let currentLayers: SkydiveWindowOverlay?
+        let masks: [CGRect]
+        switch published.scope {
+        case .document:
+            currentLayers = nil
+            masks = []
+        case .native(let original):
+            guard let layers = SkydiveWindowOverlay.current(in: window),
+                let visibleMasks = layers.comparisonMasks(with: original)
+            else { return true }
+            currentLayers = layers
+            masks = visibleMasks
         }
-        guard authorized() else { return true }
         let matched = await Self.matchesLatest(
-            frame, latest: { authorized() ? frames.latest() : nil },
+            frame,
+            latest: {
+                guard commandActive, revision == commandRevision, preparePreviews, focus?.secure == false,
+                    self.published?.id == id, contextID == current.context, self.pointReference != nil
+                else { return nil }
+                if let currentLayers, SkydiveWindowOverlay.current(in: window) != currentLayers { return nil }
+                return frames.latest()
+            },
             compare: { sample in
                 let image: CGImage
                 switch published.scope {
@@ -1097,8 +1153,9 @@ package final class SkydiveLiveObserver {
                 case .native: image = sample.image
                 }
                 return await SkydiveFrameAlignment.stationaryLabel(
-                    pointReference, pixels: published.pixels, bounds: published.bounds, current: image, at: point,
-                    masks: published.scope.masks)
+                    pointReference.png, pixels: pointReference.pixels, bounds: published.bounds, current: image,
+                    at: point,
+                    masks: masks)
             })
         return !matched
     }
@@ -1276,9 +1333,49 @@ package final class SkydiveLiveObserver {
         return preview
     }
 
-    /// This path only publishes an existing local encoding. No capture,
-    /// encoder or stream waiter can delay the caller on a cache miss.
-    package func readyPreview(origin: PreviewOrigin? = nil) async -> SkydiveActionPreview? {
+    /// Arm only after the helper has received the original image. A one-shot
+    /// update carries pixels, never a new frame ID or authority to move the pointer.
+    package func observeScene(after id: String, report: @escaping (UUID, Int, Data) -> Void) {
+        guard commandActive, preparePreviews, published?.id == id, lastPreview?.id == id, sceneAfter != id
+        else { return }
+        sceneAfter = id
+        sceneReport = report
+        scheduleScene()
+    }
+
+    private func stopScene() {
+        sceneAfter = nil
+        sceneReport = nil
+        sceneTask?.cancel()
+        sceneTask = nil
+    }
+
+    private func scheduleScene() {
+        guard let after = sceneAfter, sceneReport != nil, let prepared, let published, published.id == after
+        else { return }
+        sceneTask?.cancel()
+        guard prepared.scenePNG(after: published, motionSince: change?.motionSinceFrameID) != nil else { return }
+        // Let another stream tick replace an animation frame without holding up
+        // the encoder, input dispatch or an explicit read.
+        let time = prepared.capturedAt
+        let deadline = time + SkydiveLiveFrames.sampleInterval * 2
+        sceneTask = Task(priority: .utility) { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, !Task.isCancelled, sceneAfter == after, !IsSecureEventInputEnabled(),
+                let (sample, frame, _) = await authorizedPreview(origin: nil), !Task.isCancelled,
+                let reference = self.published, reference.id == after, let report = sceneReport,
+                frame.capturedAt == time, !frame.transitioning, current?.id == sample.context,
+                CGPreflightScreenCaptureAccess(), SkydiveLiveFrames.isFront(sample.scope.window),
+                let png = sample.scenePNG(after: reference, motionSince: change?.motionSinceFrameID)
+            else { return }
+            sceneReport = nil
+            report(sample.context, frame.capturedUptimeMS, png)
+        }
+    }
+
+    private func authorizedPreview(origin: PreviewOrigin?) async
+        -> (PreparedFrame, SkydiveLiveFrames.Frame, SkydiveFrameChange)?
+    {
         let command = commandRevision
         let id = contextID
         guard commandActive, preparePreviews, let focus, !focus.secure,
@@ -1306,7 +1403,15 @@ package final class SkydiveLiveObserver {
             else { return nil }
         }
         guard commandActive, commandRevision == command, isLatest(frame, context: id),
-            self.prepared?.preview.id == prepared.preview.id, prepared.expires > .now,
+            self.prepared?.preview.id == prepared.preview.id, prepared.expires > .now
+        else { return nil }
+        return (prepared, frame, measured)
+    }
+
+    /// This path only publishes an existing local encoding. No capture,
+    /// encoder or stream waiter can delay the caller on a cache miss.
+    package func readyPreview(origin: PreviewOrigin? = nil) async -> SkydiveActionPreview? {
+        guard let (prepared, frame, measured) = await authorizedPreview(origin: origin),
             let image = prepared.publish(explicit: false)
         else { return nil }
         return publish(image, scope: prepared.scope, frame: frame, measured: measured, returnedAt: nil, origin: nil)

@@ -75,7 +75,8 @@ struct SkydiveConversationRows: View {
             if !work || result.last?.isWork != true || result.last?.first.commandID != command {
                 var earlierRequest: SkydiveLiveChat.Entry?
                 if let command, command != latestCommand,
-                    work || entry.kind == .reflection || (entry.kind == .assistant && entry.state != .noResult)
+                    work || entry.kind == .reflection || entry.kind == .strategy
+                        || (entry.kind == .assistant && entry.state != .noResult)
                 {
                     earlierRequest = requests[command]
                 }
@@ -225,12 +226,12 @@ private struct Conversation: View {
     }
 }
 
-/// Only show Codex's current public progress summary. It is never a chat or archive row.
+/// Transient public captions only. Milestones already have their own row.
 private struct LiveProgress: View {
     let session: SkydivePresentation
 
     var body: some View {
-        if let summary = session.isThinking ? session.streamedCaption : session.stage {
+        if let summary = session.chatCaption {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Label(
                     session.isThinking ? L10n.text("思考中", "Thinking") : L10n.text("进行中", "In progress"),
@@ -268,6 +269,15 @@ private struct ConversationMessage: View {
                     entry.state == .noResult ? MainTheme.soft : MainTheme.accentSoft,
                     in: RoundedRectangle(cornerRadius: 16))
             }
+        } else if entry.kind == .strategy, let activity = entry.activity, let title = activity.stageLabel {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(title, systemImage: activity.stageSymbol).fontWeight(.medium)
+                    .foregroundStyle(MainTheme.accent).fixedSize()
+                Text(verbatim: entry.text).foregroundStyle(MainTheme.text)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            .font(.system(size: 12.5))
+            .accessibilityIdentifier("skydive.chat.stage.\(activity.rawValue)")
         } else if entry.kind == .reflection {
             SkydiveEvidenceCheck(entry: entry)
         } else if entry.kind == .notice {
@@ -303,6 +313,18 @@ private struct ConversationMessage: View {
     }
 }
 
+extension SkydiveLiveChat.Entry.Activity {
+    var stageSymbol: String {
+        switch self {
+        case .waiting: "hourglass"
+        case .ready: "play.circle"
+        case .reassess: "arrow.triangle.branch"
+        case .challenge: "bubble.left.and.bubble.right"
+        default: "flag.fill"
+        }
+    }
+}
+
 /// A public question and finding, separate from the assistant's final answer.
 struct SkydiveEvidenceCheck: View {
     let entry: SkydiveLiveChat.Entry
@@ -313,8 +335,10 @@ struct SkydiveEvidenceCheck: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Label(
-                    showEvidence ? L10n.text("问题", "Question") : L10n.text("证据问答", "Evidence check"),
-                    systemImage: "questionmark.bubble"
+                    showEvidence
+                        ? L10n.text("问题", "Question")
+                        : entry.activity?.stageLabel ?? L10n.text("证据问答", "Evidence check"),
+                    systemImage: entry.activity?.stageSymbol ?? "questionmark.bubble"
                 )
                 .foregroundStyle(MainTheme.accent)
                 if let frame = entry.status { Text(verbatim: frame).monospacedDigit() }

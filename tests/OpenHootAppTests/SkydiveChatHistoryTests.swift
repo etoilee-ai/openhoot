@@ -139,6 +139,30 @@ struct SkydiveChatHistoryTests {
         #expect(SkydiveToolOutput(.delivered(key), tool: "desktop_type").preview == key)
     }
 
+    @Test func pointerRejectionsExplainWhyNoInputWasSentInLiveAndSavedResults() throws {
+        let chat = SkydiveLiveChat()
+        chat.startArchive()
+        let turn = SkydiveLiveTurn(chat: chat)
+        let unbound = "No input sent. Unbound coordinates. Private frame data"
+        let repeated = "The same spot was clicked and a later frame still looks identical. Private frame data"
+        let reasons: [SkydiveOutcome] = [
+            .displacedPointer, .retryableObservation(unbound), .retryableObservation(repeated),
+        ]
+        for reason in reasons {
+            turn.begin("desktop_mouse_click")
+            let row = try #require(turn.completeAction(reason))
+            let message = try #require(row.diagnostic)
+            #expect(row.state == .notExecuted && row.outputPreview == nil)
+            #expect(row.outputSummary == message && !message.contains("Private"))
+        }
+        let archive = chat.finishArchive()
+        #expect(Set(archive.compactMap(\.outputSummary)).count == reasons.count)
+        #expect(archive.map(\.outputSummary) == chat.entries.map(\.diagnostic))
+        let observation = SkydiveToolOutput(.verified(unbound), tool: "desktop_get")
+        #expect(observation.preview == SkydiveToolArguments.outputPreview(unbound))
+        #expect(observation.summary != SkydiveToolDiagnostic.pointerPreflight(unbound))
+    }
+
     @Test func outputFilteringBoundsUntrustedTextWithoutSavingIt() throws {
         let chat = SkydiveLiveChat()
         let turn = SkydiveLiveTurn(chat: chat)

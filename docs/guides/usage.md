@@ -88,7 +88,7 @@ While listening, live chat fills the panel below the status and stop controls. E
 
 Live Chat shows public progress updates, tool receipts and the final reply. **Observed only** means Skydive inspected the app. **Action taken** means it performed an operation. A dispatch alone cannot prove the app responded. Select **desktop_plan** to see the chosen branches and skipped steps.
 
-**Evidence check** shows a question and a short answer about a change on screen. Choose **Evidence** to see what supports the answer. Once Skydive has a current step and a baseline view, a change in the visual observer’s report can trigger this extra text request. It uses additional provider quota. The check receives no images, cannot operate your Mac and runs without delaying the next action.
+**Context only** marks a background observation that can accompany the next decision without starting one. Live Chat shows when a step is waiting for a control, when a new target is ready and when remaining steps are skipped. If the current approach stalls, **Strategy check** can show a short question and an alternative. Choose **Evidence** to inspect the observations behind it. This optional text request uses additional provider quota. It has no tools and runs alongside the next decision. Older records can still show **Evidence check**.
 
 **Background** groups supporting work such as reading nearby controls. A **Related tool** label identifies the subject of a check. Look for a separate action receipt to see whether an input ran. Use **Jump to latest** to resume automatic scrolling. **Stop Listening** clears the live conversation and returns to the previous page.
 
@@ -100,14 +100,14 @@ Choose **Analysis** for a timeline of the listening session. Select a command to
 
 The timeline groups events by role. A track appears when it has timed events.
 
-- **Ear · Speech** shows spoken instructions and corrections that can replace pending actions.
-- **Eye · Perception** shows read-only work, including images, visual checks, app and window details, Accessibility controls, Chrome page elements and web search.
-- **Brain · Decisions** shows model decisions, public strategy updates, evidence checks and replies.
-- **Hand · Actions** shows keyboard and pointer input, app and window operations, direct control changes, Shell commands and file exports.
+- **Speech** shows spoken instructions and corrections that can replace pending actions.
+- **Perception** shows read-only work, including images, visual checks, app and window details, Accessibility controls, Chrome page elements and web search.
+- **Decisions** shows model decisions, public strategy updates, evidence checks and replies.
+- **Actions** shows keyboard and pointer input, app and window operations, direct control changes, Shell commands and file exports.
 
-For example, reading a page button belongs to **Eye**. Only **Brain** can authorize **Hand** to hover over or click the button. The event identifies the target source when available. Check its status to see whether the request ran.
+For example, identifying a page button appears under **Perception**. The model chooses what to do under **Decisions**. A hover or click appears under **Actions**. The event identifies the target source when available. Check its status to see whether the request ran.
 
-**Event span** includes idle gaps and counts overlapping time once. **First action** measures from command acceptance to the start of the first step with an action receipt. The session shows the median when several commands qualify. **Vision calls** counts recorded visual checks, including failures. Taking a screenshot or running a text-only evidence check does not count. Older sessions can show **With images** for requests that included a new image. A numbered frame records when a view was available. Look for a **desktop_vision** result to see the question and the observer’s answer. A decision can use that answer without receiving the image itself.
+**Event span** includes idle gaps and counts overlapping time once. **First action** measures from command acceptance to the start of the first step with an action receipt. The session shows the median when several commands qualify. **Vision calls** counts recorded visual checks, including failures. Taking a screenshot or running a text-only evidence check does not count. Older sessions can show **With images** for requests that included a new image. A numbered frame records when a view was available. Look for a **desktop_vision** result to see the question and the observer’s answer. A decision can use that answer without receiving the image itself. **First targets** shows when the first usable controls became available during an ongoing visual check. **Proactive observation** marks a background check.
 
 Open a tool in Live Chat or history to inspect its result, arguments and available diagnostics. **Fields** groups structured data by key or batch step. **Source** and the copy buttons use the same filtered data. Live desktop results can show up to 4 KiB of text. Shell shows exit information and output size. Web search shows a source count when available. Requested click coordinates alone cannot confirm a hit.
 
@@ -141,7 +141,7 @@ These settings start on. Skydive keeps your saved choices.
 
 - **Allow screenshots** lets Skydive request an image. Grant macOS access under **Permissions → Screen & System Audio Recording**. Turning this off also disables live images and previews.
 - **Send screenshot previews to ChatGPT** or **Share screenshot previews via OpenRouter** lets the visual observer inspect a verified document, editor or web page during a command. Shared views may contain private information.
-- **Live window context** follows the front window locally and can prepare an updated view after an action. With it off, Skydive can still request a verified document image.
+- **Live window context** follows the front window locally. With preview sharing enabled, the observer can send a still image of a significant change to the same workspace during a command. These background checks use additional provider quota. With it off, Skydive can still request a verified document image.
 - **Share the active native app window** requires the three settings above. A custom-drawn interface or a window with no accessible focused control may require the whole foreground window, including private chats. This option excludes browsers and sensitive input. Turn it off to restrict sharing to verified document areas.
 - **Share window labels automatically** includes the window title and nearby control names and locations with requests. If disabled, tools can still inspect controls on demand.
 

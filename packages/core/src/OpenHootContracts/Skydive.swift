@@ -81,6 +81,8 @@ package enum SkydiveRequest: Codable, Sendable {
     case vision(UUID, screenshots: Bool)
     /// Transient front-window observations. A nil value invalidates the previous surface.
     case context(UUID, epoch: UInt64, value: SkydiveScreenContext?)
+    /// One changed workspace sample relative to an already shared view. No input reference.
+    case scene(UUID, epoch: UInt64, command: UUID, after: String, capturedUptimeMS: Int, context: UUID, png: Data)
     case guides(UUID, epoch: UInt64, ticket: UUID, records: [SkydiveGuideRecord]?)
     /// A read-only snapshot reserved for a possible next command. Never a tool completion.
     case preparedControls(UUID, epoch: UInt64, command: UUID, text: String)
@@ -274,8 +276,15 @@ package enum SkydiveEvent: Codable, Sendable {
     case recognized(UUID, command: UUID, text: String)
     case inference(UUID, command: UUID, model: String)
     case frame(UUID, command: UUID, number: Int, frameID: String?, stamp: String, source: String)
+    package enum VisualDelivery: Codable, Sendable, Equatable {
+        case progressive(firstTargetsMS: Int)
+        case background
+        case contextOnly
+        case superseded
+    }
     case visualAnswer(
-        UUID, command: UUID, number: Int, question: String, answer: String, milliseconds: Int, failed: Bool)
+        UUID, command: UUID, number: Int, question: String, answer: String, milliseconds: Int, failed: Bool,
+        delivery: VisualDelivery? = nil)
     case reflection(
         UUID, command: UUID, question: String, answer: String, evidence: String, milliseconds: Int, frame: Int?)
     case learning(UUID, command: UUID, text: String)

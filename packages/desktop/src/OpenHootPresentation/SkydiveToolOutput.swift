@@ -51,7 +51,10 @@ struct SkydiveToolOutput {
         case .verified(let text), .inputObserved(let text), .delivered(let text), .uncertain(let text),
             .blocked(let text), .focusOnly(let text), .retryableObservation(let text):
             let code = String(text.prefix(48).prefix { !$0.isWhitespace })
-            if SkydiveToolDiagnostic.reason(code) != nil {
+            if case .retryableObservation = outcome, let message = SkydiveToolDiagnostic.pointerPreflight(text) {
+                preview = nil
+                summary = message
+            } else if SkydiveToolDiagnostic.reason(code) != nil {
                 preview = nil
                 summary = code
             } else if text.isEmpty {

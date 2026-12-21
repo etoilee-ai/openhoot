@@ -34,6 +34,9 @@ final class SkydiveSessionTests: XCTestCase {
         var comparisons = [(Data, Data)]()
         var control: SkydiveServices.Decide?
         var pictures = [Data]()
+        var signals: SkydiveSignals?
+        var eyeStream: SkydiveServices.ControlStream?
+        var deliveries: [SkydiveEvent.VisualDelivery] = []
         var eyeAnswers: [String] = []
         var results = [String]()
         var failed = [String]()
@@ -75,7 +78,7 @@ final class SkydiveSessionTests: XCTestCase {
             codexVision: Bool = false, windowLabels: Bool = false,
             effort: SkydiveReasoningEffort = .low, model: String? = nil, memory: Data? = nil, direct: Bool = false
         ) throws -> SkydiveSession {
-            let services = SkydiveServices(
+            var services = SkydiveServices(
                 speech: {
                     self.speech = TestStream()
                     self.speech.autoReady = autoReady
@@ -92,7 +95,7 @@ final class SkydiveSessionTests: XCTestCase {
                     self.hasHistory = false
                 },
                 steer: steering,
-                control: { instructions, _, view, _ in
+                control: eyeStream ?? { instructions, _, view, _ in
                     XCTAssertEqual(instructions, SkydiveVision.instructions)
                     self.pictures.append(view.current)
                     if let old = view.before { self.comparisons.append((old, view.current)) }
@@ -138,6 +141,7 @@ final class SkydiveSessionTests: XCTestCase {
                     }
                     throw Failure.model
                 })
+            services.signals = signals
             let session = try SkydiveSession(
                 id: UUID(), owner: UUID(), services: services,
                 catalog: catalog, screenshots: true,
@@ -160,6 +164,7 @@ final class SkydiveSessionTests: XCTestCase {
             case .prepareControls(_, let epoch, let command, let focus):
                 preparations.append((epoch, command, focus))
             case .visualDecision: visualRequests.append(event)
+            case .visualAnswer(_, _, _, _, _, _, _, let delivery?): deliveries.append(delivery)
             case .progress(_, _, let text): milestones.append(text)
             case .perform(let session, let turn, let id, let action):
                 calls.append(Call(session: session, turn: turn, id: id, action: action))
@@ -1100,6 +1105,13 @@ final class SkydiveSessionTests: XCTestCase {
 
     func testDisplacedClickReturnsTheNewObservationWithoutReplayingTheClick() async throws {
         let scene = Scene()
+        let signals = SkydiveSignals()
+        scene.signals = signals
+        scene.eyeStream = { _, question, view, _ in
+            XCTAssertTrue(question.hasSuffix(SkydiveVision.reacquire))
+            scene.pictures.append(view.current)
+            return "Current panel\nFilters (35,50)"
+        }
         let session = try scene.start(catalog: controlsCatalog, codexVision: true)
         defer { session.close(nil) }
         try await until { scene.listening == [0] }
@@ -1113,9 +1125,19 @@ final class SkydiveSessionTests: XCTestCase {
         scene.say("Select the highlighted control")
         let click = try await scene.action(0)
         XCTAssertEqual(click.action.target, "desktop_mouse_click")
-        let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        signals.reflection.goal = "Select the highlighted control"
+        signals.reflection.milestone = "Open filters"
+        signals.reflection.check = { _ in
+            XCTFail("A rejected input has no effect to verify")
+            return ""
+        }
+        signals.reflection.observe("Initial panel", frame: 0)
+        var png = Data([137, 80, 78, 71, 13, 10, 26, 10]) + Data(repeating: 0, count: 16)
+        png[19] = 200
+        png[23] = 100
         let preview = SkydiveActionPreview(
-            png: png, context: context.id, window: 5, bounds: [30, 50, 400, 200])
+            png: png, context: context.id, window: 5, bounds: [30, 50, 400, 200],
+            frameID: "abcdef012345", pixelBounds: [0, 0, 200, 100])
         session.receive(
             .reply(
                 click.session, command: click.turn, call: click.id,
@@ -1125,7 +1147,143 @@ final class SkydiveSessionTests: XCTestCase {
         XCTAssertNil(next.action.focusID)
         XCTAssertEqual(scene.hostFailures, [true])
         XCTAssertEqual(scene.workspacePlans.map(\.png), [png])
+        let receipt = try XCTUnwrap(scene.workspacePlans.first?.receipt)
+        XCTAssertTrue(receipt.contains("No input sent") && receipt.contains("v1.1"))
         session.receive(next.reply(.verified("@c:e3 button Enable")))
+    }
+
+    private func assertBoundClick(_ call: Call, frame: String, xy: String) throws {
+        XCTAssertEqual(call.action.target, "desktop_mouse_click")
+        XCTAssertEqual(call.action.frameID, frame)
+        let args = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(call.action.arguments))
+        XCTAssertEqual(args, ["xy": xy])
+    }
+
+    private func beginPointRoute(
+        _ scene: Scene, in session: SkydiveSession, conditional: Bool, nextView: String
+    ) async throws -> (Call, SkydiveActionPreview) {
+        try await until { scene.listening == [0] }
+        let focus = UUID()
+        session.receive(.context(session.id, epoch: 0, value: .init(id: focus, app: "Sample", focus: "group")))
+        scene.eyeAnswers = ["Panel\nFilters (35,50)\nReset (90,50)", nextView]
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_snapshot","arguments":{}}"#,
+            conditional
+                ? #"ACTION {"tool":"desktop_mouse_click","arguments":{"point_id":"v1.1","then_visible":["Recent"]}}"#
+                : #"ACTION {"tool":"desktop_mouse_click","arguments":{"point_id":"v1.1"}}"#,
+            "Done",
+        ]
+        scene.say(conditional ? "Open filters and select Recent" : "Open filters")
+        let read = try await scene.action(0)
+        XCTAssertEqual(read.action.target, "desktop_snapshot")
+        func frame(_ id: String, _ index: UInt8) -> SkydiveActionPreview {
+            var png = Data([137, 80, 78, 71, 13, 10, 26, 10]) + Data(repeating: 0, count: 16)
+            png[19] = 200
+            png[23] = 100
+            png.append(index)
+            let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+            return .init(
+                png: png, context: focus, window: 5, bounds: [0, 0, 200, 100],
+                frameID: id, pixelBounds: [0, 0, 200, 100], captureOffsetMS: 20,
+                capturedUptimeMS: index == 1 ? now - 1 : now)
+        }
+        session.receive(
+            .reply(
+                session.id, command: read.turn, call: read.id, result: .verified("View"),
+                preview: frame("aaaaaaaaaaaa", 1)))
+        let click = try await scene.action(1)
+        try assertBoundClick(click, frame: "aaaaaaaaaaaa", xy: "35,50")
+        XCTAssertEqual(scene.hostFailures, [false])
+        XCTAssertEqual(scene.calls.count, 2)
+        return (click, frame("bbbbbbbbbbbb", 2))
+    }
+
+    func testDisplacedPointRebindsToTheSameUniqueControlBeforeDispatch() async throws {
+        let scene = Scene()
+        scene.signals = SkydiveSignals()
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        let (first, after) = try await beginPointRoute(
+            scene, in: session, conditional: false, nextView: "Panel\nReset (90,50)\nFilters (38,50)")
+        session.receive(
+            .reply(
+                session.id, command: first.turn, call: first.id, result: .displacedPointer,
+                preview: after, recovery: .refresh))
+        let relocated = try await scene.action(2)
+        try assertBoundClick(relocated, frame: "bbbbbbbbbbbb", xy: "38,50")
+        XCTAssertNotEqual(relocated.id, first.id)
+        XCTAssertEqual(relocated.turn, first.turn)
+        XCTAssertEqual(scene.pictures.last, after.png)
+        XCTAssertTrue(scene.milestones.contains("[ready] Target relocated. Using the current view."))
+        session.receive(relocated.reply(.verified("Menu opened")))
+        try await until { scene.results == ["Done"] }
+        XCTAssertEqual(scene.hostFailures, [false, false])
+        XCTAssertEqual(scene.calls.count, 3)
+    }
+
+    func testDisplacedPointCannotReauthorizeFromAnOlderCapture() async throws {
+        let scene = Scene()
+        scene.signals = SkydiveSignals()
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        let (first, after) = try await beginPointRoute(
+            scene, in: session, conditional: false, nextView: "Panel\nFilters (38,50)\nReset (90,50)")
+        let late = SkydiveActionPreview(
+            png: after.png, context: after.context, window: after.window, bounds: after.bounds,
+            frameID: after.frameID, pixelBounds: after.pixelBounds, capturedUptimeMS: 0)
+        scene.planReplies.insert(#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, at: 0)
+        session.receive(
+            .reply(
+                session.id, command: first.turn, call: first.id, result: .displacedPointer,
+                preview: late, recovery: .refresh))
+        let next = try await scene.action(2)
+        XCTAssertEqual(next.action.target, "desktop_snapshot")
+        XCTAssertTrue(scene.milestones.contains("[reassess] Input was not sent. Checking the target again."))
+        XCTAssertEqual(scene.hostFailures, [false, true])
+    }
+
+    func testConditionalPointRouteDispatchesNewControlFromPostActionInventory() async throws {
+        let scene = Scene()
+        scene.signals = SkydiveSignals()
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        let (first, after) = try await beginPointRoute(
+            scene, in: session, conditional: true, nextView: "Menu\nAll (40,20)\nRecent (45,70)")
+        session.receive(
+            .reply(session.id, command: first.turn, call: first.id, result: .delivered("ok"), preview: after))
+        let next = try await scene.action(2)
+        try assertBoundClick(next, frame: "bbbbbbbbbbbb", xy: "45,70")
+        XCTAssertNotEqual(next.id, first.id)
+        XCTAssertEqual(next.turn, first.turn)
+        XCTAssertEqual(scene.pictures.last, after.png)
+        XCTAssertEqual(scene.hostFailures, [false])
+        XCTAssertTrue(scene.milestones.contains("[ready] Condition met. Running the next action."))
+        session.receive(next.reply(.verified("Recent selected")))
+        try await until { scene.results == ["Done"] }
+        XCTAssertTrue(scene.milestones.contains("[progress] Conditional actions dispatched. Checking the result."))
+        XCTAssertTrue(scene.plans.last?.prompt.contains("Route dispatched 2 inputs") == true)
+        XCTAssertEqual(scene.hostFailures, [false, false])
+        XCTAssertEqual(scene.calls.count, 3)
+    }
+
+    func testConditionalPointRouteReturnsToPlannerWhenDestinationIsAmbiguous() async throws {
+        let scene = Scene()
+        scene.signals = SkydiveSignals()
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        let (first, after) = try await beginPointRoute(
+            scene, in: session, conditional: true, nextView: "Menu\nRecent (45,70)\nRecent (90,70)")
+        scene.planReplies.insert(#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, at: 0)
+        session.receive(
+            .reply(session.id, command: first.turn, call: first.id, result: .delivered("ok"), preview: after))
+        let next = try await scene.action(2)
+        XCTAssertEqual(next.action.target, "desktop_snapshot")
+        XCTAssertTrue(scene.milestones.contains("[reassess] Condition unmet. Remaining actions skipped."))
+        XCTAssertTrue(scene.workspacePlans.last?.receipt.contains("Reassess without replay") == true)
+        XCTAssertEqual(scene.hostFailures, [false, true])
+        session.receive(next.reply(.verified("Menu")))
+        try await until { scene.results == ["Done"] }
+        XCTAssertEqual(scene.calls.count, 3)
     }
 
     func testRefusedKeyOnlySkipsControlReadWhenThePreviewCanBeShared() async throws {
@@ -2458,6 +2616,122 @@ final class SkydiveSessionTests: XCTestCase {
         try await until { scene.results == ["Done"] }
         XCTAssertTrue(scene.workspacePlans.isEmpty)
         XCTAssertEqual(scene.hostFailures, [true])
+    }
+
+    func testStreamedTargetsReleaseDecisionBeforeTheRestOfTheInventory() async throws {
+        let scene = Scene()
+        let signals = SkydiveSignals()
+        scene.signals = signals
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        var complete = false
+        let rows = "New panel\nExpand (30,10)\nCollapse (60,10)\n"
+        let extra = "Preferences (25,50)\nShortcut Z"
+        scene.eyeStream = { _, _, _, emit in
+            try emit("New panel\nExpand (30,10)\nCollapse (60,")
+            try emit("10)\nPre")
+            for await _ in gate { break }
+            try emit(String(extra.dropFirst(3)))
+            complete = true
+            return rows + extra
+        }
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+        defer { session.close(nil) }
+        try await until { scene.listening == [0] }
+        let focus = UUID()
+        session.receive(.context(session.id, epoch: 0, value: .init(id: focus, app: "Sample", focus: "group")))
+        scene.planReplies = [
+            #"ACTION {"tool":"desktop_mouse_click","arguments":{"frame_id":"aaaaaaaabbbb","xy":"100,120"}}"#,
+            "Done",
+        ]
+        var report: String?
+        scene.beforeAnswer = {
+            XCTAssertFalse(complete)
+            release.yield()
+            await signals.eye.finish()
+            report = signals.take()
+        }
+        scene.say("Open the options.")
+        let click = try await scene.action(0)
+        var png = Data([137, 80, 78, 71, 13, 10, 26, 10]) + Data(repeating: 0, count: 16)
+        png[19] = 150
+        png[23] = 150
+        let frame = SkydiveActionPreview(
+            png: png, context: focus, window: 5, bounds: [0, 0, 150, 150],
+            frameID: "0123456789ab", pixelBounds: [0, 0, 150, 150], captureOffsetMS: 20)
+        session.receive(
+            .reply(session.id, command: click.turn, call: click.id, result: .delivered("ok"), preview: frame))
+        try await until { scene.results == ["Done"] }
+        let first = try XCTUnwrap(scene.workspacePlans.first?.receipt)
+        XCTAssertTrue(first.contains("v1.1") && first.contains("v1.2"))
+        XCTAssertFalse(first.contains("Preferences") || first.contains("Pre\""))
+        let note = try XCTUnwrap(report)
+        XCTAssertTrue(note.contains("Preferences") && note.contains("v1.3") && note.contains("Shortcut Z"))
+        XCTAssertFalse(note.contains("Expand"))
+        guard case .progressive(let firstMS) = scene.deliveries.first else {
+            return XCTFail("Missing first target time")
+        }
+        XCTAssertGreaterThanOrEqual(firstMS, 0)
+        XCTAssertEqual(scene.calls.count, 1)
+    }
+
+    func testChangedWorkspacePushesOnceInsideDecisionWithoutTakingDesktopSlot() async throws {
+        let scene = Scene()
+        let signals = SkydiveSignals()
+        scene.signals = signals
+        let session = try scene.start(catalog: controlsCatalog, codexVision: true)
+        let (gates, release) = AsyncStream<Void>.makeStream()
+        defer {
+            release.finish()
+            session.close(nil)
+        }
+        try await until { scene.listening == [0] }
+        let focus = UUID()
+        let view = SkydiveScreenContext(id: focus, app: "Editor", focus: "group", controls: ["Inspect"])
+        session.receive(.context(session.id, epoch: 0, value: view))
+        scene.planReplies = [#"ACTION {"tool":"desktop_snapshot","arguments":{}}"#, "Done"]
+        var deciding = false
+        scene.beforeAnswer = {
+            deciding = true
+            for await _ in gates { break }
+        }
+        scene.eyeAnswers = ["Panel", "Additional choices (20,40)"]
+        scene.say("Inspect the options.")
+        let read = try await scene.action(0)
+        let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        let anchor = "0123456789ab"
+        let now = Int(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        let frame = SkydiveActionPreview(
+            png: png, context: focus, window: 5, bounds: [0, 0, 160, 100], frameID: anchor,
+            pixelBounds: [0, 0, 160, 100], capturedUptimeMS: now - 10)
+        session.receive(
+            .reply(session.id, command: read.turn, call: read.id, result: .verified("Panel"), preview: frame))
+        try await until { deciding }
+        let next = png + Data([7])
+        func push(_ base: String, _ context: UUID, _ when: Int, _ bytes: Data) {
+            session.receive(
+                .scene(
+                    session.id, epoch: 0, command: read.turn, after: base,
+                    capturedUptimeMS: when, context: context, png: bytes))
+        }
+        push("123456789abc", focus, now, next)
+        push(anchor, UUID(), now, next)
+        push(anchor, focus, now - 10, next)
+        push(anchor, focus, now, png)
+        push(anchor, focus, now, Data([1]))
+        push(anchor, focus, now, next)
+        push(anchor, focus, now, next + Data([8]))
+        await signals.eye.finish()
+        XCTAssertEqual(scene.pictures, [png, next])
+        XCTAssertEqual(scene.deliveries, [.background])
+        XCTAssertEqual(scene.calls.count, 1)
+        let note = try XCTUnwrap(signals.take())
+        XCTAssertTrue(
+            note.contains("Live change after #1") && note.contains("#2") && note.contains("Additional choices"))
+        XCTAssertFalse(note.contains("frame_id=") || note.contains("v2."))
+        XCTAssertNil(signals.take())
+        release.yield()
+        try await until { scene.results == ["Done"] }
     }
 
     func testActionPreviewStaysWithItsOperationAndFocus() async throws {

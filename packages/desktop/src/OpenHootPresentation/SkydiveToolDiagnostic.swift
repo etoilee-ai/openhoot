@@ -1,4 +1,5 @@
 import Foundation
+import OpenHootContracts
 import OpenHootInterface
 
 /// Tool output can contain typed values, paths, window titles and screen contents.
@@ -38,9 +39,32 @@ enum SkydiveToolDiagnostic {
         }
     }
 
+    static func pointerPreflight(_ text: String) -> String? {
+        if SkydiveOutcome.retryableObservation(text) == .displacedPointer
+            || text == "Visual target changed. No input sent."
+            || text.hasPrefix("The visual target changed since the preview.")
+        {
+            return L10n.text(
+                "画面变化后无法确认目标仍在原位，未发送鼠标操作。",
+                "The view changed and the target position couldn’t be confirmed. No mouse input was sent.")
+        }
+        if text.hasPrefix("No input sent. Unbound coordinates.") {
+            return L10n.text(
+                "坐标未关联当前画面或控件，未发送鼠标操作。",
+                "The coordinates weren’t linked to a current frame or control. No mouse input was sent.")
+        }
+        if text.hasPrefix("The same spot was clicked and a later frame still looks identical.") {
+            return L10n.text(
+                "上次点击后画面未见变化，已跳过同一位置的重复点击。",
+                "The view looked unchanged after the previous click. Skipped a second click at the same spot.")
+        }
+        return nil
+    }
+
     static func explain(_ text: String, tool: String) -> String {
         if tool == "desktop_batch", let issue = Batch(text)?.issue { return issue }
         if let message = reason(String(text.prefix(48).prefix { $0 != " " })) { return message }
+        if let message = pointerPreflight(text) { return message }
 
         // Some pre-dispatch checks run before MCP. Recognize their fixed prefixes,
         // never the coordinates, identifiers or other data following them.

@@ -81,7 +81,18 @@ struct SkydiveProgress {
     private var receipts = Set<Int>()
     var receiptCount: Int { receipts.count }
 
+    // An obstruction matters across the inner tool loop too, before the
+    // planner returns a final status. Never count another frame as a new path.
+    private var failedMethods = [String: (surface: UUID?, facts: Int, inputs: Int)]()
+
+    mutating func repeatedFailure(_ method: String, on surface: UUID?) -> Bool {
+        let before = failedMethods[method]
+        failedMethods[method] = (surface, receiptCount, dispatched.count)
+        return before?.surface == surface && before?.facts == receiptCount && before?.inputs == dispatched.count
+    }
+
     mutating func acceptedCorrection() {
+        failedMethods.removeAll()
         pendingCorrection = true
         recentViews = ViewHistory()
         layout = nil
@@ -203,9 +214,15 @@ struct SkydiveProgress {
     /// Mid-action images are useful for targeting but cannot establish the final state.
     mutating func recordPreview(_ fingerprint: Int, canReview: Bool) -> Bool {
         guard canReview else { return false }
-        receipts.insert(fingerprint)
+        // Pixels establish observation, not progress. Animation, cursor changes
+        // and different image encodings must not keep reopening a stage.
+        receipts.insert("observed preview".hashValue)
         observedResult()
         return recentViews.record(fingerprint)
+    }
+
+    mutating func recordLayout(_ signature: Int) {
+        receipts.insert(signature)
     }
 
     private var mutations = Set<Data>()

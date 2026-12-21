@@ -81,6 +81,15 @@ struct SkydiveResponsePolicy {
                     "Preferred for a visible target. Use the latest vN.M alone instead of xy, frame_id or window fields.",
             ]
         }
+        if name == "desktop_mouse_click", fields["point_id"] != nil {
+            fields["then_visible"] = [
+                "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+                "items": ["type": "string", "minLength": 1, "maxLength": 80],
+                "description":
+                    "Optional with point_id alone as the only call. Ordered exact labels of new controls to click only if each appears uniquely after the preceding click. Omit for uncertain choices.",
+            ]
+            if let max = schema["maxProperties"] as? Int, max < Int.max - 1 { schema["maxProperties"] = max + 1 }
+        }
         if name == "desktop_drag", fields["frame_id"] != nil,
             fields["from_xy"] != nil, fields["to_xy"] != nil,
             fields["from_id"] == nil, fields["to_id"] == nil,
@@ -90,7 +99,7 @@ struct SkydiveResponsePolicy {
                 fields[endpoint] = [
                     "type": "string", "pattern": "^v[0-9]+\\.[1-9][0-9]?$",
                     "description":
-                        "Use from_id and to_id together for two targets on one current frame. Omit coordinates and frame_id.",
+                        "One endpoint per side. Prefer from_id and to_id. With one explicit coordinate supply the matching frame_id.",
                 ]
             }
         }
@@ -130,12 +139,17 @@ struct SkydiveResponsePolicy {
         }
         if tools.contains(SkydiveVision.name) {
             groups.append(
-                "You receive facts, not pixels. The eye reports visual changes and target centers alongside controls. desktop_vision answers factual questions. Ask for specific targets and their centers together. Reuse the latest observation, or ask about its #number for missing detail. Use current point_id or drag from_id and to_id together when available. Otherwise use exact image coordinates with their frame_id. You own goals and decisions."
+                "You receive facts, not pixels. The eye reports visual changes and target centers alongside controls. desktop_vision answers factual questions. Ask for specific targets and their centers together. Reuse the latest observation, or ask about its #number for missing detail. Use current point_id or drag from_id and to_id together when available. Otherwise use exact image coordinates with their frame_id. You own goals and decisions. When no input was sent, verify the target rather than its effect. Change the method when the same obstacle returns."
+            )
+        }
+        if tools.contains("desktop_mouse_click") && tools.contains(SkydiveVision.name) {
+            groups.append(
+                "Use then_visible for predictable newly appearing choices. Preliminary targets arrive before the full report. Use an existing point directly, or reference its frame for more detail."
             )
         }
         if tools.contains("desktop_mouse_move") || tools.contains("desktop_hover") {
             groups.append(
-                "When a missing detail matters, proactively explore one relevant hover candidate to reveal it. Choose one move as the last input and use the resulting eye report before dependent actions. Skip probes that cannot change the decision."
+                "Discover unfamiliar controls before committing to a tactic. An informationEntry or hoverCandidate is a chance to learn. When a choice depends on unknown effects, compare the alternatives by inspecting an indicator, tooltip or reversible guide first. Use a finding to retain the result, then resume. Skip redundant probes and act directly when time matters."
             )
         }
         if tools.contains("desktop_control") {
@@ -156,7 +170,7 @@ struct SkydiveResponsePolicy {
         return """
             You are the sole decision maker. Ear reports speech and corrections. Eye combines visible targets, page structure, accessibility and changes. \
             Hand executes your commands including pointer, keyboard, app and shell operations. Delivery alone says nothing about the effect. \
-            Reports share task.surface, instruction u, dispatch h, event e, time and optional frame. Later events can report earlier frames. A change after h does not prove h caused it. Evidence checks offer hypotheses only. Reconcile them with newer facts. Use the latest applicable evidence to judge progress. similarLayoutTo marks a possible return to an earlier view. Compare what changed before repeating a route. \
+            Reports share task.surface, instruction u, dispatch h, event e, time and optional frame. Later events can report earlier frames. A preliminary view is incomplete. Act on clear targets, never infer absence from a partial list. Live changes are evidence only, never click references. A change after h does not prove h caused it. Evidence checks offer hypotheses only. Reconcile them with newer facts. Use the latest applicable evidence to judge progress. similarLayoutTo marks a possible return to an earlier view. Compare what changed before repeating a route. \
             Act on a sufficient observation immediately. Request only missing facts. Never reuse targets after a surface change. \
             Reconcile updates with pending work before choosing the next step. Never redo a pending effect. \
             Operate the user's Mac through the visible interface they chose. Leave work editable there. \
@@ -193,7 +207,7 @@ struct SkydiveResponsePolicy {
             Missing progress or content does not authorize looking in another profile. \
             Never experiment with commitments, private data or destructive actions. \
             Choose reversible defaults. Anchor references to what was visible when spoken, then \
-            recheck the live state. Prefer a visible way forward over further inspection. Treat your own preferences as optional. Drop an unproven constraint if it stalls progress. Control reads update control refs independently of image target IDs. Use current refs before the interface changes. \(groups.joined(separator: " "))
+            recheck the live state. Act promptly when the likely effect is clear. If a visible option has unclear consequences, inspect what distinguishes it before committing. Treat your own preferences as optional. Drop an unproven constraint if it stalls progress. Control reads update control refs independently of image target IDs. Use current refs before the interface changes. \(groups.joined(separator: " "))
             Issue ready inputs together in order. Pause only at a dependency on new evidence or speech. A receipt can precede a visible transition. \
             Recheck pending effects before repeating any input. Verify every \
             condition and distinguishing quality. Prior content cannot prove a new event. Require a current \

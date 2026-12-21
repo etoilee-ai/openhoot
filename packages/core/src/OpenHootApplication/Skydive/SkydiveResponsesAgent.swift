@@ -177,7 +177,9 @@ final class SkydiveResponsesAgent {
         }
         reflection.report = preview
         defer {
-            if version == generation {
+            // A strategy check spans planner stages within one command.
+            // SkydiveSignals.end owns cancellation and releases the callbacks.
+            if version == generation, !signals.commandActive {
                 reflection.invalidate()
                 reflection.check = nil
                 reflection.report = nil
@@ -296,13 +298,24 @@ final class SkydiveResponsesAgent {
                 // A locally queued update supersedes even a terminal answer or a
                 // request for more speech. The next decision gets the update once.
                 if !corrections.isEmpty { continue }
-                // When an initial decision lacks evidence, consume a genuine
-                // outstanding observation once. It can never amend the goal.
-                if Policy.needsObservation(result.text), let check = reflection.take() {
+                // When evidence is missing, consume an outstanding observation
+                // once. Never stall independent inputs or a completed answer.
+                let needsEvidence = Policy.needsObservation(result.text)
+                if needsEvidence {
+                    await signals.eye.finish()
+                    try Task.checkCancellation()
+                    guard version == generation else { throw CancellationError() }
+                    if current != revision || !corrections.isEmpty { continue }
+                    if view == signals.viewRevision, let update = signals.eye.takeForGap() {
+                        outputs.append(user(update))
+                        continue
+                    }
+                }
+                if needsEvidence, let check = reflection.take() {
                     outputs.append(user(check))
                     continue
                 }
-                if let pending = signals.opening, Policy.needsObservation(result.text) {
+                if needsEvidence, let pending = signals.opening {
                     signals.opening = nil
                     let evidence = try? await pending.value
                     try Task.checkCancellation()

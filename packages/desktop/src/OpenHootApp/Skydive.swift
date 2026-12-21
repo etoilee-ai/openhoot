@@ -767,10 +767,26 @@ extension AppController {
         case .frame(let id, let command, let number, let frameID, let stamp, let source)
         where id == runtime.session && command == runtime.command:
             state.chat.archiveFrame(number: number, frameID: frameID, stamp: stamp, source: source)
-        case .visualAnswer(let id, let command, let number, let question, let answer, let ms, let failed)
+            if let frameID, state.usesLiveWindow, state.usesCodexVision {
+                runtime.server.live.observeScene(after: frameID) {
+                    [weak self, weak runtime, epoch = runtime.epoch]
+                    context, captured, png in
+                    guard let self, let runtime, runtime.session == id, runtime.epoch == epoch,
+                        runtime.command == command, runtime.server.live.current?.id == context,
+                        state.usesLiveWindow, state.usesCodexVision, !IsSecureEventInputEnabled(), !Task.isCancelled
+                    else { return }
+                    client.send(
+                        .skydive(
+                            .scene(
+                                id, epoch: epoch, command: command, after: frameID, capturedUptimeMS: captured,
+                                context: context, png: png)))
+                }
+            }
+        case .visualAnswer(let id, let command, let number, let question, let answer, let ms, let failed, let delivery)
         where id == runtime.session && command == runtime.command:
             state.chat.visualAnswer(
-                number: number, question: question, answer: answer, milliseconds: ms, failed: failed)
+                number: number, question: question, answer: answer, milliseconds: ms, failed: failed, delivery: delivery
+            )
         case .reflection(let id, let command, let question, let answer, let evidence, let ms, let frame)
         where id == runtime.session && command == runtime.command:
             state.chat.reflection(
