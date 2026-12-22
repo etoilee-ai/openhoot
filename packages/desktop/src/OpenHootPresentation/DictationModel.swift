@@ -66,6 +66,10 @@ package final class DictationModel {
 
     package var visible: Bool { phase != .hidden }
 
+    /// A new capture would replace the ID needed to deliver pending dictation.
+    /// A spoken task can finish independently after it releases the microphone.
+    package var isFinishingInput: Bool { kind == .input && phase == .finishing }
+
     /// The confirmed words followed by the current provisional text.
     package var said: String { text + unconfirmed }
 

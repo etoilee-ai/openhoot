@@ -111,6 +111,25 @@ struct DictationModelTests {
         #expect(model.phase == .listening, "Practice handles nothing")
     }
 
+    @Test func onlyFinishingDictationReservesTheCapsuleAfterCaptureStops() {
+        let model = DictationModel()
+        model.begin(.task)
+        let task = model.id
+        model.handling()
+        #expect(model.phase == .finishing && !model.isFinishingInput)
+
+        model.begin()
+        model.heardTaskDraft(.init(text: "late task draft", id: task))
+        #expect(model.phase == .listening && model.said.isEmpty)
+        model.finishing()
+        #expect(model.isFinishingInput)
+        let final = DictationTranscript(text: "draft", ended: true, id: model.id)
+        #expect(model.takeTextForInsertion(final) == "draft")
+        #expect(model.isFinishingInput)
+        model.hide()
+        #expect(!model.isFinishingInput)
+    }
+
     @Test func typedInTheCapsuleLeavesAndOtherwiseAnIconSaysWhy() async throws {
         let model = DictationModel()
         model.begin()

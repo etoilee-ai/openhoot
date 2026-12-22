@@ -34,7 +34,7 @@ Signing back in from Home preserves separate agents for intent detection and exe
 
 If the helper is already recording when setup ends, Home shows the latest capture state. **Stop** ends that recording without opening another microphone. Only the connection that started the recording can supply its audio.
 
-Home disables **Stop** while the helper finishes a recording. Once the microphone is free, the menu and shortcut can start another Voice Assistant request while the previous result is being prepared. A pending dictation still waits for its text. Each new recording has its own **Stop** action.
+Home disables **Stop** while the helper finishes a recording. Once the microphone is free, the menu and shortcut can start dictation or another Voice Assistant request while the previous task result is being prepared. A pending dictation still waits for its text. Each new recording has its own **Stop** action.
 
 ## Review the screens
 

@@ -92,9 +92,7 @@ extension AppController {
     private func beginDictation(origin: CaptureOrigin?) {
         guard !mainWindow.showsOnboarding, !capturing, captureAudio == nil else { return }
         guard model.captureControl != .stopAttached else { return }
-        // The previous text is still coming (the core may be polishing it): a new bar now would
-        // drop it.
-        guard dictation.phase != .finishing else { return }
+        guard !dictation.isFinishingInput else { return }
         guard !needsMicrophoneSettings(), !lacksSpeechModel(forDictation: true) else { return }
         guard model.connected else {
             connectionProblem =
@@ -124,6 +122,12 @@ extension AppController {
     func finishDictation() {
         guard capturing, dictating else { return }
         sounds.play(.end)
+        // A release can beat the focus privacy check. No start reached the helper,
+        // so waiting for a final transcript would block the next press until timeout.
+        guard captureAudio?.running == true else {
+            dismissDictation()
+            return stopCapture(tellCore: false)
+        }
         dictation.finishing()
         stopCapture(tellCore: true)
     }

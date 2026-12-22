@@ -63,7 +63,7 @@ extension AppController {
             return
         case .start:
             // A permission prompt or a finishing dictation still belongs to the previous request.
-            guard captureAudio == nil, !(dictating && dictation.phase == .finishing) else { return }
+            guard captureAudio == nil, !dictation.isFinishingInput else { return }
         }
         guard !needsMicrophoneSettings(), !lacksSpeechModel(), !lacksAgent() else { return }
         if model.connected {
