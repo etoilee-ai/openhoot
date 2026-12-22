@@ -210,6 +210,23 @@ struct DictationPasteTests {
         #expect(board.string(forType: .string) == "你好 🌱")
     }
 
+    @Test func lateTaskCopyCannotReplaceAnInFlightDictation() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let result = await DictationPaste.send(
+            "dictation", board: board, sensitive: true, current: { .editor },
+            post: {
+                let task = await TextInsertion.deliverTask("private task", to: .privateCopy, board: board)
+                #expect(task == .copyFailed(concealed: true))
+                #expect(board.string(forType: .string) == "dictation")
+                return true
+            }, wait: { _ in })
+        #expect(result == .pasteSent(concealed: true))
+        let next = await TextInsertion.deliverTask("next", to: .privateCopy, board: board)
+        #expect(next == .copiedPrivately)
+        #expect(board.string(forType: .string) == "next")
+    }
+
     @Test func aNewerCopyWinsBeforeOrAfterPosting() async {
         for before in [true, false] {
             let board = NSPasteboard.withUniqueName()

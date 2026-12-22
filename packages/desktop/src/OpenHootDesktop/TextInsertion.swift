@@ -169,7 +169,7 @@ package enum TextInsertion {
     package static func copy(
         _ text: String, to board: NSPasteboard = .general, concealed: Bool = false
     ) -> Outcome {
-        guard TextPasteboard.copy(text, to: board, concealed: concealed) else {
+        guard !DictationPaste.isPasting(to: board), TextPasteboard.copy(text, to: board, concealed: concealed) else {
             return .copyFailed(concealed: concealed)
         }
         return concealed ? .copiedPrivately : .copied

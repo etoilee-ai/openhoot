@@ -4,6 +4,11 @@ import Carbon.HIToolbox
 /// Ordinary dictation follows the current keyboard focus. Voice Assistant never posts keys.
 @MainActor
 enum DictationPaste {
+    // A late task fallback must not replace the words an editor is about to read via ⌘V.
+    private static var activeBoards: Set<NSPasteboard.Name> = []
+
+    static func isPasting(to board: NSPasteboard) -> Bool { activeBoards.contains(board.name) }
+
     enum Destination: Sendable {
         case editor, privatePaste, manualCopy
     }
@@ -59,6 +64,8 @@ enum DictationPaste {
         write: (NSPasteboard, NSPasteboardItem) -> Bool = { $0.writeObjects([$1]) }
     ) async -> TextInsertion.Outcome {
         guard !text.isEmpty, !Task.isCancelled else { return .copyFailed(concealed: true) }
+        guard activeBoards.insert(board.name).inserted else { return .copyFailed(concealed: true) }
+        defer { activeBoards.remove(board.name) }
         let previous = board.changeCount
         let saved = Clipboard.snapshot(from: board)
         // We can still paste when the previous clipboard has an unavailable format.
