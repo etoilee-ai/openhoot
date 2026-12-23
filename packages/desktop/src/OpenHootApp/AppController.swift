@@ -334,6 +334,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 self?.client.send(.systemWoke)
             }
         }
+        hotkey.hasCapture = { [weak self] in self?.captureAudio != nil }
         hotkey.onPress = { [weak self] in self?.shortcutPressed($0, trigger: $1) }
         hotkey.onChange = { [weak self] in self?.captureShortcutChanged() }
         captureShortcutChanged()

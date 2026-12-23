@@ -351,6 +351,7 @@ package enum HotkeyError: AppTextError, Equatable {
     case takenByAnotherApp
     case unavailable(OSStatus)
     case unsupportedKey
+    case mouseUnavailable
     case duplicateBinding
 
     package var message: AppText {
@@ -371,6 +372,10 @@ package enum HotkeyError: AppTextError, Equatable {
             AppText(
                 "这个快捷键已用于另一种语音功能，请换一个",
                 "The other voice mode already uses this shortcut. Choose another one")
+        case .mouseUnavailable:
+            AppText(
+                "无法监听鼠标侧键。请在系统设置中允许辅助功能后重试。",
+                "Can’t monitor mouse buttons. Allow Accessibility in System Settings and try again.")
         case .unsupportedKey:
             AppText("不支持把这个按键作为快捷键", "This key cannot be used as a shortcut")
         }
@@ -414,6 +419,7 @@ package final class HotkeyMonitor {
 
     @ObservationIgnored package var onPress: ((ShortcutPress, ShortcutGesture.Trigger) -> Void)?
     @ObservationIgnored package var onChange: (() -> Void)?
+    @ObservationIgnored package var hasCapture: () -> Bool = { false }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var started = false
     @ObservationIgnored private var presses: [UInt16: ModifierPresses] = [:]
@@ -427,6 +433,8 @@ package final class HotkeyMonitor {
     @ObservationIgnored private var holdChecks: [CaptureShortcut: Task<Void, Never>] = [:]
     @ObservationIgnored private var recorder = ShortcutRecorder()
     @ObservationIgnored private var recordingTaps = RecordedTaps()
+    @ObservationIgnored private let mouse: MouseButtonTap
+    @ObservationIgnored private var recordingMouse: Int?
     @ObservationIgnored private var recordingKey: (code: UInt16, shortcut: CaptureShortcut)?
     @ObservationIgnored private var recordingTimeout: Task<Void, Never>?
     @ObservationIgnored private var lastFnRelease: TimeInterval = -.infinity
@@ -439,10 +447,18 @@ package final class HotkeyMonitor {
     @ObservationIgnored private var resignObserver: NSObjectProtocol?
     @ObservationIgnored private var layoutObserver: NSObjectProtocol?
 
-    package init(defaults: UserDefaults = .standard) {
+    package convenience init(defaults: UserDefaults = .standard) {
+        self.init(defaults: defaults, mouse: MouseButtonTap())
+    }
+
+    init(defaults: UserDefaults, mouse: MouseButtonTap) {
+        self.mouse = mouse
         self.defaults = defaults
         shortcuts = CaptureShortcuts.saved(in: defaults)
         refreshTitles()
+        mouse.onPress = { [weak self] press, button in
+            self?.emit(press, for: .mouseButton(button))
+        }
     }
 
     package func start() {
@@ -483,10 +499,14 @@ package final class HotkeyMonitor {
         onChange?()
     }
 
+    // A double-click's first down or a rejected start may never get a capture.
+    // Editing can drop that press, but must preserve a live or authorizing hold.
+    private var canEditShortcuts: Bool { !mouse.isPressed || !hasCapture() }
+
     /// Records the next shortcut pressed in this app and switches to it. The current shortcut is paused
     /// meanwhile, so pressing it is recorded instead of used. Leaving the window cancels.
     package func beginRecording(for purpose: ShortcutPurpose) {
-        guard started else { return }
+        guard started, canEditShortcuts else { return }
         endRecording()
         deactivate()
         recorder = ShortcutRecorder()
@@ -494,8 +514,16 @@ package final class HotkeyMonitor {
         noticePurpose = nil
         recordingPurpose = purpose
         startWatchingFunctionKey()
-        recordingMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) {
-            [weak self] event in
+        let mask: NSEvent.EventTypeMask = [
+            .keyDown, .keyUp, .flagsChanged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+        ]
+        recordingMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            if [.otherMouseDown, .otherMouseUp, .otherMouseDragged].contains(event.type) {
+                let handled = MainActor.assumeIsolated {
+                    self?.recordMouse(event.type, number: event.buttonNumber, at: event.timestamp) == true
+                }
+                return handled ? nil : event
+            }
             MainActor.assumeIsolated { self?.recordEvent(event) }
             return event.type == .flagsChanged ? event : nil
         }
@@ -513,6 +541,7 @@ package final class HotkeyMonitor {
     }
 
     package func restoreStandard(for purpose: ShortcutPurpose) {
+        guard canEditShortcuts else { return }
         endRecording()
         notice = nil
         noticePurpose = purpose
@@ -521,9 +550,31 @@ package final class HotkeyMonitor {
         }
     }
 
+    package func captureEnded() { mouse.captureEnded() }
+
+    // Recording is local to the active window. Only a saved binding needs a global event tap.
+    func recordMouse(_ type: NSEvent.EventType, number: Int, at time: TimeInterval) -> Bool {
+        guard recording, let button = MouseButtonTap.button(for: number) else { return false }
+        switch type {
+        case .otherMouseDown where recordingMouse == nil && recordingKey == nil:
+            guard !recordingTaps.mouseBounced(button, at: time) else { return true }
+            recordingMouse = button
+            beginRecordedTap(.mouseButton(button), at: time)
+        case .otherMouseUp where recordingMouse == button:
+            recordingMouse = nil
+            completeRecordedTap(.mouseButton(button), at: time)
+        default: break
+        }
+        return true
+    }
+
     func recordEvent(_ event: NSEvent) {
         guard recording else { return }
         let code = event.keyCode
+        if recordingMouse != nil {
+            if event.type == .keyDown, code == UInt16(kVK_Escape) { cancelRecording() }
+            return
+        }
         let time = event.timestamp
         switch event.type {
         case .flagsChanged:
@@ -608,6 +659,7 @@ package final class HotkeyMonitor {
         recordingTimeout?.cancel()
         recordingTimeout = nil
         recordingTaps = RecordedTaps()
+        recordingMouse = nil
         recordingKey = nil
         lastFnRelease = -.infinity
         if let recordingMonitor { NSEvent.removeMonitor(recordingMonitor) }
@@ -658,6 +710,9 @@ package final class HotkeyMonitor {
     private func activate(_ shortcut: CaptureShortcut, id: UInt32) throws(HotkeyError) {
         let physical = shortcut.physical
         switch physical {
+        case .mouseButton(let button), .mouseDoubleTap(let button):
+            guard CaptureShortcut.mouseButtonRange.contains(button) else { throw .unsupportedKey }
+            guard mouse.register(button) else { throw .mouseUnavailable }
         case .modifierTap(let keyCode), .modifierDoubleTap(let keyCode):
             guard let watcher = ModifierPresses(keyCode: keyCode) else { throw .unsupportedKey }
             if presses[keyCode] == nil { presses[keyCode] = watcher }
@@ -680,6 +735,7 @@ package final class HotkeyMonitor {
     }
 
     private func deactivate() {
+        mouse.stop()
         stopWatchingFunctionKey()
         presses = [:]
         for check in holdChecks.values { check.cancel() }
@@ -732,10 +788,12 @@ package final class HotkeyMonitor {
             if case .down = press { singleTaskTimeout?.cancel() }
             if case .up(long: false, alone: true) = press {
                 singleTaskTimeout?.cancel()
+                // An interrupted mouse double-click must not turn into a delayed task.
+                let generation = mouse.generation
                 singleTaskTimeout = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(ShortcutTiming.doubleTap))
-                    guard !Task.isCancelled else { return }
-                    self?.onPress?(.singleTapConfirmed, trigger)
+                    guard !Task.isCancelled, let self, self.mouse.generation == generation else { return }
+                    self.onPress?(.singleTapConfirmed, trigger)
                 }
             }
         }
@@ -851,7 +909,7 @@ package final class HotkeyMonitor {
             if let press = presses[watched]?.modifiersChanged(
                 keyCode: keyCode, modifiers: modifiers, at: time,
                 otherInputs: Self.otherInputCount(),
-                mouseDown: joinedBeforeSample || NSEvent.pressedMouseButtons != 0)
+                mouseDown: mouse.isPressed || joinedBeforeSample || NSEvent.pressedMouseButtons != 0)
             {
                 changes.append((watched, press))
             }

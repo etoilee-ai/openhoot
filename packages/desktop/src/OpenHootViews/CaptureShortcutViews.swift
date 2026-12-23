@@ -134,8 +134,8 @@ package enum CaptureShortcutText {
     {
         if hotkey.recordingPurpose == purpose {
             return L10n.text(
-                "按一次绑定单击，连按两次绑定双击。Fn 可单独绑定。普通键和组合键即使绑定双击，OpenHoot 也会接管单击。Esc 取消",
-                "Press once or twice. Fn works on its own. OpenHoot captures single presses of regular keys and chords even for a double-tap binding. Esc cancels."
+                "轻按或双击键盘按键或鼠标侧键。Fn 可单独使用。普通键、组合键和侧键设为双击时也会占用单击。按 Esc 取消。",
+                "Press a key or mouse side button once or twice. Fn works alone. Double-tap bindings also capture single presses of keys, chords and side buttons. Esc cancels."
             )
         }
         if let message = hotkey.notice(for: purpose) ?? hotkey.problem(for: purpose) {

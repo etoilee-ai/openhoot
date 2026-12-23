@@ -151,6 +151,7 @@ struct CaptureShortcutTests {
         for unusable in [
             "", "tap", "tap:40", "key:49", "key:49:x", "key:49:64",
             "key:\(rightOption):2", "other:1:2",
+            "mouse:3", "doubleMouse:9", "mouse:x", "mouse::4", "mouse:4:", "doubleMouse:4:1",
         ] {
             defaults.set(unusable, forKey: AppPreferences.captureShortcutKey)
             #expect(CaptureShortcut.saved(in: defaults) == .standard, "\(unusable)")
@@ -165,10 +166,30 @@ struct CaptureShortcutTests {
             .modifierTap(keyCode: leftOption), .modifierTap(keyCode: rightCommand),
             .combination(keyCode: letterK, modifiers: [.shift, .command]),
             .combination(keyCode: UInt16(kVK_F5), modifiers: []),
+            .mouseButton(4), .mouseDoubleTap(8),
         ]
         for shortcut in shortcuts {
             #expect(CaptureShortcut(storage: shortcut.storage) == shortcut)
         }
+    }
+
+    @MainActor @Test func mouseButtonsUseTheSameIndependentAndSharedBindingsAsKeys() throws {
+        let suite = "openhoot-mouse-shortcut-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let mouse = CaptureShortcut.mouseButton(4)
+        #expect(mouse.doubleTap.title == AppText("鼠标侧键 4", "Mouse 4"))
+        #expect(mouse.doubleTap.physical == mouse)
+        let bindings = CaptureShortcuts(openHootInput: mouse, openHootTask: .mouseDoubleTap(8))
+        bindings.save(in: defaults)
+        let saved = CaptureShortcuts.saved(in: defaults)
+        #expect(saved == bindings)
+        #expect(saved.trigger(for: mouse) == .openHootInput)
+        #expect(saved.trigger(for: .mouseButton(8)) == .doubleTapTask)
+        let shared = CaptureShortcuts(openHootInput: mouse, openHootTask: mouse.doubleTap)
+        #expect(shared.trigger(for: mouse) == .shared)
+        let reversed = CaptureShortcuts(openHootInput: mouse.doubleTap, openHootTask: mouse)
+        #expect(reversed.trigger(for: mouse) == .sharedTaskSingle)
     }
 
     /// Any key is a shortcut the person may choose (owner 2026-12-07): one that types, ⇧ with a
@@ -177,7 +198,7 @@ struct CaptureShortcutTests {
         let recording = Recording()
         let pressed: [(key: Int, modifiers: ShortcutModifiers)] = [
             (kVK_ANSI_K, []), (kVK_ANSI_K, .shift), (kVK_ANSI_K, .command), (kVK_Space, []),
-            (kVK_F5, []),
+            (kVK_F5, []), (kVK_F13, []), (kVK_F20, []),
         ]
         for (key, modifiers) in pressed {
             let shortcut = CaptureShortcut.combination(keyCode: UInt16(key), modifiers: modifiers)

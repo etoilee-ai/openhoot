@@ -2,7 +2,7 @@ import OpenHootDesktop
 import OpenHootInterface
 import SwiftUI
 
-/// A crop of the corresponding end of the keyboard. Only the configured shortcut lights up.
+/// Show the configured shortcut and light it up during practice.
 struct ShortcutKeyboard: View {
     let binding: CaptureShortcut
     let pressed: Bool
@@ -32,6 +32,14 @@ struct ShortcutKeyboard: View {
 
     @ViewBuilder private var keyboard: some View {
         switch binding.physical {
+        case .mouseButton, .mouseDoubleTap:
+            face(active: true, width: 246, height: 94)
+                .overlay {
+                    Label(binding.title.text, systemImage: "computermouse")
+                        .font(.system(size: 30, weight: .medium))
+                        .foregroundStyle(pressed ? Color.white : .black)
+                        .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 12)
+                }
         case .modifierTap(let code), .modifierDoubleTap(let code):
             let right = ModifierKey.isRight(code)
             let modifier = ModifierKey.modifier(of: code)

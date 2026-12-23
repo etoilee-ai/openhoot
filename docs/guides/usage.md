@@ -33,14 +33,16 @@ If the recording switch is on but OpenHoot still asks for access, return to setu
 | Permission | Purpose |
 | --- | --- |
 | Microphone | Capture speech for Dictation and Voice Assistant. |
-| Accessibility | Insert text at the cursor and let Voice Assistant control other apps through Computer Use. |
+| Accessibility | Insert text at the cursor, listen for assigned mouse side buttons and let Voice Assistant control other apps through Computer Use. |
 | Screen & System Audio Recording | Required for Voice Assistant setup and for including audio from other apps. Lets Voice Assistant capture the active window. Reopen OpenHoot if macOS asks. |
 
 ## Shortcuts
 
 Tap **right ⌥ Option** to start and tap again to finish. If you previously denied microphone access, the shortcut opens the microphone settings directly. You can also hold it while speaking and release to finish. Press **Esc** to cancel.
 
-Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Change either shortcut in **Settings → Capture**. Click the shortcut and press your preferred key or combination. Left and right modifiers are distinct. Avoid shortcuts you use for typing. Press **Esc** to cancel shortcut recording.
+Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). To replace either shortcut, click it on **Home** or in **Settings → Capture**. Press a key, a key combination or a mouse side button (Mouse 4–8) once or twice. This changes only the selected shortcut. Press **Esc** to cancel or choose **Reset** to restore its default. Left and right modifiers are distinct. Avoid shortcuts you use for typing.
+
+Mouse shortcuts require Accessibility permission. A bound button replaces its usual action, such as Back or Forward, on every mouse sending that button number. This includes single clicks when you bind a double-click. If a driver intercepts the button, or you use a programmable keypad or pedal, map it to an unused key such as F13–F20 and record that key in the same shortcut field.
 
 <a name="openhoot-tasks"></a>
 <a name="voice-tasks"></a>
