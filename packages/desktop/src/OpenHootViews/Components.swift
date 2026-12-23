@@ -193,6 +193,26 @@ package struct Chip: View {
     }
 }
 
+/// A neutral progress indicator for launch and dictation. It stops under Reduce Motion.
+struct ProgressArc: View {
+    var color: Color = Palette.muted
+    @ReduceMotion private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let period = 0.9
+            let seconds = context.date.timeIntervalSinceReferenceDate
+            let turn = reduceMotion ? 0 : seconds.truncatingRemainder(dividingBy: period) / period
+            Circle()
+                .trim(from: 0, to: 0.7)
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(turn * 360))
+        }
+        .frame(width: 12, height: 12)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: Task ring
 
 /// One segment per task, including its selected result post-processing, in dispatch

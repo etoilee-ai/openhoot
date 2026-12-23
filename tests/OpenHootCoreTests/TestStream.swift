@@ -1,4 +1,5 @@
 import Foundation
+import OpenHootContracts
 import OpenHootDomain
 import OpenHootPorts
 
@@ -9,6 +10,10 @@ final class TestStream: TranscriptionStream {
     var onFailure: (CaptureProblem) -> Void = { _ in }
     var onReady: () -> Void = {}
     var recognitionTime: Duration?
+    var reviewRisk: DictationRisk?
+    func wordReviewRisk(for text: String) -> DictationRisk? { reviewRisk }
+    private(set) var wordReviewPreparations = 0
+    func requestWordRisk() { wordReviewPreparations += 1 }
     var autoReady = true
     var stopFailure: CaptureProblem?
     var finalTokens: [[String: Any]] = []

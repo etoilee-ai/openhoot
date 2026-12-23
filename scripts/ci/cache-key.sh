@@ -13,7 +13,7 @@ ARCH=$(uname -m)
 TOOLCHAIN=$({ swift --version 2>&1; xcrun --find swift; xcrun --show-sdk-path; xcrun --show-sdk-version; xcrun --show-sdk-build-version; sw_vers -productVersion; pwd -P; } | shasum -a 256 | cut -d ' ' -f 1)
 DEPENDENCIES=$({
   shasum -a 256 Package.swift scripts/lib/prepare-{transcribe,polish}.cmake packages/core/native/OpenHootPolish/main.cpp
-  shasum -a 256 packages/core/native/QwenASR/{qwen-stream.patch,qwen_stream.h,stream.inc}
+  shasum -a 256 packages/core/native/QwenASR/{qwen-stream.patch,qwen-review.patch,qwen_stream.h,stream.inc,review.hpp,review_logits.hpp}
   if [ -f Package.resolved ]; then shasum -a 256 Package.resolved; fi
 } | shasum -a 256 | cut -d ' ' -f 1)
 # runtime_prefix matches every build cache for this toolchain and dependency graph; role_prefix only this job's.

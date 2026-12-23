@@ -1,5 +1,35 @@
 // Qwen growing-audio drafts. The dispatcher owns run parameter strings and
 // serializes access to this session. The final transcript uses the offline path.
+extern "C" bool openhoot_kit_qwen_set_review(transcribe_session * session, bool enabled) {
+    if (!session || !session->model || session->model->arch != &arch) {
+        return false;
+    }
+    auto * cc = static_cast<QwenAsrSession *>(session);
+    if (cc->review_enabled != enabled) {
+        cc->review_enabled = enabled;
+        cc->review = {};
+    }
+    return true;
+}
+
+extern "C" bool openhoot_kit_qwen_risk(const transcribe_session * session, openhoot_kit_review_risk * out) {
+    if (!out) {
+        return false;
+    }
+    *out = {};
+    if (!session || !session->model || session->model->arch != &arch || !session->has_result ||
+        !session->batch_results.empty() || session->was_truncated || session->stopped_on_repetition ||
+        (session->stream_state != TRANSCRIBE_STREAM_IDLE && session->stream_state != TRANSCRIBE_STREAM_FINISHED)) {
+        return false;
+    }
+    const auto * cc = static_cast<const QwenAsrSession *>(session);
+    if (!cc->review_enabled || !cc->review.result.count) {
+        return false;
+    }
+    *out = cc->review.result;
+    return true;
+}
+
 transcribe_status stream_validate(const transcribe_session *,
                                   const transcribe_run_params *,
                                   const transcribe_stream_params * params) {
@@ -17,7 +47,9 @@ transcribe_status stream_validate(const transcribe_session *,
 transcribe_status stream_begin(transcribe_session *             session,
                                const transcribe_run_params *    run,
                                const transcribe_stream_params * params) {
-    auto &                    stream = static_cast<QwenAsrSession *>(session)->stream;
+    auto *                    cc = static_cast<QwenAsrSession *>(session);
+    cc->review = {};
+    auto &                    stream = cc->stream;
     transcribe_session_limits limits{};
     transcribe_session_limits_init(&limits);
     auto st = transcribe_session_get_limits(session, &limits);
@@ -103,7 +135,9 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
 }
 
 void stream_reset(transcribe_session * session) {
-    static_cast<QwenAsrSession *>(session)->stream = {};
+    auto * cc = static_cast<QwenAsrSession *>(session);
+    cc->stream = {};
+    cc->review = {};
 }
 
 bool accepts_ext_kind(const transcribe_model * model, transcribe_ext_slot slot, uint32_t kind) {

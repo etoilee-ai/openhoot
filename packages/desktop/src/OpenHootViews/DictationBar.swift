@@ -38,7 +38,7 @@ package final class DictationBarController {
         panel.canHide = false
         panel.isReleasedWhenClosed = false
         panel.becomesKeyOnlyIfNeeded = true
-        // Nothing on it takes a click: it only shows that OpenHoot is listening.
+        // The capsule only reports status. Approval stays beside the editor.
         panel.ignoresMouseEvents = true
         let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter))
         host.sizingOptions = []
@@ -128,22 +128,31 @@ struct DictationBarView: View {
                         .transition(.asymmetric(insertion: .opacity, removal: .identity))
                 }
             }
-        case .finishing: ProgressView().controlSize(.small)
-        case .copied, .pasteUnconfirmed:
-            HStack(spacing: 6) {
-                icon(model.phase == .copied ? "doc.on.clipboard" : "exclamationmark.circle", Color.white)
-                Text(model.caption?.text ?? "")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.white)
-                    .lineLimit(1)
+        case .finishing, .verifyingReview: ProgressView().controlSize(.small)
+        case .reviewing:
+            status {
+                if reduceMotion {
+                    icon("text.magnifyingglass", .white)
+                } else {
+                    ProgressArc(color: .white).frame(width: 16, height: 16)
+                }
             }
+        case .reviewed: status { icon("checkmark", .white) }
+        case .reviewFailed, .polishFailed, .pasteUnconfirmed: status { icon("exclamationmark.circle", .white) }
+        case .copied: status { icon("doc.on.clipboard", .white) }
         case .failed, .deliveryFailed: icon("exclamationmark.circle", Self.muted)
-        case .unheard:
+        case .unheard: status { EmptyView() }
+        case .hidden: EmptyView()
+        }
+    }
+
+    private func status<Symbol: View>(@ViewBuilder _ symbol: () -> Symbol) -> some View {
+        HStack(spacing: 6) {
+            symbol()
             Text(model.caption?.text ?? "")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(.white)
                 .lineLimit(1)
-        case .hidden: EmptyView()
         }
     }
 

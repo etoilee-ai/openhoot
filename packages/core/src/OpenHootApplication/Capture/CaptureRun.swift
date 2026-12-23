@@ -39,6 +39,8 @@ final class CaptureRun {
     var clientCaptureID: String?
     var polish: PolishDictation?
     var polishing: Task<(text: String, failed: Bool, elapsed: Duration?), Never>?
+    /// Only the desktop may send an explicitly enabled review to the user's Codex CLI.
+    var astraReview = false
     /// The App cancelled this dictation: its audio is transcribed no further and nothing is
     /// polished.
     var discarded = false

@@ -289,8 +289,8 @@ struct DictationPasteTests {
         #expect(board.string(forType: .string) == "original")
     }
 
-    @Test(arguments: [true, false])
-    func incompleteSnapshotsStillAllowPasteAndLeaveAManualCopy(hasText: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func incompleteSnapshotsStillAllowPasteAndLeaveAManualCopy(hasText: Bool, review: Bool) async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let missing = NSPasteboard.PasteboardType("org.openhoot.tests.unavailable")
@@ -298,13 +298,19 @@ struct DictationPasteTests {
         if hasText { #expect(board.setString("previous", forType: .string)) }
         try #require(!Clipboard.snapshot(from: board).complete)
         var posts = 0
+        var checks = 0
         let result = await DictationPaste.send(
             "sample", board: board, sensitive: false, current: { .editor },
             post: {
                 posts += 1
                 return true
-            }, confirmed: { true }, wait: { _ in })
+            },
+            confirmed: {
+                checks += 1
+                return true
+            }, confirmForReview: review, wait: { _ in })
         #expect(posts == 1)
+        #expect(checks == (review ? 1 : 0))
         #expect(result == .pasteSent(concealed: false))
         #expect(board.string(forType: .string) == "sample")
     }

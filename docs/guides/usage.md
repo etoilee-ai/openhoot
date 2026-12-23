@@ -68,7 +68,7 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 ## Dictation
 
-Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation, including while you wait for polishing. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
+Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation before insertion starts. With automatic polish you can cancel while you wait for polishing. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
 
 When you dictate into another app, OpenHoot puts the finished text on this Mac’s clipboard and sends **⌘V** once. It restores the previous contents if it has a complete copy and can confirm the paste. **If OpenHoot can’t confirm the paste, it leaves your words on the clipboard.** Some editors accept the text without letting OpenHoot verify it. Check the field before pressing **⌘V** yourself. OpenHoot never retries automatically or overwrites a newer copy.
 
@@ -94,6 +94,29 @@ Turn on **Settings → Capture → Show live text** to see a draft beside the wa
 Live text is off by default. If you enabled it in a version that hid drafts in password fields, turn it on again to use it with all fields.
 
 Under **Settings → AI models → Dictation → Advanced…**, change **Dictation update rate** to control how often the draft changes. **On stop** waits until you finish to transcribe. New choices apply to the next recording.
+
+### Review word changes
+
+Both review options are off by default. Each inserts the draft first. Local review waits for approval. Astra can apply changes automatically.
+
+- **Settings → Capture → Review word changes** uses a [local polish model](#polish) to suggest changes such as similar spellings and Mandarin homophones. This setting never enables cloud review.
+- **Settings → Capture → Review with Astra in the cloud** requires a separate confirmation. This option pauses local polish for eligible dictation. It needs Apple silicon, GPU acceleration, Qwen3-ASR 0.6B Q4_K_M in Chinese or automatic mode and a local Codex sign-in with access to GPT-6.3 Astra audio input. Requests can consume subscription credits.
+
+With Astra enabled, the desktop starts Codex and prepares an empty session while you speak. This preparation can connect to the service even when no review follows. It provides no audio or dictated text. OpenHoot checks the first recognition on your Mac. A high overall error risk or an uncertain English term in mixed Chinese and English can trigger review. After verifying the draft in a regular text field, the desktop sends **the full microphone recording and raw transcript** to OpenAI through Codex. The request excludes surrounding editor text and personal dictionaries. Only dictate content you are willing to share. Turn the switch off to stop future requests. Turning it off cannot recall data already sent.
+
+Astra review skips recordings longer than 60 seconds, system audio, incomplete or unscored results, and private or unverified fields. The original stays in place on failure or timeout. One request can suggest up to six separate changes. It may miss errors or make mistakes. No suggested words are automatically saved to a dictionary.
+
+The bottom capsule shows **Checking** only when the draft qualifies and OpenHoot verifies the insertion. A skipped check has no review message. If there are no changes, **Checked** appears briefly. If the check fails, **Review incomplete** appears. Suggestions open beside the editor and the capsule closes. You can start a new recording while a check is running. Review feedback stays off the island.
+
+In **Settings → Capture**, expand **Last review** to see up to 20 recent outcomes from the current session. The clip score estimates the risk of a recognition error. A higher number means greater risk. An English term can trigger review below the clip threshold. **Submitted to Codex** means OpenHoot wrote the complete request to the local client. It does not confirm delivery to the service. Counts show how many pairs came back, how many matched safely and appeared, how many original words were highlighted in the first preview and how many changes you applied. **Marked in strip only** means the editor preview had no usable word positions. Starting another recording interrupts a pending review. **Clear** removes these entries. They contain no words or audio and disappear when you quit.
+
+When Astra review is enabled, **Settings → Capture → Apply Astra corrections automatically** is on by default. A green outline briefly marks the original words. If the editor cannot locate a word reliably, the strip shades that original word instead. After about half a second, OpenHoot applies the changes together. The new words briefly turn green and the strip shows each original word next to its replacement. Click **Undo** within five seconds to restore the whole batch. Scroll across a long strip to see all the changes.
+
+Typing, clicking elsewhere, scrolling outside the strip, switching apps or starting a new recording cancels a pending automatic change. The app also checks the field, caret and text again before editing. Continuing to type after a change closes the strip and its **Undo** button. OpenHoot never sends the message.
+
+Turn off **Apply Astra corrections automatically** to confirm changes yourself. Manual review also applies to the local polish model and to editors where OpenHoot cannot verify that it can monitor interruptions or offer an inverse edit. Hover over a suggestion to emphasize its word. Click **×** to keep that word. Click **Replace** or press **Tab** when the button displays that key to apply the remaining suggestions together. Only a manual strip showing the Tab hint reserves that key.
+
+If OpenHoot can identify an ordinary field but cannot verify a replacement, **Copy revision** copies the revised dictation for manual use. Sensitive or unidentified destinations receive no suggestions. An ambiguous edit shows **Check the text in your editor**. Inspect the result before trying another change.
 
 ### Microphone and system audio
 

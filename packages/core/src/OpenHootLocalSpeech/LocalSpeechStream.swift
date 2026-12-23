@@ -87,6 +87,18 @@ final class LocalSpeechStream: TranscriptionStream {
     var onReady: () -> Void = {}
 
     private(set) var recognitionTime: Duration?
+    private var scoreWords = false
+    private var reviewWindows: [LocalRecognitionRisk]?
+
+    func wordReviewRisk(for text: String) -> DictationRisk? {
+        guard let reviewWindows else { return nil }
+        return DictationRisk(windows: reviewWindows, delivered: text)
+    }
+
+    func requestWordRisk() {
+        scoreWords = !systemAudio && useMetal && model.supportsAstraReview
+    }
+
     private var model: LocalSpeechModel
     private let fallback: LocalTranscriptionProvider.Fallback?
     private let dictationSpeed: LiveTextSpeed?
@@ -129,7 +141,7 @@ final class LocalSpeechStream: TranscriptionStream {
                 if let dictationSpeed {
                     (id, model) = try await provider.startDictation(
                         model: model, useMetal: useMetal, speed: dictationSpeed, systemAudio: systemAudio,
-                        fallback: fallback)
+                        fallback: fallback, scoreWords: scoreWords)
                 } else {
                     id = try await provider.start(model: model, useMetal: useMetal, minimumPauseMS: minimumPauseMS)
                 }
@@ -143,7 +155,11 @@ final class LocalSpeechStream: TranscriptionStream {
                     if !Task.isCancelled { deliver(events) }
                 }
                 try Task.checkCancellation()
-                let tail = try await timed { try await self.provider.finish(id) }
+                let tail = try await timed {
+                    let result = try await self.provider.finishWithReview(id)
+                    self.reviewWindows = result.windows
+                    return result.events
+                }
                 if !Task.isCancelled { deliver(tail) }
             } catch {
                 if let session { await provider.cancel(session) }

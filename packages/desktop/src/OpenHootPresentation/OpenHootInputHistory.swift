@@ -57,6 +57,15 @@ package final class OpenHootInputHistory {
         persist()
     }
 
+    /// Apply a verified correction or its undo only to the original, still-present delivery.
+    package func revise(id: String, from expected: String, to text: String) {
+        guard !text.isEmpty, let index = items.firstIndex(where: { $0.id == id }),
+            items[index].text.utf16.elementsEqual(expected.utf16)
+        else { return }
+        items[index] = Item(id: id, text: text, at: items[index].at)
+        persist()
+    }
+
     /// Drops dictations kept longer than `keptFor` while OpenHoot keeps running.
     package func expire(at now: Date = Date()) {
         let recent = Self.recent(items, at: now)

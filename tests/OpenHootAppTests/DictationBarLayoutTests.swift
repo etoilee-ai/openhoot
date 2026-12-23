@@ -14,7 +14,7 @@ struct DictationBarLayoutTests {
 
     private func render(
         _ words: String, enabled: Bool, legacyEnabled: Bool = false, preview: String? = nil,
-        result: DictationModel.Phase? = nil
+        result: DictationModel.Phase? = nil, review: DictationReviewStatus? = nil, reduceMotion: Bool = true
     ) throws -> NSBitmapImageRep {
         let suite = "DictationBarLayoutTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -25,9 +25,20 @@ struct DictationBarLayoutTests {
         model.begin()
         model.heard(DictationTranscript(text: words, id: model.id))
         if let result { model.show(result) }
+        if let review {
+            model.finishing()
+            var draft = DictationTranscript(text: words, id: model.id)
+            draft.polishing = true
+            _ = try #require(model.takeTextForInsertion(draft, reviewing: true))
+            model.waitForReview(id: model.id)
+            model.reviewStatus(.checking, id: model.id)
+            if review != .checking { model.reviewStatus(review, id: model.id) }
+            #expect(model.caption != nil)
+            #expect(model.liveCaption == nil)
+        }
         let view = DictationBarView(model: model, meter: LevelMeter())
             .defaultAppStorage(defaults)
-            .environment(\.forceReduceMotion, true)
+            .environment(\.forceReduceMotion, reduceMotion)
             .frame(width: canvas.width, height: canvas.height)
             .background(Color.white)
         let host = NSHostingView(rootView: view)
@@ -70,6 +81,27 @@ struct DictationBarLayoutTests {
         #expect(warning == withDraft)
         #expect(warning.width > DictationBarController.size.width)
         #expect(warning.width < DictationBarController.maximumWidth)
+    }
+
+    @Test func reviewKeepsOneCentredLineWithoutRepeatingTheDraft() throws {
+        let draft = String(repeating: "Long draft 带英文的长句。", count: 8)
+        let cases: [(DictationReviewStatus, String)] = [
+            (.checking, "capsule-reviewing-still"),
+            (.astraUnchanged, "capsule-reviewed"),
+            (.astraTimedOut, "capsule-review-failed"),
+        ]
+        for (status, name) in cases {
+            let frame = try bounds(render(draft, enabled: true, preview: name, review: status))
+            let withoutDraft = try bounds(render("字", enabled: false, review: status))
+            #expect(frame == withoutDraft)
+            #expect(frame.width < DictationBarController.maximumWidth)
+            #expect(abs(frame.height - DictationBarController.size.height) <= 2)
+            #expect(abs(frame.midX - canvas.width / 2) <= 1)
+        }
+        let active = try bounds(
+            render(draft, enabled: true, preview: "capsule-reviewing", review: .checking, reduceMotion: false))
+        #expect(active.width < DictationBarController.maximumWidth)
+        #expect(abs(active.height - DictationBarController.size.height) <= 2)
     }
 
     @Test func previousLiveTextSettingDoesNotOptInToPasswordFieldDrafts() throws {

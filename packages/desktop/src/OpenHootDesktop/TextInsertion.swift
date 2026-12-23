@@ -142,18 +142,30 @@ package enum TextInsertion {
 
     /// Only ordinary dictation follows the current keyboard focus. Privacy affects
     /// storage and reporting, never which application receives the paste shortcut.
-    package static func insert(_ text: String, sensitive: Bool) async -> Outcome {
+    package static func insert(
+        _ text: String, sensitive: Bool, review: Bool
+    ) async -> (outcome: Outcome, editor: DictationEditor?) {
         let board = NSPasteboard.general
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
-            return insertHere(
-                text, view: NSApp?.keyWindow?.firstResponder as? NSTextView, board: board, sensitive: sensitive)
+            let view = NSApp?.keyWindow?.firstResponder as? NSTextView
+            let start = view?.selectedRange().location
+            let outcome = insertHere(text, view: view, board: board, sensitive: sensitive)
+            guard review, !outcome.concealed, case .inserted = outcome, let view, let start else {
+                return (outcome, nil)
+            }
+            return (
+                outcome,
+                .local(view, start: start) { NSApp?.isActive == true && NSApp?.keyWindow?.firstResponder === $0 }
+            )
         }
-        guard AXIsProcessTrusted() else { return copy(text, to: board, concealed: true) }
-        let result = await DictationPaste.send(text, board: board, sensitive: sensitive)
+        guard AXIsProcessTrusted() else { return (copy(text, to: board, concealed: true), nil) }
+        let check = review && !sensitive ? PasteVerification() : nil
+        let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check)
         if !result.concealed {
             InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")
         }
-        return result
+        guard let check, case .pasteSent(concealed: false) = result else { return (result, nil) }
+        return (result, .external(check))
     }
 
     static func deliver(

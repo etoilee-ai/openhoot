@@ -109,7 +109,7 @@ OpenHoot transcribes your request on your Mac. Your agent, Codex or Claude Code,
 
 ## Privacy
 
-**Dictation and polish work offline** once the models are installed. Open **History** to copy past dictations. Viewing a task never restarts it.
+**Dictation and polish work offline** once the models are installed. Separately enabling [Astra review](docs/guides/usage.md#review-word-changes) sends the recording and raw transcript to OpenAI through Codex when the local check flags high overall risk or an uncertain English term in mixed Chinese and English. Open **History** to copy past dictations. Viewing a task never restarts it.
 
 OpenHoot removes dictation entries older than 30 days when it loads History and periodically while running. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text.
 

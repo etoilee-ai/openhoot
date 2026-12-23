@@ -23,6 +23,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     let sounds = Sounds()
     /// Dictation's bar at the bottom of the screen.
     let dictation = DictationModel(announce: CopyFeedback.announce)
+    let corrections = DictationReviewController()
+    let astraReview = AstraDictationReview()
+    var astraCaptureID: String?
     /// Home's dictation numbers, counted on this Mac.
     let openHootInputTally = OpenHootInputTally()
     private let usageSharing = UsageSharing()
@@ -321,6 +324,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                if self.astraCaptureID != nil,
+                    !UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+                {
+                    self.cancelAstraReview()
+                }
                 guard self.menuLanguage != AppPreferences.language() else { return }
                 self.installApplicationMenu()
             }
@@ -479,6 +487,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelAstraReview()
+        corrections.dismiss()
         onWillTerminate?()
         connectors.setAccount(nil)
         connectorActions.dismiss()

@@ -81,8 +81,8 @@ package enum CoreAssembly {
             pageRepository: LocalPageRepository(store: store),
             runtimeInfo: runtimeInfo,
             telemetry: telemetry,
-            dictationFactory: { sensitive, systemAudio in
-                try localSpeech.dictation(sensitive: sensitive, systemAudio: systemAudio)
+            dictationFactory: { sensitive, systemAudio, astraReview in
+                try localSpeech.dictation(sensitive: sensitive, systemAudio: systemAudio, astraReview: astraReview)
             }, openHootTasksEnabled: openHootTasksEnabled, executorSetup: setup, followUpTasks: 10)
         if openHootTasksEnabled {
             engine.prepareIntentModel = intentModels.selectionChanged

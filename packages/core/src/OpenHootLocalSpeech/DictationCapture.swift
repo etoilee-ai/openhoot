@@ -17,7 +17,7 @@ extension LocalSpeech {
 
     /// Snapshot all dictation choices together. Other capture modes keep their own stream and timing.
     package func dictation(
-        sensitive: Bool, systemAudio: Bool = false
+        sensitive: Bool, systemAudio: Bool = false, astraReview: Bool = false
     ) throws -> DictationCapture {
         let selection = try selected()
         let models = DictationModels(selection: selection, library: library)
@@ -32,8 +32,9 @@ extension LocalSpeech {
         }
         let stream = LocalSpeechStream(
             model: transcription.model, useMetal: transcription.useGPU, provider: provider,
-            dictationSpeed: settings.liveTextSpeed, systemAudio: systemAudio, fallback: models.fallback)
-        if sensitive || settings.polish == .off { return (stream, nil) }
+            dictationSpeed: settings.liveTextSpeed, systemAudio: systemAudio,
+            fallback: astraReview ? nil : models.fallback)
+        if sensitive || astraReview || settings.polish == .off { return (stream, nil) }
         let operation = Result { () throws -> PolishDictation? in
             _ = try models.preferences.get()
             switch settings.polish {

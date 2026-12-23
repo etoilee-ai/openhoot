@@ -61,6 +61,48 @@ final class LocalTranscriptionTests: XCTestCase {
         try ModelInstallation.record(model, in: directory)
     }
 
+    func testWordReviewUsesTheOriginalClipThresholdAndRebasesRepeatedWordsAcrossParagraphs() throws {
+        let threshold = 0.6391434499231643
+        XCTAssertFalse(DictationRisk(score: threshold.nextDown, suspects: []).shouldReview)
+        XCTAssertTrue(DictationRisk(score: threshold, suspects: []).shouldReview)
+        let first = LocalRecognitionRisk(
+            text: " 说ASR 啊", score: 0.42,
+            positions: [.init(bytes: 4..<7, risk: 0.8), .init(bytes: 8..<11, risk: 0.3)])
+        let last = LocalRecognitionRisk(
+            text: "说 ASR啊", score: 0.9,
+            positions: [.init(bytes: 4..<7, risk: 0.9), .init(bytes: 0..<3, risk: 0.8)])
+        let result = try XCTUnwrap(DictationRisk(windows: [first, last], delivered: "说 ASR 啊\n\n说 ASR 啊"))
+        XCTAssertTrue(result.shouldReview)
+        XCTAssertEqual(result.score, 0.9)
+        XCTAssertEqual(result.suspects.map(\.startUTF8), [17, 4, 13])
+        XCTAssertEqual(result.suspects.map(\.endUTF8), [20, 7, 16])
+    }
+
+    func testWordReviewWithholdsUnmappablePositionsAndMissingScores() {
+        let window = LocalRecognitionRisk(
+            text: "音频", score: 0.95,
+            positions: [.init(bytes: 1..<3, risk: 0.7), .init(bytes: 0..<3, risk: 0.9)])
+        XCTAssertNil(DictationRisk(windows: [], delivered: "音频"))
+        XCTAssertNil(DictationRisk(windows: [window], delivered: ""))
+        XCTAssertEqual(DictationRisk(windows: [window], delivered: "音频")?.suspects.count, 1)
+        XCTAssertEqual(DictationRisk(windows: [window], delivered: "音轨")?.suspects, [])
+        XCTAssertNil(DictationRisk(windows: [window], delivered: "音频结束"))
+    }
+
+    func testWordReviewRequiresTheScoredFirstPassAndNeverAnotherRecognizer() throws {
+        let first = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == "qwen3-asr-0.6b-gguf-q4_k_m" })
+        let other = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == "qwen3-asr-1.7b-gguf-q4_k_m" })
+        XCTAssertFalse(try first.withLanguage("en").supportsAstraReview)
+        XCTAssertFalse(try other.withLanguage("zh").supportsAstraReview)
+        #if arch(arm64)
+            XCTAssertTrue(first.supportsAstraReview)
+            XCTAssertTrue(try first.withLanguage("zh").supportsAstraReview)
+        #else
+            XCTAssertFalse(first.supportsAstraReview)
+            XCTAssertFalse(try first.withLanguage("zh").supportsAstraReview)
+        #endif
+    }
+
     private func fallbackModels(_ bytes: Data) throws -> (
         primary: LocalSpeechModel, alternate: LocalSpeechModel, fallback: LocalTranscriptionProvider.Fallback
     ) {

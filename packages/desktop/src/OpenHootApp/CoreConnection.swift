@@ -103,6 +103,7 @@ extension AppController {
         coreConnected = connected
         updateSpokenReplyConnection()
         if !connected {
+            cancelAstraReview()
             taskInputTargets = TaskInputTargets()
             recordActions.available = false
             recordActions.dialog = nil

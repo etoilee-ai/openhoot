@@ -16,6 +16,16 @@ final class CoreSubscriptions {
         for send in local.values { send(event) }
     }
 
+    /// Only the app that requested word review gets the risk estimate and pre-formatting words.
+    func dictation(_ value: DictationTranscript, owner: UUID) {
+        var ordinary = value
+        ordinary.reviewTranscript = nil
+        ordinary.reviewRisk = nil
+        for (client, send) in local {
+            send(.dictation(client == owner ? value : ordinary))
+        }
+    }
+
     /// The client capture ID belongs only to the app that started this request.
     func wake(id: String, pending: [String], owner: UUID, captureID: String?) {
         for (client, send) in local {

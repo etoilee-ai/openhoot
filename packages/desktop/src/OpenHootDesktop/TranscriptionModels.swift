@@ -322,6 +322,10 @@ package final class TranscriptionModels {
         usableRecognizer ?? selection?.dictationRecognizer(for: dictation.language, installed: isInstalled)
     }
 
+    package var supportsAstraReview: Bool {
+        gpuAccelerationEnabled && usableRecognizer?.supportsAstraReview == true
+    }
+
     package var speechVerificationPending: Bool {
         guard let model = dictationRecognizer, isUsable(model) else { return false }
         return verified[model.id] == nil

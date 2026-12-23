@@ -290,6 +290,8 @@ extension AppController {
             captureOrigin = origin ?? .current()
         }
         guard let origin = captureOrigin else { return }
+        cancelAstraReview(newRecording: true)
+        corrections.dismiss(newRecording: true)
         stopSystemDictationAudio(deliverTail: false)
         let systemAudio =
             dictation && UserDefaults.standard.bool(forKey: AppPreferences.dictationSystemAudioKey)
@@ -333,7 +335,17 @@ extension AppController {
                 guard generation == captureGeneration, dictating else { return }
                 privateDictationID = sensitive ? self.dictation.id : nil
                 dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
-                client.send(.dictationStart(id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio))
+                let useAstra = AppPreferences.mayReviewWithAstra(
+                    sensitive: sensitive, systemAudio: systemAudio,
+                    supported: microphone.isPhysicalMicrophone && speechModels.supportsAstraReview)
+                if useAstra {
+                    astraCaptureID = self.dictation.id
+                    astraReview.begin(id: self.dictation.id)
+                }
+                client.send(
+                    .dictationStart(
+                        id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio, astraReview: useAstra)
+                )
                 if systemAudio {
                     let audio = SystemDictationAudio(
                         output: { [weak self] packet in
@@ -396,6 +408,7 @@ extension AppController {
         if let systemDictationAudio {
             systemDictationAudio.microphone(frame)
         } else {
+            if dictating, astraCaptureID == dictation.id { astraReview.append(frame.bytes, id: dictation.id) }
             client.sendAudio(frame.bytes)
         }
     }
@@ -430,6 +443,7 @@ extension AppController {
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
         hotkey.captureEnded()
+        if discard || !tellCore { cancelAstraReview() }
         if tellCore, !discard, let systemDictationAudio, !systemDictationAudio.isRecording {
             abandonCapture(
                 tellCore: true,
@@ -455,12 +469,14 @@ extension AppController {
         captureOrigin = nil
         updateIdleReplyInput()
         if tellCore {
+            if !discard, dictating, astraCaptureID == dictation.id { astraReview.seal(id: dictation.id) }
             model.requestedCaptureStop()
             client.send(discard ? .dictationDiscard : .captureStop)
         }
     }
 
     private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
+        cancelAstraReview()
         if dictating {
             dictationAttempt?.finish(.captureFailed)
             dictation.hide()

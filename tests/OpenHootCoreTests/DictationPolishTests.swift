@@ -13,6 +13,85 @@ import XCTest
 /// Dictation's polish and layout (docs/design/core/behavior.md, 语音输入), all offline.
 @MainActor
 final class DictationPolishTests: XCTestCase {
+    func testAstraOnlyScoresOrdinaryOptedInMicrophoneDictationAndDoesNotPolishIt() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
+        let stream = TestStream()
+        var polished = [String]()
+        var enabled = [Bool]()
+        let core = try CoreEngine(
+            config: config,
+            dictationFactory: { _, _, astra in
+                enabled.append(astra)
+                if astra { return (stream, nil) }
+                return (
+                    stream,
+                    { text in
+                        polished.append(text)
+                        return text
+                    }
+                )
+            })
+        let owner = UUID()
+        let raw = RecordedTranscript()
+        let ended = RecordedTranscript()
+        let other = RecordedTranscript()
+        core.subscribe(id: owner) { message in
+            if case .dictation(let value) = message {
+                if value.polishing { raw.value = value }
+                if value.ended { ended.value = value }
+            }
+        }
+        core.subscribe(id: UUID()) { message in
+            if case .dictation(let value) = message, value.ended { other.value = value }
+        }
+        for mode in ["high", "englishTerm", "low", "missing", "off", "private", "stereo", "partial"] {
+            raw.value = nil
+            ended.value = nil
+            other.value = nil
+            polished.removeAll()
+            stream.started = false
+            stream.stopFailure = mode == "partial" ? CaptureProblem(active: .fixture("incomplete")) : nil
+            let preparations = stream.wordReviewPreparations
+            stream.reviewRisk =
+                mode == "missing"
+                ? nil
+                : .init(
+                    score: ["low", "englishTerm"].contains(mode) ? 0.1 : 0.95,
+                    suspects: [.init(startUTF8: 6, endUTF8: 9, risk: 0.9)],
+                    englishTermReview: mode == "englishTerm" ? true : nil)
+            core.send(
+                id: owner,
+                command: .dictationStart(
+                    id: mode, sensitive: mode == "private", systemAudio: mode == "stereo", astraReview: mode != "off"))
+            try await until { stream.started }
+            let active = ["high", "englishTerm", "low", "missing", "partial"].contains(mode)
+            XCTAssertEqual(enabled.last, active)
+            XCTAssertEqual(stream.wordReviewPreparations - preparations, active ? 1 : 0)
+            core.audio(id: owner, data: Data([0, 1, 2, 3]))
+            stream.emit("测试ASR一下。")
+            core.send(id: owner, command: .captureStop)
+            try await until { ended.value?.id == mode }
+            XCTAssertNil(raw.value?.reviewTranscript)
+            XCTAssertNil(raw.value?.reviewRisk)
+            XCTAssertEqual(ended.value?.reviewRisk, active && mode != "partial" ? stream.reviewRisk : nil)
+            XCTAssertEqual(ended.value?.reviewTranscript, ["high", "englishTerm"].contains(mode) ? "测试ASR一下。" : nil)
+            XCTAssertEqual(other.value?.id, mode)
+            XCTAssertNil(other.value?.reviewRisk)
+            XCTAssertNil(other.value?.reviewTranscript)
+            if active {
+                XCTAssertTrue(polished.isEmpty)
+                XCTAssertNil(ended.value?.polishMS)
+                XCTAssertEqual(raw.value?.text, "测试 ASR 一下。")
+                XCTAssertEqual(ended.value?.text, raw.value?.text)
+            } else if mode == "off" {
+                XCTAssertEqual(polished.count, 1)
+            }
+        }
+        await core.shutdown()
+    }
+
     func testMeetingParagraphsKeepTheirSourceAndOnlyPolishTheirOwnWords() async throws {
         let tokens = [
             SpeechToken(text: "one thing", isFinal: true, speaker: "You", isDictationParagraph: true),
@@ -337,7 +416,7 @@ final class DictationPolishTests: XCTestCase {
         weak var held: NSObject?
         let core = try CoreEngine(
             config: config,
-            dictationFactory: { _, _ in
+            dictationFactory: { _, _, _ in
                 let resource = NSObject()
                 held = resource
                 return (stream, { text in withExtendedLifetime(resource) { text } })

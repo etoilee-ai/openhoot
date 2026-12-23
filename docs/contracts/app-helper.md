@@ -18,10 +18,17 @@ Text frames carry JSON messages with a `type` field. Audio frames carry binary s
 | --- | --- | --- |
 | Helper → app | `snapshot`, `state` | Initial and updated capture state, capabilities and problems |
 | App → helper | `models.dictation.changed` | Refresh the saved local selection |
-| App → helper | `capture.start` with `kind: "dictation"` | Start a capture. The request may include an ID, sensitive-field flag and system audio selection. The app sets the flag for both sensitive and inconclusive initial focus checks. |
+| App → helper | `capture.start` with `kind: "dictation"` | Start a capture. The request may include an ID, sensitive-field flag, system audio selection and `astraReview`. The app sets the sensitive flag for both sensitive and inconclusive initial focus checks. |
 | App → helper | `capture.audioEvent` | Report a device or audio-engine change |
 | App → helper | `capture.stop` | Finish the recording. Set `discard` to cancel it. The ID can identify a finishing dictation. |
 | Helper → app | `dictation` | Draft or final text for this capture |
+
+The optional `astraReview` flag defaults to false. The helper ignores it for sensitive destinations, system audio, non-dictation captures and requests without an ID. On an eligible request the helper asks the first recognizer for confidence and skips local polish. It gives the owner the complete, spacing-formatted draft with `polishing: true` so the app can insert it once. The final event carries the same display text. Only the owner can receive the following optional fields on that event.
+
+- `reviewRisk` contains the recording risk in `score` and up to three `suspects`. Each position has an inclusive `startUTF8`, exclusive `endUTF8` and estimated `risk`. Scores are in [0, 1]. Offsets address the formatted draft. A missing or invalid score skips cloud review. At or above 0.6391434499231643 the clip qualifies. Below that threshold, the optional boolean `englishTermReview` is true only for a [locally flagged English term](../design/core/behavior.md#capture-and-text) in mixed Chinese and English. The client also requires a nonempty list of suspects for this path. An absent flag preserves the original decision.
+- `reviewTranscript` is the original recognition before display spacing. Only a complete result that qualifies for review includes it. The desktop checks that it matches the inserted draft apart from whitespace.
+
+The helper has no remote client. The desktop owns consent, its in-memory audio buffer and any [Astra request](../guides/usage.md#review-word-changes). Other connections receive the ordinary final event. Cancelled, failed and incomplete recognition cannot request review. A late reply never causes a second insertion.
 
 For ordinary dictation, the helper can include optional integer milliseconds in the local `dictation` message. `recognitionMS` sums time spent processing audio and finishing the stream. It can accompany the complete raw text while polish is pending and the final text. On the final message, `polishMS` sums the durations of paragraph calls that returned an edit, including an empty edit. If all calls failed or were skipped, the field is absent. A partial failure can produce both `polishFailed` and a timing for the completed calls. Sensitive and discarded results omit both fields. A missing field means the stage was skipped or its duration is unavailable. Older messages still decode. The app can include these values in [optional usage sharing](../guides/posthog.md#dictation).
 

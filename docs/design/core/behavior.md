@@ -17,6 +17,10 @@
 
 The desktop owns microphone selection, optional system audio, secure input checks and insertion. [User-visible behavior](../../guides/usage.md#dictation)
 
+With [Astra review](../../guides/usage.md#review-word-changes) enabled, eligible microphone dictation uses the same first-pass Qwen3-ASR 0.6B Q4_K_M decoder with Chinese or automatic language detection on Apple silicon. The [Metal reduction](../../../packages/core/native/QwenASR/qwen-review.patch) returns a 20-byte summary for each generated token in final recognition windows, including the first token. It reports the winning and runner-up IDs, posterior, logit gap and entropy. The [host classifier](../../../packages/core/native/QwenASR/review.hpp) combines these statistics into position and recording risks. Across windows, the helper takes the highest recording risk and aligns up to three suspect positions to the formatted draft. Missing statistics disable scoring. A hard overlap can leave a valid recording score without aligned positions, which prevents a term-based check.
+
+The helper delivers the original once, skips local polish for these requests and runs no second recognizer. It includes the original recognition in the owner's [final event](../../contracts/app-helper.md#dictation) when the recording meets the [selective threshold](../../../packages/core/src/OpenHootContracts/DictationRisk.swift) or a [local English term check](../../../packages/core/src/OpenHootLocalSpeech/DictationRisk.swift) qualifies. The latter requires Han text and one of the three aligned positions to contain at least two ASCII letters and no other characters. The position risk must reach 0.20 next to another English word on the same line. A standalone word must reach 0.30 and contain at least four letters or an uppercase letter. Neither rule changes the original score. The helper remains offline. The desktop can request a review only after a verified insertion in an ordinary editor. Review scores, suspect positions and the additional unformatted transcript stay out of history and usage sharing.
+
 <a name="openhoot-tasks"></a>
 <a name="voice-tasks"></a>
 

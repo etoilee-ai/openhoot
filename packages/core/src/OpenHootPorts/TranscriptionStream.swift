@@ -2,6 +2,7 @@ import Foundation
 import OpenHootDomain
 
 import struct OpenHootContracts.CoreProblem
+import struct OpenHootContracts.DictationRisk
 
 package struct CaptureProblem: Equatable {
     package init(active: CoreProblem, allowsPartialResult: Bool = true) {
@@ -17,6 +18,8 @@ package struct CaptureProblem: Equatable {
 package protocol TranscriptionStream: AnyObject {
     /// Time in recognition calls, excluding idle microphone time. Absent when unavailable.
     var recognitionTime: Duration? { get }
+    func requestWordRisk()
+    func wordReviewRisk(for text: String) -> DictationRisk?
     var onTokens: ([SpeechToken]) -> Void { get set }
     var onFailure: (CaptureProblem) -> Void { get set }
     /// The local model is ready to process audio.
@@ -33,6 +36,8 @@ package protocol TranscriptionStream: AnyObject {
 
 extension TranscriptionStream {
     package var recognitionTime: Duration? { nil }
+    package func requestWordRisk() {}
+    package func wordReviewRisk(for text: String) -> DictationRisk? { nil }
     package var diagnostics: [String: Any] { [:] }
     package func requireEndpointPause(milliseconds: Int) {}
     package func shutdown() async { close() }

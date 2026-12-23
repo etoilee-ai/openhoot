@@ -8,6 +8,93 @@ import Testing
 /// A dictation or task listens in the bottom capsule and reports its outcome there.
 @Suite @MainActor
 struct DictationModelTests {
+    private func insertedDraft(_ model: DictationModel) throws -> String {
+        model.begin()
+        let id = model.id
+        var draft = DictationTranscript(text: "private draft", id: id)
+        draft.polishing = true
+        model.heard(draft)
+        model.finishing()
+        _ = try #require(model.takeTextForInsertion(draft, reviewing: true))
+        model.waitForReview(id: id)
+        #expect(model.phase == .verifyingReview && model.caption == nil)
+        #expect(model.liveCaption == nil && !model.owns(draft))
+        return id
+    }
+
+    @Test func skippedDraftsDismissWithoutAnnouncingAReview() throws {
+        var spoken: [String] = []
+        let model = DictationModel(announce: { spoken.append($0) })
+        for status: DictationReviewStatus in [
+            .lowRisk, .unscored, .tooLong, .noEditor, .stale, .astraInvalid, .interrupted, .newRecording, .failed,
+        ] {
+            let id = try insertedDraft(model)
+            model.reviewStatus(status, id: id)
+            model.reviewStatus(.checking, id: id)
+            #expect(!model.visible && spoken.isEmpty)
+        }
+    }
+
+    @Test func reviewingIsIndependentOfCaptureAndDoesNotRepeatDictatedText() throws {
+        var spoken: [String] = []
+        let model = DictationModel(announce: { spoken.append($0) })
+        let id = try insertedDraft(model)
+        model.reviewStatus(.checking, id: id)
+        model.reviewStatus(.checking, id: id)
+        #expect(model.visible && model.phase == .reviewing && model.liveCaption == nil)
+        #expect(model.caption?.text(in: .chinese) == "校对中")
+        #expect(model.caption?.text(in: .english) == "Checking")
+        #expect(spoken == [L10n.text("校对中", "Checking")])
+        model.reviewStatus(.astraUnchanged, id: id)
+        #expect(model.phase == .reviewed)
+        #expect(model.caption?.text(in: .chinese) == "已校对")
+        #expect(spoken == [L10n.text("校对中", "Checking"), L10n.text("已校对", "Checked")])
+        model.begin()
+        model.reviewStatus(.interrupted, id: id)
+        model.reviewStatus(.astraTimedOut, id: id)
+        #expect(model.phase == .listening && model.caption == nil)
+    }
+
+    @Test func stripAndCancellationBothRetireTheSpinnerAndIgnoreLateResults() throws {
+        let model = DictationModel()
+        for status: DictationReviewStatus in [.offered, .copyOnly, .stale, .interrupted, .newRecording] {
+            let id = try insertedDraft(model)
+            model.reviewStatus(.checking, id: id)
+            model.reviewStatus(status, id: id)
+            #expect(!model.visible)
+            for late: DictationReviewStatus in [.checking, .applied, .undone, .astraUnchanged, .astraTimedOut] {
+                model.reviewStatus(late, id: id)
+                #expect(!model.visible)
+            }
+        }
+    }
+
+    @Test func reviewFailuresNeverMaskPasteWarningsOrTheNextRecording() throws {
+        let model = DictationModel()
+        for status: DictationReviewStatus in [
+            .failed, .astraTimedOut, .astraUnavailable, .astraInvalid, .astraFailed, .astraDisconnected,
+            .astraRateLimited, .astraNotSignedIn, .astraRerouted, .astraUnsupported, .astraClient,
+        ] {
+            let id = try insertedDraft(model)
+            model.reviewStatus(.checking, id: id)
+            model.reviewStatus(status, id: id)
+            #expect(model.phase == .reviewFailed && model.spoken == model.caption?.text)
+        }
+        let old = try insertedDraft(model)
+        model.reviewStatus(.checking, id: old)
+        let current = try insertedDraft(model)
+        model.reviewStatus(.newRecording, id: old)
+        model.reviewStatus(.astraUnchanged, id: old)
+        #expect(model.phase == .verifyingReview)
+        model.show(.pasteUnconfirmed)
+        model.reviewStatus(.checking, id: current)
+        #expect(model.phase == .pasteUnconfirmed)
+        model.begin(.task)
+        model.waitForReview(id: model.id)
+        model.reviewStatus(.checking, id: model.id)
+        #expect(model.phase == .listening && model.kind == .task)
+    }
+
     @Test func openHootInputListensAndTurnsQuietOnlyAfterSilence() {
         let model = DictationModel()
         let start = Date(timeIntervalSince1970: 1_000)

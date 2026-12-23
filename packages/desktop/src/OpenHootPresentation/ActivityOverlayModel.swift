@@ -6,6 +6,28 @@ import OpenHootInterface
 @MainActor
 @Observable
 package final class ActivityOverlayModel {
+    /// Session-only feedback for opt-in word review. Never retain the text or the destination here.
+    package private(set) var lastDictationReview: DictationReviewStatus?
+    package private(set) var astraDiagnostics: [DictationReviewDiagnostic] = []
+
+    package func recordDiagnostic(_ entry: DictationReviewDiagnostic) {
+        if let index = astraDiagnostics.firstIndex(where: { $0.id == entry.id }) {
+            astraDiagnostics[index] = entry
+        } else {
+            astraDiagnostics.insert(entry, at: 0)
+            if astraDiagnostics.count > 20 { astraDiagnostics.removeLast() }
+        }
+    }
+
+    package func clearDiagnostics() {
+        astraDiagnostics.removeAll()
+    }
+
+    package func recordReview(_ status: DictationReviewStatus, astra: Bool = false) {
+        // Settings only. Review feedback belongs to the dictation capsule and the editor.
+        if !astra { lastDictationReview = status }
+    }
+
     package static let toastDuration = 2.0
     /// The longest other news waits behind a received request; its dispatch or the end of the
     /// spoken task normally settles it long before.

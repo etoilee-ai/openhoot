@@ -1,6 +1,18 @@
 import Foundation
 import OpenHootModelLibrary
 
+/// A finalized window from one local decoder session. The original bytes are
+/// needed to rebase locations after the app joins and formats the windows.
+package struct LocalRecognitionRisk: Sendable {
+    package struct Position: Sendable {
+        package let bytes: Range<Int>
+        package let risk: Double
+    }
+    package let text: String
+    package let score: Double
+    package let positions: [Position]
+}
+
 /// Both inputs share a capture clock and a recognizer. Each track chooses its own audio cuts.
 final class DictationTrackTranscriber: LocalTranscriptionSession {
     private struct Track {
@@ -23,13 +35,18 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     private var echo = DictationEcho()
     private var deferredTurns: [DictationTurn] = []
     private var incomplete = false
+    private(set) var reviewWindows: [LocalRecognitionRisk]?
 
-    init(model: LocalSpeechModel, recognizer: any LocalRecognizer, speed: LiveTextSpeed, systemAudio: Bool) throws {
+    init(
+        model: LocalSpeechModel, recognizer: any LocalRecognizer, speed: LiveTextSpeed, systemAudio: Bool,
+        scoreWords: Bool = false
+    ) throws {
         self.model = model
         self.recognizer = recognizer
         detector = try SpeechDetector()
         let sources: [DictationSource] = systemAudio ? [.microphone, .system] : [.microphone]
         channelCount = sources.count
+        if scoreWords, !systemAudio, model.supportsAstraReview { reviewWindows = [] }
         showsLiveText = speed != .finalOnly
         let preset = model.defaultStreamingPreset
         let baseline = preset.flatMap { $0.firstPreviewMs == nil ? nil : $0 } ?? .windowedDefault
@@ -62,6 +79,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
             channels = [samples]
         }
         samplesReceived += channels[0].count
+        if samplesReceived > 60 * AudioClip.sampleRate { reviewWindows = nil }
         return try process(channels, finishing: false)
     }
 
@@ -141,6 +159,9 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     /// Retry a truncated final on smaller slices of the same audio. Models without word clocks
     /// use the detected speech range and the text shared across the two overlapping decodes.
     private func decode(_ samples: [Float], draft: Bool) throws -> DictationRecognition {
+        let scoring = !draft && reviewWindows != nil ? recognizer as? GGUFRecognizer : nil
+        scoring?.collectDictationRisk(true)
+        defer { scoring?.collectDictationRisk(false) }
         var offset = 0
         var limit = recognizer.maxChunkSamples
         var result = DictationRecognition(text: "")
@@ -162,6 +183,14 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
                 part = DictationRecognition(text: prefix)
             }
             if !part.text.isEmpty {
+                if let scoring, reviewWindows != nil {
+                    if let window = scoring.dictationRisk(for: part.text) {
+                        reviewWindows?.append(window)
+                    } else {
+                        // Missing evidence for one piece must never make a partial score appear complete.
+                        reviewWindows = nil
+                    }
+                }
                 result.text += AudioStreamTranscriber.separator(after: result.text, before: part.text) + part.text
                 allTimed = allTimed && !part.words.isEmpty
                 result.words += part.words

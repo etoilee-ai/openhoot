@@ -3,10 +3,12 @@ import Carbon.HIToolbox
 
 /// One paste attempt. Keep blocking Accessibility calls and the captured field on the same actor.
 actor PasteVerification {
-    private var original: (pid: pid_t, field: AXUIElement, selection: CFRange)?
+    private(set) var original: (pid: pid_t, field: AXUIElement, selection: CFRange?)?
+    private(set) var pasteVerified = false
 
     func inspect(_ pid: pid_t, browser: Bool, sensitive: Bool) -> DictationPaste.Destination {
         original = nil
+        pasteVerified = false
         // Query focus by itself. Some apps return an error for the same attribute
         // in a batch, even while a text area is focused.
         guard
@@ -26,21 +28,23 @@ actor PasteVerification {
             browser: browser, role: value(kAXRoleAttribute) as? String,
             enabled: value(kAXEnabledAttribute) as? Bool, privacy: TextInsertion.inspect(field).privacy,
             editable: isEditable())
-        if !sensitive, result == .editor, !IsSecureEventInputEnabled(), let range = field.selectedTextRange() {
-            original = (pid, field, range)
+        if !sensitive, result == .editor, !IsSecureEventInputEnabled() {
+            original = (pid, field, field.selectedTextRange())
         }
         return result
     }
 
+    func sameEditor() -> Bool {
+        guard let (pid, field, _) = original, !IsSecureEventInputEnabled() else { return false }
+        guard
+            let focused = TextInsertion.focusedElement(
+                owner: AXUIElementCreateApplication(pid), pid: pid, timeout: 0.03)
+        else { return false }
+        return CFEqual(field, focused) && TextInsertion.inspect(focused).privacy == .standard
+    }
+
     func confirmed(_ text: String) async -> Bool {
-        guard let (pid, field, selection) = original else { return false }
-        func sameEditor() -> Bool {
-            guard
-                let focused = TextInsertion.focusedElement(
-                    owner: AXUIElementCreateApplication(pid), pid: pid, timeout: 0.03)
-            else { return false }
-            return CFEqual(field, focused) && TextInsertion.inspect(focused).privacy == .standard
-        }
+        guard let (pid, field, range) = original, let selection = range else { return false }
         guard await Self.frontmost(pid), sameEditor(),
             Self.matches(
                 text, replacing: selection, cursor: field.selectedTextRange(),
@@ -49,11 +53,12 @@ actor PasteVerification {
                     return field.string(in: range)
                 }), sameEditor()
         else { return false }
-        return await Self.frontmost(pid)
+        pasteVerified = await Self.frontmost(pid)
+        return pasteVerified
     }
 
     @MainActor
-    private static func frontmost(_ pid: pid_t) -> Bool {
+    static func frontmost(_ pid: pid_t) -> Bool {
         NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
     }
 
