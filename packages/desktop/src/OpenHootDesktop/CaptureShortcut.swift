@@ -378,6 +378,11 @@ enum KeyName {
         kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20,
     ]
 
+    static func functionKeyCode(_ number: Int) -> UInt16? {
+        guard (1...functionKeys.count).contains(number) else { return nil }
+        return UInt16(functionKeys[number - 1])
+    }
+
     static func hasImplicitFunctionFlag(_ code: UInt16) -> Bool {
         functionKeys.contains(Int(code))
             || [

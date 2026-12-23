@@ -1,4 +1,3 @@
-import Carbon.HIToolbox
 import Foundation
 import Observation
 import OpenHootInterface
@@ -14,8 +13,7 @@ package enum DictationButton: Int, CaseIterable, Sendable {
         keyCode == nil ? L10n.text("鼠标键 \(rawValue)", "Mouse \(rawValue)") : "F\(rawValue)"
     }
 
-    private static let keys = [kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
-    var keyCode: UInt16? { rawValue < 13 ? nil : UInt16(Self.keys[rawValue - 13]) }
+    var keyCode: UInt16? { rawValue < 13 ? nil : KeyName.functionKeyCode(rawValue) }
 
     static func mouse(number: Int64) -> Self? {
         guard (3...7).contains(number) else { return nil }
@@ -32,8 +30,8 @@ package enum ButtonBehavior: Int, CaseIterable, Sendable {
     case slow = 800
     case toggle = -1
 
-    func finishes(after duration: TimeInterval) -> Bool {
-        self != .toggle && duration >= Double(rawValue) / 1000
+    func finishes(afterMilliseconds duration: Int) -> Bool {
+        self != .toggle && duration >= rawValue
     }
 }
 
@@ -52,7 +50,11 @@ package final class DictationButtons {
     private var lastUp: [DictationButton: TimeInterval] = [:]
     @ObservationIgnored private var watchdog: Task<Void, Never>?
 
-    init(defaults: UserDefaults) {
+    @ObservationIgnored private let holdLimit: Duration
+    @ObservationIgnored private(set) var generation = 0
+
+    init(defaults: UserDefaults, holdLimit: Duration = .seconds(60)) {
+        self.holdLimit = holdLimit
         self.defaults = defaults
         let saved = defaults.dictionary(forKey: AppPreferences.dictationButtonsKey) ?? [:]
         for button in DictationButton.allCases {
@@ -64,8 +66,11 @@ package final class DictationButtons {
 
     func configure(_ button: DictationButton, behavior: ButtonBehavior?) {
         guard !ownsCapture else { return }
-        setTesting(false)
+        generation += 1
+        resetPress()
+        sample = nil
         bindings[button] = behavior
+        if bindings.isEmpty { testing = false }
         defaults.set(
             Dictionary(uniqueKeysWithValues: bindings.map { (String($0.key.rawValue), $0.value.rawValue) }),
             forKey: AppPreferences.dictationButtonsKey)
@@ -73,6 +78,7 @@ package final class DictationButtons {
 
     package func setTesting(_ enabled: Bool) {
         guard !ownsCapture else { return }
+        generation += 1
         testing = enabled
         sample = nil
         resetPress()
@@ -89,18 +95,18 @@ package final class DictationButtons {
                 ownsCapture = perform?(.begin) == true
             }
             // A peripheral can disappear without sending key-up. Never paste on timeout.
-            watchdog = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(60))
+            watchdog = Task { [weak self, holdLimit] in
+                try? await Task.sleep(for: holdLimit)
                 if !Task.isCancelled { self?.interrupt() }
             }
         } else {
             guard let held, held.button == button, now >= held.time else { return }
-            let duration = now - held.time
+            let milliseconds = Int(((now - held.time) * 1000).rounded())
             lastUp[button] = now
             resetPress()
             if testing {
-                sample = (button, Int((duration * 1000).rounded()))
-            } else if ownsCapture, held.ending || behavior.finishes(after: duration) {
+                sample = (button, milliseconds)
+            } else if ownsCapture, held.ending || behavior.finishes(afterMilliseconds: milliseconds) {
                 end(.finish)
             }
         }
@@ -113,13 +119,13 @@ package final class DictationButtons {
     }
 
     package func captureEnded() {
+        generation += 1
         ownsCapture = false
         resetPress()
     }
 
     func interrupt() {
-        if ownsCapture { end(.cancel) }
-        resetPress()
+        if ownsCapture { end(.cancel) } else { captureEnded() }
         sample = nil
     }
 

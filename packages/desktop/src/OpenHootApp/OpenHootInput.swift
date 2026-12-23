@@ -27,6 +27,10 @@ extension AppController {
 
     /// A second press on the shared shortcut promotes a live dictation to a spoken task.
     func shortcutPressed(_ press: ShortcutPress, trigger: ShortcutGesture.Trigger) {
+        if hotkey.hardware.testing || hotkey.hardware.ownsCapture {
+            shortcutGesture.cancelPending()
+            return
+        }
         if mainWindow.blocksCapture(press, trigger: trigger) {
             shortcutGesture.cancelPending()
             if !capturing, captureAudio == nil, let practice = mainWindow.practiceToggle(press, trigger: trigger) {

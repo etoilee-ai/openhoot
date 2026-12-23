@@ -46,7 +46,13 @@ final class MouseButtonTap {
             buttons.problems[button] == nil
         else { return false }
         if type != .otherMouseDragged {
-            buttons.receive(button, down: type == .otherMouseDown, at: time)
+            // Keep the event tap responsive even if starting dictation needs a permission prompt.
+            let generation = buttons.generation
+            let down = type == .otherMouseDown
+            DispatchQueue.main.async { [buttons] in
+                guard generation == buttons.generation else { return }
+                buttons.receive(button, down: down, at: time)
+            }
         }
         return true
     }

@@ -667,8 +667,13 @@ package final class HotkeyMonitor {
         onChange?()
     }
 
+    package func conflictsWithShortcut(_ button: DictationButton) -> Bool {
+        ShortcutPurpose.allCases.contains { shortcuts[$0].physical == button.shortcut }
+    }
+
     package func configureButton(_ button: DictationButton, behavior: ButtonBehavior?) {
         guard !recording, !hardware.ownsCapture else { return }
+        guard behavior == nil || !conflictsWithShortcut(button) else { return }
         hardware.configure(button, behavior: behavior)
         if started { refreshButtons() }
     }
@@ -684,7 +689,7 @@ package final class HotkeyMonitor {
                 combinations[id] = nil
                 continue
             }
-            if ShortcutPurpose.allCases.contains(where: { shortcuts[$0].physical == shortcut }) {
+            if conflictsWithShortcut(button) {
                 hardware.problems[button] = HotkeyError.duplicateBinding.message
                 continue
             }

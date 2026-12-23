@@ -19,7 +19,7 @@ struct HardwareButtonSettings: View {
                     ForEach(DictationButton.allCases, id: \.self) { button in
                         if button == .f13 { Divider() }
                         Button(button.title) { hotkey.configureButton(button, behavior: .standard) }
-                            .disabled(hardware.bindings[button] != nil)
+                            .disabled(hardware.bindings[button] != nil || hotkey.conflictsWithShortcut(button))
                     }
                 }
             }
