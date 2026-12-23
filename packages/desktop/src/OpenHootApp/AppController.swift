@@ -334,6 +334,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 self?.client.send(.systemWoke)
             }
         }
+        hotkey.hardware.perform = { [weak self] in self?.hardwareDictation($0) ?? false }
         hotkey.onPress = { [weak self] in self?.shortcutPressed($0, trigger: $1) }
         hotkey.onChange = { [weak self] in self?.captureShortcutChanged() }
         captureShortcutChanged()

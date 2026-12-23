@@ -10,6 +10,21 @@ extension AppController {
 
     // MARK: Capture
 
+    /// External controls never promote dictation to a task or stop another input's capture.
+    func hardwareDictation(_ action: DictationButtons.Action) -> Bool {
+        switch action {
+        case .begin:
+            guard captureAudio == nil, !mainWindow.showsOnboarding else { return false }
+            shortcutGesture.cancelPending()
+            beginDictation(origin: .current())
+            return dictating && captureAudio != nil
+        case .finish, .cancel:
+            guard dictating, let audio = captureAudio else { return false }
+            if action == .cancel || !audio.running { cancelDictation() } else { finishDictation() }
+            return false
+        }
+    }
+
     /// A second press on the shared shortcut promotes a live dictation to a spoken task.
     func shortcutPressed(_ press: ShortcutPress, trigger: ShortcutGesture.Trigger) {
         if mainWindow.blocksCapture(press, trigger: trigger) {

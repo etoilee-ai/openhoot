@@ -42,6 +42,14 @@ Tap **right ⌥ Option** to start and tap again to finish. If you previously den
 
 Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Change either shortcut in **Settings → Capture**. Click the shortcut and press your preferred key or combination. Left and right modifiers are distinct. Avoid shortcuts you use for typing. Press **Esc** to cancel shortcut recording.
 
+### Dictation buttons
+
+In **Settings → Capture → Dictation buttons**, choose **Add**. Pick Mouse 4–8 for a standard extra mouse button, or F13–F20 for a keypad, pedal or programmable device sending that key. For example, assign Mouse 4 to **Tap to toggle** and F13 to **Hold to talk**. Each binding replaces the normal action on every device sending that signal. Use distinct keys for distinct settings. Remove a binding with the minus button.
+
+Choose **Test** and press each added button. The display shows the button and how long it stayed down without starting dictation. Choose **Done** before speaking. If a driver sends a brief keystroke even when held, use **Tap to toggle**. For a mouse button intercepted by vendor software, restore its standard button action or map it to an unused function key. Mouse buttons need Accessibility permission.
+
+Place the cursor in a text field. Press to start dictation with the selected microphone. In **Tap or hold**, release before the selected threshold (300, 500 or 800 ms) to keep listening until the next press. A longer press finishes on release. **Hold to talk** finishes on every release. **Tap to toggle** ignores duration. Esc cancels. A button held without a release for 60 seconds cancels the recording without inserting text. These buttons never start Voice Assistant.
+
 <a name="openhoot-tasks"></a>
 <a name="voice-tasks"></a>
 

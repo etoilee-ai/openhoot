@@ -388,6 +388,9 @@ private let hotKeySignature: OSType = 0x564F_4943
 /// combination is registered with Carbon's hot-key API, which needs no permission either.
 @MainActor @Observable
 package final class HotkeyMonitor {
+    package let hardware: DictationButtons
+    @ObservationIgnored private let mouse: MouseButtonTap
+    @ObservationIgnored private var sleepObserver: NSObjectProtocol?
     package private(set) var shortcuts: CaptureShortcuts
     package private(set) var titles: [ShortcutPurpose: AppText] = [:]
     package private(set) var problems: [ShortcutPurpose: AppText] = [:]
@@ -440,6 +443,9 @@ package final class HotkeyMonitor {
     @ObservationIgnored private var layoutObserver: NSObjectProtocol?
 
     package init(defaults: UserDefaults = .standard) {
+        let hardware = DictationButtons(defaults: defaults)
+        self.hardware = hardware
+        mouse = MouseButtonTap(hardware)
         self.defaults = defaults
         shortcuts = CaptureShortcuts.saved(in: defaults)
         refreshTitles()
@@ -448,6 +454,9 @@ package final class HotkeyMonitor {
     package func start() {
         guard !started else { return }
         started = true
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.hardware.interrupt() } }
         let global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) {
             [weak self] event in
             let keyCode = event.keyCode
@@ -625,7 +634,9 @@ package final class HotkeyMonitor {
         let other = shortcuts[purpose == .openHootInput ? .openHootTask : .openHootInput]
         deactivate()
         do throws(HotkeyError) {
-            guard candidate != other else { throw .duplicateBinding }
+            guard candidate != other,
+                !hardware.buttons.contains(where: { $0.shortcut == candidate.physical })
+            else { throw .duplicateBinding }
             try activate(candidate, id: purpose == .openHootInput ? 1 : 2)
         } catch {
             deactivate()
@@ -651,8 +662,44 @@ package final class HotkeyMonitor {
                 problems[purpose] = error.message
             }
         }
+        if started { refreshButtons() }
         if started, presses[FunctionKey.code] != nil { startWatchingFunctionKey() }
         onChange?()
+    }
+
+    package func configureButton(_ button: DictationButton, behavior: ButtonBehavior?) {
+        guard !recording, !hardware.ownsCapture else { return }
+        hardware.configure(button, behavior: behavior)
+        if started { refreshButtons() }
+    }
+
+    package func refreshButtons() {
+        guard started, !recording else { return }
+        hardware.problems = [:]
+        let buttons = hardware.buttons
+        for button in DictationButton.allCases where button.keyCode != nil {
+            let id = UInt32(button.rawValue)
+            guard buttons.contains(button), let shortcut = button.shortcut else {
+                if let key = hotKeys.removeValue(forKey: id) { UnregisterEventHotKey(key) }
+                combinations[id] = nil
+                continue
+            }
+            if ShortcutPurpose.allCases.contains(where: { shortcuts[$0].physical == shortcut }) {
+                hardware.problems[button] = HotkeyError.duplicateBinding.message
+                continue
+            }
+            do { try activate(shortcut, id: id) } catch { hardware.problems[button] = error.message }
+        }
+        let mouseButtons = buttons.filter { $0.keyCode == nil }
+        if mouseButtons.isEmpty {
+            mouse.stop()
+        } else if !mouse.start() {
+            for button in mouseButtons {
+                hardware.problems[button] = AppText(
+                    "无法监听鼠标。请在系统设置中允许辅助功能后重试。",
+                    "Can’t listen for mouse buttons. Allow Accessibility in System Settings and retry.")
+            }
+        }
     }
 
     private func activate(_ shortcut: CaptureShortcut, id: UInt32) throws(HotkeyError) {
@@ -680,6 +727,9 @@ package final class HotkeyMonitor {
     }
 
     private func deactivate() {
+        hardware.interrupt()
+        hardware.setTesting(false)
+        mouse.stop()
         stopWatchingFunctionKey()
         presses = [:]
         for check in holdChecks.values { check.cancel() }
@@ -741,7 +791,11 @@ package final class HotkeyMonitor {
         }
     }
 
-    private func hotKeyChanged(id: UInt32, pressed: Bool, at now: TimeInterval) {
+    func hotKeyChanged(id: UInt32, pressed: Bool, at now: TimeInterval) {
+        if let button = DictationButton(rawValue: Int(id)), button.keyCode != nil {
+            if !recording { hardware.receive(button, down: pressed, at: now) }
+            return
+        }
         guard let shortcut = combinations[id], case .combination(let code, _) = shortcut else { return }
         if pressed, heldCombinations[id] == nil {
             for other in Array(heldCombinations.keys) { joinCombination(other) }

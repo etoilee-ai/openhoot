@@ -429,6 +429,7 @@ extension AppController {
 
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
+        hotkey.hardware.captureEnded()
         if tellCore, !discard, let systemDictationAudio, !systemDictationAudio.isRecording {
             abandonCapture(
                 tellCore: true,

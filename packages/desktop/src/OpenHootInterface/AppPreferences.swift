@@ -10,6 +10,7 @@ package enum AppPreferences {
     package static let onboardingStepKey = "openhoot.onboardingStep"
     /// Legacy shared binding, preserved for upgrades. New bindings are saved independently.
     package static let captureShortcutKey = "openhoot.captureShortcut"
+    package static let dictationButtonsKey = "openhoot.dictationButtons"
     package static let openHootInputShortcutKey = "openhoot.inputShortcut"
     package static let openHootTaskShortcutKey = "openhoot.taskShortcut"
     /// Home's numbers, counted on this Mac only and never uploaded (owner 2026-12-02).
