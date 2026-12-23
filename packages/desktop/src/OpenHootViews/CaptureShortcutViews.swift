@@ -108,6 +108,7 @@ package struct CaptureShortcutButton: View {
                 L10n.text("\(use.title)快捷键：", "\(use.title) shortcut: ")
                     + (use.keys(hotkey)?.joined(separator: " ") ?? L10n.text("未设置", "Not set")))
         }
+        .disabled(hotkey.hardware.ownsCapture)
         .onDisappear(perform: hotkey.cancelRecording)
     }
 }

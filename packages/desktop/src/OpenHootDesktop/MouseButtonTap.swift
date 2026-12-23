@@ -38,7 +38,7 @@ final class MouseButtonTap {
 
     func handle(_ type: CGEventType, number: Int64, at time: TimeInterval) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            buttons.interrupt()
+            buttons.mouseTapDisabled()
             if let port { CGEvent.tapEnable(tap: port, enable: true) }
             return false
         }

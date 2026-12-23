@@ -495,7 +495,7 @@ package final class HotkeyMonitor {
     /// Records the next shortcut pressed in this app and switches to it. The current shortcut is paused
     /// meanwhile, so pressing it is recorded instead of used. Leaving the window cancels.
     package func beginRecording(for purpose: ShortcutPurpose) {
-        guard started else { return }
+        guard started, !hardware.ownsCapture else { return }
         endRecording()
         deactivate()
         recorder = ShortcutRecorder()
@@ -522,6 +522,7 @@ package final class HotkeyMonitor {
     }
 
     package func restoreStandard(for purpose: ShortcutPurpose) {
+        guard !hardware.ownsCapture else { return }
         endRecording()
         notice = nil
         noticePurpose = purpose
@@ -628,7 +629,7 @@ package final class HotkeyMonitor {
     }
 
     /// A rejected binding leaves both saved bindings active and unchanged.
-    package func switchTo(_ candidate: CaptureShortcut, for purpose: ShortcutPurpose)
+    func switchTo(_ candidate: CaptureShortcut, for purpose: ShortcutPurpose)
         throws(HotkeyError)
     {
         let other = shortcuts[purpose == .openHootInput ? .openHootTask : .openHootInput]

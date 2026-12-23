@@ -80,6 +80,37 @@ struct DictationButtonTests {
         #expect(actions == [.begin, .finish, .begin, .finish])
     }
 
+    @Test func editingAndMouseTimeoutCannotDiscardFunctionKeyCapture() async {
+        let monitor = HotkeyMonitor(defaults: defaults)
+        monitor.configureButton(.f13, behavior: .hold)
+        monitor.configureButton(.mouse4, behavior: .hold)
+        let buttons = monitor.hardware
+        var actions: [DictationButtons.Action] = []
+        buttons.perform = {
+            actions.append($0)
+            return true
+        }
+        let mouse = MouseButtonTap(buttons)
+        monitor.hotKeyChanged(id: 13, pressed: true, at: 1)
+        monitor.beginRecording(for: .openHootInput)
+        monitor.restoreStandard(for: .openHootTask)
+        #expect(!monitor.recording)
+        #expect(!mouse.handle(.tapDisabledByTimeout, number: 0, at: 1.5))
+        #expect(buttons.ownsCapture)
+        monitor.hotKeyChanged(id: 13, pressed: false, at: 2)
+        #expect(actions == [.begin, .finish])
+
+        // Drop an undelivered click. Cancel only if the mouse actually started listening.
+        #expect(mouse.handle(.otherMouseDown, number: 3, at: 3))
+        #expect(!mouse.handle(.tapDisabledByUserInput, number: 0, at: 3.1))
+        await flushMouseEvents()
+        #expect(!buttons.ownsCapture)
+        #expect(mouse.handle(.otherMouseDown, number: 3, at: 4))
+        await flushMouseEvents()
+        #expect(!mouse.handle(.tapDisabledByTimeout, number: 0, at: 5))
+        #expect(actions == [.begin, .finish, .begin, .cancel])
+    }
+
     @Test func timingAndInterruptedPress() {
         let buttons = DictationButtons(defaults: defaults)
         var actions: [DictationButtons.Action] = []

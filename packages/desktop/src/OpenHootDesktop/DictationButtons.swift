@@ -124,6 +124,16 @@ package final class DictationButtons {
         resetPress()
     }
 
+    /// Only a held mouse button depends on this tap for its release. Carbon and
+    /// latched dictation remain usable when the mouse tap is re-enabled.
+    func mouseTapDisabled() {
+        guard let held, held.button.keyCode == nil else {
+            generation += 1
+            return
+        }
+        interrupt()
+    }
+
     func interrupt() {
         if ownsCapture { end(.cancel) } else { captureEnded() }
         sample = nil
