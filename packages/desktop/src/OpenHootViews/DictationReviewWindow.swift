@@ -143,9 +143,14 @@ final class DictationReviewWindow: DictationReviewSurface {
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, let window else { return }
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                await NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.38
-                    window.animator().alphaValue = 0
+                // Keep the AppKit closure on the main actor even on older SDKs.
+                await withCheckedContinuation { finished in
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0.38
+                        window.animator().alphaValue = 0
+                    } completionHandler: {
+                        finished.resume()
+                    }
                 }
             } else {
                 try? await Task.sleep(for: .milliseconds(380))
