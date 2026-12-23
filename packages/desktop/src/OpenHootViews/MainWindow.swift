@@ -398,7 +398,6 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func endPractice() {
-        if hotkey.hardware.testing { hotkey.hardware.setTesting(false) }
         guard state.onboarding else { return }
         practiceShortcut.resetGesture()
         onboardingFlow.stopPractice()

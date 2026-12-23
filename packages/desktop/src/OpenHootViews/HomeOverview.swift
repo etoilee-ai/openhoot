@@ -169,7 +169,6 @@ struct HomeShortcutCard: View {
         .padding(EdgeInsets(top: 18, leading: 20, bottom: 20, trailing: 20))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .mainCard()
-        .disabled(hotkey.hardware.ownsCapture)
     }
 
     private var well: some View {

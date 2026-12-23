@@ -33,22 +33,16 @@ If the recording switch is on but OpenHoot still asks for access, return to setu
 | Permission | Purpose |
 | --- | --- |
 | Microphone | Capture speech for Dictation and Voice Assistant. |
-| Accessibility | Insert text at the cursor and let Voice Assistant control other apps through Computer Use. |
+| Accessibility | Insert text at the cursor, listen for assigned mouse side buttons and let Voice Assistant control other apps through Computer Use. |
 | Screen & System Audio Recording | Required for Voice Assistant setup and for including audio from other apps. Lets Voice Assistant capture the active window. Reopen OpenHoot if macOS asks. |
 
 ## Shortcuts
 
 Tap **right ⌥ Option** to start and tap again to finish. If you previously denied microphone access, the shortcut opens the microphone settings directly. You can also hold it while speaking and release to finish. Press **Esc** to cancel.
 
-Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). Change either shortcut in **Settings → Capture**. Click the shortcut and press your preferred key or combination. Left and right modifiers are distinct. Avoid shortcuts you use for typing. Press **Esc** to cancel shortcut recording.
+Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). To replace either shortcut, click it on **Home** or in **Settings → Capture**. Press a key, a key combination or a mouse side button (Mouse 4–8) once or twice. This changes only the selected shortcut. Press **Esc** to cancel or choose **Reset** to restore its default. Left and right modifiers are distinct. Avoid shortcuts you use for typing.
 
-### Dictation buttons
-
-In **Settings → Capture → Dictation buttons**, choose **Add**. Pick Mouse 4–8 for a standard extra mouse button, or F13–F20 for a keypad, pedal or programmable device sending that key. For example, assign Mouse 4 to **Tap to toggle** and F13 to **Hold to talk**. Each binding replaces the normal action on every device sending that signal. Use distinct keys for distinct settings. Remove a binding with the minus button.
-
-Choose **Test** and press each added button. The display shows the button and how long it stayed down without starting dictation. Choose **Done** before speaking. If a driver sends a brief keystroke even when held, use **Tap to toggle**. For a mouse button intercepted by vendor software, restore its standard button action or map it to an unused function key. Mouse buttons need Accessibility permission.
-
-Place the cursor in a text field. Press to start dictation with the selected microphone. In **Tap or hold**, release before the selected threshold (300, 500 or 800 ms) to keep listening until the next press. A longer press finishes on release. **Hold to talk** finishes on every release. **Tap to toggle** ignores duration. Esc cancels. A button held without a release for 60 seconds cancels the recording without inserting text. These buttons never start Voice Assistant.
+Mouse shortcuts require Accessibility permission. A bound button replaces its usual action, such as Back or Forward, on every mouse sending that button number. This includes single clicks when you bind a double-click. If a driver intercepts the button, or you use a programmable keypad or pedal, map it to an unused key such as F13–F20 and record that key in the same shortcut field.
 
 <a name="openhoot-tasks"></a>
 <a name="voice-tasks"></a>

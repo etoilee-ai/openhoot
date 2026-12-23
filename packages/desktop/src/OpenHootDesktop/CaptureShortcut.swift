@@ -158,7 +158,11 @@ package enum CaptureShortcut: Hashable, Sendable {
     case combinationDoubleTap(keyCode: UInt16, modifiers: ShortcutModifiers)
     /// Any key, with or without modifiers.
     case combination(keyCode: UInt16, modifiers: ShortcutModifiers)
+    /// Mouse buttons use the numbers shown to the user, not zero-based event indices.
+    case mouseButton(Int)
+    case mouseDoubleTap(Int)
 
+    static let mouseButtonRange = 4...8
     package static let standard = CaptureShortcut.modifierTap(keyCode: UInt16(kVK_RightOption))
 
     package static func saved(in defaults: UserDefaults = .standard) -> CaptureShortcut {
@@ -166,10 +170,14 @@ package enum CaptureShortcut: Hashable, Sendable {
             ?? .standard
     }
 
-    /// A modifier code (tap/double) or a key and modifier bits (key/doubleKey).
+    /// A modifier code, a key with modifier bits, or a mouse button number.
     package init?(storage: String) {
-        let parts = storage.split(separator: ":").map(String.init)
+        let parts = storage.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
         switch (parts.first, parts.count) {
+        case ("mouse", 2), ("doubleMouse", 2):
+            guard let number = Int(parts[1]), Self.mouseButtonRange.contains(number), String(number) == parts[1]
+            else { return nil }
+            self = parts[0] == "doubleMouse" ? .mouseDoubleTap(number) : .mouseButton(number)
         case ("tap", 2), ("double", 2):
             guard let keyCode = UInt16(parts[1]), ModifierKey.modifier(of: keyCode) != nil else {
                 return nil
@@ -191,6 +199,8 @@ package enum CaptureShortcut: Hashable, Sendable {
 
     package var storage: String {
         switch self {
+        case .mouseButton(let number): "mouse:\(number)"
+        case .mouseDoubleTap(let number): "doubleMouse:\(number)"
         case .modifierTap(let keyCode): "tap:\(keyCode)"
         case .modifierDoubleTap(let keyCode): "double:\(keyCode)"
         case .combinationDoubleTap(let code, let mods): "doubleKey:\(code):\(mods.rawValue)"
@@ -201,6 +211,8 @@ package enum CaptureShortcut: Hashable, Sendable {
     /// Character keys are named after the current keyboard layout, so read this on the main thread.
     @MainActor package var title: AppText {
         switch self {
+        case .mouseButton(let number), .mouseDoubleTap(let number):
+            AppText("鼠标侧键 \(number)", "Mouse \(number)")
         case .modifierTap(let keyCode), .modifierDoubleTap(let keyCode):
             ModifierKey.title(of: keyCode) ?? AppText("按键 \(keyCode)", "Key \(keyCode)")
         case .combination(let keyCode, let modifiers), .combinationDoubleTap(let keyCode, let modifiers):
@@ -210,13 +222,14 @@ package enum CaptureShortcut: Hashable, Sendable {
 
     package var isDoubleTap: Bool {
         switch self {
-        case .modifierDoubleTap, .combinationDoubleTap: true
+        case .modifierDoubleTap, .combinationDoubleTap, .mouseDoubleTap: true
         default: false
         }
     }
 
     package var physical: CaptureShortcut {
         switch self {
+        case .mouseDoubleTap(let number): .mouseButton(number)
         case .modifierDoubleTap(let code): .modifierTap(keyCode: code)
         case .combinationDoubleTap(let code, let mods): .combination(keyCode: code, modifiers: mods)
         default: self
@@ -225,6 +238,7 @@ package enum CaptureShortcut: Hashable, Sendable {
 
     package var doubleTap: CaptureShortcut {
         switch self {
+        case .mouseButton(let number): .mouseDoubleTap(number)
         case .modifierTap(let code): .modifierDoubleTap(keyCode: code)
         case .combination(let code, let mods): .combinationDoubleTap(keyCode: code, modifiers: mods)
         default: self
@@ -262,6 +276,10 @@ package struct CaptureShortcuts: Equatable, Sendable {
         case .combination, .combinationDoubleTap:
             input = .standard
             task = legacy
+        case .mouseButton, .mouseDoubleTap:
+            // The legacy preference only supported keyboard shortcuts.
+            input = standard.openHootInput
+            task = standard.openHootTask
         }
         let savedInput = defaults.string(forKey: AppPreferences.openHootInputShortcutKey)
             .flatMap(CaptureShortcut.init(storage:))
@@ -377,11 +395,6 @@ enum KeyName {
         kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
         kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20,
     ]
-
-    static func functionKeyCode(_ number: Int) -> UInt16? {
-        guard (1...functionKeys.count).contains(number) else { return nil }
-        return UInt16(functionKeys[number - 1])
-    }
 
     static func hasImplicitFunctionFlag(_ code: UInt16) -> Bool {
         functionKeys.contains(Int(code))

@@ -37,8 +37,6 @@ package struct MainSettingsView: View {
                 SettingsDivider()
                 shortcut(.openHootTask)
                 SettingsDivider()
-                HardwareButtonSettings(hotkey: hotkey).disabled(captureBusy || hotkey.recording)
-                SettingsDivider()
                 row(L10n.text("麦克风", "Microphone"), description: microphoneDescription) {
                     MainMenuPicker(
                         L10n.text("麦克风", "Microphone"), options: microphoneOptions,
