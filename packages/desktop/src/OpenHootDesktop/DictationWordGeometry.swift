@@ -106,7 +106,7 @@ extension AXUIElement {
         var result: CFTypeRef?
         guard
             AXUIElementCopyParameterizedAttributeValue(
-                self, kAXTextMarkerRangeForUIElementParameterizedAttribute as CFString, self, &result) == .success,
+                self, "AXTextMarkerRangeForUIElement" as CFString, self, &result) == .success,
             let result, CFGetTypeID(result) == AXTextMarkerRangeGetTypeID()
         else { return nil }
         return (result as! AXTextMarkerRange)
@@ -116,7 +116,7 @@ extension AXUIElement {
         var result: CFTypeRef?
         guard
             AXUIElementCopyParameterizedAttributeValue(
-                self, kAXLengthForTextMarkerRangeParameterizedAttribute as CFString, range, &result) == .success
+                self, "AXLengthForTextMarkerRange" as CFString, range, &result) == .success
         else { return nil }
         return result as? Int
     }

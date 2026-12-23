@@ -16,7 +16,10 @@ package final class DictationReviewShortcut {
 
     package init() {}
 
-    isolated deinit { remove() }
+    // The AppKit review window creates, owns and releases this on the main thread.
+    deinit {
+        MainActor.assumeIsolated { remove() }
+    }
 
     package func start(
         targetPID: pid_t?, unavailable: (@MainActor () -> Void)? = nil,

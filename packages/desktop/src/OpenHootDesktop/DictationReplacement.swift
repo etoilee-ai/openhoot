@@ -151,12 +151,7 @@ extension PasteVerification {
 
         // Chromium can acknowledge AXSelectedTextRange before the renderer publishes it.
         // Wait only while the old caret is present. Never repeat a select or a write.
-        if method == .web {
-            for _ in 0..<8 {
-                guard !Task.isCancelled, sameEditor(), field.hasSelection(caret) else { break }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-        }
+        if method == .web { await waitForSelectionChange(field, from: caret) }
         // If the selection failed or the user moved on, never send a global shortcut or retry.
         guard unchanged(before, in: field, at: start, selection: edit.range),
             await Self.frontmost(pid), sameEditor(), !Task.isCancelled, field.hasSelection(edit.range),
@@ -190,8 +185,20 @@ extension PasteVerification {
             return .uncertain
         }
         let end = NSRange(location: edit.revisedEnd, length: 0)
-        if newCaret != end { restoreSelection(field, if: newCaret, to: end) }
+        if newCaret != end {
+            guard field.hasSelection(newCaret), field.select(end) else { return .uncertain }
+            if method == .web { await waitForSelectionChange(field, from: newCaret) }
+            guard await Self.frontmost(pid), unchanged(after, in: field, at: start, selection: end)
+            else { return .uncertain }
+        }
         return .changed
+    }
+
+    private func waitForSelectionChange(_ field: AXUIElement, from previous: NSRange) async {
+        for _ in 0..<8 {
+            guard !Task.isCancelled, sameEditor(), field.hasSelection(previous) else { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     private func restoreSelection(_ field: AXUIElement, if selection: NSRange, to caret: NSRange) {
