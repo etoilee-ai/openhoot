@@ -419,6 +419,7 @@ package final class HotkeyMonitor {
 
     @ObservationIgnored package var onPress: ((ShortcutPress, ShortcutGesture.Trigger) -> Void)?
     @ObservationIgnored package var onChange: (() -> Void)?
+    @ObservationIgnored package var hasCapture: () -> Bool = { false }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var started = false
     @ObservationIgnored private var presses: [UInt16: ModifierPresses] = [:]
@@ -498,10 +499,14 @@ package final class HotkeyMonitor {
         onChange?()
     }
 
+    // A double-click's first down or a rejected start may never get a capture.
+    // Editing can drop that press, but must preserve a live or authorizing hold.
+    private var canEditShortcuts: Bool { !mouse.isPressed || !hasCapture() }
+
     /// Records the next shortcut pressed in this app and switches to it. The current shortcut is paused
     /// meanwhile, so pressing it is recorded instead of used. Leaving the window cancels.
     package func beginRecording(for purpose: ShortcutPurpose) {
-        guard started, !mouse.isPressed else { return }
+        guard started, canEditShortcuts else { return }
         endRecording()
         deactivate()
         recorder = ShortcutRecorder()
@@ -536,7 +541,7 @@ package final class HotkeyMonitor {
     }
 
     package func restoreStandard(for purpose: ShortcutPurpose) {
-        guard !mouse.isPressed else { return }
+        guard canEditShortcuts else { return }
         endRecording()
         notice = nil
         noticePurpose = purpose
