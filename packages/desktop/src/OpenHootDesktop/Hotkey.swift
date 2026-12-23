@@ -545,11 +545,14 @@ package final class HotkeyMonitor {
         }
     }
 
+    package func captureEnded() { mouse.captureEnded() }
+
     // Recording is local to the active window. Only a saved binding needs a global event tap.
     func recordMouse(_ type: NSEvent.EventType, number: Int, at time: TimeInterval) -> Bool {
         guard recording, let button = MouseButtonTap.button(for: number) else { return false }
         switch type {
         case .otherMouseDown where recordingMouse == nil && recordingKey == nil:
+            guard !recordingTaps.mouseBounced(button, at: time) else { return true }
             recordingMouse = button
             beginRecordedTap(.mouseButton(button), at: time)
         case .otherMouseUp where recordingMouse == button:

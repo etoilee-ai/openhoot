@@ -312,6 +312,10 @@ struct RecordedTaps {
     private var releasedAt: TimeInterval = 0
     private var secondDown = false
 
+    func mouseBounced(_ button: Int, at time: TimeInterval) -> Bool {
+        first == .mouseButton(button) && time - releasedAt < ShortcutTiming.bounce
+    }
+
     mutating func began(_ key: CaptureShortcut, at time: TimeInterval) -> Bool {
         // A queued key-down from inside the first modifier press makes that press a chord.
         if first != nil, first != key, time < releasedAt {

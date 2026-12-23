@@ -79,6 +79,40 @@ struct MouseShortcutTests {
         #expect(actions == [.startOpenHootInput, .upgradeToOpenHootTask])
     }
 
+    @Test func recorderIgnoresTheSameSwitchBounceAsPlayback() {
+        let monitor = HotkeyMonitor(defaults: defaults, mouse: mouse)
+        monitor.start()
+        monitor.beginRecording(for: .openHootInput)
+        #expect(monitor.recordMouse(.otherMouseDown, number: 3, at: 1))
+        #expect(monitor.recordMouse(.otherMouseUp, number: 3, at: 1.1))
+        #expect(monitor.recordMouse(.otherMouseDown, number: 3, at: 1.15))
+        #expect(monitor.recordMouse(.otherMouseUp, number: 3, at: 1.16))
+        #expect(monitor.recording)
+        monitor.commitSingleRecording()
+        #expect(monitor.shortcuts.openHootInput == .mouseButton(4))
+    }
+
+    @Test func endingCaptureWithoutAnUpUnlocksEditingAndIgnoresLateRelease() async throws {
+        let monitor = HotkeyMonitor(defaults: defaults, mouse: mouse)
+        monitor.start()
+        try monitor.switchTo(.mouseButton(4), for: .openHootInput)
+        var events: [ShortcutPress] = []
+        monitor.onPress = { press, _ in events.append(press) }
+        #expect(mouse.handle(.otherMouseDown, number: 3, at: 1))
+        await flushClicks()
+        #expect(mouse.isPressed)
+        monitor.captureEnded()
+        #expect(!mouse.isPressed)
+        #expect(mouse.handle(.otherMouseUp, number: 3, at: 2))
+        await flushClicks()
+        #expect(events == [.down(second: false)])
+        monitor.beginRecording(for: .openHootInput)
+        #expect(monitor.recording)
+        monitor.cancelRecording()
+        monitor.restoreStandard(for: .openHootInput)
+        #expect(monitor.shortcuts == .standard)
+    }
+
     @Test func failedRegistrationAndDuplicateKeepThePreviousBindings() throws {
         let monitor = HotkeyMonitor(defaults: defaults, mouse: mouse)
         mouse.available = false

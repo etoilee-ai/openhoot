@@ -5,8 +5,24 @@ import AppKit
 @MainActor
 class MouseButtonTap {
     var onPress: ((ShortcutPress, Int) -> Void)?
-    private var port: CFMachPort?
-    private var sleepObserver: NSObjectProtocol?
+    // Keep teardown independent of actor isolation on Swift 6.2.
+    private final class Registration {
+        let port: CFMachPort
+        let center: NotificationCenter
+        let observer: NSObjectProtocol
+
+        init(port: CFMachPort, center: NotificationCenter, observer: NSObjectProtocol) {
+            self.port = port
+            self.center = center
+            self.observer = observer
+        }
+
+        deinit {
+            CFMachPortInvalidate(port)
+            center.removeObserver(observer)
+        }
+    }
+    private var registration: Registration?
     private var buttons: Set<Int> = []
     private(set) var generation = 0
     private var held: (button: Int, at: TimeInterval, observedDown: Bool, missing: Bool)?
@@ -46,10 +62,11 @@ class MouseButtonTap {
                 }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         else { return false }
-        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        let center = NSWorkspace.shared.notificationCenter
+        let observer = center.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.interrupt() } }
-        port = tap
+        registration = Registration(port: tap, center: center, observer: observer)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         return true
@@ -58,7 +75,7 @@ class MouseButtonTap {
     func handle(_ type: CGEventType, number: Int64, at time: TimeInterval) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             interrupt()
-            if let port { CGEvent.tapEnable(tap: port, enable: true) }
+            if let port = registration?.port { CGEvent.tapEnable(tap: port, enable: true) }
             return false
         }
         guard let button = Self.button(for: Int(number)), buttons.contains(button) else { return false }
@@ -83,7 +100,6 @@ class MouseButtonTap {
             guard time - (lastUp[button] ?? -.infinity) >= ShortcutTiming.bounce else { return }
             held = (button, time, physicallyDown(button), false)
             let second = lastTap.removeValue(forKey: button).map { time - $0 <= ShortcutTiming.doubleTap } ?? false
-            onPress?(.down(second: second), button)
             holdCheck = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(ShortcutTiming.longPress))
                 guard !Task.isCancelled else { return }
@@ -94,6 +110,7 @@ class MouseButtonTap {
                     self?.checkForLostRelease()
                 }
             }
+            onPress?(.down(second: second), button)
         } else {
             guard let held, held.button == button, time >= held.at else { return }
             self.held = nil
@@ -124,6 +141,14 @@ class MouseButtonTap {
         }
     }
 
+    // Esc, a capture failure or the helper can end a press before the button comes up.
+    // Do not send another cancellation or erase a tap that has already been released.
+    func captureEnded() {
+        guard held != nil else { return }
+        held = nil
+        interrupt()
+    }
+
     private func interrupt() {
         generation += 1
         holdCheck?.cancel()
@@ -138,11 +163,6 @@ class MouseButtonTap {
     func stop() {
         interrupt()
         buttons.removeAll()
-        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
-        sleepObserver = nil
-        if let port { CFMachPortInvalidate(port) }
-        port = nil
+        registration = nil
     }
-
-    isolated deinit { stop() }
 }
