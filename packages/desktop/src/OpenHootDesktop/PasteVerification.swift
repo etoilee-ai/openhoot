@@ -5,9 +5,11 @@ import Carbon.HIToolbox
 actor PasteVerification {
     private(set) var original: (pid: pid_t, field: AXUIElement, selection: CFRange?)?
     private(set) var pasteVerified = false
+    private var originalCount: Int?
 
     func inspect(_ pid: pid_t, browser: Bool, sensitive: Bool) -> DictationPaste.Destination {
         original = nil
+        originalCount = nil
         pasteVerified = false
         // Query focus by itself. Some apps return an error for the same attribute
         // in a batch, even while a text area is focused.
@@ -29,7 +31,11 @@ actor PasteVerification {
             enabled: value(kAXEnabledAttribute) as? Bool, privacy: TextInsertion.inspect(field).privacy,
             editable: isEditable())
         if !sensitive, result == .editor, !IsSecureEventInputEnabled() {
-            original = (pid, field, field.selectedTextRange())
+            let insertion = field.selectedTextRange()
+            original = (pid, field, insertion)
+            if let insertion, insertion.location > 0, insertion.length == 0 {
+                originalCount = value(kAXNumberOfCharactersAttribute) as? Int
+            }
         }
         return result
     }
@@ -55,6 +61,89 @@ actor PasteVerification {
         else { return false }
         pasteVerified = await Self.frontmost(pid)
         return pasteVerified
+    }
+
+    /// A range is a candidate for selection only. The copied selection still
+    /// has to match the entire draft exactly before a write or undo.
+    enum KeyboardSelection: Equatable, Sendable {
+        case rejected, unanchored
+        case range(NSRange)
+    }
+
+    func keyboardSelection(_ text: String) async -> KeyboardSelection {
+        guard !Task.isCancelled, !text.isEmpty, AXIsProcessTrusted(), !IsSecureEventInputEnabled() else {
+            return .rejected
+        }
+        guard let (pid, field, selection) = original else { return .unanchored }
+        guard await Self.frontmost(pid), sameEditor() else { return .rejected }
+        let candidate = Self.keyboardSelection(
+            text, replacing: selection, cursor: field.selectedTextRange(), originalCount: originalCount,
+            currentCount: { field.attributeValues([kAXNumberOfCharactersAttribute], timeout: 0.03)?[0] as? Int },
+            read: { range in
+                guard !Task.isCancelled, !IsSecureEventInputEnabled() else { return nil }
+                return field.string(in: range)
+            })
+        guard sameEditor(), await Self.frontmost(pid), !Task.isCancelled else { return .rejected }
+        return candidate
+    }
+
+    static func keyboardSelection(
+        _ text: String, replacing selection: CFRange?, cursor: CFRange?, originalCount: Int? = nil,
+        currentCount: () -> Int? = { nil }, read: (CFRange) -> String?
+    ) -> KeyboardSelection {
+        guard !text.isEmpty else { return .rejected }
+        guard let cursor, cursor.location >= 0, cursor.location != NSNotFound else { return .unanchored }
+        guard cursor.length == 0 else { return .rejected }
+        guard let selection, selection.location >= 0, selection.location != NSNotFound else { return .unanchored }
+        let start = selection.location
+        guard cursor.location > start else { return .rejected }
+        let distance = cursor.location - start
+        let length = text.utf16.count
+        let span: NSRange
+        // Some rich editors move an invisible end marker from before the
+        // initial caret to after it. Require independent evidence of growth.
+        if distance == length - 1, start > 0, selection.length == 0, originalCount == start,
+            let count = currentCount(), count != NSNotFound, count > cursor.location
+        {
+            span = NSRange(location: cursor.location - length, length: length)
+        } else if distance != length {
+            // Missing separators and CRLF have different AX widths. Use the
+            // observed interval so a shorter paragraph cannot select its prefix.
+            let breaks = text.filter(\.isNewline)
+            let minimum = length - breaks.utf16.count
+            guard (minimum...minimum + 2 * breaks.count).contains(distance) else { return .rejected }
+            return .range(NSRange(location: start, length: distance))
+        } else {
+            span = NSRange(location: start, length: distance)
+        }
+        guard let actual = read(CFRange(location: span.location, length: span.length)) else {
+            return span.location == start ? .range(span) : .rejected
+        }
+        return reflects(actual, draft: text) ? .range(span) : .rejected
+    }
+
+    /// After a verified selection was replaced, read only that same span at
+    /// its new length. No second Copy or caret movement is needed if it matches.
+    func confirmsKeyboardReplacement(_ text: String, at start: Int) async -> Bool {
+        guard let (pid, field, _) = original, start >= 0, !text.isEmpty, !Task.isCancelled,
+            start <= Int.max - text.utf16.count, await Self.frontmost(pid), sameEditor(),
+            let caret = field.selectedTextRange(), caret.length == 0, caret.location == start + text.utf16.count,
+            !IsSecureEventInputEnabled(),
+            let actual = field.string(in: CFRange(location: start, length: text.utf16.count)),
+            Self.reflects(actual, draft: text), sameEditor(), await Self.frontmost(pid), !Task.isCancelled
+        else { return false }
+        return true
+    }
+
+    static func reflects(_ actual: String, draft text: String) -> Bool {
+        if actual.utf16.elementsEqual(text.utf16) { return true }
+        // AX may report an invisible separator where Copy returns a newline.
+        // Never remove or rewrite a visible character or authorize a paste here.
+        guard text.contains(where: \.isNewline), actual.count == text.count else { return false }
+        return zip(text, actual).allSatisfy { expected, found in
+            String(expected).utf16.elementsEqual(String(found).utf16)
+                || (expected.isNewline && (found.isNewline || found == "\u{200B}"))
+        }
     }
 
     @MainActor

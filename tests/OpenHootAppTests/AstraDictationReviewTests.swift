@@ -14,6 +14,33 @@ extension AstraDictationReview {
 struct AstraDictationReviewTests {
     private let high = DictationRisk(score: 0.8, suspects: [])
 
+    @Test func revokingIndependentDraftReviewDuringPreparationStopsBothRequests() async {
+        var permitted = true
+        let review = AstraDictationReview(
+            enabled: { true },
+            prepare: {
+                permitted = false
+                return .init(
+                    request: { _, _ in
+                        Issue.record("Unexpected audio request")
+                        return .init(edits: [])
+                    },
+                    cancel: {},
+                    luna: .init(
+                        request: { _, _ in
+                            Issue.record("Unexpected quick check")
+                            return false
+                        },
+                        cancel: {}, enabled: { true }))
+            })
+        review.begin(id: "one", deferPreparation: true)
+        review.append(Data([0, 0]), id: "one")
+        review.seal(id: "one")
+        let result = await review.finish(
+            id: "one", text: "draft", risk: high, transcript: "draft", permitted: { permitted })
+        #expect(result.failure == .unavailable)
+    }
+
     @Test func deferredSessionStartsOnlyForAVerifiedEligibleDraft() async {
         var prepares = 0
         var calls = 0

@@ -3,7 +3,7 @@ import OpenHootContracts
 import OpenHootInterface
 
 /// Holds one microphone recording while proofreading is enabled. The helper has no cloud
-/// client. The desktop starts a review only after verifying the inserted draft.
+/// client. Only an explicitly authorized scope can review a draft without reading it back.
 @MainActor
 package final class AstraDictationReview {
     typealias Result = DictationTranscript.AstraReview
@@ -130,32 +130,34 @@ package final class AstraDictationReview {
     }
 
     package func finish(
-        id: String, text: String, risk: DictationRisk?, transcript: String?
+        id: String, text: String, risk: DictationRisk?, transcript: String?,
+        permitted: @escaping @MainActor () -> Bool = { true }
     ) async -> DictationTranscript.AstraReview {
         guard id == self.id, pending == nil else { return .init(failure: .unavailable) }
         let token = generation
         defer { if generation == token { cancel() } }
         guard let risk, risk.score.isFinite, (0...1).contains(risk.score) else { return .init(failure: .unscored) }
         guard risk.shouldReview else { return .init(edits: []) }
-        guard sealed, !audio.isEmpty, enabled(), !Task.isCancelled else {
+        guard sealed, !audio.isEmpty, enabled(), permitted(), !Task.isCancelled else {
             return .init(failure: .unavailable)
         }
         guard let transcript, !transcript.isEmpty, !text.isEmpty,
             transcript.filter({ !$0.isWhitespace }).utf8.elementsEqual(
                 (rawDraft ?? text).filter { !$0.isWhitespace }.utf8)
         else { return .init(failure: .invalid) }
-        // For keyboard verification, prepare the agent only after an exact readback.
+        // Private captures defer even empty sessions until this draft is eligible.
         if deferPreparation { session = prepare() }
         guard let session else { return .init(failure: .unavailable) }
-        // The gate sees the first pass and the actual insertion. Only the audio
-        // reviewer receives PCM, and its edit anchors must match the insertion.
+        // The gate sees the first pass and OpenHoot's final draft. Only the audio
+        // reviewer receives PCM, and its edit anchors must match that draft.
         let raw = rawDraft ?? transcript
         rawDraft = nil
-        let work = Task { [audio, enabled] in
-            guard enabled(), !Task.isCancelled else { return Result(failure: .unavailable) }
+        let allowed: @MainActor () -> Bool = { [enabled] in enabled() && permitted() }
+        let work = Task { [audio] in
+            guard allowed(), !Task.isCancelled else { return Result(failure: .unavailable) }
             guard let luna = session.luna, luna.active else { return await session.request(audio, text) }
             return await Self.parallelReview(
-                audio: audio, text: text, raw: raw, request: session.request, luna: luna, enabled: enabled)
+                audio: audio, text: text, raw: raw, request: session.request, luna: luna, enabled: allowed)
         }
         pending = work
         audio = Data()
@@ -164,7 +166,7 @@ package final class AstraDictationReview {
         } onCancel: {
             work.cancel()
         }
-        guard generation == token, enabled(), !Task.isCancelled, !work.isCancelled else {
+        guard generation == token, allowed(), !Task.isCancelled, !work.isCancelled else {
             return .init(failure: .unavailable)
         }
         guard result.failure == nil, !result.edits.isEmpty else { return result }

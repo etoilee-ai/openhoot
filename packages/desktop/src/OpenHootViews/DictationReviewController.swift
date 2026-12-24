@@ -4,7 +4,7 @@ import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
 
-/// Only an eligible final insertion reaches this controller. Verify the editor before sharing the draft.
+/// Only an eligible final insertion reaches this controller. Editing always requires a fresh match.
 @MainActor
 package final class DictationReviewController {
     private var cancelAstra: (@MainActor () -> Void)?
@@ -73,9 +73,14 @@ package final class DictationReviewController {
         expire(after: .seconds(35), pending: true)
         action = Task { [weak self] in
             guard !Task.isCancelled, self?.id == id else { return }
-            let verified = await editor.confirmsDraft(original)
+            let permitted: Bool
+            if let reviewOwnDraft = editor.reviewOwnDraft {
+                permitted = reviewOwnDraft()
+            } else {
+                permitted = await editor.confirmsDraft(original)
+            }
             guard !Task.isCancelled, self?.id == id else { return }
-            guard verified else {
+            guard permitted else {
                 self?.end(.stale)
                 return
             }

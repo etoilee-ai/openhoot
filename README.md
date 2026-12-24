@@ -109,7 +109,7 @@ OpenHoot transcribes your request on your Mac. Your agent, Codex or Claude Code,
 
 ## Privacy
 
-**Transcription and polish run on your Mac.** When you first connect ChatGPT through Codex, [proofreading](docs/guides/usage.md#proofreading) turns on by default. For flagged dictations, Codex sends OpenAI the full microphone recording and inserted draft for Astra, and the first transcript and inserted draft for Luna. Both requests can use subscription credits. For offline dictation, turn off **Settings → Capture → Enable proofreading**.
+**Transcription and polish run on your Mac.** When you first connect ChatGPT through Codex, [proofreading](docs/guides/usage.md#proofreading) turns on by default. For flagged dictations, Codex sends OpenAI the full microphone recording and final draft for Astra, and the first transcript and final draft for Luna. [Checking without readback](docs/guides/usage.md#proofreading-without-readback) requires a separate choice. Both requests can use subscription credits. For offline dictation, turn off **Settings → Capture → Enable proofreading**.
 
 Open **History** to copy past dictations. Viewing a task never restarts it.
 
