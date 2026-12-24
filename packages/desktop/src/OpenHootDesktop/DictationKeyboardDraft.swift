@@ -27,6 +27,7 @@ package final class DictationKeyboardDraft {
     private var verifiedStart: Int?
     private var allowed: @MainActor () -> Bool = { true }
     private var usePreferred = false
+    private var keyboardUnavailable = false
     private var reviewsOwnDraft: Bool { commands.selectDraft != nil }
 
     package convenience init?(pid: pid_t?, reviewOwnDraft: Bool = false) {
@@ -50,14 +51,31 @@ package final class DictationKeyboardDraft {
                 {
                     guard sameTarget(), field.select(span) else { return false }
                     for _ in 0..<6 {
-                        guard sameTarget(), let current = field.selectedTextRange() else { return false }
+                        guard sameTarget(), let current = field.selectedTextRange() else { break }
                         if current.location == span.location, current.length == span.length { return true }
                         guard current.location == caret.location, current.length == 0 else { return false }
                         try? await Task.sleep(for: .milliseconds(8))
                     }
+                    await Self.restoreSelection(
+                        span, sameTarget: sameTarget, read: { field.selectedTextRange() },
+                        collapse: {
+                            field.select(NSRange(location: caret.location, length: 0))
+                        })
                     return false
                 }
-                return await DictationSelectionKeys.selectDraft(text, pid: pid, sameTarget: sameTarget)
+                var sent = 0
+                let selected = await DictationSelectionKeys.selectDraft(
+                    text, pid: pid, sameTarget: sameTarget, interrupted: { sent = $0 })
+                if sent > 0, let field = origin.field, let caret,
+                    let span = Self.selection(for: String(text.suffix(sent)), endingAt: caret)
+                {
+                    await Self.restoreSelection(
+                        span, sameTarget: sameTarget, read: { field.selectedTextRange() },
+                        collapse: {
+                            DictationSelectionKeys.collapse(pid: pid)
+                        })
+                }
+                return selected
             }
         }
         self.init(
@@ -81,6 +99,32 @@ package final class DictationKeyboardDraft {
         let length = text.utf16.count
         guard length > 0, caret.length == 0, caret.location >= length, caret.location < NSNotFound else { return nil }
         return NSRange(location: caret.location - length, length: length)
+    }
+
+    /// Only cleanup can outlive cancellation. Never infer a live selection
+    /// from dispatched keys alone or move a caret after losing its target.
+    static func restoreSelection(
+        _ span: NSRange, sameTarget: @escaping @MainActor () -> Bool,
+        read: @escaping @MainActor () -> CFRange?, collapse: @escaping @MainActor () -> Bool
+    ) async {
+        guard span.length > 0 else { return }
+        await Task { @MainActor in
+            let deadline = ContinuousClock.now + .milliseconds(250)
+            var seen = false
+            repeat {
+                guard sameTarget(), let actual = read() else { return }
+                if actual.location == span.location, actual.length == span.length {
+                    guard sameTarget() else { return }
+                    seen = true
+                    if collapse() { return }
+                } else {
+                    // Key delivery can lag behind the posted events. Only wait at the original caret.
+                    guard !seen, actual.length == 0, actual.location == span.upperBound else { return }
+                }
+                // A held modifier can block Right. Recheck both identities after yielding.
+                try? await Task.sleep(for: .milliseconds(12))
+            } while ContinuousClock.now < deadline
+        }.value
     }
 
     private static func target(_ pid: pid_t, allowUnknown: Bool) -> (window: AXUIElement, field: AXUIElement?)? {
@@ -167,6 +211,9 @@ package final class DictationKeyboardDraft {
                 if let preferred {
                     // A stale verified range must not be retried with keyboard commands.
                     guard let placement = await preferred.locate(before, after), active else { return nil }
+                    if keyboardUnavailable {
+                        return .init(anchor: placement.anchor, canReplace: false, targetPID: pid)
+                    }
                     usePreferred = placement.canReplace && placement.canUndo
                     if usePreferred { return placement }
                     anchor = placement.anchor
@@ -182,10 +229,16 @@ package final class DictationKeyboardDraft {
                     return .stale
                 }
                 confirmed = false
-                guard await verify(before, leaveSelected: true) else { return .stale }
-                guard await paste(after) == .sent else {
+                guard !keyboardUnavailable else { return .stale }
+                switch await verify(before, leaveSelected: true) {
+                case .matched: break
+                case .unavailable: return await copyFallback(before, after)
+                case .stale: return .stale
+                }
+                let result = await paste(after)
+                guard result == .sent else {
                     if active { _ = commands.collapse() }
-                    return .stale
+                    return result == .unsupported ? await copyFallback(before, after) : .stale
                 }
                 // Never retry a dispatched paste, even if the editor cannot confirm it.
                 current = after
@@ -204,6 +257,17 @@ package final class DictationKeyboardDraft {
         await DictationPaste.replace(text, board: board, verified: { self.active }, post: commands.paste)
     }
 
+    /// Only an ordinary editor can independently prove the original draft
+    /// is still there. A dispatched edit must never reach this fallback.
+    private func copyFallback(_ before: String, _ after: String) async -> DictationEditor.Result {
+        let generation = board.changeCount
+        guard active, let preferred, await preferred.locate(before, after) != nil,
+            active, board.changeCount == generation
+        else { return .stale }
+        keyboardUnavailable = true
+        return .unsupported
+    }
+
     private func matches(_ text: String) -> Bool {
         guard let current, !text.isEmpty else { return false }
         return current.utf16.elementsEqual(text.utf16)
@@ -218,7 +282,7 @@ package final class DictationKeyboardDraft {
         {
             return true
         }
-        return await verify(expected, leaveSelected: false)
+        return await verify(expected, leaveSelected: false) == .matched
     }
 
     /// A new pasteboard generation can mean only that the editor cleared it.
@@ -243,25 +307,27 @@ package final class DictationKeyboardDraft {
         return nil
     }
 
-    /// The strip keeps its input and activation monitors armed throughout the check.
+    private enum Verification { case matched, unavailable, stale }
+
     /// Input cancels this task. Never collapse a selection in another window.
-    private func verify(_ expected: String, leaveSelected: Bool) async -> Bool {
-        guard active, !expected.isEmpty else { return false }
+    private func verify(_ expected: String, leaveSelected: Bool) async -> Verification {
+        guard active, !expected.isEmpty else { return .stale }
         let observed: NSRange?
         switch await pasteCheck?.keyboardSelection(expected) {
-        case .rejected: return false
+        case .rejected: return .stale
         case .range(let range): observed = range
         case .unanchored, nil: observed = nil
         }
         let before = board.changeCount
-        if let initialPaste, before != initialPaste.generation { return false }
+        if let initialPaste, before != initialPaste.generation { return .stale }
         let saved = Clipboard.snapshot(from: board)
-        guard saved.complete, board.changeCount == before, active else { return false }
+        guard board.changeCount == before, active else { return .stale }
+        guard saved.complete else { return .unavailable }
         let selectedDraft =
             if let select = commands.selectDraft { await select(expected, observed) } else { commands.select() }
         guard selectedDraft else {
             InputDiagnostics.traceReview("selectionUnavailable")
-            return false
+            return active && board.changeCount == before ? .unavailable : .stale
         }
         var selected = true
         defer {
@@ -269,7 +335,7 @@ package final class DictationKeyboardDraft {
         }
         guard board.changeCount == before, active, commands.copy() else {
             InputDiagnostics.traceReview("copyUnavailable")
-            return false
+            return active && board.changeCount == before ? .unavailable : .stale
         }
         // Queue the caret move behind Copy before yielding to other input.
         // Only the check immediately preceding a paste needs a live selection.
@@ -281,10 +347,10 @@ package final class DictationKeyboardDraft {
         }
         guard let copied = await copiedText(since: before, beforeWaiting: collapseIfNeeded) else {
             InputDiagnostics.traceReview(board.changeCount == before ? "noCopy" : "copyIncomplete")
-            return false
+            return active && board.changeCount == before ? .unavailable : .stale
         }
         let matches = copied.text.utf16.elementsEqual(expected.utf16)
-        guard matches || active else { return false }
+        guard matches || active else { return .stale }
         // A prefix can prove that the paste landed, but never authorizes
         // proofreading or editing the longer selection.
         let delivered = matches || copied.text.utf16.suffix(expected.utf16.count).elementsEqual(expected.utf16)
@@ -297,14 +363,14 @@ package final class DictationKeyboardDraft {
         }
         guard matches else {
             InputDiagnostics.traceReview("draftMismatch")
-            return false
+            return .stale
         }
         guard collapseIfNeeded(), active, board.changeCount == copied.generation else {
             InputDiagnostics.traceReview("targetOrClipboardChanged")
-            return false
+            return .stale
         }
         if leaveSelected { verifiedStart = observed?.location }
         selected = false
-        return true
+        return .matched
     }
 }

@@ -3,6 +3,8 @@ import Testing
 
 @testable import OpenHootDesktop
 
+// Keep native pasteboard callbacks from competing with other drafts on the main actor.
+@Suite(.serialized)
 @MainActor
 struct DictationKeyboardDraftTests {
     /// Exercise the real pasteboard transaction and native text selection offscreen.
@@ -12,6 +14,7 @@ struct DictationKeyboardDraftTests {
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 260, height: 110))
         var available = true
         var acceptsPaste = true
+        var acceptsSelection = true
         var permitsPaste = true
         var onPermit: (() -> Void)?
         var copies = 0
@@ -30,6 +33,7 @@ struct DictationKeyboardDraftTests {
             if own {
                 selectDraft = { text, _ in
                     self.selects += 1
+                    guard self.acceptsSelection else { return false }
                     for _ in text { self.view.moveLeftAndModifySelection(nil) }
                     return true
                 }
@@ -86,6 +90,115 @@ struct DictationKeyboardDraftTests {
                 DictationKeyboardDraft.selection(for: sample, endingAt: .init(location: location, length: 0)) == nil)
         }
         #expect(DictationKeyboardDraft.selection(for: sample, endingAt: .init(location: 12, length: 1)) == nil)
+    }
+
+    @Test func interruptedSelectionRestoresOnlyTheOriginalSuffixAfterCancellation() async throws {
+        let text = "原有文字👩‍💻甲"
+        let caret = CFRange(location: text.utf16.count, length: 0)
+        let span = try #require(DictationKeyboardDraft.selection(for: String(text.suffix(2)), endingAt: caret))
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        fixture.view.string = text
+        fixture.view.setSelectedRange(span)
+        let calls = await Task { @MainActor in
+            var attempts = 0
+            var pending = true
+            withUnsafeCurrentTask { $0?.cancel() }
+            await DictationKeyboardDraft.restoreSelection(
+                span, sameTarget: { !Task.isCancelled },
+                read: {
+                    if pending {
+                        pending = false
+                        return caret
+                    }
+                    let range = fixture.view.selectedRange()
+                    return CFRange(location: range.location, length: range.length)
+                },
+                collapse: {
+                    attempts += 1
+                    if attempts == 1 { return false }
+                    fixture.view.moveRight(nil)
+                    return true
+                })
+            return attempts
+        }.value
+        #expect(calls == 2)
+        #expect(fixture.view.selectedRange() == NSRange(location: caret.location, length: 0))
+        #expect(fixture.view.string == text)
+    }
+
+    @Test func cleanupDoesNotFollowFocusOrAChangedSelection() async {
+        let span = NSRange(location: 3, length: 8)
+        var attempts = 0
+        for changedFocus in [true, false] {
+            var same = true
+            var actual = CFRange(location: 3, length: 8)
+            await DictationKeyboardDraft.restoreSelection(
+                span, sameTarget: { same }, read: { actual },
+                collapse: {
+                    attempts += 1
+                    if changedFocus { same = false } else { actual.location = 2 }
+                    return false
+                })
+        }
+        await DictationKeyboardDraft.restoreSelection(
+            span, sameTarget: { true }, read: { nil },
+            collapse: {
+                attempts += 1
+                return true
+            })
+        #expect(attempts == 2)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func copyFallbackRequiresFreshVerification(incomplete: Bool, stillVerified: Bool) async throws {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let text = "初稿"
+        fixture.view.string = text
+        fixture.acceptsSelection = false
+        if incomplete {
+            let missing = NSPasteboard.PasteboardType("org.openhoot.tests.unavailable")
+            fixture.board.declareTypes([.string, missing], owner: nil)
+            try #require(fixture.board.setString("clipboard sentinel", forType: .string))
+            try #require(!Clipboard.snapshot(from: fixture.board).complete)
+        }
+        let generation = fixture.board.changeCount
+        let preferred = DictationEditor(
+            locate: { expected, _ in
+                guard fixture.view.string == expected else { return nil }
+                return .init(anchor: nil, canReplace: false)
+            },
+            replace: { _, _ in
+                Issue.record("Copy-only editor received a write")
+                return .stale
+            })
+        let draft = fixture.makeDraft(own: true)
+        let receipt = draft.afterPaste(text, preferred: preferred, allowed: { true })
+        let editor = try #require(receipt)
+        #expect(await editor.locate(text, "修订")?.canReplace == true)
+        if !stillVerified { fixture.view.string = "其他文字" }
+        let result = await editor.replace(text, "修订")
+        #expect(result == (stillVerified ? .unsupported : .stale))
+        if stillVerified {
+            #expect(await editor.locate(text, "修订")?.canReplace == false)
+            fixture.view.string = "继续输入"
+            #expect(await editor.locate(text, "修订") == nil)
+        }
+        #expect(fixture.board.changeCount == generation)
+        #expect(fixture.selects == (incomplete ? 0 : 1))
+        #expect(fixture.copies == 0 && fixture.pastes == 0)
+    }
+
+    @Test func anUnverifiedFieldDoesNotOfferCopyWhenSelectionFails() async throws {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        fixture.acceptsSelection = false
+        let draft = fixture.makeDraft(own: true)
+        let receipt = draft.afterPaste("初稿", preferred: nil, allowed: { true })
+        let editor = try #require(receipt)
+        #expect(await editor.replace("初稿", "修订") == .stale)
+        #expect(fixture.copies == 0 && fixture.pastes == 0)
     }
 
     @Test func ordinaryPasteNeverSelectsUntilAnEditAndPreservesBothSidesOnUndo() async throws {

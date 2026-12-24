@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import OpenHootInterface
 
 /// Voice Assistant writes directly to the original control. Ordinary dictation uses
 /// the receiving app's paste support for browser and Electron editors.
@@ -160,17 +161,19 @@ package enum TextInsertion {
         }
         guard AXIsProcessTrusted() else { return (copy(text, to: board, concealed: true), nil) }
         let check = review && !sensitive ? PasteVerification() : nil
-        let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check)
+        var ownDraft: DictationKeyboardDraft?
+        let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check) {
+            guard let ownDraftPID, AppPreferences.mayReviewOwnDraft() else { return }
+            ownDraft = DictationKeyboardDraft(pid: ownDraftPID, reviewOwnDraft: true)
+        }
         if !result.concealed {
             InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")
         }
         guard case .pasteSent = result else { return (result, nil) }
         let editor = result.concealed ? nil : check.map(DictationEditor.external)
-        if let ownDraftPID, let ownDraft = DictationKeyboardDraft(pid: ownDraftPID, reviewOwnDraft: true) {
+        if let ownDraft {
             let preferred = await check?.pasteVerified == true ? editor : nil
-            if let fallback = ownDraft.afterPaste(text, preferred: preferred, check: check) {
-                return (result, fallback)
-            }
+            return (result, ownDraft.afterPaste(text, preferred: preferred, check: check))
         }
         return (result, editor)
     }
