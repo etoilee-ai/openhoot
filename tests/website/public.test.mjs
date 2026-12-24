@@ -226,7 +226,12 @@ test("the homepage keeps the brand headline and showcases dictation alone", asyn
   assert.match(html, /property="og:site_name" content="OpenHoot"/);
   assert.match(html, /href="\/" aria-current="page">Dictation/);
   assert.match(html, /class="vh-mail-body"/);
-  assert.match(html, /role="img" aria-label="A dictated email reply/);
+  assert.match(
+    html,
+    /role="img" aria-label="A dictated email reply[^"]*Rekrist[^"]*Raycast[^"]*Undo/,
+  );
+  assert.match(html, /Dictation and cloud proofreading demo/);
+  assert.match(html, /Which tools do you use to organize your notes/);
   assert.match(html, /aria-label="Dictation examples"/);
   assert.match(html, /class="vh-polish-compare"/);
   assert.match(html, /What you said/);
@@ -235,6 +240,26 @@ test("the homepage keeps the brand headline and showcases dictation alone", asyn
   assert.doesNotMatch(
     html,
     /vh-editor-film|vh-win vh-calendar|vh-win vh-messages|Voice Assistant demo|Claude Code|vh-task-guide/,
+  );
+});
+
+test("the first desktop shows the misheard name before correcting only that word", () => {
+  const { dictation, dictationPhaseAt, reviewSteps } = requireWebsite(
+    "./components/home/hero/dictation.ts",
+  );
+  const phases = ["speaking", "draft", "checking", "preview", "corrected"];
+  assert.deepEqual(["speaking", ...reviewSteps.map((step) => step.phase)], phases);
+  const positions = [0, 0.37, 0.5, 0.62, 1];
+  assert.deepEqual(positions.map(dictationPhaseAt), phases);
+  assert.deepEqual(positions.reverse().map(dictationPhaseAt), phases.reverse());
+  for (const lang of ["en", "zh", "ja"]) {
+    const { spoken, draft } = dictation(lang);
+    assert.match(draft, /Obsidian.*Rekrist.*Alfred/);
+    assert.equal(draft.replace("Rekrist", "Raycast"), spoken);
+  }
+  assert.equal(
+    dictation("zh").spoken,
+    "我最近在用 Obsidian 整理笔记，配合 Raycast 和 Alfred，效果还不错。",
   );
 });
 
@@ -272,7 +297,7 @@ test("the assistant route explains agent access and keeps task demos separate", 
   assert.match(html, /use your subscription quota/);
   assert.doesNotMatch(
     html,
-    /vh-mail-body|vh-polish-compare|vh-proof-stage|vh-highlights-grid|vh-close-key|Offline dictation/,
+    /vh-mail-body|Rekrist|vh-polish-compare|vh-proof-stage|vh-highlights-grid|vh-close-key|Offline dictation/,
   );
   for (const name of ["coast", "city", "peaks"]) {
     const shot = await fetch(origin + "/hero/" + name + ".svg");

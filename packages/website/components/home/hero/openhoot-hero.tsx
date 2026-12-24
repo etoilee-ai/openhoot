@@ -13,6 +13,7 @@ import {
 } from "react";
 import { Highlights } from "./highlights";
 import { scripts, type Take, type Result, type Word } from "./demo-script";
+import { dictation, dictationPhaseAt, reviewSteps, type DictationPhase } from "./dictation";
 import { MailWindow, TaskWindows } from "./demo-windows";
 import { AssistantStory, DictationStory } from "./product-story";
 import { Proofreading } from "./proofreading";
@@ -67,7 +68,6 @@ function replayAt(position: number, scenes: Win[], lang: Lang) {
   let island: Island;
   let target = "";
   let edit: EditPhase = "original";
-  let reply = "";
   if (win === "duo") {
     if (p < 0.4) {
       island = {
@@ -87,11 +87,7 @@ function replayAt(position: number, scenes: Win[], lang: Lang) {
       island = { state: "done", app: "OpenHoot", text: script.done, result: script.meetingResult };
     }
   } else if (win === "mail") {
-    const done = p >= 0.8;
-    reply = script.mail.typed.slice(0, Math.ceil(script.mail.typed.length * clamp(p / 0.8)));
-    island = done
-      ? { state: "done", app: apps.mail.name, text: script.drafted }
-      : { state: "work", app: apps.mail.name, text: script.dictating };
+    island = IDLE;
   } else {
     const app = apps.video.name;
     if (p < 0.16) {
@@ -118,7 +114,6 @@ function replayAt(position: number, scenes: Win[], lang: Lang) {
     island,
     target,
     edit,
-    reply,
     sent: win === "duo" && p >= 0.4,
     delivered: win === "duo" && p >= 0.5,
     slot: win === "duo" && p >= 0.57,
@@ -142,7 +137,6 @@ type Copy = {
   };
   assistantDemo: string;
   tap: string;
-  stillDescription: string;
   reach: {
     title: string;
     line: string;
@@ -157,8 +151,6 @@ type Copy = {
 };
 const COPY: Record<Lang, Copy> = {
   en: {
-    stillDescription:
-      "A dictated email reply says the contract looks good and will be signed tomorrow.",
     get: {
       button: "Download for Mac",
       free: "Free",
@@ -244,7 +236,6 @@ const COPY: Record<Lang, Copy> = {
     },
   },
   zh: {
-    stillDescription: "听写的邮件回复写着，合同没问题，明天早上签字。",
     get: {
       button: "下载 Mac 版",
       free: "免费",
@@ -330,8 +321,6 @@ const COPY: Record<Lang, Copy> = {
     },
   },
   ja: {
-    stillDescription:
-      "音声入力した返信メールに、契約書に問題はなく明日の朝に署名すると書かれています。",
     get: {
       button: "Mac 版をダウンロード",
       free: "無料",
@@ -580,7 +569,7 @@ function ProductDemo({
   const [said, setSaid] = useState<{ id: number; words: Word[] }>({ id: 0, words: [] });
   const [out, setOut] = useState<Out | null>(null);
 
-  const [typing, setTyping] = useState("");
+  const [autoPhase, setAutoPhase] = useState<DictationPhase>("speaking");
   const [autoSent, setSent] = useState(false);
   const [autoDelivered, setDelivered] = useState(false);
   const [autoEventOn, setEventOn] = useState(false);
@@ -597,7 +586,8 @@ function ProductDemo({
   const replay = position === null ? null : replayAt(position, scenes, lang);
   const replaying = replay !== null;
   const win = replay?.win ?? autoWin;
-  const demoLabel = assistant ? copy.assistantDemo : script.dictationDemo;
+  const sample = dictation(lang);
+  const demoLabel = assistant ? copy.assistantDemo : sample.label;
   const app = replay?.slot
     ? apps.calendar.name
     : !win
@@ -608,8 +598,8 @@ function ProductDemo({
   const delivered = replay?.delivered ?? autoDelivered;
   const slot = replay?.slot ?? autoSlot;
   const eventOn = replay?.eventOn ?? autoEventOn;
-  const reply = replay?.reply ?? typing;
-  const caption = replay?.win ?? (win === "mail" && reply ? "mail" : null);
+  const phase = position === null ? autoPhase : dictationPhaseAt(position);
+  const caption = replay?.win ?? (win === "mail" ? "mail" : null);
   const edit = replay?.edit ?? autoEdit;
 
   // The waveform rests as a row of dots that barely breathe. When speech reaches the bar it comes alive:
@@ -808,7 +798,7 @@ function ProductDemo({
       setOut(null);
       setSaid({ id: 0, words: [] });
       setAgent({ on: false, tap: 0 });
-      setTyping(script.mail.typed);
+      setAutoPhase("corrected");
       setSent(assistant);
       setDelivered(assistant);
       setEventOn(assistant);
@@ -837,7 +827,7 @@ function ProductDemo({
         into the voice bar and is swallowed there. */
     const speak = async (take: Take) => {
       setSaid({ id: ++takeRef.current, words: take.said });
-      setBar("ready");
+      setBar(assistant ? "ready" : "listen");
       await wait(60); // let the new sentence render before measuring it
       const path = flowPathRef.current;
       const text = flowTextRef.current;
@@ -846,11 +836,10 @@ function ProductDemo({
       const length = text.getComputedTextLength();
       const travel = total + length;
       text.setAttribute("startOffset", String(-length));
-      // The moment the sentence touches the bar, the clean line starts leaving the other side, at the same pace:
-      // one ribbon goes in rough and comes out finished.
-      const clean = lang === "en" ? take.typed.split(/\s+/) : Array.from(take.typed);
+      // The draft coming out of the bar still contains any recognition error.
+      const draft = lang === "en" ? take.typed.split(/\s+/) : Array.from(take.typed);
       let writing = false;
-      const speed = FLOW_SPEED * (quick > 1 ? 1.18 : 1);
+      const speed = assistant ? FLOW_SPEED * (quick > 1 ? 1.18 : 1) : travel / 3000;
       await run(travel / speed, (progress) => {
         text.setAttribute("startOffset", String(-length + travel * progress));
         if (!writing && progress >= (total - 30) / travel) {
@@ -858,8 +847,8 @@ function ProductDemo({
           setBar("listen");
           setOut({
             id: takeRef.current,
-            words: clean,
-            ms: Math.round((length + 30) / FLOW_SPEED),
+            words: draft,
+            ms: Math.round((length + 30) / (assistant ? FLOW_SPEED : speed)),
             gone: false,
           });
         }
@@ -872,20 +861,6 @@ function ProductDemo({
       await wait(460);
       setOut((current) => current && { ...current, gone: true });
       setBar("hide");
-    };
-
-    /** Dictation: one tap, talk, tap again; the clean sentence streams to `onText`. */
-    const dictate = async (take: Take, onText: (text: string) => void) => {
-      await speak(take);
-      await hand();
-      await wait(120);
-      // OpenHoot inserts finished text; a fast stream reads better than a single jump.
-      let typed = "";
-      for (const part of lang === "en" ? take.typed.split(/(?<= )/) : Array.from(take.typed)) {
-        typed += part;
-        onText(typed);
-        await wait(24);
-      }
     };
 
     /** Scripted task scene on the assistant page. */
@@ -964,7 +939,7 @@ function ProductDemo({
       if (!keepBar) setBar("hide");
       setOut(null);
       setSaid({ id: ++takeRef.current, words: [] });
-      setTyping("");
+      setAutoPhase("speaking");
       setSent(false);
       setDelivered(false);
       setEventOn(false);
@@ -1033,9 +1008,14 @@ function ProductDemo({
     const mailBeat = async () => {
       // A dictated reply stays in the draft until the writer chooses to send it.
       open("mail");
-      await wait(650);
-      await dictate(script.mail, setTyping);
-      await wait(5400);
+      await speak(script.mail);
+      await hand();
+      await wait(340 * TEMPO);
+      // The uncorrected draft lands first. Only the misheard name is replaced.
+      for (const step of reviewSteps) {
+        setAutoPhase(step.phase);
+        await wait(step.duration * TEMPO);
+      }
     };
     const videoBeat = async () => {
       const app = apps.video.name;
@@ -1112,7 +1092,7 @@ function ProductDemo({
           await videoBeat();
         } else {
           await mailBeat();
-          setTyping("");
+          setAutoPhase("speaking");
           setOut(null);
         }
       }
@@ -1176,7 +1156,7 @@ function ProductDemo({
                 ? stillFrame
                   ? script.stillAssistant
                   : script.assistantDescription
-                : copy.stillDescription
+                : sample.description
             }
           >
             <div className="vh-canvas" aria-hidden="true">
@@ -1255,21 +1235,35 @@ function ProductDemo({
                       />
                     </>
                   ) : (
-                    <MailWindow
-                      lang={lang}
-                      open={win === "mail"}
-                      ready={reply === script.mail.typed}
-                      reply={reply}
-                    />
+                    <MailWindow lang={lang} open={win === "mail"} phase={phase} />
                   )}
                 </div>
                 {caption && (
-                  <div className="vh-replay">
+                  <div
+                    className="vh-replay"
+                    data-speaking={(!replaying && phase === "speaking") || undefined}
+                  >
                     <div className="vh-replay-speech">
-                      <svg viewBox="0 0 20 20">
-                        <path d="M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4" />
-                      </svg>
-                      {script[caption].said.map((word) => word.text).join("")}
+                      {caption === "mail" && (phase === "checking" || phase === "preview") ? (
+                        <>
+                          <i className="vh-review-spinner" />
+                          {sample.checking}
+                        </>
+                      ) : caption === "mail" && phase === "corrected" ? (
+                        <>
+                          <svg viewBox="0 0 20 20">
+                            <path d="m3 10 5 5 9-10" />
+                          </svg>
+                          {sample.corrected}
+                        </>
+                      ) : (
+                        <>
+                          <svg viewBox="0 0 20 20">
+                            <path d="M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4" />
+                          </svg>
+                          {script[caption].said.map((word) => word.text).join("")}
+                        </>
+                      )}
                     </div>
                     {position !== null && (
                       <div className="vh-replay-progress">

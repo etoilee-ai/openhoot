@@ -1,3 +1,4 @@
+import { dictation, original, replacement, type DictationPhase } from "./dictation";
 import type { Lang } from "../../site/site-shell";
 
 export const reviewMessage: Record<Lang, string> = {
@@ -22,13 +23,10 @@ const copy = {
     writer: { name: "Maya Chen", avatar: "MC" },
     editor: "Mia Lee",
     team: { name: "Design team", avatar: "D" },
-    contract: "Contract v3, ready to sign?",
     notes: "Notes from the design review",
     onboarding: "Onboarding copy, second pass",
     footage: "Footage for Sea to Sky",
     toMe: "To: me",
-    body: "Attached is the final version with the two changes we talked about. Can you confirm before Friday?",
-    file: "Contract-v3.pdf",
     send: "Send",
     views: ["Day", "Week", "Month", "Year"],
     days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
@@ -62,13 +60,10 @@ const copy = {
     writer: { name: "小陈", avatar: "陈" },
     editor: "小李",
     team: { name: "设计组", avatar: "设" },
-    contract: "第三版合同可以签了吗？",
     notes: "设计评审记录",
     onboarding: "新手引导文案第二稿",
     footage: "《从海岸到云端》素材",
     toMe: "收件人：我",
-    body: "附件是合同终稿。上次说的两处都改好了，能在周五前确认一下吗？",
-    file: "合同第三版.pdf",
     send: "发送",
     views: ["日", "周", "月", "年"],
     days: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
@@ -102,13 +97,10 @@ const copy = {
     writer: { name: "鈴木さん", avatar: "鈴" },
     editor: "山本さん",
     team: { name: "デザインチーム", avatar: "デ" },
-    contract: "契約書の第3版にご署名いただけますか？",
     notes: "デザインレビューの議事録",
     onboarding: "初期設定の案内文（第2稿）",
     footage: "『海から空へ』の映像素材",
     toMe: "宛先：自分",
-    body: "先日お話しした2点を修正し、最終版を添付しました。金曜日までにご確認いただけますか？",
-    file: "契約書第3版.pdf",
     send: "送信",
     views: ["日", "週", "月", "年"],
     days: ["日", "月", "火", "水", "木", "金", "土"],
@@ -200,24 +192,24 @@ const events = [
 export function MailWindow({
   lang,
   open,
-  reply,
-  ready,
+  phase,
 }: {
   lang: Lang;
   open: boolean;
-  reply: string;
-  ready: boolean;
+  phase: DictationPhase;
 }) {
   const c = copy[lang];
+  const sample = dictation(lang);
+  const written = phase !== "speaking";
+  const corrected = phase === "corrected";
   const inbox = [
-    [c.contact.name, c.mailTime, c.contract],
+    [c.contact.name, c.mailTime, sample.subject],
     [c.reviewer.name, c.reviewTime, c.notes],
     [c.writer.name, c.yesterday, c.onboarding],
     [c.editor, c.yesterday, c.footage],
   ];
-  const parts = lang === "en" ? reply.split(/(?<= )/) : Array.from(reply);
   return (
-    <div className="vh-win vh-notes vh-mail" data-open={open || undefined}>
+    <div className="vh-win vh-notes vh-mail" data-open={open || undefined} data-phase={phase}>
       <aside className="vh-notes-side">
         <div className="vh-lights">
           <i />
@@ -246,7 +238,7 @@ export function MailWindow({
           <ToolbarGlyphs />
         </div>
         <div className="vh-mail-body">
-          <h2>{c.contract}</h2>
+          <h2>{sample.subject}</h2>
           <div className="vh-mail-from">
             <i>{c.contact.avatar}</i>
             <p>
@@ -256,13 +248,7 @@ export function MailWindow({
               </span>
             </p>
           </div>
-          <p>{c.body}</p>
-          <span className="vh-mail-file">
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M4 1.8h5.2L12.5 5v8.2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1Zm5 .2V5h3" />
-            </svg>
-            {c.file} <em>184 KB</em>
-          </span>
+          <p>{sample.question}</p>
           <div className="vh-reply">
             <p className="vh-reply-to">
               <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -270,13 +256,25 @@ export function MailWindow({
               </svg>
               {c.contact.name}
             </p>
-            <p className="vh-doc-live vh-reply-text">
-              {parts.map((part, n) => (
-                <span key={n}>{part}</span>
-              ))}
+            <p className="vh-reply-text">
+              {written && (
+                <>
+                  {sample.before}
+                  <mark>{corrected ? replacement : original}</mark>
+                  {sample.after}
+                </>
+              )}
               <i className="vh-caret" />
             </p>
-            <span className="vh-reply-send" data-ready={ready || undefined}>
+            {(phase === "preview" || corrected) && (
+              <div className="vh-mail-correction">
+                <del>{original}</del>
+                <span>→</span>
+                <ins>{replacement}</ins>
+                {corrected ? <b>{sample.undo}</b> : <i className="vh-review-spinner" />}
+              </div>
+            )}
+            <span className="vh-reply-send" data-ready={corrected || undefined}>
               {c.send}
             </span>
           </div>

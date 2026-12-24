@@ -1,4 +1,5 @@
 import type { Lang } from "../../site/site-shell";
+import { dictation } from "./dictation";
 import { reviewMessage } from "./demo-windows";
 import { headline, subtitle } from "../../../lib/home/copy";
 
@@ -18,15 +19,12 @@ type Script = {
   taskSubtitle: string;
   assistantDescription: string;
   stillAssistant: string;
-  dictationDemo: string;
   noAccount: string;
   friday: string;
   thursday: string;
   mail: Take;
   duo: Take;
   video: Take;
-  dictating: string;
-  drafted: string;
   working: string;
   confirm: string;
   sending: string;
@@ -51,6 +49,11 @@ function take(typed: string, ...phrases: string[]): Take {
   };
 }
 
+function mailTake(lang: Lang): Take {
+  const { draft, spoken } = dictation(lang);
+  return take(draft, spoken);
+}
+
 export const scripts: Record<Lang, Script> = {
   en: {
     headline,
@@ -61,18 +64,10 @@ export const scripts: Record<Lang, Script> = {
       "A simulation of Voice Assistant sending a message to Priya, adding a meeting to the calendar and removing the city shot from a video.",
     stillAssistant:
       "Voice Assistant simulation showing a message to Priya and the design review added to the calendar.",
-    dictationDemo: "Dictation demo",
     noAccount: "No account",
     friday: "FRI",
     thursday: "THU",
-    mail: take(
-      "Hi Jonah,\n\nThe contract looks good. I'll sign it tomorrow morning.\n\nThanks!",
-      "Hey Jonah, ",
-      "~um, ",
-      "the contract looks good, ",
-      "~uh, ",
-      "I'll sign it tomorrow morning, thanks.",
-    ),
+    mail: mailTake("en"),
     duo: take(
       "Tell Priya the design review is Thursday at 2, and add it to my calendar.",
       "~Okay, ",
@@ -81,8 +76,6 @@ export const scripts: Record<Lang, Script> = {
       "and put it on my calendar.",
     ),
     video: take("Cut the city shot and play it back."),
-    dictating: "Dictating",
-    drafted: "Reply drafted",
     working: "On it",
     confirm: "Confirm",
     sending: "Sending to Priya",
@@ -122,22 +115,12 @@ export const scripts: Record<Lang, Script> = {
     assistantDescription:
       "语音助手模拟演示。给小周发消息，把评审会加入日历，再剪掉视频里的城市镜头并回放。",
     stillAssistant: "语音助手模拟演示。给小周的消息已发出，设计评审已添加到日历。",
-    dictationDemo: "语音输入演示",
     noAccount: "无需注册",
     friday: "周五",
     thursday: "周四",
-    mail: take(
-      "小林，合同没问题。我明早签字，谢谢！",
-      "小林，",
-      "~嗯，",
-      "合同没问题，",
-      "~我明，",
-      "我明早签字，谢谢！",
-    ),
+    mail: mailTake("zh"),
     duo: take("告诉小周周四下午两点开设计评审会，再帮我加到日历。"),
     video: take("剪掉城市那一段，放给我看。"),
-    dictating: "听写中",
-    drafted: "回复已写好",
     working: "处理中",
     confirm: "请确认",
     sending: "正在发给小周",
@@ -175,22 +158,12 @@ export const scripts: Record<Lang, Script> = {
       "音声アシスタントのシミュレーション。佐藤さんにメッセージを送り、カレンダーに会議を追加し、動画から街のシーンをカットします。",
     stillAssistant:
       "音声アシスタントのシミュレーション。佐藤さんへの送信と予定の追加が完了しました。",
-    dictationDemo: "音声入力の例（日本語訳）",
     noAccount: "登録不要",
     friday: "金",
     thursday: "木",
-    mail: take(
-      "田中さん、契約書は問題ありません。明日の朝に署名します。",
-      "田中さん、",
-      "~ええと、",
-      "契約書は問題ありません。",
-      "~あの、",
-      "明日の朝に署名します。",
-    ),
+    mail: mailTake("ja"),
     duo: take("木曜午後2時のデザインレビューを佐藤さんに伝えて、予定に追加して。"),
     video: take("街のシーンをカットして再生して。"),
-    dictating: "音声入力中",
-    drafted: "下書きが完成",
     working: "処理中",
     confirm: "確認",
     sending: "佐藤さんに送信中",

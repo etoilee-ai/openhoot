@@ -933,20 +933,6 @@ html:has(.vh) {
     transform: scaleY(0.08);
   }
 }
-/* Dictated text lands word by word; each one is lit for a moment, like a fresh insertion. */
-.vh-doc-live span {
-  border-radius: 3px;
-  animation: vh-land 900ms ease-out backwards;
-}
-@keyframes vh-land {
-  from {
-    background: rgba(255, 204, 0, 0.5);
-    color: #000;
-  }
-  to {
-    background: rgba(255, 204, 0, 0);
-  }
-}
 .vh-isl-body {
   flex: 1;
   min-width: 0;
@@ -1378,6 +1364,11 @@ html:has(.vh) {
 }
 
 /* Mail: the Notes shell with a message and a reply box in the main pane */
+.vh-mail {
+  width: 936px;
+  left: 162px;
+  height: 504px;
+}
 .vh-mail-body {
   flex: 1;
   display: flex;
@@ -1386,13 +1377,13 @@ html:has(.vh) {
 
   h2 {
     margin: 4px 0 14px;
-    font-size: 21px;
+    font-size: 24px;
     line-height: 1.25;
     font-weight: 700;
     letter-spacing: -0.01em;
   }
   > p {
-    font-size: 14.5px;
+    font-size: 18px;
     line-height: 1.5;
     color: #3a3a3d;
   }
@@ -1424,32 +1415,6 @@ html:has(.vh) {
   }
   span {
     font-size: 12px;
-    color: #8e8e93;
-  }
-}
-.vh-mail-file {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 12px;
-  padding: 7px 11px 7px 9px;
-  border-radius: 8px;
-  background: #f2f2f4;
-  font-size: 12.5px;
-  font-weight: 500;
-
-  svg {
-    width: 15px;
-    height: 15px;
-    fill: none;
-    stroke: #ff3b30;
-    stroke-width: 1.3;
-    stroke-linejoin: round;
-  }
-  em {
-    font-style: normal;
-    font-weight: 400;
     color: #8e8e93;
   }
 }
@@ -1485,14 +1450,98 @@ html:has(.vh) {
   }
 }
 .vh-reply-text {
-  font-size: 14.5px;
-  line-height: 1.45;
+  font-size: 26px;
+  line-height: 1.54;
   white-space: pre-wrap;
-
+  text-wrap: balance;
+  mark {
+    background: none;
+    color: inherit;
+    border-radius: 5px;
+    text-decoration: underline dotted #ed6058 2.5px;
+    text-underline-offset: 4px;
+  }
   .vh-caret {
-    height: 17px;
-    vertical-align: -3px;
+    height: 1.05em;
+    vertical-align: -0.14em;
     background: #0a7cff;
+  }
+}
+.vh-mail[data-phase="preview"] mark {
+  text-decoration: none;
+  box-shadow: 0 0 0 2px #08ae78;
+}
+.vh-mail[data-phase="corrected"] mark {
+  text-decoration: none;
+  color: #086342;
+  background: #bff4d8;
+  box-shadow: 0 0 0 2px #bff4d8;
+}
+.vh-review-spinner {
+  display: inline-block;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  border-radius: 50%;
+  border: 0.11em solid #ffffff4d;
+  border-top-color: white;
+  animation: vh-review-spin 750ms linear infinite;
+}
+@keyframes vh-review-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+// Keep the change next to the inserted draft, clear of the message and Send.
+.vh-mail-correction {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  gap: 11px;
+  margin-top: 21px;
+  padding: 6px 6px 6px 20px;
+  border-radius: 36px;
+  background: #202122;
+  color: #ffffffad;
+  font: 500 22px/1.25 var(--vh-ui);
+  box-shadow:
+    0 1px 3px #0003,
+    0 7px 18px #0003;
+  ins {
+    text-decoration: none;
+    color: #9af4cb;
+    font-weight: 600;
+  }
+  b {
+    display: inline-grid;
+    place-items: center;
+    border-radius: inherit;
+    color: #131414;
+    background: #f6f6f7;
+    padding: 0 16px;
+    height: 38px;
+    margin-left: 4px;
+    font-size: 19px;
+  }
+  .vh-review-spinner {
+    margin: 8px 18px;
+  }
+}
+.vh-screen:not([data-scrub]) {
+  .vh-mail-correction {
+    animation: vh-proof-in 230ms var(--vh-out) both;
+  }
+  .vh-mail mark {
+    transition:
+      color 220ms,
+      background 220ms,
+      box-shadow 220ms;
+  }
+}
+@keyframes vh-proof-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
   }
 }
 .vh-reply-send {

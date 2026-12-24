@@ -4,7 +4,8 @@ The [OpenHoot website](https://openhoot.ai) runs independently of the Mac app. S
 
 ## Pages
 
-- [Home](../../packages/website/app/page.tsx) opens with a dictated email reply, previews corrections to misheard names, compares spoken and locally polished text and shows how to dictate in other apps. The original English headline and subtitle stay on the homepage. The `#how` link opens the desktop demo.
+- [Home](../../packages/website/app/page.tsx) opens with a dictated email reply, compares spoken and locally polished text and shows how to dictate in other apps. The original English headline and subtitle stay on the homepage. The `#how` link opens the desktop demo.
+- The [first demo](../../packages/website/components/home/hero/dictation.ts) inserts a draft with “Rekrist”, shows the checking indicator, then corrects the name to “Raycast” in place. Keep the correction visible in the reduced motion view. Autoplay and scroll replay share the same sequence. The email stays in the editor.
 - The `#proofreading` [example](../../packages/website/components/home/hero/proofreading.tsx) simulates [cloud proofreading](../guides/usage.md#proofreading) without recording or sending anything. Show the original and replacement together. Let visitors undo the correction and try another example. Explain the data sent to OpenAI, subscription use and how to keep dictation offline.
 - [Voice Assistant Beta](../../packages/website/app/assistant/page.tsx) simulates a message and calendar task and a video edit. Explain how to connect an agent, follow a task and review access and subscription usage.
 - Localize each page as a whole, including desktop windows, sample speech, status text, results and accessible descriptions. Keep the language choice across pages. Use the bundled fonts, honor reduced motion and keep both product links available at narrow widths.
