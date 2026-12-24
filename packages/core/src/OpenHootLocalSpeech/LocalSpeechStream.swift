@@ -91,8 +91,8 @@ final class LocalSpeechStream: TranscriptionStream {
     private var reviewWindows: [LocalRecognitionRisk]?
 
     func wordReviewRisk(for text: String) -> DictationRisk? {
-        guard let reviewWindows else { return nil }
-        return DictationRisk(windows: reviewWindows, delivered: text)
+        guard let reviewWindows, let profile = model.reviewProfile else { return nil }
+        return DictationRisk(windows: reviewWindows, delivered: text, threshold: profile.threshold)
     }
 
     func requestWordRisk() {

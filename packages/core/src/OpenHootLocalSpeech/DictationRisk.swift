@@ -3,7 +3,7 @@ import OpenHootContracts
 import OpenHootKit
 
 extension DictationRisk {
-    init?(windows: [LocalRecognitionRisk], delivered: String) {
+    init?(windows: [LocalRecognitionRisk], delivered: String, threshold: Double? = nil) {
         guard !delivered.isEmpty,
             let score = windows.lazy.map(\.score).max(), windows.allSatisfy({ (0...1).contains($0.score) })
         else { return nil }
@@ -13,7 +13,7 @@ extension DictationRisk {
         // A merge can remove a duplicated boundary or rewrite a word. In that
         // case validate local offsets without assigning them to the final text.
         let checkTerms =
-            score < Self.reviewThreshold
+            threshold == nil && score < Self.reviewThreshold
             && delivered.unicodeScalars.contains {
                 (0x3400...0x9FFF).contains($0.value)
             }
@@ -30,7 +30,7 @@ extension DictationRisk {
         suspects.sort { $0.risk == $1.risk ? $0.startUTF8 < $1.startUTF8 : $0.risk > $1.risk }
         self.init(
             score: score, suspects: Array(suspects.prefix(3)), englishTermReview: term ? true : nil,
-            localWindowEvidence: local ? true : nil)
+            localWindowEvidence: local ? true : nil, threshold: threshold)
     }
 
     /// The native offsets are relative to untrimmed, independent ASR results.

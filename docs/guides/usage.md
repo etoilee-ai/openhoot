@@ -101,7 +101,9 @@ Under **Settings → AI models → Dictation → Advanced…**, change **Dictati
 
 With proofreading off or Codex disconnected, dictation stays on your Mac. Your [local polish model](#polish) still cleans up the transcript if enabled. It does not ask you to approve individual changes.
 
-Proofreading requires Apple silicon, GPU acceleration, Qwen3-ASR 1.7B or 0.6B (Q4_K_M) in Chinese or automatic mode and a Codex sign-in with access to GPT-6.3 Astra audio input. For regular text fields, Codex can prepare empty sessions with OpenAI while you speak. This step sends no audio or text. OpenHoot checks recognition confidence on your Mac. A high error risk or an uncertain English term in mixed Chinese and English can trigger proofreading.
+Proofreading requires Apple silicon, GPU acceleration and a Codex sign-in with access to GPT-6.3 Astra audio input. Choose Parakeet Unified English 0.6B for English or Qwen3-ASR 1.7B or 0.6B for Chinese, English or automatic language detection. All three use the Q4_K_M variant. Choose English explicitly with Qwen to use its English confidence threshold.
+
+For regular text fields, Codex can prepare empty sessions with OpenAI while you speak. This step sends no audio or text. OpenHoot checks recognition confidence on your Mac. A high error risk or an uncertain English term in mixed Chinese and English can trigger proofreading.
 
 After OpenHoot verifies the inserted draft, Codex can send two requests to OpenAI in parallel. Each can use subscription credits.
 

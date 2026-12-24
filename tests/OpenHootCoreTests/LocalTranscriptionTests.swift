@@ -89,17 +89,35 @@ final class LocalTranscriptionTests: XCTestCase {
         XCTAssertNil(DictationRisk(windows: [window], delivered: "音频结束"))
     }
 
-    func testWordReviewUsesOnlyTheSupportedQwenFirstPassVariants() throws {
+    func testWordReviewMatchesTheRecognizerAndLanguage() throws {
+        let english = try XCTUnwrap(
+            LocalSpeechModel.catalog.first { $0.id == DictationLanguage.recommendedASR(for: "en") })
+        let unmeasured = try XCTUnwrap(
+            LocalSpeechModel.catalog.first { $0.id == "parakeet-unified-en-0.6b-gguf-q8_0" })
+        XCTAssertFalse(unmeasured.supportsAstraReview)
+        #if arch(arm64)
+            XCTAssertEqual(english.reviewProfile?.source, .tokenConfidence)
+            XCTAssertEqual(english.reviewProfile?.threshold, 0.132)
+        #else
+            XCTAssertFalse(english.supportsAstraReview)
+        #endif
         for size in ["0.6b", "1.7b"] {
             let model = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == "qwen3-asr-\(size)-gguf-q4_k_m" })
             let other = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == "qwen3-asr-\(size)-gguf-q8_0" })
-            XCTAssertFalse(try model.withLanguage("en").supportsAstraReview)
+            let en = try model.withLanguage("en")
+            XCTAssertFalse(try model.withLanguage("fr").supportsAstraReview)
             XCTAssertFalse(try other.withLanguage("zh").supportsAstraReview)
+            XCTAssertFalse(try other.withLanguage("en").supportsAstraReview)
             #if arch(arm64)
                 XCTAssertTrue(model.supportsAstraReview)
                 XCTAssertTrue(try model.withLanguage("zh").supportsAstraReview)
+                XCTAssertNil(try model.withLanguage("zh").reviewProfile?.threshold)
+                XCTAssertNil(model.reviewProfile?.threshold)
+                XCTAssertEqual(en.reviewProfile?.source, .qwen)
+                XCTAssertEqual(en.reviewProfile?.threshold, size == "0.6b" ? 0.092 : 0.095)
             #else
                 XCTAssertFalse(model.supportsAstraReview)
+                XCTAssertFalse(en.supportsAstraReview)
                 XCTAssertFalse(try model.withLanguage("zh").supportsAstraReview)
             #endif
         }

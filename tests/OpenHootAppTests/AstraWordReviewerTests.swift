@@ -313,6 +313,7 @@ struct LunaWordReviewerTests {
         let prompt = try #require(thread["baseInstructions"] as? String)
         #expect(prompt.contains("这是用户口述的一句话，经语音识别转录而来。"))
         #expect(prompt.contains("专有名词或中英文混说被转录错了"))
+        #expect(prompt.contains("纯英文口述"))
         #expect(!prompt.contains("test"))
         #expect(throws: Failure.invalid) { try exchange.review(pcm: Data([1, 2]), transcript: raw) }
         cli.frames += [

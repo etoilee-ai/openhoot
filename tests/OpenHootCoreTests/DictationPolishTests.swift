@@ -52,7 +52,7 @@ final class DictationPolishTests: XCTestCase {
         }
         for mode in [
             "high", "englishTerm", "low", "missing", "off", "private", "stereo", "partial", "polishOff",
-            "polishFailed", "empty",
+            "polishFailed", "empty", "englishProfile",
         ] {
             scenario = mode
             raw.value = nil
@@ -68,9 +68,10 @@ final class DictationPolishTests: XCTestCase {
                 mode == "missing"
                 ? nil
                 : .init(
-                    score: ["low", "englishTerm"].contains(mode) ? 0.1 : 0.95,
+                    score: ["low", "englishTerm", "englishProfile"].contains(mode) ? 0.1 : 0.95,
                     suspects: [.init(startUTF8: 7, endUTF8: 10, risk: 0.9)],
-                    englishTermReview: mode == "englishTerm" ? true : nil)
+                    englishTermReview: mode == "englishTerm" ? true : nil,
+                    threshold: mode == "englishProfile" ? 0.095 : nil)
             core.send(
                 id: owner,
                 command: .dictationStart(
@@ -88,7 +89,7 @@ final class DictationPolishTests: XCTestCase {
                 Array(stream.scoredDrafts.dropFirst(scored)), active && mode != "partial" ? ["测试 ASR 一下。"] : [], mode)
             let eligible = active && !["partial", "empty"].contains(mode)
             XCTAssertEqual(ended.value?.reviewRisk, eligible ? stream.reviewRisk : nil, mode)
-            let needsReview = ["high", "englishTerm", "polishOff", "polishFailed"].contains(mode)
+            let needsReview = ["high", "englishTerm", "englishProfile", "polishOff", "polishFailed"].contains(mode)
             XCTAssertEqual(ended.value?.reviewTranscript, needsReview ? "测试ASR一下。" : nil, mode)
             XCTAssertEqual(other.value?.id, mode)
             XCTAssertEqual(other.value?.text, ended.value?.text)
