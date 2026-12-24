@@ -101,7 +101,7 @@ Under **Settings → AI models → Dictation → Advanced…**, change **Dictati
 
 With proofreading off or Codex disconnected, dictation stays on your Mac. Your [local polish model](#polish) still cleans up the transcript if enabled. It does not ask you to approve individual changes.
 
-Proofreading requires Apple silicon, GPU acceleration, Qwen3-ASR 0.6B Q4_K_M in Chinese or automatic mode and a Codex sign-in with access to GPT-6.3 Astra audio input. For regular text fields, Codex can prepare empty sessions with OpenAI while you speak. This step sends no audio or text. OpenHoot checks recognition confidence on your Mac. A high error risk or an uncertain English term in mixed Chinese and English can trigger proofreading.
+Proofreading requires Apple silicon, GPU acceleration, Qwen3-ASR 1.7B or 0.6B (Q4_K_M) in Chinese or automatic mode and a Codex sign-in with access to GPT-6.3 Astra audio input. For regular text fields, Codex can prepare empty sessions with OpenAI while you speak. This step sends no audio or text. OpenHoot checks recognition confidence on your Mac. A high error risk or an uncertain English term in mixed Chinese and English can trigger proofreading.
 
 After OpenHoot verifies the inserted draft, Codex can send two requests to OpenAI in parallel. Each can use subscription credits.
 
@@ -148,7 +148,7 @@ OpenHoot starts a new paragraph after a pause longer than three seconds or a cha
 
 ## Speech models
 
-In **Settings → AI models → Dictation**, choose **Chinese** or **English** under **Dictation language**. New installations start in Chinese when Chinese is the first macOS language, and in English otherwise. Upgrading preserves existing selections.
+In **Settings → AI models → Dictation**, choose **Chinese** or **English** under **Dictation language**. New installations start in Chinese when Chinese is the first macOS language, and in English otherwise. Upgrading preserves manual selections.
 
 Choosing Chinese or English resets both model choices for that language to **Automatic selection**. OpenHoot prefers compatible speech and polish models already on your Mac. If files are missing, it shows the download size.
 
@@ -157,7 +157,11 @@ Choosing Chinese or English resets both model choices for that language to **Aut
 | Language | Recommended speech model | Recommended local polish |
 | --- | --- | --- |
 | English | Parakeet Unified English 0.6B (`Q4_K_M`) | S1-mini by Superwhisper (`Q4_K_M`) |
-| Chinese | Qwen3-ASR 0.6B (`Q4_K_M`) | Utter Dictation Polish v8b (`Q8_0`) |
+| Chinese | Qwen3-ASR 1.7B (`Q4_K_M`) | Utter Dictation Polish v8b (`Q8_0`) |
+
+On first launch in Chinese, OpenHoot looks for Qwen3-ASR 1.7B even if a different speech model is cached. If you already use the previous automatic Chinese model, Qwen3-ASR 0.6B (`Q4_K_M`), OpenHoot downloads the new model (about 1.32 GB) in the background. You can keep dictating. The next recording after verification uses the new model. OpenHoot keeps the old files and your Voice Assistant and polish settings.
+
+You can cancel the upgrade in **Settings → AI models → Dictation**. Quitting during the transfer allows it to resume on launch. After a lost connection, OpenHoot retries once on the next launch. If you cancel or the retry fails, use **Advanced…** to resume or download the model when convenient.
 
 ### Download in OpenHoot
 

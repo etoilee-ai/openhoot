@@ -89,18 +89,20 @@ final class LocalTranscriptionTests: XCTestCase {
         XCTAssertNil(DictationRisk(windows: [window], delivered: "音频结束"))
     }
 
-    func testWordReviewRequiresTheScoredFirstPassAndNeverAnotherRecognizer() throws {
-        let first = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == "qwen3-asr-0.6b-gguf-q4_k_m" })
-        let other = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == "qwen3-asr-1.7b-gguf-q4_k_m" })
-        XCTAssertFalse(try first.withLanguage("en").supportsAstraReview)
-        XCTAssertFalse(try other.withLanguage("zh").supportsAstraReview)
-        #if arch(arm64)
-            XCTAssertTrue(first.supportsAstraReview)
-            XCTAssertTrue(try first.withLanguage("zh").supportsAstraReview)
-        #else
-            XCTAssertFalse(first.supportsAstraReview)
-            XCTAssertFalse(try first.withLanguage("zh").supportsAstraReview)
-        #endif
+    func testWordReviewUsesOnlyTheSupportedQwenFirstPassVariants() throws {
+        for size in ["0.6b", "1.7b"] {
+            let model = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == "qwen3-asr-\(size)-gguf-q4_k_m" })
+            let other = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == "qwen3-asr-\(size)-gguf-q8_0" })
+            XCTAssertFalse(try model.withLanguage("en").supportsAstraReview)
+            XCTAssertFalse(try other.withLanguage("zh").supportsAstraReview)
+            #if arch(arm64)
+                XCTAssertTrue(model.supportsAstraReview)
+                XCTAssertTrue(try model.withLanguage("zh").supportsAstraReview)
+            #else
+                XCTAssertFalse(model.supportsAstraReview)
+                XCTAssertFalse(try model.withLanguage("zh").supportsAstraReview)
+            #endif
+        }
     }
 
     private func fallbackModels(_ bytes: Data) throws -> (
@@ -182,6 +184,41 @@ final class LocalTranscriptionTests: XCTestCase {
             XCTAssertEqual(result.windows != nil, expected.supportsAstraReview)
         }
         XCTAssertEqual(loads.snapshot, [alternate.id, primary.id])
+        await provider.shutdown()
+    }
+
+    func testChineseUpgradePublishesOnlyVerifiedWeightsForTheNextRecording() async throws {
+        let bytes = Data("weights".utf8)
+        let old = fixture(bytes, id: LocalSpeechModel.qwen06Q4)
+        let upgrade = fixture(bytes, id: LocalSpeechModel.qwen17Q4)
+        try installSpeechFixture(old, bytes)
+        let selection = SpeechModelLibrary.Selection(model: old)
+        func nextModel() throws -> LocalSpeechModel {
+            let available = [old, upgrade].filter { library.hasInstallation(for: $0) }
+            let resolved = selection.dictationRecognizer(for: .chinese) { model in
+                available.contains { $0.id == model.id }
+            }
+            return try XCTUnwrap(available.first { $0.id == resolved?.id })
+        }
+        let loads = ProviderCalls()
+        let provider = recordingProvider(loads)
+        let recording = try await provider.start(model: nextModel(), useMetal: false, dictationSpeed: .finalOnly)
+        let installer = ModelInstaller(library: library, verifier: ModelFileVerifier())
+        let corrupt: ModelInstaller.Download = { _, part, _ in try Data("corrupt".utf8).write(to: part) }
+        do {
+            try await installer.install(upgrade, download: corrupt) { _ in }
+            XCTFail("An invalid download must not replace working speech recognition")
+        } catch is ModelFileError {}
+        XCTAssertEqual(try nextModel().id, old.id)
+        let valid: ModelInstaller.Download = { _, part, _ in try bytes.write(to: part) }
+        try await installer.install(upgrade, download: valid) { _ in }
+        XCTAssertEqual(try nextModel().id, upgrade.id)
+        XCTAssertTrue(library.hasInstallation(for: old))
+        _ = try await provider.finish(recording)
+        XCTAssertEqual(loads.snapshot, [old.id])
+        let next = try await provider.start(model: nextModel(), useMetal: false, dictationSpeed: .finalOnly)
+        _ = try await provider.finish(next)
+        XCTAssertEqual(loads.snapshot, [old.id, upgrade.id])
         await provider.shutdown()
     }
 
@@ -508,12 +545,12 @@ final class LocalTranscriptionTests: XCTestCase {
         let english = DictationLanguage.rankedASR(for: "en-US")
         let qwen = try XCTUnwrap(chinese.first)
         let parakeet = try XCTUnwrap(english.first)
-        XCTAssertEqual(qwen.id, "qwen3-asr-0.6b-gguf-q4_k_m")
+        XCTAssertEqual(qwen.id, "qwen3-asr-1.7b-gguf-q4_k_m")
         XCTAssertEqual(parakeet.id, "parakeet-unified-en-0.6b-gguf-q4_k_m")
         let score = try XCTUnwrap(qwen.benchmark)
-        XCTAssertEqual(score.accelerated, 9.705)
-        XCTAssertEqual(score.englishWER, 4.23)
-        XCTAssertEqual(score.mandarinCER, 7.57)
+        XCTAssertEqual(score.accelerated, 4.085)
+        XCTAssertEqual(score.englishWER, 3.23)
+        XCTAssertEqual(score.mandarinCER, 7.14)
         XCTAssertEqual(
             DictationLanguage.english.recognizer(active: qwen, installed: { $0.id == qwen.id })?.language, "en")
         XCTAssertEqual(

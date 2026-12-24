@@ -19,7 +19,7 @@ package enum DictationLanguage: String, Codable, CaseIterable, Sendable {
 
     package static func recommendedASR(for code: String) -> String? {
         switch base(code) {
-        case "zh": "qwen3-asr-0.6b-gguf-q4_k_m"
+        case "zh": LocalSpeechModel.qwen17Q4
         case "en": "parakeet-unified-en-0.6b-gguf-q4_k_m"
         default: nil
         }

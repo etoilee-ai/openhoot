@@ -1137,7 +1137,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         XCTAssertEqual(models.speechPickerModel?.id, DictationLanguage.recommendedASR(for: "zh"))
         XCTAssertTrue(models.modelGroups(matching: "", filter: .installed).isEmpty)
         let qwen = models.modelGroups(matching: " qwEN  普通话 ", filter: .chinese)
-        XCTAssertEqual(qwen.map(\.preferred.name), ["Qwen3-ASR 0.6B", "Qwen3-ASR 1.7B"])
+        XCTAssertEqual(qwen.map(\.preferred.name), ["Qwen3-ASR 1.7B", "Qwen3-ASR 0.6B"])
         XCTAssertEqual(qwen.first?.variants.count, 6)
         let q5 = models.modelGroups(matching: "Qwen Q5_K_M", filter: .chinese)
         XCTAssertEqual(q5.count, 2)
