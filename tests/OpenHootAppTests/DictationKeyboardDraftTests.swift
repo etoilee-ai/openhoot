@@ -69,11 +69,19 @@ struct DictationKeyboardDraftTests {
         }
     }
 
-    @Test(arguments: [
-        String(repeating: "这是一句很长的中文，包含许多需要保留的标点。", count: 18) + "试试 Runecast。",
-        "第一段试一下 Runecast。\n\n中间这行不动。\n\n最后请确认 Open Hoot 的撤销操作。", "录音🎙️里提到 Runecast。\n\n今天见！",
-    ])
-    func correctAndUndoLeaveClipboardAndParagraphsIntact(text: String) async {
+    @Test func correctAndUndoInALongChineseDraft() async {
+        await checkRoundTrip(String(repeating: "这是一句很长的中文，包含许多需要保留的标点。", count: 18) + "试试 Runecast。")
+    }
+
+    @Test func correctAndUndoAcrossParagraphsKeepTheMiddleParagraph() async {
+        await checkRoundTrip("第一段试一下 Runecast。\n\n中间这行不动。\n\n最后请确认 Open Hoot 的撤销操作。")
+    }
+
+    @Test func correctAndUndoPreserveEmojiAndTheEndCaret() async {
+        await checkRoundTrip("录音🎙️里提到 Runecast。\n\n今天见！")
+    }
+
+    private func checkRoundTrip(_ text: String) async {
         let fixture = Composer()
         defer { fixture.board.releaseGlobally() }
         let draft = fixture.makeDraft()
