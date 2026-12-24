@@ -72,7 +72,8 @@ package struct MainWindowView: View {
             if state.onboarding {
                 OnboardingView(
                     flow: onboarding, model: model, hotkey: hotkey, meter: meter, permissions: permissions,
-                    speechModels: speechModels, agents: agents, send: send, choose: chooseAgent,
+                    speechModels: speechModels, agents: agents, send: send,
+                    choose: { chooseAgent($0, action: .connect) },
                     finish: finishOnboarding)
             } else {
                 mainLayout
@@ -525,8 +526,8 @@ package struct MainWindowView: View {
     }
 
     /// Choosing a subscription sets both roles. Their model settings can then be changed independently.
-    private func chooseAgent(_ id: ExecutorsSnapshot.ID) {
-        model.didConnectSubscription(id)
+    private func chooseAgent(_ id: ExecutorsSnapshot.ID, action: AgentSubscription.Offer) {
+        model.didChooseSubscription(id, action: action)
         send(.executorPrefer(id))
         intentModels.select(id)
     }
@@ -537,7 +538,7 @@ package struct MainWindowView: View {
         guard let executor = model.currentExecutors?.executors.first(where: { $0.id == id }),
             executor.state == .ready || (executor.state == .unchecked && executor.saved)
         else { return }
-        chooseAgent(id)
+        chooseAgent(id, action: .use)
         if executor.state == .unchecked {
             send(.executorsCheck(id))
         }
@@ -556,7 +557,7 @@ package struct MainWindowView: View {
                 cancel: { connecting = nil },
                 connect: { id in
                     if model.readySubscription(id) != nil {
-                        chooseAgent(id)
+                        chooseAgent(id, action: .connect)
                         connecting = nil
                     } else {
                         connecting = .select(id)
@@ -570,9 +571,7 @@ package struct MainWindowView: View {
                 connected: { _ in
                     guard connecting == step else { return }
                     if let selected = step.selectionOnSuccess {
-                        chooseAgent(selected)
-                    } else {
-                        model.didConnectSubscription(id)
+                        chooseAgent(selected, action: .connect)
                     }
                     connecting = nil
                 }

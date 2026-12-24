@@ -1022,6 +1022,46 @@ struct DictationReviewTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func verifiedTextUpdatesHistoryWhenCaretRestorationFails(duringUndo: Bool) async throws {
+        let scene = ReviewScene(text: sample)
+        let history = OpenHootInputHistory()
+        history.record(sample, id: "id")
+        let local = scene.editor
+        let editor = DictationEditor(
+            locate: local.locate,
+            replace: { before, after in
+                guard await local.confirmsDraft(before),
+                    let edit = DictationEditor.Edit(start: 0, before: before, after: after)
+                else { return .stale }
+                if duringUndo && before == sample { return await local.replace(before, after) }
+                scene.input.insertText(edit.replacement, replacementRange: edit.range)
+                let caret = edit.range.location + edit.replacement.utf16.count
+                scene.input.setSelectedRange(NSRange(location: caret, length: 0))
+                #expect(scene.input.selectedRange().location != edit.revisedEnd)
+                return scene.input.string == after ? .changedWithoutEndCaret : .uncertain
+            }, confirmsDraft: local.confirmsDraft)
+        let review = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
+        defer { review.dismiss() }
+        var statuses = [DictationReviewStatus]()
+        review.begin(
+            id: "id", original: sample, editor: editor,
+            astra: { .init(edits: [sampleEdits[0]]) }, autoReplace: { true },
+            status: { statuses.append($0) },
+            didChange: { history.revise(id: "id", from: $0, to: $1) })
+        try await scene.wait { statuses.last == .applied }
+        #expect(scene.input.string == sample.replacingOccurrences(of: "原形", with: "原型"))
+        #expect(history.items.map(\.text) == [scene.input.string])
+        if duringUndo {
+            let undo = try #require(scene.strip?.buttons.first)
+            undo.performClick(nil)
+            try await scene.wait { statuses.last == .undone }
+            #expect(scene.input.string == sample && history.items.map(\.text) == [sample])
+        }
+        #expect(scene.strip == nil && scene.onInput == nil)
+        #expect(scene.input.insertions == (duringUndo ? 2 : 1))
+    }
+
     @Test func aStaleCopyTargetAndAnUncertainEditNeverWriteOrRetry() async throws {
         for copyOnly in [true, false] {
             let scene = ReviewScene(text: sample)

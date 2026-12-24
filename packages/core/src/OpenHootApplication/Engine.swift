@@ -16,8 +16,7 @@ package final class CoreEngine {
     let runtimeInfo: RuntimeInfo?
     let cancellationEvidence: CancellationEvidence
     /// Tidies dictation's transcript before the App types it; nil types it as it is.
-    let dictationFactory:
-        (@MainActor (_ sensitive: Bool, _ systemAudio: Bool, _ astraReview: Bool) throws -> DictationCapture?)?
+    let dictationFactory: (@MainActor (_ sensitive: Bool, _ systemAudio: Bool) throws -> DictationCapture?)?
     let polishDictation: PolishDictation
     /// How many ended tasks stay on the live list once their capture is off, the last to end first,
     /// so the person can follow up on them by voice; older ones are archived.
@@ -122,7 +121,7 @@ package final class CoreEngine {
         runtimeInfo: RuntimeInfo? = nil,
         telemetry: CoreTelemetry = .disabled,
         dictationFactory: (
-            @MainActor (_ sensitive: Bool, _ systemAudio: Bool, _ astraReview: Bool) throws -> DictationCapture?
+            @MainActor (_ sensitive: Bool, _ systemAudio: Bool) throws -> DictationCapture?
         )? = nil,
         polishDictation: @escaping PolishDictation = { _ in nil },
         openHootTasksEnabled: Bool = true,

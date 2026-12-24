@@ -14,6 +14,8 @@ package struct DictationEditor {
 
     package enum Result {
         case changed, stale, unsupported, uncertain
+        /// The draft matches, but a reverse edit would require a verified end caret.
+        case changedWithoutEndCaret
     }
 
     package let locate: @MainActor (_ expected: String, _ revised: String) async -> Placement?

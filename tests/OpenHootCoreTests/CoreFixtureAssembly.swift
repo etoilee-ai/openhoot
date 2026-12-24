@@ -39,7 +39,7 @@ extension CoreEngine {
         onCancel: @escaping (String) -> Void = { _ in },
         telemetry: CoreTelemetry = .disabled,
         dictationFactory: (
-            @MainActor (_ sensitive: Bool, _ systemAudio: Bool, _ astraReview: Bool) throws -> DictationCapture?
+            @MainActor (_ sensitive: Bool, _ systemAudio: Bool) throws -> DictationCapture?
         )? = nil,
         polishing: @escaping PolishDictation = { _ in nil },
         followUpTasks: Int = 0

@@ -97,7 +97,7 @@ Under **Settings → AI models → Dictation → Advanced…**, change **Dictati
 
 ### Proofreading
 
-**Settings → Capture → Enable proofreading** turns on by default when you first connect ChatGPT through Codex. Detecting Codex on your Mac or connecting Claude leaves it off. OpenHoot preserves your previous choices on upgrade. If you turn proofreading off, reconnecting keeps it off.
+**Settings → Capture → Enable proofreading** turns on by default when you first connect ChatGPT through Codex. Detecting Codex, switching to an already connected Codex account or connecting Claude does not enable it. OpenHoot preserves your previous choices on upgrade. If you turn proofreading off, reconnecting keeps it off.
 
 With proofreading off or Codex disconnected, dictation stays on your Mac. Your [local polish model](#polish) still cleans up the transcript if enabled. It does not ask you to approve individual changes.
 
@@ -129,6 +129,8 @@ If OpenHoot can identify an ordinary field but cannot verify a replacement, **Co
 #### Experimental keyboard proofreading
 
 When macOS identifies the active window but cannot identify the input field, **Enable proofreading** also allows an automatic keyboard check. There is no separate prompt for each recording. This requires a microphone recording flagged by the local confidence check, the original app and window still in front, and secure input off. OpenHoot skips polish, History and usage statistics for this recording.
+
+If the original window becomes unavailable, OpenHoot keeps a local clipboard copy for manual pasting and sends no keys to another window. If the editor ignores the paste, the draft stays available on the clipboard unless a newer copy supersedes it. Check the input before pasting manually.
 
 After pasting the draft, OpenHoot starts watching for input. It selects from the cursor to the beginning with **⌘⇧↑** and copies the selection with **⌘C**. **Clipboard managers may see this temporary copy, including any earlier text.** OpenHoot compares it on your Mac. Earlier text before the dictation prevents a match. Only an exact match lets OpenHoot prepare Codex sessions and send the recording and dictated draft for review. No additional clipboard text goes to the models.
 

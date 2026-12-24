@@ -165,6 +165,26 @@ final class LocalTranscriptionTests: XCTestCase {
         await provider.shutdown()
     }
 
+    func testProofreadingKeepsAutomaticFallbackAndScoresOnlyTheVerifiedRecognizer() async throws {
+        let bytes = Data("weights".utf8)
+        let (primary, alternate, fallback) = try fallbackModels(bytes)
+        let loads = ProviderCalls()
+        let provider = recordingProvider(loads)
+        for expected in [alternate, primary] {
+            if expected.id == primary.id { try installSpeechFixture(primary, bytes) }
+            let capture = try await provider.startDictation(
+                model: primary, useMetal: true, speed: .finalOnly, systemAudio: false,
+                fallback: fallback, scoreWords: true)
+            XCTAssertEqual(capture.model.id, expected.id)
+            // No audio: an empty window list means scoring was enabled.
+            // An unsupported fallback must have no scoring state at all.
+            let result = try await provider.finishWithReview(capture.id)
+            XCTAssertEqual(result.windows != nil, expected.supportsAstraReview)
+        }
+        XCTAssertEqual(loads.snapshot, [alternate.id, primary.id])
+        await provider.shutdown()
+    }
+
     func testDictationAndGlobalCapturesReuseTheirOwnWeightsAndPromoteAnInstalledModel() async throws {
         let bytes = Data("weights".utf8)
         let dictation = fixture(bytes, id: "dictation")
@@ -258,17 +278,17 @@ final class LocalTranscriptionTests: XCTestCase {
         }
         try library.save(.init(model: qwen, prefersGPUAcceleration: false))
         try check(.chinese, .recommended, asr: qwen.id, localPolish: utter.id)
-        XCTAssertNotNil(try speech.dictation(sensitive: false, astraReview: true).polish)
-        XCTAssertNil(try speech.dictation(sensitive: true, astraReview: true).polish)
+        XCTAssertNotNil(try speech.dictation(sensitive: false).polish)
+        XCTAssertNil(try speech.dictation(sensitive: true).polish)
         XCTAssertEqual(speech.transcriptionWarmup.target?.useGPU, false)
         XCTAssertEqual(speech.polishWarmup.target.configuration?.useGPU, false)
         try check(.english, .recommended, asr: parakeet.id, localPolish: s1.id)
         try check(.model, .recommended, asr: qwen.id, localPolish: nil)
         XCTAssertEqual(speech.polishWarmup.target, .onDemand)
         try check(.model, .local(s1.id), asr: qwen.id, localPolish: s1.id)
-        XCTAssertNotNil(try speech.dictation(sensitive: false, astraReview: true).polish)
+        XCTAssertNotNil(try speech.dictation(sensitive: false).polish)
         try check(.model, .off, asr: qwen.id, localPolish: nil)
-        XCTAssertNil(try speech.dictation(sensitive: false, astraReview: true).polish)
+        XCTAssertNil(try speech.dictation(sensitive: false).polish)
         XCTAssertEqual(speech.polishWarmup.target, .disabled)
         await speech.shutdown()
     }

@@ -19,12 +19,10 @@ final class DictationPolishTests: XCTestCase {
         let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
         let stream = TestStream()
         var polished = [String]()
-        var enabled = [Bool]()
         var scenario = ""
         let core = try CoreEngine(
             config: config,
-            dictationFactory: { _, _, astra in
-                enabled.append(astra)
+            dictationFactory: { _, _ in
                 if scenario == "polishOff" { return (stream, nil) }
                 return (
                     stream,
@@ -79,7 +77,6 @@ final class DictationPolishTests: XCTestCase {
                     id: mode, sensitive: mode == "private", systemAudio: mode == "stereo", astraReview: mode != "off"))
             try await until { stream.started }
             let active = !["off", "private", "stereo"].contains(mode)
-            XCTAssertEqual(enabled.last, active)
             XCTAssertEqual(stream.wordReviewPreparations - preparations, active ? 1 : 0)
             core.audio(id: owner, data: Data([0, 1, 2, 3]))
             stream.emit("测试ASR一下。")
@@ -123,9 +120,8 @@ final class DictationPolishTests: XCTestCase {
         stream.recognitionTime = .milliseconds(123)
         let core = try CoreEngine(
             config: config,
-            dictationFactory: { sensitive, _, astra in
+            dictationFactory: { sensitive, _ in
                 XCTAssertTrue(sensitive)
-                XCTAssertFalse(astra)
                 return (
                     stream,
                     { _ in
@@ -510,7 +506,7 @@ final class DictationPolishTests: XCTestCase {
         weak var held: NSObject?
         let core = try CoreEngine(
             config: config,
-            dictationFactory: { _, _, _ in
+            dictationFactory: { _, _ in
                 let resource = NSObject()
                 held = resource
                 return (stream, { text in withExtendedLifetime(resource) { text } })

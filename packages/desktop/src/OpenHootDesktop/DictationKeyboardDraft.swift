@@ -18,6 +18,7 @@ package final class DictationKeyboardDraft {
     private let board: NSPasteboard
     private let commands: Commands
     private var current: String?
+    private var initialPaste: (generation: Int, previous: Clipboard.Items)?
     private var confirmed = false
 
     package convenience init?(pid: pid_t?) {
@@ -69,20 +70,32 @@ package final class DictationKeyboardDraft {
 
     private var active: Bool { !Task.isCancelled && commands.active() }
 
-    /// Borrow the clipboard just for this paste. The review controller verifies the result.
+    /// A dispatched shortcut can be ignored. Keep the draft available for a
+    /// private manual paste until the controller can verify delivery.
     package func insert(_ text: String) async -> TextInsertion.Outcome {
-        guard current == nil, !text.isEmpty, active else { return .copyFailed(concealed: true) }
-        // Keep the ordinary insertion policy, including copy-only web pages.
-        let permitted = await commands.permitsPaste()
-        guard active else { return .copyFailed(concealed: true) }
-        let sent: DictationPaste.Replacement = permitted ? await paste(text) : .unsupported
-        guard sent == .sent else {
-            guard sent == .unsupported, active else { return .copyFailed(concealed: true) }
-            return TextPasteboard.copy(text, to: board, concealed: true)
-                ? .copiedPrivately : .copyFailed(concealed: true)
+        guard current == nil, !text.isEmpty, !Task.isCancelled else { return .copyFailed(concealed: true) }
+        let before = board.changeCount
+        let permitted = active ? await commands.permitsPaste() : false
+        guard !Task.isCancelled, board.changeCount == before else { return .copyFailed(concealed: true) }
+        let saved = Clipboard.snapshot(from: board)
+        guard board.changeCount == before, let item = TextPasteboard.concealedItem(text) else {
+            return .copyFailed(concealed: true)
         }
+        let cleared = board.prepareForNewContents(with: .currentHostOnly)
+        guard board.writeObjects([item]) else {
+            Clipboard.restore(saved.items, to: board, ifUnchangedSince: cleared, clearIfEmpty: true, localOnly: true)
+            return .copyFailed(concealed: true)
+        }
+        let ours = board.changeCount
+        guard permitted, saved.complete, active else { return .copiedPrivately }
+        guard board.changeCount == ours else { return .copyFailed(concealed: true) }
+        guard await commands.paste() else {
+            return board.changeCount == ours ? .copiedPrivately : .copyFailed(concealed: true)
+        }
+        guard active, board.changeCount == ours else { return .unconfirmedPaste(concealed: true) }
+        initialPaste = (ours, saved.items)
         current = text
-        return active ? .pasteSent(concealed: true) : .unconfirmedPaste(concealed: true)
+        return .pasteSent(concealed: true)
     }
 
     package var editor: DictationEditor {
@@ -106,6 +119,7 @@ package final class DictationKeyboardDraft {
             },
             confirmsDraft: { [self] expected in
                 guard matches(expected) else { return false }
+                defer { initialPaste = nil }
                 confirmed = await verifyInsertion(expected)
                 return confirmed
             }, usesKeyboardVerification: true)
@@ -154,6 +168,7 @@ package final class DictationKeyboardDraft {
     private func verify(_ expected: String, leaveSelected: Bool) async -> Bool {
         guard active, !expected.isEmpty else { return false }
         let before = board.changeCount
+        if let initialPaste, before != initialPaste.generation { return false }
         let saved = Clipboard.snapshot(from: board)
         guard saved.complete, board.changeCount == before, active, commands.select() else {
             InputDiagnostics.traceReview("selectionUnavailable")
@@ -181,11 +196,15 @@ package final class DictationKeyboardDraft {
         }
         let matches = copied.text.utf16.elementsEqual(expected.utf16)
         guard matches || active else { return false }
+        // A prefix can prove that the paste landed, but never authorizes
+        // proofreading or editing the longer selection.
+        let delivered = matches || copied.text.utf16.suffix(expected.utf16.count).elementsEqual(expected.utf16)
+        let restore = delivered ? initialPaste?.previous ?? saved.items : saved.items
         // Pin the generation before changing the selection. A newer clipboard
         // write must survive even if it arrives during the collapse.
         defer {
             Clipboard.restore(
-                saved.items, to: board, ifUnchangedSince: copied.generation, clearIfEmpty: true, localOnly: true)
+                restore, to: board, ifUnchangedSince: copied.generation, clearIfEmpty: true, localOnly: true)
         }
         guard matches else {
             InputDiagnostics.traceReview("draftMismatch")

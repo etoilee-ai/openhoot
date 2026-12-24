@@ -13,6 +13,7 @@ struct DictationKeyboardDraftTests {
         var available = true
         var acceptsPaste = true
         var permitsPaste = true
+        var onPermit: (() -> Void)?
         var copies = 0
         var pastes = 0
         var selects = 0
@@ -28,7 +29,10 @@ struct DictationKeyboardDraftTests {
             DictationKeyboardDraft(
                 pid: 1, board: board,
                 commands: .init(
-                    permitsPaste: { self.permitsPaste },
+                    permitsPaste: {
+                        self.onPermit?()
+                        return self.permitsPaste
+                    },
                     active: { self.available },
                     select: {
                         self.selects += 1
@@ -211,6 +215,49 @@ struct DictationKeyboardDraftTests {
         #expect(await !draft.editor.confirmsDraft("初稿"))
         #expect(fixture.pastes == 0 && fixture.copies == 0 && fixture.selects == 0)
         #expect(fixture.board.types?.contains(TextPasteboard.concealedType) == true)
+    }
+
+    @Test(arguments: [false, true])
+    func anUnavailableWindowOnlyKeepsAPrivateCopy(changedDuringCheck: Bool) async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        fixture.available = changedDuringCheck
+        fixture.onPermit = { [weak fixture] in fixture?.available = false }
+        #expect(await draft.insert("听写初稿") == .copiedPrivately)
+        #expect(await !draft.editor.confirmsDraft("听写初稿"))
+        #expect(fixture.pastes == 0 && fixture.selects == 0)
+        #expect(fixture.board.string(forType: .string) == "听写初稿")
+        #expect(fixture.board.types?.contains(TextPasteboard.concealedType) == true)
+    }
+
+    @Test(arguments: ["", "旧内容"])
+    func anIgnoredFirstPasteLeavesOnlyTheDraftForRecovery(existing: String) async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        fixture.view.string = existing
+        fixture.view.moveToEndOfDocument(nil)
+        fixture.acceptsPaste = false
+        #expect(await draft.insert("初稿") == .pasteSent(concealed: true))
+        #expect(await !draft.editor.confirmsDraft("初稿"))
+        #expect(await draft.editor.locate("初稿", "修改稿") == nil)
+        #expect(fixture.view.string == existing && fixture.pastes == 1)
+        #expect(fixture.board.string(forType: .string) == "初稿")
+        #expect(fixture.board.types?.contains(TextPasteboard.concealedType) == true)
+        #expect(fixture.board.types?.contains(TextPasteboard.transientType) == true)
+    }
+
+    @Test func newerCopyBeforeFirstReadbackCancelsVerification() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        #expect(await draft.insert("初稿") == .pasteSent(concealed: true))
+        fixture.board.clearContents()
+        fixture.board.setString("newer copy", forType: .string)
+        #expect(await !draft.editor.confirmsDraft("初稿"))
+        #expect(fixture.selects == 0 && fixture.pastes == 1)
+        #expect(fixture.board.string(forType: .string) == "newer copy")
     }
 
     @Test func aNewDraftBeforeUndoIsNeverOverwritten() async {

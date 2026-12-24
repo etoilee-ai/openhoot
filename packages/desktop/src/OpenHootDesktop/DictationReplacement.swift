@@ -152,9 +152,11 @@ extension PasteVerification {
         return words.mapValues { CGRect(x: $0.minX, y: top - $0.maxY, width: $0.width, height: $0.height) }
     }
 
-    private func unchanged(_ text: String, in field: AXUIElement, at start: Int, selection: NSRange) -> Bool {
-        guard !Task.isCancelled, sameEditor(), let range = DictationEditor.span(start: start, text: text),
-            field.hasSelection(selection), !IsSecureEventInputEnabled(),
+    private func unchanged(_ text: String, in field: AXUIElement, at start: Int, selection: NSRange?) -> Bool {
+        guard !Task.isCancelled, sameEditor(), let range = DictationEditor.span(start: start, text: text)
+        else { return false }
+        if let selection, !field.hasSelection(selection) { return false }
+        guard !IsSecureEventInputEnabled(),
             let read = field.string(in: CFRange(location: start, length: range.length))
         else { return false }
         return read.utf16.elementsEqual(text.utf16)
@@ -218,10 +220,13 @@ extension PasteVerification {
         }
         let end = NSRange(location: edit.revisedEnd, length: 0)
         if newCaret != end {
-            guard field.hasSelection(newCaret), field.select(end) else { return .uncertain }
-            if method != .native { await waitForSelectionChange(field, from: newCaret) }
-            guard await Self.frontmost(pid), unchanged(after, in: field, at: start, selection: end)
+            let requested = field.hasSelection(newCaret) && field.select(end)
+            if requested, method != .native { await waitForSelectionChange(field, from: newCaret) }
+            // A failed caret move does not undo the text edit. Verify the draft
+            // independently before reporting it to History, even on failure.
+            guard await Self.frontmost(pid), unchanged(after, in: field, at: start, selection: nil), sameEditor()
             else { return .uncertain }
+            guard field.hasSelection(end) else { return .changedWithoutEndCaret }
         }
         return .changed
     }

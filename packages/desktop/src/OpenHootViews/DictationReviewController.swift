@@ -222,9 +222,10 @@ package final class DictationReviewController {
                 guard let self, !Task.isCancelled, self.id == id else { return }
                 self.action = nil
                 switch result {
-                case .changed:
+                case .changed, .changedWithoutEndCaret:
                     self.didChange?(before, after)
                     if undo { return self.end(.undone) }
+                    guard result == .changed else { return self.end(.applied) }
                     self.update(.applied)
                     self.applied = true
                     self.autoReplace = nil

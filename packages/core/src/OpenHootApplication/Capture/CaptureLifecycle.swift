@@ -115,7 +115,7 @@ extension CoreEngine {
         }
         let stream: any TranscriptionStream
         do {
-            if kind == .dictation, let capture = try dictationFactory?(sensitive, systemAudio, run.astraReview) {
+            if kind == .dictation, let capture = try dictationFactory?(sensitive, systemAudio) {
                 stream = capture.stream
                 run.polish = capture.polish
             } else {
