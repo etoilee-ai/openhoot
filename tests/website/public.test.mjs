@@ -285,6 +285,43 @@ test("proofreading keeps English names in Chinese speech and uses English throug
   );
 });
 
+test("each proofreading example is corrected, held for 2.5 seconds and advanced in a loop", () => {
+  const { initialPlayback, playbackDelay, proofreadingSamples, updatePlayback } = requireWebsite(
+    "./components/home/hero/proofreading-samples.ts",
+  );
+  for (const lang of ["en", "zh", "ja"]) {
+    let frame = initialPlayback;
+    for (const index of proofreadingSamples[lang].keys()) {
+      assert.deepEqual(frame, { index, applied: false, paused: false });
+      assert.equal(playbackDelay(frame), 700);
+      frame = updatePlayback(frame, "tick", lang);
+      assert.deepEqual(frame, { index, applied: true, paused: false });
+      assert.equal(playbackDelay(frame), 2500);
+      frame = updatePlayback(frame, "tick", lang);
+    }
+    assert.deepEqual(frame, initialPlayback);
+  }
+});
+
+test("undo, pause and reduced motion stop automatic proofreading until playback resumes", () => {
+  const { initialPlayback, playbackDelay, updatePlayback } = requireWebsite(
+    "./components/home/hero/proofreading-samples.ts",
+  );
+  const step = (frame, action) => updatePlayback(frame, action, "zh");
+  const corrected = step(initialPlayback, "tick");
+  const undone = step(corrected, "undo");
+  assert.equal(undone.applied, false);
+  assert.equal(playbackDelay(undone), null);
+  assert.deepEqual(step(undone, "tick"), undone);
+  assert.deepEqual(step(undone, "toggle"), initialPlayback);
+  const paused = step(corrected, "toggle");
+  assert.equal(playbackDelay(paused), null);
+  assert.deepEqual(step(initialPlayback, "reduceMotion"), paused);
+  assert.deepEqual(step(undone, "apply"), paused);
+  assert.deepEqual(step(paused, "next"), { index: 1, applied: true, paused: true });
+  assert.deepEqual(step(corrected, "next"), { index: 1, applied: false, paused: false });
+});
+
 test("the homepage previews proofreading separately from local polish", async () => {
   const html = await (await fetch(origin)).text();
   const proof = html.split('id="proofreading"')[1]?.split("</section>")[0];
@@ -297,7 +334,9 @@ test("the homepage previews proofreading separately from local polish", async ()
   );
   assert.match(proof, /<del>Probsit<\/del>.*?<ins>Perplexity<\/ins>/);
   assert.match(proof, /<del>Cloud<\/del>.*?<ins>Claude<\/ins>/);
-  assert.match(proof, /Next example/);
+  assert.match(proof, /aria-label="Pause examples"/);
+  assert.match(proof, /aria-label="Next example"/);
+  assert.match(proof, /aria-live="off"/);
   assert.match(proof, /<button[^>]*>Replace<\/button>/);
   assert.doesNotMatch(
     proof,

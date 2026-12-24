@@ -26,3 +26,34 @@ export const proofreadingSamples: Record<Lang, Sample[]> = {
     ["データ分析には ", { original: "Click House", correction: "ClickHouse" }, " を使います。"],
   ],
 };
+
+export const initialPlayback = { index: 0, applied: false, paused: false };
+export type Playback = typeof initialPlayback;
+export type PlaybackAction = "tick" | "next" | "toggle" | "undo" | "apply" | "reduceMotion";
+
+export function playbackDelay({ applied, paused }: Playback) {
+  if (paused) return null;
+  return applied ? 2500 : 700;
+}
+
+export function updatePlayback(state: Playback, action: PlaybackAction, lang: Lang): Playback {
+  const { index, paused } = state;
+  switch (action) {
+    case "reduceMotion":
+      return { index, applied: true, paused: true };
+    case "toggle":
+      return { ...state, paused: !paused };
+    case "undo":
+      return { index, applied: false, paused: true };
+    case "apply":
+      return { ...state, applied: true };
+    case "tick":
+      if (paused) return state;
+      if (!state.applied) return { ...state, applied: true };
+      break;
+    case "next":
+      break;
+  }
+  // When paused, manual navigation shows the result without starting a timer.
+  return { index: (index + 1) % proofreadingSamples[lang].length, applied: paused, paused };
+}

@@ -1,14 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { OpenHootIcon } from "../../site/openhoot-icon";
 import type { Lang } from "../../site/site-shell";
-import { proofreadingSamples } from "./proofreading-samples";
+import {
+  initialPlayback,
+  playbackDelay,
+  proofreadingSamples,
+  updatePlayback,
+  type Playback,
+  type PlaybackAction,
+} from "./proofreading-samples";
 
 const copy = {
   en: {
     title: "Catch misheard names.",
     example: "Cloud proofreading demo",
+    pause: "Pause examples",
+    play: "Play examples",
     next: "Next example",
     undo: "Undo",
     replace: "Replace",
@@ -16,6 +25,8 @@ const copy = {
   zh: {
     title: "专有名词，听错了也能改",
     example: "云端校对演示",
+    pause: "暂停轮播",
+    play: "开始轮播",
     next: "换个例子",
     undo: "撤销",
     replace: "替换",
@@ -23,6 +34,8 @@ const copy = {
   ja: {
     title: "聞き違えた固有名詞も修正",
     example: "クラウド校正例（日本語訳）",
+    pause: "自動再生を一時停止",
+    play: "自動再生を開始",
     next: "次の例",
     undo: "元に戻す",
     replace: "置換",
@@ -40,37 +53,50 @@ export function Proofreading({ lang }: { lang: Lang }) {
 
 function ProofreadingExample({ lang }: { lang: Lang }) {
   const t = copy[lang];
-  const [index, setIndex] = useState(0);
-  const [phase, setPhase] = useState<"preview" | "applied" | "undone">("preview");
+  const [playback, dispatch] = useReducer(
+    (state: Playback, action: PlaybackAction) => updatePlayback(state, action, lang),
+    initialPlayback,
+  );
+  const { index, applied, paused } = playback;
+  const [visible, setVisible] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
-  const samples = proofreadingSamples[lang];
-  const sentence = samples[index];
+  const sentence = proofreadingSamples[lang][index];
   const changes = sentence.filter((part) => typeof part !== "string");
-  const applied = phase === "applied";
+  const toggleLabel = paused ? t.play : t.pause;
 
-  // Play once as the sample comes into view. An undo stays put until the reader acts.
   useEffect(() => {
-    if (phase !== "preview" || !stage.current) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setPhase("applied");
-      return;
-    }
-    let timer: number;
+    if (!stage.current) return;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const respectMotion = () => {
+      if (motion.matches) dispatch("reduceMotion");
+    };
+    respectMotion();
+    motion.addEventListener("change", respectMotion);
+
+    let inView = false;
+    const updateVisibility = () => setVisible(inView && !document.hidden);
     const observer = new IntersectionObserver(
       ([entry]) => {
-        window.clearTimeout(timer);
-        if (entry.intersectionRatio >= 0.6) {
-          timer = window.setTimeout(() => setPhase("applied"), 700);
-        }
+        inView = entry.intersectionRatio >= 0.6;
+        updateVisibility();
       },
       { threshold: 0.6 },
     );
     observer.observe(stage.current);
+    document.addEventListener("visibilitychange", updateVisibility);
     return () => {
       observer.disconnect();
-      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", updateVisibility);
+      motion.removeEventListener("change", respectMotion);
     };
-  }, [phase, index]);
+  }, []);
+
+  useEffect(() => {
+    const delay = playbackDelay(playback);
+    if (!visible || delay === null) return;
+    const timer = window.setTimeout(() => dispatch("tick"), delay);
+    return () => window.clearTimeout(timer);
+  }, [playback, visible]);
 
   return (
     <div className="vh-proof-stage" ref={stage} data-applied={applied}>
@@ -81,20 +107,29 @@ function ProofreadingExample({ lang }: { lang: Lang }) {
           </svg>
           {t.example}
         </span>
-        <button
-          type="button"
-          onClick={() => {
-            setIndex((index + 1) % samples.length);
-            setPhase("preview");
-          }}
-        >
-          {t.next}
-          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M16 8a6.5 6.5 0 1 0-.5 5M16 3v5h-5" />
-          </svg>
-        </button>
+        <div className="vh-proof-controls">
+          <button
+            type="button"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            onClick={() => dispatch("toggle")}
+          >
+            <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+              {paused ? (
+                <path d="M5.5 3.5 16 10 5.5 16.5Z" />
+              ) : (
+                <path d="M7 4v12M13 4v12" strokeWidth="2.5" />
+              )}
+            </svg>
+          </button>
+          <button type="button" aria-label={t.next} title={t.next} onClick={() => dispatch("next")}>
+            <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M4 4.5 12.5 10 4 15.5ZM16 4v12" />
+            </svg>
+          </button>
+        </div>
       </div>
-      <p className="vh-proof-text" aria-live="polite" aria-atomic="true">
+      <p className="vh-proof-text" aria-live={paused ? "polite" : "off"} aria-atomic="true">
         {(["original", "correction"] as const).map((form) => (
           <span key={form} aria-hidden={form !== (applied ? "correction" : "original")}>
             {sentence.map((part) =>
@@ -114,7 +149,7 @@ function ProofreadingExample({ lang }: { lang: Lang }) {
             </span>
           ))}
         </div>
-        <button type="button" onClick={() => setPhase(applied ? "undone" : "applied")}>
+        <button type="button" onClick={() => dispatch(applied ? "undo" : "apply")}>
           {applied ? t.undo : t.replace}
         </button>
       </div>

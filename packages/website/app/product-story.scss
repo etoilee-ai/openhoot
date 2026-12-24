@@ -55,21 +55,26 @@
   justify-content: space-between;
   font-size: 14px;
   color: #ffffffba;
-  span,
-  button {
-    display: inline-flex;
+  span {
+    display: flex;
     align-items: center;
     gap: 8px;
   }
   span svg {
     color: var(--mint);
   }
+}
+
+.vh-proof-controls {
+  display: flex;
+  flex: none;
+  margin-right: -10px;
   button {
-    flex: none;
-    padding: 0 12px;
-    margin-right: -8px;
-    color: white;
+    display: grid;
+    place-items: center;
+    width: 44px;
     &:hover {
+      color: white;
       background: #ffffff0d;
     }
   }
@@ -79,6 +84,7 @@
   display: grid;
   align-items: center;
   max-width: 22em;
+  min-height: 2lh;
   margin: clamp(24px, 3vw, 36px) auto;
   font-size: clamp(21px, 2.6vw, 34px);
   line-height: 1.65;
@@ -98,6 +104,22 @@
     margin-inline: 0.06em;
     box-shadow: 0 0 0 1.5px #9fe3b699;
     white-space: nowrap;
+  }
+}
+
+// Reserve the longest sample at each width without clipping larger text.
+@container (max-width: 430px) {
+  .vh .vh-proof-text {
+    min-height: 3lh;
+  }
+}
+
+@container (max-width: 300px) {
+  .vh[data-lang="en"] .vh-proof-text {
+    min-height: 4lh;
+  }
+  .vh-proof-toolbar span svg {
+    display: none;
   }
 }
 
@@ -171,6 +193,8 @@
 @container (max-width: 600px) {
   .vh-proof-changes {
     flex-direction: column;
+    justify-content: center;
+    min-height: calc(2lh + 0.25em);
     gap: 0.25em;
     > span + span {
       border: 0;
@@ -182,8 +206,7 @@
 @media (max-width: 560px) {
   .vh-proof-toolbar {
     font-size: clamp(12px, 3.6vw, 13px);
-    span,
-    button {
+    span {
       gap: 5px;
     }
   }
@@ -192,7 +215,8 @@
     padding: 3px 3px 3px 12px;
     gap: clamp(4px, 1.5vw, 8px);
     border-radius: 24px;
-    @container (max-width: 290px) {
+    @container (max-width: 320px) {
+      flex-direction: column;
       padding: 8px;
     }
     img {
