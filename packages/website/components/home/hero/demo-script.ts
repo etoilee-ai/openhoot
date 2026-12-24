@@ -19,7 +19,6 @@ type Script = {
   taskSubtitle: string;
   assistantDescription: string;
   stillAssistant: string;
-  noAccount: string;
   friday: string;
   thursday: string;
   mail: Take;
@@ -64,7 +63,6 @@ export const scripts: Record<Lang, Script> = {
       "A simulation of Voice Assistant sending a message to Priya, adding a meeting to the calendar and removing the city shot from a video.",
     stillAssistant:
       "Voice Assistant simulation showing a message to Priya and the design review added to the calendar.",
-    noAccount: "No account",
     friday: "FRI",
     thursday: "THU",
     mail: mailTake("en"),
@@ -115,7 +113,6 @@ export const scripts: Record<Lang, Script> = {
     assistantDescription:
       "语音助手模拟演示。给小周发消息，把评审会加入日历，再剪掉视频里的城市镜头并回放。",
     stillAssistant: "语音助手模拟演示。给小周的消息已发出，设计评审已添加到日历。",
-    noAccount: "无需注册",
     friday: "周五",
     thursday: "周四",
     mail: mailTake("zh"),
@@ -158,7 +155,6 @@ export const scripts: Record<Lang, Script> = {
       "音声アシスタントのシミュレーション。佐藤さんにメッセージを送り、カレンダーに会議を追加し、動画から街のシーンをカットします。",
     stillAssistant:
       "音声アシスタントのシミュレーション。佐藤さんへの送信と予定の追加が完了しました。",
-    noAccount: "登録不要",
     friday: "金",
     thursday: "木",
     mail: mailTake("ja"),

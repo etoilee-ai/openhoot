@@ -221,7 +221,7 @@ test("the homepage keeps the brand headline and showcases dictation alone", asyn
     );
   }
   assert.doesNotMatch(html, /vh-demo-note|Scripted demo|vh-terminal|Draft PR opened/);
-  assert.match(html, /class="vh-get-marks".*?Free.*?Offline dictation.*?No account/);
+  assert.doesNotMatch(html, /vh-get-note|vh-get-marks|vh-replay-progress/);
   assert.match(html, /<title>OpenHoot — Between Thinking and Doing, Just Speak\.<\/title>/);
   assert.match(html, /property="og:site_name" content="OpenHoot"/);
   assert.match(html, /href="\/" aria-current="page">Dictation/);
@@ -244,14 +244,12 @@ test("the homepage keeps the brand headline and showcases dictation alone", asyn
 });
 
 test("the first desktop shows the misheard name before correcting only that word", () => {
-  const { dictation, dictationPhaseAt, reviewSteps } = requireWebsite(
-    "./components/home/hero/dictation.ts",
-  );
+  const { dictation, reviewSteps } = requireWebsite("./components/home/hero/dictation.ts");
   const phases = ["speaking", "draft", "checking", "preview", "corrected"];
   assert.deepEqual(["speaking", ...reviewSteps.map((step) => step.phase)], phases);
-  const positions = [0, 0.37, 0.5, 0.62, 1];
-  assert.deepEqual(positions.map(dictationPhaseAt), phases);
-  assert.deepEqual(positions.reverse().map(dictationPhaseAt), phases.reverse());
+  const untilCorrection = reviewSteps.slice(0, -1).reduce((ms, step) => ms + step.duration, 0);
+  assert.ok(untilCorrection <= 1500);
+  assert.ok(reviewSteps.at(-1).duration >= 2500);
   for (const lang of ["en", "zh", "ja"]) {
     const { spoken, draft } = dictation(lang);
     assert.match(draft, /Obsidian.*Rekrist.*Alfred/);
@@ -268,14 +266,14 @@ test("the homepage previews proofreading separately from local polish", async ()
   const proof = html.split('id="proofreading"')[1]?.split("</section>")[0];
   assert.ok(proof);
   assert.ok(html.indexOf('id="proofreading"') < html.indexOf('class="vh-polish"'));
-  assert.match(proof, /Cloud proofreading · Preview/);
+  assert.match(proof, /Cloud proofreading demo/);
   assert.match(proof, /<del>Fihma<\/del>.*?<ins>Figma<\/ins>/);
   assert.match(proof, /Next example/);
-  assert.match(proof, /Codex can send the full recording, initial transcript and draft to OpenAI/);
-  assert.match(proof, /subscription credits/);
-  assert.match(proof, /Settings → Capture/);
-  assert.match(proof, /five seconds to undo/);
-  assert.match(html, /Turn off cloud proofreading to keep dictation on your Mac/);
+  assert.match(proof, /<button[^>]*>Replace<\/button>/);
+  assert.doesNotMatch(
+    proof,
+    /vh-proof-note|vh-after-kicker|<details|subscription credits|Settings → Capture/,
+  );
 });
 
 test("the assistant route explains agent access and keeps task demos separate", async () => {
@@ -341,8 +339,8 @@ test("the homepage reuses a single desktop and shows the four product highlights
   );
   assert.ok(highlights.includes('href="https://github.com/etoilee-ai/openhoot"'));
   assert.match(highlights, /MIT license/);
-  assert.match(highlights, /without creating an account/);
-  assert.match(highlights, /Your Mac transcribes speech and polishes text offline/);
+  assert.match(highlights, /Dictate without an account/);
+  assert.match(highlights, /Turn off cloud proofreading to dictate offline/);
   assert.match(highlights, /href="\/privacy"/);
 });
 

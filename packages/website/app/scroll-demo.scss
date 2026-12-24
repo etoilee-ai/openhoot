@@ -1,4 +1,4 @@
-/* A single desktop stays pinned while the scroll position moves through the current page’s scenes. */
+/* The pinned desktop expands without changing the current scene. */
 @media (prefers-reduced-motion: no-preference) {
   .vh-hero {
     height: 100svh;
@@ -7,82 +7,51 @@
     }
   }
 }
-.vh-screen[data-scrub] {
-  .vh-windows {
-    position: absolute;
-    top: 50%;
-    width: 100%;
-    height: 780px;
-    transform: translateY(-50%) scale(var(--fit, 1));
-  }
-  // Only crossfade windows. The scroll gesture itself moves the content inside them.
-  .vh-win {
-    transition: opacity 140ms ease;
-    transform: none;
-    filter: none;
-  }
-  .vh-editor {
-    transform: scale(0.95);
-    top: 68px;
-  }
-  .vh-mail {
-    scale: 1.08;
-    translate: 0 24px;
-  }
-  .vh-island {
-    transform-origin: 0 0;
-    scale: clamp(0.68, calc(var(--fit) * 1.12), 1);
-  }
-  .vh-island,
-  .vh-isl-in,
-  .vh-isl-card,
-  .vh-isl-row,
-  .vh-isl-go,
-  .vh-event.is-new,
-  .vh-slot,
-  .vh-bubble.is-mine {
-    transition-duration: 100ms;
-    transition-delay: 0s;
-    animation: none;
-  }
-  .vh-editor-clip[data-clip="city"] {
-    width: calc((1 - var(--removed)) * 100% / 3);
-    opacity: calc(1 - var(--removed));
-    transition: none;
-  }
-  .vh-editor-audio {
-    clip-path: inset(0 calc(var(--removed) * 100% / 3) 0 0 round 5px);
-    transition: none;
-  }
-  .vh-agent {
-    translate: var(--pointer, 630px 18px) !important;
-    transition:
-      opacity 100ms,
-      translate 200ms var(--vh-out);
-  }
-  .vh-editor-command,
-  .vh-out,
-  .vh-said,
-  .vh-bar {
-    visibility: hidden;
+
+// Leave room for the live waveform on short phones.
+@media (max-width: 720px) and (max-height: 750px) {
+  .vh .vh-hero {
+    padding-top: 70px;
+    gap: 16px;
+    .vh-sub {
+      margin-top: 8px;
+      line-height: 1.45;
+    }
+    .vh-get {
+      margin-top: 14px;
+    }
+    .vh-btn {
+      height: 46px;
+    }
   }
 }
-.vh-replay {
+
+// Keep the windows, waveform and captions aligned at every zoom level.
+.vh-windows {
+  position: absolute;
+  top: 50%;
+  width: 100%;
+  height: 780px;
+  transform: translateY(-50%) scale(var(--fit, 1));
+}
+.vh-island {
+  transform-origin: 0 0;
+  scale: clamp(0.68, calc(var(--fit, 1) * 1.12), 1);
+}
+.vh-dictation-status {
   position: absolute;
   left: 50%;
-  bottom: max(18px, calc(50% - 365px));
+  bottom: 25px;
   display: grid;
   justify-items: center;
-  gap: 16px;
   width: 100%;
-  transform: translateX(-50%) scale(var(--fit, 1));
-  transform-origin: 50% 100%;
+  transform: translateX(-50%);
   pointer-events: none;
   &[data-speaking] {
     display: none;
   }
 }
-.vh-replay-speech {
+.vh-dictation-label {
   display: flex;
   gap: 14px;
   align-items: center;
@@ -104,44 +73,18 @@
     stroke-linecap: round;
   }
 }
-.vh-replay-progress {
-  display: flex;
-  gap: 6px;
-  i,
-  b {
-    display: block;
-    height: 4px;
-    width: 94px;
-    background: #ffffff4d;
-    border-radius: 4px;
-  }
-  b {
-    background: #fff;
-    transform-origin: left;
-  }
-}
-@media (min-width: 721px) {
-  .vh-screen[data-scrub="duo"] {
-    .vh-calendar {
-      translate: -212px 100px;
-    }
-    .vh-messages {
-      translate: 292px 110px;
-    }
-  }
-}
 @media (max-width: 720px) {
   // The desktop speech ribbon moves beyond both edges of the phone crop.
   // Keep the full spoken sentence above the live waveform instead.
-  .vh[data-product="dictation"] .vh-screen:not([data-scrub]) {
+  .vh[data-product="dictation"] .vh-screen {
     .vh-said,
     .vh-out {
       visibility: hidden;
     }
-    .vh-replay[data-speaking] {
+    .vh-dictation-status[data-speaking] {
       display: grid;
       bottom: 92px;
-      .vh-replay-speech {
+      .vh-dictation-label {
         max-width: 550px;
         font-size: 22px;
         padding: 9px 18px;
@@ -152,43 +95,10 @@
       }
     }
   }
-  .vh-replay-speech {
+  .vh-dictation-label {
     max-width: min(530px, 88%);
     font-size: 23px;
     text-align: center;
-  }
-  .vh-screen[data-scrub] {
-    .vh-mail {
-      scale: 1;
-      left: 350px;
-      width: 560px;
-    }
-    .vh-notes-side,
-    .vh-msg-side {
-      display: none;
-    }
-    .vh-replay {
-      bottom: max(12px, calc(50% - 460px));
-    }
-  }
-}
-@media (max-width: 520px) and (min-height: 558px) {
-  .vh .vh-screen[data-scrub][data-duo] {
-    .vh-calendar {
-      top: 390px;
-      scale: 0.69;
-      translate: 0 0;
-    }
-    .vh-messages {
-      top: -35px;
-      left: 315px;
-      width: 630px;
-      scale: 0.75;
-      translate: 0 0;
-    }
-  }
-  .vh-screen[data-scrub="duo"] .vh-replay {
-    bottom: max(18px, calc(50% - 548px));
   }
 }
 
@@ -209,18 +119,21 @@
 }
 
 .vh[data-product="dictation"] {
-  .vh-screen:not([data-scrub]) .vh-mail {
+  &[data-lang="zh"] .vh-copy .vh-sub {
+    word-break: keep-all;
+  }
+  .vh-screen .vh-mail {
     scale: 1.08;
     translate: 0 4px;
   }
-  &[data-lang="zh"] :is(.vh-reply-text, .vh-replay-speech) {
+  &[data-lang="zh"] :is(.vh-reply-text, .vh-dictation-label) {
     word-break: keep-all;
     line-break: strict;
   }
 }
 
 @media (max-width: 720px) {
-  .vh[data-product="dictation"] .vh-screen:not([data-scrub]) .vh-mail {
+  .vh[data-product="dictation"] .vh-screen .vh-mail {
     width: 560px;
     left: 350px;
     scale: 1;
@@ -261,10 +174,10 @@
   }
 }
 
-// The unexpanded display crops the edges of the desktop on phones.
+// The display crops the edges of the desktop on phones.
 // Stack the two windows in the center, leaving space for the result and voice bar.
 @media (max-width: 520px) {
-  .vh[data-product="assistant"] .vh-screen:not([data-scrub])[data-duo] {
+  .vh[data-product="assistant"] .vh-screen[data-duo] {
     .vh-calendar {
       scale: 0.65;
       translate: 0 86px;
@@ -278,8 +191,5 @@
     .vh-msg-side {
       display: none;
     }
-  }
-  .vh[data-product="assistant"] .vh-screen[data-scrub="duo"] .vh-calendar {
-    scale: 0.64;
   }
 }

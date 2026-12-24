@@ -151,7 +151,7 @@ html:has(.vh) {
   --vh-gr: max(20px, env(safe-area-inset-right, 0px));
   // one width for the screen and the nav above it, so their edges line up
   // --vh-head is everything above and below the screen on the first view: nav, headline block, margins
-  --vh-head: 480px;
+  --vh-head: 440px;
   --vh-deskw: min(1400px, 100%, max(384px, calc((100svh - var(--vh-head)) * 1.6)));
 
   position: relative;
@@ -1527,7 +1527,7 @@ html:has(.vh) {
     margin: 8px 18px;
   }
 }
-.vh-screen:not([data-scrub]) {
+.vh-screen {
   .vh-mail-correction {
     animation: vh-proof-in 230ms var(--vh-out) both;
   }
@@ -3227,76 +3227,6 @@ html:has(.vh) {
     fill: currentColor;
   }
 }
-/* One quiet line under the button for dictation and system requirements. */
-.vh-get-note {
-  position: relative;
-  display: grid;
-  justify-items: center;
-  margin-top: 18px;
-  font: 13.5px/1.35 var(--vh-ui);
-  letter-spacing: 0.005em;
-  color: rgba(255, 255, 255, 0.62);
-  text-shadow:
-    0 0 12px #131209,
-    0 0 4px #131209;
-
-  > span {
-    grid-area: 1 / 1;
-    display: inline-flex;
-    align-items: center;
-    transition:
-      opacity 280ms ease,
-      translate 420ms var(--vh-out);
-  }
-  // the separators: small centred dots, not a typed middle dot riding on the baseline
-  i {
-    width: 3px;
-    height: 3px;
-    margin: 0 10px;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.34);
-  }
-  a {
-    color: rgba(255, 255, 255, 0.9);
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-decoration-color: rgba(255, 255, 255, 0.32);
-    text-underline-offset: 4px;
-    transition: text-decoration-color 200ms ease;
-  }
-  a:hover {
-    color: #fff;
-    text-decoration-color: #fff;
-  }
-  a:focus-visible {
-    outline: 2px solid #fff;
-    outline-offset: 3px;
-    border-radius: 3px;
-  }
-}
-
-/* The line under the button stays narrower than the button and a clear step below it, so the two read as one
-   centred stack rather than a wide caption crowding the button's shadow. */
-.vh-get-note {
-  margin-top: 22px;
-  font-size: 12.5px;
-  color: rgba(255, 255, 255, 0.55);
-
-  i {
-    width: 2.5px;
-    height: 2.5px;
-    margin: 0 8px;
-  }
-  a {
-    color: rgba(255, 255, 255, 0.82);
-    text-underline-offset: 3px;
-  }
-}
-// the headline block resets paragraph margins, which had pulled this line up against the button
-.vh .vh-get .vh-get-note {
-  margin: 20px 0 0;
-}
-
 /* ---------- aligned with what the Mac app does today ---------- */
 
 /* Under the wall: who does the work, and that it asks first. */
@@ -3892,8 +3822,7 @@ html:has(.vh) {
   }
   // running text: looser, lightly tracked, never justified into rivers
   .vh-sub,
-  .vh-after-line,
-  .vh-get-note {
+  .vh-after-line {
     font-family: var(--vh-cjk-ui);
     letter-spacing: 0.02em;
     line-height: 1.75;
@@ -4268,7 +4197,7 @@ html:has(.vh) {
 }
 @media (min-width: 721px) and (max-height: 960px) {
   .vh {
-    --vh-head: 350px;
+    --vh-head: 310px;
   }
   .vh-hero {
     gap: 18px;
@@ -4435,65 +4364,6 @@ html:has(.vh) {
   .vh-screen[data-driven] .vh-takeover,
   .vh-screen[data-driven] .vh-takeover::before {
     animation: none;
-  }
-}
-
-/* ---------- under the download button: one plain caption, free and private first ---------- */
-
-.vh .vh-get .vh-get-note {
-  .is-idle {
-    flex-wrap: wrap;
-    justify-content: center;
-    row-gap: 6px;
-  }
-  // Keep the three benefits together when the system requirements wrap.
-  .is-idle > span {
-    display: inline-flex;
-    align-items: center;
-    white-space: nowrap;
-  }
-  .vh-get-marks {
-    gap: 14px;
-  }
-  b {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-weight: 500;
-    color: rgba(255, 255, 255, 0.92);
-  }
-  svg {
-    width: 14px;
-    height: 14px;
-    fill: none;
-    stroke: #9fe3b6;
-    stroke-width: 1.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-}
-@media (max-width: 620px) {
-  .vh .vh-get .vh-get-note {
-    .vh-get-marks {
-      gap: clamp(6px, 2.4vw, 14px);
-    }
-    b {
-      gap: 3px;
-    }
-  }
-  // two short lines, each centred, with no dot left hanging at a line end
-  .vh .vh-get .vh-get-note .is-idle {
-    flex-direction: column;
-  }
-  .vh .vh-get .vh-get-note .vh-get-gap {
-    display: none;
-  }
-}
-
-@media (max-width: 370px) {
-  .vh .vh-get .vh-get-note {
-    font-size: 11px;
-    letter-spacing: 0;
   }
 }
 

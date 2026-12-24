@@ -52,17 +52,12 @@ export function dictation(lang: Lang) {
   };
 }
 
-// Both the automatic loop and scroll replay step through the same draft and correction.
-// The first part of autoplay is timed by the moving speech, then the draft lands in Mail.
+// Milliseconds after the spoken sentence lands in Mail.
 export const reviewSteps = [
-  { phase: "draft", start: 0.29, duration: 800 },
-  { phase: "checking", start: 0.42, duration: 1300 },
-  { phase: "preview", start: 0.58, duration: 700 },
-  { phase: "corrected", start: 0.69, duration: 3200 },
+  { phase: "draft", duration: 450 },
+  { phase: "checking", duration: 550 },
+  { phase: "preview", duration: 350 },
+  { phase: "corrected", duration: 3200 },
 ] as const;
 
 export type DictationPhase = "speaking" | (typeof reviewSteps)[number]["phase"];
-
-export function dictationPhaseAt(progress: number): DictationPhase {
-  return reviewSteps.findLast((step) => progress >= step.start)?.phase ?? "speaking";
-}

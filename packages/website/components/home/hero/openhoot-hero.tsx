@@ -7,13 +7,12 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { Highlights } from "./highlights";
 import { scripts, type Take, type Result, type Word } from "./demo-script";
-import { dictation, dictationPhaseAt, reviewSteps, type DictationPhase } from "./dictation";
+import { dictation, reviewSteps, type DictationPhase } from "./dictation";
 import { MailWindow, TaskWindows } from "./demo-windows";
 import { AssistantStory, DictationStory } from "./product-story";
 import { Proofreading } from "./proofreading";
@@ -28,8 +27,13 @@ import { AppleGlyph, SiteFoot, SiteNav, useSiteLang, type Lang } from "../../sit
  */
 
 const CANVAS_W = 1280;
-/** Below this scale the windows stop being readable, so narrow screens crop the sides instead. */
-const MIN_SCALE = 0.46;
+// On phones, crop the sides of the desktop but keep the waveform above the fold.
+function desktopScale(width: number, top: number) {
+  const available = (window.innerHeight - top - 12) / 800;
+  const minimum = window.innerWidth <= 720 ? Math.max(0.38, Math.min(0.46, available)) : 0.3;
+  return Math.max(width / CANVAS_W, minimum);
+}
+
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 const STILL_QUERY = `${REDUCED_MOTION}, (max-width: 720px), (max-height: 640px)`;
 
@@ -52,76 +56,8 @@ const IDLE: Island = { state: "idle", app: "", text: "" };
 const STOP = Symbol("stop");
 const RESTART = Symbol("restart");
 
-/** One viewport gesture walks through a scene. No timers need to finish before the next one. */
-const INTRO_DISTANCE = 0.18;
-const dictationScenes: Win[] = ["mail"];
-const assistantScenes: Win[] = ["duo", "video"];
-const scrollUnit = () => Math.max(490, Math.min(1000, window.innerHeight * 0.88));
-const clamp = (n: number) => Math.max(0, Math.min(n, 1));
-
-function replayAt(position: number, scenes: Win[], lang: Lang) {
-  const script = scripts[lang];
-  const apps = COPY[lang].reach.apps;
-  const index = Math.min(Math.floor(position), scenes.length - 1);
-  const win = scenes[index];
-  const p = position - index;
-  let island: Island;
-  let target = "";
-  let edit: EditPhase = "original";
-  if (win === "duo") {
-    if (p < 0.4) {
-      island = {
-        state: "work",
-        app: apps.messages.name,
-        text: script.confirm,
-        result: script.sendPrompt,
-      };
-      if (p > 0.18) target = ".vh-isl-go";
-    } else if (p < 0.53) {
-      island = { state: "work", app: apps.messages.name, text: script.sending };
-      target = ".vh-thread .vh-delivered";
-    } else if (p < 0.78) {
-      island = { state: "work", app: apps.calendar.name, text: script.adding };
-      target = ".vh-event.is-new";
-    } else {
-      island = { state: "done", app: "OpenHoot", text: script.done, result: script.meetingResult };
-    }
-  } else if (win === "mail") {
-    island = IDLE;
-  } else {
-    const app = apps.video.name;
-    if (p < 0.16) {
-      target = '.vh-editor-clip[data-clip="city"]';
-      island = { state: "work", app, text: script.finding };
-    } else if (p < 0.32) {
-      edit = "selected";
-      target = p < 0.23 ? '.vh-editor-clip[data-clip="city"]' : ".vh-editor-delete";
-      island = { state: "work", app, text: script.removing };
-    } else if (p < 0.48) {
-      edit = "cut";
-      target = ".vh-editor-play";
-      island = { state: "work", app, text: script.preview };
-    } else if (p < 0.9) {
-      edit = "playing";
-      island = { state: "work", app, text: script.preview };
-    } else {
-      edit = "done";
-      island = { state: "done", app, text: script.ready, result: script.videoResult };
-    }
-  }
-  return {
-    win,
-    island,
-    target,
-    edit,
-    sent: win === "duo" && p >= 0.4,
-    delivered: win === "duo" && p >= 0.5,
-    slot: win === "duo" && p >= 0.57,
-    eventOn: win === "duo" && p >= 0.68,
-    playback: clamp((p - 0.48) / 0.42),
-    removed: clamp((p - 0.32) / 0.11),
-  } as const;
-}
+// Scrolling changes the desktop size only. The demo has its own clock.
+const zoomDistance = () => window.innerHeight * 0.5;
 
 type ReachId =
   "mail" | "messages" | "calendar" | "reminders" | "notes" | "safari" | "finder" | "video" | "any";
@@ -129,11 +65,7 @@ type Copy = {
   get: {
     button: string;
     free: string;
-    safe: string;
-    agent: string;
     agentHint: string;
-    needs: string;
-    chip: string;
   };
   assistantDemo: string;
   tap: string;
@@ -154,18 +86,14 @@ const COPY: Record<Lang, Copy> = {
     get: {
       button: "Download for Mac",
       free: "Free",
-      agent: "Agent sign-in required",
       agentHint: "Voice Assistant requires Codex or Claude Code on your Mac.",
-      safe: "Offline dictation",
-      needs: "macOS 15+",
-      chip: "Apple silicon",
     },
     assistantDemo: "Voice Assistant demo",
     tap: "Hold to preview dictation",
     reach: {
       title: "Dictate where you type.",
       taskTitle: "One request, across apps.",
-      line: "Click a text field, hold right Option and speak. Release to insert your words.",
+      line: "Hold right Option to speak. Release to type.",
       taskLine: "Choose an app to see what you can ask Voice Assistant to do.",
       disclosure: "Your agent may send task details to its provider using your account.",
       apps: {
@@ -239,18 +167,14 @@ const COPY: Record<Lang, Copy> = {
     get: {
       button: "下载 Mac 版",
       free: "免费",
-      agent: "需登录相应账号",
       agentHint: "语音助手需要在 Mac 上安装 Codex 或 Claude Code。",
-      safe: "离线听写",
-      needs: "macOS 15+",
-      chip: "Apple 芯片",
     },
     assistantDemo: "语音助手模拟演示",
     tap: "按住体验语音输入",
     reach: {
       title: "在常用应用里，开口就能写",
       taskTitle: "一句话，让不同应用一起做事",
-      line: "把光标放进输入框，按住右侧 ⌥ 键说话，松开后文字就会出现在光标处。",
+      line: "按住右侧 ⌥ 键说话，松开输入。",
       taskLine: "选一个应用，看看语音助手可以帮你做什么。",
       disclosure: "它们可能会通过你的账号将任务内容发送给服务商。",
       apps: {
@@ -324,19 +248,15 @@ const COPY: Record<Lang, Copy> = {
     get: {
       button: "Mac 版をダウンロード",
       free: "無料",
-      agent: "エージェントへのログインが必要",
       agentHint:
         "音声アシスタントには Mac にインストールした Codex または Claude Code が必要です。",
-      safe: "オフライン音声入力",
-      needs: "macOS 15+",
-      chip: "Apple シリコン",
     },
     assistantDemo: "音声アシスタントのデモ",
     tap: "長押しで音声入力を体験",
     reach: {
       title: "いつものアプリに声で入力",
       taskTitle: "声でアプリをまたいで操作",
-      line: "入力欄にカーソルを置き、右の ⌥ キーを押しながら話します。指を離すと文字が入ります。",
+      line: "右の ⌥ キーを押して話し、離すと入力できます。",
       taskLine: "アプリを選ぶと、音声アシスタントに頼めることがわかります。",
       disclosure: "エージェントはご自身のアカウントでタスクの内容を提供元に送る場合があります。",
       apps: {
@@ -443,7 +363,7 @@ export function OpenHootHero({
       if (window.matchMedia(REDUCED_MOTION).matches) {
         document.getElementById("apps")?.scrollIntoView();
       } else {
-        window.scrollTo({ top: scrollUnit() * 0.55 });
+        window.scrollTo({ top: zoomDistance() });
       }
     };
     go();
@@ -552,7 +472,6 @@ function ProductDemo({
   const script = scripts[lang];
   const apps = copy.reach.apps;
   const headline = assistant ? script.taskHeadline : script.headline;
-  const scenes = assistant ? assistantScenes : dictationScenes;
   const [stillFrame, setStillFrame] = useState(false);
   useEffect(() => {
     const media = window.matchMedia(REDUCED_MOTION);
@@ -563,51 +482,38 @@ function ProductDemo({
   }, []);
   const [bar, setBar] = useState<Bar>("hide");
   const mode = assistant ? "task" : "type";
-  const [autoWin, setWin] = useState<Win | null>(assistant ? "duo" : "mail");
+  const [win, setWin] = useState<Win | null>(assistant ? "duo" : "mail");
 
-  const [autoIsland, setIsland] = useState<Island>(IDLE);
+  const [island, setIsland] = useState<Island>(IDLE);
   const [said, setSaid] = useState<{ id: number; words: Word[] }>({ id: 0, words: [] });
   const [out, setOut] = useState<Out | null>(null);
 
-  const [autoPhase, setAutoPhase] = useState<DictationPhase>("speaking");
-  const [autoSent, setSent] = useState(false);
-  const [autoDelivered, setDelivered] = useState(false);
-  const [autoEventOn, setEventOn] = useState(false);
-  const [autoSlot, setSlot] = useState(false);
+  const [phase, setPhase] = useState<DictationPhase>("speaking");
+  const [sent, setSent] = useState(false);
+  const [delivered, setDelivered] = useState(false);
+  const [eventOn, setEventOn] = useState(false);
+  const [slot, setSlot] = useState(false);
   const [agent, setAgent] = useState({ on: false, tap: 0 });
   const agentRef = useRef<HTMLDivElement>(null);
   const arrowRef = useRef<HTMLSpanElement>(null);
   const swarmRef = useRef<HTMLDivElement>(null);
   const agentAt = useRef({ x: 630, y: 18 });
-  const [autoEdit, setEdit] = useState<EditPhase>("original");
+  const [edit, setEdit] = useState<EditPhase>("original");
   const editor = useRef<VideoPlayback>(null);
-  const [position, setPosition] = useState<number | null>(null);
-  const scrubbing = useRef(false);
-  const replay = position === null ? null : replayAt(position, scenes, lang);
-  const replaying = replay !== null;
-  const win = replay?.win ?? autoWin;
   const sample = dictation(lang);
   const demoLabel = assistant ? copy.assistantDemo : sample.label;
-  const app = replay?.slot
+  const app = slot
     ? apps.calendar.name
     : !win
       ? apps.finder.name
       : apps[win === "duo" ? "messages" : win].name;
-  const island = replay?.island ?? autoIsland;
-  const sent = replay?.sent ?? autoSent;
-  const delivered = replay?.delivered ?? autoDelivered;
-  const slot = replay?.slot ?? autoSlot;
-  const eventOn = replay?.eventOn ?? autoEventOn;
-  const phase = position === null ? autoPhase : dictationPhaseAt(position);
-  const caption = replay?.win ?? (win === "mail" ? "mail" : null);
-  const edit = replay?.edit ?? autoEdit;
 
   // The waveform rests as a row of dots that barely breathe. When speech reaches the bar it comes alive:
   // syllables swell and die away, the middle bars reaching furthest.
   const levelRef = useRef<number[]>([]);
   useEffect(() => {
     const bars = barRef.current?.querySelectorAll<HTMLElement>(".vh-wave i");
-    const live = !replaying && (bar === "listen" || bar === "ready");
+    const live = bar === "listen" || bar === "ready";
     if (!bars || !live || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const level = levelRef.current;
     const gain = bar === "listen" ? 1 : 0.13;
@@ -630,7 +536,7 @@ function ProductDemo({
       cancelAnimationFrame(frame);
       if (!live) levelRef.current = [];
     };
-  }, [bar, replaying]);
+  }, [bar]);
 
   useEffect(() => {
     if (bar === "listen" || bar === "ready") return;
@@ -652,19 +558,14 @@ function ProductDemo({
     let frame = 0;
     const place = () => {
       frame = 0;
-      const unit = scrollUnit();
-      const depth = reduced.matches ? 0 : window.scrollY / unit;
-      const start = depth - INTRO_DISTANCE;
-      scrubbing.current = start > 0;
-      // Quantize to one hundred positions per scene, including the final still.
-      setPosition(start <= 0 ? null : Math.min(scenes.length, Math.floor(start * 100) / 100));
-      const t = clamp(depth / 0.54);
+      const distance = zoomDistance();
+      const t = reduced.matches ? 0 : Math.max(0, Math.min(1, window.scrollY / distance));
       const zoom = t * t * (3 - 2 * t);
       page.style.setProperty("--zoom", String(zoom));
-      page.style.setProperty("--demo-track", unit * (scenes.length + INTRO_DISTANCE) + "px");
+      page.style.setProperty("--demo-track", distance + "px");
       const width = desk.clientWidth;
       if (!width) return;
-      const scale = Math.max(width / CANVAS_W, window.innerWidth <= 720 ? MIN_SCALE : 0.3);
+      const scale = desktopScale(width, wrap.offsetTop);
       desk.style.setProperty("--s", String(scale));
       if (zoom === 0) {
         desk.style.removeProperty("--h");
@@ -702,33 +603,7 @@ function ProductDemo({
       window.removeEventListener("resize", queue);
       reduced.removeEventListener("change", queue);
     };
-  }, [scenes]);
-
-  // Use the same cursor as the timed loop. Targets move when the screen expands or a phone rotates.
-  useLayoutEffect(() => {
-    const screen = deskRef.current?.querySelector<HTMLElement>(".vh-screen");
-    const pointer = agentRef.current;
-    if (!screen || !pointer) return;
-    const target = replay?.target ? screen.querySelector(replay.target) : null;
-    if (!target) {
-      pointer.style.removeProperty("--pointer");
-      return;
-    }
-    const move = () => {
-      const box = target.getBoundingClientRect();
-      const bounds = screen.getBoundingClientRect();
-      const scale = bounds.width / screen.clientWidth;
-      const x = (box.left + box.width / 2 - bounds.left) / scale;
-      const y = (box.top + box.height / 2 - bounds.top) / scale;
-      pointer.style.setProperty("--pointer", `${x}px ${y}px`);
-    };
-    move();
-    const sizes = new ResizeObserver(move);
-    sizes.observe(screen);
-    const notch = target.closest(".vh-island");
-    if (notch) sizes.observe(notch);
-    return () => sizes.disconnect();
-  }, [replay?.target]);
+  }, []);
 
   // Stop the story while the desktop is scrolled out of view.
   useEffect(() => {
@@ -765,7 +640,7 @@ function ProductDemo({
           if (opening && window.scrollY > 40) return reject(RESTART);
           const dt = Math.min(now - last, 50);
           last = now;
-          if ((!offscreenRef.current && !scrubbing.current) || opening) left -= dt;
+          if (!offscreenRef.current || opening) left -= dt;
           if (left <= 0 || (skippable && skipRef.current)) resolve();
           else frame = requestAnimationFrame(tick);
         };
@@ -781,7 +656,7 @@ function ProductDemo({
           if (dead) return reject(STOP);
           const dt = Math.min(now - last, 50);
           last = now;
-          if (!offscreenRef.current && !scrubbing.current) {
+          if (!offscreenRef.current) {
             spent += dt;
             onFrame(Math.min(spent / ms, 1));
           }
@@ -798,7 +673,7 @@ function ProductDemo({
       setOut(null);
       setSaid({ id: 0, words: [] });
       setAgent({ on: false, tap: 0 });
-      setAutoPhase("corrected");
+      setPhase("corrected");
       setSent(assistant);
       setDelivered(assistant);
       setEventOn(assistant);
@@ -878,10 +753,11 @@ function ProductDemo({
     let side = 1;
     /** One flight: an arc, never a straight line. The arrow leans into the turn and straightens as it lands,
         and it comes in a little hot, so it has to settle. */
-    const fly = async (to: { x: number; y: number }) => {
+    const fly = async (destination: () => { x: number; y: number }) => {
+      const initial = destination();
       const from = { ...agentAt.current };
-      const dx = to.x - from.x;
-      const dy = to.y - from.y;
+      const dx = initial.x - from.x;
+      const dy = initial.y - from.y;
       const far = Math.hypot(dx, dy);
       if (far < 2) return;
       side = -side;
@@ -890,6 +766,8 @@ function ProductDemo({
       const cx = from.x + dx / 2 + (-dy / far) * bow;
       const cy = from.y + dy / 2 + (dx / far) * bow;
       await run(Math.min(520 + far * 1.1, 1250) / (1.2 * quick), (p) => {
+        // The screen may expand while the pointer is moving.
+        const to = destination();
         // slow start, quick middle, a long glide in
         const e = p < 0.5 ? 4 * p * p * p : 1 - (-2 * p + 2) ** 3 / 2;
         const u = 1 - e;
@@ -911,13 +789,15 @@ function ProductDemo({
       const screen = desk.querySelector(".vh-screen");
       const target = desk.querySelector(selector);
       if (!screen || !target) return;
-      const frame = screen.getBoundingClientRect();
-      const box = target.getBoundingClientRect();
-      const scale = frame.width / 1260;
       setAgent((now) => ({ ...now, on: true }));
-      await fly({
-        x: (box.left + box.width * fx - frame.left) / scale,
-        y: (box.top + box.height * fy - frame.top) / scale,
+      await fly(() => {
+        const frame = screen.getBoundingClientRect();
+        const box = target.getBoundingClientRect();
+        const scale = frame.width / screen.clientWidth;
+        return {
+          x: (box.left + box.width * fx - frame.left) / scale,
+          y: (box.top + box.height * fy - frame.top) / scale,
+        };
       });
       await wait(160);
     };
@@ -926,7 +806,7 @@ function ProductDemo({
       await wait(220);
     };
     const home = async () => {
-      await fly(HOME);
+      await fly(() => HOME);
       setAgent((now) => ({ ...now, on: false }));
       await wait(300);
     };
@@ -939,7 +819,7 @@ function ProductDemo({
       if (!keepBar) setBar("hide");
       setOut(null);
       setSaid({ id: ++takeRef.current, words: [] });
-      setAutoPhase("speaking");
+      setPhase("speaking");
       setSent(false);
       setDelivered(false);
       setEventOn(false);
@@ -1010,10 +890,10 @@ function ProductDemo({
       open("mail");
       await speak(script.mail);
       await hand();
-      await wait(340 * TEMPO);
+      await wait(180 * TEMPO);
       // The uncorrected draft lands first. Only the misheard name is replaced.
       for (const step of reviewSteps) {
-        setAutoPhase(step.phase);
+        setPhase(step.phase);
         await wait(step.duration * TEMPO);
       }
     };
@@ -1058,8 +938,7 @@ function ProductDemo({
         try {
           const wrap = desk.parentElement;
           const rect = desk.getBoundingClientRect();
-          const floor = window.innerWidth <= 720 ? MIN_SCALE : 0.3;
-          const scale = Math.max(desk.clientWidth / CANVAS_W, floor);
+          const scale = desktopScale(desk.clientWidth, wrap?.offsetTop ?? 0);
           const barY = rect.top + rect.height * 0.92;
           // line the real voice bar up with the capsule in the middle of the page, at the same size
           wrap?.style.setProperty("--iy", `${Math.round(window.innerHeight * 0.44 - barY)}px`);
@@ -1084,7 +963,6 @@ function ProductDemo({
         opening = false;
       }
 
-      // Keep our position in the automatic loop while scroll controls the same windows.
       reset(opened);
       for (;;) {
         if (assistant) {
@@ -1092,7 +970,7 @@ function ProductDemo({
           await videoBeat();
         } else {
           await mailBeat();
-          setAutoPhase("speaking");
+          setPhase("speaking");
           setOut(null);
         }
       }
@@ -1110,7 +988,7 @@ function ProductDemo({
 
   // The trailing lights: a spring chain behind the pointer, each one also circling on its own.
   useEffect(() => {
-    if (!agent.on || replaying) return;
+    if (!agent.on) return;
     const dots = Array.from(swarmRef.current?.children ?? []) as HTMLElement[];
     const at = dots.map(() => ({ ...agentAt.current }));
     let frame = 0;
@@ -1133,7 +1011,7 @@ function ProductDemo({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [agent.on, replaying]);
+  }, [agent.on]);
 
   return (
     <>
@@ -1143,7 +1021,7 @@ function ProductDemo({
             {headline[0]} <span>{headline[1]}</span>
           </h1>
           <p className="vh-sub">{assistant ? script.taskSubtitle : script.subtitle}</p>
-          <Download assistant={assistant} />
+          <Download />
         </div>
 
         <div className="vh-deskwrap" id="demo">
@@ -1162,7 +1040,6 @@ function ProductDemo({
             <div className="vh-canvas" aria-hidden="true">
               <div
                 className="vh-screen"
-                data-scrub={replay?.win}
                 data-duo={win === "duo" || undefined}
                 data-driven={island.state === "work" || undefined}
               >
@@ -1230,75 +1107,102 @@ function ProductDemo({
                         open={win === "video"}
                         phase={edit}
                         command={script.video.typed}
-                        playback={replay?.playback}
-                        removed={replay?.removed}
                       />
                     </>
                   ) : (
                     <MailWindow lang={lang} open={win === "mail"} phase={phase} />
                   )}
-                </div>
-                {caption && (
-                  <div
-                    className="vh-replay"
-                    data-speaking={(!replaying && phase === "speaking") || undefined}
-                  >
-                    <div className="vh-replay-speech">
-                      {caption === "mail" && (phase === "checking" || phase === "preview") ? (
-                        <>
-                          <i className="vh-review-spinner" />
-                          {sample.checking}
-                        </>
-                      ) : caption === "mail" && phase === "corrected" ? (
-                        <>
-                          <svg viewBox="0 0 20 20">
-                            <path d="m3 10 5 5 9-10" />
-                          </svg>
-                          {sample.corrected}
-                        </>
-                      ) : (
-                        <>
-                          <svg viewBox="0 0 20 20">
-                            <path d="M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4" />
-                          </svg>
-                          {script[caption].said.map((word) => word.text).join("")}
-                        </>
-                      )}
-                    </div>
-                    {position !== null && (
-                      <div className="vh-replay-progress">
-                        {scenes.map((prompt, index) => (
-                          <i key={prompt}>
-                            <b style={{ transform: `scaleX(${clamp(position - index)})` }} />
-                          </i>
-                        ))}
+                  {win === "mail" && (
+                    <div
+                      className="vh-dictation-status"
+                      data-speaking={phase === "speaking" || undefined}
+                    >
+                      <div className="vh-dictation-label">
+                        {phase === "checking" || phase === "preview" ? (
+                          <>
+                            <i className="vh-review-spinner" />
+                            {sample.checking}
+                          </>
+                        ) : phase === "corrected" ? (
+                          <>
+                            <svg viewBox="0 0 20 20">
+                              <path d="m3 10 5 5 9-10" />
+                            </svg>
+                            {sample.corrected}
+                          </>
+                        ) : (
+                          <>
+                            <svg viewBox="0 0 20 20">
+                              <path d="M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4" />
+                            </svg>
+                            {sample.spoken}
+                          </>
+                        )}
                       </div>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  )}
 
-                <svg className="vh-said" viewBox="0 0 1260 780" aria-hidden="true">
-                  <path id="vh-flow-path" ref={flowPathRef} d={FLOW_PATH} fill="none" />
-                  <text dy="0.34em">
-                    <textPath ref={flowTextRef} href="#vh-flow-path" startOffset="-9999">
-                      {said.words.map((word, n) => (
-                        <tspan
-                          key={`${said.id}-${n}`}
-                          className={word.filler ? "is-filler" : undefined}
-                        >
-                          {word.text}
-                        </tspan>
+                  <svg className="vh-said" viewBox="0 0 1260 780" aria-hidden="true">
+                    <path id="vh-flow-path" ref={flowPathRef} d={FLOW_PATH} fill="none" />
+                    <text dy="0.34em">
+                      <textPath ref={flowTextRef} href="#vh-flow-path" startOffset="-9999">
+                        {said.words.map((word, n) => (
+                          <tspan
+                            key={`${said.id}-${n}`}
+                            className={word.filler ? "is-filler" : undefined}
+                          >
+                            {word.text}
+                          </tspan>
+                        ))}
+                      </textPath>
+                    </text>
+                  </svg>
+
+                  {out && (
+                    <div
+                      key={out.id}
+                      className="vh-out"
+                      data-mode={mode}
+                      data-gone={out.gone || undefined}
+                      aria-hidden="true"
+                    >
+                      <p
+                        style={
+                          {
+                            "--ms": `${out.ms}ms`,
+                            "--step": `${Math.round((out.ms * 0.9) / out.words.length)}ms`,
+                          } as CSSProperties
+                        }
+                      >
+                        {out.words.map((word, n) => (
+                          <span key={n} style={{ "--n": n } as CSSProperties}>
+                            {word}
+                          </span>
+                        ))}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="vh-bar" ref={barRef} data-state={bar} data-mode={mode}>
+                    <span className="vh-bar-x">
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="m4.4 4.4 7.2 7.2m0-7.2-7.2 7.2" />
+                      </svg>
+                    </span>
+                    <span className="vh-wave">
+                      {Array.from({ length: BARS }, (_, n) => (
+                        <i key={n} style={barStyle(n)} />
                       ))}
-                    </textPath>
-                  </text>
-                </svg>
-
+                    </span>
+                    <span className="vh-bar-ok">
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="m3.6 8.5 3 3 5.8-6.6" />
+                      </svg>
+                    </span>
+                  </div>
+                </div>
                 {/* the lights that trail OpenHoot’s pointer: each chases the one ahead, so the group swings wide on turns */}
-                <div
-                  className="vh-swarm"
-                  ref={swarmRef}
-                  data-on={(!replaying && agent.on) || undefined}
-                >
+                <div className="vh-swarm" ref={swarmRef} data-on={agent.on || undefined}>
                   <i />
                   <i />
                   <i />
@@ -1308,10 +1212,10 @@ function ProductDemo({
                 <div
                   className="vh-agent"
                   ref={agentRef}
-                  data-on={(replay ? Boolean(replay.target) : agent.on) || undefined}
+                  data-on={agent.on || undefined}
                   style={{ translate: "630px 18px" }}
                 >
-                  {!replaying && agent.tap > 0 && <i key={agent.tap} className="vh-agent-ring" />}
+                  {agent.tap > 0 && <i key={agent.tap} className="vh-agent-ring" />}
                   <span className="vh-agent-in">
                     <span className="vh-agent-arrow" ref={arrowRef}>
                       <svg key={`p${agent.tap}`} viewBox="0 0 24 24" aria-hidden="true">
@@ -1319,49 +1223,6 @@ function ProductDemo({
                       </svg>
                     </span>
                     <b>OpenHoot</b>
-                  </span>
-                </div>
-
-                {out && (
-                  <div
-                    key={out.id}
-                    className="vh-out"
-                    data-mode={mode}
-                    data-gone={out.gone || undefined}
-                    aria-hidden="true"
-                  >
-                    <p
-                      style={
-                        {
-                          "--ms": `${out.ms}ms`,
-                          "--step": `${Math.round((out.ms * 0.9) / out.words.length)}ms`,
-                        } as CSSProperties
-                      }
-                    >
-                      {out.words.map((word, n) => (
-                        <span key={n} style={{ "--n": n } as CSSProperties}>
-                          {word}
-                        </span>
-                      ))}
-                    </p>
-                  </div>
-                )}
-
-                <div className="vh-bar" ref={barRef} data-state={bar} data-mode={mode}>
-                  <span className="vh-bar-x">
-                    <svg viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="m4.4 4.4 7.2 7.2m0-7.2-7.2 7.2" />
-                    </svg>
-                  </span>
-                  <span className="vh-wave">
-                    {Array.from({ length: BARS }, (_, n) => (
-                      <i key={n} style={barStyle(n)} />
-                    ))}
-                  </span>
-                  <span className="vh-bar-ok">
-                    <svg viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="m3.6 8.5 3 3 5.8-6.6" />
-                    </svg>
                   </span>
                 </div>
               </div>
@@ -2114,13 +1975,12 @@ function Closing() {
           </span>
         ))}
       </h2>
-      <Download assistant={false} />
+      <Download />
     </section>
   );
 }
 
-/** Both products share the installer. Only dictation needs no account. */
-function Download({ assistant }: { assistant: boolean }) {
+function Download() {
   const lang = useContext(LangContext);
   const copy = COPY[lang];
   return (
@@ -2141,48 +2001,10 @@ function Download({ assistant }: { assistant: boolean }) {
           {copy.get.button}
         </span>
       </a>
-      <p className="vh-get-note">
-        <span className="is-idle">
-          <span className="vh-get-marks">
-            {assistant ? (
-              <b>{copy.get.agent}</b>
-            ) : (
-              <>
-                <b>
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M8 8c-1.200-1.700-2.300-2.500-3.500-2.500a2.500 2.500 0 0 0 0 5c1.200 0 2.300-.8 3.500-2.500s2.300-2.500 3.500-2.500a2.500 2.500 0 0 1 0 5c-1.200 0-2.300-.8-3.500-2.500z" />
-                  </svg>
-                  {copy.get.free}
-                </b>
-                <b>
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="3.500" y="7" width="9" height="6.500" rx="1.800" />
-                    <path d="M5.500 7V5.300a2.500 2.500 0 0 1 5 0V7" />
-                  </svg>
-                  {copy.get.safe}
-                </b>
-                <b>
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M2 7v2m3-5v8m3-10v12m3-9v6m3-4v2" />
-                  </svg>
-                  {scripts[lang].noAccount}
-                </b>
-              </>
-            )}
-          </span>
-          <i className="vh-get-gap" />
-          <span>
-            {copy.get.needs}
-            <i />
-            {copy.get.chip}
-          </span>
-        </span>
-      </p>
     </div>
   );
 }
 
-// The content after the desktop does not need to re-render for each scrubbed frame.
 const After = memo(function After({ assistant }: { assistant: boolean }) {
   const lang = useContext(LangContext);
   const copy = COPY[lang];
@@ -2218,7 +2040,7 @@ const After = memo(function After({ assistant }: { assistant: boolean }) {
               <span key={line}>{line}</span>
             ))}
           </h2>
-          <Download assistant />
+          <Download />
         </section>
       ) : (
         <Closing />

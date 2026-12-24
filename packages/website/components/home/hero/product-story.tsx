@@ -8,7 +8,7 @@ import "../../../app/product-story.scss";
 const polish = {
   en: {
     title: "Say it your way.",
-    line: "Optional polish on your Mac removes repeated words and adds punctuation.",
+    line: "Your Mac can remove repeated words and add punctuation.",
     examples: "Dictation examples",
     before: "What you said",
     after: "With polish",
@@ -44,7 +44,7 @@ const polish = {
   },
   zh: {
     title: "照平常的方式说",
-    line: "开启本地润色，自动去掉重复的词，补上标点。",
+    line: "开启本地润色，去掉重复词，补上标点。",
     examples: "听写示例",
     before: "你说的话",
     after: "润色后",
@@ -80,7 +80,7 @@ const polish = {
   },
   ja: {
     title: "いつもどおりに話すだけ",
-    line: "英語と中国語の音声入力では、Mac 上で重複を取り除き、句読点を補えます。",
+    line: "英語・中国語の入力を Mac 上で整え、句読点を補います。",
     examples: "音声入力の例（日本語訳）",
     before: "話した内容",
     after: "整形後",
@@ -136,8 +136,7 @@ export function DictationStory({ lang }: { lang: Lang }) {
           </button>
         ))}
       </div>
-      <figure>
-        <figcaption>{t.examples}</figcaption>
+      <figure aria-label={sample.label}>
         <div className="vh-polish-compare" aria-live="polite" aria-atomic="true">
           <div>
             <h3>
