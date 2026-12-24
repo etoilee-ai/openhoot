@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { OpenHootIcon } from "../../site/openhoot-icon";
 import type { Lang } from "../../site/site-shell";
+import { proofreadingSamples } from "./proofreading-samples";
 
 const copy = {
   en: {
@@ -11,11 +12,6 @@ const copy = {
     next: "Next example",
     undo: "Undo",
     replace: "Replace",
-    samples: [
-      ["The latest mockups are in ", "Fihma", "Figma", "."],
-      ["I use ", "Runecast", "Raycast", " to launch apps."],
-      ["We run our analytics on ", "Click House", "ClickHouse", "."],
-    ],
   },
   zh: {
     title: "专有名词，听错了也能改",
@@ -23,11 +19,6 @@ const copy = {
     next: "换个例子",
     undo: "撤销",
     replace: "替换",
-    samples: [
-      ["把今天的会议纪要发到", "飞叔", "飞书", "群里。"],
-      ["最新的设计稿已经上传到", "蓝狐", "蓝湖", "了。"],
-      ["周五之前做完这个页面的", "交互原形", "交互原型", "。"],
-    ],
   },
   ja: {
     title: "聞き違えた固有名詞も修正",
@@ -35,20 +26,26 @@ const copy = {
     next: "次の例",
     undo: "元に戻す",
     replace: "置換",
-    samples: [
-      ["最新のデザインは ", "Fihma", "Figma", " にあります。"],
-      ["アプリの起動には ", "Runecast", "Raycast", " を使います。"],
-      ["データ分析には ", "Click House", "ClickHouse", " を使います。"],
-    ],
   },
 };
 
 export function Proofreading({ lang }: { lang: Lang }) {
+  return (
+    <section className="vh-proof" id="proofreading" aria-labelledby="vh-proof-title">
+      <h2 id="vh-proof-title">{copy[lang].title}</h2>
+      <ProofreadingExample key={lang} lang={lang} />
+    </section>
+  );
+}
+
+function ProofreadingExample({ lang }: { lang: Lang }) {
   const t = copy[lang];
   const [index, setIndex] = useState(0);
   const [phase, setPhase] = useState<"preview" | "applied" | "undone">("preview");
   const stage = useRef<HTMLDivElement>(null);
-  const [start, original, correction, end] = t.samples[index];
+  const samples = proofreadingSamples[lang];
+  const sentence = samples[index];
+  const changes = sentence.filter((part) => typeof part !== "string");
   const applied = phase === "applied";
 
   // Play once as the sample comes into view. An undo stays put until the reader acts.
@@ -76,44 +73,51 @@ export function Proofreading({ lang }: { lang: Lang }) {
   }, [phase, index]);
 
   return (
-    <section className="vh-proof" id="proofreading" aria-labelledby="vh-proof-title">
-      <h2 id="vh-proof-title">{t.title}</h2>
-      <div className="vh-proof-stage" ref={stage} data-applied={applied}>
-        <div className="vh-proof-toolbar">
-          <span>
-            <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4" />
-            </svg>
-            {t.example}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setIndex((index + 1) % t.samples.length);
-              setPhase("preview");
-            }}
-          >
-            {t.next}
-            <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M16 8a6.5 6.5 0 1 0-.5 5M16 3v5h-5" />
-            </svg>
-          </button>
-        </div>
-        <p className="vh-proof-text" aria-live="polite" aria-atomic="true">
-          {start}
-          <mark key={applied ? correction : original}>{applied ? correction : original}</mark>
-          {end}
-        </p>
-        <div className="vh-proof-strip">
-          <OpenHootIcon size={21} />
-          <del>{original}</del>
-          <span aria-hidden="true">→</span>
-          <ins>{correction}</ins>
-          <button type="button" onClick={() => setPhase(applied ? "undone" : "applied")}>
-            {applied ? t.undo : t.replace}
-          </button>
-        </div>
+    <div className="vh-proof-stage" ref={stage} data-applied={applied}>
+      <div className="vh-proof-toolbar">
+        <span>
+          <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4" />
+          </svg>
+          {t.example}
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            setIndex((index + 1) % samples.length);
+            setPhase("preview");
+          }}
+        >
+          {t.next}
+          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M16 8a6.5 6.5 0 1 0-.5 5M16 3v5h-5" />
+          </svg>
+        </button>
       </div>
-    </section>
+      <p className="vh-proof-text" aria-live="polite" aria-atomic="true">
+        {(["original", "correction"] as const).map((form) => (
+          <span key={form} aria-hidden={form !== (applied ? "correction" : "original")}>
+            {sentence.map((part) =>
+              typeof part === "string" ? part : <mark key={part.original}>{part[form]}</mark>,
+            )}
+          </span>
+        ))}
+      </p>
+      <div className="vh-proof-strip">
+        <OpenHootIcon size={21} />
+        <div className="vh-proof-changes">
+          {changes.map(({ original, correction }) => (
+            <span key={original}>
+              <del>{original}</del>
+              <span aria-hidden="true">→</span>
+              <ins>{correction}</ins>
+            </span>
+          ))}
+        </div>
+        <button type="button" onClick={() => setPhase(applied ? "undone" : "applied")}>
+          {applied ? t.undo : t.replace}
+        </button>
+      </div>
+    </div>
   );
 }

@@ -26,6 +26,7 @@
 }
 
 .vh-proof-stage {
+  container-type: inline-size;
   margin-top: 30px;
   padding: 10px clamp(12px, 2.4vw, 30px) clamp(36px, 5vw, 58px);
   border-radius: 30px;
@@ -75,10 +76,20 @@
 }
 
 .vh .vh-proof-text {
+  display: grid;
+  align-items: center;
+  max-width: 22em;
   margin: clamp(24px, 3vw, 36px) auto;
   font-size: clamp(21px, 2.6vw, 34px);
   line-height: 1.65;
   text-wrap: balance;
+  // Reserve the taller version so correcting a name never moves the undo button.
+  > span {
+    grid-area: 1 / 1;
+    &[aria-hidden="true"] {
+      visibility: hidden;
+    }
+  }
   mark {
     background: #9fe3b60f;
     color: white;
@@ -101,13 +112,16 @@
 
 @keyframes vh-proof-flash {
   from {
-    color: #102a1e;
-    background: #a4efc2;
+    background: #77e3aa4d;
+    box-shadow: 0 0 0 1.5px #9fe3b699;
   }
 }
 
 .vh-proof-strip {
   display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 12px;
   align-items: center;
   padding: 6px 6px 6px 20px;
@@ -138,6 +152,33 @@
   }
 }
 
+.vh-proof-changes {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  > span {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    white-space: nowrap;
+  }
+  > span + span {
+    border-inline-start: 1px solid #ffffff30;
+    padding-inline-start: 1em;
+  }
+}
+
+@container (max-width: 600px) {
+  .vh-proof-changes {
+    flex-direction: column;
+    gap: 0.25em;
+    > span + span {
+      border: 0;
+      padding: 0;
+    }
+  }
+}
+
 @media (max-width: 560px) {
   .vh-proof-toolbar {
     font-size: clamp(12px, 3.6vw, 13px);
@@ -150,6 +191,10 @@
     font-size: clamp(13px, 3.6vw, 16px);
     padding: 3px 3px 3px 12px;
     gap: clamp(4px, 1.5vw, 8px);
+    border-radius: 24px;
+    @container (max-width: 290px) {
+      padding: 8px;
+    }
     img {
       display: none;
     }

@@ -261,13 +261,42 @@ test("the first desktop shows the misheard name before correcting only that word
   );
 });
 
+test("proofreading keeps English names in Chinese speech and uses English throughout the English demo", () => {
+  const { proofreadingSamples } = requireWebsite("./components/home/hero/proofreading-samples.ts");
+  for (const lang of ["zh", "en"]) {
+    for (const sentence of proofreadingSamples[lang]) {
+      for (const form of ["original", "correction"]) {
+        const text = sentence
+          .map((part) => (typeof part === "string" ? part : part[form]))
+          .join("");
+        assert.equal(/\p{Script=Han}/u.test(text), lang === "zh");
+        assert.match(text, /[A-Za-z]/);
+      }
+    }
+  }
+  assert.deepEqual(
+    proofreadingSamples.zh.flat().filter((part) => typeof part !== "string"),
+    [
+      { original: "Probsit", correction: "Perplexity" },
+      { original: "Cloud", correction: "Claude" },
+      { original: "Beyer Dynamic", correction: "Beyerdynamic" },
+      { original: "Nercrest", correction: "Le Creuset" },
+    ],
+  );
+});
+
 test("the homepage previews proofreading separately from local polish", async () => {
   const html = await (await fetch(origin)).text();
   const proof = html.split('id="proofreading"')[1]?.split("</section>")[0];
   assert.ok(proof);
   assert.ok(html.indexOf('id="proofreading"') < html.indexOf('class="vh-polish"'));
   assert.match(proof, /Cloud proofreading demo/);
-  assert.match(proof, /<del>Fihma<\/del>.*?<ins>Figma<\/ins>/);
+  assert.match(
+    proof,
+    /Yesterday I tried <mark>Probsit<\/mark> and Anthropic’s <mark>Cloud<\/mark> Sonnet\./,
+  );
+  assert.match(proof, /<del>Probsit<\/del>.*?<ins>Perplexity<\/ins>/);
+  assert.match(proof, /<del>Cloud<\/del>.*?<ins>Claude<\/ins>/);
   assert.match(proof, /Next example/);
   assert.match(proof, /<button[^>]*>Replace<\/button>/);
   assert.doesNotMatch(
