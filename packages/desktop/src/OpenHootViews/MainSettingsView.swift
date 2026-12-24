@@ -285,8 +285,9 @@ struct ProofreadingSetting: View {
         if !connected { return L10n.text("连接 ChatGPT（Codex）后可用。", "Connect ChatGPT (Codex) to use proofreading.") }
         if !supported {
             return L10n.text(
-                "仅支持麦克风录音和 GPU 加速的 Qwen3-ASR 0.6B（中文或自动）。",
-                "Use microphone input and GPU-accelerated Qwen3-ASR 0.6B in Chinese or Auto mode.")
+                "请使用麦克风和 GPU 加速。支持 Qwen3-ASR 1.7B 或 0.6B（中文、英文或自动）及 Parakeet Unified English 0.6B，均为 Q4_K_M。",
+                "Use a microphone and GPU acceleration with Q4_K_M models. Choose Qwen3-ASR 1.7B or 0.6B (Chinese, English or Auto) or Parakeet Unified English 0.6B."
+            )
         }
         return L10n.text(
             "发现疑似错误时，将录音和转写发给您订阅的 AI 校对。",

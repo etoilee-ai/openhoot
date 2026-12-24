@@ -60,12 +60,35 @@ package struct LocalSpeechModel: Identifiable, Equatable, Sendable {
     private static let defaultIDs = Set(LocalModelGroup.grouping(catalog + polishCatalog).map { $0.preferred.id })
     package var isDefaultVariant: Bool { Self.defaultIDs.contains(id) }
 
-    /// The Qwen configuration validated for first-pass risk scoring.
-    package var supportsAstraReview: Bool {
+    package static let qwen06Q4 = "qwen3-asr-0.6b-gguf-q4_k_m"
+    package static let qwen17Q4 = "qwen3-asr-1.7b-gguf-q4_k_m"
+    package static let parakeetEnglishQ4 = "parakeet-unified-en-0.6b-gguf-q4_k_m"
+
+    /// Match the decoder, weights and language used to measure the operating point.
+    package struct ReviewProfile: Sendable, Equatable {
+        package enum Source: Sendable { case qwen, tokenConfidence }
+        package let source: Source
+        /// Nil preserves the original Chinese and automatic-language decision.
+        package let threshold: Double?
+    }
+
+    package var reviewProfile: ReviewProfile? {
         #if arch(arm64)
-            id == "qwen3-asr-0.6b-gguf-q4_k_m" && (language == "zh" || language == "auto")
+            switch (id, language) {
+            case (Self.qwen06Q4, "zh"), (Self.qwen06Q4, "auto"), (Self.qwen17Q4, "zh"), (Self.qwen17Q4, "auto"):
+                ReviewProfile(source: .qwen, threshold: nil)
+            case (Self.qwen06Q4, "en"):
+                ReviewProfile(source: .qwen, threshold: 0.092)
+            case (Self.qwen17Q4, "en"):
+                ReviewProfile(source: .qwen, threshold: 0.095)
+            case (Self.parakeetEnglishQ4, "en"):
+                ReviewProfile(source: .tokenConfidence, threshold: 0.132)
+            default: nil
+            }
         #else
-            false
+            nil
         #endif
     }
+
+    package var supportsAstraReview: Bool { reviewProfile != nil }
 }

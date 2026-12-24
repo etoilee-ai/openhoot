@@ -6,6 +6,64 @@ import XCTest
 @testable import OpenHootLocalSpeech
 
 final class EnglishTermReviewTests: XCTestCase {
+    func testNativeConfidenceCombinesPiecesOfRepeatedWordsAndIgnoresWhitespaceAndPunctuation() throws {
+        let part = DictationRecognition(
+            text: "Café Café",
+            words: [.init(start: 0, end: 10, text: "Café"), .init(start: 10, end: 20, text: "Café")])
+        let tokens = [("Café", 0, 0.9), (" ", -1, 0.0), (" Caf", 1, 0.95), ("é", 1, 0.75)]
+        let risk = try XCTUnwrap(LocalRecognitionRisk.fromTokens(part, count: tokens.count) { tokens[$0] })
+        XCTAssertEqual(risk.score, 0.175, accuracy: 1e-10)
+        XCTAssertEqual(risk.positions.first?.risk, 0.25)
+        XCTAssertEqual(risk.positions.map(\.bytes), [6..<11, 0..<5])
+        let other = DictationRecognition(text: "Cafe!")
+        let untimed = try XCTUnwrap(
+            LocalRecognitionRisk.fromTokens(other, count: 2) {
+                $0 == 0 ? ("Cafe", -1, 0.75) : ("!", -1, 0.1)
+            })
+        XCTAssertEqual(untimed.score, 0.25)
+        XCTAssertTrue(untimed.positions.isEmpty)
+    }
+
+    func testLowestTwoTokensCanBelongToOneWordAndTiesCount() throws {
+        let part = DictationRecognition(text: "Codex 2")
+        for tokens in [
+            [("Co", 0, 0.8), ("dex", 0, 0.7), (" 2", 1, 0.95)],
+            [(" 2", 1, 0.95), ("dex", 0, 0.75), ("Co", 0, 0.75)],
+        ] {
+            let risk = try XCTUnwrap(LocalRecognitionRisk.fromTokens(part, count: tokens.count) { tokens[$0] })
+            XCTAssertEqual(risk.score, 0.25)
+        }
+    }
+
+    func testMissingNativeConfidenceDoesNotQualifyTheRecording() {
+        let part = DictationRecognition(text: "A 2")
+        XCTAssertNil(LocalRecognitionRisk.fromTokens(part, count: 0) { _ in nil })
+        XCTAssertNil(LocalRecognitionRisk.fromTokens(part, count: 1) { _ in ("...", 0, 0) })
+        XCTAssertNil(LocalRecognitionRisk.fromTokens(part, count: 2) { $0 == 0 ? ("A", 0, 0.4) : nil })
+        for invalid in [Double.nan, .infinity, -0.01, 1.01] {
+            XCTAssertNil(
+                LocalRecognitionRisk.fromTokens(part, count: 2) {
+                    $0 == 0 ? ("A", 0, 0.4) : ("2", 1, invalid)
+                })
+        }
+    }
+
+    func testModelThresholdTravelsWithTheFinalScoreAndPreservesLegacyDecisions() throws {
+        let first = LocalRecognitionRisk(text: "A", score: 0.03, positions: [])
+        let second = LocalRecognitionRisk(text: "B", score: 0.12, positions: [])
+        let risk = try XCTUnwrap(DictationRisk(windows: [first, second], delivered: "A B", threshold: 0.12))
+        let decoded = try JSONDecoder().decode(DictationRisk.self, from: JSONEncoder().encode(risk))
+        XCTAssertEqual(decoded.threshold, 0.12)
+        XCTAssertTrue(decoded.shouldReview)
+        let legacy = try JSONDecoder().decode(DictationRisk.self, from: Data(#"{"score":0.12,"suspects":[]}"#.utf8))
+        XCTAssertNil(legacy.threshold)
+        XCTAssertFalse(legacy.shouldReview)
+        for threshold in [Double.nan, -Double.infinity, 0, -0.01, 1.1, 0.9] {
+            XCTAssertFalse(DictationRisk(score: 0.8, suspects: [], threshold: threshold).shouldReview)
+        }
+        XCTAssertFalse(DictationRisk(score: .nan, suspects: [], threshold: 0.1).shouldReview)
+    }
+
     private func estimate(
         _ word: String, risk: Double, prefix: String = "打开 ", suffix: String = "。",
         score: Double = 0.42
