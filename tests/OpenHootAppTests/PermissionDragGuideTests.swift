@@ -297,7 +297,7 @@ struct PermissionProbeTests {
     }
 
     @Test func recordingRepairIsAlwaysScopedToTheCurrentOpenHootApp() throws {
-        for id in ["ai.adastralab.openhoot.dev", "ai.adastralab.openhoot"] {
+        for id in ["ai.adastralab.openhoot.dev", "ai.adastralab.openhoot.preview", "ai.adastralab.openhoot"] {
             #expect(try ScreenRecordingRepair.arguments(for: id) == ["reset", "ScreenCapture", id])
         }
         for id in [nil, "", "ai.adastralab.openhoot.other"] {

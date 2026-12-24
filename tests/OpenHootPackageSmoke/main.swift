@@ -4,10 +4,17 @@ import OpenHootDesktop
 import OpenHootInterface
 import OpenHootTestSupport
 
-func signature(_ binary: URL, desktopApp: Bool) throws {
-    let description = try run("/usr/bin/codesign", ["--display", "--verbose=4", binary.path])
-    try require(
-        String(decoding: description, as: UTF8.self).contains("runtime"), "Hardened runtime missing")
+func signature(_ binary: URL, appIdentifier: String? = nil, requireAdHoc: Bool = false) throws {
+    let description = String(
+        decoding: try run("/usr/bin/codesign", ["--display", "--verbose=4", binary.path]), as: UTF8.self)
+    try require(description.contains("runtime"), "Hardened runtime missing")
+    if let appIdentifier {
+        let lines = description.components(separatedBy: .newlines)
+        try require(lines.contains("Identifier=\(appIdentifier)"), "Signing identifier does not match the build")
+        if requireAdHoc {
+            try require(lines.contains("Signature=adhoc"), "Pull request artifacts must use ad hoc signing")
+        }
+    }
     let data = try run(
         "/usr/bin/codesign", ["--display", "--entitlements", "-", "--xml", binary.path])
     // codesign writes its executable diagnostic on stderr alongside the XML.
@@ -20,14 +27,14 @@ func signature(_ binary: URL, desktopApp: Bool) throws {
             try PropertyListSerialization.propertyList(
                 from: Data(text[start.lowerBound..<end.upperBound].utf8), format: nil) as! [String: Any]
     }
-    let expected = desktopApp ? ["com.apple.security.device.audio-input"] : []
+    let expected = appIdentifier != nil ? ["com.apple.security.device.audio-input"] : []
     try require(Set(entitlements.keys) == Set(expected), "Unexpected signing entitlements")
     for key in expected {
         try require(entitlements[key] as? Bool == true, "Missing signing entitlement \(key)")
     }
 }
 
-func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
+func checkUpdater(_ app: URL, appBinary: URL, arch: String, channel: String?) throws {
     let commands = String(decoding: try run("/usr/bin/otool", ["-l", appBinary.path]), as: UTF8.self)
         .components(separatedBy: "Load command ")
     try require(
@@ -38,24 +45,23 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     try require(
         commands.contains { $0.contains("LC_RPATH") && $0.contains("@executable_path/../Frameworks") },
         "App cannot locate the bundled updater")
-    let info = try object(Data(contentsOf: app.appendingPathComponent("Contents/Resources/build-info.json")))
     let plist =
         try PropertyListSerialization.propertyList(
             from: Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")), format: nil) as! [String: Any]
     let environment = ProcessInfo.processInfo.environment
-    guard environment["OPENHOOT_VERIFY_ONLY"] != "true",
+    guard let channel, environment["OPENHOOT_VERIFY_ONLY"] != "true",
         let base = environment["OPENHOOT_UPDATE_BASE_URL"], !base.isEmpty
     else {
         try require(!plist.keys.contains { $0.hasPrefix("SU") }, "Unexpected update settings in an offline build")
         return
     }
-    let channel = info["releaseChannel"] as? String
     try require(channel == "stable" || channel == "preview", "Updater configured outside a release")
     let expected = channel == "stable" ? "production" : "preview"
     let platform = arch == "arm64" ? "arm64" : "x64"
+    let feed = channel == "stable" ? "appcast.xml" : "appcast-preview.xml"
     try require(
         plist["OpenHootEnvironment"] as? String == expected && base.hasPrefix("https://")
-            && plist["SUFeedURL"] as? String == "\(base)/macos/\(platform)/appcast.xml",
+            && plist["SUFeedURL"] as? String == "\(base)/macos/\(platform)/\(feed)",
         "Update feed does not match the release channel and architecture")
     guard let key = plist["SUPublicEDKey"] as? String,
         key == environment["OPENHOOT_SPARKLE_PUBLIC_KEY"], Data(base64Encoded: key)?.count == 32
@@ -82,6 +88,21 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     let apps = try files.contentsOfDirectory(atPath: relocated.path).filter { $0.hasSuffix(".app") }
     try require(apps == ["OpenHoot.app"], "Expected only OpenHoot.app in the archive")
     let app = relocated.appendingPathComponent("OpenHoot.app")
+    let manifest = try object(Data(contentsOf: app.appendingPathComponent("Contents/Resources/build-info.json")))
+    let env = ProcessInfo.processInfo.environment
+    let pullRequest = env["GITHUB_ACTIONS"] == "true" && env["GITHUB_EVENT_NAME"] == "pull_request"
+    if pullRequest {
+        try require(
+            manifest["buildEnvironment"] as? String == "preview" && manifest["releaseChannel"] is NSNull,
+            "Pull request packages must be Preview builds without a release channel")
+    }
+    let identity: (id: String, name: String, environment: String)
+    switch manifest["buildEnvironment"] as? String {
+    case "dev": identity = ("ai.adastralab.openhoot.dev", "OpenHoot Dev", "development")
+    case "preview": identity = ("ai.adastralab.openhoot.preview", "OpenHoot Preview", "preview")
+    case "prod": identity = ("ai.adastralab.openhoot", "OpenHoot", "production")
+    default: throw TestFailure("Unknown build environment")
+    }
     let executables = try files.contentsOfDirectory(atPath: app.appendingPathComponent("Contents/MacOS").path)
     try require(
         executables.sorted() == ["OpenHoot", "OpenHootCore", "OpenHootPolish"],
@@ -114,11 +135,11 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
                 == arch, "Binary architecture mismatch")
     }
     _ = try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
-    try signature(app, desktopApp: true)
+    try signature(app, appIdentifier: identity.id, requireAdHoc: pullRequest)
     for code in [core, framework, updater, autoupdate] {
-        try signature(code, desktopApp: false)
+        try signature(code)
     }
-    try checkUpdater(app, appBinary: appBinary, arch: arch)
+    try checkUpdater(app, appBinary: appBinary, arch: arch, channel: manifest["releaseChannel"] as? String)
     // Exercise dyld after relocation without opening a window or starting Sparkle.
     _ = try run(
         appBinary.path, ["--render-cues", scratch.appendingPathComponent("cues").path], timeout: 20)
@@ -205,7 +226,7 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
             let strings = try PropertyListSerialization.propertyList(
                 from: Data(contentsOf: url), format: nil) as? [String: String]
         else { throw TestFailure("\(localization) permission prompts missing") }
-        // Only prompts: a localized CFBundleName would hide the OpenHoot Dev name of local builds.
+        // A localized bundle name would hide the Preview or Dev label.
         try require(
             Set(strings.keys) == usageKeys, "\(localization) permission prompts do not match Info.plist")
         for key in usageKeys {
@@ -219,17 +240,11 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
     }
     // Stable shows the plain OpenHoot badge; preview and local builds the red OpenHoot Preview badge.
     let buildEnvironment = bundle.object(forInfoDictionaryKey: "OpenHootEnvironment") as? String
+    try require(buildEnvironment == identity.environment, "App environment does not match the build manifest")
+    try require(bundle.bundleIdentifier == identity.id, "Bundle identity does not match the build environment")
     try require(
-        ["development", "preview", "production"].contains(buildEnvironment ?? ""),
-        "Build environment missing")
-    // macOS keeps permissions per bundle ID.
-    let identity =
-        buildEnvironment == "development"
-        ? ("ai.adastralab.openhoot.dev", "OpenHoot Dev") : ("ai.adastralab.openhoot", "OpenHoot")
-    try require(bundle.bundleIdentifier == identity.0, "Bundle identity changed")
-    try require(
-        bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String == identity.1
-            && bundle.object(forInfoDictionaryKey: "CFBundleName") as? String == identity.1,
+        bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String == identity.name
+            && bundle.object(forInfoDictionaryKey: "CFBundleName") as? String == identity.name,
         "App name does not match the build environment")
     try require(
         bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") == nil, "Retired sign-in callback is still registered")
@@ -306,7 +321,6 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String) throws {
             !files.fileExists(atPath: home.appendingPathComponent("runs/requests").path),
             "A release helper must not create a journal without opt-in")
     }
-    let manifest = try object(Data(contentsOf: app.appendingPathComponent("Contents/Resources/build-info.json")))
     let runtimeInfo = health["runtimeInfo"] as? [String: Any]
     try require(runtimeInfo?["platform"] as? String == "desktop", "Helper must inherit its desktop product platform")
     try require(

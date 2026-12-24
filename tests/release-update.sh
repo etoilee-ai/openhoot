@@ -10,6 +10,8 @@ trap 'rm -rf "$WORK"' EXIT
 TEST=$WORK
 assert_fails() { if ( "$@" ) > "$TEST/failure" 2>&1; then fail 'Expected rejection'; fi; }
 BASE=https://updates.example.test/openhoot
+PREVIEW_FEED="$BASE/macos/arm64/appcast-preview.xml"
+STABLE_FEED="$BASE/macos/arm64/appcast.xml"
 FIXTURE_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 FIXTURE_SIGNATURE=$(printf 'A%.0s' $(seq 1 86))==
 SIGN_UPDATE="$TEST/sign_update"
@@ -25,15 +27,21 @@ command_capture() {
   case "$1" in
     ditto)
       local plist="${!#}/OpenHoot.app/Contents/Info.plist" version=${FIXTURE_BUILD:-171}
-      if [ "${!#}" = "$WORK/previous" ]; then version=${PREVIOUS_BUILD:-170}; fi
+      local identifier=ai.adastralab.openhoot.preview feed=$PREVIEW_FEED
+      if [ "${FIXTURE_ENVIRONMENT:-preview}" = production ]; then identifier=ai.adastralab.openhoot; feed=$STABLE_FEED; fi
+      if [ "${!#}" = "$WORK/previous" ]; then
+        version=${PREVIOUS_BUILD:-170}
+        identifier=${PREVIOUS_IDENTIFIER:-$identifier}
+      fi
       mkdir -p "$(dirname "$plist")"; plutil -create xml1 "$plist"
       plutil -insert CFBundleShortVersionString -string 0.1.0 "$plist"
       plutil -insert CFBundleVersion -string "$version" "$plist"
       plutil -insert LSMinimumSystemVersion -string 15.0 "$plist"
+      plutil -insert CFBundleIdentifier -string "$identifier" "$plist"
       plutil -insert OpenHootEnvironment -string "${FIXTURE_ENVIRONMENT:-preview}" "$plist"
       if [ "${!#}" = "$WORK/previous" ]; then
         if [ "${PREVIOUS_OFFLINE:-false}" = false ]; then
-          plutil -insert SUFeedURL -string "${LEGACY_FEED:-$BASE/macos/arm64/appcast.xml}" "$plist"
+          plutil -insert SUFeedURL -string "${LEGACY_FEED:-$feed}" "$plist"
           plutil -insert SUPublicEDKey -string "${PREVIOUS_KEY:-$FIXTURE_KEY}" "$plist"
         fi
       else
@@ -42,7 +50,7 @@ command_capture() {
           mkdir -p "${!#}/OpenHoot.app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
         fi
         if [ "${FIXTURE_OFFLINE:-false}" = false ]; then
-          plutil -insert SUFeedURL -string "${FIXTURE_FEED:-$BASE/macos/arm64/appcast.xml}" "$plist"
+          plutil -insert SUFeedURL -string "${FIXTURE_FEED:-$feed}" "$plist"
           plutil -insert SUPublicEDKey -string "${FIXTURE_PUBLIC_KEY:-$FIXTURE_KEY}" "$plist"
           plutil -insert SUEnableAutomaticChecks -bool "${FIXTURE_CHECKS:-true}" "$plist"
           plutil -insert SUAutomaticallyUpdate -bool "${FIXTURE_DOWNLOAD:-true}" "$plist"
@@ -57,7 +65,7 @@ command_capture() {
     swift) [ "${FIXTURE_MISMATCH:-false}" = false ] && [ "${!#}" != "$WORK/${BAD_SIGNATURE:-none}" ] ;;
     curl)
       case "${!#}" in
-        "$BASE/macos/arm64/appcast.xml")
+        "$PREVIEW_FEED"|"$STABLE_FEED")
           if [ -f "$TEST/live.xml" ]; then cp "$TEST/live.xml" "$WORK/previous.xml"; printf 200
           else printf 404; fi ;;
         "$BASE/macos/arm64/$PREVIOUS_OBJECT") cp "$TEST/old.zip" "$WORK/previous.zip" ;;
@@ -80,14 +88,15 @@ appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update" > "$TEST/appcast-log"
 OBJECT="openhoot-macos-arm64-171-$(hash "$TEST/openhoot-macos-arm64.zip" | cut -c 1-12).zip"
 cmp -s "$TEST/update/$OBJECT" "$TEST/openhoot-macos-arm64.zip" || fail 'Archive not staged under its object name'
 cmp -s "$TEST/update/openhoot-macos-arm64.dmg" "$TEST/openhoot-macos-arm64.dmg" || fail 'DMG not staged beside the feed'
-grep -qx '<title>OpenHoot</title>' "$TEST/update/appcast.xml"
-grep -qx '<title>OpenHoot 0.1.0 (171)</title>' "$TEST/update/appcast.xml"
-grep -qx '<sparkle:version>171</sparkle:version>' "$TEST/update/appcast.xml"
-grep -qx '<sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>' "$TEST/update/appcast.xml"
-grep -qx '<sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>' "$TEST/update/appcast.xml"
-grep -qF "<enclosure url=\"$BASE/macos/arm64/$OBJECT\" length=\"15\" type=\"application/octet-stream\" sparkle:edSignature=\"$FIXTURE_SIGNATURE\"/>" "$TEST/update/appcast.xml" || fail 'Enclosure'
-xmllint --noout "$TEST/update/appcast.xml" || fail 'Appcast is not well-formed XML'
-! grep -q 'sparkle:deltas' "$TEST/update/appcast.xml" || fail 'First release cannot have a patch'
+FEED="$TEST/update/appcast-preview.xml"
+grep -qx '<title>OpenHoot</title>' "$FEED"
+grep -qx '<title>OpenHoot 0.1.0 (171)</title>' "$FEED"
+grep -qx '<sparkle:version>171</sparkle:version>' "$FEED"
+grep -qx '<sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>' "$FEED"
+grep -qx '<sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>' "$FEED"
+grep -qF "<enclosure url=\"$BASE/macos/arm64/$OBJECT\" length=\"15\" type=\"application/octet-stream\" sparkle:edSignature=\"$FIXTURE_SIGNATURE\"/>" "$FEED" || fail 'Enclosure'
+xmllint --noout "$FEED" || fail 'Appcast is not well-formed XML'
+! grep -q 'sparkle:deltas' "$FEED" || fail 'First release cannot have a patch'
 [ ! -e "$WORK/update-signing.key" ] || fail 'Private key file retained'
 ! grep -qF "$FIXTURE_PRIVATE_KEY" "$TEST/appcast-calls" "$TEST/appcast-log" || fail 'Private key appeared in arguments or logs'
 assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
@@ -96,7 +105,9 @@ fresh; FIXTURE_ENVIRONMENT=production assert_fails appcast "$TEST/openhoot-macos
 grep -q 'different release channel' "$TEST/failure" || fail 'Wrong distribution channel accepted'
 fresh; OPENHOOT_SPARKLE_PUBLIC_KEY='' assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
 grep -q 'release public key' "$TEST/failure" || fail 'Missing key accepted'
-fresh; FIXTURE_FEED="$BASE/macos/x64/appcast.xml" assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
+fresh; FIXTURE_FEED="$STABLE_FEED" assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
+grep -q 'does not match the update feed and key' "$TEST/failure"
+fresh; FIXTURE_FEED="$BASE/macos/x64/appcast-preview.xml" assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
 grep -q 'does not match the update feed and key' "$TEST/failure"
 fresh; FIXTURE_PUBLIC_KEY=wrong assert_fails appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update"
 grep -q 'does not match the update feed and key' "$TEST/failure"
@@ -136,15 +147,14 @@ XML
 stage_update() { fresh; rm -rf "$WORK/previous"; appcast "$TEST/openhoot-macos-arm64.zip" "$TEST/update" >/dev/null; }
 sed -i.bak 's/openhoot-macos-/other-macos-/' "$TEST/live.xml"
 stage_update
-grep -qF "$BASE/macos/arm64/$OBJECT" "$TEST/update/appcast.xml"
-! grep -q 'sparkle:delta' "$TEST/update/appcast.xml" || fail 'Offered a patch across the app rename'
+grep -qF "$BASE/macos/arm64/$OBJECT" "$FEED"
+! grep -q 'sparkle:delta' "$FEED" || fail 'Offered a patch across the app rename'
 sed -i.bak2 's|macos/arm64|macos/x64|' "$TEST/live.xml"
 assert_fails stage_update
 grep -q 'Unexpected previous archive URL' "$TEST/failure"
 mv "$TEST/live.xml.bak" "$TEST/live.xml"
 stage_update
 DELTA="openhoot-macos-arm64-170-171-$(hash "$WORK/update.delta" | cut -c 1-12).delta"
-FEED="$TEST/update/appcast.xml"
 [ "$(xmllint --xpath 'string(/rss/channel/item/enclosure/@url)' "$FEED")" = "$BASE/macos/arm64/$OBJECT" ] || fail 'Lost full ZIP'
 [ "$(xmllint --xpath 'string(//enclosure[1]/@url)' "$FEED")" = "$BASE/macos/arm64/$OBJECT" ] || fail 'Website must find ZIP first'
 grep -qF "<enclosure url=\"$BASE/macos/arm64/$DELTA\" length=\"5\" type=\"application/octet-stream\" sparkle:deltaFrom=\"170\" sparkle:edSignature=\"$FIXTURE_SIGNATURE\"/>" "$FEED"
@@ -169,17 +179,21 @@ FAIL_CHECK=codesign assert_fails stage_update
 FAIL_CHECK='diff' assert_fails stage_update
 BAD_SIGNATURE=update.delta assert_fails stage_update
 grep -q 'does not match the release public key' "$TEST/failure"
-LEGACY_FEED=https://other.example.test/macos/arm64/appcast.xml assert_fails stage_update
+LEGACY_FEED=https://other.example.test/macos/arm64/appcast-preview.xml assert_fails stage_update
 grep -q 'Previous App does not match this feed' "$TEST/failure"
 PREVIOUS_KEY=wrong assert_fails stage_update
 grep -q 'Previous App does not match this feed' "$TEST/failure"
+PREVIOUS_IDENTIFIER=ai.adastralab.openhoot PATCH_FAILURE=true stage_update
+! grep -q 'sparkle:delta' "$FEED" || fail 'Offered a patch across bundle identities'
+grep -qF "$BASE/macos/arm64/$OBJECT" "$FEED" || fail 'Missing full ZIP after an identity change'
 PREVIOUS_OFFLINE=true stage_update
 ! grep -q 'sparkle:delta' "$FEED" || fail 'Offered a patch to an app without an updater'
 grep -qF "$BASE/macos/arm64/$OBJECT" "$FEED" || fail 'Missing full ZIP after an offline release'
-LEGACY_FEED="$BASE/macos/arm64/appcast.xml" stage_update
+LEGACY_FEED="$PREVIEW_FEED" stage_update
 echo 'PASS delta verifies its source, round trip, size and signature while retaining the full ZIP'
 
 # A host transition applies once per architecture and only to the selected stable build.
+FEED="$TEST/update/appcast.xml"
 rm -f "$TEST/appcast-calls"
 OPENHOOT_RELEASE_CHANNEL=stable FIXTURE_ENVIRONMENT=production OPENHOOT_STABLE_FULL_ONLY_FROM=170 BAD_SIGNATURE=previous.zip stage_update
 ! grep -qF "$PREVIOUS_OBJECT" "$TEST/appcast-calls" || fail 'Downloaded an archive tied to the retired feed'
@@ -190,6 +204,7 @@ OPENHOOT_RELEASE_CHANNEL=stable FIXTURE_ENVIRONMENT=production OPENHOOT_STABLE_F
 grep -q 'does not match the release public key' "$TEST/failure"
 OPENHOOT_RELEASE_CHANNEL=stable FIXTURE_ENVIRONMENT=production OPENHOOT_STABLE_FULL_ONLY_FROM=169 stage_update
 grep -qF 'sparkle:deltaFrom="170"' "$FEED"
+FEED="$TEST/update/appcast-preview.xml"
 OPENHOOT_STABLE_FULL_ONLY_FROM=170 stage_update
 grep -qF 'sparkle:deltaFrom="170"' "$FEED"
 echo 'PASS the stable feed transition keeps ZIP verification and leaves other builds eligible for patches'
@@ -236,13 +251,16 @@ command_capture() {
     cp "$TEST/bucket/${url#"$BASE/"}" "$output"
   fi
 }
+OPENHOOT_RELEASE_CHANNEL=stable assert_fails publish_update "$TEST/update"
+grep -q 'Missing appcast.xml' "$TEST/failure" || fail 'Preview published to the stable feed'
 publish_update "$TEST/update" > "$TEST/publish-log"
+! grep -qF "$STABLE_FEED" "$TEST/publish-calls" || fail 'Contacted the legacy preview feed'
 grep -n 'upload-file' "$TEST/publish-calls" | sed -E 's/.* ([^ ]+)$/\1/' > "$TEST/upload-order"
 printf '%s\n' "$OPENHOOT_R2_ENDPOINT/$OPENHOOT_R2_BUCKET/macos/arm64/$OBJECT" "$OPENHOOT_R2_ENDPOINT/$OPENHOOT_R2_BUCKET/macos/arm64/openhoot-macos-arm64.dmg" \
-  "$OPENHOOT_R2_ENDPOINT/$OPENHOOT_R2_BUCKET/macos/arm64/appcast.xml" | cmp -s - "$TEST/upload-order" || fail 'Feed must follow its archive and DMG'
-cmp -s "$TEST/bucket/macos/arm64/appcast.xml" "$TEST/update/appcast.xml" || fail 'Feed not uploaded'
+  "$OPENHOOT_R2_ENDPOINT/$OPENHOOT_R2_BUCKET/macos/arm64/appcast-preview.xml" | cmp -s - "$TEST/upload-order" || fail 'Feed must follow its archive and DMG'
+cmp -s "$TEST/bucket/macos/arm64/appcast-preview.xml" "$FEED" || fail 'Feed not uploaded'
 cmp -s "$TEST/bucket/macos/arm64/openhoot-macos-arm64.dmg" "$TEST/openhoot-macos-arm64.dmg" || fail 'DMG not uploaded to its fixed address'
-grep 'appcast.xml$' "$TEST/publish-calls" | grep -q 'Cache-Control: no-cache' || fail 'Feed may be cached'
+grep 'appcast-preview.xml$' "$TEST/publish-calls" | grep -q 'Cache-Control: no-cache' || fail 'Feed may be cached'
 grep 'openhoot-macos-arm64.dmg$' "$TEST/publish-calls" | grep 'Content-Type: application/x-apple-diskimage' | grep -q 'Cache-Control: no-cache' ||
   fail 'The fixed DMG address may serve a stale copy'
 grep -q 'Cache-Control: public, max-age=31536000, immutable' "$TEST/publish-calls" || fail 'Archive cache policy'
@@ -276,12 +294,12 @@ echo 'PASS publish uploads archive and DMG before feed, verifies public copies a
 rm -f "$TEST/publish-calls"
 LIVE=170 publish_update "$TEST/with-delta" >/dev/null
 grep 'upload-file' "$TEST/publish-calls" | sed -E 's|.*/||' > "$TEST/upload-order"
-printf '%s\n' "$OBJECT" "$DELTA" openhoot-macos-arm64.dmg appcast.xml | cmp -s - "$TEST/upload-order" || fail 'Delta upload order'
+printf '%s\n' "$OBJECT" "$DELTA" openhoot-macos-arm64.dmg appcast-preview.xml | cmp -s - "$TEST/upload-order" || fail 'Delta upload order'
 cmp "$TEST/bucket/macos/arm64/$DELTA" "$TEST/with-delta/$DELTA"
 rm -f "$TEST/publish-calls"
 LIVE=170 CORRUPT_OBJECT="$DELTA" assert_fails publish_update "$TEST/with-delta"
 grep -q 'differs from the upload' "$TEST/failure"
-! grep -q 'upload-file .*appcast.xml' "$TEST/publish-calls" || fail 'Published a broken delta'
+! grep -q 'upload-file .*appcast-preview.xml' "$TEST/publish-calls" || fail 'Published a broken delta'
 printf changed > "$TEST/with-delta/$DELTA"
 assert_fails publish_update "$TEST/with-delta"
 grep -q 'Delta does not match' "$TEST/failure"

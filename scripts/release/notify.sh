@@ -39,8 +39,9 @@ BASE=${BASE%/}
 # Announce only what testers can download now: the live feed must serve exactly this build. The DMG at the
 # fixed address is uploaded just before that feed and replaced only when the feed moves forward.
 LINKS='[]'
+FEED_NAME=$(release_feed_name "$CHANNEL")
 for arch in $ARCHITECTURES; do
-  feed=$(curl -fsS --max-time 60 "$BASE/macos/$arch/appcast.xml") || release_fail "Cannot read the live $arch update feed"
+  feed=$(curl -fsS --max-time 60 "$BASE/macos/$arch/$FEED_NAME") || release_fail "Cannot read the live $arch update feed"
   live=$(printf '%s\n' "$feed" | sed -n 's|.*<sparkle:version>\([0-9][0-9]*\)</sparkle:version>.*|\1|p' | head -n 1)
   url=$(printf '%s\n' "$feed" | sed -n 's|.*<enclosure url="\([^"]*\)".*|\1|p' | head -n 1)
   [[ "$live" =~ ^[1-9][0-9]*$ ]] || release_fail "The live $arch update feed has no build number"

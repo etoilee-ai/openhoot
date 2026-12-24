@@ -191,7 +191,7 @@ OpenHoot can clean up punctuation and repetition locally. In **Settings → AI m
 
 ## Local data
 
-OpenHoot stores data under `~/.openhoot`. An explicit `OPENHOOT_HOME` selects a different directory. See [OpenHoot Dev defaults](../../BUILD.md#daily-development) before testing another build. Files can contain sensitive text. Preserve existing directories when upgrading.
+Stable stores data under `~/.openhoot` and Preview under `~/.openhoot-preview`. An explicit `OPENHOOT_HOME` selects a different directory. See [build defaults](../../BUILD.md#daily-development) before testing another build. Files can contain sensitive text. Preserve existing directories when upgrading.
 
 If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the same default shortcut and helper port. OpenHoot leaves `~/.voice` and the older app’s preferences untouched. It does not import history, models or settings from that installation. Use the older app to view those records. In OpenHoot, grant permissions and [choose a speech model](#speech-models) again. Both apps can reuse compatible files from a shared Hugging Face cache.
 

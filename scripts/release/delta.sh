@@ -5,7 +5,7 @@ stage_delta() {
   local feed=$1 arch=$2 build=$3 key=$4 full_size=$5 output=$6
   local previous="$WORK/previous.xml" zip="$WORK/previous.zip" old="$WORK/previous/OpenHoot.app"
   local target="$WORK/update-app/OpenHoot.app" patched="$WORK/patched.app" patch="$WORK/update.delta"
-  local status from url signature plist length object prefix
+  local status from url signature plist length object prefix previous_id
   # The new ZIP has already passed verification. A replacement key cannot authenticate the old one.
   case "${OPENHOOT_SPARKLE_FULL_ONLY:-false}" in
     true) echo 'Full-only update requested, skipping the previous build' >&2; return 0 ;;
@@ -55,6 +55,11 @@ stage_delta() {
   fi
   [ "$(plist_value "$plist" SUFeedURL)" = "$feed" ] &&
     [ "$(plist_value "$plist" SUPublicEDKey)" = "$key" ] || fail 'Previous App does not match this feed'
+  previous_id=$(plist_value "$plist" CFBundleIdentifier) || exit 1
+  if [ "$previous_id" != "$(plist_value "$target/Contents/Info.plist" CFBundleIdentifier)" ]; then
+    echo 'Different bundle identity, offering the full ZIP' >&2
+    return 0
+  fi
 
   # Sparkle 2.10.1 understands format 4. Verify a complete round trip before signing a smaller patch.
   command_capture "$BINARY_DELTA" create --version 4 "$old" "$target" "$patch" >/dev/null || fail 'Delta creation failed'

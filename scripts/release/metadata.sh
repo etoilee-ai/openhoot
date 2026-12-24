@@ -2,6 +2,15 @@
 # Shared validation for durable release reservations. Requires Git and jq.
 release_fail() { echo "$*" >&2; exit 1; }
 
+# Leave the original preview appcast untouched for builds that shared the stable bundle ID.
+release_feed_name() {
+  case "${1:-}" in
+    preview) printf 'appcast-preview.xml' ;;
+    stable) printf 'appcast.xml' ;;
+    *) release_fail 'Missing release channel for the distribution feed' ;;
+  esac
+}
+
 # A merge to main that changes these paths ships a different App, so it publishes a preview.
 # Keep identical to `on.push.paths` in .github/workflows/release.yml (checked by tests/release-plan.sh).
 # shellcheck disable=SC2034 # read by the scripts that source this file
