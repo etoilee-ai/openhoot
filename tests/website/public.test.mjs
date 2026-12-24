@@ -234,8 +234,23 @@ test("the homepage keeps the brand headline and showcases dictation alone", asyn
   assert.match(html, /aria-label="Messages: “I’m running ten minutes late\.”"/);
   assert.doesNotMatch(
     html,
-    /vh-editor-film|vh-win vh-calendar|vh-win vh-messages|Voice Assistant demo|Codex|Claude Code|vh-task-guide/,
+    /vh-editor-film|vh-win vh-calendar|vh-win vh-messages|Voice Assistant demo|Claude Code|vh-task-guide/,
   );
+});
+
+test("the homepage previews proofreading separately from local polish", async () => {
+  const html = await (await fetch(origin)).text();
+  const proof = html.split('id="proofreading"')[1]?.split("</section>")[0];
+  assert.ok(proof);
+  assert.ok(html.indexOf('id="proofreading"') < html.indexOf('class="vh-polish"'));
+  assert.match(proof, /Cloud proofreading · Preview/);
+  assert.match(proof, /<del>Fihma<\/del>.*?<ins>Figma<\/ins>/);
+  assert.match(proof, /Next example/);
+  assert.match(proof, /Codex can send the full recording, initial transcript and draft to OpenAI/);
+  assert.match(proof, /subscription credits/);
+  assert.match(proof, /Settings → Capture/);
+  assert.match(proof, /five seconds to undo/);
+  assert.match(html, /Turn off cloud proofreading to keep dictation on your Mac/);
 });
 
 test("the assistant route explains agent access and keeps task demos separate", async () => {
@@ -257,7 +272,7 @@ test("the assistant route explains agent access and keeps task demos separate", 
   assert.match(html, /use your subscription quota/);
   assert.doesNotMatch(
     html,
-    /vh-mail-body|vh-polish-compare|vh-highlights-grid|vh-close-key|Offline dictation/,
+    /vh-mail-body|vh-polish-compare|vh-proof-stage|vh-highlights-grid|vh-close-key|Offline dictation/,
   );
   for (const name of ["coast", "city", "peaks"]) {
     const shot = await fetch(origin + "/hero/" + name + ".svg");

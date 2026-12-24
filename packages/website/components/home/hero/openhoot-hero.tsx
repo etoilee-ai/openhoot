@@ -15,6 +15,7 @@ import { Highlights } from "./highlights";
 import { scripts, type Take, type Result, type Word } from "./demo-script";
 import { MailWindow, TaskWindows } from "./demo-windows";
 import { AssistantStory, DictationStory } from "./product-story";
+import { Proofreading } from "./proofreading";
 import { VideoEditor, type EditPhase, type VideoPlayback } from "./video-editor";
 import { OpenHootIcon } from "../../site/openhoot-icon";
 import { AppleGlyph, SiteFoot, SiteNav, useSiteLang, type Lang } from "../../site/site-shell";
@@ -443,8 +444,12 @@ export function OpenHootHero({
   }, []);
 
   useEffect(() => {
-    // Set the scroll track height before following a direct #how link.
+    // Follow direct links once the desktop has set the scroll track height.
     const go = () => {
+      if (window.location.hash === "#proofreading") {
+        document.getElementById("proofreading")?.scrollIntoView();
+        return;
+      }
       if (window.location.hash !== "#how") return;
       if (window.matchMedia(REDUCED_MOTION).matches) {
         document.getElementById("apps")?.scrollIntoView();
@@ -2189,7 +2194,12 @@ const After = memo(function After({ assistant }: { assistant: boolean }) {
   const copy = COPY[lang];
   return (
     <div className="vh-after">
-      {!assistant && <DictationStory lang={lang} />}
+      {!assistant && (
+        <>
+          <Proofreading lang={lang} />
+          <DictationStory lang={lang} />
+        </>
+      )}
       <section className="vh-reach" id="apps">
         {assistant && <p className="vh-after-kicker">{copy.assistantDemo}</p>}
         <h2>{assistant ? copy.reach.taskTitle : copy.reach.title}</h2>

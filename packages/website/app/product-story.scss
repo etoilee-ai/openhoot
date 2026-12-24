@@ -1,3 +1,4 @@
+.vh-proof,
 .vh-polish,
 .vh-task-guide {
   width: min(920px, 100%);
@@ -7,9 +8,191 @@
   text-align: center;
 }
 
+.vh .vh-proof .vh-after-line,
 .vh .vh-polish .vh-after-line {
   margin: 16px auto 28px;
   text-wrap: balance;
+}
+
+.vh .vh-proof {
+  --mint: #a4efc2;
+  scroll-margin-top: 38px;
+  .vh-after-kicker {
+    margin-bottom: 13px;
+    color: var(--mint);
+  }
+  .vh-after-line {
+    max-width: 38em;
+    line-height: 1.55;
+  }
+  button,
+  summary {
+    cursor: pointer;
+    &:focus-visible {
+      outline: 2px solid var(--mint);
+      outline-offset: 3px;
+    }
+  }
+  .vh-proof-note,
+  details {
+    margin: 18px auto 0;
+    max-width: 52em;
+    font-size: 14px;
+    line-height: 1.65;
+    color: #ffffffa8;
+    text-wrap: balance;
+  }
+  details {
+    margin-top: 0;
+    p {
+      text-align: left;
+      text-wrap: pretty;
+      margin-top: 8px;
+    }
+  }
+  summary {
+    width: fit-content;
+    padding: 10px;
+    margin: 0 auto;
+    color: #c0d1ff;
+    &:hover {
+      color: white;
+    }
+  }
+}
+
+.vh-proof-stage {
+  padding: 10px clamp(12px, 2.4vw, 30px) clamp(36px, 5vw, 58px);
+  border-radius: 30px;
+  background:
+    radial-gradient(ellipse at 50% 105%, #57c39926, transparent 68%),
+    linear-gradient(155deg, #ffffff0e, #ffffff05);
+  box-shadow: inset 0 0 0 1px #ffffff1c;
+  svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  button {
+    min-height: 44px;
+    border: 0;
+    border-radius: 24px;
+    font-weight: 500;
+  }
+}
+
+.vh-proof-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  color: #ffffffba;
+  span,
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  span svg {
+    color: var(--mint);
+  }
+  button {
+    padding: 0 12px;
+    margin-right: -8px;
+    color: white;
+    &:hover {
+      background: #ffffff0d;
+    }
+  }
+}
+
+.vh .vh-proof-text {
+  margin: clamp(24px, 3vw, 36px) auto;
+  font-size: clamp(21px, 2.6vw, 34px);
+  line-height: 1.65;
+  text-wrap: balance;
+  mark {
+    background: #9fe3b60f;
+    color: white;
+    border-radius: 0.22em;
+    padding: 0.06em 0.14em;
+    margin-inline: 0.06em;
+    box-shadow: 0 0 0 1.5px #9fe3b699;
+    white-space: nowrap;
+  }
+}
+
+.vh-proof-stage[data-applied="true"] .vh-proof-text mark {
+  color: var(--mint);
+  background: #77e3aa24;
+  box-shadow: none;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: vh-proof-flash 700ms var(--vh-out);
+  }
+}
+
+@keyframes vh-proof-flash {
+  from {
+    color: #102a1e;
+    background: #a4efc2;
+  }
+}
+
+.vh-proof-strip {
+  display: inline-flex;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 6px 6px 20px;
+  border-radius: 40px;
+  color: #ffffff8c;
+  background: #111413;
+  box-shadow:
+    0 0 0 1px #ffffff29,
+    0 8px 20px #0004;
+  font-size: 17px;
+  del {
+    color: #ffd0c4;
+    text-decoration-color: #efab99;
+  }
+  ins {
+    color: var(--mint);
+    text-decoration: none;
+    font-weight: 600;
+  }
+  button {
+    min-width: 88px;
+    background: #ffffff14;
+    color: white;
+    font-size: 15px;
+    &:hover {
+      background: #ffffff26;
+    }
+  }
+}
+
+@media (max-width: 560px) {
+  .vh-proof-toolbar {
+    font-size: 13px;
+    span,
+    button {
+      gap: 5px;
+    }
+  }
+  .vh-proof-strip {
+    font-size: clamp(13px, 3.6vw, 16px);
+    padding: 3px 3px 3px 12px;
+    gap: clamp(4px, 1.5vw, 8px);
+    img {
+      display: none;
+    }
+    button {
+      font-size: 13px;
+      min-width: 62px;
+      padding-inline: 6px;
+    }
+  }
 }
 
 .vh-polish {

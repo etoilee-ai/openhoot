@@ -15,7 +15,8 @@ const copy = {
     free: "Free to use",
     freeLine: "Start dictating without creating an account or paying for a subscription.",
     local: "Offline and private",
-    localLine: "Download the models once. Your Mac transcribes speech and polishes text offline.",
+    localLine:
+      "Your Mac transcribes speech and polishes text offline. Turn off cloud proofreading to keep dictation on your Mac.",
     privacy: "Privacy policy",
   },
   zh: {
@@ -29,7 +30,7 @@ const copy = {
     free: "免费使用",
     freeLine: "无需注册账号或购买订阅，就能开始听写。",
     local: "本地离线",
-    localLine: "下载好模型后，即使没有网络，也能在 Mac 上转写和润色。",
+    localLine: "转写和润色都在 Mac 上完成。关闭云端校对，即可完全离线听写。",
     privacy: "隐私说明",
   },
   ja: {
@@ -45,7 +46,7 @@ const copy = {
     freeLine: "アカウント登録や有料プランへの加入なしで、音声入力を始められます。",
     local: "オフラインで安心",
     localLine:
-      "モデルをダウンロードすれば、文字起こしも文章の整形も Mac 上でオフラインで行えます。",
+      "文字起こしと文章の整形は Mac 上で行います。クラウド校正をオフにすると、オフラインで音声入力できます。",
     privacy: "プライバシーポリシー",
   },
 };
