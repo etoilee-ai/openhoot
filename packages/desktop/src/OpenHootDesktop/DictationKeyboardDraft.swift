@@ -71,6 +71,8 @@ package final class DictationKeyboardDraft {
                 {
                     await Self.restoreSelection(
                         span, sameTarget: sameTarget, read: { field.selectedTextRange() },
+                        modifierHeld: DictationSelectionKeys.modifierHeld,
+                        inputCount: DictationSelectionKeys.editingInputCount,
                         collapse: {
                             DictationSelectionKeys.collapse(pid: pid)
                         })
@@ -105,25 +107,33 @@ package final class DictationKeyboardDraft {
     /// from dispatched keys alone or move a caret after losing its target.
     static func restoreSelection(
         _ span: NSRange, sameTarget: @escaping @MainActor () -> Bool,
-        read: @escaping @MainActor () -> CFRange?, collapse: @escaping @MainActor () -> Bool
+        read: @escaping @MainActor () -> CFRange?, modifierHeld: @escaping @MainActor () -> Bool = { false },
+        inputCount: @escaping @MainActor () -> UInt64 = { 0 }, collapse: @escaping @MainActor () -> Bool
     ) async {
         guard span.length > 0 else { return }
+        let inputs = inputCount()
         await Task { @MainActor in
             let deadline = ContinuousClock.now + .milliseconds(250)
             var seen = false
-            repeat {
-                guard sameTarget(), let actual = read() else { return }
+            while inputCount() == inputs, sameTarget(), let actual = read() {
                 if actual.location == span.location, actual.length == span.length {
-                    guard sameTarget() else { return }
                     seen = true
+                    // A held modifier is not a failed shortcut. Keep checking the
+                    // original selection until release or intervening input.
+                    if modifierHeld() {
+                        try? await Task.sleep(for: .milliseconds(24))
+                        continue
+                    }
+                    guard sameTarget(), inputCount() == inputs else { return }
                     if collapse() { return }
                 } else {
                     // Key delivery can lag behind the posted events. Only wait at the original caret.
                     guard !seen, actual.length == 0, actual.location == span.upperBound else { return }
                 }
-                // A held modifier can block Right. Recheck both identities after yielding.
+                // Bound delivery lag and genuinely unsupported commands only.
+                guard ContinuousClock.now < deadline else { return }
                 try? await Task.sleep(for: .milliseconds(12))
-            } while ContinuousClock.now < deadline
+            }
         }.value
     }
 

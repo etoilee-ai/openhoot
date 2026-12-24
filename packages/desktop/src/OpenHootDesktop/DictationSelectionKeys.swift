@@ -74,9 +74,25 @@ enum DictationSelectionKeys {
 
     private static func available(_ pid: pid_t) -> Bool {
         pid > 0 && !Task.isCancelled && !IsSecureEventInputEnabled() && PasteVerification.frontmost(pid)
-            && CGEventSource.flagsState(.hidSystemState).intersection([
-                .maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn,
-            ]).isEmpty
+            && !modifierHeld()
+    }
+
+    static func modifierHeld() -> Bool {
+        !CGEventSource.flagsState(.hidSystemState).intersection([
+            .maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn,
+        ]).isEmpty
+    }
+
+    /// Ignore modifier changes. Other input invalidates a pending caret restoration
+    /// even if it recreates an identical range between two Accessibility reads.
+    static func editingInputCount() -> UInt64 {
+        let events: [CGEventType] = [
+            .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+        ]
+        return events.reduce(0) {
+            $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1))
+        }
     }
 
     enum Key {

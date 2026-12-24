@@ -127,6 +127,42 @@ struct DictationKeyboardDraftTests {
         #expect(fixture.view.string == text)
     }
 
+    @Test func aLongShiftHoldDoesNotExpireAnOwnedSelection() async {
+        let span = NSRange(location: 5, length: 8)
+        let release = ContinuousClock.now + .milliseconds(320)
+        var attempts = 0
+        await DictationKeyboardDraft.restoreSelection(
+            span, sameTarget: { true }, read: { CFRange(location: 5, length: 8) },
+            modifierHeld: { ContinuousClock.now < release },
+            collapse: {
+                #expect(ContinuousClock.now >= release)
+                attempts += 1
+                return true
+            })
+        #expect(attempts == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func inputOrSelectionChangesDuringShiftCancelRecovery(newInput: Bool) async {
+        var inputs: UInt64 = 0
+        var range = CFRange(location: 3, length: 8)
+        var attempts = 0
+        var held = true
+        await DictationKeyboardDraft.restoreSelection(
+            NSRange(location: 3, length: 8), sameTarget: { true }, read: { range },
+            modifierHeld: {
+                guard held else { return false }
+                held = false
+                if newInput { inputs += 1 } else { range.length = 7 }
+                return true
+            }, inputCount: { inputs },
+            collapse: {
+                attempts += 1
+                return true
+            })
+        #expect(attempts == 0)
+    }
+
     @Test func cleanupDoesNotFollowFocusOrAChangedSelection() async {
         let span = NSRange(location: 3, length: 8)
         var attempts = 0
