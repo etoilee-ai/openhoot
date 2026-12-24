@@ -8,9 +8,32 @@ enum DictationPaste {
         case editor, privatePaste, manualCopy
     }
 
+    enum Replacement: Equatable, Sendable { case sent, stale, unsupported }
+
+    /// Corrections borrow the pasteboard only if every format can be restored.
+    /// Never retarget the paste or leave the correction as a manual clipboard copy.
+    static func replace(
+        _ text: String, board: NSPasteboard = .general, verified: @MainActor () async -> Bool,
+        post: @MainActor () async -> Bool
+    ) async -> Replacement {
+        guard !Task.isCancelled else { return .stale }
+        let previous = board.changeCount
+        let saved = Clipboard.snapshot(from: board)
+        guard saved.complete, let item = TextPasteboard.concealedItem(text) else { return .unsupported }
+        guard !Task.isCancelled, board.changeCount == previous else { return .stale }
+        var ours = board.prepareForNewContents(with: .currentHostOnly)
+        defer {
+            Clipboard.restore(saved.items, to: board, ifUnchangedSince: ours, clearIfEmpty: true, localOnly: true)
+        }
+        guard board.writeObjects([item]) else { return .unsupported }
+        ours = board.changeCount
+        guard await verified(), board.changeCount == ours, !Task.isCancelled else { return .stale }
+        return await post() ? .sent : .unsupported
+    }
+
     /// A browser can dispatch paste to page scripts when no editor has focus.
     /// Native and Electron apps can instead own editors invisible to Accessibility.
-    private static func destination(_ check: PasteVerification, sensitive: Bool) async -> Destination {
+    static func destination(_ check: PasteVerification, sensitive: Bool) async -> Destination {
         for _ in 0..<2 {
             guard let app = NSWorkspace.shared.frontmostApplication else { return .manualCopy }
             let pid = app.processIdentifier
@@ -43,18 +66,21 @@ enum DictationPaste {
         return privacy == .standard ? .editor : .privatePaste
     }
 
-    static func send(_ text: String, board: NSPasteboard, sensitive: Bool) async -> TextInsertion.Outcome {
-        let check = PasteVerification()
+    static func send(
+        _ text: String, board: NSPasteboard, sensitive: Bool, review: PasteVerification? = nil
+    ) async -> TextInsertion.Outcome {
+        let check = review ?? PasteVerification()
         return await send(
             text, board: board, sensitive: sensitive,
             current: { await destination(check, sensitive: sensitive) },
-            post: PasteShortcut.send, confirmed: { await check.confirmed(text) })
+            post: PasteShortcut.send, confirmed: { await check.confirmed(text) }, confirmForReview: review != nil)
     }
 
     static func send(
         _ text: String, board: NSPasteboard, sensitive: Bool,
         current: @MainActor () async -> Destination, post: @MainActor () async -> Bool,
         confirmed: @MainActor () async -> Bool = { false },
+        confirmForReview: Bool = false,
         wait: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         write: (NSPasteboard, NSPasteboardItem) -> Bool = { $0.writeObjects([$1]) }
     ) async -> TextInsertion.Outcome {
@@ -91,10 +117,11 @@ enum DictationPaste {
         // A private start or destination rules out reading back any text.
         let concealed = sensitive || destination != .editor
         guard board.changeCount == ours else { return .unconfirmedPaste(concealed: concealed) }
-        let restore = !concealed && saved.complete ? await confirmed() : false
+        // A partial snapshot still allows verification for review, never clipboard restoration.
+        let verified = !concealed && (saved.complete || confirmForReview) ? await confirmed() : false
         // Verification can take time. Preserve newer copies and never retry the shortcut.
         guard board.changeCount == ours else { return .unconfirmedPaste(concealed: concealed) }
-        if restore {
+        if saved.complete && verified {
             Clipboard.restore(saved.items, to: board, ifUnchangedSince: ours, clearIfEmpty: true, localOnly: true)
         }
         return .pasteSent(concealed: concealed)

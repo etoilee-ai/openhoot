@@ -8,6 +8,177 @@ import Testing
 /// A dictation or task listens in the bottom capsule and reports its outcome there.
 @Suite @MainActor
 struct DictationModelTests {
+    @Test func legacyAstraChoiceNeverSilentlyAddsLuna() throws {
+        let name = "OpenHoot.DictationModelTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(!AppPreferences.mayReviewWithLuna(in: defaults))
+        defaults.set(true, forKey: AppPreferences.astraDictationReviewKey)
+        #expect(!AppPreferences.mayReviewWithLuna(in: defaults))
+        defaults.set(true, forKey: AppPreferences.lunaDictationReviewKey)
+        #expect(AppPreferences.mayReviewWithLuna(in: defaults))
+        defaults.set(false, forKey: AppPreferences.astraDictationReviewKey)
+        #expect(!AppPreferences.mayReviewWithLuna(in: defaults))
+        #expect(defaults.bool(forKey: AppPreferences.lunaDictationReviewKey))
+        defaults.set(true, forKey: AppPreferences.astraDictationReviewKey)
+        defaults.set(false, forKey: AppPreferences.lunaDictationReviewKey)
+        AppPreferences.setProofreading(false, in: defaults)
+        AppPreferences.setProofreading(true, in: defaults)
+        #expect(!AppPreferences.mayReviewWithLuna(in: defaults))
+    }
+
+    @Test func onlyFlaggedFinalDraftsRequestAnEditorForProofreading() {
+        let model = DictationModel()
+        model.begin()
+        model.finishing()
+        var final = DictationTranscript(text: "测试 Codex。", ended: true, id: model.id)
+        func eligible() -> Bool {
+            model.canReview(final, enabled: true, sensitive: false)
+        }
+        #expect(!eligible())
+        final.reviewTranscript = "嗯，测试 Codex。"
+        for score in [Double.nan, -.infinity, -0.1, 1.1, DictationRisk.reviewThreshold.nextDown] {
+            final.reviewRisk = .init(score: score, suspects: [])
+            #expect(!eligible())
+        }
+        final.reviewRisk = .init(score: 0.35, suspects: [], englishTermReview: true)
+        #expect(!eligible())
+        final.reviewRisk = .init(score: 0.35, suspects: [], englishTermReview: true, localWindowEvidence: true)
+        #expect(eligible())
+        final.reviewRisk = .init(
+            score: 0.35, suspects: [.init(startUTF8: 6, endUTF8: 11, risk: 0.8)], englishTermReview: true)
+        #expect(eligible())
+        final.reviewRisk = .init(score: DictationRisk.reviewThreshold, suspects: [])
+        #expect(eligible())
+        for draft in ["", "   ", " 测试 Codex。", "测试 Codex。\n"] {
+            final.text = draft
+            #expect(!eligible())
+        }
+        final.text = "测试 Codex。"
+        final.reviewTranscript = ""
+        #expect(!eligible())
+        final.reviewTranscript = nil
+        #expect(!eligible())
+        #expect(model.takeTextForInsertion(final) == "测试 Codex。")
+        #expect(model.takeTextForInsertion(final) == nil)
+    }
+
+    @Test func aFlaggedKeyboardDraftGoesDirectlyFromFinishingToVerificationAndReview() {
+        let model = DictationModel()
+        model.begin()
+        model.finishing()
+        let id = model.id
+        var final = DictationTranscript(text: "本次输入。", ended: true, id: id)
+        #expect(!model.flaggedInsertion(final))
+        final.reviewRisk = .init(score: 0.9, suspects: [])
+        #expect(model.flaggedInsertion(final))
+        #expect(!model.canReview(final, enabled: true, sensitive: true))
+        #expect(!model.canReview(final, enabled: true, sensitive: false))
+        #expect(model.takeTextForInsertion(final) == final.text)
+        model.waitForReview(id: id)
+        #expect(model.phase == .verifyingReview)
+        model.reviewStatus(.checking, id: id)
+        #expect(model.phase == .reviewing)
+        model.reviewStatus(.previewing, id: id)
+        #expect(model.phase == .hidden)
+        model.begin()
+        model.waitForReview(id: id)
+        #expect(model.phase == .listening)
+    }
+
+    private func insertedDraft(_ model: DictationModel) throws -> String {
+        model.begin()
+        let id = model.id
+        let draft = DictationTranscript(text: "private draft", ended: true, id: id)
+        model.heard(draft)
+        model.finishing()
+        _ = try #require(model.takeTextForInsertion(draft))
+        model.waitForReview(id: id)
+        #expect(model.phase == .verifyingReview && model.caption == nil)
+        #expect(model.liveCaption == nil && !model.owns(draft))
+        return id
+    }
+
+    @Test func skippedDraftsDismissWithoutAnnouncingAReview() throws {
+        var spoken: [String] = []
+        let model = DictationModel(announce: { spoken.append($0) })
+        for status: DictationReviewStatus in [
+            .stale, .interrupted, .newRecording, .failed,
+        ] {
+            let id = try insertedDraft(model)
+            model.reviewStatus(status, id: id)
+            model.reviewStatus(.checking, id: id)
+            #expect(!model.visible && spoken.isEmpty)
+        }
+    }
+
+    @Test(arguments: [DictationReviewStatus.astraUnchanged, .lunaReleased, .filtered])
+    func reviewWithoutSuggestionsClosesImmediatelyAndSilently(_ result: DictationReviewStatus) throws {
+        var spoken: [String] = []
+        let model = DictationModel(announce: { spoken.append($0) })
+        let id = try insertedDraft(model)
+        model.reviewStatus(.checking, id: id)
+        model.reviewStatus(.checking, id: id)
+        #expect(model.visible && model.phase == .reviewing && model.liveCaption == nil)
+        #expect(model.caption?.text(in: .chinese) == "校对中")
+        #expect(model.caption?.text(in: .english) == "Checking")
+        #expect(spoken == [L10n.text("校对中", "Checking")])
+        model.reviewStatus(result, id: id)
+        #expect(model.phase == .hidden && !model.visible)
+        #expect(model.caption == nil && model.spoken == nil)
+        model.reviewStatus(.astraTimedOut, id: id)
+        model.reviewStatus(.previewing, id: id)
+        #expect(!model.visible && spoken == [L10n.text("校对中", "Checking")])
+        model.begin()
+        model.reviewStatus(.interrupted, id: id)
+        model.reviewStatus(.astraTimedOut, id: id)
+        #expect(model.phase == .listening && model.caption == nil)
+    }
+
+    @Test func stripAndCancellationBothRetireTheSpinnerAndIgnoreLateResults() throws {
+        let model = DictationModel()
+        for status: DictationReviewStatus in [.offered, .copyOnly, .stale, .interrupted, .newRecording] {
+            let id = try insertedDraft(model)
+            model.reviewStatus(.checking, id: id)
+            model.reviewStatus(status, id: id)
+            #expect(!model.visible)
+            for late: DictationReviewStatus in [
+                .checking, .applied, .undone, .astraUnchanged, .astraTimedOut, .lunaReleased,
+            ] {
+                model.reviewStatus(late, id: id)
+                #expect(!model.visible)
+            }
+        }
+    }
+
+    @Test func reviewFailuresNeverMaskPasteWarningsOrTheNextRecording() throws {
+        let model = DictationModel()
+        for status: DictationReviewStatus in [
+            .failed, .astraTimedOut, .astraUnavailable, .astraInvalid, .astraFailed, .astraDisconnected,
+            .astraRateLimited, .astraNotSignedIn, .astraRerouted, .astraUnsupported, .astraClient,
+        ] {
+            let id = try insertedDraft(model)
+            model.reviewStatus(.checking, id: id)
+            model.reviewStatus(status, id: id)
+            model.reviewStatus(.lunaReleased, id: id)
+            #expect(model.phase == .reviewFailed && model.spoken == model.caption?.text)
+        }
+        let old = try insertedDraft(model)
+        model.reviewStatus(.checking, id: old)
+        let current = try insertedDraft(model)
+        model.reviewStatus(.newRecording, id: old)
+        model.reviewStatus(.astraUnchanged, id: old)
+        model.reviewStatus(.lunaReleased, id: old)
+        #expect(model.phase == .verifyingReview)
+        model.show(.pasteUnconfirmed)
+        model.reviewStatus(.checking, id: current)
+        #expect(model.phase == .pasteUnconfirmed)
+        model.begin(.task)
+        model.waitForReview(id: model.id)
+        model.reviewStatus(.checking, id: model.id)
+        #expect(model.phase == .listening && model.kind == .task)
+    }
+
     @Test func openHootInputListensAndTurnsQuietOnlyAfterSilence() {
         let model = DictationModel()
         let start = Date(timeIntervalSince1970: 1_000)

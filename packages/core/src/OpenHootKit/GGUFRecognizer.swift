@@ -76,6 +76,30 @@ final class GGUFRecognizer: LocalRecognizer {
 
     deinit { transcribe_session_free(session) }
 
+    func collectDictationRisk(_ enabled: Bool) {
+        _ = openhoot_kit_qwen_set_review(session, enabled)
+    }
+
+    /// Copy the exact byte sequence scored by the decoder before its next call.
+    /// The caller associates it only with a final recognition, never a live preview.
+    func dictationRisk(for text: String) -> LocalRecognitionRisk? {
+        var result = openhoot_kit_review_risk()
+        guard openhoot_kit_qwen_risk(session, &result),
+            (0...1).contains(result.risk), (0...3).contains(result.count),
+            let full = transcribe_full_text(session), let original = String(validatingCString: full),
+            original.trimmingCharacters(in: .whitespacesAndNewlines).utf8.elementsEqual(text.utf8)
+        else { return nil }
+        let spans = [result.spans.0, result.spans.1, result.spans.2].prefix(Int(result.count))
+        var suspects: [LocalRecognitionRisk.Position] = []
+        for span in spans {
+            guard span.begin >= 0, span.end > span.begin, Int(span.end) <= original.utf8.count,
+                (0...1).contains(span.risk)
+            else { return nil }
+            suspects.append(.init(bytes: Int(span.begin)..<Int(span.end), risk: span.risk))
+        }
+        return LocalRecognitionRisk(text: original, score: result.risk, positions: suspects)
+    }
+
     func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel) throws -> String {
         try decode(samples, options: options, wordTimings: false)
     }

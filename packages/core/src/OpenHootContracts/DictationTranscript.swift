@@ -10,10 +10,14 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
     package var ended: Bool
     /// It ended without a complete transcript (the stream failed): nothing should be typed.
     package var failed: Bool
-    /// The raw transcript is complete. Keep it until polish finishes.
+    /// The first transcript is complete. A matching final event will follow.
     package var polishing = false
     /// The original transcript was returned because the chosen polisher could not finish.
     package var polishFailed = false
+    /// Unpolished first-pass words before spacing changes. Only sent to the
+    /// requesting app on a scored final event for local first-pass validation.
+    package var reviewTranscript: String?
+    package var reviewRisk: DictationRisk?
     /// On-device processing times. No sample means the stage did not run or supplied no timing.
     package var recognitionMS: Int?
     package var polishMS: Int?
@@ -33,6 +37,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
 
     private enum Key: String, CodingKey {
         case text, unconfirmed, ended, failed, polishing, polishFailed, recognitionMS, polishMS, id
+        case reviewTranscript, reviewRisk
     }
 
     package init(from decoder: Decoder) throws {
@@ -42,6 +47,8 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         ended = try box.decodeIfPresent(Bool.self, forKey: .ended) ?? false
         polishing = try box.decodeIfPresent(Bool.self, forKey: .polishing) ?? false
         polishFailed = try box.decodeIfPresent(Bool.self, forKey: .polishFailed) ?? false
+        reviewTranscript = try box.decodeIfPresent(String.self, forKey: .reviewTranscript)
+        reviewRisk = try box.decodeIfPresent(DictationRisk.self, forKey: .reviewRisk)
         recognitionMS = try box.decodeIfPresent(Int.self, forKey: .recognitionMS)
         polishMS = try box.decodeIfPresent(Int.self, forKey: .polishMS)
         failed = try box.decodeIfPresent(Bool.self, forKey: .failed) ?? false
@@ -56,8 +63,62 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         if polishing { try box.encode(true, forKey: .polishing) }
         if polishFailed { try box.encode(true, forKey: .polishFailed) }
         if failed { try box.encode(true, forKey: .failed) }
+        if ended && !failed {
+            try box.encodeIfPresent(reviewTranscript, forKey: .reviewTranscript)
+            try box.encodeIfPresent(reviewRisk, forKey: .reviewRisk)
+        }
         try box.encodeIfPresent(recognitionMS, forKey: .recognitionMS)
         try box.encodeIfPresent(polishMS, forKey: .polishMS)
         try box.encodeIfPresent(id, forKey: .id)
+    }
+}
+
+extension DictationTranscript {
+    /// A desktop-only suggestion from the optional Codex review. Neither a
+    /// model response nor a replacement is ever sent back to the helper.
+    package struct AstraReview: Equatable, Sendable {
+        package enum Failure: Error, Equatable, Sendable {
+            case timeout, unavailable, model, invalid, tooLong, unscored
+            case disconnected, rateLimited, rerouted, notSignedIn, unsupported, client
+        }
+        package struct Edit: Equatable, Sendable {
+            package let original: String
+            package let replacement: String
+
+            package init(original: String, replacement: String) {
+                self.original = original
+                self.replacement = replacement
+            }
+        }
+
+        package let edits: [Edit]
+        package let failure: Failure?
+        /// Terminal desktop decision. No Astra edit list has been accepted.
+        package let releasedByLuna: Bool
+        /// Number of pairs before local checks. Nil if no list was received.
+        package let returnedCount: Int?
+
+        package static let lunaRelease = Self()
+
+        private init() {
+            edits = []
+            failure = nil
+            returnedCount = nil
+            releasedByLuna = true
+        }
+
+        package init(edits: [Edit], returnedCount: Int? = nil) {
+            releasedByLuna = false
+            self.edits = edits
+            self.returnedCount = returnedCount ?? edits.count
+            failure = nil
+        }
+
+        package init(failure: Failure, returnedCount: Int? = nil) {
+            releasedByLuna = false
+            edits = []
+            self.failure = failure
+            self.returnedCount = returnedCount
+        }
     }
 }

@@ -16,6 +16,7 @@ enum CaptureKind: Equatable {
 @MainActor
 final class CaptureRun {
     enum Phase: String { case starting, on, stopping, off }
+    enum WordRisk { case none, localOnly, astra }
 
     let owner: UUID
     let captureID = UUID().uuidString.lowercased()
@@ -39,6 +40,9 @@ final class CaptureRun {
     var clientCaptureID: String?
     var polish: PolishDictation?
     var polishing: Task<(text: String, failed: Bool, elapsed: Duration?), Never>?
+    /// Local confidence cannot opt a sensitive capture into the Astra transcript path.
+    var wordRisk: WordRisk = .none
+    var astraReview: Bool { wordRisk == .astra }
     /// The App cancelled this dictation: its audio is transcribed no further and nothing is
     /// polished.
     var discarded = false

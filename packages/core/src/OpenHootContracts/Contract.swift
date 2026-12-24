@@ -675,9 +675,11 @@ package enum AppMessage: Codable, Sendable {
     /// Dictation: what is said becomes text for the App to type, with no task detection or wake.
     /// Wire: `capture.start`, `kind: dictation`, and the App's `id` for
     /// this dictation, which its `dictation` events carry back. `sensitive` (sent only when
-    /// true): it started at a password field or under secure input, so its words reach no file or
-    /// log and are not polished.
-    case dictationStart(id: String?, sensitive: Bool = false, systemAudio: Bool = false)
+    /// true): the field is sensitive or unknown, so its words reach no file or log and are not
+    /// polished. `localRiskOnly` requests on-device confidence without a second transcript.
+    case dictationStart(
+        id: String?, sensitive: Bool = false, systemAudio: Bool = false, astraReview: Bool = false,
+        localRiskOnly: Bool = false)
     case captureStop
     /// Ends a capture the App cancelled: a dictation (Esc, or the second tap that turns it into a
     /// spoken task), whose audio is transcribed no further and nothing is polished, or a spoken task
@@ -730,8 +732,8 @@ package enum AppMessage: Codable, Sendable {
     private enum Key: String, CodingKey {
         case type, id, revision, retry, requestID, executor, path, code, model, tuning,
             days, kind, language, rating,
-            reason, event, answer, capturing, pcm, request, discard, sensitive, systemAudio, card, offset
-        case wakeID, questionID, replyKind
+            reason, event, answer, capturing, pcm, request, discard, sensitive, systemAudio, astraReview, card, offset
+        case wakeID, questionID, replyKind, localRiskOnly
         case pending, approved, alwaysAllow
         case screen, image
     }
@@ -770,7 +772,9 @@ package enum AppMessage: Codable, Sendable {
                     .dictationStart(
                         id: try box.decodeIfPresent(String.self, forKey: .id),
                         sensitive: try box.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false,
-                        systemAudio: try box.decodeIfPresent(Bool.self, forKey: .systemAudio) ?? false)
+                        systemAudio: try box.decodeIfPresent(Bool.self, forKey: .systemAudio) ?? false,
+                        astraReview: try box.decodeIfPresent(Bool.self, forKey: .astraReview) ?? false,
+                        localRiskOnly: try box.decodeIfPresent(Bool.self, forKey: .localRiskOnly) ?? false)
                 default:
                     throw DecodingError.dataCorruptedError(
                         forKey: .kind, in: box, debugDescription: "Unsupported capture kind")
@@ -866,12 +870,14 @@ package enum AppMessage: Codable, Sendable {
             try box.encode("capture.start", forKey: .type)
             try box.encode("task", forKey: .kind)
             try box.encodeIfPresent(id, forKey: .id)
-        case .dictationStart(let id, let sensitive, let systemAudio):
+        case .dictationStart(let id, let sensitive, let systemAudio, let astraReview, let localRiskOnly):
             try box.encode("capture.start", forKey: .type)
             try box.encode("dictation", forKey: .kind)
             try box.encodeIfPresent(id, forKey: .id)
             if sensitive { try box.encode(true, forKey: .sensitive) }
             if systemAudio { try box.encode(true, forKey: .systemAudio) }
+            if astraReview && !sensitive && !systemAudio { try box.encode(true, forKey: .astraReview) }
+            if localRiskOnly && sensitive && !systemAudio && id != nil { try box.encode(true, forKey: .localRiskOnly) }
         case .openHootTaskScreen(let screen, let image):
             try box.encode("capture.screen", forKey: .type)
             try box.encode(screen, forKey: .screen)

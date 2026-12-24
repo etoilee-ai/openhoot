@@ -23,29 +23,26 @@ package struct CaptureOrigin: Sendable, Equatable {
         secure: Bool = IsSecureEventInputEnabled()
     ) -> Self {
         let trusted = AXIsProcessTrusted()
-        return capture(pid: pid, secure: secure) { element, names, timeout in
-            trusted ? element.attributeValues(names, timeout: timeout) : nil
+        return capture(pid: pid, secure: secure) { element, name, timeout in
+            trusted ? TextInsertion.readFocus(element, name, timeout) : nil
         }
     }
 
     @MainActor
     static func capture(
-        pid: pid_t?, secure: Bool, read: @Sendable (AXUIElement, [String], Float) -> [AnyObject]?
+        pid: pid_t?, secure: Bool, read: @Sendable (AXUIElement, String, Float) -> AnyObject?
     ) -> Self {
-        // Keep the original shortcut-time query for Voice Assistant. A missing control
-        // remains unknown even if an editor gains focus during recognition.
+        // Some web views fail a batched window and focus query even with an active
+        // text area. Read only the focus at shortcut time, without a later retry.
         let field = TextInsertion.FocusedField(
             pid: pid, secure: secure,
             initial: { pid in
-                let app = AXUIElementCreateApplication(pid)
-                guard let value = read(app, [kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute], 0.03)?.first,
-                    CFGetTypeID(value) == AXUIElementGetTypeID()
+                guard
+                    let field = TextInsertion.focusedElement(
+                        owner: AXUIElementCreateApplication(pid), pid: pid, timeout: 0.03, read: read)
                 else { return nil }
-                let element = value as! AXUIElement
-                var owner: pid_t = 0
-                guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { return nil }
-                AXUIElementSetMessagingTimeout(element, AppElements.messagingTimeout)
-                return element
+                AXUIElementSetMessagingTimeout(field, AppElements.messagingTimeout)
+                return field
             })
         return Self(
             pid: pid,

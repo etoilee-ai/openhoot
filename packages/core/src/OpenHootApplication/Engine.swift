@@ -120,7 +120,9 @@ package final class CoreEngine {
         pageRepository: any ResultPageRepository,
         runtimeInfo: RuntimeInfo? = nil,
         telemetry: CoreTelemetry = .disabled,
-        dictationFactory: (@MainActor (_ sensitive: Bool, _ systemAudio: Bool) throws -> DictationCapture?)? = nil,
+        dictationFactory: (
+            @MainActor (_ sensitive: Bool, _ systemAudio: Bool) throws -> DictationCapture?
+        )? = nil,
         polishDictation: @escaping PolishDictation = { _ in nil },
         openHootTasksEnabled: Bool = true,
         executorSetup: (any ExecutorSetting)? = nil,

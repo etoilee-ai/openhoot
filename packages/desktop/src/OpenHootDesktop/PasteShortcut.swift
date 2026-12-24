@@ -7,8 +7,29 @@ import Foundation
 enum PasteShortcut {
     static func send() async -> Bool {
         await send(
-            v: currentPasteKey(), shortcuts: .saved(in: .standard),
+            v: currentKey(.paste), shortcuts: .saved(in: .standard),
             post: { $0.post(tap: .cghidEventTap) })
+    }
+
+    /// Send one paste chord to the verified process. Keep the borrowed text
+    /// available for the renderer even if review is cancelled after key-down.
+    static func sendReplacement(to pid: pid_t, tag: Int64) async -> Bool {
+        guard PasteVerification.frontmost(pid),
+            CGEventSource.flagsState(.combinedSessionState).intersection([
+                .maskCommand, .maskControl, .maskAlternate, .maskShift,
+            ]).isEmpty
+        else { return false }
+        let key = currentKey(.paste)
+        guard key != kVK_Return, key != kVK_ANSI_KeypadEnter else { return false }
+        return await send(
+            v: key, shortcuts: .saved(in: .standard),
+            post: {
+                $0.setIntegerValueField(.eventSourceUserData, value: tag)
+                $0.postToPid(pid)
+            },
+            hold: { duration in
+                await Task { try? await Task.sleep(for: duration) }.value
+            })
     }
 
     static func send(
@@ -41,16 +62,23 @@ enum PasteShortcut {
         return true
     }
 
-    private static func currentPasteKey() -> CGKeyCode {
+    enum Command {
+        case copy, paste
+
+        var fallback: CGKeyCode { CGKeyCode(self == .copy ? kVK_ANSI_C : kVK_ANSI_V) }
+        var character: UniChar { UniChar(UInt8(ascii: self == .copy ? "c" : "v")) }
+    }
+
+    static func currentKey(_ command: Command) -> CGKeyCode {
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
             let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
-        else { return CGKeyCode(kVK_ANSI_V) }
+        else { return command.fallback }
         let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue()
-        guard let bytes = CFDataGetBytePtr(data) else { return CGKeyCode(kVK_ANSI_V) }
+        guard let bytes = CFDataGetBytePtr(data) else { return command.fallback }
         let keyboardType = UInt32(LMGetKbdType())
         return withExtendedLifetime((source, data)) {
             UnsafeRawPointer(bytes).withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { layout in
-                pasteKey { code, modifiers in
+                pasteKey(command) { code, modifiers in
                     var state: UInt32 = 0
                     var length = 0
                     var character: UniChar = 0
@@ -64,8 +92,8 @@ enum PasteShortcut {
     }
 
     /// Layouts such as Dvorak and Dvorak-QWERTY ⌘ can differ only while Command is down.
-    static func pasteKey(translate: (CGKeyCode, UInt32) -> UniChar?) -> CGKeyCode {
-        let command = UInt32(cmdKey >> 8)
-        return (0..<128).first { translate($0, command) == UniChar(UInt8(ascii: "v")) } ?? CGKeyCode(kVK_ANSI_V)
+    static func pasteKey(_ command: Command = .paste, translate: (CGKeyCode, UInt32) -> UniChar?) -> CGKeyCode {
+        let flags = UInt32(cmdKey >> 8)
+        return (0..<128).first { translate($0, flags) == command.character } ?? command.fallback
     }
 }

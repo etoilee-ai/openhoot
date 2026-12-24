@@ -9,4 +9,12 @@ package enum InputDiagnostics {
     package static func record(_ stage: String, _ fields: String) {
         log.notice("\(stage, privacy: .public) \(fields, privacy: .public)")
     }
+
+    /// Development-only live events. Pass fixed stage codes, never a destination,
+    /// transcript, clipboard value, audio, length, identifier or score.
+    package static func traceReview(_ code: String) {
+        #if DEBUG
+            log.debug("review-step=\(code, privacy: .public)")
+        #endif
+    }
 }

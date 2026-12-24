@@ -20,6 +20,7 @@ package struct MainSettingsView: View {
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
+    @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading: Bool?
     /// The chosen language; none follows the system, as before the person chooses (owner 2026-12-04).
     @AppStorage(AppPreferences.languageKey) private var chosenLanguage: String?
 
@@ -65,6 +66,12 @@ package struct MainSettingsView: View {
                         .labelsHidden().toggleStyle(MainSwitchStyle())
                         .accessibilityHint(liveTextDescription)
                 }
+                SettingsDivider()
+                ProofreadingSetting(
+                    enabled: Binding(get: { proofreading == true }, set: { AppPreferences.setProofreading($0) }),
+                    connected: model.codexConnected,
+                    supported: speechModels.supportsAstraReview && !dictationSystemAudio,
+                    captureBusy: captureBusy)
             }
             SettingsSection(L10n.text("AI 模型", "AI models")) {
                 SettingsLinkRow(
@@ -265,6 +272,35 @@ struct SettingsBreadcrumb: View {
         }
         .font(.system(size: 13, weight: .medium))
         .padding(.bottom, 8)
+    }
+}
+
+struct ProofreadingSetting: View {
+    @Binding var enabled: Bool
+    let connected: Bool
+    let supported: Bool
+    let captureBusy: Bool
+
+    private var hint: String {
+        if !connected { return L10n.text("连接 ChatGPT（Codex）后可用。", "Connect ChatGPT (Codex) to use proofreading.") }
+        if !supported {
+            return L10n.text(
+                "仅支持麦克风录音和 GPU 加速的 Qwen3-ASR 0.6B（中文或自动）。",
+                "Use microphone input and GPU-accelerated Qwen3-ASR 0.6B in Chinese or Auto mode.")
+        }
+        return L10n.text(
+            "发现疑似错误时，将录音和转写发给您订阅的 AI 校对。",
+            "Send the recording and transcript to your subscribed AI service to check for likely errors.")
+    }
+
+    var body: some View {
+        let title = L10n.text("开启校对", "Enable proofreading")
+        SettingsControlRow(title, description: hint) {
+            Toggle(title, isOn: connected ? $enabled : .constant(false))
+                .labelsHidden().toggleStyle(MainSwitchStyle())
+                .accessibilityHint(hint).accessibilityIdentifier("dictation.proofreading")
+                .disabled(!connected || (!enabled && (captureBusy || !supported)))
+        }
     }
 }
 

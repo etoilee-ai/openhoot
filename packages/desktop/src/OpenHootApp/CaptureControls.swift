@@ -290,6 +290,7 @@ extension AppController {
             captureOrigin = origin ?? .current()
         }
         guard let origin = captureOrigin else { return }
+        cancelAstraReview(newRecording: true)
         stopSystemDictationAudio(deliverTail: false)
         let systemAudio =
             dictation && UserDefaults.standard.bool(forKey: AppPreferences.dictationSystemAudioKey)
@@ -329,11 +330,32 @@ extension AppController {
             // A second press during authorization can turn this capture into a spoken task.
             if dictating {
                 // A later focus change must never relax the original field's privacy.
-                let sensitive = await origin.privacy.requiresPrivateDictation
+                let privacy = await origin.privacy
+                let sensitive = privacy.requiresPrivateDictation
                 guard generation == captureGeneration, dictating else { return }
                 privateDictationID = sensitive ? self.dictation.id : nil
                 dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
-                client.send(.dictationStart(id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio))
+                let supported =
+                    model.codexConnected && microphone.isPhysicalMicrophone
+                    && speechModels.supportsAstraReview
+                let useAstra = AppPreferences.mayReviewWithAstra(
+                    sensitive: sensitive, systemAudio: systemAudio, supported: supported)
+                // Keep unknown fields out of History and polish. Defer review until the draft is verified.
+                if privacy == .unknown, !systemAudio, supported,
+                    UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+                {
+                    keyboardDraft = DictationKeyboardDraft(pid: origin.pid)
+                    if keyboardDraft == nil { InputDiagnostics.traceReview("keyboardUnavailable") }
+                }
+                if useAstra || keyboardDraft != nil {
+                    astraCaptureID = self.dictation.id
+                    astraReview.begin(id: self.dictation.id, deferPreparation: keyboardDraft != nil)
+                }
+                client.send(
+                    .dictationStart(
+                        id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio, astraReview: useAstra,
+                        localRiskOnly: keyboardDraft != nil)
+                )
                 if systemAudio {
                     let audio = SystemDictationAudio(
                         output: { [weak self] packet in
@@ -396,6 +418,7 @@ extension AppController {
         if let systemDictationAudio {
             systemDictationAudio.microphone(frame)
         } else {
+            if dictating, astraCaptureID == dictation.id { astraReview.append(frame.bytes, id: dictation.id) }
             client.sendAudio(frame.bytes)
         }
     }
@@ -430,6 +453,7 @@ extension AppController {
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
         hotkey.captureEnded()
+        if discard || !tellCore { cancelAstraReview() }
         if tellCore, !discard, let systemDictationAudio, !systemDictationAudio.isRecording {
             abandonCapture(
                 tellCore: true,
@@ -455,12 +479,14 @@ extension AppController {
         captureOrigin = nil
         updateIdleReplyInput()
         if tellCore {
+            if !discard, dictating, astraCaptureID == dictation.id { astraReview.seal(id: dictation.id) }
             model.requestedCaptureStop()
             client.send(discard ? .dictationDiscard : .captureStop)
         }
     }
 
     private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
+        cancelAstraReview()
         if dictating {
             dictationAttempt?.finish(.captureFailed)
             dictation.hide()

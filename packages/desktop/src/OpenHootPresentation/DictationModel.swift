@@ -3,6 +3,14 @@ import Observation
 import OpenHootContracts
 import OpenHootInterface
 
+/// Only an ordinary delivery may update this value. Raw values are content-free diagnostic codes.
+package enum DictationReviewStatus: String, Sendable {
+    case failed, filtered, stale, offered, copyOnly, applied, undone, uncertain
+    case unscored, tooLong, astraUnchanged, astraInvalid, astraFailed, astraUnavailable, astraTimedOut
+    case checking, interrupted, newRecording, astraDisconnected, astraRateLimited, astraRerouted, astraNotSignedIn
+    case astraUnsupported, astraClient, previewing, lunaReleased
+}
+
 /// The capsule at the bottom of the screen where speaking shows as a waveform: white for
 /// dictation, flowing blue to purple for a spoken task (owner 2026-12-02).
 /// A card on the island that listens for a reply shows that
@@ -26,6 +34,9 @@ package final class DictationModel {
         /// Dictation stopped and its last words are still being recognised; or a spoken task's
         /// request is said and is being handled.
         case finishing
+        /// Verify the flagged insertion without blocking a new recording.
+        case verifyingReview
+        case reviewing, reviewFailed, polishFailed
         /// Automatic delivery was unavailable. The text is on the clipboard.
         /// Dictation is never refused (owner 2026-12-03).
         case copied
@@ -102,7 +113,23 @@ package final class DictationModel {
             && (phase == .listening || phase == .finishing) && value.id == id
     }
 
-    /// Claim the one final for insertion before yielding to the clipboard or focused App.
+    /// Decide before insertion so ordinary drafts need no review editor or capsule.
+    package func canReview(_ value: DictationTranscript, enabled: Bool, sensitive: Bool) -> Bool {
+        enabled && !sensitive && value.reviewTranscript?.isEmpty == false && flaggedInsertion(value)
+    }
+
+    /// A flagged draft still needs a verified insertion before review.
+    package func flaggedInsertion(_ value: DictationTranscript) -> Bool {
+        guard owns(value), value.ended, !value.failed, value.unconfirmed.isEmpty,
+            value.reviewRisk?.shouldReview == true,
+            let first = value.text.unicodeScalars.first, let last = value.text.unicodeScalars.last
+        else { return false }
+        // The verified insertion must match the final draft byte for byte after trimming.
+        let trimmed = CharacterSet.whitespacesAndNewlines
+        return !trimmed.contains(first) && !trimmed.contains(last)
+    }
+
+    /// Claim the one delivery before yielding to the clipboard or focused app.
     package func takeTextForInsertion(_ value: DictationTranscript) -> String? {
         guard owns(value), value.ended, !value.failed else { return nil }
         let text = value.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -133,6 +160,34 @@ package final class DictationModel {
         phase = .finishing
     }
 
+    /// Both insertion paths keep the capsule visible while the editor verifies the draft.
+    package func waitForReview(id: String) {
+        guard self.id == id, kind == .input, !practice, insertionStarted, phase == .finishing else { return }
+        phase = .verifyingReview
+    }
+
+    /// Follow the controller's actual decision. The same ID also receives later strip
+    /// actions, which must never reopen a capsule or interrupt another recording.
+    package func reviewStatus(_ status: DictationReviewStatus, id: String) {
+        guard self.id == id, kind == .input, !practice else { return }
+        if phase == .verifyingReview {
+            guard status == .checking else { return hide() }
+            phase = .reviewing
+            if let spoken { announce(spoken) }
+            return
+        }
+        guard phase == .reviewing else { return }
+        switch status {
+        case .checking: break
+        case .failed, .astraInvalid, .astraFailed, .astraUnavailable, .astraTimedOut, .astraDisconnected,
+            .astraRateLimited, .astraRerouted, .astraNotSignedIn, .astraUnsupported, .astraClient:
+            show(.reviewFailed)
+        default:
+            // Close silently on release or completion. The strip owns any suggestions.
+            hide()
+        }
+    }
+
     /// A spoken task's request is said: the capsule turns while it is handled, as dictation turns
     /// for its last words (owner 2026-12-05).
     package func handling() {
@@ -148,7 +203,7 @@ package final class DictationModel {
 
     /// Says what happened to the text, then leaves.
     package func show(_ result: Phase) {
-        let enteringPasteWarning = result == .pasteUnconfirmed && phase != result
+        let shouldAnnounce = phase != result && [.pasteUnconfirmed, .reviewFailed, .polishFailed].contains(result)
         phase = result
         hideTimer?.cancel()
         hideTimer = Task { [weak self] in
@@ -157,7 +212,7 @@ package final class DictationModel {
             self?.phase = .hidden
         }
         // VoiceOver focus stays in the editor, so changing the capsule's label alone can go unheard.
-        if enteringPasteWarning, let spoken { announce(spoken) }
+        if shouldAnnounce, let spoken { announce(spoken) }
     }
 
     /// Typed in, nothing heard, cancelled, or a spoken task done listening: the capsule just leaves.
@@ -176,6 +231,9 @@ package final class DictationModel {
     /// A short message tells the user what to check without exposing dictated text.
     package var caption: AppText? {
         switch phase {
+        case .reviewing: AppText("校对中", "Checking")
+        case .reviewFailed: AppText("校对未完成", "Review incomplete")
+        case .polishFailed: AppText("润色未完成，已保留原文", "Polish incomplete. Kept original wording.")
         case .copied: AppText("已复制到剪贴板", "Copied to clipboard")
         case .pasteUnconfirmed: AppText("请检查是否已粘贴", "Check whether the text was pasted")
         case .unheard: AppText("没听到要做的事", "Didn't catch a task")
@@ -192,7 +250,7 @@ package final class DictationModel {
             case .task: L10n.text("正在听你要做的事", "Listening for your request")
             case .input: L10n.text("正在听", "Listening")
             }
-        case .finishing:
+        case .finishing, .verifyingReview:
             switch kind {
             case .task: L10n.text("正在处理", "Working on it")
             case .input: L10n.text("正在整理", "Tidying")
@@ -204,7 +262,8 @@ package final class DictationModel {
             case .task: L10n.text("没能处理", "Couldn't handle it")
             case .input: L10n.text("没能识别，未写入", "Couldn't transcribe. Nothing was typed")
             }
-        case .unheard, .pasteUnconfirmed: caption?.text
+        case .unheard, .pasteUnconfirmed, .reviewing, .reviewFailed, .polishFailed:
+            caption?.text
         }
     }
 }

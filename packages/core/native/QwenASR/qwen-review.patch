@@ -1,0 +1,388 @@
+diff --git a/src/arch/qwen3_asr/qwen3_asr.h b/src/arch/qwen3_asr/qwen3_asr.h
+--- a/src/arch/qwen3_asr/qwen3_asr.h
++++ b/src/arch/qwen3_asr/qwen3_asr.h
+@@ -15,4 +15,5 @@
+ #include "transcribe-model.h"
+ #include "transcribe-session.h"
++#include "review.hpp"
+ #include "transcribe-tokenizer.h"
+ #include "weights.h"
+@@ -129,4 +130,6 @@
+
+     QwenStream stream;
++    bool review_enabled = false;
++    openhoot_review::Snapshot review;
+
+     bool encoder_use_flash = true;
+diff --git a/src/arch/qwen3_asr/decoder.h b/src/arch/qwen3_asr/decoder.h
+--- a/src/arch/qwen3_asr/decoder.h
++++ b/src/arch/qwen3_asr/decoder.h
+@@ -87,5 +87,6 @@
+                                  int                              kv_batch_slot = 0,
+                                  int                              kv_n_batch    = 1,
+-                                 int                              n_past        = 0);
++                                 int                              n_past        = 0,
++                                 ggml_backend_t                   review_backend = nullptr);
+
+ // ---------- Step graph (one token) ----------
+@@ -115,5 +116,6 @@
+                            transcribe::causal_lm::KvCache & kv_cache,
+                            int                              max_n_kv,
+-                           bool                             use_flash);
++                           bool                             use_flash,
++                           ggml_backend_t                   review_backend = nullptr);
+
+ // ---------- Batched prefill graph (B utterances, T tokens each) ----------
+diff --git a/src/arch/qwen3_asr/decoder.cpp b/src/arch/qwen3_asr/decoder.cpp
+--- a/src/arch/qwen3_asr/decoder.cpp
++++ b/src/arch/qwen3_asr/decoder.cpp
+@@ -11,4 +11,5 @@
+
+ #include "decoder.h"
++#include "review_logits.hpp"
+
+ #include "causal_lm/causal_lm.h"
+@@ -72,5 +73,6 @@
+                                  int                              kv_batch_slot,
+                                  int                              kv_n_batch,
+-                                 int                              n_past) {
++                                 int                              n_past,
++                                 ggml_backend_t                   review_backend) {
+     PrefillBuild pb{};
+     pb.T_prompt   = T_prompt;
+@@ -229,5 +231,5 @@
+     transcribe::debug::mark_tensor_for_dump(logits);
+
+-    pb.out = logits;
++    pb.out = openhoot_review::output(ctx, review_backend, logits, true);
+     ggml_set_output(pb.out);
+
+@@ -260,5 +262,6 @@
+                            transcribe::causal_lm::KvCache & kv_cache,
+                            int                              max_n_kv,
+-                           bool                             use_flash) {
++                           bool                             use_flash,
++                           ggml_backend_t                   review_backend) {
+     StepBuild sb{};
+     sb.max_n_kv = max_n_kv;
+@@ -327,7 +330,6 @@
+     ggml_set_name(logits, "step.logits");
+
+-    // argmax on-device → 4-byte readback instead of vocab-sized vector.
+-    // Monotone-invariant: no softmax/log needed.
+-    ggml_tensor * amax = ggml_argmax(ctx, logits);
++    // The optional Metal reduction returns the same ID and four statistics.
++    ggml_tensor * amax = openhoot_review::output(ctx, review_backend, logits, false);
+     ggml_set_name(amax, "step.argmax");
+
+diff --git a/src/arch/qwen3_asr/model.cpp b/src/arch/qwen3_asr/model.cpp
+--- a/src/arch/qwen3_asr/model.cpp
++++ b/src/arch/qwen3_asr/model.cpp
+@@ -8,4 +8,5 @@
+ #include "gguf.h"
+ #include "qwen3_asr.h"
++#include "review_logits.hpp"
+ #include "transcribe-arch.h"
+ #include "transcribe-backend.h"
+@@ -799,4 +800,5 @@
+
+     auto * cc = static_cast<QwenAsrSession *>(session);
++    cc->review = {};
+     auto * cm = static_cast<QwenAsrModel *>(cc->model);
+     if (cm == nullptr || cm->plan.scheduler_list.empty()) {
+@@ -1027,13 +1029,22 @@
+     const bool   dumps_on   = transcribe::debug::enabled();
+     const bool   slice_last = !dumps_on;
++    // Only unseeded, full-attention previews can be reused by stream_finalize.
++    const bool exact_preview = seed.empty() && mel_n_frames <= cm->hparams.enc_n_window_infer;
++    const bool request = cc->review_enabled && (!preview || exact_preview) &&
++                         cm->plan.primary_kind == BackendKind::Metal;
++    auto * review_backend = request ? cm->plan.primary : nullptr;
+     PrefillBuild pb =
+         build_prefill_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, n_query, T_enc - reused_audio,
+-                            n_past ? 0 : prefix_len, suffix_len, cc->decoder_use_flash, slice_last, 0, 1, n_past);
++                            n_past ? 0 : prefix_len, suffix_len, cc->decoder_use_flash, slice_last, 0, 1, n_past, review_backend);
+     if (pb.graph == nullptr || pb.out == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+
+-    // Allocate + compute prefill on the same scheduler.
++    // Never dispatch the extended argmax on the CPU backend.
++    bool collect = request && openhoot_review::is_summary(pb.out);
+     ggml_backend_sched_reset(cc->sched);
++    if (collect) {
++        ggml_backend_sched_set_tensor_backend(cc->sched, pb.out, review_backend);
++    }
+     if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, pb.graph, "qwen3_asr")) {
+         transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+@@ -1089,21 +1100,23 @@
+     const int64_t      t_prefill_logits_start = ggml_time_us();
+     const int          vocab                  = cm->hparams.dec_vocab_size;
+-    std::vector<float> logits(vocab);
+-    ggml_backend_tensor_get(pb.out, logits.data(), 0, logits.size() * sizeof(float));
+-
+-    auto argmax = [&](const std::vector<float> & v) -> int32_t {
+-        int32_t best   = 0;
+-        float   best_v = v[0];
+-        for (int32_t i = 1; i < static_cast<int32_t>(v.size()); ++i) {
+-            if (v[i] > best_v) {
+-                best_v = v[i];
+-                best   = i;
+-            }
+-        }
+-        return best;
+-    };
+-
+     std::vector<int32_t> generated_ids;
+-    int32_t              next_tok = argmax(logits);
++    int32_t next_tok = 0;
++    openhoot_review::Logits review;
++    if (collect) {
++        openhoot_review::Summary first{};
++        ggml_backend_tensor_get(pb.out, &first, 0, sizeof(first));
++        next_tok = first.id;
++        if (next_tok != cm->hparams.eos_token_id) {
++            collect = review.append(cm->tok, first);
++        }
++    } else {
++        // Stock prefill when disabled or unavailable.
++        std::vector<float> logits(vocab);
++        ggml_backend_tensor_get(pb.out, logits.data(), 0, logits.size() * sizeof(float));
++        next_tok = static_cast<int32_t>(std::max_element(logits.begin(), logits.end()) - logits.begin());
++    }
++    if (next_tok < 0 || next_tok >= vocab) {
++        return TRANSCRIBE_ERR_BACKEND;
++    }
+     generated_ids.push_back(next_tok);
+     t_prefill_logits_us = ggml_time_us() - t_prefill_logits_start;
+@@ -1143,9 +1156,13 @@
+     }
+     StepBuild sb = build_step_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, max_n_kv,
+-                                    /*use_flash=*/cc->decoder_use_flash);
++                                    /*use_flash=*/cc->decoder_use_flash, collect ? review_backend : nullptr);
+     if (sb.graph == nullptr || sb.out == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
++    collect = collect && openhoot_review::is_summary(sb.out);
+     ggml_backend_sched_reset(cc->sched);
++    if (collect) {
++        ggml_backend_sched_set_tensor_backend(cc->sched, sb.out, review_backend);
++    }
+     if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, sb.graph, "qwen3_asr")) {
+         transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+@@ -1197,7 +1214,17 @@
+         t_step_comp_us += t_comp1 - t_set1;
+
+-        int32_t argmax_tok = 0;
+-        ggml_backend_tensor_get(sb.out, &argmax_tok, 0, sizeof(int32_t));
+-        next_tok = argmax_tok;
++        if (collect) {
++            openhoot_review::Summary step{};
++            ggml_backend_tensor_get(sb.out, &step, 0, sizeof(step));
++            next_tok = step.id;
++            if (next_tok != eos_id) {
++                collect = review.append(cm->tok, step);
++            }
++        } else {
++            ggml_backend_tensor_get(sb.out, &next_tok, 0, sizeof(next_tok));
++        }
++        if (next_tok < 0 || next_tok >= vocab) {
++            return TRANSCRIBE_ERR_BACKEND;
++        }
+         generated_ids.push_back(next_tok);
+         cur_past += 1;
+@@ -1253,5 +1280,5 @@
+         }
+         cc->stream.exact_samples =
+-            seed.empty() && mel_n_frames <= cm->hparams.enc_n_window_infer && !cc->was_truncated ?
++            exact_preview && !cc->was_truncated ?
+                 static_cast<size_t>(n_samples) :
+                 0;
+@@ -1340,4 +1367,8 @@
+     seg.t1_ms = static_cast<int64_t>(n_samples) * 1000 / static_cast<int64_t>(cm->hparams.fe_sample_rate);
+     cc->segments.push_back(std::move(seg));
++    if (collect && !cc->was_truncated) {
++        review.record(cc->review, cc->full_text, raw_text.size() - transcript_text.size(), generated_ids.size(),
++                      n_samples);
++    }
+
+     // A truncated decode returns OUTPUT_TRUNCATED; the partial transcript above
+@@ -1781,4 +1812,5 @@
+
+     auto * cc = static_cast<QwenAsrSession *>(session);
++    cc->review = {};
+     auto * cm = static_cast<QwenAsrModel *>(cc->model);
+     if (cm == nullptr || cm->plan.scheduler_list.empty()) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -5776,4 +5776,12 @@
+ }
+
++// Qwen's optional one-row token summary uses the first word for the
++// existing argmax and four extra words for probability, gap, entropy and runner-up.
++static int qwen_review_kind(const ggml_tensor * op) {
++    const int kind = op->op_params[0];
++    return (kind == 1 || kind == 2) && ggml_nrows(op->src[0]) == 1 &&
++           op->src[0]->ne[0] > N_ARGMAX_CHUNK && ggml_nelements(op) == 5 ? kind : 0;
++}
++
+ size_t ggml_metal_op_argmax_extra(const ggml_tensor * op) {
+     assert(op->op == GGML_OP_ARGMAX);
+@@ -5791,4 +5799,7 @@
+     }
+
++    if (qwen_review_kind(op)) {
++        return 6 * sizeof(float) * npart;
++    }
+     // partial max + partial argmax for every row
+     return (sizeof(float) + sizeof(int32_t)) * npart * ne01;
+@@ -5818,7 +5829,8 @@
+         /*.npart = */ npart,
+         /*.ne01  = */ ne01,
++        /*.review = */ qwen_review_kind(op),
+     };
+
+-    const size_t smem = 32*(sizeof(float) + sizeof(int32_t));
++    const size_t smem = args.review ? 128 * sizeof(float) : 32*(sizeof(float) + sizeof(int32_t));
+
+     if (npart > 1) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -1458,4 +1458,5 @@
+     int64_t npart;
+     int64_t ne01;
++    int64_t review;
+ } ggml_metal_kargs_argmax;
+
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -59,4 +59,33 @@
+
+     dst_i32[tgpig] = arg_val;
++}
++
++// Reduce the stable softmax denominator and centered moment, plus
++// the highest logit other than the winner, across one threadgroup.
++static inline void qwen_reduce(thread float & z, thread float & moment, thread float & second,
++                               thread int & runner, threadgroup char * shmem, uint lane, uint sg, uint nt) {
++    z = simd_sum(z);
++    moment = simd_sum(moment);
++    const float best = simd_max(second);
++    runner = simd_max(select(-1, runner, second == best));
++    second = best;
++    if (nt > N_SIMDWIDTH) {
++        threadgroup float * scratch = (threadgroup float *) shmem;
++        threadgroup int * idx = (threadgroup int *) shmem + 3*N_SIMDWIDTH;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (lane == 0) {
++            scratch[sg] = z;
++            scratch[N_SIMDWIDTH + sg] = moment;
++            scratch[2*N_SIMDWIDTH + sg] = best;
++            idx[sg] = runner;
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        const bool valid = lane < nt / N_SIMDWIDTH;
++        z = simd_sum(valid ? scratch[lane] : 0.0f);
++        moment = simd_sum(valid ? scratch[N_SIMDWIDTH + lane] : 0.0f);
++        const float v = valid ? scratch[2*N_SIMDWIDTH + lane] : -INFINITY;
++        second = simd_max(v);
++        runner = simd_max(valid && v == second ? idx[lane] : -1);
++    }
+ }
+
+@@ -93,5 +122,7 @@
+     // find the argmax value in the block
+     float max_val = simd_max(lmax);
+-    int32_t arg_val = simd_max(select(-1, larg, lmax == max_val));
++    // The first ID in Qwen's prefill must retain the host's lowest-index tie rule.
++    int32_t arg_val = args.review == 2 ? simd_min(select(0x7fffffff, larg, lmax == max_val && larg >= 0))
++                                       : simd_max(select(-1, larg, lmax == max_val));
+
+     threadgroup   float * shared_maxval = (threadgroup   float *) shmem;
+@@ -117,5 +148,7 @@
+
+         float max_val_reduced   = simd_max(max_val);
+-        int32_t arg_val_reduced = simd_max(select(-1, arg_val, max_val == max_val_reduced));
++        int32_t arg_val_reduced = args.review == 2 ?
++            simd_min(select(0x7fffffff, arg_val, max_val == max_val_reduced && arg_val >= 0)) :
++            simd_max(select(-1, arg_val, max_val == max_val_reduced));
+
+         max_val = max_val_reduced;
+@@ -129,4 +162,27 @@
+         tmp_max[row*npart + part] = max_val;
+         tmp_arg[row*npart + part] = arg_val;
++    }
++    if (args.review) {
++        float z = 0.0f, moment = 0.0f, second = -INFINITY;
++        int runner = -1;
++        for (int i = start + tpitg.x; i < end; i += ntg.x) {
++            const float v = x_row[i];
++            const float delta = v - max_val;
++            const float w = exp(delta);
++            z += w;
++            moment += w * delta;
++            if (i != arg_val && v > second) {
++                second = v;
++                runner = i;
++            }
++        }
++        qwen_reduce(z, moment, second, runner, shmem, tiisg, sgitg, ntg.x);
++        if (tpitg.x == 0) {
++            device float * p = (device float *) tmp + 2*npart + 4*part;
++            p[0] = z;
++            p[1] = moment;
++            p[2] = second;
++            ((device int *) p)[3] = runner;
++        }
+     }
+ }
+@@ -160,5 +216,7 @@
+     // find the argmax value in the block
+     float max_val = simd_max(lmax);
+-    int32_t arg_val = simd_max(select(-1, larg, lmax == max_val));
++    // The first ID in Qwen's prefill must retain the host's lowest-index tie rule.
++    int32_t arg_val = args.review == 2 ? simd_min(select(0x7fffffff, larg, lmax == max_val && larg >= 0))
++                                       : simd_max(select(-1, larg, lmax == max_val));
+
+     threadgroup   float * shared_maxval = (threadgroup   float *) shmem;
+@@ -184,5 +242,7 @@
+
+         float max_val_reduced   = simd_max(max_val);
+-        int32_t arg_val_reduced = simd_max(select(-1, arg_val, max_val == max_val_reduced));
++        int32_t arg_val_reduced = args.review == 2 ?
++            simd_min(select(0x7fffffff, arg_val, max_val == max_val_reduced && arg_val >= 0)) :
++            simd_max(select(-1, arg_val, max_val == max_val_reduced));
+
+         max_val = max_val_reduced;
+@@ -192,4 +252,28 @@
+     if (tpitg.x == 0) {
+         ((device int32_t *) dst)[row] = arg_val;
++    }
++    if (args.review) {
++        float z = 0.0f, moment = 0.0f, second = -INFINITY;
++        int runner = -1;
++        for (int i = tpitg.x; i < npart; i += ntg.x) {
++            device const float * p = (device const float *) tmp + 2*npart + 4*i;
++            const float delta = tmp_max[i] - max_val;
++            const float scale = exp(delta);
++            z += scale * p[0];
++            moment += scale * (p[1] + delta * p[0]);
++            const float v = tmp_arg[i] == arg_val ? p[2] : tmp_max[i];
++            if (v > second) {
++                second = v;
++                runner = tmp_arg[i] == arg_val ? ((device const int *) p)[3] : tmp_arg[i];
++            }
++        }
++        qwen_reduce(z, moment, second, runner, shmem, tiisg, sgitg, ntg.x);
++        if (tpitg.x == 0) {
++            device float * p = (device float *) dst;
++            p[1] = 1.0f / z;
++            p[2] = max_val - second;
++            p[3] = log(z) - moment / z;
++            ((device int *) dst)[4] = runner;
++        }
+     }
+ }

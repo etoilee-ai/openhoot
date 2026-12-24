@@ -481,7 +481,7 @@ private struct Rows: View {
                 Chip(tone: .done, text: L10n.text("已就绪", "Ready"))
                 line(text, fills: fills)
             } else {
-                LaunchSpinner()
+                ProgressArc()
                 line(text, fills: fills).foregroundStyle(Palette.muted)
             }
         }
@@ -496,26 +496,6 @@ private struct Rows: View {
     private func line(_ text: String, fills: Bool) -> some View {
         Text(text).lineLimit(1).truncationMode(.tail).frame(
             maxWidth: fills ? .infinity : nil, alignment: .leading)
-    }
-}
-
-/// The launch's connecting arc: neutral, so it is never read as a running task's yellow ring. It
-/// stands still under Reduce Motion.
-private struct LaunchSpinner: View {
-    @ReduceMotion private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            let period = 0.9
-            let seconds = context.date.timeIntervalSinceReferenceDate
-            let turn = reduceMotion ? 0 : seconds.truncatingRemainder(dividingBy: period) / period
-            Circle()
-                .trim(from: 0, to: 0.7)
-                .stroke(Palette.muted, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees(turn * 360))
-        }
-        .frame(width: 12, height: 12)
-        .accessibilityHidden(true)
     }
 }
 

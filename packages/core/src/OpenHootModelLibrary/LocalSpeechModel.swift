@@ -59,4 +59,13 @@ package struct LocalSpeechModel: Identifiable, Equatable, Sendable {
     package static let polishCatalog = ModelCatalog.load(Data(PackageResources.polish_json))
     private static let defaultIDs = Set(LocalModelGroup.grouping(catalog + polishCatalog).map { $0.preferred.id })
     package var isDefaultVariant: Bool { Self.defaultIDs.contains(id) }
+
+    /// The Qwen configuration validated for first-pass risk scoring.
+    package var supportsAstraReview: Bool {
+        #if arch(arm64)
+            id == "qwen3-asr-0.6b-gguf-q4_k_m" && (language == "zh" || language == "auto")
+        #else
+            false
+        #endif
+    }
 }

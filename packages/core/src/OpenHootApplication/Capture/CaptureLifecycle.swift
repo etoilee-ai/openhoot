@@ -96,7 +96,7 @@ extension CoreEngine {
     /// person's own; dictation only transcribes, for the App to type.
     func startCapture(
         owner: UUID, kind: CaptureKind, clientCaptureID: String? = nil,
-        sensitive: Bool = false, systemAudio: Bool = false
+        sensitive: Bool = false, systemAudio: Bool = false, astraReview: Bool = false, localRiskOnly: Bool = false
     ) {
         guard active?.capturing != true, !closing, clients[owner] != nil else { return }
         if finishing.contains(where: { $0.detector === liveDetector }) {
@@ -109,6 +109,10 @@ extension CoreEngine {
             }
         }
         let run = makeRun(owner: owner, kind: kind, detector: liveDetector)
+        if kind == .dictation, !systemAudio, clientCaptureID != nil {
+            if sensitive && localRiskOnly { run.wordRisk = .localOnly }
+            if !sensitive && astraReview { run.wordRisk = .astra }
+        }
         let stream: any TranscriptionStream
         do {
             if kind == .dictation, let capture = try dictationFactory?(sensitive, systemAudio) {
@@ -147,6 +151,7 @@ extension CoreEngine {
         run.audioChannels = systemAudio ? 2 : 1
         run.clientCaptureID = clientCaptureID
         run.sensitive = kind == .dictation && sensitive
+        if run.wordRisk != .none { stream.requestWordRisk() }
         active = run
         // Listening starts with the capture: the App sounds and shows it as after a call by name.
         if kind == .openHootTask {
@@ -266,10 +271,12 @@ extension CoreEngine {
         // The last run stays visible after it ends. Its captured model only belongs to the recording.
         defer { run.polish = nil }
         var failed = failed
+        var complete = !failed && !run.discarded
         if let stream = run.stream {
             if failed || run.discarded {
                 stream.close()
             } else if let failure = await stream.stop() {
+                complete = false
                 failed = !failure.allowsPartialResult
                 if run === active {
                     captureIssue = failure
@@ -284,6 +291,7 @@ extension CoreEngine {
         journalCapture(
             run, event: "capture-stopped", error: failed ? "Capture failed" : nil)
         let recognitionTime = run.stream?.recognitionTime
+        let reviewStream = run.wordRisk != .none && complete ? run.stream : nil
         run.stream = nil
         finishTranscript(run, publish: true)
         if !failed, run.openHootTask {
@@ -299,37 +307,35 @@ extension CoreEngine {
             if run.discarded {
                 value.text = ""
             } else if !failed {
-                if !run.sensitive, !value.text.isEmpty, let polish = run.polish {
-                    var raw = DictationTranscript(text: DictationText.format(value.text), id: value.id)
+                if !run.sensitive, !value.text.isEmpty, run.astraReview || run.polish != nil {
+                    // Token positions belong to the formatted first pass, even when local
+                    // polish changes the wording or drops a paragraph before insertion.
+                    let recognition = value.text
+                    var raw = DictationTranscript(text: DictationText.format(recognition), id: value.id)
                     raw.polishing = true
                     raw.recognitionMS = value.recognitionMS
-                    broadcast(.dictation(raw))
-                    let assembler = run.detection.assembler
-                    let paragraphs = assembler.hasDictationParagraphs ? assembler.sentences : [Speech(text: value.text)]
-                    let task = Task { await Self.polish(paragraphs, using: polish) }
-                    run.polishing = task
-                    // Keep the complete raw update usable even when a long recording has many turns.
-                    let deadline = Task {
-                        try await Task.sleep(for: .seconds(30))
-                        task.cancel()
+                    if run.astraReview {
+                        clients[run.owner]?(.dictation(raw))
+                    } else {
+                        broadcast(.dictation(raw))
                     }
-                    let result = await task.value
-                    (value.text, value.polishFailed) = (result.text, result.failed)
-                    if !run.discarded, let elapsed = result.elapsed {
-                        value.polishMS = Int(elapsed / .milliseconds(1))
+                    let risk = reviewStream?.wordReviewRisk(for: raw.text)
+                    if let polish = run.polish {
+                        await finishPolish(run, value: &value, polish: polish)
                     }
-                    deadline.cancel()
-                    run.polishing = nil
-                    if run.discarded {
-                        value.text = ""
-                        value.recognitionMS = nil
-                        value.polishFailed = false
+                    // The owner may have discarded this capture while the polisher ran.
+                    if !run.discarded, !value.text.isEmpty, let risk {
+                        value.reviewRisk = risk
+                        if risk.shouldReview { value.reviewTranscript = recognition }
                     }
                 }
                 value.text = DictationText.format(value.text)
+                if run.wordRisk == .localOnly, !value.text.isEmpty {
+                    value.reviewRisk = reviewStream?.wordReviewRisk(for: value.text)
+                }
             }
             guard !closing else { return }
-            broadcast(.dictation(value))
+            deliverDictation(value, for: run)
         }
         if !failed { run.detection.dispatchUnplacedRequest() }
         if !failed, let outcome = run.detection.openHootTaskOutcome {
@@ -348,6 +354,32 @@ extension CoreEngine {
         }
         archiveFinishedTasks()
         publishState()
+    }
+
+    private func finishPolish(
+        _ run: CaptureRun, value: inout DictationTranscript, polish: @escaping PolishDictation
+    ) async {
+        let assembler = run.detection.assembler
+        let paragraphs = assembler.hasDictationParagraphs ? assembler.sentences : [Speech(text: value.text)]
+        let task = Task { await Self.polish(paragraphs, using: polish) }
+        run.polishing = task
+        // Keep the complete raw update usable even when a long recording has many turns.
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(30))
+            task.cancel()
+        }
+        let result = await task.value
+        (value.text, value.polishFailed) = (result.text, result.failed)
+        if !run.discarded, let elapsed = result.elapsed {
+            value.polishMS = Int(elapsed / .milliseconds(1))
+        }
+        deadline.cancel()
+        run.polishing = nil
+        if run.discarded {
+            value.text = ""
+            value.recognitionMS = nil
+            value.polishFailed = false
+        }
     }
 
     /// The source label and paragraph boundaries belong to the recording. Polish only the words
@@ -407,10 +439,19 @@ extension CoreEngine {
             unconfirmed: confirmed.isEmpty ? draft.trimmingCharacters(in: .whitespacesAndNewlines) : draft,
             ended: ended, failed: failed, id: run.clientCaptureID)
     }
+    private func deliverDictation(_ value: DictationTranscript, for run: CaptureRun) {
+        diagnosticVersion &+= 1
+        if run.wordRisk == .localOnly {
+            clients[run.owner]?(.dictation(value))
+        } else {
+            clients.dictation(value, owner: run.owner)
+        }
+    }
+
     func emitTranscript(_ run: CaptureRun) {
         // Dictation shows everything said in its own bar, not the latest sentence on the island.
         if run.kind == .dictation {
-            if run === active, run.capturing { broadcast(.dictation(Self.dictated(run))) }
+            if run === active, run.capturing { deliverDictation(Self.dictated(run), for: run) }
             return
         }
         guard run === active else { return }

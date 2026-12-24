@@ -806,7 +806,7 @@ final class OpenHootTaskCaptureTests: XCTestCase {
             try JSONSerialization.jsonObject(with: dictating) as? [String: String],
             ["type": "capture.start", "kind": "dictation", "id": "d1"])
         guard
-            case .dictationStart("d1", false, false) = try JSONDecoder().decode(
+            case .dictationStart("d1", false, false, false, false) = try JSONDecoder().decode(
                 AppMessage.self, from: dictating)
         else { return XCTFail("Decoded as another message") }
         let secret = try JSONEncoder().encode(AppMessage.dictationStart(id: "d2", sensitive: true))
@@ -814,7 +814,7 @@ final class OpenHootTaskCaptureTests: XCTestCase {
             try JSONSerialization.jsonObject(with: secret) as? NSDictionary,
             ["type": "capture.start", "kind": "dictation", "id": "d2", "sensitive": true])
         guard
-            case .dictationStart("d2", true, false) = try JSONDecoder().decode(
+            case .dictationStart("d2", true, false, false, false) = try JSONDecoder().decode(
                 AppMessage.self, from: secret)
         else { return XCTFail("Lost the sensitive mark") }
         let hold = try JSONEncoder().encode(AppMessage.openHootTaskHold)

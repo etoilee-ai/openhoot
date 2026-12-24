@@ -4,6 +4,7 @@ import OpenHootContracts
 import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
+import OpenHootViews
 
 /// Handles shortcut gestures, dictation and text delivery to the focused App.
 extension AppController {
@@ -149,49 +150,82 @@ extension AppController {
     }
 
     private func dismissDictation() {
+        cancelAstraReview()
         dictationDeadline?.cancel()
         dictationDeadline = nil
         dictation.hide()
         removeEscapeMonitor()
     }
 
+    func cancelAstraReview(newRecording: Bool = false) {
+        guard let id = astraCaptureID else { return }
+        astraCaptureID = nil
+        keyboardDraft = nil
+        astraReview.cancel(id: id)
+        corrections.dismiss(newRecording: newRecording)
+    }
+
     func dictationHeard(_ value: DictationTranscript) {
         // Only the dictation the capsule shows: never one cancelled before, nor in a spoken task.
         guard dictation.owns(value) else { return }
+        dictation.heard(value)
+        guard value.ended || value.polishing else { return }
+        let sensitive = privateDictationID == value.id
+        let cloud =
+            astraCaptureID == dictation.id && !sensitive
+            && UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
         guard value.ended else {
-            dictation.heard(value)
-            if value.polishing { awaitDictationEnd(raw: value) }
+            if cloud, !value.failed, value.unconfirmed.isEmpty {
+                astraReview.stageDraft(value.text, id: dictation.id)
+            }
+            awaitDictationEnd(raw: value)
             return
         }
         dictationDeadline?.cancel()
         dictationDeadline = nil
         removeEscapeMonitor()
-        dictation.heard(value)
         let attempt = dictationAttempt
         func finish(_ outcome: UsageEvent.DictationOutcome) {
             attempt?.finish(
                 outcome, recognitionMS: value.recognitionMS, polishMS: value.polishMS, polishFailed: value.polishFailed)
         }
         if value.failed {
+            cancelAstraReview()
             finish(.recognitionFailed)
             return dictation.show(.failed)
         }
-        if value.polishFailed {
-            model.inform(
-                AppText("润色未完成的段落已保留原文", "Kept the original wording for paragraphs that couldn’t be polished."))
+        let keyboard =
+            astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(value)
+                && UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey) ? keyboardDraft : nil
+        let review = dictation.canReview(value, enabled: cloud, sensitive: sensitive)
+        if astraCaptureID == value.id, keyboardDraft != nil {
+            if keyboard != nil {
+                InputDiagnostics.traceReview("keyboardFlagged")
+            } else {
+                InputDiagnostics.traceReview(value.reviewRisk == nil ? "keyboardUnscored" : "keyboardSkipped")
+            }
         }
-        // Nothing heard: the capsule just leaves.
         guard let text = dictation.takeTextForInsertion(value) else {
+            cancelAstraReview()
             finish(.empty)
             return dictation.hide()
         }
         // Keep the capsule visible until the paste shortcut and clipboard check finish.
-        let id = value.id
+        let id = dictation.id
         let spoken = dictation.speakingTime()
         dictationAttempt = nil
-        let sensitive = privateDictationID == id
+        if !review && keyboard == nil { cancelAstraReview() }
         Task { [weak self] in
-            let outcome = await TextInsertion.insert(text, sensitive: sensitive)
+            if let keyboard {
+                // Disabling review may cancel Astra while the local paste is queued.
+                // Delivery still belongs to this dictation until it ends or changes.
+                guard self?.dictation.id == id, self?.dictation.phase == .finishing else { return }
+                let outcome = await keyboard.insert(text)
+                self?.dictationTyped(
+                    text, outcome, spoken: spoken, id: id, sensitive: true, editor: keyboard.editor, final: value)
+                return
+            }
+            let (outcome, editor) = await TextInsertion.insert(text, sensitive: sensitive, review: review)
             if !sensitive, !outcome.concealed {
                 switch outcome {
                 case .inserted, .pasteSent: finish(.inserted)
@@ -201,30 +235,77 @@ extension AppController {
                 case .copiedPrivately: break
                 }
             }
-            self?.dictationTyped(text, outcome, spoken: spoken, id: id, sensitive: sensitive)
+            self?.dictationTyped(
+                text, outcome, spoken: spoken, id: id, sensitive: sensitive, editor: editor, final: value)
         }
     }
 
     private func dictationTyped(
-        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, id: String?, sensitive: Bool
+        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, id: String, sensitive: Bool,
+        editor: DictationEditor?, final: DictationTranscript
     ) {
         if privateDictationID == id { privateDictationID = nil }
         if outcome.countsAsDelivery, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
         }
         // Private dictations stay out of OpenHoot History.
-        if !outcome.concealed, !sensitive, let id {
-            openHootInputHistory.record(text, id: id)
+        if !outcome.concealed, !sensitive { openHootInputHistory.record(text, id: id) }
+        // A later paste must never attach to a different recording.
+        guard dictation.id == id, dictation.phase == .finishing else {
+            if astraCaptureID == id { cancelAstraReview() }
+            return
         }
-        // A spoken task may have taken the capsule meanwhile.
-        guard dictation.id == id, dictation.phase == .finishing else { return }
         switch outcome {
-        // The words appearing where the person types are the confirmation (owner 2026-12-02).
-        case .inserted, .pasteSent: dictation.hide()
+        case .inserted, .pasteSent:
+            let verifiedPath =
+                sensitive ? keyboardDraft != nil && editor?.usesKeyboardVerification == true : !outcome.concealed
+            if astraCaptureID == id, verifiedPath, let editor {
+                dictation.waitForReview(id: id)
+                return reviewInsertion(text, id: id, editor: editor, final: final)
+            }
+            if final.polishFailed { dictation.show(.polishFailed) } else { dictation.hide() }
         case .unconfirmedPaste: dictation.show(.pasteUnconfirmed)
         case .copied, .copiedPrivately: dictation.show(.copied)
         case .copyFailed: dictation.show(.deliveryFailed)
         }
+        cancelAstraReview()
+    }
+
+    private func reviewInsertion(_ text: String, id: String, editor: DictationEditor, final: DictationTranscript) {
+        corrections.begin(
+            id: id, original: text, editor: editor,
+            astra: { [weak self] in
+                guard let self, self.astraCaptureID == id, self.dictation.id == id, !Task.isCancelled else {
+                    return .init(failure: .unavailable)
+                }
+                return await self.astraReview.finish(
+                    id: id, text: text, risk: final.reviewRisk,
+                    transcript: editor.usesKeyboardVerification ? final.text : final.reviewTranscript)
+            },
+            cancelAstra: { [weak self] in
+                guard let self, self.astraCaptureID == id else { return }
+                self.astraCaptureID = nil
+                self.keyboardDraft = nil
+                self.astraReview.cancel(id: id)
+            },
+            autoReplace: { [weak self] in
+                self?.astraCaptureID == id && self?.dictation.id == id && AppPreferences.autoReplaceAstra()
+            },
+            status: { [weak self] status in
+                self?.dictation.reviewStatus(status, id: id)
+                if editor.usesKeyboardVerification {
+                    InputDiagnostics.traceReview(status.rawValue)
+                    return
+                }
+                guard self?.dictation.id == id, self?.astraCaptureID == id,
+                    status != .checking, status != .interrupted, status != .newRecording
+                else { return }
+                InputDiagnostics.record("review", "result=\(status.rawValue)")
+            },
+            didChange: { [weak self] previous, revised in
+                guard !editor.usesKeyboardVerification else { return }
+                self?.openHootInputHistory.revise(id: id, from: previous, to: revised)
+            })
     }
 
     /// An unreadable file is set aside rather than overwritten; one that can't be set aside is
@@ -271,6 +352,7 @@ extension AppController {
                 return
             }
             self.dictationDeadline = nil
+            self.cancelAstraReview()
             self.removeEscapeMonitor()
             if self.dictation.kind == .input,
                 self.dictation.phase == .listening || self.dictation.phase == .finishing

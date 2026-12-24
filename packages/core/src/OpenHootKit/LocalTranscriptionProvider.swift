@@ -162,13 +162,15 @@ package actor LocalTranscriptionProvider {
     }
 
     package func startDictation(
-        model: LocalSpeechModel, useMetal: Bool, speed: LiveTextSpeed, systemAudio: Bool, fallback: Fallback? = nil
+        model: LocalSpeechModel, useMetal: Bool, speed: LiveTextSpeed, systemAudio: Bool, fallback: Fallback? = nil,
+        scoreWords: Bool = false
     ) async throws -> (id: UUID, model: LocalSpeechModel) {
         let ready = try await verified(.init(model, useGPU: useMetal), fallback: fallback)
         let actual = ready.configuration.model
         let id = try open(ready) { recognizer in
             try DictationTrackTranscriber(
-                model: actual, recognizer: recognizer, speed: speed, systemAudio: systemAudio)
+                model: actual, recognizer: recognizer, speed: speed, systemAudio: systemAudio,
+                scoreWords: scoreWords && useMetal)
         }
         return (id, actual)
     }
@@ -210,9 +212,14 @@ package actor LocalTranscriptionProvider {
     }
 
     package func finish(_ id: UUID) throws -> [LiveSegmentEvent] {
+        try finishWithReview(id).events
+    }
+
+    package func finishWithReview(_ id: UUID) throws -> (events: [LiveSegmentEvent], windows: [LocalRecognitionRisk]?) {
         guard let session = sessions.removeValue(forKey: id)?.transcriber else { throw OpenHootKitError.ended }
         defer { unloadWhenIdle() }
-        return try session.finish()
+        let events = try session.finish()
+        return (events, (session as? DictationTrackTranscriber)?.reviewWindows)
     }
 
     package func cancel(_ id: UUID) {

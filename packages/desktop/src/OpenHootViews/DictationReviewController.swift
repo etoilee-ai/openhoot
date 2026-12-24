@@ -1,0 +1,315 @@
+import AppKit
+import OpenHootContracts
+import OpenHootDesktop
+import OpenHootInterface
+import OpenHootPresentation
+
+/// Only an eligible final insertion reaches this controller. Verify the editor before sharing the draft.
+@MainActor
+package final class DictationReviewController {
+    private var cancelAstra: (@MainActor () -> Void)?
+    private let surface: any DictationReviewSurface
+    private let copy: (String) -> Bool
+    private let previewPause: @MainActor () async -> Void
+    private let waitForExpiry: @MainActor (Duration) async -> Void
+    private var autoReplace: (@MainActor () -> Bool)?
+    private var id: String?
+    private var editor: DictationEditor?
+    private var batch: DictationCorrections?
+    private var lastStatus: DictationReviewStatus?
+    private var onStatus: ((DictationReviewStatus) -> Void)?
+    private var didChange: ((String, String) -> Void)?
+    private var anchor: CGRect?
+    private var targetPID: pid_t?
+    private var highlights: Task<Void, Never>?
+    private var presentation = UUID()
+    private var copyOnly = false
+    private var applied = false
+    private var action: Task<Void, Never>?
+    private var expiry: Task<Void, Never>?
+
+    package convenience init() {
+        self.init(surface: DictationReviewWindow(), copy: { TextPasteboard.copy($0, concealed: true) })
+    }
+
+    init(
+        surface: any DictationReviewSurface, copy: @escaping (String) -> Bool,
+        previewPause: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(520)) },
+        waitForExpiry: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) {
+        self.surface = surface
+        self.copy = copy
+        self.previewPause = previewPause
+        self.waitForExpiry = waitForExpiry
+    }
+
+    package func begin(
+        id: String, original: String, editor: DictationEditor,
+        astra: @escaping @MainActor () async -> DictationTranscript.AstraReview,
+        cancelAstra: (@MainActor () -> Void)? = nil,
+        autoReplace: (@MainActor () -> Bool)? = nil,
+        status: @escaping (DictationReviewStatus) -> Void = { _ in },
+        didChange: @escaping (String, String) -> Void
+    ) {
+        dismiss()
+        self.id = id
+        self.editor = editor
+        self.cancelAstra = cancelAstra
+        self.onStatus = status
+        self.didChange = didChange
+        if autoReplace?() == true { self.autoReplace = autoReplace }
+        // Arm cancellation before any asynchronous readback. Keyboard selection is
+        // unsafe without monitors. Ordinary editors can still offer manual replacement.
+        if editor.usesKeyboardVerification || self.autoReplace != nil {
+            let observing = surface.observeInput { [weak self] in
+                guard self?.id == id else { return }
+                self?.dismiss()
+            }
+            if !observing {
+                if editor.usesKeyboardVerification { return dismiss() }
+                self.autoReplace = nil
+            }
+        }
+        expire(after: .seconds(35), pending: true)
+        action = Task { [weak self] in
+            guard !Task.isCancelled, self?.id == id else { return }
+            let verified = await editor.confirmsDraft(original)
+            guard !Task.isCancelled, self?.id == id else { return }
+            guard verified else {
+                self?.end(.stale)
+                return
+            }
+            // The model request has its own deadline, including for long recordings.
+            self?.expiry?.cancel()
+            self?.update(.checking)
+            guard !Task.isCancelled, self?.id == id else { return }
+            let result = await astra()
+            guard !Task.isCancelled, self?.id == id else { return }
+            self?.receive(result, original: original)
+        }
+    }
+
+    private func receive(_ result: DictationTranscript.AstraReview, original: String) {
+        action = nil
+        if result.releasedByLuna { return end(.lunaReleased) }
+        if let failure = result.failure {
+            let reason: DictationReviewStatus =
+                switch failure {
+                case .timeout: .astraTimedOut
+                case .model: .astraFailed
+                case .invalid: .astraInvalid
+                case .unavailable: .astraUnavailable
+                case .tooLong: .tooLong
+                case .unscored: .unscored
+                case .disconnected: .astraDisconnected
+                case .rateLimited: .astraRateLimited
+                case .rerouted: .astraRerouted
+                case .notSignedIn: .astraNotSignedIn
+                case .unsupported: .astraUnsupported
+                case .client: .astraClient
+                }
+            return end(reason)
+        }
+        guard !result.edits.isEmpty else {
+            return end((result.returnedCount ?? 0) > 0 ? .filtered : .astraUnchanged)
+        }
+        guard let batch = DictationCorrections(original: original, edits: result.edits) else {
+            return end(.astraInvalid)
+        }
+        self.batch = batch
+        locateBatch()
+    }
+
+    private func locateBatch() {
+        guard let id, let editor, let batch else { return }
+        action = Task { [weak self] in
+            let position = await editor.locate(batch.original, batch.revised)
+            guard let self, !Task.isCancelled, self.id == id else { return }
+            self.action = nil
+            guard let position else { return self.end(.stale) }
+            self.anchor = position.anchor
+            self.targetPID = position.targetPID
+            self.copyOnly = !position.canReplace
+            if !self.copyOnly, position.canUndo, self.autoReplace?() == true {
+                self.update(.previewing)
+                return self.show(.preview(batch))
+            }
+            self.autoReplace = nil
+            self.update(self.copyOnly ? .copyOnly : .offered)
+            self.show(.review(batch, copy: self.copyOnly))
+        }
+    }
+
+    private func show(_ content: DictationCorrectionStrip.Content, for duration: Duration = .seconds(15)) {
+        guard let id else { return }
+        let token = UUID()
+        let preview = if case .preview = content { true } else { false }
+        presentation = token
+        highlights?.cancel()
+        expire(after: duration)
+        surface.show(
+            content, at: anchor, targetPID: targetPID,
+            clicked: { [weak self] event in
+                guard !preview, let self, self.presentation == token else { return }
+                self.handle(event)
+            },
+            dismissed: { [weak self] in
+                guard self?.id == id else { return }
+                self?.dismiss()
+            })
+        guard presentation == token, let editor, let batch else { return }
+        // The preview dwell starts after the original marks are on screen. When
+        // geometry is unavailable the strip itself marks the affected words.
+        highlights = Task { [weak self, applied] in
+            guard !Task.isCancelled else { return }
+            let frames = await editor.highlightBounds(
+                applied ? batch.revised : batch.original, batch.wordRanges(applied: applied))
+            guard !Task.isCancelled, let self, self.presentation == token else { return }
+            self.surface.highlight(frames, applied: applied)
+            guard preview else { return }
+            await self.previewPause()
+            guard !Task.isCancelled, self.presentation == token, !self.applied, !self.copyOnly,
+                self.action == nil
+            else { return }
+            self.highlights = nil
+            guard self.autoReplace?() == true else { return self.end(.interrupted) }
+            self.handle(.approve)
+        }
+    }
+
+    private func handle(_ event: DictationCorrectionStrip.Action) {
+        guard action == nil, let id, var batch, let editor else { return }
+        switch event {
+        case .skip(let index):
+            guard !applied else { return }
+            batch.exclude(index)
+            guard !batch.changes.isEmpty else { return dismiss() }
+            self.batch = batch
+            // The remaining web edit may no longer span a line break.
+            if copyOnly {
+                highlights?.cancel()
+                surface.disarm()
+                return locateBatch()
+            }
+            show(.review(batch, copy: copyOnly))
+        case .approve where !applied, .undo where applied:
+            // The deadline limits when the user can act. It must not interrupt
+            // verification or a paste once the action has been accepted.
+            expiry?.cancel()
+            highlights?.cancel()
+            surface.disarm()
+            let undo = applied
+            let before = undo ? batch.revised : batch.original
+            let after = undo ? batch.original : batch.revised
+            let copyRevision = copyOnly && !undo
+            action = Task { [weak self] in
+                guard !Task.isCancelled, self?.id == id else { return }
+                if !undo, let enabled = self?.autoReplace, !enabled() {
+                    self?.end(.interrupted)
+                    return
+                }
+                if copyRevision {
+                    let valid = await editor.locate(before, after) != nil
+                    guard let self, !Task.isCancelled, self.id == id else { return }
+                    guard valid else { return self.end(.stale) }
+                    self.notice(
+                        self.copy(after)
+                            ? L10n.text("已复制修改稿", "Revision copied")
+                            : L10n.text("复制失败", "Copy failed"))
+                    return
+                }
+                let result = await editor.replace(before, after)
+                guard let self, !Task.isCancelled, self.id == id else { return }
+                self.action = nil
+                switch result {
+                case .changed, .changedWithoutEndCaret:
+                    self.didChange?(before, after)
+                    if undo { return self.end(.undone) }
+                    guard result == .changed else { return self.end(.applied) }
+                    self.update(.applied)
+                    self.applied = true
+                    self.autoReplace = nil
+                    self.show(.applied(batch), for: .seconds(5))
+                case .unsupported:
+                    if undo { return self.notice(L10n.text("请在输入框内撤销", "Undo in your editor")) }
+                    self.autoReplace = nil
+                    self.copyOnly = true
+                    self.update(.copyOnly)
+                    self.show(.review(batch, copy: true))
+                case .stale: self.end(.stale)
+                case .uncertain:
+                    self.update(.uncertain)
+                    self.notice(L10n.text("请检查输入框", "Check the text in your editor"))
+                }
+            }
+        default: break
+        }
+    }
+
+    private func notice(_ text: String) {
+        action = nil
+        batch = nil
+        editor = nil
+        show(.notice(text), for: .seconds(2))
+    }
+
+    private func update(_ status: DictationReviewStatus) {
+        lastStatus = status
+        onStatus?(status)
+    }
+
+    private func end(_ status: DictationReviewStatus) {
+        update(status)
+        dismiss()
+    }
+
+    private func expire(after duration: Duration, pending: Bool = false) {
+        expiry?.cancel()
+        expiry = Task { [weak self, waitForExpiry] in
+            await waitForExpiry(duration)
+            guard !Task.isCancelled, let self else { return }
+            if pending, self.editor != nil { self.update(.failed) }
+            self.dismiss()
+        }
+    }
+
+    package func dismiss(newRecording: Bool = false) {
+        guard id != nil else { return }
+        if lastStatus == .previewing {
+            if action != nil { update(.uncertain) } else { update(newRecording ? .newRecording : .interrupted) }
+        }
+        presentation = UUID()
+        highlights?.cancel()
+        highlights = nil
+        targetPID = nil
+        action?.cancel()
+        action = nil
+        if lastStatus == nil || lastStatus == .checking { update(newRecording ? .newRecording : .interrupted) }
+        cancelAstra?()
+        lastStatus = nil
+        onStatus = nil
+        cancelAstra = nil
+        autoReplace = nil
+        expiry?.cancel()
+        expiry = nil
+        id = nil
+        editor = nil
+        batch = nil
+        anchor = nil
+        applied = false
+        copyOnly = false
+        didChange = nil
+        surface.hide()
+    }
+}
+
+@MainActor
+protocol DictationReviewSurface: AnyObject {
+    func observeInput(dismissed: @escaping @MainActor () -> Void) -> Bool
+    func show(
+        _ content: DictationCorrectionStrip.Content, at anchor: CGRect?, targetPID: pid_t?,
+        clicked: @escaping (DictationCorrectionStrip.Action) -> Void, dismissed: @escaping @MainActor () -> Void)
+    func highlight(_ frames: [Int: CGRect], applied: Bool)
+    func disarm()
+    func hide()
+}
