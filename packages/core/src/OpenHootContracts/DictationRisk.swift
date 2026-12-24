@@ -15,6 +15,9 @@ package struct DictationRisk: Codable, Equatable, Sendable {
     }
 
     package let score: Double
+    /// The verified recognizer's operating point. Older helpers and the original
+    /// Chinese and automatic-language profiles omit it.
+    package let threshold: Double?
     package let suspects: [Suspect]
     /// Present only when an English term prompted review below the clip threshold.
     /// Older helpers omit this key and continue to use only the clip score.
@@ -24,9 +27,11 @@ package struct DictationRisk: Codable, Equatable, Sendable {
     package let localWindowEvidence: Bool?
 
     package init(
-        score: Double, suspects: [Suspect], englishTermReview: Bool? = nil, localWindowEvidence: Bool? = nil
+        score: Double, suspects: [Suspect], englishTermReview: Bool? = nil, localWindowEvidence: Bool? = nil,
+        threshold: Double? = nil
     ) {
         self.score = score
+        self.threshold = threshold
         self.suspects = suspects
         self.englishTermReview = englishTermReview
         self.localWindowEvidence = localWindowEvidence
@@ -37,6 +42,7 @@ package struct DictationRisk: Codable, Equatable, Sendable {
 
     package var shouldReview: Bool {
         guard (0...1).contains(score) else { return false }
+        if let threshold { return threshold > 0 && threshold <= 1 && score >= threshold }
         return score >= Self.reviewThreshold
             || (englishTermReview == true && (!suspects.isEmpty || localWindowEvidence == true))
     }

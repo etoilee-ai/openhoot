@@ -62,13 +62,33 @@ package struct LocalSpeechModel: Identifiable, Equatable, Sendable {
 
     package static let qwen06Q4 = "qwen3-asr-0.6b-gguf-q4_k_m"
     package static let qwen17Q4 = "qwen3-asr-1.7b-gguf-q4_k_m"
+    package static let parakeetEnglishQ4 = "parakeet-unified-en-0.6b-gguf-q4_k_m"
 
-    /// Both Q4_K_M models expose token scores from the same first-pass Metal decoder.
-    package var supportsAstraReview: Bool {
+    /// Match the decoder, weights and language used to measure the operating point.
+    package struct ReviewProfile: Sendable, Equatable {
+        package enum Source: Sendable { case qwen, tokenConfidence }
+        package let source: Source
+        /// Nil preserves the original Chinese and automatic-language decision.
+        package let threshold: Double?
+    }
+
+    package var reviewProfile: ReviewProfile? {
         #if arch(arm64)
-            (id == Self.qwen06Q4 || id == Self.qwen17Q4) && (language == "zh" || language == "auto")
+            switch (id, language) {
+            case (Self.qwen06Q4, "zh"), (Self.qwen06Q4, "auto"), (Self.qwen17Q4, "zh"), (Self.qwen17Q4, "auto"):
+                ReviewProfile(source: .qwen, threshold: nil)
+            case (Self.qwen06Q4, "en"):
+                ReviewProfile(source: .qwen, threshold: 0.092)
+            case (Self.qwen17Q4, "en"):
+                ReviewProfile(source: .qwen, threshold: 0.095)
+            case (Self.parakeetEnglishQ4, "en"):
+                ReviewProfile(source: .tokenConfidence, threshold: 0.132)
+            default: nil
+            }
         #else
-            false
+            nil
         #endif
     }
+
+    package var supportsAstraReview: Bool { reviewProfile != nil }
 }
