@@ -42,6 +42,7 @@ package struct HomeSetup: Equatable {
     package let permissions: Item
     package let subscription: Item
     private let taskModelReady: Bool
+    private let checkingSpeech: Bool
     private let dictationPermissionsGranted: Bool
 
     package init(
@@ -51,6 +52,8 @@ package struct HomeSetup: Equatable {
     ) {
         self.model = Self.speech(model, taskModelReady: taskModelReady)
         self.taskModelReady = taskModelReady
+        // A nil percentage is the verification phase, including a fresh check of installed files.
+        checkingSpeech = model == .verificationPending || model == .downloading(nil)
         dictationReady = model == .ready
         dictationPermissionsGranted = missing.isEmpty
         permissions = Self.permissions(missing: missing, screenRecordingMissing: screenRecordingMissing, reopen: reopen)
@@ -61,7 +64,11 @@ package struct HomeSetup: Equatable {
     package var remaining: Int { items.filter { !$0.done }.count }
     package var complete: Bool { remaining == 0 }
     private var checkingSubscription: Bool { subscription.mark == .busy(nil) && subscription.action == nil }
-    package var onlyChecking: Bool { model.done && permissions.done && checkingSubscription }
+    package var onlyChecking: Bool {
+        guard permissions.done, taskModelReady else { return false }
+        if checkingSpeech { return subscription.done || checkingSubscription }
+        return model.done && checkingSubscription
+    }
     package var inputUnset: Bool { !dictationReady || !dictationPermissionsGranted }
     package var taskUnset: Bool {
         !taskModelReady || !permissions.done || (!subscription.done && !checkingSubscription)

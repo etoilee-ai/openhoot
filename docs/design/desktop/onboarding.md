@@ -28,7 +28,9 @@ The app verifies and activates speech before starting optional polish. A failed 
 
 [Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists three items in order. The model row offers direct download, activation or retry alongside the picker. If a permission is revoked after setup, Home offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available. The subscription opens the selection or sign-in dialog. Optional polish and usage sharing never count as missing. Dictation does not require an agent. The Voice Assistant shortcut also checks the selected task model and both agent roles.
 
-The checklist replaces the idle stage while setup is unfinished. A pending agent check alone does not open it. After the last item becomes ready, **Got it** dismisses the checklist. A missing requirement brings it back. An active capture always keeps its stage.
+The checklist replaces the idle stage when a setup item needs attention. Home waits for the first permission reading. Routine speech model verification and subscription checks do not open the checklist, even when both checks run at launch. An active capture always keeps its stage.
+
+When the last outstanding item becomes ready, **Got it** dismisses **All set**. OpenHoot remembers this choice across window closures and app restarts, separately from the three first-launch steps. A missing model, a failed check, a revoked permission or a disconnected subscription still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
 
 Signing back in from Home preserves separate agents for intent detection and execution. Choosing a subscription explicitly sets both roles.
 
