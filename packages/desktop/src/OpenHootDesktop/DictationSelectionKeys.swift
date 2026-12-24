@@ -13,6 +13,42 @@ enum DictationSelectionKeys {
         return press(.extend, shortcuts: .saved(in: .standard), post: { $0.postToPid(pid) })
     }
 
+    /// Extend only over this insertion. Editors differ at grapheme and paragraph boundaries,
+    /// so the caller must compare the copied selection with the draft before replacing it.
+    static func selectDraft(_ text: String, pid: pid_t, sameTarget: () -> Bool) async -> Bool {
+        await selectDraft(
+            text, shortcuts: .saved(in: .standard),
+            active: {
+                available(pid) && !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Escape))
+            },
+            post: { $0.postToPid(pid) }, sameTarget: sameTarget)
+    }
+
+    static func selectDraft(
+        _ text: String, shortcuts: CaptureShortcuts, active: () -> Bool, post: (CGEvent) -> Void,
+        pause: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(1)) },
+        sameTarget: () -> Bool = { true }
+    ) async -> Bool {
+        guard !text.isEmpty else { return false }
+        // Iterate Characters, not UTF-16 offsets. Let the input monitor cancel between small batches
+        // and before the caller can post Copy, even when the final batch is short.
+        var pending = 0
+        for _ in text {
+            guard !Task.isCancelled, active(), pending > 0 || sameTarget(),
+                press(.extendLeft, shortcuts: shortcuts, post: post)
+            else {
+                return false
+            }
+            pending += 1
+            if pending == 8 {
+                await pause()
+                pending = 0
+            }
+        }
+        if pending > 0 { await pause() }
+        return !Task.isCancelled && active() && sameTarget()
+    }
+
     static func collapse(pid: pid_t) -> Bool {
         guard available(pid) else { return false }
         return press(.collapse, shortcuts: .saved(in: .standard), post: { $0.postToPid(pid) })
@@ -37,7 +73,7 @@ enum DictationSelectionKeys {
     }
 
     enum Key {
-        case extend, collapse
+        case extend, extendLeft, collapse
         case copy(CGKeyCode)
     }
 
@@ -48,6 +84,7 @@ enum DictationSelectionKeys {
         switch key {
         case .extend:
             (code, flags, modifiers) = (CGKeyCode(kVK_UpArrow), [.maskShift, .maskCommand], [.shift, .command])
+        case .extendLeft: (code, flags, modifiers) = (CGKeyCode(kVK_LeftArrow), .maskShift, .shift)
         case .collapse: (code, flags, modifiers) = (CGKeyCode(kVK_RightArrow), [], [])
         case .copy(let mapped): (code, flags, modifiers) = (mapped, .maskCommand, .command)
         }

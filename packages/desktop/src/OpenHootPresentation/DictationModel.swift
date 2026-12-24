@@ -118,7 +118,7 @@ package final class DictationModel {
         enabled && !sensitive && value.reviewTranscript?.isEmpty == false && flaggedInsertion(value)
     }
 
-    /// A flagged draft still needs a verified insertion before review.
+    /// Each review path requires a complete and scored draft.
     package func flaggedInsertion(_ value: DictationTranscript) -> Bool {
         guard owns(value), value.ended, !value.failed, value.unconfirmed.isEmpty,
             value.reviewRisk?.shouldReview == true,

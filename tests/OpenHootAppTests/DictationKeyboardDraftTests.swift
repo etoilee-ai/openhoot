@@ -25,8 +25,16 @@ struct DictationKeyboardDraftTests {
             board.setString("clipboard sentinel", forType: .string)
         }
 
-        func makeDraft() -> DictationKeyboardDraft {
-            DictationKeyboardDraft(
+        func makeDraft(own: Bool = false) -> DictationKeyboardDraft {
+            var selectDraft: (@MainActor (String) async -> Bool)?
+            if own {
+                selectDraft = { text in
+                    self.selects += 1
+                    for _ in text { self.view.moveLeftAndModifySelection(nil) }
+                    return true
+                }
+            }
+            return DictationKeyboardDraft(
                 pid: 1, board: board,
                 commands: .init(
                     permitsPaste: {
@@ -65,8 +73,63 @@ struct DictationKeyboardDraftTests {
                             self.view.insertText(value, replacementRange: self.view.selectedRange())
                         }
                         return true
-                    }))
+                    }, selectDraft: selectDraft))
         }
+    }
+
+    @Test func oneRangeCoversTheDraftOnlyAndUsesUTF16() {
+        let sample = "甲🙂\n\n乙"
+        let span = DictationKeyboardDraft.selection(for: sample, endingAt: .init(location: 13, length: 0))
+        #expect(span == NSRange(location: 7, length: 6))
+        for location in [0, -1, 5, NSNotFound] {
+            #expect(
+                DictationKeyboardDraft.selection(for: sample, endingAt: .init(location: location, length: 0)) == nil)
+        }
+        #expect(DictationKeyboardDraft.selection(for: sample, endingAt: .init(location: 12, length: 1)) == nil)
+    }
+
+    @Test func ordinaryPasteNeverSelectsUntilAnEditAndPreservesBothSidesOnUndo() async throws {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let prefix = "已有草稿 🗂️\n\n"
+        let suffix = "保留后面的文字"
+        let text =
+            String(repeating: "刚刚提到的这个中文长句，", count: 12)
+            + "先看 Runecast。\n\n再看看 Open Hoot 的设置。"
+        let corrected = text.replacingOccurrences(of: "Runecast", with: "Raycast")
+            .replacingOccurrences(of: "Open Hoot", with: "OpenHoot")
+        fixture.view.string = prefix + suffix
+        fixture.view.setSelectedRange(NSRange(location: prefix.utf16.count, length: 0))
+        fixture.view.insertText(text, replacementRange: fixture.view.selectedRange())
+        let draft = fixture.makeDraft(own: true)
+        let receipt = draft.afterPaste(text, preferred: nil, allowed: { true })
+        let editor = try #require(receipt)
+        #expect(editor.reviewOwnDraft?() == true)
+        #expect(await editor.locate(text, corrected)?.canUndo == true)
+        #expect(fixture.selects == 0 && fixture.copies == 0 && fixture.pastes == 0)
+        #expect(await editor.replace(text, corrected) == .changed)
+        #expect(fixture.view.string == prefix + corrected + suffix)
+        #expect(await editor.replace(corrected, text) == .changed)
+        #expect(fixture.view.string == prefix + text + suffix)
+        #expect(fixture.view.selectedRange() == NSRange(location: (prefix + text).utf16.count, length: 0))
+        #expect(fixture.pastes == 2 && fixture.board.string(forType: .string) == "clipboard sentinel")
+    }
+
+    @Test func aDifferentSelectionOrRevokedScopeCanNeverAuthorizeAnEdit() async throws {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft(own: true)
+        let text = "试一下 Runecast。"
+        #expect(draft.afterPaste(text, preferred: nil, allowed: { false }) == nil)
+        let receipt = draft.afterPaste(text, preferred: nil, allowed: { fixture.permitsPaste })
+        let editor = try #require(receipt)
+        fixture.view.string = text + "后加的字"
+        fixture.view.setSelectedRange(NSRange(location: fixture.view.string.utf16.count, length: 0))
+        #expect(await editor.replace(text, "试一下 Raycast。") == .stale)
+        #expect(fixture.pastes == 0 && fixture.view.string == text + "后加的字")
+        fixture.permitsPaste = false
+        #expect(editor.reviewOwnDraft?() == false)
+        #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
     }
 
     @Test func correctAndUndoInALongChineseDraft() async {

@@ -245,6 +245,56 @@ struct DictationPasteTests {
         }
     }
 
+    @Test func keyboardFallbackRejectsAnIgnoredPasteEvenWhenTheSameWordsAlreadyPrecedeTheCaret() {
+        let original = CFRange(location: 12, length: 0)
+        for cursor in [
+            original, CFRange(location: 11, length: 0), CFRange(location: 17, length: 0),
+            CFRange(location: 16, length: 1),
+        ] {
+            let allowed = PasteVerification.permitsKeyboardEdit("你好🌱", replacing: original, cursor: cursor) { _ in
+                Issue.record("Never read pre-existing text around a misplaced caret")
+                return "你好🌱"
+            }
+            #expect(!allowed)
+        }
+    }
+
+    @Test func keyboardFallbackChecksOnlyTheExpectedInsertionWhenAXCanReadIt() {
+        for actual in [nil, "你好🌱", "他好🌱", "你好🌳"] {
+            var reads = 0
+            let allowed = PasteVerification.permitsKeyboardEdit(
+                "你好🌱", replacing: CFRange(location: 8, length: 2), cursor: CFRange(location: 12, length: 0)
+            ) { range in
+                reads += 1
+                #expect(range.location == 8)
+                #expect(range.length == 4)
+                return actual
+            }
+            #expect(reads == 1)
+            #expect(allowed == (actual == nil || actual == "你好🌱"))
+        }
+    }
+
+    @Test func missingAXRangesAndParagraphOffsetsStillAllowAnExactKeyboardCheck() {
+        let start = CFRange(location: 8, length: 0)
+        let cases: [(CFRange?, CFRange?)] = [
+            (nil, start), (start, nil), (start, CFRange(location: 10, length: 0)),
+            (start, CFRange(location: 12, length: 0)),
+        ]
+        for (selection, cursor) in cases {
+            let allowed = PasteVerification.permitsKeyboardEdit("甲\n乙", replacing: selection, cursor: cursor) { _ in
+                Issue.record("Never guess a read range across paragraphs")
+                return nil
+            }
+            #expect(allowed)
+        }
+        for actual in ["甲\u{2029}乙", "甲\n丙"] {
+            let allowed = PasteVerification.permitsKeyboardEdit(
+                "甲\n乙", replacing: start, cursor: CFRange(location: 11, length: 0), read: { _ in actual })
+            #expect(allowed == (actual == "甲\u{2029}乙"))
+        }
+    }
+
     @Test(arguments: [true, false])
     func aNewerCopyDuringVerificationAlwaysWins(accepted: Bool) async {
         let board = NSPasteboard.withUniqueName()

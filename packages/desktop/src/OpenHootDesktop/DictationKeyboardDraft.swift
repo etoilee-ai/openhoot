@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import OpenHootInterface
 
 /// A window can accept paste without publishing an accessible text range.
 /// The window identifies the destination. Each edit also needs fresh proof of the text.
@@ -12,6 +13,7 @@ package final class DictationKeyboardDraft {
         let collapse: @MainActor () -> Bool
         let copy: @MainActor () -> Bool
         let paste: @MainActor () async -> Bool
+        var selectDraft: (@MainActor (String) async -> Bool)?
     }
 
     private let pid: pid_t
@@ -20,21 +22,51 @@ package final class DictationKeyboardDraft {
     private var current: String?
     private var initialPaste: (generation: Int, previous: Clipboard.Items)?
     private var confirmed = false
+    private var preferred: DictationEditor?
+    private var pasteCheck: PasteVerification?
+    private var allowed: @MainActor () -> Bool = { true }
+    private var usePreferred = false
+    private var reviewsOwnDraft: Bool { commands.selectDraft != nil }
 
-    package convenience init?(pid: pid_t?) {
-        guard let pid, let window = Self.target(pid) else { return nil }
+    package convenience init?(pid: pid_t?, reviewOwnDraft: Bool = false) {
+        guard let pid, pid != getpid(), let origin = Self.target(pid, allowUnknown: reviewOwnDraft) else { return nil }
+        let sameTarget: @MainActor () -> Bool = {
+            guard let target = Self.target(pid, allowUnknown: reviewOwnDraft),
+                CFEqual(origin.window, target.window)
+            else { return false }
+            return !reviewOwnDraft || origin.field == target.field
+        }
+        var selectDraft: (@MainActor (String) async -> Bool)?
+        if reviewOwnDraft {
+            selectDraft = { text in
+                // A writable range avoids long key sequences even when the editor
+                // cannot expose the text itself. Copy must still match before paste.
+                let caret = origin.field?.selectedTextRange()
+                if let caret, caret.length != 0 { return false }
+                if let field = origin.field, field.isAttributeSettable(kAXSelectedTextRangeAttribute),
+                    let caret, let span = Self.selection(for: text, endingAt: caret)
+                {
+                    guard sameTarget(), field.select(span) else { return false }
+                    for _ in 0..<6 {
+                        guard sameTarget(), let current = field.selectedTextRange() else { return false }
+                        if current.location == span.location, current.length == span.length { return true }
+                        guard current.location == caret.location, current.length == 0 else { return false }
+                        try? await Task.sleep(for: .milliseconds(8))
+                    }
+                    return false
+                }
+                return await DictationSelectionKeys.selectDraft(text, pid: pid, sameTarget: sameTarget)
+            }
+        }
         self.init(
             pid: pid, board: .general,
             commands: Commands(
                 permitsPaste: { await DictationPaste.destination(PasteVerification(), sensitive: true) != .manualCopy },
-                active: {
-                    guard let target = Self.target(pid) else { return false }
-                    return CFEqual(window, target)
-                },
+                active: sameTarget,
                 select: { DictationSelectionKeys.selectToStart(pid: pid) },
                 collapse: { DictationSelectionKeys.collapse(pid: pid) },
                 copy: { DictationSelectionKeys.copy(pid: pid) },
-                paste: { await DictationSelectionKeys.paste(pid: pid) }))
+                paste: { await DictationSelectionKeys.paste(pid: pid) }, selectDraft: selectDraft))
     }
 
     init(pid: pid_t, board: NSPasteboard, commands: Commands) {
@@ -43,18 +75,26 @@ package final class DictationKeyboardDraft {
         self.commands = commands
     }
 
-    private static func target(_ pid: pid_t) -> AXUIElement? {
+    static func selection(for text: String, endingAt caret: CFRange) -> NSRange? {
+        let length = text.utf16.count
+        guard length > 0, caret.length == 0, caret.location >= length, caret.location < NSNotFound else { return nil }
+        return NSRange(location: caret.location - length, length: length)
+    }
+
+    private static func target(_ pid: pid_t, allowUnknown: Bool) -> (window: AXUIElement, field: AXUIElement?)? {
         guard pid > 0, !Task.isCancelled, !IsSecureEventInputEnabled(), AXIsProcessTrusted(),
             PasteVerification.frontmost(pid)
         else { return nil }
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, 0.06)
         var element: CFTypeRef?
+        var field: AXUIElement?
         let focus = AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &element)
         if focus == .success {
-            guard let element, CFGetTypeID(element) == AXUIElementGetTypeID(),
-                TextInsertion.inspect((element as! AXUIElement)).privacy == .standard
-            else { return nil }
+            guard let element, CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+            field = (element as! AXUIElement)
+            let privacy = TextInsertion.inspect(field).privacy
+            guard privacy == .standard || (allowUnknown && privacy == .unknown) else { return nil }
         } else if focus != .noValue && focus != .attributeUnsupported {
             return nil
         }
@@ -62,13 +102,15 @@ package final class DictationKeyboardDraft {
             let element, CFGetTypeID(element) == AXUIElementGetTypeID()
         else { return nil }
         let window = element as! AXUIElement
-        guard let attributes = window.attributeValues([kAXSubroleAttribute, kAXMinimizedAttribute], timeout: 0.06),
-            attributes[0] as? String == kAXStandardWindowSubrole, attributes[1] as? Bool == false
-        else { return nil }
-        return window
+        if !allowUnknown {
+            guard let attributes = window.attributeValues([kAXSubroleAttribute, kAXMinimizedAttribute], timeout: 0.06),
+                attributes[0] as? String == kAXStandardWindowSubrole, attributes[1] as? Bool == false
+            else { return nil }
+        }
+        return (window, field)
     }
 
-    private var active: Bool { !Task.isCancelled && commands.active() }
+    private var active: Bool { !Task.isCancelled && allowed() && commands.active() }
 
     /// A dispatched shortcut can be ignored. Keep the draft available for a
     /// private manual paste until the controller can verify delivery.
@@ -98,16 +140,49 @@ package final class DictationKeyboardDraft {
         return .pasteSent(concealed: true)
     }
 
+    /// Adopt one ordinary paste without selecting, copying or presuming it succeeded.
+    /// A verified editor keeps its inline highlights and native replacement method.
+    func afterPaste(
+        _ text: String, preferred: DictationEditor?, check: PasteVerification? = nil,
+        allowed: @escaping @MainActor () -> Bool = { AppPreferences.mayReviewOwnDraft() }
+    ) -> DictationEditor? {
+        guard reviewsOwnDraft, current == nil, !text.isEmpty, allowed(), active else { return nil }
+        current = text
+        self.preferred = preferred
+        self.pasteCheck = check
+        self.allowed = allowed
+        var result = editor
+        result.reviewOwnDraft = { [self] in active }
+        if let preferred { result.highlightBounds = preferred.highlightBounds }
+        return result
+    }
+
     package var editor: DictationEditor {
         DictationEditor(
-            locate: { [self] before, _ in
-                guard confirmed, matches(before), active else { return nil }
-                return .init(anchor: nil, canReplace: true, targetPID: pid, canUndo: true)
+            locate: { [self] before, after in
+                guard confirmed || reviewsOwnDraft, matches(before), active else { return nil }
+                var anchor: CGRect?
+                if let preferred {
+                    // A stale verified range must not be retried with keyboard commands.
+                    guard let placement = await preferred.locate(before, after), active else { return nil }
+                    usePreferred = placement.canReplace && placement.canUndo
+                    if usePreferred { return placement }
+                    anchor = placement.anchor
+                }
+                return .init(anchor: anchor, canReplace: true, targetPID: pid, canUndo: true)
             },
             replace: { [self] before, after in
-                guard confirmed, matches(before), !after.isEmpty, !matches(after) else { return .stale }
+                if usePreferred, let preferred {
+                    guard active else { return .stale }
+                    return await preferred.replace(before, after)
+                }
+                guard confirmed || reviewsOwnDraft, matches(before), !after.isEmpty, !matches(after) else {
+                    return .stale
+                }
                 confirmed = false
-                guard await verify(before, leaveSelected: true) else { return .stale }
+                guard await pasteCheck?.permitsKeyboardEdit(before) != false,
+                    await verify(before, leaveSelected: true)
+                else { return .stale }
                 guard await paste(after) == .sent else {
                     if active { _ = commands.collapse() }
                     return .stale
@@ -170,7 +245,9 @@ package final class DictationKeyboardDraft {
         let before = board.changeCount
         if let initialPaste, before != initialPaste.generation { return false }
         let saved = Clipboard.snapshot(from: board)
-        guard saved.complete, board.changeCount == before, active, commands.select() else {
+        guard saved.complete, board.changeCount == before, active else { return false }
+        let selectedDraft = if let select = commands.selectDraft { await select(expected) } else { commands.select() }
+        guard selectedDraft else {
             InputDiagnostics.traceReview("selectionUnavailable")
             return false
         }

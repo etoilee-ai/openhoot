@@ -57,6 +57,43 @@ actor PasteVerification {
         return pasteVerified
     }
 
+    /// A failed AX read is inconclusive. A paste that left a known caret in place
+    /// must never allow a matching suffix of an older draft to be overwritten.
+    /// The keyboard path still checks its original window and the copied selection.
+    func permitsKeyboardEdit(_ text: String) async -> Bool {
+        guard !Task.isCancelled, !text.isEmpty, AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return false }
+        // No range is captured for unidentified fields, including AXWebArea.
+        guard let (pid, field, selection) = original else { return true }
+        guard await Self.frontmost(pid), sameEditor(),
+            Self.permitsKeyboardEdit(
+                text, replacing: selection, cursor: field.selectedTextRange(),
+                read: { range in
+                    guard !Task.isCancelled, !IsSecureEventInputEnabled() else { return nil }
+                    return field.string(in: range)
+                }), sameEditor(), await Self.frontmost(pid)
+        else { return false }
+        return !Task.isCancelled
+    }
+
+    static func permitsKeyboardEdit(
+        _ text: String, replacing selection: CFRange?, cursor: CFRange?, read: (CFRange) -> String?
+    ) -> Bool {
+        guard let cursor, cursor.location >= 0, cursor.location != NSNotFound else { return true }
+        guard cursor.length == 0 else { return false }
+        guard let start = selection?.location, start >= 0, start != NSNotFound else { return true }
+        guard cursor.location > start else { return false }
+        let distance = cursor.location - start
+        if distance != text.utf16.count {
+            // Paragraph separators may be omitted or exposed as CRLF. Never
+            // expand the read to guess where this insertion ends.
+            let breaks = text.filter(\.isNewline)
+            let minimum = text.utf16.count - breaks.utf16.count
+            return (minimum...minimum + 2 * breaks.count).contains(distance)
+        }
+        guard let actual = read(CFRange(location: start, length: distance)) else { return true }
+        return actual == text || actual.filter { !$0.isNewline } == text.filter { !$0.isNewline }
+    }
+
     @MainActor
     static func frontmost(_ pid: pid_t) -> Bool {
         NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()

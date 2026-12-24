@@ -105,16 +105,16 @@ Proofreading requires Apple silicon, GPU acceleration and a Codex sign-in with a
 
 For regular text fields, Codex can prepare empty sessions with OpenAI while you speak. This step sends no audio or text. OpenHoot checks recognition confidence on your Mac. A high error risk or an uncertain English term in mixed Chinese and English can trigger proofreading.
 
-After OpenHoot verifies the inserted draft, Codex can send two requests to OpenAI in parallel. Each can use subscription credits.
+By default, OpenHoot verifies the inserted draft first. With [the wider scope](#proofreading-without-readback), posting the paste can be enough to start review. Codex can send two requests to OpenAI in parallel. Each can use subscription credits.
 
-- **Astra** checks **the full microphone recording and the inserted draft**. The draft includes local polish when it succeeds. Otherwise it contains the first transcript.
-- **Luna** compares **the first transcript and the inserted draft** without audio. The first transcript can include words that local polish removed.
+- **Astra** checks **the full microphone recording and OpenHoot’s final draft**. The draft includes local polish when it succeeds. Otherwise it contains the first transcript.
+- **Luna** compares **the first transcript and OpenHoot’s final draft** without audio. The first transcript can include words that local polish removed.
 
 Neither request includes custom polish instructions, surrounding editor text or personal dictionaries. Words already in the submitted text are included. Only dictate content you are willing to share. Turning off proofreading stops future requests to both models. It cannot recall data already sent.
 
-Astra skips system audio, secure input, incomplete or unscored recognition and drafts that OpenHoot cannot verify. For eligible dictation, recognition confidence determines whether to review. Recording duration does not change that decision. OpenHoot sends the entire recording in a single Astra request. Long requests can take more time, use more credits or exceed a provider limit. If local polish fails, a complete scored recognition can still be reviewed. A review failure or timeout leaves the inserted text in place. OpenHoot asks for all clear word corrections, with no fixed edit count. Astra can miss errors or make mistakes. It is instructed to preserve local cleanup, including removed fillers. No suggested words are automatically saved to a dictionary.
+Astra skips system audio, detected secure input and incomplete or unscored recognition. For eligible dictation, recognition confidence determines whether to review. Recording duration does not change that decision. OpenHoot sends the entire recording in a single Astra request. Long requests can take more time, use more credits or exceed a provider limit. If local polish fails, a complete scored recognition can still be reviewed. A review failure or timeout leaves the inserted text in place. OpenHoot asks for all clear word corrections, with no fixed edit count. Astra can miss errors or make mistakes. It is instructed to preserve local cleanup, including removed fillers. No suggested words are automatically saved to a dictionary.
 
-The bottom capsule shows **Checking** only when the draft qualifies and OpenHoot verifies the insertion. A skipped check has no review message. If Luna finishes first and finds no reason to wait, OpenHoot ends the check and ignores any later Astra suggestions. Otherwise, Astra review proceeds as usual, even if Luna is unavailable. Cancelling an in-flight request may leave work running at the provider and does not guarantee a refund.
+The bottom capsule shows **Checking** only when an eligible check starts. A skipped check has no review message. If Luna finishes first and finds no reason to wait, OpenHoot ends the check and ignores any later Astra suggestions. Otherwise, Astra review proceeds as usual, even if Luna is unavailable. Cancelling an in-flight request may leave work running at the provider and does not guarantee a refund.
 
 The **Checking** capsule closes immediately when Luna ends the check early, Astra suggests no changes or OpenHoot filters out all suggestions. The draft stays as written and may still contain mistakes. You decide when to send it. If the review fails, **Review incomplete** appears. Suggestions open beside the editor and the capsule closes. You can start a new recording while a check is running. Review feedback stays off the island.
 
@@ -128,9 +128,17 @@ When corrections span paragraphs in a supported web editor, OpenHoot selects the
 
 If OpenHoot can identify an ordinary field but cannot verify a replacement, **Copy revision** copies the revised dictation for manual use. An ambiguous edit shows **Check the text in your editor**. Inspect the result before trying another change.
 
+#### Proofreading without readback
+
+Some editors accept paste but cannot reliably report what appeared. To include them, open **Settings → Capture → Proofreading scope** and choose **Also proofread in fields OpenHoot can’t read back**. Confirm once. Turning off **Enable proofreading** clears this permission. Connecting Codex or upgrading never grants it.
+
+OpenHoot pastes immediately. When the local score calls for a check, Codex can review the recording and OpenHoot’s own draft even if the editor ignored the paste. Only dictate content you are willing to send. Detected password fields stay excluded, but an unidentified field could be a password field.
+
+If there is a correction and normal editing is unavailable, OpenHoot selects back from the caret and copies the selection for an exact comparison on your Mac. **Clipboard managers may see this selection.** A mismatch stops the change. A match lets OpenHoot paste the revision. **Undo** checks the revised text the same way. No editor or clipboard text is added to either request. If nothing changes, this path never selects or copies text.
+
 #### Experimental keyboard proofreading
 
-When macOS identifies the active window but cannot identify the input field, **Enable proofreading** also allows an automatic keyboard check. There is no separate prompt for each recording. This requires a microphone recording flagged by the local confidence check, the original app and window still in front, and secure input off. OpenHoot skips polish, History and usage statistics for this recording.
+With the default scope, when macOS identifies the active window but cannot identify the input field, **Enable proofreading** also allows an automatic keyboard check. There is no separate prompt for each recording. This requires a microphone recording flagged by the local confidence check, the original app and window still in front, and secure input off. OpenHoot skips polish, History and usage statistics for this recording.
 
 If the original window becomes unavailable, OpenHoot keeps a local clipboard copy for manual pasting and sends no keys to another window. If the editor ignores the paste, the draft stays available on the clipboard unless a newer copy supersedes it. Check the input before pasting manually.
 

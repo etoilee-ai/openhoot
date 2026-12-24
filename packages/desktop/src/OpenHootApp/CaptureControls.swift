@@ -340,21 +340,26 @@ extension AppController {
                     && speechModels.supportsAstraReview
                 let useAstra = AppPreferences.mayReviewWithAstra(
                     sensitive: sensitive, systemAudio: systemAudio, supported: supported)
-                // Keep unknown fields out of History and polish. Defer review until the draft is verified.
-                if privacy == .unknown, !systemAudio, supported,
+                // An explicit scope permits reviewing the dictation itself without a readback.
+                // An unknown field still gets only local scores and no History or polish.
+                if privacy != .sensitive, !systemAudio, supported,
                     UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
                 {
-                    keyboardDraft = DictationKeyboardDraft(pid: origin.pid)
-                    if keyboardDraft == nil { InputDiagnostics.traceReview("keyboardUnavailable") }
+                    if AppPreferences.mayReviewOwnDraft() {
+                        reviewDraftPID = origin.pid
+                    } else if privacy == .unknown {
+                        keyboardDraft = DictationKeyboardDraft(pid: origin.pid)
+                    }
                 }
-                if useAstra || keyboardDraft != nil {
+                let localRiskOnly = sensitive && (keyboardDraft != nil || reviewDraftPID != nil)
+                if useAstra || localRiskOnly {
                     astraCaptureID = self.dictation.id
-                    astraReview.begin(id: self.dictation.id, deferPreparation: keyboardDraft != nil)
+                    astraReview.begin(id: self.dictation.id, deferPreparation: localRiskOnly)
                 }
                 client.send(
                     .dictationStart(
                         id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio, astraReview: useAstra,
-                        localRiskOnly: keyboardDraft != nil)
+                        localRiskOnly: localRiskOnly)
                 )
                 if systemAudio {
                     let audio = SystemDictationAudio(

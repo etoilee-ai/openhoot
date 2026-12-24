@@ -22,6 +22,80 @@ struct DictationSelectionKeysTests {
         #expect(!DictationEditor.isReplacement(untagged))
     }
 
+    @Test func selectsTheInsertedGraphemesAcrossParagraphsWithoutSelectingThePrefix() async {
+        let prefix = "已有草稿。"
+        let draft = "第一段 👩🏻‍🚀。\n\n第二段 e\u{301} 🇨🇳。"
+        let suffix = "保留这部分。"
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        editor.string = prefix + draft + suffix
+        editor.setSelectedRange(NSRange(location: (prefix + draft).utf16.count, length: 0))
+        var events: [CGEvent] = []
+        let selected = await DictationSelectionKeys.selectDraft(
+            draft, shortcuts: .standard, active: { true },
+            post: { event in
+                events.append(event)
+                if event.type == .keyDown { editor.moveLeftAndModifySelection(nil) }
+            })
+        #expect(selected)
+        #expect(editor.selectedRange() == NSRange(location: prefix.utf16.count, length: draft.utf16.count))
+        #expect(events.count == 2 * draft.count)
+        #expect(events.allSatisfy { $0.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_LeftArrow) })
+        #expect(events.allSatisfy { $0.flags == .maskShift })
+        #expect(events.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) == DictationEditor.editEventTag })
+        #expect(events.enumerated().allSatisfy { $0.element.type == ($0.offset.isMultiple(of: 2) ? .keyDown : .keyUp) })
+    }
+
+    @Test func switchingWindowsInOneAppStopsBeforeAnotherBatch() async {
+        var events = 0
+        var sameWindow = true
+        let result = await DictationSelectionKeys.selectDraft(
+            "第一批八个字符。第二批不要选。", shortcuts: .standard, active: { true },
+            post: { _ in events += 1 }, pause: { sameWindow = false }, sameTarget: { sameWindow })
+        #expect(!result && events == 16)
+    }
+
+    @Test func selectionStopsOnTheFirstInactiveKeyAndNeverStartsForAConflict() async {
+        var events: [CGEventType] = []
+        let selected = await DictationSelectionKeys.selectDraft(
+            "不要继续", shortcuts: .standard, active: { events.isEmpty }, post: { events.append($0.type) })
+        #expect(!selected)
+        #expect(events == [.keyDown, .keyUp])
+        var shortcuts = CaptureShortcuts.standard
+        shortcuts.openHootInput = .combination(keyCode: CGKeyCode(kVK_LeftArrow), modifiers: .shift)
+        for text in ["", "快捷键冲突"] {
+            let result = await DictationSelectionKeys.selectDraft(
+                text, shortcuts: shortcuts, active: { true }, post: { events.append($0.type) })
+            #expect(!result)
+        }
+        #expect(events == [.keyDown, .keyUp])
+    }
+
+    @Test(arguments: [1, 64])
+    func cancellationDuringTheFirstPauseBlocksMoreKeysAndTheNextCommand(length: Int) async {
+        let stopped = await Task { @MainActor in
+            var events: [CGEventType] = []
+            let selected = await DictationSelectionKeys.selectDraft(
+                String(repeating: "字", count: length), shortcuts: .standard, active: { true },
+                post: { events.append($0.type) }, pause: { withUnsafeCurrentTask { $0?.cancel() } })
+            return !selected && events.count == min(8, length) * 2 && events.last == .keyUp
+        }.value
+        #expect(stopped)
+    }
+
+    @Test func aCancelledDraftReleasesItsLastArrowOnly() async {
+        let stopped = await Task { @MainActor in
+            var events: [CGEventType] = []
+            let selected = await DictationSelectionKeys.selectDraft(
+                "停止", shortcuts: .standard, active: { true },
+                post: { event in
+                    events.append(event.type)
+                    if event.type == .keyDown { withUnsafeCurrentTask { $0?.cancel() } }
+                })
+            return !selected && events == [.keyDown, .keyUp]
+        }.value
+        #expect(stopped)
+    }
+
     @Test func cancellationDoesNotLeaveAKeyHeld() async {
         let cancelled = await Task { @MainActor in
             var types: [CGEventType] = []

@@ -48,6 +48,7 @@ final class ProofreadingSettingsTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: AppPreferences.lunaDictationReviewKey))
         model.didChooseSubscription(.codex, action: .connect, defaults: defaults)
         XCTAssertTrue(defaults.bool(forKey: key))
+        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
         XCTAssertTrue(AppPreferences.mayReviewWithLuna(in: defaults))
         XCTAssertTrue(AppPreferences.autoReplaceAstra(in: defaults))
         AppPreferences.setProofreading(false, in: defaults)
@@ -65,6 +66,30 @@ final class ProofreadingSettingsTests: XCTestCase {
         XCTAssertFalse(AppPreferences.autoReplaceAstra(in: defaults))
     }
 
+    func testReviewOwnDraftRequiresExplicitScopeRegardlessOfAutomaticReplacement() throws {
+        let name = "OpenHoot.ProofreadingSettingsTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let scope = AppPreferences.reviewOwnDraftKey
+        // A previous release may already have enabled proofreading and automatic replacement.
+        defaults.set(true, forKey: AppPreferences.astraDictationReviewKey)
+        defaults.set(true, forKey: AppPreferences.autoReplaceAstraKey)
+        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
+        defaults.set(true, forKey: scope)
+        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
+        defaults.set(false, forKey: AppPreferences.autoReplaceAstraKey)
+        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
+        defaults.removeObject(forKey: AppPreferences.autoReplaceAstraKey)
+        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
+        AppPreferences.setProofreading(false, in: defaults)
+        XCTAssertNil(defaults.object(forKey: scope))
+        AppPreferences.setProofreading(true, in: defaults)
+        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
+        defaults.set(false, forKey: AppPreferences.astraDictationReviewKey)
+        defaults.set(true, forKey: scope)
+        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
+    }
+
     func testSingleProofreadingSwitch() async throws {
         let previous = UserDefaults.standard.string(forKey: AppPreferences.languageKey)
         defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
@@ -72,8 +97,8 @@ final class ProofreadingSettingsTests: XCTestCase {
             UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
             var enabled = true
             let view = ProofreadingSetting(
-                enabled: Binding(get: { enabled }, set: { enabled = $0 }), connected: true,
-                supported: true, captureBusy: false)
+                enabled: Binding(get: { enabled }, set: { enabled = $0 }), ownDraft: .constant(false),
+                connected: true, supported: true, captureBusy: false)
             let host = NSHostingView(
                 rootView: view.foregroundStyle(MainTheme.text).mainCard().padding(16)
                     .frame(width: 760).background(MainTheme.side)
@@ -86,6 +111,14 @@ final class ProofreadingSettingsTests: XCTestCase {
             try await waitForLayout(in: host) { accessibilityNode(id, in: host) != nil }
             let toggle = try XCTUnwrap(accessibilityNode(id, in: host))
             XCTAssertEqual(toggle.accessibilityLabel?(), L10n.text("开启校对", "Enable proofreading"))
+            // AppKit's native menu cell exposes the localized label but can omit the SwiftUI identifier.
+            func menuLabels(in node: AnyObject) -> [String] {
+                if node.accessibilityRole?() == .menuButton || node.accessibilityRole?() == .popUpButton {
+                    return [node.accessibilityLabel?() ?? node.accessibilityTitle?() ?? ""]
+                }
+                return (node.accessibilityChildren?() ?? []).flatMap { menuLabels(in: $0 as AnyObject) }
+            }
+            XCTAssertEqual(menuLabels(in: host), [L10n.text("校对范围", "Proofreading scope")])
             try renderPreview("proofreading-\(language.rawValue)", in: host)
             XCTAssertEqual(toggle.accessibilityPerformPress?(), true)
             try await waitForLayout(in: host) { !enabled }

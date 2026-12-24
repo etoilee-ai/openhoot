@@ -21,6 +21,7 @@ package struct MainSettingsView: View {
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
     @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading: Bool?
+    @AppStorage(AppPreferences.reviewOwnDraftKey) private var reviewOwnDraft: Bool?
     /// The chosen language; none follows the system, as before the person chooses (owner 2026-12-04).
     @AppStorage(AppPreferences.languageKey) private var chosenLanguage: String?
 
@@ -69,6 +70,8 @@ package struct MainSettingsView: View {
                 SettingsDivider()
                 ProofreadingSetting(
                     enabled: Binding(get: { proofreading == true }, set: { AppPreferences.setProofreading($0) }),
+                    ownDraft: Binding(
+                        get: { reviewOwnDraft == true }, set: { reviewOwnDraft = $0 ? true : nil }),
                     connected: model.codexConnected,
                     supported: speechModels.supportsAstraReview && !dictationSystemAudio,
                     captureBusy: captureBusy)
@@ -277,9 +280,11 @@ struct SettingsBreadcrumb: View {
 
 struct ProofreadingSetting: View {
     @Binding var enabled: Bool
+    @Binding var ownDraft: Bool
     let connected: Bool
     let supported: Bool
     let captureBusy: Bool
+    @State private var confirmingScope = false
 
     private var hint: String {
         if !connected { return L10n.text("连接 ChatGPT（Codex）后可用。", "Connect ChatGPT (Codex) to use proofreading.") }
@@ -289,14 +294,60 @@ struct ProofreadingSetting: View {
                 "Use a microphone and GPU acceleration with Q4_K_M models. Choose Qwen3-ASR 1.7B or 0.6B (Chinese, English or Auto) or Parakeet Unified English 0.6B."
             )
         }
+        if enabled && ownDraft {
+            return L10n.text(
+                "先写入文字，再将疑似有误的录音和转写发给您订阅的 AI。替换前会核对原文。",
+                "OpenHoot inserts text first, sends flagged audio and transcripts to your subscribed AI, then checks the original before replacing it."
+            )
+        }
         return L10n.text(
             "发现疑似错误时，将录音和转写发给您订阅的 AI 校对。",
             "Send the recording and transcript to your subscribed AI service to check for likely errors.")
     }
 
+    private var scope: some View {
+        let title = L10n.text("校对范围", "Proofreading scope")
+        let verified = L10n.text("仅可回读的输入框", "Only fields OpenHoot can read back")
+        let extended = L10n.text("也校对无法回读的输入框", "Also proofread in fields OpenHoot can’t read back")
+        return Menu(title) {
+            Picker(
+                title,
+                selection: Binding(
+                    get: { ownDraft },
+                    set: { expand in
+                        if expand { confirmingScope = true } else { ownDraft = false }
+                    })
+            ) {
+                Text(verified).tag(false)
+                Text(extended).tag(true).disabled(captureBusy || !supported)
+            }
+            .pickerStyle(.inline).labelsHidden()
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .accessibilityIdentifier("dictation.proofreading.scope")
+        .accessibilityValue(ownDraft ? extended : verified)
+        .alert(
+            L10n.text("允许在无法回读的输入框中校对？", "Allow proofreading without reading back the draft?"),
+            isPresented: $confirmingScope
+        ) {
+            Button(L10n.text("取消", "Cancel"), role: .cancel) {}
+            Button(L10n.text("允许", "Allow")) {
+                guard enabled, connected, supported, !captureBusy else { return }
+                ownDraft = true
+            }
+        } message: {
+            Text(
+                L10n.text(
+                    "写入后如发现疑似错误，OpenHoot 会将本次录音和转写发给您订阅的 AI，不再逐次询问。只有需要替换时才会选中原文，核对一致后再替换。无法回读的输入框可能是密码框，请勿口述密码。",
+                    "After insertion, OpenHoot sends flagged recordings and transcripts to your subscribed AI without asking each time. It selects text only when a correction is needed and replaces it only if the original matches. These fields may include password fields. Avoid dictating passwords."
+                ))
+        }
+    }
+
     var body: some View {
         let title = L10n.text("开启校对", "Enable proofreading")
         SettingsControlRow(title, description: hint) {
+            if connected && enabled { scope }
             Toggle(title, isOn: connected ? $enabled : .constant(false))
                 .labelsHidden().toggleStyle(MainSwitchStyle())
                 .accessibilityHint(hint).accessibilityIdentifier("dictation.proofreading")
