@@ -167,6 +167,26 @@ final class OnboardingModelTests: XCTestCase {
         }
     }
 
+    func testChineseUpgradeKeepsThePriorDefaultAlongsideAnotherAssistantModel() async throws {
+        let fixture = try Fixture(replies: [.init("", status: 503)])
+        defer { fixture.close() }
+        let old = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == LocalSpeechModel.qwen06Q4 })
+        let assistant = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-zh-gguf" })
+        for model in [old, assistant] { try recordInventory(model, in: fixture) }
+        var selection = SpeechModelLibrary.Selection(model: assistant)
+        selection.dictationModels["zh"] = assistant.id
+        try fixture.library.save(selection)
+        XCTAssertEqual(fixture.launch(onboarding: false).dictationRecognizer?.id, assistant.id)
+        _ = try fixture.library.selectAutomaticModels(for: .chinese)
+        let models = fixture.launch(onboarding: false)
+        XCTAssertEqual(models.busyID, LocalSpeechModel.qwen17Q4)
+        XCTAssertEqual(models.dictationRecognizer?.id, old.id)
+        try await waitForIdle(models)
+        XCTAssertEqual(models.dictationRecognizer?.id, old.id)
+        XCTAssertEqual(try fixture.library.selection().model?.id, assistant.id)
+        XCTAssertEqual(fixture.launch(onboarding: false).dictationRecognizer?.id, old.id)
+    }
+
     func testChineseUpgradeResumesInterruptedBytesOnlyOnce() async throws {
         let fixture = try Fixture(replies: [.init("a"), .init("b")])
         defer { fixture.close() }

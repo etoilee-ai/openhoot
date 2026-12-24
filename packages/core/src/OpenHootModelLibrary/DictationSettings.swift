@@ -71,7 +71,12 @@ package enum DictationLanguage: String, Codable, CaseIterable, Sendable {
         guard let code else { return installed(active) ? active : nil }
         let ranked = Self.rankedASR(for: code)
         let preferred = ranked.first { $0.id == preferredID && installed($0) }
-        let recommended = ranked.first.flatMap { installed($0) ? $0 : nil }
+        var recommended = ranked.first.flatMap { installed($0) ? $0 : nil }
+        // Keep the previous Chinese default ahead of the Voice Assistant's model
+        // until the replacement is installed and verified. Explicit pins still win.
+        if self == .chinese, recommended == nil {
+            recommended = ranked.first { $0.id == LocalSpeechModel.qwen06Q4 && installed($0) }
+        }
         let model =
             preferred ?? recommended ?? (active.supports(code) && installed(active) ? active : nil)
             ?? ranked.first(where: installed)
