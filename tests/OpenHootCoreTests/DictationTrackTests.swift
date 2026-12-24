@@ -13,10 +13,10 @@ final class DictationTrackTests: XCTestCase {
     func testCaptureStartNegotiatesStereoOnlyWhenRequested() throws {
         let decoder = JSONDecoder()
         let legacy = Data(#"{"type":"capture.start","kind":"dictation","id":"d"}"#.utf8)
-        guard case .dictationStart("d", false, false, false) = try decoder.decode(AppMessage.self, from: legacy)
+        guard case .dictationStart("d", false, false, false, false) = try decoder.decode(AppMessage.self, from: legacy)
         else { return XCTFail("A legacy capture must receive mono samples") }
         let dual = try JSONEncoder().encode(AppMessage.dictationStart(id: "d", sensitive: true, systemAudio: true))
-        guard case .dictationStart("d", true, true, false) = try decoder.decode(AppMessage.self, from: dual)
+        guard case .dictationStart("d", true, true, false, false) = try decoder.decode(AppMessage.self, from: dual)
         else { return XCTFail("The second channel and the sensitive flag must survive the wire") }
         let mono = try JSONEncoder().encode(AppMessage.dictationStart(id: "d"))
         XCTAssertNil((try JSONSerialization.jsonObject(with: mono) as? [String: Any])?["systemAudio"])
@@ -29,7 +29,7 @@ final class DictationTrackTests: XCTestCase {
                     id: "d", sensitive: sensitive, systemAudio: systemAudio, astraReview: true)
                 let data = try JSONEncoder().encode(value)
                 guard
-                    case .dictationStart("d", _, _, let requested) = try JSONDecoder().decode(
+                    case .dictationStart("d", _, _, let requested, false) = try JSONDecoder().decode(
                         AppMessage.self, from: data)
                 else { return XCTFail("Capture start was lost") }
                 XCTAssertEqual(requested, !sensitive && !systemAudio)
@@ -46,12 +46,31 @@ final class DictationTrackTests: XCTestCase {
             XCTAssertEqual(decoded.reviewRisk, ended ? result.reviewRisk : nil)
         }
         let old = Data(#"{"type":"capture.start","kind":"dictation","id":"d","reviewWords":true}"#.utf8)
-        guard case .dictationStart("d", false, false, false) = try JSONDecoder().decode(AppMessage.self, from: old)
+        guard
+            case .dictationStart("d", false, false, false, false) = try JSONDecoder().decode(AppMessage.self, from: old)
         else { return XCTFail("Local word review must never opt anyone into Astra.") }
         result.failed = true
         let failed = try JSONDecoder().decode(DictationTranscript.self, from: JSONEncoder().encode(result))
         XCTAssertNil(failed.reviewTranscript)
         XCTAssertNil(failed.reviewRisk)
+    }
+
+    func testLocalRiskOnlyRequiresTaggedSensitiveMicrophoneDictationOnTheWire() throws {
+        for id: String? in [nil, "d"] {
+            for sensitive in [false, true] {
+                for systemAudio in [false, true] {
+                    let message = AppMessage.dictationStart(
+                        id: id, sensitive: sensitive, systemAudio: systemAudio, astraReview: sensitive,
+                        localRiskOnly: true)
+                    let data = try JSONEncoder().encode(message)
+                    guard
+                        case .dictationStart(_, _, _, false, let local) = try JSONDecoder().decode(
+                            AppMessage.self, from: data)
+                    else { return XCTFail("Local risk cannot request Astra") }
+                    XCTAssertEqual(local, id != nil && sensitive && !systemAudio)
+                }
+            }
+        }
     }
 
     func testParagraphsSplitOnlyAfterThreeSecondsOrASourceChange() {

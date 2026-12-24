@@ -26,6 +26,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     let corrections = DictationReviewController()
     let astraReview = AstraDictationReview()
     var astraCaptureID: String?
+    var keyboardDraft: DictationKeyboardDraft?
     /// Home's dictation numbers, counted on this Mac.
     let openHootInputTally = OpenHootInputTally()
     private let usageSharing = UsageSharing()
@@ -328,6 +329,8 @@ final class AppController: NSObject, NSApplicationDelegate {
                     !UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
                 {
                     self.cancelAstraReview()
+                } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {
+                    self.astraReview.cancelLuna()
                 }
                 guard self.menuLanguage != AppPreferences.language() else { return }
                 self.installApplicationMenu()
@@ -488,7 +491,6 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         cancelAstraReview()
-        corrections.dismiss()
         onWillTerminate?()
         connectors.setAccount(nil)
         connectorActions.dismiss()

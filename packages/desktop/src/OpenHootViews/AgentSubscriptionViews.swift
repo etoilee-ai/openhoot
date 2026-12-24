@@ -187,6 +187,11 @@ struct AgentConnectDialog: View {
             )
             .font(.system(size: 13)).foregroundStyle(MainTheme.muted).lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            if id == .codex, UserDefaults.standard.object(forKey: AppPreferences.astraDictationReviewKey) == nil {
+                Text(OnboardingText.proofreadingNote)
+                    .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            }
             section
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
@@ -407,11 +412,18 @@ struct SubscriptionSheet: View {
 
 /// Agent capabilities disclosed on Home and in Settings.
 enum OnboardingText {
+    static var proofreadingNote: String {
+        L10n.text(
+            "首次连接 Codex 默认开启校对，疑似有误的录音、原始转写和润色稿会发给 OpenAI，可能消耗订阅额度。",
+            "Connecting Codex enables proofreading by default. Flagged audio, transcripts and polished drafts go to OpenAI and may use credits."
+        )
+    }
+
     static var subscriptionNote: String {
         L10n.text(
-            "语音助手通过本机的 Claude Code 或 Codex 执行任务，会使用你的订阅额度。Agent 可联网、读写文件和运行命令，无需逐次确认。",
-            "Voice Assistant uses your Claude Code or Codex subscription. The agent can access the network, read and edit files and run commands without asking for each action."
-        )
+            "语音助手使用 Claude Code 或 Codex 订阅额度，可联网、读写文件和运行命令，无需逐次确认。",
+            "Voice Assistant uses Claude Code or Codex credits. It can go online, read and edit files and run commands without asking each time."
+        ) + "\n" + proofreadingNote
     }
 }
 

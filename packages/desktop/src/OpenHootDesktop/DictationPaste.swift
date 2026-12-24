@@ -8,9 +8,32 @@ enum DictationPaste {
         case editor, privatePaste, manualCopy
     }
 
+    enum Replacement: Equatable, Sendable { case sent, stale, unsupported }
+
+    /// Corrections borrow the pasteboard only if every format can be restored.
+    /// Never retarget the paste or leave the correction as a manual clipboard copy.
+    static func replace(
+        _ text: String, board: NSPasteboard = .general, verified: @MainActor () async -> Bool,
+        post: @MainActor () async -> Bool
+    ) async -> Replacement {
+        guard !Task.isCancelled else { return .stale }
+        let previous = board.changeCount
+        let saved = Clipboard.snapshot(from: board)
+        guard saved.complete, let item = TextPasteboard.concealedItem(text) else { return .unsupported }
+        guard !Task.isCancelled, board.changeCount == previous else { return .stale }
+        var ours = board.prepareForNewContents(with: .currentHostOnly)
+        defer {
+            Clipboard.restore(saved.items, to: board, ifUnchangedSince: ours, clearIfEmpty: true, localOnly: true)
+        }
+        guard board.writeObjects([item]) else { return .unsupported }
+        ours = board.changeCount
+        guard await verified(), board.changeCount == ours, !Task.isCancelled else { return .stale }
+        return await post() ? .sent : .unsupported
+    }
+
     /// A browser can dispatch paste to page scripts when no editor has focus.
     /// Native and Electron apps can instead own editors invisible to Accessibility.
-    private static func destination(_ check: PasteVerification, sensitive: Bool) async -> Destination {
+    static func destination(_ check: PasteVerification, sensitive: Bool) async -> Destination {
         for _ in 0..<2 {
             guard let app = NSWorkspace.shared.frontmostApplication else { return .manualCopy }
             let pid = app.processIdentifier

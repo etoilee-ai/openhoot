@@ -27,15 +27,23 @@ struct DictationCorrectionsTests {
         #expect(batch.wordRanges(applied: true)[0]?.location == before[0]?.location)
     }
 
-    @Test func allSixAstraEditsStayIndependentAndAnOversizedBatchIsRejected() throws {
+    @Test func longAstraBatchesRetainAllIndependentEditsAndTheirOriginalRanges() throws {
         typealias Review = DictationTranscript.AstraReview
-        let edits = (0...Review.maximumEdits).map {
+        let edits = (0..<8).map {
             Review.Edit(original: "词\($0)", replacement: "Term \($0)")
         }
         let draft = edits.map(\.original).joined(separator: "，")
-        #expect(DictationCorrections(original: draft, edits: edits) == nil)
-        let review = try #require(DictationCorrections(original: draft, edits: edits.dropLast().reversed()))
-        #expect(review.changes.count == 6)
+        let review = try #require(DictationCorrections(original: draft, edits: edits.reversed()))
+        #expect(review.changes.count == edits.count)
+        #expect(review.original == draft)
+        let restored = NSMutableString(string: review.revised)
+        let ranges = review.wordRanges(applied: true)
+        for change in review.changes.reversed() {
+            let range = try #require(ranges[change.id])
+            #expect(restored.substring(with: range) == change.replacement)
+            restored.replaceCharacters(in: range, with: change.original)
+        }
+        #expect(restored as String == draft)
         for mask in 0..<(1 << review.changes.count) {
             var batch = review
             var expected = edits.map(\.original)
@@ -86,84 +94,48 @@ struct DictationCorrectionsTests {
         }
     }
 
-    @Test func oneApprovalOnlyAppliesVisibleWordPairs() throws {
-        let draft = "我先把交互原形发给小舟，确认后再同步到飞叔群里。"
-        var edits = try #require(
-            DictationCorrections(original: draft, polished: "我先把交互原型发给小周，确认后再同步到飞书群里！"))
-        #expect(edits.changes.map(\.original) == ["原形", "小舟", "飞叔"])
-        #expect(edits.changes.map(\.replacement) == ["原型", "小周", "飞书"])
-        let name = edits.changes[1].id
-        edits.exclude(name)
-        edits.exclude(name)
-        #expect(edits.changes.count == 2)
-        #expect(edits.original == draft)
-        #expect(edits.revised == "我先把交互原型发给小舟，确认后再同步到飞书群里。")
-        for change in edits.changes { edits.exclude(change.id) }
-        #expect(edits.revised == draft)
+    @Test func repeatedWordsNeedDistinctQuotesAndCanBeExcludedIndependently() throws {
+        let draft = "🦉 teh first, and teh last"
+        let ambiguous = DictationTranscript.AstraReview.Edit(original: "teh", replacement: "the")
+        #expect(DictationCorrections(original: draft, edits: [ambiguous]) == nil)
+        var batch = try #require(
+            DictationCorrections(
+                original: draft,
+                edits: [
+                    .init(original: "teh first", replacement: "the first"),
+                    .init(original: "teh last", replacement: "the last"),
+                ]))
+        let last = batch.changes[1].id
+        batch.exclude(last)
+        batch.exclude(last)
+        #expect(batch.revised == "🦉 the first, and teh last")
+        batch.exclude(batch.changes[0].id)
+        #expect(batch.revised == draft)
+        #expect(batch.wordRanges(applied: true).isEmpty)
     }
 
-    @Test func duplicateWordsAndEmojiPreserveTheUnapprovedOccurrence() throws {
-        let original = "🦉 teh first, and teh last"
-        var review = try #require(DictationCorrections(original: original, polished: "🦉 the first and the last."))
-        #expect(review.changes.count == 2)
-        review.exclude(review.changes[1].id)
-        #expect(review.revised == "🦉 the first, and teh last")
+    @Test func onlyQuotedEditsChangeThePolishedDraftAcrossParagraphs() throws {
+        let draft = "13.9 个需球，确认一下 DNA。\n\n  I use Fihma. 🦉"
+        let batch = try #require(
+            DictationCorrections(
+                original: draft,
+                edits: [
+                    .init(original: "需球", replacement: "需求"),
+                    .init(original: "Fihma", replacement: "Figma"),
+                ]))
+        #expect(batch.revised == "13.9 个需求，确认一下 DNA。\n\n  I use Figma. 🦉")
     }
 
-    @Test func noPromptForLayoutOrDeletionOnlyOrARewrite() {
-        for (draft, edited) in [
-            ("你好", "你好！"), ("just just wait", "just wait"), ("hello", "well hello"),
-            ("A sentence.", "A sentence."), ("飞书", "飞 书"),
-            ("请把旧的交互原型发给产品团队", "整个计划需要重新设计"),
-            ("hello", "a very different long paragraph"), ("", "new"),
-            ("三十二个", "32 个"), ("跟我一起去", "和我一起去"), ("派森", "PyTorch"),
-            ("Smartphone", "智能手机"), ("hello", "Hello"), ("kind", "kinds"),
-            ("原形", "原文"), ("the topic", "the group"),
-            ("因為", "因为"), ("天轮", "天輪"),
-            ("D N A", "DNA"), ("S A A S", "SaaS"), ("Mate Book", "MateBook"),
-            (String(repeating: "a", count: 5000), "x"),
-        ] {
-            #expect(DictationCorrections(original: draft, polished: edited) == nil)
-        }
-    }
-
-    @Test func onlySimilarWordsSurviveFormattingAndParaphrasing() throws {
-        let draft = "三十二个需球，跟我确认一下 D N A 和按扭。"
-        let review = try #require(DictationCorrections(original: draft, polished: "32 个需求，和我确认一下 DNA 和按钮！"))
-        #expect(review.changes.map(\.replacement) == ["需求", "按钮"])
-        #expect(review.revised == "三十二个需求，跟我确认一下 D N A 和按钮。")
-    }
-
-    @Test func displayedSubstitutionsDoNotCarryHiddenWhitespaceOrOtherSentences() throws {
-        let original = "I use Fihma.\n  Try the stroe!"
-        let review = try #require(
-            DictationCorrections(original: original, polished: "I use Figma! Try the store. Thanks."))
-        #expect(review.revised == "I use Figma.\n  Try the store!")
-    }
-
-    @Test func aTrailingPeriodNeverAbsorbsTheLastSubstitution() throws {
-        let draft = "修复这个按扭"
-        let changes = try #require(DictationCorrections(original: draft, polished: "修复这个按钮。"))
-        #expect(changes.changes.map(\.replacement) == ["按钮"])
-        #expect(changes.revised == "修复这个按钮")
-    }
-
-    @Test func allSubsetsUseTheOriginalOffsetsEvenForDifferentLengths() throws {
-        let words = ["teh", "databse", "tabl", "helo", "colour"]
-        let edits = ["the", "database", "table", "hello", "color"]
-        let separator = " 🦉 and "
-        let original = words.joined(separator: separator)
-        let polished = edits.joined(separator: separator)
-        let proposed = try #require(DictationCorrections(original: original, polished: polished))
-        #expect(proposed.changes.count == words.count)
-        for mask in 0..<(1 << words.count) {
-            var batch = proposed
-            var expected = edits
-            for (i, change) in proposed.changes.enumerated() where mask & (1 << i) != 0 {
-                batch.exclude(change.id)
-                expected[i] = words[i]
-            }
-            #expect(batch.revised == expected.joined(separator: separator))
-        }
+    @Test func quoteBoundsApplyToIndividualTermsEvenInLongDrafts() throws {
+        typealias Edit = DictationTranscript.AstraReview.Edit
+        let prefix = String(repeating: "文字 word ", count: 600)
+        let term = String(repeating: "甲", count: 80)
+        let replacement = String(repeating: "🦉", count: 80)
+        let edit = Edit(original: term, replacement: replacement)
+        let batch = try #require(DictationCorrections(original: prefix + term, edits: [edit]))
+        #expect(batch.revised == prefix + replacement)
+        #expect(batch.wordRanges(applied: true)[0] == NSRange(location: prefix.utf16.count, length: 160))
+        let oversized = Edit(original: term + "乙", replacement: "Term")
+        #expect(DictationCorrections(original: oversized.original, edits: [oversized]) == nil)
     }
 }

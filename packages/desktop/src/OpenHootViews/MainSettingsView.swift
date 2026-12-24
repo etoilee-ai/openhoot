@@ -20,10 +20,7 @@ package struct MainSettingsView: View {
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
-    @AppStorage(AppPreferences.reviewDictationKey) private var reviewDictation = false
-    @AppStorage(AppPreferences.astraDictationReviewKey) private var astraReview = false
-    @AppStorage(AppPreferences.autoReplaceAstraKey) private var autoReplaceAstra = true
-    @State private var confirmingAstra = false
+    @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading: Bool?
     /// The chosen language; none follows the system, as before the person chooses (owner 2026-12-04).
     @AppStorage(AppPreferences.languageKey) private var chosenLanguage: String?
 
@@ -70,7 +67,11 @@ package struct MainSettingsView: View {
                         .accessibilityHint(liveTextDescription)
                 }
                 SettingsDivider()
-                reviewControls
+                ProofreadingSetting(
+                    enabled: Binding(get: { proofreading == true }, set: { AppPreferences.setProofreading($0) }),
+                    connected: model.codexConnected,
+                    supported: speechModels.supportsAstraReview && !dictationSystemAudio,
+                    captureBusy: captureBusy)
             }
             SettingsSection(L10n.text("AI 模型", "AI models")) {
                 SettingsLinkRow(
@@ -166,89 +167,6 @@ package struct MainSettingsView: View {
         .onAppear(perform: launchAtLogin.refresh)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin.refresh()
-        }
-    }
-
-    @ViewBuilder private var reviewControls: some View {
-        let astraTitle = L10n.text("使用 Astra 云端纠错", "Review with Astra in the cloud")
-        let disclosure = L10n.text(
-            "录音时通过本机 Codex 预先连接，不传内容。若整段出错风险较高，或中英混说时英文词识别不稳，写入并核对原文后会将整段录音和原始转写发送给 OpenAI，可能消耗订阅额度。",
-            "Codex prepares an empty session while you speak. For high error risk or an uncertain English term in mixed Chinese and English, OpenHoot verifies the inserted draft before sending the full recording and raw transcript to OpenAI. This can use subscription credits."
-        )
-        let capable = speechModels.supportsAstraReview && !dictationSystemAudio
-        let active = capable && astraReview
-        let last =
-            model.lastDictationReview.map {
-                "\n" + L10n.text("上次校对 · ", "Last review · ") + $0.description.text
-            } ?? ""
-        let limit = AstraDictationReview.maximumSeconds
-        let requirement = L10n.text(
-            "仅限 \(limit) 秒内的麦克风录音。需开启 GPU 加速，并使用 Qwen3-ASR 0.6B 的中文或自动语言模式。",
-            "Microphone only, up to \(limit) seconds. Requires GPU acceleration and Qwen3-ASR 0.6B with Chinese or automatic language detection."
-        )
-        let automaticTitle = L10n.text("自动替换", "Apply Astra corrections automatically")
-        let automaticHint = L10n.text(
-            "先框出原词，稍停后自动替换，5 秒内可撤销。继续输入会取消待替换的修改。关闭后逐次确认。",
-            "Preview words briefly, then replace them with five seconds to undo. Typing cancels a pending change. Turn off to review each batch."
-        )
-        let details = disclosure + "\n" + requirement
-        row(astraTitle, description: details) {
-            Toggle(
-                astraTitle,
-                isOn: Binding(
-                    get: { astraReview },
-                    set: { enabled in
-                        if enabled { confirmingAstra = true } else { astraReview = false }
-                    })
-            )
-            .labelsHidden().toggleStyle(MainSwitchStyle())
-            .accessibilityHint(details).accessibilityIdentifier("dictation.astraReview")
-            .disabled(!astraReview && (captureBusy || !capable))
-            .alert(
-                L10n.text("允许发送录音给 OpenAI？", "Allow recordings to be sent to OpenAI?"),
-                isPresented: $confirmingAstra
-            ) {
-                Button(L10n.text("取消", "Cancel"), role: .cancel) {}
-                Button(L10n.text("允许并开启", "Allow and turn on")) {
-                    guard !captureBusy, capable else { return }
-                    astraReview = true
-                }
-            } message: {
-                Text(disclosure + "\n\n" + requirement + (autoReplaceAstra ? "\n\n" + automaticHint : ""))
-            }
-        }
-        if astraReview {
-            SettingsDivider()
-            row(automaticTitle, description: automaticHint) {
-                Toggle(automaticTitle, isOn: $autoReplaceAstra)
-                    .labelsHidden().toggleStyle(MainSwitchStyle())
-                    .accessibilityHint(automaticHint).accessibilityIdentifier("dictation.autoReplaceAstra")
-            }
-        }
-        if let latest = model.astraDiagnostics.first {
-            AstraReviewHistory(model: model, latest: latest)
-        }
-        SettingsDivider()
-        let title = L10n.text("确认用词修改", "Review word changes")
-        let polishOff = speechModels.dictation.polish == .off
-        let hint: String = {
-            if active {
-                return L10n.text("Astra 已接管校对，本地润色暂停。", "Astra handles review while local polish is paused.")
-            }
-            if polishOff {
-                return L10n.text(
-                    "请先在「语音输入」设置中启用本地润色模型。", "Choose a local polish model in Dictation settings first.")
-            }
-            return L10n.text(
-                "先写入原文，本地润色模型有合适的换词建议时再确认。",
-                "Insert first, then review eligible word changes from the local polish model.")
-        }()
-        let localDetails = hint + (reviewDictation && !active && !polishOff ? last : "")
-        row(title, description: localDetails) {
-            Toggle(title, isOn: $reviewDictation)
-                .labelsHidden().toggleStyle(MainSwitchStyle())
-                .accessibilityHint(localDetails).accessibilityIdentifier("dictation.reviewWords")
-                .disabled(captureBusy || active || (polishOff && !reviewDictation))
         }
     }
 
@@ -357,88 +275,32 @@ struct SettingsBreadcrumb: View {
     }
 }
 
-/// Only the newest result is visible until the user asks for more detail.
-struct AstraReviewHistory: View {
-    let model: ActivityOverlayModel
-    let latest: DictationReviewDiagnostic
-    @State var expanded = false
+struct ProofreadingSetting: View {
+    @Binding var enabled: Bool
+    let connected: Bool
+    let supported: Bool
+    let captureBusy: Bool
+
+    private var hint: String {
+        if !connected { return L10n.text("连接 ChatGPT（Codex）后可用。", "Connect ChatGPT (Codex) to use proofreading.") }
+        if !supported {
+            return L10n.text(
+                "仅支持麦克风录音和 GPU 加速的 Qwen3-ASR 0.6B（中文或自动）。",
+                "Use microphone input and GPU-accelerated Qwen3-ASR 0.6B in Chinese or Auto mode.")
+        }
+        return L10n.text(
+            "发现疑似错误时，将录音和转写发给您订阅的 AI 校对。",
+            "Send the recording and transcript to your subscribed AI service to check for likely errors.")
+    }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    let threshold = DictationRisk.reviewThreshold.formatted(.number.precision(.fractionLength(4)))
-                    Text(
-                        L10n.text(
-                            "整段风险阈值约为 \(threshold)，低于阈值时仍可能补查英文词。仅保留本次运行的最近 20 条，不含原文和录音。",
-                            "Clip threshold ≈ \(threshold). Uncertain English terms can trigger a check below it. Last 20 this session. No text or audio."
-                        )
-                    )
-                    .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button(L10n.text("清空", "Clear")) { model.clearDiagnostics() }
-                        .buttonStyle(.link)
-                }
-                ForEach(model.astraDiagnostics.dropFirst()) { entry in
-                    Divider()
-                    summary(entry)
-                }
-            }
-            .foregroundStyle(MainTheme.muted)
-            .padding(.top, 8)
-        } label: {
-            summary(latest, latest: true)
+        let title = L10n.text("开启校对", "Enable proofreading")
+        SettingsControlRow(title, description: hint) {
+            Toggle(title, isOn: connected ? $enabled : .constant(false))
+                .labelsHidden().toggleStyle(MainSwitchStyle())
+                .accessibilityHint(hint).accessibilityIdentifier("dictation.proofreading")
+                .disabled(!connected || (!enabled && (captureBusy || !supported)))
         }
-        .font(.system(size: 12))
-        .padding(.horizontal, 20).padding(.bottom, 14)
-        .accessibilityIdentifier("dictation.astraDiagnostics")
-    }
-
-    private func summary(_ entry: DictationReviewDiagnostic, latest: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if latest { Text(L10n.text("最近校对", "Last review")).fontWeight(.medium) }
-                Text(entry.date, format: .dateTime.hour().minute().second()).foregroundStyle(MainTheme.muted)
-                Text(entry.status.description.text)
-            }
-            Text(Self.details(entry)).foregroundStyle(MainTheme.muted)
-        }
-        .monospacedDigit()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
-    }
-
-    static func details(_ entry: DictationReviewDiagnostic) -> String {
-        var fields = [String]()
-        if let score = entry.score {
-            let value = score.formatted(.number.precision(.fractionLength(4)))
-            fields.append(L10n.text("整段风险 \(value)", "Clip risk \(value)"))
-            if entry.englishTerm {
-                fields.append(L10n.text("英文词补查", "English term check"))
-            } else if score >= DictationRisk.reviewThreshold {
-                fields.append(L10n.text("达到阈值", "Threshold met"))
-            }
-        }
-        if entry.submitted {
-            fields.append(L10n.text("已提交给 Codex", "Submitted to Codex"))
-        } else if entry.status != .checking {
-            fields.append(L10n.text("未提交", "Not submitted"))
-        }
-        if let count = entry.returned {
-            fields.append(L10n.text("返回 \(count) 条", "\(count) returned"))
-            fields.append(L10n.text("展示 \(entry.shown) 条", "\(entry.shown) shown"))
-        }
-        if let count = entry.highlighted {
-            fields.append(
-                count == 0
-                    ? L10n.text("仅在替换条标记", "Marked in strip only")
-                    : L10n.text("原文高亮 \(count) 处", "\(count) highlighted in editor"))
-        }
-        if entry.applied > 0 {
-            fields.append(L10n.text("已替换 \(entry.applied) 处", "\(entry.applied) applied"))
-        }
-        return fields.joined(separator: " · ")
     }
 }
 

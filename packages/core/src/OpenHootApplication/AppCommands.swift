@@ -51,10 +51,10 @@ extension CoreEngine {
             review.clip(pcm)
         case .reviewSpeechStop(let reviewID):
             if speechReview?.id == reviewID, speechReview?.owner == id { stopSpeechReview() }
-        case .dictationStart(let captureID, let sensitive, let systemAudio, let astraReview):
+        case .dictationStart(let captureID, let sensitive, let systemAudio, let astraReview, let localRiskOnly):
             queueCapture(
                 owner: id, kind: .dictation, captureID: captureID, sensitive: sensitive, systemAudio: systemAudio,
-                astraReview: astraReview)
+                astraReview: astraReview, localRiskOnly: localRiskOnly)
         case .openHootTaskStart(let captureID):
             queueCapture(owner: id, kind: .openHootTask, captureID: captureID)
         case .openHootTaskScreen(let screen, let image):
@@ -172,7 +172,7 @@ extension CoreEngine {
 
     private func queueCapture(
         owner: UUID, kind: CaptureKind, captureID: String?, sensitive: Bool = false, systemAudio: Bool = false,
-        astraReview: Bool = false
+        astraReview: Bool = false, localRiskOnly: Bool = false
     ) {
         // A stopped capture finishes on its own. Only one still recording blocks a new one.
         guard active?.capturing != true, pendingStart == nil else { return }
@@ -185,7 +185,7 @@ extension CoreEngine {
             pendingStart = nil
             startCapture(
                 owner: owner, kind: kind, clientCaptureID: captureID, sensitive: sensitive, systemAudio: systemAudio,
-                astraReview: astraReview)
+                astraReview: astraReview, localRiskOnly: localRiskOnly)
         }
     }
 

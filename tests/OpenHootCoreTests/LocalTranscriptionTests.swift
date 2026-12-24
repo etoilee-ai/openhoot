@@ -258,13 +258,17 @@ final class LocalTranscriptionTests: XCTestCase {
         }
         try library.save(.init(model: qwen, prefersGPUAcceleration: false))
         try check(.chinese, .recommended, asr: qwen.id, localPolish: utter.id)
+        XCTAssertNotNil(try speech.dictation(sensitive: false, astraReview: true).polish)
+        XCTAssertNil(try speech.dictation(sensitive: true, astraReview: true).polish)
         XCTAssertEqual(speech.transcriptionWarmup.target?.useGPU, false)
         XCTAssertEqual(speech.polishWarmup.target.configuration?.useGPU, false)
         try check(.english, .recommended, asr: parakeet.id, localPolish: s1.id)
         try check(.model, .recommended, asr: qwen.id, localPolish: nil)
         XCTAssertEqual(speech.polishWarmup.target, .onDemand)
         try check(.model, .local(s1.id), asr: qwen.id, localPolish: s1.id)
+        XCTAssertNotNil(try speech.dictation(sensitive: false, astraReview: true).polish)
         try check(.model, .off, asr: qwen.id, localPolish: nil)
+        XCTAssertNil(try speech.dictation(sensitive: false, astraReview: true).polish)
         XCTAssertEqual(speech.polishWarmup.target, .disabled)
         await speech.shutdown()
     }

@@ -11,7 +11,11 @@ final class TestStream: TranscriptionStream {
     var onReady: () -> Void = {}
     var recognitionTime: Duration?
     var reviewRisk: DictationRisk?
-    func wordReviewRisk(for text: String) -> DictationRisk? { reviewRisk }
+    private(set) var scoredDrafts: [String] = []
+    func wordReviewRisk(for text: String) -> DictationRisk? {
+        scoredDrafts.append(text)
+        return reviewRisk
+    }
     private(set) var wordReviewPreparations = 0
     func requestWordRisk() { wordReviewPreparations += 1 }
     var autoReady = true

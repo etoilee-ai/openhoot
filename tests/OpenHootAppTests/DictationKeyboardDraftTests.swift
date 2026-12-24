@@ -1,0 +1,240 @@
+import AppKit
+import Testing
+
+@testable import OpenHootDesktop
+
+@MainActor
+struct DictationKeyboardDraftTests {
+    /// Exercise the real pasteboard transaction and native text selection offscreen.
+    @MainActor
+    private final class Composer {
+        let board = NSPasteboard.withUniqueName()
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 260, height: 110))
+        var available = true
+        var acceptsPaste = true
+        var permitsPaste = true
+        var copies = 0
+        var pastes = 0
+        var selects = 0
+        var onCopy: (() -> Void)?
+        var publish: ((NSPasteboard, String) -> Void)?
+        var onCollapse: (() -> Void)?
+        init() {
+            view.isRichText = false
+            board.setString("clipboard sentinel", forType: .string)
+        }
+
+        func makeDraft() -> DictationKeyboardDraft {
+            DictationKeyboardDraft(
+                pid: 1, board: board,
+                commands: .init(
+                    permitsPaste: { self.permitsPaste },
+                    active: { self.available },
+                    select: {
+                        self.selects += 1
+                        self.view.moveToBeginningOfDocumentAndModifySelection(nil)
+                        return true
+                    },
+                    collapse: {
+                        self.onCollapse?()
+                        self.view.moveRight(nil)
+                        return true
+                    },
+                    copy: {
+                        self.copies += 1
+                        let range = self.view.selectedRange()
+                        guard range.length > 0 else { return false }
+                        let value = (self.view.string as NSString).substring(with: range)
+                        if let publish = self.publish {
+                            publish(self.board, value)
+                            return true
+                        }
+                        self.board.clearContents()
+                        let success = self.board.setString(value, forType: .string)
+                        self.onCopy?()
+                        return success
+                    },
+                    paste: {
+                        self.pastes += 1
+                        guard let value = self.board.string(forType: .string) else { return false }
+                        if self.acceptsPaste {
+                            self.view.insertText(value, replacementRange: self.view.selectedRange())
+                        }
+                        return true
+                    }))
+        }
+    }
+
+    @Test(arguments: [
+        String(repeating: "这是一句很长的中文，包含许多需要保留的标点。", count: 18) + "试试 Runecast。",
+        "第一段试一下 Runecast。\n\n中间这行不动。\n\n最后请确认 Open Hoot 的撤销操作。", "录音🎙️里提到 Runecast。\n\n今天见！",
+    ])
+    func correctAndUndoLeaveClipboardAndParagraphsIntact(text: String) async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        let editor = draft.editor
+        let corrected = text.replacingOccurrences(of: "Runecast", with: "Raycast")
+            .replacingOccurrences(of: "Open Hoot", with: "OpenHoot")
+        #expect(editor.usesKeyboardVerification)
+        #expect(await draft.insert(text) == .pasteSent(concealed: true))
+        #expect(fixture.copies == 0)
+        #expect(await editor.locate(text, corrected) == nil)
+        #expect(await editor.confirmsDraft(text))
+        #expect(await editor.locate(text, corrected)?.canUndo == true)
+        #expect(await editor.replace(text, corrected) == .changed)
+        #expect(fixture.view.string.utf16.elementsEqual(corrected.utf16))
+        #expect(fixture.view.selectedRange() == NSRange(location: corrected.utf16.count, length: 0))
+        #expect(await editor.replace(corrected, text) == .changed)
+        #expect(fixture.view.string.utf16.elementsEqual(text.utf16))
+        #expect(fixture.view.selectedRange() == NSRange(location: text.utf16.count, length: 0))
+        #expect(fixture.selects == 5 && fixture.copies == 5 && fixture.pastes == 3)
+        #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
+    }
+
+    @Test(arguments: [false, true])
+    func waitsForActualTextAfterTheClipboardIsCleared(lateStart: Bool) async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        let text = "第一段讲 Runecast。\n\n第二段讲 Open Hoot。"
+        _ = await draft.insert(text)
+        var task: Task<Void, Never>?
+        let view = fixture.view
+        fixture.publish = { board, value in
+            if !lateStart { board.clearContents() }
+            task = Task { @MainActor in
+                // The next keystroke must not replace the entire draft while
+                // we are waiting for the editor to publish the selection.
+                #expect(view.selectedRange().length == 0)
+                try? await Task.sleep(for: .milliseconds(lateStart ? 135 : 18))
+                if lateStart { board.clearContents() }
+                board.setString(value, forType: .string)
+            }
+        }
+        let verified = await draft.editor.confirmsDraft(text)
+        await task?.value
+        #expect(verified)
+        #expect(fixture.copies == 1 && fixture.selects == 1 && fixture.pastes == 1)
+        #expect(fixture.view.selectedRange().length == 0)
+        #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
+    }
+
+    @Test func delayedCopiesVerifyBothEditsWithoutRepeatedKeystrokes() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        let text = "第一段讲 Runecast。\n\n第二段讲 Open Hoot。"
+        let revision = "第一段讲 Raycast。\n\n第二段讲 OpenHoot。"
+        fixture.publish = { board, value in
+            board.clearContents()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(12))
+                board.setString(value, forType: .string)
+            }
+        }
+        _ = await draft.insert(text)
+        #expect(await draft.editor.confirmsDraft(text))
+        #expect(await draft.editor.replace(text, revision) == .changed)
+        #expect(fixture.view.string == revision)
+        #expect(await draft.editor.replace(revision, text) == .changed)
+        #expect(fixture.view.string == text)
+        #expect(fixture.copies == 5 && fixture.selects == 5 && fixture.pastes == 3)
+        #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
+    }
+
+    @Test func anIdenticalOldClipboardIsNotProofThatCopySucceeded() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let text = "当前草稿"
+        fixture.board.clearContents()
+        fixture.board.setString(text, forType: .string)
+        let draft = fixture.makeDraft()
+        _ = await draft.insert(text)
+        fixture.publish = { _, _ in }
+        #expect(await !draft.editor.confirmsDraft(text))
+        #expect(await draft.editor.replace(text, "新文本") == .stale)
+        #expect(fixture.view.selectedRange().length == 0)
+        #expect(fixture.copies == 1 && fixture.selects == 1 && fixture.pastes == 1)
+    }
+
+    @Test func aNewClipboardWriteDuringSelectionCollapseWins() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        _ = await draft.insert("初稿")
+        fixture.onCollapse = { [weak fixture] in
+            fixture?.board.clearContents()
+            fixture?.board.setString("newer copy", forType: .string)
+        }
+        #expect(await !draft.editor.confirmsDraft("初稿"))
+        #expect(fixture.board.string(forType: .string) == "newer copy")
+        #expect(fixture.pastes == 1)
+    }
+
+    @Test func anExistingDraftOrDifferentParagraphBreakNeverGetsReplaced() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        let text = "第一段。\n\n第二段。"
+        fixture.view.insertText("已有内容。", replacementRange: fixture.view.selectedRange())
+        _ = await draft.insert(text)
+        #expect(await !draft.editor.confirmsDraft(text))
+        #expect(fixture.view.string == "已有内容。" + text)
+        #expect(fixture.view.selectedRange().length == 0)
+        #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
+        fixture.view.string = "第一段。\n第二段。"
+        fixture.view.moveToEndOfDocument(nil)
+        #expect(await !draft.editor.confirmsDraft(text))
+        #expect(await draft.editor.replace(text, "新内容") == .stale)
+        #expect(fixture.pastes == 1)
+    }
+
+    @Test func aWindowChangeBetweenPreviewAndPasteVetoesTheWrite() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        _ = await draft.insert("初稿")
+        #expect(await draft.editor.confirmsDraft("初稿"))
+        fixture.onCopy = { [weak fixture] in fixture?.available = false }
+        #expect(await draft.editor.replace("初稿", "终稿") == .stale)
+        #expect(fixture.pastes == 1 && fixture.view.string == "初稿")
+        #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
+    }
+
+    @Test func aCopyOnlyDestinationNeverReceivesKeyboardCommands() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        fixture.permitsPaste = false
+        let draft = fixture.makeDraft()
+        #expect(await draft.insert("初稿") == .copiedPrivately)
+        #expect(await !draft.editor.confirmsDraft("初稿"))
+        #expect(fixture.pastes == 0 && fixture.copies == 0 && fixture.selects == 0)
+        #expect(fixture.board.types?.contains(TextPasteboard.concealedType) == true)
+    }
+
+    @Test func aNewDraftBeforeUndoIsNeverOverwritten() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        _ = await draft.insert("初稿")
+        #expect(await draft.editor.confirmsDraft("初稿"))
+        #expect(await draft.editor.replace("初稿", "终稿") == .changed)
+        fixture.view.insertText("继续写。", replacementRange: fixture.view.selectedRange())
+        #expect(await draft.editor.replace("终稿", "初稿") == .stale)
+        #expect(fixture.view.string == "终稿继续写。")
+        #expect(fixture.pastes == 2)
+    }
+
+    @Test func aRefusedPasteDoesNotRetryOrOfferUndo() async {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let draft = fixture.makeDraft()
+        _ = await draft.insert("初稿")
+        #expect(await draft.editor.confirmsDraft("初稿"))
+        fixture.acceptsPaste = false
+        #expect(await draft.editor.replace("初稿", "终稿") == .uncertain)
+        #expect(await draft.editor.replace("终稿", "初稿") == .stale)
+        #expect(fixture.pastes == 2)
+    }
+}

@@ -61,10 +61,7 @@ final class DictationCorrectionStrip: NSView {
             let undo = makeButton(local("撤销", "Undo"), id: "undo") { clicked(.undo) }
             layout(batch, style: .applied, action: undo, maxWidth: maxWidth, offset: scrollOffset)
         case .notice(let message):
-            let label = makeLabel(Self.run(message, Self.text))
-            label.setFrameOrigin(NSPoint(x: 14, y: ((Self.height - label.frame.height) / 2).rounded()))
-            addSubview(label)
-            setFrameSize(NSSize(width: label.frame.maxX + 14, height: Self.height))
+            layoutMessage(message)
         }
     }
 
@@ -98,6 +95,13 @@ final class DictationCorrectionStrip: NSView {
         label.maximumNumberOfLines = 1
         label.sizeToFit()
         return label
+    }
+
+    private func layoutMessage(_ message: String) {
+        let label = makeLabel(Self.run(message, Self.text))
+        label.setFrameOrigin(NSPoint(x: 14, y: ((Self.height - label.frame.height) / 2).rounded()))
+        addSubview(label)
+        setFrameSize(NSSize(width: label.frame.maxX + 14, height: Self.height))
     }
 
     private func makeButton(

@@ -1,7 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// A short-lived handle to the exact editor that received a non-private dictation.
+/// A short-lived handle to the exact editor that received the dictation.
 /// The caller cannot substitute a new destination or request arbitrary document text.
 @MainActor
 package struct DictationEditor {
@@ -25,6 +25,8 @@ package struct DictationEditor {
     package var highlightBounds: @MainActor (_ expected: String, _ ranges: [Int: NSRange]) async -> [Int: CGRect] = {
         _, _ in [:]
     }
+    /// Keyboard verification needs input monitoring before the first selection.
+    package var usesKeyboardVerification: Bool = false
 
     static func local(
         _ view: NSTextView, start: Int, active: @escaping @MainActor (NSTextView) -> Bool

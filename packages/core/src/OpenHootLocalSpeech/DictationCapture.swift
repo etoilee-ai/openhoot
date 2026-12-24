@@ -34,7 +34,7 @@ extension LocalSpeech {
             model: transcription.model, useMetal: transcription.useGPU, provider: provider,
             dictationSpeed: settings.liveTextSpeed, systemAudio: systemAudio,
             fallback: astraReview ? nil : models.fallback)
-        if sensitive || astraReview || settings.polish == .off { return (stream, nil) }
+        if sensitive || settings.polish == .off { return (stream, nil) }
         let operation = Result { () throws -> PolishDictation? in
             _ = try models.preferences.get()
             switch settings.polish {

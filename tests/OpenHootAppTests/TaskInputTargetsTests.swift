@@ -139,9 +139,9 @@ final class TaskInputTargetsTests: XCTestCase {
     @MainActor
     func testInitialLookupFinishesBeforeTheShortcutReturnsAndCannotBeReplaced() async {
         let reads = Mutex(0)
-        let origin = CaptureOrigin.capture(pid: 11, secure: false) { app, names, timeout in
+        let origin = CaptureOrigin.capture(pid: 11, secure: false) { app, name, timeout in
             XCTAssertTrue(CFEqual(app, AXUIElementCreateApplication(11)))
-            XCTAssertEqual(names, [kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute])
+            XCTAssertEqual(name, kAXFocusedUIElementAttribute)
             XCTAssertEqual(timeout, 0.03)
             XCTAssertTrue(Thread.isMainThread)
             reads.withLock { $0 += 1 }
@@ -158,12 +158,12 @@ final class TaskInputTargetsTests: XCTestCase {
     }
 
     @MainActor
-    func testWindowAloneOrForeignControlCannotBecomeAVoiceAssistantTarget() async {
+    func testMissingOrForeignControlCannotBecomeAVoiceAssistantTarget() async {
         for missing in [true, false] {
             let origin = CaptureOrigin.capture(pid: 11, secure: false) { _, _, _ in
                 var error = AXError.noValue
                 let control: AnyObject = missing ? AXValueCreate(.axError, &error)! : AXUIElementCreateApplication(22)
-                return [control, AXUIElementCreateApplication(11)]
+                return control
             }
             let privacy = await origin.privacy
             XCTAssertEqual(privacy, .unknown)

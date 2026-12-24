@@ -79,7 +79,6 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
             channels = [samples]
         }
         samplesReceived += channels[0].count
-        if samplesReceived > 60 * AudioClip.sampleRate { reviewWindows = nil }
         return try process(channels, finishing: false)
     }
 

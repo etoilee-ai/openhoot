@@ -111,6 +111,109 @@ struct DictationPasteTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func replacingParagraphsBorrowsAndRestoresEveryClipboardItem(shortcutAvailable: Bool) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let first = NSPasteboardItem()
+        first.setString("one", forType: .string)
+        first.setString("<b>one</b>", forType: .html)
+        let second = NSPasteboardItem()
+        second.setString("two", forType: .string)
+        try #require(board.writeObjects([first, second]))
+        let revision = "第一段。\n\n第二段 🌱。"
+        var posts = 0
+        var verified = false
+        let result = await DictationPaste.replace(
+            revision, board: board,
+            verified: {
+                verified = true
+                return true
+            },
+            post: {
+                posts += 1
+                #expect(verified)
+                #expect(board.string(forType: .string) == revision)
+                #expect(board.string(forType: .html) == nil)
+                #expect(board.types?.contains(TextPasteboard.concealedType) == true)
+                #expect(board.types?.contains(TextPasteboard.transientType) == true)
+                return shortcutAvailable
+            })
+        #expect(result == (shortcutAvailable ? .sent : .unsupported))
+        #expect(posts == 1)
+        let strings = board.pasteboardItems?.compactMap { $0.string(forType: .string) }
+        #expect(strings == ["one", "two"])
+        #expect(board.string(forType: .html) == "<b>one</b>")
+    }
+
+    @Test(arguments: [true, false])
+    func aCancelledOrStaleReplacementRestoresTheClipboardWithoutPosting(cancel: Bool) async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("previous", forType: .string)
+        let result = await Task { @MainActor in
+            await DictationPaste.replace(
+                "one\ntwo", board: board,
+                verified: {
+                    guard cancel else { return false }
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return true
+                },
+                post: {
+                    Issue.record("Stale selection received a paste")
+                    return false
+                })
+        }.value
+        #expect(result == .stale)
+        #expect(board.string(forType: .string) == "previous")
+    }
+
+    @Test(arguments: [true, false])
+    func aNewerCopyWinsBeforeOrDuringAReplacement(beforePost: Bool) async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("previous", forType: .string)
+        var posts = 0
+        let result = await DictationPaste.replace(
+            "one\ntwo", board: board,
+            verified: {
+                if beforePost {
+                    board.clearContents()
+                    board.setString("newer", forType: .string)
+                }
+                return true
+            },
+            post: {
+                posts += 1
+                board.clearContents()
+                board.setString("newer", forType: .string)
+                return true
+            })
+        #expect(result == (beforePost ? .stale : .sent))
+        #expect(posts == (beforePost ? 0 : 1))
+        #expect(board.string(forType: .string) == "newer")
+    }
+
+    @Test func anIncompleteClipboardSnapshotBlocksReplacementWithoutClearingIt() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let missing = NSPasteboard.PasteboardType("org.openhoot.tests.unavailable")
+        board.declareTypes([.string, missing], owner: nil)
+        try #require(board.setString("previous", forType: .string))
+        try #require(!Clipboard.snapshot(from: board).complete)
+        let count = board.changeCount
+        let result = await DictationPaste.replace(
+            "one\ntwo", board: board, verified: { true },
+            post: {
+                Issue.record("Replacement needs a complete clipboard snapshot")
+                return false
+            })
+        #expect(result == .unsupported)
+        #expect(board.changeCount == count)
+        #expect(board.string(forType: .string) == "previous")
+        #expect(board.types?.contains(missing) == true)
+    }
+
     @Test func onlyTheExpectedRangeAndTextCanConfirmAReplacement() {
         let selection = CFRange(location: 2, length: 1)
         let cursor = CFRange(location: 6, length: 0)

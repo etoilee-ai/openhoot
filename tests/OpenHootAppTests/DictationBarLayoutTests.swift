@@ -27,9 +27,8 @@ struct DictationBarLayoutTests {
         if let result { model.show(result) }
         if let review {
             model.finishing()
-            var draft = DictationTranscript(text: words, id: model.id)
-            draft.polishing = true
-            _ = try #require(model.takeTextForInsertion(draft, reviewing: true))
+            let draft = DictationTranscript(text: words, ended: true, id: model.id)
+            _ = try #require(model.takeTextForInsertion(draft))
             model.waitForReview(id: model.id)
             model.reviewStatus(.checking, id: model.id)
             if review != .checking { model.reviewStatus(review, id: model.id) }
@@ -87,7 +86,6 @@ struct DictationBarLayoutTests {
         let draft = String(repeating: "Long draft 带英文的长句。", count: 8)
         let cases: [(DictationReviewStatus, String)] = [
             (.checking, "capsule-reviewing-still"),
-            (.astraUnchanged, "capsule-reviewed"),
             (.astraTimedOut, "capsule-review-failed"),
         ]
         for (status, name) in cases {

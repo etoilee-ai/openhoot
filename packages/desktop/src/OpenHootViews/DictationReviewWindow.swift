@@ -89,14 +89,14 @@ final class DictationReviewWindow: DictationReviewSurface {
         window.contentView = strip
         window.invalidateShadow()
         window.orderFrontRegardless()
-        if previewing && !window.isVisible { dismissed() }
+        if !window.isVisible { dismissed() }
     }
 
     /// The overlay has no editor privileges. Draw only verified word rectangles on
     /// the same display and let every mouse event pass through to the original app.
-    func highlight(_ frames: [Int: CGRect], applied: Bool) -> Int {
+    func highlight(_ frames: [Int: CGRect], applied: Bool) {
         clearOverlay()
-        guard let panel, panel.isVisible else { return 0 }
+        guard let panel, panel.isVisible else { return }
         let screen = panel.screen?.frame
         let visible = frames.filter { _, frame in
             !frame.isEmpty && screen?.contains(frame) == true && !panel.frame.intersects(frame)
@@ -104,7 +104,7 @@ final class DictationReviewWindow: DictationReviewSurface {
         if !applied {
             (panel.contentView as? DictationCorrectionStrip)?.markUnlocatedWords(except: Set(visible.keys))
         }
-        guard !visible.isEmpty else { return 0 }
+        guard !visible.isEmpty else { return }
         let rect = visible.values.reduce(CGRect.null) { $0.union($1) }.integral
         let view = DictationWordHighlights(
             frame: CGRect(origin: .zero, size: rect.size),
@@ -130,7 +130,7 @@ final class DictationReviewWindow: DictationReviewSurface {
         guard window.isVisible else {
             clearOverlay()
             (panel.contentView as? DictationCorrectionStrip)?.markUnlocatedWords(except: [])
-            return 0
+            return
         }
         if animateIn {
             NSAnimationContext.runAnimationGroup { context in
@@ -138,7 +138,7 @@ final class DictationReviewWindow: DictationReviewSurface {
                 window.animator().alphaValue = 1
             }
         }
-        guard applied else { return visible.count }
+        guard applied else { return }
         fade = Task { [weak self, weak window] in
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, let window else { return }
@@ -158,7 +158,6 @@ final class DictationReviewWindow: DictationReviewSurface {
             guard !Task.isCancelled, self?.overlay === window else { return }
             self?.clearOverlay()
         }
-        return visible.count
     }
 
     private func clearOverlay() {

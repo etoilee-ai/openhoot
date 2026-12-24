@@ -137,7 +137,6 @@ struct DictationBarView: View {
                     ProgressArc(color: .white).frame(width: 16, height: 16)
                 }
             }
-        case .reviewed: status { icon("checkmark", .white) }
         case .reviewFailed, .polishFailed, .pasteUnconfirmed: status { icon("exclamationmark.circle", .white) }
         case .copied: status { icon("doc.on.clipboard", .white) }
         case .failed, .deliveryFailed: icon("exclamationmark.circle", Self.muted)

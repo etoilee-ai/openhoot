@@ -5,25 +5,31 @@ import OpenHootContracts
 import Security
 import Synchronization
 
+typealias AstraWordReviewerProcess = WordReviewerProcess<DictationTranscript.AstraReview>
+
 /// A single-use app-server process. All blocking I/O and WAV packaging run off
 /// the main actor. Cancellation, timeout, and a complete reply race for one result.
-final class AstraWordReviewerProcess: Sendable {
+final class WordReviewerProcess<Output: Sendable>: Sendable {
     typealias Review = DictationTranscript.AstraReview
+    typealias Request = @Sendable (inout AstraWordReviewExchange) throws -> Output
+    private typealias Response = Result<Output, Review.Failure>
     private struct State {
         var started = false
         var launched = false
-        var payload: (pcm: Data, transcript: String)?
-        var completion: CheckedContinuation<Review, Never>?
+        var request: Request?
+        var completion: CheckedContinuation<Response, Never>?
         var deadline: Task<Void, Error>?
         var finished: Review.Failure?
     }
 
+    private let role: AstraWordReviewExchange.Role
     private let process = Process()
     private let state = Mutex(State())
     private let submitted = DispatchSemaphore(value: 0)
     private let mark: @Sendable (String) -> Void
 
-    init(mark: @escaping @Sendable (String) -> Void = { _ in }) {
+    init(role: AstraWordReviewExchange.Role, mark: @escaping @Sendable (String) -> Void) {
+        self.role = role
         self.mark = mark
     }
 
@@ -31,8 +37,8 @@ final class AstraWordReviewerProcess: Sendable {
         let start = state.withLock {
             guard !$0.started, $0.finished == nil else { return false }
             $0.started = true
-            // A live capture can run for a minute plus local recognition and editor checks.
-            if $0.completion == nil { $0.deadline = deadline(seconds: 120, idle: true) }
+            // The capture owner cancels abandoned sessions. Recording time must
+            // never use up the request deadline before a turn has even started.
             return true
         }
         guard start else { return }
@@ -41,44 +47,56 @@ final class AstraWordReviewerProcess: Sendable {
             do {
                 try exchange()
             } catch let failure as Review.Failure {
-                finish(Review(failure: failure))
+                finish(.failure(failure))
             } catch {
-                finish(Review(failure: .client))
+                finish(.failure(.client))
             }
         }
     }
 
-    func run(pcm: Data, transcript: String, completion: CheckedContinuation<Review, Never>) {
-        let failure = state.withLock { state -> Review.Failure? in
-            if let failure = state.finished { return failure }
-            guard state.completion == nil else { return .unavailable }
-            state.payload = (pcm, transcript)
-            state.completion = completion
-            state.deadline?.cancel()
-            state.deadline = deadline(seconds: 20, idle: false)
-            return nil
+    func run(timeout: Int, request: @escaping Request) async -> Result<Output, Review.Failure> {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { completion in
+                let failure = state.withLock { state -> Review.Failure? in
+                    if let failure = state.finished { return failure }
+                    guard state.completion == nil else { return .unavailable }
+                    state.request = request
+                    state.completion = completion
+                    state.deadline = deadline(seconds: timeout)
+                    return nil
+                }
+                if let failure { return completion.resume(returning: .failure(failure)) }
+                prepare()
+                submitted.signal()
+            }
+        } onCancel: {
+            self.cancel()
         }
-        if let failure { return completion.resume(returning: .init(failure: failure)) }
-        prepare()
-        submitted.signal()
     }
 
-    private func deadline(seconds: Int, idle: Bool) -> Task<Void, Error> {
+    static func responseTimeout(pcmBytes: Int) -> Int {
+        max(20, 12 + pcmBytes / (32_000 * 3))
+    }
+
+    private func deadline(seconds: Int) -> Task<Void, Error> {
         Task { [weak self] in
             try await Task.sleep(for: .seconds(seconds))
-            self?.finish(.init(failure: .timeout), idle: idle)
+            self?.finish(.failure(.timeout))
         }
     }
 
-    func cancel() { finish(Review(failure: .unavailable)) }
+    func cancel() { finish(.failure(.unavailable)) }
 
-    private func finish(_ result: Review, idle: Bool = false) {
-        let end = state.withLock { state -> (Bool, CheckedContinuation<Review, Never>?)? in
-            guard state.finished == nil, !idle || state.completion == nil else { return nil }
-            state.finished = result.failure ?? .unavailable
+    private func finish(_ result: Response) {
+        let end = state.withLock { state -> (Bool, CheckedContinuation<Response, Never>?)? in
+            guard state.finished == nil else { return nil }
+            switch result {
+            case .success: state.finished = .unavailable
+            case .failure(let failure): state.finished = failure
+            }
             state.deadline?.cancel()
             state.deadline = nil
-            state.payload = nil
+            state.request = nil
             defer { state.completion = nil }
             return (state.launched, state.completion)
         }
@@ -138,10 +156,16 @@ final class AstraWordReviewerProcess: Sendable {
         }
         guard active else { return }
         var buffer = Data()
+        // The client may echo the full encoded request. Bound the extra metadata
+        // independently so a larger WAV does not trip the normal message limit.
+        let envelopeBytes = 4 * 1024 * 1024
+        var frameLimit = envelopeBytes
         var exchange = AstraWordReviewExchange(
+            role: role,
             send: { [self] frame in
                 var data = try JSONSerialization.data(withJSONObject: frame, options: .withoutEscapingSlashes)
                 data.append(10)
+                frameLimit = max(frameLimit, data.count + envelopeBytes)
                 guard state.withLock({ $0.finished == nil }) else { throw CancellationError() }
                 try stdin.write(contentsOf: data)
             },
@@ -158,7 +182,7 @@ final class AstraWordReviewerProcess: Sendable {
                     let offset = buffer.endIndex
                     buffer.append(contentsOf: chunk.prefix(n))
                     end = buffer[offset...].firstIndex(of: 10)
-                    guard buffer.count <= 4 * 1024 * 1024 else { throw Review.Failure.client }
+                    guard buffer.count <= frameLimit else { throw Review.Failure.client }
                 }
                 guard let end,
                     let frame = try JSONSerialization.jsonObject(with: buffer[..<end]) as? [String: Any]
@@ -170,13 +194,13 @@ final class AstraWordReviewerProcess: Sendable {
         // The worker alone waits. The main actor only signals it on review or cancellation.
         submitted.wait()
         guard
-            let payload = state.withLock({ state in
-                defer { state.payload = nil }
-                return state.payload
+            let request = state.withLock({ state in
+                defer { state.request = nil }
+                return state.request
             })
         else { return }
         // Reap the short-lived process after returning the verified reply to the editor.
-        finish(try exchange.review(pcm: payload.pcm, transcript: payload.transcript))
+        finish(.success(try request(&exchange)))
     }
 
     private static func environment() -> [String: String] {

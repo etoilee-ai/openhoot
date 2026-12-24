@@ -291,7 +291,6 @@ extension AppController {
         }
         guard let origin = captureOrigin else { return }
         cancelAstraReview(newRecording: true)
-        corrections.dismiss(newRecording: true)
         stopSystemDictationAudio(deliverTail: false)
         let systemAudio =
             dictation && UserDefaults.standard.bool(forKey: AppPreferences.dictationSystemAudioKey)
@@ -331,20 +330,31 @@ extension AppController {
             // A second press during authorization can turn this capture into a spoken task.
             if dictating {
                 // A later focus change must never relax the original field's privacy.
-                let sensitive = await origin.privacy.requiresPrivateDictation
+                let privacy = await origin.privacy
+                let sensitive = privacy.requiresPrivateDictation
                 guard generation == captureGeneration, dictating else { return }
                 privateDictationID = sensitive ? self.dictation.id : nil
                 dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
+                let supported =
+                    model.codexConnected && microphone.isPhysicalMicrophone
+                    && speechModels.supportsAstraReview
                 let useAstra = AppPreferences.mayReviewWithAstra(
-                    sensitive: sensitive, systemAudio: systemAudio,
-                    supported: microphone.isPhysicalMicrophone && speechModels.supportsAstraReview)
-                if useAstra {
+                    sensitive: sensitive, systemAudio: systemAudio, supported: supported)
+                // Keep unknown fields out of History and polish. Defer review until the draft is verified.
+                if privacy == .unknown, !systemAudio, supported,
+                    UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+                {
+                    keyboardDraft = DictationKeyboardDraft(pid: origin.pid)
+                    if keyboardDraft == nil { InputDiagnostics.traceReview("keyboardUnavailable") }
+                }
+                if useAstra || keyboardDraft != nil {
                     astraCaptureID = self.dictation.id
-                    astraReview.begin(id: self.dictation.id)
+                    astraReview.begin(id: self.dictation.id, deferPreparation: keyboardDraft != nil)
                 }
                 client.send(
                     .dictationStart(
-                        id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio, astraReview: useAstra)
+                        id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio, astraReview: useAstra,
+                        localRiskOnly: keyboardDraft != nil)
                 )
                 if systemAudio {
                     let audio = SystemDictationAudio(

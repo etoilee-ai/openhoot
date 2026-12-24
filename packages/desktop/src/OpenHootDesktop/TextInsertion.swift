@@ -205,13 +205,19 @@ package enum TextInsertion {
             ?? focusedElement(owner: AXUIElementCreateSystemWide(), pid: pid)
     }
 
-    nonisolated static func focusedElement(
-        owner: AXUIElement, pid: pid_t, timeout: Float = AppElements.messagingTimeout
-    ) -> AXUIElement? {
+    nonisolated static func readFocus(_ owner: AXUIElement, _ name: String, _ timeout: Float) -> AnyObject? {
         guard AXUIElementSetMessagingTimeout(owner, timeout) == .success else { return nil }
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &value) == .success,
-            let value, CFGetTypeID(value) == AXUIElementGetTypeID()
+        guard AXUIElementCopyAttributeValue(owner, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    nonisolated static func focusedElement(
+        owner: AXUIElement, pid: pid_t, timeout: Float = AppElements.messagingTimeout,
+        read: @Sendable (AXUIElement, String, Float) -> AnyObject? = readFocus
+    ) -> AXUIElement? {
+        guard let value = read(owner, kAXFocusedUIElementAttribute, timeout),
+            CFGetTypeID(value) == AXUIElementGetTypeID()
         else { return nil }
         let element = value as! AXUIElement
         var ownerPID: pid_t = 0

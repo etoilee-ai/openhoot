@@ -5,66 +5,10 @@ import OpenHootInterface
 
 /// Only an ordinary delivery may update this value. Raw values are content-free diagnostic codes.
 package enum DictationReviewStatus: String, Sendable {
-    case unavailable, failed, unchanged, filtered, noEditor, stale, offered, copyOnly, applied, undone, uncertain
-    case lowRisk, unscored, tooLong, astraUnchanged, astraInvalid, astraFailed, astraUnavailable, astraTimedOut
+    case failed, filtered, stale, offered, copyOnly, applied, undone, uncertain
+    case unscored, tooLong, astraUnchanged, astraInvalid, astraFailed, astraUnavailable, astraTimedOut
     case checking, interrupted, newRecording, astraDisconnected, astraRateLimited, astraRerouted, astraNotSignedIn
-    case astraUnsupported, astraClient, previewing
-
-    package var description: AppText {
-        switch self {
-        case .unavailable: AppText("未收到校对前的原文，请检查本地润色模型", "No draft to review. Check the local polish model.")
-        case .failed: AppText("校对未完成，已保留原文", "Review didn’t finish. The transcript was kept.")
-        case .unchanged: AppText("模型未改动原文", "The model made no changes.")
-        case .lowRisk: AppText("第一遍识别出错风险较低，已跳过校对", "Low error risk on the first pass. Review skipped.")
-        case .unscored: AppText("未获得识别置信度，未发送录音", "No confidence score. Audio stayed on this Mac.")
-        case .tooLong: AppText("录音过长，未发送给 Astra", "The recording was too long to send to Astra.")
-        case .checking: AppText("正在校对", "Review in progress")
-        case .interrupted: AppText("校对已中断，已保留原文", "Review interrupted. Kept the original.")
-        case .newRecording: AppText("开始了新录音，上一条校对已停止", "A new recording stopped this review.")
-        case .astraDisconnected: AppText("Astra 连接中断", "The Astra connection was lost.")
-        case .astraRateLimited: AppText("请求受限，请稍后重试", "Rate limit reached. Try again later.")
-        case .astraRerouted: AppText("请求被转到其他模型，未采用结果", "The request was rerouted. Its result was discarded.")
-        case .astraNotSignedIn: AppText("请重新登录 Codex", "Sign in to Codex again.")
-        case .astraUnsupported:
-            AppText("当前 Codex 无法使用 Astra 音频输入", "Astra audio input is unavailable in this Codex session.")
-        case .astraClient: AppText("本机 Codex 客户端出错", "The local Codex client failed.")
-        case .astraUnchanged: AppText("Astra 没有换词建议", "Astra suggested no changes.")
-        case .astraInvalid: AppText("无法安全匹配校对内容，已保留原文", "Couldn’t verify the edits. Kept the original.")
-        case .astraFailed: AppText("Astra 校对失败，已保留原文", "Astra review failed. Kept the original.")
-        case .astraUnavailable:
-            AppText("Astra 不可用，请检查本机 Codex 登录", "Astra unavailable. Check your local Codex sign-in.")
-        case .astraTimedOut: AppText("Astra 校对超时，已保留原文", "Astra review timed out. Kept the original.")
-        case .filtered: AppText("模型有改动，但没有符合条件的换词建议", "The model made edits, but none qualified as word replacements.")
-        case .noEditor: AppText("未能确认写入的输入框", "Couldn’t verify the destination.")
-        case .stale: AppText("输入框、光标或原文已变化，未替换", "The field, caret or text changed. Nothing was replaced.")
-        case .offered: AppText("已显示换词建议", "Word suggestions were shown.")
-        case .previewing: AppText("即将替换高亮用词", "Previewing word replacements.")
-        case .copyOnly: AppText("已显示建议，此处仅支持复制修改稿", "Suggestions were shown. Only copying is available here.")
-        case .applied: AppText("已替换用词", "Words were replaced.")
-        case .undone: AppText("已撤销替换", "The replacement was undone.")
-        case .uncertain: AppText("未能确认替换结果，请检查输入框", "Couldn’t confirm the replacement. Check the field.")
-        }
-    }
-}
-
-/// Only session metadata belongs here. Do not retain drafts, byte offsets,
-/// editor identities, client error strings or the review request.
-package struct DictationReviewDiagnostic: Identifiable, Equatable, Sendable {
-    package let id: String
-    package let date: Date
-    package var status: DictationReviewStatus = .checking
-    package var score: Double?
-    package var englishTerm = false
-    package var submitted = false
-    package var returned: Int?
-    package var shown = 0
-    package var highlighted: Int?
-    package var applied = 0
-
-    package init(id: String, date: Date = Date()) {
-        self.id = id
-        self.date = date
-    }
+    case astraUnsupported, astraClient, previewing, lunaReleased
 }
 
 /// The capsule at the bottom of the screen where speaking shows as a waveform: white for
@@ -90,10 +34,9 @@ package final class DictationModel {
         /// Dictation stopped and its last words are still being recognised; or a spoken task's
         /// request is said and is being handled.
         case finishing
-        /// The draft is in the editor. Keep the small finishing indicator while checking
-        /// eligibility without blocking the next recording or claiming a review has started.
+        /// Verify the flagged insertion without blocking a new recording.
         case verifyingReview
-        case reviewing, reviewed, reviewFailed, polishFailed
+        case reviewing, reviewFailed, polishFailed
         /// Automatic delivery was unavailable. The text is on the clipboard.
         /// Dictation is never refused (owner 2026-12-03).
         case copied
@@ -170,17 +113,25 @@ package final class DictationModel {
             && (phase == .listening || phase == .finishing) && value.id == id
     }
 
-    /// Only a complete pre-polish transcript can be pasted early. Live drafts remain display-only.
+    /// Decide before insertion so ordinary drafts need no review editor or capsule.
     package func canReview(_ value: DictationTranscript, enabled: Bool, sensitive: Bool) -> Bool {
-        enabled && !sensitive && owns(value) && value.polishing && !value.ended && !value.failed
-            && value.unconfirmed.isEmpty && !value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        enabled && !sensitive && value.reviewTranscript?.isEmpty == false && flaggedInsertion(value)
+    }
+
+    /// A flagged draft still needs a verified insertion before review.
+    package func flaggedInsertion(_ value: DictationTranscript) -> Bool {
+        guard owns(value), value.ended, !value.failed, value.unconfirmed.isEmpty,
+            value.reviewRisk?.shouldReview == true,
+            let first = value.text.unicodeScalars.first, let last = value.text.unicodeScalars.last
+        else { return false }
+        // The verified insertion must match the final draft byte for byte after trimming.
+        let trimmed = CharacterSet.whitespacesAndNewlines
+        return !trimmed.contains(first) && !trimmed.contains(last)
     }
 
     /// Claim the one delivery before yielding to the clipboard or focused app.
-    package func takeTextForInsertion(_ value: DictationTranscript, reviewing: Bool = false) -> String? {
-        guard owns(value), value.ended || (reviewing && value.polishing && value.unconfirmed.isEmpty),
-            !value.failed
-        else { return nil }
+    package func takeTextForInsertion(_ value: DictationTranscript) -> String? {
+        guard owns(value), value.ended, !value.failed else { return nil }
         let text = value.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         insertionStarted = true
@@ -209,7 +160,7 @@ package final class DictationModel {
         phase = .finishing
     }
 
-    /// Only an ordinary insertion with a live review controller can bridge into a check.
+    /// Both insertion paths keep the capsule visible while the editor verifies the draft.
     package func waitForReview(id: String) {
         guard self.id == id, kind == .input, !practice, insertionStarted, phase == .finishing else { return }
         phase = .verifyingReview
@@ -228,12 +179,11 @@ package final class DictationModel {
         guard phase == .reviewing else { return }
         switch status {
         case .checking: break
-        case .astraUnchanged: show(.reviewed)
         case .failed, .astraInvalid, .astraFailed, .astraUnavailable, .astraTimedOut, .astraDisconnected,
             .astraRateLimited, .astraRerouted, .astraNotSignedIn, .astraUnsupported, .astraClient:
             show(.reviewFailed)
         default:
-            // The strip owns suggestions. Skipped, interrupted and stale checks simply leave.
+            // Close silently on release or completion. The strip owns any suggestions.
             hide()
         }
     }
@@ -253,12 +203,11 @@ package final class DictationModel {
 
     /// Says what happened to the text, then leaves.
     package func show(_ result: Phase) {
-        let shouldAnnounce =
-            phase != result && [.pasteUnconfirmed, .reviewed, .reviewFailed, .polishFailed].contains(result)
+        let shouldAnnounce = phase != result && [.pasteUnconfirmed, .reviewFailed, .polishFailed].contains(result)
         phase = result
         hideTimer?.cancel()
         hideTimer = Task { [weak self] in
-            try? await Task.sleep(for: result == .reviewed ? .milliseconds(900) : .seconds(Self.resultDuration))
+            try? await Task.sleep(for: .seconds(Self.resultDuration))
             guard !Task.isCancelled else { return }
             self?.phase = .hidden
         }
@@ -283,7 +232,6 @@ package final class DictationModel {
     package var caption: AppText? {
         switch phase {
         case .reviewing: AppText("校对中", "Checking")
-        case .reviewed: AppText("已校对", "Checked")
         case .reviewFailed: AppText("校对未完成", "Review incomplete")
         case .polishFailed: AppText("润色未完成，已保留原文", "Polish incomplete. Kept original wording.")
         case .copied: AppText("已复制到剪贴板", "Copied to clipboard")
@@ -314,7 +262,8 @@ package final class DictationModel {
             case .task: L10n.text("没能处理", "Couldn't handle it")
             case .input: L10n.text("没能识别，未写入", "Couldn't transcribe. Nothing was typed")
             }
-        case .unheard, .pasteUnconfirmed, .reviewing, .reviewed, .reviewFailed, .polishFailed: caption?.text
+        case .unheard, .pasteUnconfirmed, .reviewing, .reviewFailed, .polishFailed:
+            caption?.text
         }
     }
 }

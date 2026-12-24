@@ -15,6 +15,18 @@ extension ActivityOverlayModel {
         connected && executorSessionID != nil ? executors : nil
     }
 
+    package var codexConnected: Bool {
+        guard let codex = currentExecutors?.executors.first(where: { $0.id == .codex }) else { return false }
+        return codex.state == .ready || (codex.state == .unchecked && codex.saved && codex.verifiedAt != nil)
+    }
+
+    /// Called from a completed connection or selection, never from background discovery.
+    package func didConnectSubscription(_ id: ExecutorsSnapshot.ID, defaults: UserDefaults = .standard) {
+        guard id == .codex, codexConnected, defaults.object(forKey: AppPreferences.astraDictationReviewKey) == nil
+        else { return }
+        AppPreferences.setProofreading(true, in: defaults)
+    }
+
     package func readySubscription(_ id: ExecutorsSnapshot.ID) -> ReadySubscription? {
         guard let session = executorSessionID, let since = executorStateSince[id],
             currentExecutors?.executors.first(where: { $0.id == id })?.state == .ready

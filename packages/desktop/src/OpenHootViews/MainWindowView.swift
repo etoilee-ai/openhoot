@@ -526,6 +526,7 @@ package struct MainWindowView: View {
 
     /// Choosing a subscription sets both roles. Their model settings can then be changed independently.
     private func chooseAgent(_ id: ExecutorsSnapshot.ID) {
+        model.didConnectSubscription(id)
         send(.executorPrefer(id))
         intentModels.select(id)
     }
@@ -568,7 +569,11 @@ package struct MainWindowView: View {
                 close: { connecting = nil }, later: { connecting = nil },
                 connected: { _ in
                     guard connecting == step else { return }
-                    if let selected = step.selectionOnSuccess { chooseAgent(selected) }
+                    if let selected = step.selectionOnSuccess {
+                        chooseAgent(selected)
+                    } else {
+                        model.didConnectSubscription(id)
+                    }
                     connecting = nil
                 }
             )

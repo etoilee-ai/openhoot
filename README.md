@@ -1,7 +1,7 @@
 <h1 align="center"><img src="assets/brand/svg/icon.svg" width="40" height="40" align="absmiddle" alt=""> OpenHoot</h1>
 
 <p align="center">
-  Tap <kbd>Right ⌥ Option</kbd> to dictate offline, or double‑tap to ask Codex or Claude&nbsp;Code.
+  Tap <kbd>Right ⌥ Option</kbd> to dictate, or double‑tap to ask Codex or Claude&nbsp;Code.
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@ On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing
 
 1. On **Try Dictation**, allow **Microphone** and **Accessibility**.
 2. On **Voice Assistant**, allow **Screen & System Audio Recording**. Choose **Reopen to apply** if prompted.
-3. To opt out of [usage sharing](#privacy), clear the checkbox. Choose **Set up later** to dictate without a subscription.
+3. To opt out of [usage sharing](#privacy), clear the checkbox. Choose **Set up later** to dictate without a subscription. Connecting ChatGPT enables [cloud proofreading](#privacy) by default.
 
 <details>
 <summary>See the setup screen</summary>
@@ -109,7 +109,9 @@ OpenHoot transcribes your request on your Mac. Your agent, Codex or Claude Code,
 
 ## Privacy
 
-**Dictation and polish work offline** once the models are installed. Separately enabling [Astra review](docs/guides/usage.md#review-word-changes) sends the recording and raw transcript to OpenAI through Codex when the local check flags high overall risk or an uncertain English term in mixed Chinese and English. Open **History** to copy past dictations. Viewing a task never restarts it.
+**Transcription and polish run on your Mac.** When you first connect ChatGPT through Codex, [proofreading](docs/guides/usage.md#proofreading) turns on by default. For flagged dictations, Codex sends OpenAI the full microphone recording and inserted draft for Astra, and the first transcript and inserted draft for Luna. Both requests can use subscription credits. For offline dictation, turn off **Settings → Capture → Enable proofreading**.
+
+Open **History** to copy past dictations. Viewing a task never restarts it.
 
 OpenHoot removes dictation entries older than 30 days when it loads History and periodically while running. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text.
 

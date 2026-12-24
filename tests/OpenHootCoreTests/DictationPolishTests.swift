@@ -13,23 +13,25 @@ import XCTest
 /// Dictation's polish and layout (docs/design/core/behavior.md, 语音输入), all offline.
 @MainActor
 final class DictationPolishTests: XCTestCase {
-    func testAstraOnlyScoresOrdinaryOptedInMicrophoneDictationAndDoesNotPolishIt() async throws {
+    func testAstraScoresTheFirstPassAndPreservesLocalPolishForTheFinalText() async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
         let stream = TestStream()
         var polished = [String]()
         var enabled = [Bool]()
+        var scenario = ""
         let core = try CoreEngine(
             config: config,
             dictationFactory: { _, _, astra in
                 enabled.append(astra)
-                if astra { return (stream, nil) }
+                if scenario == "polishOff" { return (stream, nil) }
                 return (
                     stream,
                     { text in
                         polished.append(text)
-                        return text
+                        if scenario == "polishFailed" { throw CancellationError() }
+                        return scenario == "empty" ? "" : "现在测试ASR。"
                     }
                 )
             })
@@ -37,6 +39,7 @@ final class DictationPolishTests: XCTestCase {
         let raw = RecordedTranscript()
         let ended = RecordedTranscript()
         let other = RecordedTranscript()
+        let otherDraft = RecordedTranscript()
         core.subscribe(id: owner) { message in
             if case .dictation(let value) = message {
                 if value.polishing { raw.value = value }
@@ -44,29 +47,38 @@ final class DictationPolishTests: XCTestCase {
             }
         }
         core.subscribe(id: UUID()) { message in
-            if case .dictation(let value) = message, value.ended { other.value = value }
+            if case .dictation(let value) = message {
+                if value.polishing { otherDraft.value = value }
+                if value.ended { other.value = value }
+            }
         }
-        for mode in ["high", "englishTerm", "low", "missing", "off", "private", "stereo", "partial"] {
+        for mode in [
+            "high", "englishTerm", "low", "missing", "off", "private", "stereo", "partial", "polishOff",
+            "polishFailed", "empty",
+        ] {
+            scenario = mode
             raw.value = nil
             ended.value = nil
             other.value = nil
+            otherDraft.value = nil
             polished.removeAll()
             stream.started = false
             stream.stopFailure = mode == "partial" ? CaptureProblem(active: .fixture("incomplete")) : nil
             let preparations = stream.wordReviewPreparations
+            let scored = stream.scoredDrafts.count
             stream.reviewRisk =
                 mode == "missing"
                 ? nil
                 : .init(
                     score: ["low", "englishTerm"].contains(mode) ? 0.1 : 0.95,
-                    suspects: [.init(startUTF8: 6, endUTF8: 9, risk: 0.9)],
+                    suspects: [.init(startUTF8: 7, endUTF8: 10, risk: 0.9)],
                     englishTermReview: mode == "englishTerm" ? true : nil)
             core.send(
                 id: owner,
                 command: .dictationStart(
                     id: mode, sensitive: mode == "private", systemAudio: mode == "stereo", astraReview: mode != "off"))
             try await until { stream.started }
-            let active = ["high", "englishTerm", "low", "missing", "partial"].contains(mode)
+            let active = !["off", "private", "stereo"].contains(mode)
             XCTAssertEqual(enabled.last, active)
             XCTAssertEqual(stream.wordReviewPreparations - preparations, active ? 1 : 0)
             core.audio(id: owner, data: Data([0, 1, 2, 3]))
@@ -75,21 +87,103 @@ final class DictationPolishTests: XCTestCase {
             try await until { ended.value?.id == mode }
             XCTAssertNil(raw.value?.reviewTranscript)
             XCTAssertNil(raw.value?.reviewRisk)
-            XCTAssertEqual(ended.value?.reviewRisk, active && mode != "partial" ? stream.reviewRisk : nil)
-            XCTAssertEqual(ended.value?.reviewTranscript, ["high", "englishTerm"].contains(mode) ? "测试ASR一下。" : nil)
+            XCTAssertEqual(
+                Array(stream.scoredDrafts.dropFirst(scored)), active && mode != "partial" ? ["测试 ASR 一下。"] : [], mode)
+            let eligible = active && !["partial", "empty"].contains(mode)
+            XCTAssertEqual(ended.value?.reviewRisk, eligible ? stream.reviewRisk : nil, mode)
+            let needsReview = ["high", "englishTerm", "polishOff", "polishFailed"].contains(mode)
+            XCTAssertEqual(ended.value?.reviewTranscript, needsReview ? "测试ASR一下。" : nil, mode)
             XCTAssertEqual(other.value?.id, mode)
+            XCTAssertEqual(other.value?.text, ended.value?.text)
             XCTAssertNil(other.value?.reviewRisk)
             XCTAssertNil(other.value?.reviewTranscript)
-            if active {
+            if active { XCTAssertNil(otherDraft.value) }
+            if mode == "private" {
+                XCTAssertNil(raw.value)
                 XCTAssertTrue(polished.isEmpty)
-                XCTAssertNil(ended.value?.polishMS)
-                XCTAssertEqual(raw.value?.text, "测试 ASR 一下。")
-                XCTAssertEqual(ended.value?.text, raw.value?.text)
-            } else if mode == "off" {
-                XCTAssertEqual(polished.count, 1)
+                continue
             }
+            XCTAssertEqual(raw.value?.text, "测试 ASR 一下。", mode)
+            XCTAssertEqual(polished, mode == "polishOff" ? [] : ["测试ASR一下。"], mode)
+            let keptOriginal = mode == "polishOff" || mode == "polishFailed"
+            XCTAssertEqual(ended.value?.polishFailed, mode == "polishFailed", mode)
+            XCTAssertEqual(ended.value?.polishMS == nil, keptOriginal, mode)
+            let expected = keptOriginal ? "测试 ASR 一下。" : "现在测试 ASR。"
+            XCTAssertEqual(ended.value?.text, mode == "empty" ? "" : expected, mode)
         }
         await core.shutdown()
+    }
+
+    func testSensitiveLocalRiskOnlyReturnsConfidenceToItsOwnerWithoutPolishOrExtraText() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path, "OPENHOOT_TRACE_REQUESTS": "1"])
+        let stream = TestStream()
+        stream.reviewRisk = .init(score: 0.95, suspects: [.init(startUTF8: 7, endUTF8: 10, risk: 0.9)])
+        stream.recognitionTime = .milliseconds(123)
+        let core = try CoreEngine(
+            config: config,
+            dictationFactory: { sensitive, _, astra in
+                XCTAssertTrue(sensitive)
+                XCTAssertFalse(astra)
+                return (
+                    stream,
+                    { _ in
+                        XCTFail("Sensitive text reached polish")
+                        return nil
+                    }
+                )
+            })
+        let owner = UUID()
+        let draft = RecordedTranscript()
+        let ended = RecordedTranscript()
+        let other = RecordedTranscript()
+        core.subscribe(id: owner) { message in
+            guard case .dictation(let value) = message else { return }
+            XCTAssertFalse(value.polishing)
+            XCTAssertNil(value.reviewTranscript)
+            XCTAssertNil(value.recognitionMS)
+            XCTAssertNil(value.polishMS)
+            if value.ended {
+                ended.value = value
+            } else {
+                XCTAssertNil(value.reviewRisk)
+                draft.value = value
+            }
+        }
+        core.subscribe(id: UUID()) { message in
+            if case .dictation(let value) = message { other.value = value }
+        }
+        for mode in ["complete", "partial", "discard", "empty", "stereo", "untagged"] {
+            draft.value = nil
+            ended.value = nil
+            other.value = nil
+            stream.started = false
+            stream.stopFailure = mode == "partial" ? CaptureProblem(active: .fixture("incomplete")) : nil
+            let preparations = stream.wordReviewPreparations
+            let scores = stream.scoredDrafts.count
+            // Bypass the encoder to check that even conflicting requests cannot grant review.
+            core.send(
+                id: owner,
+                command: .dictationStart(
+                    id: mode == "untagged" ? nil : mode, sensitive: true, systemAudio: mode == "stereo",
+                    astraReview: true, localRiskOnly: true))
+            try await until { stream.started }
+            let local = mode != "stereo" && mode != "untagged"
+            XCTAssertEqual(stream.wordReviewPreparations - preparations, local ? 1 : 0, mode)
+            if mode != "empty" {
+                stream.emit("测试ASR一下。")
+                XCTAssertNotNil(draft.value)
+            }
+            core.send(id: owner, command: mode == "discard" ? .dictationDiscard : .captureStop)
+            try await until { ended.value != nil }
+            if local { XCTAssertNil(other.value, mode) }
+            XCTAssertEqual(ended.value?.reviewRisk, mode == "complete" ? stream.reviewRisk : nil, mode)
+            XCTAssertEqual(Array(stream.scoredDrafts.dropFirst(scores)), mode == "complete" ? ["测试 ASR 一下。"] : [])
+            if mode == "complete" { XCTAssertEqual(ended.value?.text, "测试 ASR 一下。") }
+        }
+        await core.shutdown()
+        try assertPrivateDictation(in: home, tracing: true, words: ["测试ASR一下。", "测试 ASR 一下。"])
     }
 
     func testMeetingParagraphsKeepTheirSourceAndOnlyPolishTheirOwnWords() async throws {
@@ -438,11 +532,18 @@ final class DictationPolishTests: XCTestCase {
     }
 
     func testOnlyTheOwnerCanDiscardItsFinishingPolishAndRawTranscript() async throws {
+        for astra in [false, true] {
+            try await discardFinishingPolish(astra: astra)
+        }
+    }
+
+    private func discardFinishingPolish(astra: Bool) async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         let config = try Configuration(environment: ["OPENHOOT_HOME": home.path, "OPENHOOT_TRACE_REQUESTS": "1"])
         let stream = TestStream()
         stream.recognitionTime = .milliseconds(123)
+        stream.reviewRisk = .init(score: 0.95, suspects: [])
         let core = try CoreEngine(
             config: config, streamFactory: { stream },
             polishing: { _ in
@@ -461,7 +562,7 @@ final class DictationPolishTests: XCTestCase {
             }
         }
         core.subscribe(id: other) { _ in }
-        core.send(id: owner, command: .dictationStart(id: "mine"))
+        core.send(id: owner, command: .dictationStart(id: "mine", astraReview: astra))
         try await until { stream.started }
         stream.onTokens([SpeechToken(text: "明天3点", isFinal: true)])
         core.send(id: owner, command: .captureStop)
@@ -479,6 +580,9 @@ final class DictationPolishTests: XCTestCase {
         XCTAssertEqual(ended.value?.polishFailed, false)
         XCTAssertNil(ended.value?.recognitionMS)
         XCTAssertNil(ended.value?.polishMS)
+        XCTAssertEqual(stream.scoredDrafts, astra ? ["明天 3 点"] : [])
+        XCTAssertNil(ended.value?.reviewRisk)
+        XCTAssertNil(ended.value?.reviewTranscript)
         await core.shutdown()
         try assertPrivateDictation(in: home, tracing: true, words: ["明天3点", "明天 3 点", "stale"])
     }

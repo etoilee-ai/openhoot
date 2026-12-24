@@ -3,14 +3,40 @@ import OpenHootContracts
 import OpenHootKit
 
 extension DictationRisk {
+    init?(windows: [LocalRecognitionRisk], delivered: String) {
+        guard !delivered.isEmpty,
+            let score = windows.lazy.map(\.score).max(), windows.allSatisfy({ (0...1).contains($0.score) })
+        else { return nil }
+        let mapped = Self.aligned(windows, in: delivered)
+        guard mapped != nil || windows.count > 1 else { return nil }
+        var suspects = mapped ?? []
+        // A merge can remove a duplicated boundary or rewrite a word. In that
+        // case validate local offsets without assigning them to the final text.
+        let checkTerms =
+            score < Self.reviewThreshold
+            && delivered.unicodeScalars.contains {
+                (0x3400...0x9FFF).contains($0.value)
+            }
+        let local =
+            checkTerms && suspects.isEmpty && windows.count > 1
+            && windows.contains { window in
+                guard !window.positions.isEmpty, let positions = Self.aligned([window], in: window.text)
+                else { return false }
+                return Self.hasUncertainEnglishTerm(in: window.text, suspects: positions)
+            }
+        // The three positions are for display only. Check every position
+        // before ranking so that a later term can still trigger review.
+        let term = local || (checkTerms && Self.hasUncertainEnglishTerm(in: delivered, suspects: suspects))
+        suspects.sort { $0.risk == $1.risk ? $0.startUTF8 < $1.startUTF8 : $0.risk > $1.risk }
+        self.init(
+            score: score, suspects: Array(suspects.prefix(3)), englishTermReview: term ? true : nil,
+            localWindowEvidence: local ? true : nil)
+    }
+
     /// The native offsets are relative to untrimmed, independent ASR results.
     /// Walk both texts together to account for leading space, joined paragraphs
     /// and Latin/CJK spacing. Never search for a suspect by spelling.
-    init?(windows: [LocalRecognitionRisk], delivered: String) {
-        guard let score = windows.map(\.score).max(),
-            windows.allSatisfy({ (0...1).contains($0.score) }),
-            !delivered.isEmpty, delivered.utf8.count <= 4096
-        else { return nil }
+    private static func aligned(_ windows: [LocalRecognitionRisk], in delivered: String) -> [Suspect]? {
         var suspects: [Suspect] = []
         var cursor = delivered.startIndex
         func skipSpaces() {
@@ -32,8 +58,7 @@ extension DictationRisk {
                 else {
                     // A hard overlap can replace the end of an earlier window.
                     // Keep the clip decision, but never point into a different word.
-                    self.init(score: score, suspects: [])
-                    return
+                    return []
                 }
                 let start = delivered.utf8.distance(from: delivered.startIndex, to: cursor)
                 starts[source] = start
@@ -48,17 +73,12 @@ extension DictationRisk {
             }
         }
         skipSpaces()
-        guard cursor == delivered.endIndex else { return nil }
-        suspects.sort { $0.risk == $1.risk ? $0.startUTF8 < $1.startUTF8 : $0.risk > $1.risk }
-        let top = Array(suspects.prefix(3))
-        let checkTerm = score < Self.reviewThreshold && Self.hasUncertainEnglishTerm(in: delivered, suspects: top)
-        self.init(score: score, suspects: top, englishTermReview: checkTerm ? true : nil)
+        return cursor == delivered.endIndex ? suspects : nil
     }
 
     /// A multiword English phrase can have weaker evidence at each individual
     /// position. Require a stronger local signal for a standalone word or acronym.
     private static func hasUncertainEnglishTerm(in text: String, suspects: [Suspect]) -> Bool {
-        guard text.unicodeScalars.contains(where: { (0x3400...0x9FFF).contains($0.value) }) else { return false }
         for suspect in suspects where suspect.risk >= 0.20 {
             // Both byte offsets were checked against character boundaries above.
             let start = text.utf8.index(text.startIndex, offsetBy: suspect.startUTF8)

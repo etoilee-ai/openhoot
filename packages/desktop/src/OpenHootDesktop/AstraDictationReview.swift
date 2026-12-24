@@ -1,27 +1,43 @@
 import Foundation
 import OpenHootContracts
 import OpenHootInterface
-import Synchronization
 
-/// Holds one explicitly opted-in microphone recording. The helper has no cloud
-/// client. The desktop starts a review only after verifying the original paste.
+/// Holds one microphone recording while proofreading is enabled. The helper has no cloud
+/// client. The desktop starts a review only after verifying the inserted draft.
 @MainActor
 package final class AstraDictationReview {
-    package static let maximumSeconds = 60
-    private static let maximumBytes = maximumSeconds * 16_000 * 2
     typealias Result = DictationTranscript.AstraReview
     typealias Request = @MainActor (Data, String) async -> Result
 
     struct Session {
         let request: Request
         let cancel: @MainActor () -> Void
-        var submitted: @MainActor () -> Bool = { false }
+        var luna: QuickCheck?
     }
 
-    // The process writes on a background queue. The check can outlive the
-    // process, but must never retain its request, recording or transcript.
-    private final class Submission: Sendable {
-        let written = Mutex(false)
+    /// A revoked check stays revoked even if the preference changes back mid-recording.
+    @MainActor
+    final class QuickCheck {
+        let request: @MainActor (String, String) async -> Bool
+        private let close: @MainActor () -> Void
+        private let enabled: @MainActor () -> Bool
+        private var revoked = false
+        var active: Bool { !revoked && enabled() }
+
+        init(
+            request: @escaping @MainActor (String, String) async -> Bool,
+            cancel: @escaping @MainActor () -> Void, enabled: @escaping @MainActor () -> Bool
+        ) {
+            self.request = request
+            self.close = cancel
+            self.enabled = enabled
+        }
+
+        func cancel() {
+            guard !revoked else { return }
+            revoked = true
+            close()
+        }
     }
 
     private let enabled: @MainActor () -> Bool
@@ -29,8 +45,9 @@ package final class AstraDictationReview {
     private var session: Session?
     private var id: String?
     private var audio = Data()
+    private var rawDraft: String?
     private var sealed = false
-    private var overLimit = false
+    private var deferPreparation = false
     private var pending: Task<Result, Never>?
     private var generation = UUID()
 
@@ -38,14 +55,17 @@ package final class AstraDictationReview {
         self.init(
             enabled: { UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey) },
             prepare: {
-                let submission = Submission()
-                let reviewer = AstraWordReviewer { event in
-                    if event == "turn" { submission.written.withLock { $0 = true } }
-                }
+                let reviewer = AstraWordReviewer()
                 reviewer.prepare()
-                return Session(
-                    request: reviewer.review, cancel: reviewer.cancel,
-                    submitted: { submission.written.withLock { $0 } })
+                var session = Session(request: reviewer.review, cancel: reviewer.cancel)
+                if AppPreferences.mayReviewWithLuna() {
+                    let luna = LunaWordReviewer()
+                    luna.prepare()
+                    session.luna = QuickCheck(
+                        request: luna.shouldRelease, cancel: luna.cancel,
+                        enabled: { AppPreferences.mayReviewWithLuna() })
+                }
+                return session
             })
     }
 
@@ -54,23 +74,19 @@ package final class AstraDictationReview {
         self.prepare = prepare
     }
 
-    package func begin(id: String) {
+    package func begin(id: String, deferPreparation: Bool = false) {
         cancel()
         guard !id.isEmpty, enabled() else { return }
         self.id = id
+        self.deferPreparation = deferPreparation
     }
 
     package func append(_ pcm: Data, id: String) {
-        guard self.id == id, !overLimit else { return }
+        guard self.id == id else { return }
         guard !sealed, pcm.count.isMultiple(of: 2), enabled() else { return cancel() }
         guard !pcm.isEmpty else { return }
-        guard pcm.count <= Self.maximumBytes - audio.count else {
-            releaseRecording()
-            overLimit = true
-            return
-        }
         // Preparation has no access to audio or text. Never reuse a thread across recordings.
-        if session == nil { session = prepare() }
+        if session == nil, !deferPreparation { session = prepare() }
         audio.append(pcm)
     }
 
@@ -79,21 +95,29 @@ package final class AstraDictationReview {
         sealed = true
     }
 
-    package func tooLong(id: String) -> Bool { self.id == id && overLimit }
-
-    package func submissionCheck(id: String) -> @MainActor () -> Bool {
-        guard self.id == id, let session else { return { false } }
-        return session.submitted
+    /// The first complete result anchors the raw transcript even if local polish
+    /// removes filler words or changes punctuation before the only insertion.
+    package func stageDraft(_ text: String, id: String) {
+        guard self.id == id, pending == nil else { return }
+        guard sealed, enabled(), rawDraft == nil, !text.isEmpty else { return cancel() }
+        rawDraft = text
     }
 
     package func cancel(id: String) {
         if self.id == id { cancel() }
     }
 
+    package func cancelLuna() {
+        session?.luna?.cancel()
+        session?.luna = nil
+    }
+
     private func releaseRecording() {
+        cancelLuna()
         session?.cancel()
         session = nil
         audio = Data()
+        rawDraft = nil
     }
 
     package func cancel() {
@@ -103,7 +127,6 @@ package final class AstraDictationReview {
         id = nil
         releaseRecording()
         sealed = false
-        overLimit = false
     }
 
     package func finish(
@@ -112,19 +135,27 @@ package final class AstraDictationReview {
         guard id == self.id, pending == nil else { return .init(failure: .unavailable) }
         let token = generation
         defer { if generation == token { cancel() } }
-        guard !overLimit else { return .init(failure: .tooLong) }
         guard let risk, risk.score.isFinite, (0...1).contains(risk.score) else { return .init(failure: .unscored) }
         guard risk.shouldReview else { return .init(edits: []) }
-        guard sealed, !audio.isEmpty, let session, enabled(), !Task.isCancelled else {
+        guard sealed, !audio.isEmpty, enabled(), !Task.isCancelled else {
             return .init(failure: .unavailable)
         }
-        guard let transcript, !transcript.isEmpty, !text.isEmpty, text.utf8.count <= 4096,
-            transcript.utf8.count <= 4096,
-            transcript.filter({ !$0.isWhitespace }).utf8.elementsEqual(text.filter { !$0.isWhitespace }.utf8)
+        guard let transcript, !transcript.isEmpty, !text.isEmpty,
+            transcript.filter({ !$0.isWhitespace }).utf8.elementsEqual(
+                (rawDraft ?? text).filter { !$0.isWhitespace }.utf8)
         else { return .init(failure: .invalid) }
+        // For keyboard verification, prepare the agent only after an exact readback.
+        if deferPreparation { session = prepare() }
+        guard let session else { return .init(failure: .unavailable) }
+        // The gate sees the first pass and the actual insertion. Only the audio
+        // reviewer receives PCM, and its edit anchors must match the insertion.
+        let raw = rawDraft ?? transcript
+        rawDraft = nil
         let work = Task { [audio, enabled] in
             guard enabled(), !Task.isCancelled else { return Result(failure: .unavailable) }
-            return await session.request(audio, transcript)
+            guard let luna = session.luna, luna.active else { return await session.request(audio, text) }
+            return await Self.parallelReview(
+                audio: audio, text: text, raw: raw, request: session.request, luna: luna, enabled: enabled)
         }
         pending = work
         audio = Data()
@@ -137,35 +168,59 @@ package final class AstraDictationReview {
             return .init(failure: .unavailable)
         }
         guard result.failure == nil, !result.edits.isEmpty else { return result }
-        guard result.edits.count <= Result.maximumEdits else {
-            return .init(failure: .invalid, returnedCount: result.returnedCount)
+        let edits = result.edits.filter {
+            $0.original != $0.replacement && Self.matchesWholeSpan($0.original, in: text)
         }
-        let edits = result.edits.compactMap { edit -> Result.Edit? in
-            guard let original = Self.deliveredSpan(edit.original, in: transcript, delivered: text),
-                original != edit.replacement
-            else { return nil }
-            return .init(original: original, replacement: edit.replacement)
-        }
-        guard !edits.isEmpty else { return .init(failure: .invalid, returnedCount: result.returnedCount) }
         return .init(edits: edits, returnedCount: result.returnedCount)
     }
 
-    /// The reply quotes raw ASR. Translate a unique literal span across whitespace
-    /// changes only. Never guess which occurrence to replace.
-    private static func deliveredSpan(_ original: String, in raw: String, delivered: String) -> String? {
-        guard !original.isEmpty, original.first?.isWhitespace == false, original.last?.isWhitespace == false,
-            let range = raw.range(of: original, options: .literal),
-            range == raw.range(of: original, options: [.literal, .backwards])
-        else { return nil }
-        let start = raw[..<range.lowerBound].filter { !$0.isWhitespace }.count
-        let length = original.filter { !$0.isWhitespace }.count
-        let indices = delivered.indices.filter { !delivered[$0].isWhitespace }
-        guard length > 0, start + length <= indices.count else { return nil }
-        let target = indices[start]..<delivered.index(after: indices[start + length - 1])
-        let quoted = String(delivered[target])
-        guard delivered.range(of: quoted, options: .literal) == target,
-            delivered.range(of: quoted, options: [.literal, .backwards]) == target
-        else { return nil }
-        return quoted
+    /// A wait or a failed text check never completes the review. Yield only terminal
+    /// decisions and close the stream before exposing the winner to the editor.
+    private static func parallelReview(
+        audio: Data, text: String, raw: String, request: @escaping Request,
+        luna: QuickCheck, enabled: @escaping @MainActor () -> Bool
+    ) async -> Result {
+        let (results, replies) = AsyncStream<Result>.makeStream()
+        let astraTask = Task {
+            guard enabled(), !Task.isCancelled else {
+                replies.yield(.init(failure: .unavailable))
+                return
+            }
+            let result = await request(audio, text)
+            if !Task.isCancelled { replies.yield(result) }
+        }
+        let lunaTask = Task {
+            guard !Task.isCancelled, enabled(), luna.active, await luna.request(raw, text),
+                !Task.isCancelled, luna.active
+            else { return }
+            replies.yield(.lunaRelease)
+        }
+        defer {
+            replies.finish()
+            astraTask.cancel()
+            lunaTask.cancel()
+        }
+        for await result in results {
+            if result.releasedByLuna && !luna.active { continue }
+            return result
+        }
+        return .init(failure: .unavailable)
+    }
+
+    /// Require the exact quote in the verified draft. A partial Latin word
+    /// could otherwise turn a spelling correction into a different word.
+    private static func matchesWholeSpan(_ quote: String, in draft: String) -> Bool {
+        guard !quote.isEmpty, quote.first?.isWhitespace == false, quote.last?.isWhitespace == false,
+            let range = draft.range(of: quote, options: .literal),
+            range == draft.range(of: quote, options: [.literal, .backwards]),
+            range.lowerBound.samePosition(in: draft) != nil, range.upperBound.samePosition(in: draft) != nil
+        else { return false }
+        func word(_ c: Character?) -> Bool {
+            guard let c, c.isASCII else { return false }
+            return c.isLetter || c.isNumber || c == "_"
+        }
+        if word(quote.first) && word(draft[..<range.lowerBound].last) { return false }
+        if word(quote.last) && word(draft[range.upperBound...].first) { return false }
+        return true
     }
 }

@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 
 extension DictationEditor {
     // Exclude just our own web text event from the strip's input dismissal monitor.
-    fileprivate nonisolated static let editEventTag: Int64 = 0x4F48_4544_4954
+    nonisolated static let editEventTag: Int64 = 0x4F48_4544_4954
 
     package static func isReplacement(_ event: NSEvent) -> Bool {
         event.type == .keyDown && event.cgEvent?.getIntegerValueField(.eventSourceUserData) == editEventTag
@@ -30,6 +30,7 @@ extension DictationEditor {
         let replacement: String
         let originalEnd: Int
         let revisedEnd: Int
+        let canPaste: Bool
 
         init?(start: Int, before: String, after: String) {
             guard !before.utf16.elementsEqual(after.utf16),
@@ -56,6 +57,26 @@ extension DictationEditor {
             replacement = String(b)
             originalEnd = old.upperBound
             revisedEnd = new.upperBound
+            if let breaks = Self.lineBreaks(in: b), !breaks.isEmpty {
+                canPaste = Self.lineBreaks(in: a) == breaks
+            } else {
+                canPaste = false
+            }
+        }
+
+        /// A batch may enclose paragraph breaks, but the individual corrections
+        /// must not introduce, remove or change those breaks.
+        private static func lineBreaks(in text: Substring) -> [Character]? {
+            var breaks: [Character] = []
+            for char in text {
+                if char == "\n" || char == "\r\n" {
+                    breaks.append(char)
+                } else if char.isNewline || char.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+                {
+                    return nil
+                }
+            }
+            return breaks
         }
 
         /// Keep all approved changes in one text event, including any intervening words.
@@ -68,7 +89,7 @@ extension DictationEditor {
 }
 
 extension PasteVerification {
-    private enum Method { case native, web }
+    private enum Method { case native, web, webPaste }
 
     private func method(_ field: AXUIElement, edit: DictationEditor.Edit) -> Method? {
         guard field.isAttributeSettable(kAXSelectedTextRangeAttribute),
@@ -78,7 +99,9 @@ extension PasteVerification {
         else { return nil }
         switch AppElements().ancestry(of: field) {
         case .native: return field.isAttributeSettable(kAXSelectedTextAttribute) ? .native : nil
-        case .web: return edit.canType ? .web : nil
+        case .web:
+            if edit.canType { return .web }
+            return edit.canPaste ? .webPaste : nil
         case .unknown: return nil
         }
     }
@@ -97,9 +120,8 @@ extension PasteVerification {
             else { return nil }
             if let method = method(field, edit: edit) {
                 canReplace = true
-                canUndo =
-                    method == .native
-                    || DictationEditor.Edit(start: range.location, before: revised, after: expected)?.canType == true
+                let inverse = DictationEditor.Edit(start: range.location, before: revised, after: expected)
+                canUndo = method == .native || inverse?.canType == true || inverse?.canPaste == true
             }
             line = field.dictationBounds(edit.range)
         }
@@ -151,7 +173,7 @@ extension PasteVerification {
 
         // Chromium can acknowledge AXSelectedTextRange before the renderer publishes it.
         // Wait only while the old caret is present. Never repeat a select or a write.
-        if method == .web { await waitForSelectionChange(field, from: caret) }
+        if method != .native { await waitForSelectionChange(field, from: caret) }
         // If the selection failed or the user moved on, never send a global shortcut or retry.
         guard unchanged(before, in: field, at: start, selection: edit.range),
             await Self.frontmost(pid), sameEditor(), !Task.isCancelled, field.hasSelection(edit.range),
@@ -176,6 +198,16 @@ extension PasteVerification {
                 return .unsupported
             }
             try? await Task.sleep(for: .milliseconds(90))
+        case .webPaste:
+            let outcome = await DictationPaste.replace(
+                edit.replacement,
+                verified: { await self.selected(before, in: pid, at: start, range: edit.range) },
+                post: { await PasteShortcut.sendReplacement(to: pid, tag: DictationEditor.editEventTag) })
+            guard outcome == .sent else {
+                restoreSelection(field, if: edit.range, to: caret)
+                return outcome == .stale ? .stale : .unsupported
+            }
+            await waitForSelectionChange(field, from: edit.range)
         }
         let newCaret = NSRange(location: edit.range.location + edit.replacement.utf16.count, length: 0)
         guard await Self.frontmost(pid), unchanged(after, in: field, at: start, selection: newCaret),
@@ -187,11 +219,18 @@ extension PasteVerification {
         let end = NSRange(location: edit.revisedEnd, length: 0)
         if newCaret != end {
             guard field.hasSelection(newCaret), field.select(end) else { return .uncertain }
-            if method == .web { await waitForSelectionChange(field, from: newCaret) }
+            if method != .native { await waitForSelectionChange(field, from: newCaret) }
             guard await Self.frontmost(pid), unchanged(after, in: field, at: start, selection: end)
             else { return .uncertain }
         }
         return .changed
+    }
+
+    private func selected(_ text: String, in pid: pid_t, at start: Int, range: NSRange) -> Bool {
+        guard pasteVerified, let original, original.pid == pid, original.selection?.location == start else {
+            return false
+        }
+        return unchanged(text, in: original.field, at: start, selection: range) && original.field.hasSelection(range)
     }
 
     private func waitForSelectionChange(_ field: AXUIElement, from previous: NSRange) async {

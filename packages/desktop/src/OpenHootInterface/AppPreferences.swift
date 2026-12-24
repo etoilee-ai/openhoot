@@ -5,10 +5,22 @@ package enum AppPreferences {
     package static let dictationSystemAudioKey = "openhoot.dictationSystemAudio"
     package static let microphoneKey = "openhoot.microphoneUID"
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
-    package static let reviewDictationKey = "openhoot.reviewDictationWords"
-    /// Never inherit permission to send audio from the local text review preference.
+    /// An absent choice is distinct from explicitly turning proofreading off.
     package static let astraDictationReviewKey = "openhoot.astraDictationReview"
+    /// Older versions offered separate choices. Preserve them across upgrades.
+    package static let lunaDictationReviewKey = "openhoot.lunaDictationReview"
     package static let autoReplaceAstraKey = "openhoot.autoReplaceAstra"
+
+    package static func setProofreading(_ enabled: Bool, in defaults: UserDefaults = .standard) {
+        if enabled, defaults.object(forKey: lunaDictationReviewKey) == nil {
+            defaults.set(true, forKey: lunaDictationReviewKey)
+        }
+        defaults.set(enabled, forKey: astraDictationReviewKey)
+    }
+
+    package static func mayReviewWithLuna(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: astraDictationReviewKey) && defaults.bool(forKey: lunaDictationReviewKey)
+    }
 
     package static func autoReplaceAstra(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: astraDictationReviewKey)

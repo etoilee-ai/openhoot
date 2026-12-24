@@ -8,6 +8,11 @@ import Testing
 
 @MainActor
 struct DictationCorrectionStripTests {
+    init() {
+        // An offscreen NSButton still needs an application to dispatch its action.
+        _ = NSApplication.shared
+    }
+
     private func batch() throws -> DictationCorrections {
         let edits = (1...6).map {
             DictationTranscript.AstraReview.Edit(original: "词\($0)", replacement: "字\($0)")

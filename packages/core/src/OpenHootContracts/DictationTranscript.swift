@@ -15,7 +15,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
     /// The original transcript was returned because the chosen polisher could not finish.
     package var polishFailed = false
     /// Unpolished first-pass words before spacing changes. Only sent to the
-    /// requesting app on a scored final event that qualifies for review.
+    /// requesting app on a scored final event for local first-pass validation.
     package var reviewTranscript: String?
     package var reviewRisk: DictationRisk?
     /// On-device processing times. No sample means the stage did not run or supplied no timing.
@@ -77,8 +77,6 @@ extension DictationTranscript {
     /// A desktop-only suggestion from the optional Codex review. Neither a
     /// model response nor a replacement is ever sent back to the helper.
     package struct AstraReview: Equatable, Sendable {
-        package static let maximumEdits = 6
-
         package enum Failure: Error, Equatable, Sendable {
             case timeout, unavailable, model, invalid, tooLong, unscored
             case disconnected, rateLimited, rerouted, notSignedIn, unsupported, client
@@ -95,16 +93,29 @@ extension DictationTranscript {
 
         package let edits: [Edit]
         package let failure: Failure?
+        /// Terminal desktop decision. No Astra edit list has been accepted.
+        package let releasedByLuna: Bool
         /// Number of pairs before local checks. Nil if no list was received.
         package let returnedCount: Int?
 
+        package static let lunaRelease = Self()
+
+        private init() {
+            edits = []
+            failure = nil
+            returnedCount = nil
+            releasedByLuna = true
+        }
+
         package init(edits: [Edit], returnedCount: Int? = nil) {
+            releasedByLuna = false
             self.edits = edits
             self.returnedCount = returnedCount ?? edits.count
             failure = nil
         }
 
         package init(failure: Failure, returnedCount: Int? = nil) {
+            releasedByLuna = false
             edits = []
             self.failure = failure
             self.returnedCount = returnedCount
