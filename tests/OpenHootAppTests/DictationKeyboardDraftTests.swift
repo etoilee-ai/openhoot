@@ -26,9 +26,9 @@ struct DictationKeyboardDraftTests {
         }
 
         func makeDraft(own: Bool = false) -> DictationKeyboardDraft {
-            var selectDraft: (@MainActor (String) async -> Bool)?
+            var selectDraft: (@MainActor (String, NSRange?) async -> Bool)?
             if own {
-                selectDraft = { text in
+                selectDraft = { text, _ in
                     self.selects += 1
                     for _ in text { self.view.moveLeftAndModifySelection(nil) }
                     return true

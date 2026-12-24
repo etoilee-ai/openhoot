@@ -245,24 +245,63 @@ struct DictationPasteTests {
         }
     }
 
+    @Test func endMarkerCanMovePastTheDraftOnlyWhenTheFieldGrewAndTheDraftMatches() {
+        let text = "试一下 Runecast 的快捷键。"
+        let length = text.utf16.count
+        let previous = CFRange(location: 1, length: 0)
+        let caret = CFRange(location: length, length: 0)
+        for count in [nil, 1, length, length + 1] {
+            for actual in [nil, text, "另一句话"] {
+                let candidate = PasteVerification.keyboardSelection(
+                    text, replacing: previous, cursor: caret, originalCount: 1, currentCount: { count },
+                    read: { range in
+                        #expect(range.location == 0 && range.length == length)
+                        return actual
+                    })
+                let expected = count == length + 1 && actual == text
+                #expect(candidate == (expected ? .range(NSRange(location: 0, length: length)) : .rejected))
+            }
+        }
+    }
+
+    @Test func readbackOfAReplacementDoesNotIgnoreChangesToWordsOrWhitespace() {
+        let text = "明天看 Raycast。\n\n试试 OpenHoot。"
+        #expect(PasteVerification.reflects(text, draft: text))
+        #expect(PasteVerification.reflects("明天看 Raycast。\u{200B}\u{200B}试试 OpenHoot。", draft: text))
+        #expect(!PasteVerification.reflects("明天看 Runecast。\u{200B}\u{200B}试试 OpenHoot。", draft: text))
+        #expect(!PasteVerification.reflects("明天看 Raycast。\n试试 OpenHoot。", draft: text))
+        #expect(!PasteVerification.reflects("明天看 Raycast。  试试 OpenHoot。", draft: text))
+        #expect(!PasteVerification.reflects("明天看\u{200B}Raycast。\n\n试试 OpenHoot。", draft: text))
+    }
+
+    @Test func invisibleParagraphMarkersAreOnlyCandidatesAtLineBreaks() {
+        let text = "甲\n\n乙"
+        for actual in ["甲\u{200B}\u{200B}乙", "甲\u{200B}\u{200B}丙", "甲  乙", "甲乙\u{200B}\u{200B}"] {
+            let candidate = PasteVerification.keyboardSelection(
+                text, replacing: .init(location: 1, length: 0), cursor: .init(location: 4, length: 0),
+                originalCount: 1, currentCount: { 7 }, read: { _ in actual })
+            #expect((candidate == .range(NSRange(location: 0, length: 4))) == (actual == "甲\u{200B}\u{200B}乙"))
+        }
+    }
+
     @Test func keyboardFallbackRejectsAnIgnoredPasteEvenWhenTheSameWordsAlreadyPrecedeTheCaret() {
         let original = CFRange(location: 12, length: 0)
         for cursor in [
             original, CFRange(location: 11, length: 0), CFRange(location: 17, length: 0),
             CFRange(location: 16, length: 1),
         ] {
-            let allowed = PasteVerification.permitsKeyboardEdit("你好🌱", replacing: original, cursor: cursor) { _ in
+            let allowed = PasteVerification.keyboardSelection("你好🌱", replacing: original, cursor: cursor) { _ in
                 Issue.record("Never read pre-existing text around a misplaced caret")
                 return "你好🌱"
             }
-            #expect(!allowed)
+            #expect(allowed == .rejected)
         }
     }
 
     @Test func keyboardFallbackChecksOnlyTheExpectedInsertionWhenAXCanReadIt() {
         for actual in [nil, "你好🌱", "他好🌱", "你好🌳"] {
             var reads = 0
-            let allowed = PasteVerification.permitsKeyboardEdit(
+            let allowed = PasteVerification.keyboardSelection(
                 "你好🌱", replacing: CFRange(location: 8, length: 2), cursor: CFRange(location: 12, length: 0)
             ) { range in
                 reads += 1
@@ -271,7 +310,7 @@ struct DictationPasteTests {
                 return actual
             }
             #expect(reads == 1)
-            #expect(allowed == (actual == nil || actual == "你好🌱"))
+            #expect((allowed != .rejected) == (actual == nil || actual == "你好🌱"))
         }
     }
 
@@ -282,16 +321,22 @@ struct DictationPasteTests {
             (start, CFRange(location: 12, length: 0)),
         ]
         for (selection, cursor) in cases {
-            let allowed = PasteVerification.permitsKeyboardEdit("甲\n乙", replacing: selection, cursor: cursor) { _ in
+            let allowed = PasteVerification.keyboardSelection("甲\n乙", replacing: selection, cursor: cursor) { _ in
                 Issue.record("Never guess a read range across paragraphs")
                 return nil
             }
-            #expect(allowed)
+            if let selection, let cursor {
+                #expect(
+                    allowed
+                        == .range(NSRange(location: selection.location, length: cursor.location - selection.location)))
+            } else {
+                #expect(allowed == .unanchored)
+            }
         }
         for actual in ["甲\u{2029}乙", "甲\n丙"] {
-            let allowed = PasteVerification.permitsKeyboardEdit(
+            let allowed = PasteVerification.keyboardSelection(
                 "甲\n乙", replacing: start, cursor: CFRange(location: 11, length: 0), read: { _ in actual })
-            #expect(allowed == (actual == "甲\u{2029}乙"))
+            #expect((allowed != .rejected) == (actual == "甲\u{2029}乙"))
         }
     }
 

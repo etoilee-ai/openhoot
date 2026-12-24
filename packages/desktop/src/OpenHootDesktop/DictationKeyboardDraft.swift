@@ -13,7 +13,7 @@ package final class DictationKeyboardDraft {
         let collapse: @MainActor () -> Bool
         let copy: @MainActor () -> Bool
         let paste: @MainActor () async -> Bool
-        var selectDraft: (@MainActor (String) async -> Bool)?
+        var selectDraft: (@MainActor (String, NSRange?) async -> Bool)?
     }
 
     private let pid: pid_t
@@ -24,6 +24,7 @@ package final class DictationKeyboardDraft {
     private var confirmed = false
     private var preferred: DictationEditor?
     private var pasteCheck: PasteVerification?
+    private var verifiedStart: Int?
     private var allowed: @MainActor () -> Bool = { true }
     private var usePreferred = false
     private var reviewsOwnDraft: Bool { commands.selectDraft != nil }
@@ -36,15 +37,16 @@ package final class DictationKeyboardDraft {
             else { return false }
             return !reviewOwnDraft || origin.field == target.field
         }
-        var selectDraft: (@MainActor (String) async -> Bool)?
+        var selectDraft: (@MainActor (String, NSRange?) async -> Bool)?
         if reviewOwnDraft {
-            selectDraft = { text in
+            selectDraft = { text, observed in
                 // A writable range avoids long key sequences even when the editor
                 // cannot expose the text itself. Copy must still match before paste.
                 let caret = origin.field?.selectedTextRange()
                 if let caret, caret.length != 0 { return false }
+                if let observed, caret?.location != observed.upperBound { return false }
                 if let field = origin.field, field.isAttributeSettable(kAXSelectedTextRangeAttribute),
-                    let caret, let span = Self.selection(for: text, endingAt: caret)
+                    let caret, let span = observed ?? Self.selection(for: text, endingAt: caret)
                 {
                     guard sameTarget(), field.select(span) else { return false }
                     for _ in 0..<6 {
@@ -180,9 +182,7 @@ package final class DictationKeyboardDraft {
                     return .stale
                 }
                 confirmed = false
-                guard await pasteCheck?.permitsKeyboardEdit(before) != false,
-                    await verify(before, leaveSelected: true)
-                else { return .stale }
+                guard await verify(before, leaveSelected: true) else { return .stale }
                 guard await paste(after) == .sent else {
                     if active { _ = commands.collapse() }
                     return .stale
@@ -213,6 +213,11 @@ package final class DictationKeyboardDraft {
         // Give the first paste the same time to settle as a replacement or undo.
         // The controller has already armed input cancellation during this wait.
         try? await Task.sleep(for: .milliseconds(60))
+        if let verifiedStart, let pasteCheck, active,
+            await pasteCheck.confirmsKeyboardReplacement(expected, at: verifiedStart), active
+        {
+            return true
+        }
         return await verify(expected, leaveSelected: false)
     }
 
@@ -242,11 +247,18 @@ package final class DictationKeyboardDraft {
     /// Input cancels this task. Never collapse a selection in another window.
     private func verify(_ expected: String, leaveSelected: Bool) async -> Bool {
         guard active, !expected.isEmpty else { return false }
+        let observed: NSRange?
+        switch await pasteCheck?.keyboardSelection(expected) {
+        case .rejected: return false
+        case .range(let range): observed = range
+        case .unanchored, nil: observed = nil
+        }
         let before = board.changeCount
         if let initialPaste, before != initialPaste.generation { return false }
         let saved = Clipboard.snapshot(from: board)
         guard saved.complete, board.changeCount == before, active else { return false }
-        let selectedDraft = if let select = commands.selectDraft { await select(expected) } else { commands.select() }
+        let selectedDraft =
+            if let select = commands.selectDraft { await select(expected, observed) } else { commands.select() }
         guard selectedDraft else {
             InputDiagnostics.traceReview("selectionUnavailable")
             return false
@@ -291,6 +303,7 @@ package final class DictationKeyboardDraft {
             InputDiagnostics.traceReview("targetOrClipboardChanged")
             return false
         }
+        if leaveSelected { verifiedStart = observed?.location }
         selected = false
         return true
     }
