@@ -57,13 +57,14 @@ check_sparkle_bundle() {
   done
 }
 configure_updates() {
-  local plist=$1 arch=$2 base key
+  local plist=$1 arch=$2 base key feed
+  check_update_channel "$plist"
   check_offline_plist "$plist"
   if [ -z "${OPENHOOT_UPDATE_BASE_URL:-}" ] || [ "${OPENHOOT_VERIFY_ONLY:-false}" = true ]; then return; fi
-  check_update_channel "$plist"
+  feed=$(release_feed_name "${OPENHOOT_RELEASE_CHANNEL:-}") || exit 1
   base=$(update_base) || exit 1
   key=$(update_public_key) || exit 1
-  plutil -insert SUFeedURL -string "$base/macos/$arch/appcast.xml" "$plist"
+  plutil -insert SUFeedURL -string "$base/macos/$arch/$feed" "$plist"
   plutil -insert SUPublicEDKey -string "$key" "$plist"
   plutil -insert SUEnableAutomaticChecks -bool true "$plist"
   plutil -insert SUAutomaticallyUpdate -bool true "$plist"
@@ -109,9 +110,6 @@ sign() {
   while IFS= read -r -d '' file; do
     case "$(basename "$file")" in *.env*) fail 'The App must not contain environment files or templates' ;; esac
   done < <(find "$app" -print0)
-  # Local development builds carry ai.adastralab.openhoot.dev; only the shipped identity is distributed.
-  [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" = ai.adastralab.openhoot ] ||
-    fail 'Only the ai.adastralab.openhoot identity may be signed for distribution'
   configure_updates "$app/Contents/Info.plist" "${name#openhoot-macos-}"
   strip_release_binaries "$app"
   # Sign inside out so the framework and the outer app seal the final nested signatures.

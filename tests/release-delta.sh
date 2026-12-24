@@ -23,8 +23,8 @@ curl() {
     shift
   done
   case "$1" in
-    "$PREFIX/appcast.xml")
-      if [ -f "$TEST/1/feed/appcast.xml" ]; then cp "$TEST/1/feed/appcast.xml" "$dest"; printf 200
+    "$PREFIX/appcast-preview.xml")
+      if [ -f "$TEST/1/feed/appcast-preview.xml" ]; then cp "$TEST/1/feed/appcast-preview.xml" "$dest"; printf 200
       else printf 404; fi ;;
     "$PREFIX/"*.zip) cp "$TEST/1/feed/${1##*/}" "$dest" ;;
     *) fail 'Unexpected download' ;;
@@ -38,6 +38,7 @@ for version in 1 2; do
   ditto output/OpenHoot.app "$APP"
   plutil -replace CFBundleVersion -string "$version" "$APP/Contents/Info.plist"
   plutil -replace OpenHootEnvironment -string preview "$APP/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string ai.adastralab.openhoot.preview "$APP/Contents/Info.plist"
   configure_updates "$APP/Contents/Info.plist" "$ARCH"
   if [ "$version" = 2 ]; then
     strip_release_binaries "$APP"
@@ -50,6 +51,6 @@ for version in 1 2; do
   printf fixture > "$NAME.dmg"
   appcast "$NAME.zip" "$WORK/feed"
 done
-delta_object "$WORK/feed/appcast.xml" "$WORK/feed" "$OPENHOOT_UPDATE_BASE_URL" "$ARCH" 2 >/dev/null
+delta_object "$WORK/feed/appcast-preview.xml" "$WORK/feed" "$OPENHOOT_UPDATE_BASE_URL" "$ARCH" 2 >/dev/null
 test -d "$WORK/patched.app"
 echo 'PASS Sparkle generated, applied, code-verified and signed a smaller delta for the stripped app'

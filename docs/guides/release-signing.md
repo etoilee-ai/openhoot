@@ -53,7 +53,7 @@ Deleting the keychain also removes it from the search list.
 
 ## Package and signing order
 
-1. Verify the archive hash, architecture and source revision. Accept only the distribution identifier `ai.adastralab.openhoot`. Reject environment files, unexpected executables and any updater settings in the input archive.
+1. Verify the archive hash, architecture and source revision. Require `ai.adastralab.openhoot` for stable and `ai.adastralab.openhoot.preview` for Preview. Reject mismatched build environments, environment files, unexpected executables and any updater settings in the input archive.
 2. Strip debug and local symbols from the staged executables only. Keep matching symbols in the separate workflow artifact for 30 days. For a configured release, write the feed URL, public key and update defaults into the app’s `Info.plist`. [Sign](../../scripts/release/sign.sh) Sparkle’s nested tools, the framework and both helper executables before signing the app with its [entitlements](../../packages/desktop/app/entitlements/app.plist). Verify signature, team, hardened runtime and secure timestamp.
 3. Submit the app archive for notarization. Wait for acceptance and staple the ticket to the app. Check the signature, ticket and Gatekeeper.
 4. Build the ZIP and LZMA-compressed DMG from that same app. Sign, notarize and staple the DMG. Mount it read-only to check the enclosed app.
@@ -63,7 +63,7 @@ Deleting the keychain also removes it from the search list.
 
 The Mac app uses Sparkle 2.10.1 to [check for updates](release-install.md#update-or-switch-channels). Only Developer ID releases configured by CI with a distribution host and public key can check. Dev builds, ad hoc packages, verification runs and releases without a feed stay unconfigured. The public download page reads the stable Apple silicon feed separately for its version label.
 
-The signer sets `SUFeedURL` to `<host>/macos/<arch>/appcast.xml` and embeds `OPENHOOT_SPARKLE_PUBLIC_KEY` as `SUPublicEDKey`. The private key stays on the release runner. Automatic checks and downloads default to on, with a daily check interval and system profiling disabled.
+The signer sets `SUFeedURL` to `<host>/macos/<arch>/appcast.xml` for stable or `<host>/macos/<arch>/appcast-preview.xml` for Preview and embeds `OPENHOOT_SPARKLE_PUBLIC_KEY` as `SUPublicEDKey`. Leave the former Preview feed unchanged so earlier clients never install an update across bundle identifiers. The private key stays on the release runner. Automatic checks and downloads default to on, with a daily check interval and system profiling disabled.
 
 - [Release](../../.github/workflows/release.yml) selects the channel through `release.sh update-host`. Preview uses `OPENHOOT_UPDATE_DEV_BASE_URL` (`https://updates-dev.openhoot.ai`) and `OPENHOOT_R2_DEV_BUCKET` for arm64. Stable uses `OPENHOOT_UPDATE_PROD_BASE_URL` (`https://updates.openhoot.ai`) and `OPENHOOT_R2_PROD_BUCKET` for arm64 and x64. A merge preview requires a configured preview host because it ships only through the feed. A manual release can skip the feed when its host is unset.
 - The [tool setup](../../scripts/release/prepare-tools.sh) verifies the pinned Sparkle archive by SHA-256 and extracts just `sign_update` and `BinaryDelta` for distribution and testing. The [appcast step](../../scripts/release/update.sh) signs the final ZIP with `OPENHOOT_SPARKLE_PRIVATE_KEY` and verifies the signature against `OPENHOOT_SPARKLE_PUBLIC_KEY`. Keep the private key in the protected release environment.

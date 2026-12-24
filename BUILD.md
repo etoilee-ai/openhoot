@@ -59,14 +59,16 @@ To reuse an existing development certificate across checkouts, find its 40-chara
 
 For one build, `OPENHOOT_DEV_APP_SIGN_IDENTITY` overrides the selection for the development app. `OPENHOOT_SIGN_IDENTITY` takes precedence for the app and its helpers. Set it to `-` for an ad hoc build.
 
-| Default | Installed OpenHoot | OpenHoot Dev |
-| --- | --- | --- |
-| macOS app identifier | `ai.adastralab.openhoot` | `ai.adastralab.openhoot.dev` |
-| Data | `~/.openhoot` | `~/.openhoot-dev/<hash>`, based on the app path |
-| Models and dictation preferences | `~/.openhoot/models/` | `~/.openhoot-dev/models/`, shared across development builds |
-| Local helper port | `47601` | Assigned by macOS |
+To test Preview locally, run `bash scripts/build.sh --preview`. This writes `OpenHoot.app` and `openhoot-macos-<arch>.zip` under `output/preview/`. Open the app there or keep it in a separate folder. Each build uses the same local signing certificate by default. Grant Accessibility to **OpenHoot Preview** once. Switching to an ad hoc [Checks artifact](docs/guides/release-install.md#test-a-pull-request-build) or a Developer ID release changes the signing identity and may require a new grant.
 
-Both builds use the same default shortcut. Quit one before testing the other. To disable local request logging during development, run the following command.
+| Default | Stable | OpenHoot Preview | OpenHoot Dev |
+| --- | --- | --- | --- |
+| macOS app identifier | `ai.adastralab.openhoot` | `ai.adastralab.openhoot.preview` | `ai.adastralab.openhoot.dev` |
+| Data | `~/.openhoot` | `~/.openhoot-preview` | `~/.openhoot-dev/<hash>`, based on the app path |
+| Models and dictation preferences | `~/.openhoot/models/` | `~/.openhoot-preview/models/` | `~/.openhoot-dev/models/`, shared across development builds |
+| Local helper port | `47601` | Assigned by macOS | Assigned by macOS |
+
+All builds use the same default shortcut. Quit the other copies before testing. To disable local request logging during development, run the following command.
 
 ```sh
 OPENHOOT_TRACE_REQUESTS=0 pnpm dev

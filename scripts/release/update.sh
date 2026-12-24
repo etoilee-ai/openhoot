@@ -11,13 +11,15 @@ update_public_key() {
   printf '%s' "$OPENHOOT_SPARKLE_PUBLIC_KEY"
 }
 check_update_channel() {
-  local expected
-  case "${OPENHOOT_RELEASE_CHANNEL:-}" in
-    preview) expected=preview ;;
-    stable) expected=production ;;
-    *) fail 'Missing release channel for the distribution feed' ;;
+  local expected identifier
+  # A local signing run without a configured feed defaults to the production identity.
+  case "${OPENHOOT_RELEASE_CHANNEL:-stable}" in
+    preview) expected=preview; identifier=ai.adastralab.openhoot.preview ;;
+    stable) expected=production; identifier=ai.adastralab.openhoot ;;
+    *) fail 'Unknown release channel' ;;
   esac
   [ "$(plist_value "$1" OpenHootEnvironment)" = "$expected" ] || fail 'The App belongs to a different release channel'
+  [ "$(plist_value "$1" CFBundleIdentifier)" = "$identifier" ] || fail "Expected the $identifier bundle identity for distribution"
 }
 # A signing rehearsal can exercise archive signing without shipping a live update client.
 check_update_plist() {
@@ -86,7 +88,8 @@ appcast() {
   minimum=$(plist_value "$plist" LSMinimumSystemVersion) || exit 1
   key=$(update_public_key) || exit 1
   [[ "$short" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$build" =~ ^[1-9][0-9]*$ ]] && [[ "$minimum" =~ ^[0-9]+(\.[0-9]+)*$ ]] || fail 'Unexpected version metadata'
-  feed="$base/macos/$arch/appcast.xml"
+  feed=$(release_feed_name "${OPENHOOT_RELEASE_CHANNEL:-}") || exit 1
+  feed="$base/macos/$arch/$feed"
   check_sparkle_bundle "$WORK/update-app/OpenHoot.app/Contents/Frameworks/Sparkle.framework"
   check_update_plist "$plist" "$feed" "$key"
   signature=$(update_signature "$input" "$key") || exit 1
@@ -109,7 +112,7 @@ appcast() {
     # Keep the full ZIP first for the website and older clients.
     cat "$WORK/delta.xml"
     printf '</item>\n</channel>\n</rss>\n'
-  } > "$output/appcast.xml"
+  } > "$output/${feed##*/}"
   echo "Update feed for build $build: macos/$arch/$object"
 }
 feed_build() { sed -n 's|.*<sparkle:version>\([0-9][0-9]*\)</sparkle:version>.*|\1|p' "$1" | head -n 1; }
@@ -135,8 +138,9 @@ publish_update() {
   [[ "$OPENHOOT_R2_ENDPOINT" =~ ^https://[A-Za-z0-9.-]+$ ]] || fail 'OPENHOOT_R2_ENDPOINT must be the https S3 endpoint without a path'
   [[ "$OPENHOOT_R2_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || fail 'Unexpected R2 bucket name'
   base=$(update_base) || exit 1
-  feed="$directory/appcast.xml"
-  [ -f "$feed" ] || fail 'Missing appcast.xml'
+  feed=$(release_feed_name "${OPENHOOT_RELEASE_CHANNEL:-}") || exit 1
+  feed="$directory/$feed"
+  [ -f "$feed" ] || fail "Missing ${feed##*/}"
   url=$(feed_archive "$feed")
   build=$(feed_build "$feed")
   [[ "$url" == "$base/macos/"* ]] && [[ "$build" =~ ^[1-9][0-9]*$ ]] || fail 'Appcast does not belong to this update host'
@@ -152,7 +156,8 @@ publish_update() {
   dmg="macos/$arch/openhoot-macos-$arch.dmg"
   [ -f "$directory/${dmg##*/}" ] || fail 'Installer DMG is missing'
   # Never move a live feed backwards: a re-run or a late older build leaves it as it is.
-  status=$(command_capture curl -sS --max-time 60 -o "$WORK/live-appcast.xml" -w '%{http_code}' "$base/${object%/*}/appcast.xml") || fail 'Cannot read the live update feed'
+  local feed_object="${object%/*}/${feed##*/}"
+  status=$(command_capture curl -sS --max-time 60 -o "$WORK/live-appcast.xml" -w '%{http_code}' "$base/$feed_object") || fail 'Cannot read the live update feed'
   case "$status" in
     200) live=$(feed_build "$WORK/live-appcast.xml"); [[ "$live" =~ ^[0-9]+$ ]] || fail 'Live update feed has no build number' ;;
     404) live=0 ;;
@@ -176,8 +181,8 @@ publish_update() {
   fi
   r2_put "$directory/${dmg##*/}" "$dmg" application/x-apple-diskimage no-cache || fail 'DMG upload failed'
   public_matches "$base" "$dmg" "$directory/${dmg##*/}"
-  r2_put "$feed" "${object%/*}/appcast.xml" 'application/xml; charset=utf-8' no-cache || fail 'Feed upload failed'
-  public_matches "$base" "${object%/*}/appcast.xml" "$feed"
+  r2_put "$feed" "$feed_object" 'application/xml; charset=utf-8' no-cache || fail 'Feed upload failed'
+  public_matches "$base" "$feed_object" "$feed"
   rm -f "$WORK/r2.curl"
-  echo "Published update build $build to ${object%/*}/appcast.xml"
+  echo "Published update build $build to $feed_object"
 }

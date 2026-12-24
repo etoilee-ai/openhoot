@@ -277,6 +277,7 @@ jobs:
         run: bash scripts/release.sh update-host "$RELEASE_CHANNEL" >> "$GITHUB_ENV"
       - name: Verify the uploaded ZIP, optional patch and DMG before publishing the feed
         env:
+          OPENHOOT_RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
           PACKAGE_ARCH: ${{ matrix.arch }}
           OPENHOOT_R2_ENDPOINT: ${{ vars.OPENHOOT_R2_ENDPOINT }}
           OPENHOOT_R2_ACCESS_KEY_ID: ${{ secrets.OPENHOOT_R2_ACCESS_KEY_ID }}

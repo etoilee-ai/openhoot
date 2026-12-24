@@ -115,7 +115,7 @@ command_capture() {
       if [ ! -d "$last/OpenHoot.app/Contents/Frameworks" ]; then sparkle_fixture "$last/OpenHoot.app"; fi
       plutil -create xml1 "$last/OpenHoot.app/Contents/Info.plist"
       plutil -insert OpenHootEnvironment -string preview "$last/OpenHoot.app/Contents/Info.plist"
-      plutil -insert CFBundleIdentifier -string "${BUNDLE_ID_FIXTURE:-ai.adastralab.openhoot}" "$last/OpenHoot.app/Contents/Info.plist"
+      plutil -insert CFBundleIdentifier -string "${BUNDLE_ID_FIXTURE:-ai.adastralab.openhoot.preview}" "$last/OpenHoot.app/Contents/Info.plist"
       printf '\317\372\355\376' > "$last/OpenHoot.app/Contents/MacOS/OpenHoot"
       for arg in Contents/MacOS/OpenHootCore Contents/MacOS/OpenHootPolish ${EXTRA_EXECUTABLE:-}; do
         cp "$last/OpenHoot.app/Contents/MacOS/OpenHoot" "$last/OpenHoot.app/$arg"
@@ -156,9 +156,10 @@ GITHUB_SHA=1111111111111111111111111111111111111111
 write_build_record "$WORK/input/openhoot-macos-arm64.zip" "$GITHUB_SHA" false
 FEED_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 FEED_HOST=https://updates.example.test/openhoot
-OPENHOOT_UPDATE_BASE_URL="$FEED_HOST/" OPENHOOT_SPARKLE_PUBLIC_KEY="$FEED_KEY" OPENHOOT_RELEASE_CHANNEL=preview \
+OPENHOOT_RELEASE_CHANNEL=preview
+OPENHOOT_UPDATE_BASE_URL="$FEED_HOST/" OPENHOOT_SPARKLE_PUBLIC_KEY="$FEED_KEY" \
   sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets" "$WORK/receipts"
-OPENHOOT_RELEASE_CHANNEL=preview check_update_plist "$WORK/dmg/OpenHoot.app/Contents/Info.plist" "$FEED_HOST/macos/arm64/appcast.xml" "$FEED_KEY"
+check_update_plist "$WORK/dmg/OpenHoot.app/Contents/Info.plist" "$FEED_HOST/macos/arm64/appcast-preview.xml" "$FEED_KEY"
 [ -z "${MOUNT:-}" ] || fail 'Image left mounted'
 bin="$WORK/unpacked/OpenHoot.app/Contents/MacOS"
 grep -E '^(strip |codesign --force)' "$WORK/flow" | sed -n 1p |
@@ -181,8 +182,10 @@ EXTRA_EXECUTABLE=Contents/MacOS/Extra assert_fails sign "$WORK/input/openhoot-ma
 grep -q 'Unexpected embedded executable' "$WORK/failure" || fail 'Unlisted executable accepted'
 rm -f "$WORK/unpacked/OpenHoot.app/Contents/MacOS/Extra"
 rm -rf "$WORK/unpacked"
-BUNDLE_ID_FIXTURE=ai.adastralab.openhoot.dev assert_fails sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets-dev" "$WORK/receipts"
-grep -q 'Only the ai.adastralab.openhoot identity' "$WORK/failure" || fail 'Development identity accepted for distribution'
+for identity in ai.adastralab.openhoot.dev ai.adastralab.openhoot; do
+  BUNDLE_ID_FIXTURE=$identity assert_fails sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets-$identity" "$WORK/receipts"
+  grep -q 'Expected the ai.adastralab.openhoot.preview bundle identity' "$WORK/failure" || fail 'Wrong preview identity accepted'
+done
 for env_file in .env bundled.env config.env.example .env.production; do
   ENV_FILE_FIXTURE=$env_file assert_fails sign "$WORK/input/openhoot-macos-arm64.zip" "$WORK/assets-$env_file" "$WORK/receipts"
   grep -q 'must not contain environment files or templates' "$WORK/failure" || fail 'Environment file accepted'
@@ -203,13 +206,18 @@ for key in SUFeedURL SUPublicEDKey SUScheduledCheckInterval SUEnableAutomaticChe
   grep -q 'Unexpected update settings' "$WORK/failure" || fail 'Prebuilt update settings accepted'
   plutil -remove "$key" "$FEED_PLIST"
 done
+unset OPENHOOT_RELEASE_CHANNEL
+plutil -insert OpenHootEnvironment -string production "$FEED_PLIST"
+plutil -insert CFBundleIdentifier -string ai.adastralab.openhoot "$FEED_PLIST"
 configure_updates "$FEED_PLIST" arm64
 check_offline_plist "$FEED_PLIST"
 export OPENHOOT_SPARKLE_PUBLIC_KEY="$FEED_KEY" OPENHOOT_UPDATE_BASE_URL="$FEED_HOST" OPENHOOT_RELEASE_CHANNEL=stable
 OPENHOOT_VERIFY_ONLY=true configure_updates "$FEED_PLIST" x64
 check_offline_plist "$FEED_PLIST"
-plutil -insert OpenHootEnvironment -string production "$FEED_PLIST"
 OPENHOOT_RELEASE_CHANNEL=preview assert_fails configure_updates "$FEED_PLIST" x64
+plutil -replace CFBundleIdentifier -string ai.adastralab.openhoot.preview "$FEED_PLIST"
+OPENHOOT_VERIFY_ONLY=true assert_fails configure_updates "$FEED_PLIST" x64
+plutil -replace CFBundleIdentifier -string ai.adastralab.openhoot "$FEED_PLIST"
 OPENHOOT_UPDATE_BASE_URL=http://updates.example.test assert_fails configure_updates "$FEED_PLIST" x64
 OPENHOOT_SPARKLE_PUBLIC_KEY='' assert_fails configure_updates "$FEED_PLIST" x64
 OPENHOOT_SPARKLE_PUBLIC_KEY=invalid assert_fails configure_updates "$FEED_PLIST" x64

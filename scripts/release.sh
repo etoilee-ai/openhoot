@@ -4,6 +4,7 @@ set +x
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT/scripts/lib/release.sh"
 source "$ROOT/scripts/lib/package-provenance.sh"
+source "$ROOT/scripts/release/metadata.sh"
 source "$ROOT/scripts/release/credentials.sh"
 source "$ROOT/scripts/release/notarize.sh"
 source "$ROOT/scripts/release/sign.sh"
