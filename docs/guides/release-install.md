@@ -65,7 +65,9 @@ Releases with automatic updates check at launch and daily while OpenHoot is runn
 
 When the sidebar shows **A new version is ready**, choose **Restart to Update** or use the **Later** close button. To install a deferred update, go to **Settings → General** and choose **Restart Now** beside **Version**. When possible, Sparkle installs the update the next time you quit. Closing the window leaves the app running.
 
-Automatic updates stay on the installed channel and CPU architecture. Older previews that shared the stable app identifier require a one-time manual installation of **OpenHoot Preview** in its own folder. Keep the earlier data directory intact. The new Preview starts with its own setup and permissions. To switch to stable, quit Preview and [install the stable DMG](#choose-a-build). Intel Macs use the stable channel.
+Automatic updates stay on the installed channel and CPU architecture. To switch to stable, quit Preview and [install the stable DMG](#choose-a-build). Intel Macs use the stable channel.
+
+Older previews that shared the stable app identifier require a one-time manual installation. On Apple silicon, download the [signed Preview DMG](https://updates-dev.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg). Check that the mounted app is named **OpenHoot Preview** before you [install it in its own folder](#dmg-or-zip). If it still displays **OpenHoot**, wait for the first release with the new identifier. Keep the earlier data directory intact. The new Preview starts with its own setup and permissions.
 
 Update checks contact the distribution host even when usage sharing is off. They send no system profile, recordings, transcripts, task content or logs. Dictation and polish still work offline with installed models.
 
