@@ -198,7 +198,7 @@ test("the site serves the OpenHoot icon, browser and home screen icons, and shar
   }
 });
 
-test("the homepage introduces dictation and Voice Assistant with a video editing demo", async () => {
+test("the homepage keeps the brand headline and showcases dictation alone", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
   const html = await response.text();
@@ -209,10 +209,7 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
   assert.ok(html.includes(`<p class="vh-sub">${intro}</p>`));
   assert.ok(html.includes(`name="description" content="${intro}`));
   assert.ok(html.includes(`property="og:description" content="${intro}`));
-  assert.match(
-    html,
-    /property="og:description" content="[^"]+Voice Assistant with Codex or Claude Code/,
-  );
+  assert.match(html, /property="og:description" content="[^"]+Dictate in English or Chinese/);
   for (const meta of [
     'property="og:title"',
     'property="og:image:alt"',
@@ -224,17 +221,44 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
     );
   }
   assert.doesNotMatch(html, /vh-demo-note|Scripted demo|vh-terminal|Draft PR opened/);
-  assert.match(html, /class="vh-get-marks".*?Free.*?Offline dictation.*?Voice Assistant/);
+  assert.match(html, /class="vh-get-marks".*?Free.*?Offline dictation.*?No account/);
+  assert.match(html, /<title>OpenHoot — Between Thinking and Doing, Just Speak\.<\/title>/);
+  assert.match(html, /property="og:site_name" content="OpenHoot"/);
+  assert.match(html, /href="\/" aria-current="page">Dictation/);
+  assert.match(html, /class="vh-mail-body"/);
+  assert.match(html, /role="img" aria-label="A dictated email reply/);
+  assert.match(html, /aria-label="Dictation examples"/);
+  assert.match(html, /class="vh-polish-compare"/);
+  assert.match(html, /What you said/);
+  assert.match(html, /With polish/);
+  assert.match(html, /aria-label="Messages: “I’m running ten minutes late\.”"/);
+  assert.doesNotMatch(
+    html,
+    /vh-editor-film|vh-win vh-calendar|vh-win vh-messages|Voice Assistant demo|Codex|Claude Code|vh-task-guide/,
+  );
+});
+
+test("the assistant route explains agent access and keeps task demos separate", async () => {
+  const response = await fetch(origin + "/assistant");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /<link rel="canonical" href="https:\/\/openhoot\.ai\/assistant"/);
+  assert.match(html, /<title>Voice Assistant Beta — OpenHoot<\/title>/);
+  assert.match(html, /href="\/assistant" aria-current="page">Voice Assistant/);
+  assert.match(html, /Voice Assistant demo/);
+  assert.match(html, /class="vh-windows".*?vh-calendar.*?vh-messages.*?vh-editor/);
   assert.match(
     html,
     /class="vh-editor-film".*?data-clip="coast".*?data-clip="city".*?data-clip="peaks"/,
   );
   assert.match(html, /class="vh-editor-command".*?Cut the city shot and play it back/);
-  assert.match(
-    html,
-    /class="vh-say-modes".*?aria-pressed="false">Dictation.*?aria-pressed="true">Voice Assistant demo/,
-  );
   assert.match(html, /aria-label="Video Editor: “Cut the city shot and play it back\.”"/);
+  assert.match(html, /class="vh-task-guide"/);
+  assert.match(html, /use your subscription quota/);
+  assert.doesNotMatch(
+    html,
+    /vh-mail-body|vh-polish-compare|vh-highlights-grid|vh-close-key|Offline dictation/,
+  );
   for (const name of ["coast", "city", "peaks"]) {
     const shot = await fetch(origin + "/hero/" + name + ".svg");
     assert.equal(shot.status, 200);
@@ -242,10 +266,8 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
   }
   assert.match(
     html,
-    /role="img" aria-label="[^"]*simulation[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*email[^"]*video[^"]*"/i,
+    /role="img" aria-label="[^"]*simulation[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*video[^"]*"/i,
   );
-  assert.match(html, /<title>OpenHoot — Between Thinking and Doing, Just Speak\.<\/title>/);
-  assert.match(html, /property="og:site_name" content="OpenHoot"/);
   assert.match(html, /Voice Assistant requires Codex or Claude Code on your Mac/);
   assert.doesNotMatch(
     html,
@@ -254,10 +276,13 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
 });
 
 test("the public navigation links to the source repository and the Mac download", async () => {
-  for (const page of ["/", "/download", "/privacy", "/terms"]) {
+  for (const page of ["/", "/assistant", "/download", "/privacy", "/terms"]) {
     const html = await (await fetch(origin + page)).text();
     const nav = html.match(/<nav [^>]*aria-label="Main".*?<\/nav>/s)?.[0];
     assert.ok(nav, page);
+    assert.match(nav, /href="\/"[^>]*>Dictation/);
+    assert.match(nav, /href="\/assistant"[^>]*>Voice Assistant/);
+    assert.ok(nav.includes('class="vh-beta">Beta</span>'), page);
     assert.ok(nav.includes('href="https://github.com/etoilee-ai/openhoot"'), page);
     assert.ok(nav.includes('href="/download"'), page);
   }
@@ -266,18 +291,18 @@ test("the public navigation links to the source repository and the Mac download"
 test("the homepage reuses a single desktop and shows the four product highlights", async () => {
   const html = await (await fetch(origin)).text();
   assert.equal(html.match(/class="vh-desk"/g)?.length, 1);
-  assert.match(html, /class="vh-windows".*?vh-mail.*?vh-calendar.*?vh-messages.*?vh-editor/);
+  assert.match(html, /class="vh-windows".*?vh-mail/);
   assert.doesNotMatch(html, /vh-lesson|vh-perks|vh-mini-wall|vh-trust-card/);
   const highlights = html.split('class="vh-highlights-grid"')[1]?.split("</section>")[0];
   assert.ok(highlights);
   assert.deepEqual(
     [...highlights.matchAll(/<h3>([^<]+)<\/h3>/g)].map((match) => match[1]),
-    ["Fast dictation", "Open source", "Free to use", "Offline and private"],
+    ["English and Chinese", "Open source", "Free to use", "Offline and private"],
   );
   assert.ok(highlights.includes('href="https://github.com/etoilee-ai/openhoot"'));
   assert.match(highlights, /MIT license/);
-  assert.match(highlights, /Agent services may cost extra/);
-  assert.match(highlights, /your Mac transcribes speech offline/);
+  assert.match(highlights, /without creating an account/);
+  assert.match(highlights, /Your Mac transcribes speech and polishes text offline/);
   assert.match(highlights, /href="\/privacy"/);
 });
 

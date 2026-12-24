@@ -1,4 +1,4 @@
-/* A single desktop stays pinned while the scroll position moves through the three demos. */
+/* A single desktop stays pinned while the scroll position moves through the current page’s scenes. */
 @media (prefers-reduced-motion: no-preference) {
   .vh-hero {
     height: 100svh;
@@ -129,12 +129,12 @@
   }
 }
 @media (max-width: 720px) {
+  .vh-replay-speech {
+    max-width: min(530px, 88%);
+    font-size: 23px;
+    text-align: center;
+  }
   .vh-screen[data-scrub] {
-    .vh-replay-speech {
-      max-width: min(530px, 88%);
-      font-size: 23px;
-      text-align: center;
-    }
     .vh-mail {
       scale: 1;
       left: 350px;
@@ -166,5 +166,89 @@
   }
   .vh-screen[data-scrub="duo"] .vh-replay {
     bottom: max(18px, calc(50% - 548px));
+  }
+}
+
+// Keep the two-line brand lockup in each language. CJK glyphs need their own leading.
+.vh[data-product]:is([data-lang="zh"], [data-lang="ja"]) {
+  .vh-copy .vh-h1,
+  .vh-after .vh-close .vh-h1 {
+    font-family: var(--vh-cjk-ui);
+    font-weight: 600;
+    font-style: normal;
+    letter-spacing: 0.01em;
+    line-height: 1.16;
+    font-size: clamp(29px, min(8vw, 5svh), 54px);
+  }
+  .vh-out p {
+    gap: 0;
+  }
+}
+
+.vh[data-product="dictation"] {
+  .vh-screen:not([data-scrub]) .vh-mail {
+    scale: 1.08;
+    translate: 0 4px;
+  }
+  .vh-reply-text {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 720px) {
+  .vh[data-product="dictation"] .vh-screen:not([data-scrub]) .vh-mail {
+    width: 560px;
+    left: 350px;
+    scale: 1;
+    translate: 0 22px;
+    .vh-notes-side {
+      display: none;
+    }
+  }
+  .vh[data-product] .vh-screen .vh-mail {
+    .vh-mail-body > p {
+      font-size: 18px;
+    }
+    .vh-reply-text {
+      font-size: 21px;
+      line-height: 1.27;
+    }
+    .vh-mail-file {
+      display: none;
+    }
+  }
+  .vh[data-product] .vh-after .vh-dock {
+    --unit: min(38px, 7.7vw);
+    padding-inline: 8px;
+    li.is-ghost {
+      display: none;
+    }
+    mask-image: none;
+  }
+  .vh[data-product="dictation"] .vh-after .vh-dock {
+    --unit: min(58px, 14.5vw);
+  }
+}
+
+// The unexpanded display crops the edges of the desktop on phones.
+// Stack the two windows in the center, leaving space for the result and voice bar.
+@media (max-width: 520px) {
+  .vh[data-product="assistant"] .vh-screen:not([data-scrub])[data-duo] {
+    .vh-calendar {
+      scale: 0.65;
+      translate: 0 86px;
+    }
+    .vh-messages {
+      left: 315px;
+      width: 630px;
+      scale: 0.68;
+      translate: 38px 247px;
+    }
+    .vh-msg-side {
+      display: none;
+    }
+  }
+  .vh[data-product="assistant"] .vh-screen[data-scrub="duo"] .vh-calendar {
+    scale: 0.64;
   }
 }

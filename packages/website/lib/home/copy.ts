@@ -2,10 +2,10 @@ export const headline = ["Between Thinking and Doing,", "Just Speak."];
 export const title = `OpenHoot — ${headline.join(" ")}`;
 export const subtitle = {
   en: "Dictation and Voice Assistant for Mac. Free forever and open source.",
-  zh: "永久免费、开源的语音输入与语音助手。",
-  ja: "ずっと無料で使える、オープンソースの音声入力と音声アシスタント。",
+  zh: "Mac 上的语音输入与语音助手，永久免费且开源。",
+  ja: "Mac の音声入力と音声アシスタント。ずっと無料、オープンソース。",
 };
-export const description = `${subtitle.en} Dictate offline or use Voice Assistant with Codex or Claude Code.`;
+export const description = `${subtitle.en} Dictate in English or Chinese, clean up speech locally and insert text at the cursor.`;
 
 // The homepage and privacy introduction describe the same Mac build.
 export const privacyCopy = {

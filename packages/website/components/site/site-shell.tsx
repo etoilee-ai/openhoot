@@ -1,11 +1,20 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { OpenHootIcon } from "./openhoot-icon";
+import "../../app/product-nav.scss";
 
 export const OPENHOOT_REPOSITORY_URL = "https://github.com/etoilee-ai/openhoot";
 
-/** The public site's languages. Legal text and what happens inside the demo screens stay English. */
+/** The public site's languages. Legal text stays in English. */
 export type Lang = "en" | "zh" | "ja";
 export const LANGS: { id: Lang; short: string; name: string }[] = [
   { id: "en", short: "EN", name: "English" },
@@ -13,7 +22,12 @@ export const LANGS: { id: Lang; short: string; name: string }[] = [
   { id: "ja", short: "日本語", name: "日本語" },
 ];
 export type NavCopy = {
-  how: string;
+  main: string;
+  home: string;
+  footer: string;
+  beta: string;
+  dictation: string;
+  assistant: string;
   privacy: string;
   terms: string;
   download: string;
@@ -21,15 +35,36 @@ export type NavCopy = {
 };
 export const NAV_COPY: Record<Lang, NavCopy> = {
   en: {
-    how: "How it works",
+    main: "Main",
+    home: "OpenHoot home",
+    footer: "Footer",
+    beta: "Beta",
+    dictation: "Dictation",
+    assistant: "Voice Assistant",
     privacy: "Privacy",
     terms: "Terms",
     download: "Download",
     language: "Language",
   },
-  zh: { how: "它能做什么", privacy: "隐私", terms: "条款", download: "下载", language: "语言" },
+  zh: {
+    main: "主导航",
+    home: "OpenHoot 首页",
+    footer: "页脚",
+    beta: "测试版",
+    dictation: "语音输入",
+    assistant: "语音助手",
+    privacy: "隐私",
+    terms: "条款",
+    download: "下载",
+    language: "语言",
+  },
   ja: {
-    how: "できること",
+    main: "メイン",
+    home: "OpenHoot ホーム",
+    footer: "フッター",
+    beta: "ベータ",
+    dictation: "音声入力",
+    assistant: "音声アシスタント",
     privacy: "プライバシー",
     terms: "利用規約",
     download: "ダウンロード",
@@ -52,10 +87,10 @@ function preferredSiteLang(): Lang {
 /** All public pages follow the browser language until the visitor chooses one. */
 export function useSiteLang(): [Lang, (next: Lang) => void] {
   const [lang, setLang] = useState<Lang>("en");
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLang(preferredSiteLang());
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-Hans" : lang;
   }, [lang]);
   const choose = (next: Lang) => {
@@ -81,34 +116,29 @@ export function AppleGlyph() {
   );
 }
 
-/** The glass bar at the top of every public page. `how` is where "How it works" leads: an anchor on the
-    homepage, the homepage itself from anywhere else. `current` marks the page being read. */
+/** Both product pages use the same links, including when the header is pinned. */
 export function SiteNav({
   lang,
   onLang,
   scrolled,
-  how = "/#how",
-  onHow,
   current,
 }: {
   lang: Lang;
   onLang: (next: Lang) => void;
   scrolled?: boolean;
-  how?: string;
-  onHow?: (event: React.MouseEvent) => void;
-  current?: "/privacy" | "/terms" | "/download";
+  current?: "/" | "/assistant" | "/privacy" | "/terms" | "/download";
 }) {
   const copy = NAV_COPY[lang];
   const [open, setOpen] = useState(false);
+  const languageButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
-      if (
-        event instanceof KeyboardEvent
-          ? event.key === "Escape"
-          : !(event.target as Element).closest(".vh-lang")
-      )
-        setOpen(false);
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== "Escape") return;
+        languageButton.current?.focus();
+      } else if ((event.target as Element).closest(".vh-lang")) return;
+      setOpen(false);
     };
     window.addEventListener("pointerdown", close);
     window.addEventListener("keydown", close);
@@ -119,29 +149,27 @@ export function SiteNav({
   }, [open]);
   return (
     <header className="vh-top" data-scrolled={scrolled || undefined}>
-      <nav className="vh-nav" aria-label="Main">
-        <a className="vh-brand" href="/" aria-label="OpenHoot home">
+      <nav className="vh-nav" aria-label={copy.main}>
+        <a className="vh-brand" href="/" aria-label={copy.home}>
           <OpenHootIcon size={28} />
           <span className="vh-wordmark">
             OpenHoot
             <i aria-hidden="true" />
           </span>
         </a>
-        <div className="vh-links">
-          <a href={how} onClick={onHow}>
-            {copy.how}
+        <div className="vh-products">
+          <a href="/" aria-current={current === "/" ? "page" : undefined}>
+            {copy.dictation}
           </a>
-          <a href="/privacy" aria-current={current === "/privacy" ? "page" : undefined}>
-            {copy.privacy}
-          </a>
-          <a href="/terms" aria-current={current === "/terms" ? "page" : undefined}>
-            {copy.terms}
+          <a href="/assistant" aria-current={current === "/assistant" ? "page" : undefined}>
+            {copy.assistant} <span className="vh-beta">{copy.beta}</span>
           </a>
         </div>
         <div className="vh-nav-end">
           <div className="vh-lang" data-open={open || undefined}>
             <button
               type="button"
+              ref={languageButton}
               aria-haspopup="menu"
               aria-expanded={open}
               aria-label={copy.language}
@@ -153,16 +181,18 @@ export function SiteNav({
               </svg>
               {LANGS.find((item) => item.id === lang)?.short}
             </button>
-            <ul role="menu">
+            <ul role="menu" aria-label={copy.language}>
               {LANGS.map((item) => (
                 <li key={item.id} role="none">
                   <button
                     type="button"
                     role="menuitemradio"
+                    lang={item.id === "zh" ? "zh-Hans" : item.id}
                     aria-checked={item.id === lang}
                     tabIndex={open ? 0 : -1}
                     onClick={() => {
                       onLang(item.id);
+                      languageButton.current?.focus();
                       setOpen(false);
                     }}
                   >
@@ -181,9 +211,24 @@ export function SiteNav({
             </svg>
             <span>GitHub</span>
           </a>
-          <a className="vh-nav-cta" href="/download">
+          <a
+            className="vh-nav-cta"
+            href="/download"
+            aria-label={copy.download}
+            aria-current={current === "/download" ? "page" : undefined}
+          >
             <AppleGlyph />
-            {copy.download}
+            <svg className="vh-download-arrow" viewBox="0 0 20 20" aria-hidden="true">
+              <path
+                d="M10 2v11m-4-4 4 4 4-4M3 13v4h14v-4"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>{copy.download}</span>
           </a>
         </div>
       </nav>
@@ -194,15 +239,7 @@ export function SiteNav({
 /** The foot of every public page: the name drawn in outline across the full width, then the links. When it
     scrolls into view the letters spread to their places; a band of light crosses it now and then, and the
     pointer fills the letters it is over. */
-export function SiteFoot({
-  lang,
-  how = "/#how",
-  onHow,
-}: {
-  lang: Lang;
-  how?: string;
-  onHow?: (event: React.MouseEvent) => void;
-}) {
+export function SiteFoot({ lang }: { lang: Lang }) {
   const copy = NAV_COPY[lang];
   const ref = useRef<HTMLElement>(null);
   const [seen, setSeen] = useState(false);
@@ -233,13 +270,15 @@ export function SiteFoot({
         <span data-text="OpenHoot.">OpenHoot.</span>
       </div>
       <div className="vh-foot-row">
-        <nav aria-label="Footer">
-          <a href={how} onClick={onHow}>
-            {copy.how}
-          </a>
+        <nav aria-label={copy.footer}>
+          <a href="/">{copy.dictation}</a>
+          <a href="/assistant">{copy.assistant}</a>
           <a href="/download">{copy.download}</a>
           <a href="/privacy">{copy.privacy}</a>
           <a href="/terms">{copy.terms}</a>
+          <a className="vh-foot-github" href={OPENHOOT_REPOSITORY_URL}>
+            GitHub
+          </a>
         </nav>
         <span>© 2026 OpenHoot</span>
       </div>
@@ -247,8 +286,7 @@ export function SiteFoot({
   );
 }
 
-/** A public page other than the homepage: the same bar and foot around its own content. The bar gathers
-    into its dark capsule as soon as the page moves. */
+/** Shared header and footer for the download and legal pages. */
 export function SitePage({
   fontClass,
   page,

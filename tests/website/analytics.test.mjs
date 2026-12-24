@@ -75,6 +75,7 @@ test("Mac and web share one US destination and forward only the accepted propert
   }
   for (const body of [
     page,
+    { ...page, page: "assistant" },
     { id, event: "website_download_requested", source: "manual" },
     { id, event: "website_download_requested", source: "automatic" },
     { id, event: "website_download_unavailable", source: "page" },

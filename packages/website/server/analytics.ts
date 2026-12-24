@@ -14,7 +14,7 @@ const timing: Field = (v) =>
   v === undefined || (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 3_600_000);
 
 const web: Record<string, Schema> = {
-  website_page_viewed: { page: oneOf("home", "download", "privacy", "terms") },
+  website_page_viewed: { page: oneOf("home", "assistant", "download", "privacy", "terms") },
   website_download_requested: { source: oneOf("automatic", "manual", "direct") },
   website_download_unavailable: { source: oneOf("page", "direct") },
 };

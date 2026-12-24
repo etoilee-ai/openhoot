@@ -1,9 +1,45 @@
 import { type CSSProperties, type Ref, useImperativeHandle, useState } from "react";
+import type { Lang } from "../../site/site-shell";
 
 export type EditPhase = "original" | "selected" | "cut" | "playing" | "done";
 export type VideoPlayback = { seek: (progress: number) => void };
 
-const clips = ["Coast", "City", "Peaks"];
+const clips = ["coast", "city", "peaks"] as const;
+const copy = {
+  en: {
+    title: "Sea to Sky",
+    media: "Project media",
+    clips: { coast: "Coast", city: "City", peaks: "Peaks" },
+    video: "Video",
+    transform: "Transform",
+    scale: "Scale",
+    rotation: "Rotation",
+    opacity: "Opacity",
+    remove: "Delete",
+  },
+  zh: {
+    title: "从海岸到云端",
+    media: "项目素材",
+    clips: { coast: "海岸", city: "城市", peaks: "山峰" },
+    video: "视频",
+    transform: "变换",
+    scale: "缩放",
+    rotation: "旋转",
+    opacity: "不透明度",
+    remove: "删除",
+  },
+  ja: {
+    title: "海から空へ",
+    media: "プロジェクト素材",
+    clips: { coast: "海岸", city: "街", peaks: "山頂" },
+    video: "ビデオ",
+    transform: "変形",
+    scale: "拡大縮小",
+    rotation: "回転",
+    opacity: "不透明度",
+    remove: "削除",
+  },
+};
 const fps = 25;
 const clipFrames = 2 * fps;
 const waveform = Array.from({ length: 240 }, (_, n) => {
@@ -18,6 +54,7 @@ function timecode(frame: number) {
 /** The same clock drives the viewer, timecode and playhead. Only the editor re-renders during playback. */
 export function VideoEditor({
   ref,
+  lang,
   open,
   phase,
   command,
@@ -25,12 +62,14 @@ export function VideoEditor({
   removed,
 }: {
   ref: Ref<VideoPlayback>;
+  lang: Lang;
   open: boolean;
   phase: EditPhase;
   command: string;
   playback?: number;
   removed?: number;
 }) {
+  const c = copy[lang];
   const [frame, setFrame] = useState(0);
   useImperativeHandle(
     ref,
@@ -51,9 +90,9 @@ export function VideoEditor({
       : playing
         ? current
         : 0;
-  const shot = selected ? "City" : position >= clipFrames ? "Peaks" : "Coast";
-  const progress = (position - (shot === "Peaks" ? clipFrames : 0)) / clipFrames;
-  const zoom = selected ? 1 : shot === "Peaks" ? 1.1 - progress * 0.1 : 1 + progress * 0.1;
+  const shot = selected ? "city" : position >= clipFrames ? "peaks" : "coast";
+  const progress = (position - (shot === "peaks" ? clipFrames : 0)) / clipFrames;
+  const zoom = selected ? 1 : shot === "peaks" ? 1.1 - progress * 0.1 : 1 + progress * 0.1;
 
   return (
     <>
@@ -70,41 +109,41 @@ export function VideoEditor({
             <i />
             <i />
           </div>
-          <b>Sea to Sky</b>
+          <b>{c.title}</b>
           <svg viewBox="0 0 24 24">
             <path d="M12 15V2m-5 5 5-5 5 5M7 10H4v11h16V10h-3" />
           </svg>
         </div>
         <div className="vh-editor-workspace">
           <div className="vh-editor-media">
-            <b>Project media</b>
-            {clips.map((name) => (
-              <div key={name} data-current={name === shot || undefined}>
-                <i data-clip={name.toLowerCase()} />
+            <b>{c.media}</b>
+            {clips.map((id) => (
+              <div key={id} data-current={id === shot || undefined}>
+                <i data-clip={id} />
                 <span>
-                  {name}
+                  {c.clips[id]}
                   <small>00:02</small>
                 </span>
               </div>
             ))}
           </div>
           <div className="vh-editor-viewer">
-            <div data-clip={shot.toLowerCase()} style={{ transform: `scale(${zoom})` }} />
+            <div data-clip={shot} style={{ transform: `scale(${zoom})` }} />
           </div>
           <div className="vh-editor-inspector">
-            <b>Video</b>
-            <span>{shot}.mov</span>
+            <b>{c.video}</b>
+            <span>{c.clips[shot]}.mov</span>
             <hr />
-            <b>Transform</b>
+            <b>{c.transform}</b>
             <div>
-              Scale <span>{Math.round(100 * zoom)}%</span>
+              {c.scale} <span>{Math.round(100 * zoom)}%</span>
             </div>
             <div>
-              Rotation <span>0°</span>
+              {c.rotation} <span>0°</span>
             </div>
             <hr />
             <div>
-              Opacity <span>100%</span>
+              {c.opacity} <span>100%</span>
             </div>
           </div>
         </div>
@@ -127,7 +166,7 @@ export function VideoEditor({
             <svg viewBox="0 0 24 24">
               <path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" />
             </svg>
-            Delete
+            {c.remove}
           </div>
         </div>
         <div className="vh-editor-timeline">
@@ -137,9 +176,9 @@ export function VideoEditor({
             ))}
           </div>
           <div className="vh-editor-film">
-            {clips.map((name) => (
-              <div className="vh-editor-clip" key={name} data-clip={name.toLowerCase()}>
-                <b>{name}</b>
+            {clips.map((id) => (
+              <div className="vh-editor-clip" key={id} data-clip={id}>
+                <b>{c.clips[id]}</b>
               </div>
             ))}
           </div>

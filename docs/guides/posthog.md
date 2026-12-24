@@ -14,7 +14,7 @@ Filter by `analytics_schema = openhoot_v1`. Website events use `platform = websi
 
 | Event | How to interpret it |
 | --- | --- |
-| `website_page_viewed` | Home, download, privacy or terms. The random website ID lives in the current document only. |
+| `website_page_viewed` | Home, assistant, download, privacy or terms. The random website ID lives in the current document only. |
 | `website_download_requested`, `website_download_unavailable` | Automatic or manual archive requests, direct redirects or an unavailable feed. A direct link gets a new random ID. These counts cannot establish completed transfers or installs. |
 | `app_launched` | `first` marks the first launch event for this installation. Re-enabling sharing keeps the same ID and does not reset this flag. `setup` distinguishes onboarding from an existing setup. |
 | `onboarding_completed`, `model_import_finished` | Ready or deferred setup and the result of a speech or polish model installation started while sharing. No file names, locations or model IDs. |

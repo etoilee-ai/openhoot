@@ -6,6 +6,7 @@ import { reportWebsite } from "../../lib/website-events";
 
 const pages = {
   "/": "home",
+  "/assistant": "assistant",
   "/download": "download",
   "/privacy": "privacy",
   "/terms": "terms",

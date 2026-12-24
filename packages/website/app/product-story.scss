@@ -1,0 +1,211 @@
+.vh-polish,
+.vh-task-guide {
+  width: min(920px, 100%);
+  margin: 0 auto;
+  padding-top: clamp(76px, 9vw, 124px);
+  font-family: var(--vh-cjk-ui, var(--vh-ui));
+  text-align: center;
+}
+
+.vh .vh-polish .vh-after-line {
+  margin: 16px auto 28px;
+  text-wrap: balance;
+}
+
+.vh-polish {
+  .vh-say-modes button {
+    min-height: 44px;
+    padding-inline: clamp(8px, 3vw, 26px);
+  }
+  figure {
+    display: flex;
+    flex-direction: column-reverse;
+    margin: 30px auto 0;
+  }
+  figcaption {
+    margin-top: 12px;
+    color: #ffffff96;
+    font-size: 13px;
+  }
+}
+
+.vh-polish-compare {
+  --inset: clamp(26px, 4vw, 52px);
+  display: grid;
+  grid-template-columns: 1fr 0 1fr;
+  align-items: center;
+  border-radius: 30px;
+  background: linear-gradient(#ffffff12, #ffffff08);
+  box-shadow: inset 0 0 0 1px #ffffff17;
+  text-align: left;
+  overflow: hidden;
+
+  > div {
+    align-self: stretch;
+    padding: var(--inset);
+    color: #ffffffc9;
+  }
+  > svg {
+    justify-self: center;
+    position: relative;
+    border-radius: 50%;
+    background: #302f2b;
+    box-shadow:
+      0 0 0 1px #ffffff24,
+      0 6px 18px #0004;
+  }
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 18px;
+    font-size: 15px;
+    font-weight: 500;
+    color: #ffffffb3;
+  }
+  p {
+    font-size: clamp(21px, 2.15vw, 27px);
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+  del {
+    color: #ffb9a9;
+    text-decoration-thickness: 1.5px;
+  }
+  > div:last-child {
+    border-left: 1px solid #ffffff1a;
+    background: radial-gradient(ellipse at bottom right, #527bff3d, transparent 85%), #6389ff0f;
+    color: white;
+    h3 {
+      color: #cedaff;
+    }
+    p::after {
+      content: "";
+      display: inline-block;
+      margin-left: 3px;
+      height: 1em;
+      width: 2px;
+      vertical-align: -0.12em;
+      background: #9ebaff;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vh-polish-compare p {
+    animation: vh-word 380ms var(--vh-out) backwards;
+  }
+  .vh-polish-compare > div:last-child p {
+    animation-delay: 100ms;
+  }
+}
+
+.vh-task-guide {
+  ol {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: clamp(38px, 5vw, 58px) 0;
+    padding: 0;
+    text-align: left;
+    counter-reset: step;
+  }
+  li {
+    position: relative;
+    list-style: none;
+    counter-increment: step;
+    padding-right: 24px;
+  }
+  li::before {
+    content: counter(step);
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    margin-bottom: 18px;
+    background: #94b4ff1f;
+    box-shadow: inset 0 0 0 1px #94b4ff55;
+    color: #bed2ff;
+    font-size: 16px;
+    font-weight: 500;
+  }
+  li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset: 18px 12px auto 48px;
+    height: 1px;
+    background: #94b4ff33;
+  }
+  h3 {
+    margin: 0 0 8px;
+    font-size: 20px;
+    font-weight: 600;
+  }
+  p {
+    color: #ffffffad;
+    line-height: 1.65;
+    font-size: 16px;
+  }
+  aside {
+    border-top: 1px solid #ffffff1f;
+    padding-top: 26px;
+    h3 {
+      font-size: 16px;
+    }
+    p {
+      max-width: 54em;
+      margin: 0 auto;
+      text-wrap: balance;
+      font-size: 14px;
+    }
+    a {
+      display: inline-block;
+      font-size: 14px;
+      color: #bed2ff;
+      padding: 12px;
+      text-decoration: underline;
+      text-underline-offset: 4px;
+    }
+  }
+}
+
+@media (max-width: 700px) {
+  .vh-polish-compare {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 0 auto;
+    > div {
+      padding-block: 32px;
+    }
+    > div:last-child {
+      border-left: 0;
+      border-top: 1px solid #ffffff1a;
+    }
+    > svg {
+      rotate: 90deg;
+    }
+    h3 {
+      margin-bottom: 10px;
+    }
+  }
+  .vh-task-guide {
+    ol {
+      grid-template-columns: 1fr;
+    }
+    li {
+      padding: 0 0 30px 52px;
+      &:last-child {
+        padding-bottom: 0;
+      }
+    }
+    li::before {
+      position: absolute;
+      top: 0;
+      left: 0;
+    }
+    li:not(:last-child)::after {
+      inset: 44px auto 8px 18px;
+      width: 1px;
+      height: auto;
+    }
+  }
+}

@@ -6,43 +6,46 @@ const copy = {
   en: {
     title: "Why OpenHoot?",
     listening: "Dictating…",
-    speed: "Fast dictation",
-    speedLine: "Tap right Option and speak. Your words go straight to the cursor.",
+    language: "English and Chinese",
+    languageLine:
+      "Choose your dictation language in Settings. Turn on live text to see a draft as you speak.",
     source: "Open source",
     sourceLine: "Read, change and share the code under the MIT license.",
     repo: "View on GitHub",
     free: "Free to use",
-    freeLine: "Dictate without an account or subscription. Agent services may cost extra.",
+    freeLine: "Start dictating without creating an account or paying for a subscription.",
     local: "Offline and private",
-    localLine: "Once the model is downloaded, your Mac transcribes speech offline.",
+    localLine: "Download the models once. Your Mac transcribes speech and polishes text offline.",
     privacy: "Privacy policy",
   },
   zh: {
     title: "为什么选择 OpenHoot",
     listening: "正在听写…",
-    speed: "速度快",
-    speedLine: "按一下右侧 Option 键开始听写，说完就能在光标处看到文字。",
+    language: "中英文听写",
+    languageLine: "在设置中选择中文或英文。开启实时文字，边说边看草稿。",
     source: "开源",
     sourceLine: "采用 MIT 许可证，你可以查看、修改和分享源码。",
     repo: "在 GitHub 查看",
     free: "免费使用",
-    freeLine: "听写无需注册或订阅。语音助手调用的第三方服务可能收费。",
-    local: "本地离线，数据安全",
-    localLine: "下载模型后，听写在你的 Mac 上完成，语音无需上传。",
+    freeLine: "无需注册账号或购买订阅，就能开始听写。",
+    local: "本地离线",
+    localLine: "下载好模型后，即使没有网络，也能在 Mac 上转写和润色。",
     privacy: "隐私说明",
   },
   ja: {
     title: "OpenHoot が選ばれる理由",
     listening: "音声入力中…",
-    speed: "すばやく入力",
-    speedLine: "右の Option キーを押して話すと、カーソルの位置に文字が入ります。",
+    language: "英語と中国語に対応",
+    languageLine:
+      "設定で英語か中国語を選択。リアルタイム表示をオンにすると、話しながら下書きを確認できます。",
     source: "オープンソース",
     sourceLine: "MIT ライセンスのもと、コードを閲覧、変更、再配布できます。",
     repo: "GitHub で見る",
     free: "無料で使える",
-    freeLine: "音声入力は登録も月額料金も不要。外部のエージェントには料金がかかる場合があります。",
+    freeLine: "アカウント登録や有料プランへの加入なしで、音声入力を始められます。",
     local: "オフラインで安心",
-    localLine: "モデルのダウンロード後は、音声を外部に送信せず、Mac 上で文字に変換します。",
+    localLine:
+      "モデルをダウンロードすれば、文字起こしも文章の整形も Mac 上でオフラインで行えます。",
     privacy: "プライバシーポリシー",
   },
 };
@@ -86,8 +89,8 @@ export function Highlights({ lang, freeLabel }: { lang: Lang; freeLabel: string 
               <b>Esc</b>
             </div>
           </div>
-          <h3>{t.speed}</h3>
-          <p>{t.speedLine}</p>
+          <h3>{t.language}</h3>
+          <p>{t.languageLine}</p>
         </article>
         <article>
           <div className="vh-highlight-art" aria-hidden="true">
