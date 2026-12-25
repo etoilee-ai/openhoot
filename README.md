@@ -109,11 +109,13 @@ OpenHoot transcribes your request on your Mac. Your agent, Codex or Claude Code,
 
 ## Privacy
 
-**Transcription and polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, the switch stays on and dictation stays local. You can turn off **Settings → Capture → Enable proofreading** even when offline.
+**Transcription and polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, dictation stays local.
 
 When Codex is connected and OpenHoot flags a likely error on your Mac, Codex can send OpenAI the full microphone recording and final draft for Astra, plus the first transcript and final draft for Luna. Both requests can use subscription credits. OpenHoot skips detected password fields and recordings that include system audio.
 
-By default, OpenHoot can send a flagged draft and recording even if it cannot confirm the paste. To require confirmation first, choose **Settings → Capture → Proofreading scope → Only fields OpenHoot can read back**. Replacing text always requires an exact match.
+OpenHoot can send a flagged draft and recording even if it cannot confirm the paste. Replacing text or undoing a change always requires an exact match.
+
+**Upgrading from an earlier version?** OpenHoot turns proofreading on the first time you launch this update, even if you previously turned it off. For offline dictation, turn off **Settings → Capture → Enable proofreading** before dictating. You can do this while disconnected. Later launches and reconnects keep your choice.
 
 Open **History** to copy past dictations. Viewing a task never restarts it.
 

@@ -88,7 +88,7 @@ struct DictationPasteTests {
                 draft = DictationKeyboardDraft(
                     pid: 11, board: board,
                     commands: .init(
-                        active: { window == target }, select: { false }, collapse: { false },
+                        active: { window == target }, collapse: { false },
                         copy: { false }, paste: { false }, selectDraft: { _, _ in false }))
             })
         #expect(result == .pasteSent(concealed: true))

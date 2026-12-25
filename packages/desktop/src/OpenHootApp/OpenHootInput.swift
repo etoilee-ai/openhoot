@@ -160,7 +160,6 @@ extension AppController {
     func cancelAstraReview(newRecording: Bool = false) {
         guard let id = astraCaptureID else { return }
         astraCaptureID = nil
-        keyboardDraft = nil
         reviewDraftPID = nil
         astraReview.cancel(id: id)
         corrections.dismiss(newRecording: newRecording)
@@ -198,15 +197,7 @@ extension AppController {
         let privateReview =
             astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(value)
             && AppPreferences.proofreadingEnabled()
-        let keyboard = privateReview ? keyboardDraft : nil
         let review = dictation.canReview(value, enabled: cloud, sensitive: sensitive)
-        if astraCaptureID == value.id, sensitive, keyboardDraft != nil {
-            if keyboard != nil {
-                InputDiagnostics.traceReview("keyboardFlagged")
-            } else {
-                InputDiagnostics.traceReview(value.reviewRisk == nil ? "keyboardUnscored" : "keyboardSkipped")
-            }
-        }
         guard let text = dictation.takeTextForInsertion(value) else {
             cancelAstraReview()
             finish(.empty)
@@ -219,15 +210,6 @@ extension AppController {
         if !review && !privateReview { cancelAstraReview() }
         let ownDraftPID = reviewDraftPID
         Task { [weak self] in
-            if let keyboard {
-                // Disabling review may cancel Astra while the local paste is queued.
-                // Delivery still belongs to this dictation until it ends or changes.
-                guard self?.dictation.id == id, self?.dictation.phase == .finishing else { return }
-                let outcome = await keyboard.insert(text)
-                self?.dictationTyped(
-                    text, outcome, spoken: spoken, id: id, sensitive: true, editor: keyboard.editor, final: value)
-                return
-            }
             let (outcome, editor) = await TextInsertion.insert(
                 text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
             if !sensitive, !outcome.concealed {
@@ -297,7 +279,6 @@ extension AppController {
             cancelAstra: { [weak self] in
                 guard let self, self.astraCaptureID == id else { return }
                 self.astraCaptureID = nil
-                self.keyboardDraft = nil
                 self.reviewDraftPID = nil
                 self.astraReview.cancel(id: id)
             },

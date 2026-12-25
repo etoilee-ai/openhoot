@@ -3,7 +3,7 @@ import OpenHootContracts
 import OpenHootInterface
 
 /// Holds one microphone recording while proofreading is enabled. The helper has no cloud
-/// client. The selected scope determines whether review requires readback.
+/// client. An editor may accept a draft without providing readback.
 @MainActor
 package final class AstraDictationReview {
     typealias Result = DictationTranscript.AstraReview

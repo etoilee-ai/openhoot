@@ -70,7 +70,7 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation before insertion starts. With automatic polish you can cancel while you wait for polishing. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
 
-When you dictate into another app, OpenHoot puts the finished text on this Mac’s clipboard and sends **⌘V** once. It restores the previous contents if it has a complete copy and can confirm the paste. **If OpenHoot can’t confirm an ordinary paste, it leaves your words on the clipboard.** The [keyboard fallback](#experimental-keyboard-proofreading) handles the clipboard separately. Some editors accept the text without letting OpenHoot verify it. Check the field before pressing **⌘V** yourself. OpenHoot never retries automatically or overwrites a newer copy.
+When you dictate into another app, OpenHoot puts the finished text on this Mac’s clipboard and sends **⌘V** once. It restores the previous contents if it has a complete copy and can confirm the paste. **If OpenHoot can’t confirm an ordinary paste, it leaves your words on the clipboard.** Some editors accept the text without letting OpenHoot verify it. Check the field before pressing **⌘V** yourself. OpenHoot never retries automatically or overwrites a newer copy.
 
 Some apps draw their own text boxes and can receive a paste even when macOS cannot identify the field. In browsers, OpenHoot sends **⌘V** only when it can verify that the focused field is editable. Otherwise, you can paste the text yourself. Inside OpenHoot, dictation can insert text directly without changing the clipboard.
 
@@ -97,9 +97,9 @@ Under **Settings → AI models → Dictation → Advanced…**, change **Dictati
 
 ### Proofreading
 
-**Settings → Capture → Enable proofreading** is on by default. The default **Proofreading scope** includes [fields OpenHoot can’t read back](#proofreading-without-readback). Both defaults apply whether or not you have connected ChatGPT through Codex.
+**Settings → Capture → Enable proofreading** is on by default. This switch also covers [fields OpenHoot can’t read back](#proofreading-without-readback).
 
-**Upgrading from an earlier version?** On the first launch with these defaults, OpenHoot turns on proofreading and includes fields it can’t read back, even if you previously turned proofreading off or limited the scope. You can change either setting before dictating. Subsequent launches and reconnects keep your choices. Preview and stable have separate preferences.
+**Upgrading from an earlier version?** The first time you launch OpenHoot with this change, it turns proofreading on even if you previously turned it off. This happens once. You can turn it off before dictating. Later launches and reconnects keep your choice. Preview and stable have separate preferences.
 
 Without a Codex connection, the switch still shows your setting and dictation stays on your Mac. To keep dictation local even after Codex connects, turn off **Enable proofreading**. You can do this offline. Your [local polish model](#polish) still cleans up the transcript if enabled.
 
@@ -107,7 +107,7 @@ Proofreading requires Apple silicon, GPU acceleration and a Codex sign-in with a
 
 For regular text fields, Codex can prepare empty sessions with OpenAI while you speak. This step sends no audio or text. OpenHoot checks recognition confidence on your Mac. A high error risk or an uncertain English term in mixed Chinese and English can trigger proofreading.
 
-OpenHoot sends a recording or transcript for proofreading only when Codex is connected and the local check flags a likely error. **By default, this can happen after OpenHoot sends the paste command, even if it cannot confirm the paste.** Codex can send two requests to OpenAI in parallel. Each can use subscription credits.
+OpenHoot sends a recording or transcript for proofreading only when Codex is connected and the local check flags a likely error. **This can happen after OpenHoot sends the paste command, even if it cannot confirm the paste.** Codex can send two requests to OpenAI in parallel. Each can use subscription credits.
 
 - **Astra** checks **the full microphone recording and OpenHoot’s final draft**. The draft includes local polish when it succeeds. Otherwise it contains the first transcript.
 - **Luna** compares **the first transcript and OpenHoot’s final draft** without audio. The first transcript can include words that local polish removed.
@@ -132,24 +132,11 @@ If OpenHoot can identify an ordinary field but cannot verify a replacement, **Co
 
 #### Proofreading without readback
 
-Some editors accept a paste but cannot reliably report what appeared. In **Settings → Capture → Proofreading scope**, choose when OpenHoot can send flagged dictation to your connected Codex account.
+Some editors accept a paste but cannot reliably report what appeared. With proofreading on, Codex can review the recording and OpenHoot’s draft even if the editor ignored the paste. OpenHoot skips detected password fields, but an unidentified field could be a password field. **Avoid dictating secrets.** When OpenHoot cannot identify the field, it skips polish, History and usage statistics for that recording.
 
-- **Also proofread in fields OpenHoot can’t read back** is the default. Codex can review the recording and OpenHoot’s own draft even if the editor ignored the paste. OpenHoot skips detected password fields, but an unidentified field could be a password field. Avoid dictating secrets.
-- **Only fields OpenHoot can read back** requires OpenHoot to verify the pasted draft before sending the recording or transcript. In some editors this uses a [keyboard check](#experimental-keyboard-proofreading).
+OpenHoot only selects text in these editors when it needs to apply or undo a correction. It selects backward from the cursor by the length of the draft and copies the selection for comparison on your Mac. **Clipboard managers may see this selection.** OpenHoot pastes the revision only if the original text matches exactly. **Undo** requires the same check against the revision. Neither model receives the clipboard selection.
 
-Both options require an exact match before OpenHoot changes your text. With the default scope, OpenHoot can still apply a correction when normal editing is unavailable. It selects the draft back from the cursor and copies the selection for comparison on your Mac. **Clipboard managers may see this selection.** A mismatch stops the change. A match lets OpenHoot paste the revision. **Undo** checks the revised text the same way. No editor or clipboard text is added to either request. If the models suggest no change, this path never selects or copies text.
-
-#### Experimental keyboard proofreading
-
-With **Only fields OpenHoot can read back** selected, OpenHoot can check the draft using keyboard shortcuts when macOS identifies the active window but cannot identify the input field. There is no separate prompt for each recording. This requires a microphone recording flagged by the local confidence check, the original app and window still in front, and secure input off. OpenHoot skips polish, History and usage statistics for this recording.
-
-If the original window becomes unavailable, OpenHoot keeps a local clipboard copy for manual pasting and sends no keys to another window. If the editor ignores the paste, the draft stays available on the clipboard unless a newer copy supersedes it. Check the input before pasting manually.
-
-After pasting the draft, OpenHoot starts watching for input. It selects from the cursor to the beginning with **⌘⇧↑** and copies the selection with **⌘C**. **Clipboard managers may see this temporary copy, including any earlier text.** OpenHoot compares it on your Mac. Earlier text before the dictation prevents a match. Only an exact match lets OpenHoot prepare Codex sessions and send the recording and dictated draft for review. No additional clipboard text goes to the models.
-
-The strip previews the changes and applies them automatically by default. OpenHoot checks the original draft again before replacing it. Click **Undo** within five seconds to restore it. Undo requires an exact match with the revision. Continuing to type cancels a pending change.
-
-The check skips detected password fields and stops if OpenHoot cannot monitor input or verify the draft. Browser pages that cannot accept ordinary dictation still require manual paste. Selection, copy and paste shortcuts can behave differently across editors. Check the result before sending. WeChat requested a new sign-in during testing. Replacement and undo across paragraphs in WeChat remain unverified.
+OpenHoot stops the check if you change apps or windows, or if it can’t monitor input. Browser pages that cannot accept ordinary dictation still require manual paste. Selection, copy and paste shortcuts can behave differently across editors. Check the result before sending. WeChat requested a new sign-in during testing. Replacement and undo across paragraphs in WeChat remain unverified.
 
 ### Microphone and system audio
 

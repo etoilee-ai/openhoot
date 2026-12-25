@@ -163,8 +163,8 @@ package enum TextInsertion {
         let check = review && !sensitive ? PasteVerification() : nil
         var ownDraft: DictationKeyboardDraft?
         let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check) {
-            guard let ownDraftPID, AppPreferences.mayReviewOwnDraft() else { return }
-            ownDraft = DictationKeyboardDraft(pid: ownDraftPID, reviewOwnDraft: true)
+            guard let ownDraftPID, AppPreferences.proofreadingEnabled() else { return }
+            ownDraft = DictationKeyboardDraft(pid: ownDraftPID)
         }
         if !result.concealed {
             InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")

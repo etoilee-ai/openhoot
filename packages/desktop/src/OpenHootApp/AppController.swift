@@ -26,7 +26,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     let corrections = DictationReviewController()
     let astraReview = AstraDictationReview()
     var astraCaptureID: String?
-    var keyboardDraft: DictationKeyboardDraft?
     var reviewDraftPID: pid_t?
     /// Home's dictation numbers, counted on this Mac.
     let openHootInputTally = OpenHootInputTally()
@@ -326,10 +325,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.astraCaptureID != nil,
-                    !AppPreferences.proofreadingEnabled()
-                        || (self.reviewDraftPID != nil && !AppPreferences.mayReviewOwnDraft())
-                {
+                if self.astraCaptureID != nil, !AppPreferences.proofreadingEnabled() {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {
                     self.astraReview.cancelLuna()
