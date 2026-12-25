@@ -124,7 +124,7 @@ OpenHoot applies corrections automatically by default. A green outline briefly m
 
 Typing, clicking elsewhere, scrolling outside the strip, switching apps or starting a new recording cancels a pending automatic change. The app checks the destination and draft again before editing. Continuing to type after a change closes the strip and its **Undo** button. OpenHoot never sends the message.
 
-OpenHoot asks you to confirm changes if you previously chose manual review or the editor cannot support interruption checks or undo. Hover over a suggestion to emphasize its word. Click **×** to keep that word. Click **Replace** or press **Tab** when the button displays that key to apply the remaining suggestions together. Only a manual strip showing the Tab hint reserves that key.
+When keyboard verification is required, OpenHoot skips proofreading if it can’t monitor input. In other editors, unavailable input monitoring leaves manual confirmation available. OpenHoot also asks for confirmation if you previously chose manual review or the editor cannot undo the change. Hover over a suggestion to emphasize its word. Click **×** to keep that word. Click **Replace** or press **Tab** when the button displays that key to apply the remaining suggestions together. Only a manual strip showing the Tab hint reserves that key.
 
 When corrections span paragraphs in a supported web editor, OpenHoot selects the affected text and pastes the changes together. It preserves the paragraph breaks and restores your clipboard unless you copied something newer. Undo follows the same checks. If OpenHoot cannot save every clipboard format, automatic paste is unavailable.
 
