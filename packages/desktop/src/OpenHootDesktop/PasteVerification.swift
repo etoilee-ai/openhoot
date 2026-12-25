@@ -100,11 +100,17 @@ actor PasteVerification {
         let distance = cursor.location - start
         let length = text.utf16.count
         let span: NSRange
-        // Some rich editors move an invisible end marker from before the
-        // initial caret to after it. Require independent evidence of growth.
-        if distance == length - 1, start > 0, selection.length == 0, originalCount == start,
-            let count = currentCount(), count != NSNotFound, count > cursor.location
+        // A rich editor may move a marker from before the caret to after the
+        // pasted text. If other nodes follow the caret, the field must grow
+        // by the full draft length before trying the shifted range.
+        if distance == length - 1, start > 0, selection.length == 0,
+            let originalCount, originalCount >= start, originalCount != NSNotFound,
+            let count = currentCount(), count != NSNotFound, count > cursor.location,
+            originalCount == start || count - originalCount == length
         {
+            // A caret lagging one unit could select the preceding character
+            // and still copy the same draft when every code unit is identical.
+            guard !text.utf16.dropFirst().elementsEqual(text.utf16.dropLast()) else { return .rejected }
             span = NSRange(location: cursor.location - length, length: length)
         } else if distance != length {
             // Missing separators and CRLF have different AX widths. Use the

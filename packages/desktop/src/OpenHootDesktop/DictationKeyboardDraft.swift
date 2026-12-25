@@ -24,6 +24,7 @@ final class DictationKeyboardDraft {
     private var allowed: @MainActor () -> Bool = { true }
     private var usePreferred = false
     private var keyboardUnavailable = false
+    var reportFailure: (StaticString) -> Void = { InputDiagnostics.traceReview(String(describing: $0)) }
 
     convenience init?(pid: pid_t) {
         guard pid != getpid(), let origin = Self.target(pid) else { return nil }
@@ -42,19 +43,28 @@ final class DictationKeyboardDraft {
             if let field = origin.field, field.isAttributeSettable(kAXSelectedTextRangeAttribute),
                 let caret, let span = observed ?? Self.selection(for: text, endingAt: caret)
             {
-                guard sameTarget(), field.select(span) else { return false }
-                for _ in 0..<6 {
-                    guard sameTarget(), let current = field.selectedTextRange() else { break }
-                    if current.location == span.location, current.length == span.length { return true }
-                    guard current.location == caret.location, current.length == 0 else { return false }
-                    try? await Task.sleep(for: .milliseconds(8))
+                guard sameTarget() else { return false }
+                let inputs = DictationSelectionKeys.editingInputCount()
+                let result = field.requestSelection(span)
+                if result == .success {
+                    for _ in 0..<6 {
+                        guard sameTarget(), let current = field.selectedTextRange() else { break }
+                        if current.location == span.location, current.length == span.length { return true }
+                        guard current.location == caret.location, current.length == 0 else { return false }
+                        try? await Task.sleep(for: .milliseconds(8))
+                    }
+                    await Self.restoreSelection(
+                        span, sameTarget: sameTarget, read: { field.selectedTextRange() },
+                        collapse: {
+                            field.select(NSRange(location: caret.location, length: 0))
+                        })
+                    return false
                 }
-                await Self.restoreSelection(
-                    span, sameTarget: sameTarget, read: { field.selectedTextRange() },
-                    collapse: {
-                        field.select(NSRange(location: caret.location, length: 0))
-                    })
-                return false
+                guard span.length == text.utf16.count, sameTarget(),
+                    Self.canSelectWithKeys(
+                        after: result, caret: caret, current: field.selectedTextRange(),
+                        inputUnchanged: inputs == DictationSelectionKeys.editingInputCount())
+                else { return false }
             }
             var sent = 0
             let selected = await DictationSelectionKeys.selectDraft(
@@ -85,6 +95,17 @@ final class DictationKeyboardDraft {
         self.pid = pid
         self.board = board
         self.commands = commands
+    }
+
+    /// Some editors advertise a writable range but reject the setter. A timeout
+    /// can still deliver a late selection, so only fall back on a definite refusal.
+    static func canSelectWithKeys(
+        after result: AXError, caret: CFRange, current: CFRange?, inputUnchanged: Bool
+    ) -> Bool {
+        guard result == .attributeUnsupported || result == .notImplemented || result == .illegalArgument,
+            inputUnchanged, !Task.isCancelled, let current
+        else { return false }
+        return caret.length == 0 && current.length == 0 && current.location == caret.location
     }
 
     static func selection(for text: String, endingAt caret: CFRange) -> NSRange? {
@@ -190,7 +211,9 @@ final class DictationKeyboardDraft {
             replace: { [self] before, after in
                 if usePreferred, let preferred {
                     guard active else { return .stale }
-                    return await preferred.replace(before, after)
+                    let result = await preferred.replace(before, after)
+                    if result == .stale { reportFailure("editorRejected") }
+                    return result
                 }
                 guard matches(before), !after.isEmpty, !matches(after) else {
                     return .stale
@@ -203,6 +226,7 @@ final class DictationKeyboardDraft {
                 }
                 let result = await paste(after)
                 guard result == .sent else {
+                    reportFailure("pasteNotSent")
                     if active { _ = commands.collapse() }
                     return result == .unsupported ? await copyFallback(before, after) : .stale
                 }
@@ -273,16 +297,21 @@ final class DictationKeyboardDraft {
         guard active, !expected.isEmpty else { return .stale }
         let observed: NSRange?
         switch await pasteCheck?.keyboardSelection(expected) {
-        case .rejected: return .stale
+        case .rejected:
+            reportFailure("rangeRejected")
+            return .stale
         case .range(let range): observed = range
         case .unanchored, nil: observed = nil
         }
         let before = board.changeCount
         let saved = Clipboard.snapshot(from: board)
         guard board.changeCount == before, active else { return .stale }
-        guard saved.complete else { return .unavailable }
+        guard saved.complete else {
+            reportFailure("clipboardUnavailable")
+            return .unavailable
+        }
         guard await commands.selectDraft(expected, observed) else {
-            InputDiagnostics.traceReview("selectionUnavailable")
+            reportFailure("selectionUnavailable")
             return active && board.changeCount == before ? .unavailable : .stale
         }
         var selected = true
@@ -290,7 +319,7 @@ final class DictationKeyboardDraft {
             if selected, active { _ = commands.collapse() }
         }
         guard board.changeCount == before, active, commands.copy() else {
-            InputDiagnostics.traceReview("copyUnavailable")
+            reportFailure("copyUnavailable")
             return active && board.changeCount == before ? .unavailable : .stale
         }
         // Queue the caret move behind Copy before yielding to other input.
@@ -302,7 +331,7 @@ final class DictationKeyboardDraft {
             return commands.collapse()
         }
         guard let copied = await copiedText(since: before, beforeWaiting: collapseIfNeeded) else {
-            InputDiagnostics.traceReview(board.changeCount == before ? "noCopy" : "copyIncomplete")
+            reportFailure(board.changeCount == before ? "noCopy" : "copyIncomplete")
             return active && board.changeCount == before ? .unavailable : .stale
         }
         let matches = copied.text.utf16.elementsEqual(expected.utf16)
@@ -314,11 +343,11 @@ final class DictationKeyboardDraft {
                 saved.items, to: board, ifUnchangedSince: copied.generation, clearIfEmpty: true, localOnly: true)
         }
         guard matches else {
-            InputDiagnostics.traceReview("draftMismatch")
+            reportFailure("draftMismatch")
             return .stale
         }
         guard collapseIfNeeded(), active, board.changeCount == copied.generation else {
-            InputDiagnostics.traceReview("targetOrClipboardChanged")
+            reportFailure("targetOrClipboardChanged")
             return .stale
         }
         if leaveSelected { verifiedStart = observed?.location }

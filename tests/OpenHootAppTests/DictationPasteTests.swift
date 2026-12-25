@@ -319,6 +319,56 @@ struct DictationPasteTests {
         }
     }
 
+    @Test func aMovingMarkerCanPrecedeOtherAccessibilityNodes() {
+        let original = CFRange(location: 17, length: 0)
+        for draft in ["试试 Runecast。", "试试 Raycast。", "看 Runecast。\n\n再看 Open Hoot。", "看 Raycast。\n\n再看 OpenHoot。"] {
+            let length = draft.utf16.count
+            let selected = PasteVerification.keyboardSelection(
+                draft, replacing: original, cursor: .init(location: 16 + length, length: 0),
+                originalCount: 22, currentCount: { 22 + length },
+                read: { range in
+                    #expect(range.location == 16 && range.length == length)
+                    return draft.replacingOccurrences(of: "\n", with: "\u{200B}")
+                })
+            #expect(selected == .range(NSRange(location: 16, length: length)))
+        }
+    }
+
+    @Test func identicalRepeatedUnitsCannotProveAMarkerMoved() {
+        for draft in ["哈哈", "111", "AA"] {
+            let length = draft.utf16.count
+            let selected = PasteVerification.keyboardSelection(
+                draft, replacing: .init(location: 1, length: 0),
+                cursor: .init(location: length, length: 0), originalCount: 2, currentCount: { 2 + length },
+                read: { _ in
+                    Issue.record("A one-unit shift could include an identical character from the prefix")
+                    return draft
+                })
+            #expect(selected == .rejected)
+        }
+    }
+
+    @Test func trailingNodesCannotJustifyAReadIntoAnUnchangedPrefix() {
+        let draft = "试试 Runecast。"
+        let length = draft.utf16.count
+        for count in [nil, 22, 22 + length - 1, 22 + length + 1, NSNotFound] {
+            let result = PasteVerification.keyboardSelection(
+                draft, replacing: .init(location: 17, length: 0),
+                cursor: .init(location: 16 + length, length: 0), originalCount: 22, currentCount: { count },
+                read: { _ in
+                    Issue.record("A shifted range needs evidence of the full insertion")
+                    return draft
+                })
+            #expect(result == .rejected)
+        }
+        for actual in [nil, "不是这一句。"] {
+            let result = PasteVerification.keyboardSelection(
+                draft, replacing: .init(location: 17, length: 0), cursor: .init(location: 16 + length, length: 0),
+                originalCount: 22, currentCount: { 22 + length }, read: { _ in actual })
+            #expect(result == .rejected)
+        }
+    }
+
     @Test func readbackOfAReplacementDoesNotIgnoreChangesToWordsOrWhitespace() {
         let text = "明天看 Raycast。\n\n试试 OpenHoot。"
         #expect(PasteVerification.reflects(text, draft: text))

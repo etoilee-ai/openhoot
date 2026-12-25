@@ -87,6 +87,24 @@ struct DictationKeyboardDraftTests {
         #expect(DictationKeyboardDraft.selection(for: sample, endingAt: .init(location: 12, length: 1)) == nil)
     }
 
+    @Test func anExplicitlyRefusedRangeCanUseKeysOnlyAtTheOriginalCaret() {
+        let caret = CFRange(location: 14, length: 0)
+        func allowed(_ status: AXError, _ current: CFRange?, unchanged: Bool = true) -> Bool {
+            DictationKeyboardDraft.canSelectWithKeys(
+                after: status, caret: caret, current: current, inputUnchanged: unchanged)
+        }
+        for refusal: AXError in [.attributeUnsupported, .notImplemented, .illegalArgument] {
+            #expect(allowed(refusal, caret))
+            #expect(!allowed(refusal, caret, unchanged: false))
+            #expect(!allowed(refusal, nil))
+            #expect(!allowed(refusal, CFRange(location: 13, length: 0)))
+            #expect(!allowed(refusal, CFRange(location: 14, length: 1)))
+        }
+        for ambiguous: AXError in [.success, .cannotComplete, .invalidUIElement, .apiDisabled, .failure, .noValue] {
+            #expect(!allowed(ambiguous, caret))
+        }
+    }
+
     @Test func interruptedSelectionRestoresOnlyTheOriginalSuffixAfterCancellation() async throws {
         let text = "原有文字👩‍💻甲"
         let caret = CFRange(location: text.utf16.count, length: 0)
@@ -226,9 +244,12 @@ struct DictationKeyboardDraftTests {
         defer { fixture.board.releaseGlobally() }
         fixture.acceptsSelection = false
         let draft = fixture.makeDraft()
+        var steps: [String] = []
+        draft.reportFailure = { steps.append(String(describing: $0)) }
         let receipt = draft.afterPaste("初稿", preferred: nil, allowed: { true })
         let editor = try #require(receipt)
         #expect(await editor.replace("初稿", "修订") == .stale)
+        #expect(steps == ["selectionUnavailable"])
         #expect(fixture.copies == 0 && fixture.pastes == 0)
     }
 

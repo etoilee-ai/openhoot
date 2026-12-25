@@ -271,9 +271,13 @@ extension PasteVerification {
 
 extension AXUIElement {
     func select(_ range: NSRange) -> Bool {
+        requestSelection(range) == .success
+    }
+
+    func requestSelection(_ range: NSRange) -> AXError {
         var selection = CFRange(location: range.location, length: range.length)
-        guard let value = AXValueCreate(.cfRange, &selection) else { return false }
-        return AXUIElementSetAttributeValue(self, kAXSelectedTextRangeAttribute as CFString, value) == .success
+        guard let value = AXValueCreate(.cfRange, &selection) else { return .failure }
+        return AXUIElementSetAttributeValue(self, kAXSelectedTextRangeAttribute as CFString, value)
     }
 
     fileprivate func hasSelection(_ expected: NSRange) -> Bool {

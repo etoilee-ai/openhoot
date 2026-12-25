@@ -172,6 +172,9 @@ package enum TextInsertion {
         guard case .pasteSent = result else { return (result, nil) }
         let editor = result.concealed ? nil : check.map(DictationEditor.external)
         if let ownDraft {
+            if !result.concealed, Bundle.main.bundleIdentifier == DesktopLaunch.previewBundleID {
+                ownDraft.reportFailure = { InputDiagnostics.record("review", "step=\($0)") }
+            }
             let preferred = await check?.pasteVerified == true ? editor : nil
             return (result, ownDraft.afterPaste(text, preferred: preferred, check: check))
         }
