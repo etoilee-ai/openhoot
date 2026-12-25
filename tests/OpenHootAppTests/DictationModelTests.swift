@@ -14,6 +14,7 @@ struct DictationModelTests {
         defer { defaults.removePersistentDomain(forName: name) }
         #expect(!AppPreferences.mayReviewWithLuna(in: defaults))
         defaults.set(true, forKey: AppPreferences.astraDictationReviewKey)
+        AppPreferences.applyProofreadingDefaults(in: defaults)
         #expect(!AppPreferences.mayReviewWithLuna(in: defaults))
         defaults.set(true, forKey: AppPreferences.lunaDictationReviewKey)
         #expect(AppPreferences.mayReviewWithLuna(in: defaults))

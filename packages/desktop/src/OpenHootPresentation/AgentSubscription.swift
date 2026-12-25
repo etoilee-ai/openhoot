@@ -20,17 +20,6 @@ extension ActivityOverlayModel {
         return codex.state == .ready || (codex.state == .unchecked && codex.saved && codex.verifiedAt != nil)
     }
 
-    /// Only an explicit connection can set the first proofreading preference.
-    /// Switching spoken tasks to a saved agent keeps even an absent choice intact.
-    package func didChooseSubscription(
-        _ id: ExecutorsSnapshot.ID, action: AgentSubscription.Offer, defaults: UserDefaults = .standard
-    ) {
-        guard action == .connect, id == .codex, readySubscription(id) != nil,
-            defaults.object(forKey: AppPreferences.astraDictationReviewKey) == nil
-        else { return }
-        AppPreferences.setProofreading(true, in: defaults)
-    }
-
     package func readySubscription(_ id: ExecutorsSnapshot.ID) -> ReadySubscription? {
         guard let session = executorSessionID, let since = executorStateSince[id],
             currentExecutors?.executors.first(where: { $0.id == id })?.state == .ready

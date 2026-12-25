@@ -187,7 +187,7 @@ struct AgentConnectDialog: View {
             )
             .font(.system(size: 13)).foregroundStyle(MainTheme.muted).lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
-            if id == .codex, UserDefaults.standard.object(forKey: AppPreferences.astraDictationReviewKey) == nil {
+            if id == .codex, AppPreferences.proofreadingEnabled() {
                 Text(OnboardingText.proofreadingNote)
                     .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
@@ -414,8 +414,8 @@ struct SubscriptionSheet: View {
 enum OnboardingText {
     static var proofreadingNote: String {
         L10n.text(
-            "首次连接 Codex 默认开启校对，疑似有误的录音、原始转写和润色稿会发给 OpenAI，可能消耗订阅额度。",
-            "Connecting Codex enables proofreading by default. Flagged audio, transcripts and polished drafts go to OpenAI and may use credits."
+            "校对默认开启，含无法回读的输入框。Codex 可用时，疑似有误的录音和转写会发给 OpenAI，可能消耗订阅额度。",
+            "Proofreading is on by default, even in fields OpenHoot can’t read back. When connected, Codex can send flagged audio and drafts to OpenAI and use credits."
         )
     }
 

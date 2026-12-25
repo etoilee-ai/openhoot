@@ -3,7 +3,7 @@ import OpenHootContracts
 import OpenHootInterface
 
 /// Holds one microphone recording while proofreading is enabled. The helper has no cloud
-/// client. Only an explicitly authorized scope can review a draft without reading it back.
+/// client. The selected scope determines whether review requires readback.
 @MainActor
 package final class AstraDictationReview {
     typealias Result = DictationTranscript.AstraReview
@@ -53,7 +53,7 @@ package final class AstraDictationReview {
 
     package convenience init() {
         self.init(
-            enabled: { UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey) },
+            enabled: { AppPreferences.proofreadingEnabled() },
             prepare: {
                 let reviewer = AstraWordReviewer()
                 reviewer.prepare()
