@@ -64,6 +64,8 @@ do {
     DesktopLaunch.devConsole?.reportExit(.startupFailed)
     exit(1)
 }
+// Only the primary desktop instance initializes settings, before any capture or subscription checks.
+AppPreferences.applyProofreadingDefaults()
 let controller = AppController()
 controller.onWillTerminate = { instance.beginShutdown() }
 application.delegate = controller

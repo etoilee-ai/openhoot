@@ -63,7 +63,7 @@ On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing
 
 1. On **Try Dictation**, allow **Microphone** and **Accessibility**.
 2. On **Voice Assistant**, allow **Screen & System Audio Recording**. Choose **Reopen to apply** if prompted.
-3. To opt out of [usage sharing](#privacy), clear the checkbox. Choose **Set up later** to dictate without a subscription. Connecting ChatGPT enables [cloud proofreading](#privacy) by default.
+3. To opt out of [usage sharing](#privacy), clear the checkbox. Choose **Set up later** to dictate without a subscription. [Cloud proofreading](#privacy) is on by default and needs a Codex connection to run.
 
 <details>
 <summary>See the setup screen</summary>
@@ -109,7 +109,11 @@ OpenHoot transcribes your request on your Mac. Your agent, Codex or Claude Code,
 
 ## Privacy
 
-**Transcription and polish run on your Mac.** When you first connect ChatGPT through Codex, [proofreading](docs/guides/usage.md#proofreading) turns on by default. For flagged dictations, Codex sends OpenAI the full microphone recording and final draft for Astra, and the first transcript and final draft for Luna. [Checking without readback](docs/guides/usage.md#proofreading-without-readback) requires a separate choice. Both requests can use subscription credits. For offline dictation, turn off **Settings → Capture → Enable proofreading**.
+**Transcription and polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, the switch stays on and dictation stays local. You can turn off **Settings → Capture → Enable proofreading** even when offline.
+
+When Codex is connected and OpenHoot flags a likely error on your Mac, Codex can send OpenAI the full microphone recording and final draft for Astra, plus the first transcript and final draft for Luna. Both requests can use subscription credits. OpenHoot skips detected password fields and recordings that include system audio.
+
+By default, OpenHoot can send a flagged draft and recording even if it cannot confirm the paste. To require confirmation first, choose **Settings → Capture → Proofreading scope → Only fields OpenHoot can read back**. Replacing text always requires an exact match.
 
 Open **History** to copy past dictations. Viewing a task never restarts it.
 

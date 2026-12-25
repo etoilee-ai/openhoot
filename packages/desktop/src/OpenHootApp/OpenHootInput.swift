@@ -174,7 +174,7 @@ extension AppController {
         let sensitive = privateDictationID == value.id
         let cloud =
             astraCaptureID == dictation.id && !sensitive
-            && UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+            && AppPreferences.proofreadingEnabled()
         guard value.ended else {
             if cloud, !value.failed, value.unconfirmed.isEmpty {
                 astraReview.stageDraft(value.text, id: dictation.id)
@@ -197,7 +197,7 @@ extension AppController {
         }
         let privateReview =
             astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(value)
-            && UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+            && AppPreferences.proofreadingEnabled()
         let keyboard = privateReview ? keyboardDraft : nil
         let review = dictation.canReview(value, enabled: cloud, sensitive: sensitive)
         if astraCaptureID == value.id, sensitive, keyboardDraft != nil {
@@ -290,7 +290,9 @@ extension AppController {
                 return await self.astraReview.finish(
                     id: id, text: text, risk: final.reviewRisk,
                     transcript: sensitive ? final.text : final.reviewTranscript,
-                    permitted: editor.reviewOwnDraft ?? { true })
+                    permitted: { [weak self] in
+                        self?.model.codexConnected == true && (editor.reviewOwnDraft?() ?? true)
+                    })
             },
             cancelAstra: { [weak self] in
                 guard let self, self.astraCaptureID == id else { return }

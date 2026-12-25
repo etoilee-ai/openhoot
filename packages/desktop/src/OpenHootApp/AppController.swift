@@ -327,7 +327,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if self.astraCaptureID != nil,
-                    !UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+                    !AppPreferences.proofreadingEnabled()
                         || (self.reviewDraftPID != nil && !AppPreferences.mayReviewOwnDraft())
                 {
                     self.cancelAstraReview()

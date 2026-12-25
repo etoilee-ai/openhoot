@@ -73,7 +73,7 @@ package struct MainWindowView: View {
                 OnboardingView(
                     flow: onboarding, model: model, hotkey: hotkey, meter: meter, permissions: permissions,
                     speechModels: speechModels, agents: agents, send: send,
-                    choose: { chooseAgent($0, action: .connect) },
+                    choose: chooseAgent,
                     finish: finishOnboarding)
             } else {
                 mainLayout
@@ -526,8 +526,7 @@ package struct MainWindowView: View {
     }
 
     /// Choosing a subscription sets both roles. Their model settings can then be changed independently.
-    private func chooseAgent(_ id: ExecutorsSnapshot.ID, action: AgentSubscription.Offer) {
-        model.didChooseSubscription(id, action: action)
+    private func chooseAgent(_ id: ExecutorsSnapshot.ID) {
         send(.executorPrefer(id))
         intentModels.select(id)
     }
@@ -538,7 +537,7 @@ package struct MainWindowView: View {
         guard let executor = model.currentExecutors?.executors.first(where: { $0.id == id }),
             executor.state == .ready || (executor.state == .unchecked && executor.saved)
         else { return }
-        chooseAgent(id, action: .use)
+        chooseAgent(id)
         if executor.state == .unchecked {
             send(.executorsCheck(id))
         }
@@ -557,7 +556,7 @@ package struct MainWindowView: View {
                 cancel: { connecting = nil },
                 connect: { id in
                     if model.readySubscription(id) != nil {
-                        chooseAgent(id, action: .connect)
+                        chooseAgent(id)
                         connecting = nil
                     } else {
                         connecting = .select(id)
@@ -571,7 +570,7 @@ package struct MainWindowView: View {
                 connected: { _ in
                     guard connecting == step else { return }
                     if let selected = step.selectionOnSuccess {
-                        chooseAgent(selected, action: .connect)
+                        chooseAgent(selected)
                     }
                     connecting = nil
                 }

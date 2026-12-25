@@ -5,16 +5,34 @@ package enum AppPreferences {
     package static let dictationSystemAudioKey = "openhoot.dictationSystemAudio"
     package static let microphoneKey = "openhoot.microphoneUID"
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
-    /// An absent choice is distinct from explicitly turning proofreading off.
+    /// Preferences are independent of the current Codex connection.
     package static let astraDictationReviewKey = "openhoot.astraDictationReview"
-    /// Connecting Codex or upgrading must never grant permission to send an unverified draft.
+    /// Store false when the user selects only fields that can be read back.
     package static let reviewOwnDraftKey = "openhoot.reviewOwnDraft"
+    private static let proofreadingDefaultsAppliedKey = "openhoot.proofreadingDefaultsApplied"
     /// Older versions offered separate choices. Preserve them across upgrades.
     package static let lunaDictationReviewKey = "openhoot.lunaDictationReview"
     package static let autoReplaceAstraKey = "openhoot.autoReplaceAstra"
 
+    /// Apply the new defaults once per app domain, including installations that
+    /// previously disabled proofreading. Later launches preserve both choices.
+    package static func applyProofreadingDefaults(in defaults: UserDefaults = .standard) {
+        guard !defaults.bool(forKey: proofreadingDefaultsAppliedKey) else { return }
+        if defaults.object(forKey: astraDictationReviewKey) == nil,
+            defaults.object(forKey: lunaDictationReviewKey) == nil
+        {
+            defaults.set(true, forKey: lunaDictationReviewKey)
+        }
+        defaults.set(true, forKey: reviewOwnDraftKey)
+        defaults.set(true, forKey: astraDictationReviewKey)
+        defaults.set(true, forKey: proofreadingDefaultsAppliedKey)
+    }
+
+    package static func proofreadingEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: astraDictationReviewKey)
+    }
+
     package static func setProofreading(_ enabled: Bool, in defaults: UserDefaults = .standard) {
-        if !enabled { defaults.removeObject(forKey: reviewOwnDraftKey) }
         if enabled, defaults.object(forKey: lunaDictationReviewKey) == nil {
             defaults.set(true, forKey: lunaDictationReviewKey)
         }
@@ -22,22 +40,22 @@ package enum AppPreferences {
     }
 
     package static func mayReviewWithLuna(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: astraDictationReviewKey) && defaults.bool(forKey: lunaDictationReviewKey)
+        proofreadingEnabled(in: defaults) && defaults.bool(forKey: lunaDictationReviewKey)
     }
 
     package static func autoReplaceAstra(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: astraDictationReviewKey)
+        proofreadingEnabled(in: defaults)
             && (defaults.object(forKey: autoReplaceAstraKey) as? Bool ?? true)
     }
 
     package static func mayReviewOwnDraft(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: astraDictationReviewKey) && defaults.bool(forKey: reviewOwnDraftKey)
+        proofreadingEnabled(in: defaults) && defaults.bool(forKey: reviewOwnDraftKey)
     }
 
     package static func mayReviewWithAstra(
         sensitive: Bool, systemAudio: Bool, supported: Bool, defaults: UserDefaults = .standard
     ) -> Bool {
-        !sensitive && !systemAudio && supported && defaults.bool(forKey: astraDictationReviewKey)
+        !sensitive && !systemAudio && supported && proofreadingEnabled(in: defaults)
     }
     package static let languageKey = "openhoot.interfaceLanguage"
     package static let onboardingKey = "openhoot.onboardingCompleted"
