@@ -12,9 +12,11 @@ const copy = {
     sourceLine: "Read, change and share the code under the MIT license.",
     repo: "View on GitHub",
     free: "Free to use",
-    freeLine: "Dictate without an account or subscription. Agent services may cost extra.",
+    freeLine:
+      "Dictate without an account or subscription. Cloud proofreading and agent services may cost extra.",
     local: "Offline and private",
-    localLine: "Once the model is downloaded, your Mac transcribes speech offline.",
+    localLine:
+      "Once the model is downloaded, your Mac transcribes speech offline. Cloud proofreading is optional.",
     privacy: "Privacy policy",
   },
   zh: {
@@ -26,9 +28,9 @@ const copy = {
     sourceLine: "采用 MIT 许可证，你可以查看、修改和分享源码。",
     repo: "在 GitHub 查看",
     free: "免费使用",
-    freeLine: "听写无需注册或订阅。语音助手调用的第三方服务可能收费。",
+    freeLine: "听写无需注册或订阅。云端校对和语音助手可能产生额外费用。",
     local: "本地离线，数据安全",
-    localLine: "下载模型后，听写在你的 Mac 上完成，语音无需上传。",
+    localLine: "下载模型后，语音在 Mac 上转写。云端校对可选。",
     privacy: "隐私说明",
   },
   ja: {
@@ -40,9 +42,11 @@ const copy = {
     sourceLine: "MIT ライセンスのもと、コードを閲覧、変更、再配布できます。",
     repo: "GitHub で見る",
     free: "無料で使える",
-    freeLine: "音声入力は登録も月額料金も不要。外部のエージェントには料金がかかる場合があります。",
+    freeLine:
+      "音声入力に登録や月額料金は不要。クラウド校正や外部エージェントには料金がかかる場合があります。",
     local: "オフラインで安心",
-    localLine: "モデルのダウンロード後は、音声を外部に送信せず、Mac 上で文字に変換します。",
+    localLine:
+      "モデルのダウンロード後は、Mac 上でオフラインの文字起こしができます。クラウド校正は任意です。",
     privacy: "プライバシーポリシー",
   },
 };
