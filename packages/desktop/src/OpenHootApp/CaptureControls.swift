@@ -340,10 +340,10 @@ extension AppController {
                     && speechModels.supportsAstraReview
                 let useAstra = AppPreferences.mayReviewWithAstra(
                     sensitive: sensitive, systemAudio: systemAudio, supported: supported)
-                // An explicit scope permits reviewing the dictation itself without a readback.
+                // The scope controls whether the draft needs readback before review.
                 // An unknown field still gets only local scores and no History or polish.
                 if privacy != .sensitive, !systemAudio, supported,
-                    UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+                    AppPreferences.proofreadingEnabled()
                 {
                     if AppPreferences.mayReviewOwnDraft() {
                         reviewDraftPID = origin.pid

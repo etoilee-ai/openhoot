@@ -20,8 +20,8 @@ package struct MainSettingsView: View {
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
-    @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading: Bool?
-    @AppStorage(AppPreferences.reviewOwnDraftKey) private var reviewOwnDraft: Bool?
+    @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading = true
+    @AppStorage(AppPreferences.reviewOwnDraftKey) private var reviewOwnDraft = true
     /// The chosen language; none follows the system, as before the person chooses (owner 2026-12-04).
     @AppStorage(AppPreferences.languageKey) private var chosenLanguage: String?
 
@@ -69,9 +69,8 @@ package struct MainSettingsView: View {
                 }
                 SettingsDivider()
                 ProofreadingSetting(
-                    enabled: Binding(get: { proofreading == true }, set: { AppPreferences.setProofreading($0) }),
-                    ownDraft: Binding(
-                        get: { reviewOwnDraft == true }, set: { reviewOwnDraft = $0 ? true : nil }),
+                    enabled: Binding(get: { proofreading }, set: { AppPreferences.setProofreading($0) }),
+                    ownDraft: $reviewOwnDraft,
                     connected: model.codexConnected,
                     supported: speechModels.supportsAstraReview && !dictationSystemAudio,
                     captureBusy: captureBusy)
@@ -287,7 +286,11 @@ struct ProofreadingSetting: View {
     @State private var confirmingScope = false
 
     private var hint: String {
-        if !connected { return L10n.text("连接 ChatGPT（Codex）后可用。", "Connect ChatGPT (Codex) to use proofreading.") }
+        if !connected {
+            return L10n.text(
+                "当前仅在本机转写。连接 ChatGPT（Codex）后可用。",
+                "Dictation stays on this Mac until you connect ChatGPT (Codex).")
+        }
         if !supported {
             return L10n.text(
                 "请使用麦克风和 GPU 加速。支持 Qwen3-ASR 1.7B 或 0.6B（中文、英文或自动）及 Parakeet Unified English 0.6B，均为 Q4_K_M。",
@@ -319,7 +322,7 @@ struct ProofreadingSetting: View {
                     })
             ) {
                 Text(verified).tag(false)
-                Text(extended).tag(true).disabled(captureBusy || !supported)
+                Text(extended).tag(true).disabled(captureBusy)
             }
             .pickerStyle(.inline).labelsHidden()
         }
@@ -332,7 +335,7 @@ struct ProofreadingSetting: View {
         ) {
             Button(L10n.text("取消", "Cancel"), role: .cancel) {}
             Button(L10n.text("允许", "Allow")) {
-                guard enabled, connected, supported, !captureBusy else { return }
+                guard enabled, !captureBusy else { return }
                 ownDraft = true
             }
         } message: {
@@ -347,11 +350,11 @@ struct ProofreadingSetting: View {
     var body: some View {
         let title = L10n.text("开启校对", "Enable proofreading")
         SettingsControlRow(title, description: hint) {
-            if connected && enabled { scope }
-            Toggle(title, isOn: connected ? $enabled : .constant(false))
+            if enabled { scope }
+            Toggle(title, isOn: $enabled)
                 .labelsHidden().toggleStyle(MainSwitchStyle())
                 .accessibilityHint(hint).accessibilityIdentifier("dictation.proofreading")
-                .disabled(!connected || (!enabled && (captureBusy || !supported)))
+                .disabled(!enabled && captureBusy)
         }
     }
 }

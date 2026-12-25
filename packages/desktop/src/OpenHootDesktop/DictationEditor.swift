@@ -20,7 +20,7 @@ package struct DictationEditor {
 
     package let locate: @MainActor (_ expected: String, _ revised: String) async -> Placement?
     package let replace: @MainActor (_ expected: String, _ revised: String) async -> Result
-    /// The default scope requires a verified draft before remote review.
+    /// The readback-only scope requires a verified draft before remote review.
     package var confirmsDraft: @MainActor (String) async -> Bool = { _ in false }
     /// UTF-16 ranges relative to the current dictation, mapped to AppKit screen coordinates.
     /// An omitted ID means the word could not be located safely.
@@ -29,7 +29,7 @@ package struct DictationEditor {
     }
     /// Keyboard verification needs input monitoring before the first selection.
     package var usesKeyboardVerification: Bool = false
-    /// Explicit permission to review OpenHoot's own draft after posting a paste.
+    /// Check the selected scope and destination after posting a paste.
     /// This never authorizes replacing an unverified selection.
     package var reviewOwnDraft: (@MainActor () -> Bool)?
 

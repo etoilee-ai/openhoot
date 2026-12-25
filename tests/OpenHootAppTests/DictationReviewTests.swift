@@ -18,19 +18,17 @@ struct DictationReviewTests {
         .init(original: "飞叔", replacement: "飞书"),
     ]
 
-    @Test func localReviewDoesNotGrantAstraPermission() throws {
+    @Test func defaultsStillRequireAnEligibleCaptureAndRespectOptOut() throws {
         let name = "OpenHoot.DictationReviewTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(true, forKey: "openhoot.reviewDictationWords")
+        AppPreferences.applyProofreadingDefaults(in: defaults)
         func permits(_ privacy: FieldPrivacy, stereo: Bool = false, supported: Bool = true) -> Bool {
             AppPreferences.mayReviewWithAstra(
                 sensitive: privacy.requiresPrivateDictation, systemAudio: stereo, supported: supported,
                 defaults: defaults)
         }
-        #expect(!permits(.standard))
-        #expect(!AppPreferences.autoReplaceAstra(in: defaults))
-        defaults.set(true, forKey: AppPreferences.astraDictationReviewKey)
         #expect(permits(.standard))
         #expect(AppPreferences.autoReplaceAstra(in: defaults))
         defaults.set(false, forKey: AppPreferences.autoReplaceAstraKey)

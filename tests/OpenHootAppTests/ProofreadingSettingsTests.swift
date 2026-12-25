@@ -9,7 +9,7 @@ import XCTest
 
 @MainActor
 final class ProofreadingSettingsTests: XCTestCase {
-    func testOnlyAnExplicitCodexConnectionSetsTheDefaultAndOffSurvivesReconnection() throws {
+    func testDefaultIsIndependentOfConnectionAndOffSurvivesReconnection() throws {
         let name = "OpenHoot.ProofreadingSettingsTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -28,66 +28,118 @@ final class ProofreadingSettingsTests: XCTestCase {
                             .init(id: .codex, state: state, saved: true, verifiedAt: verified),
                         ])))
         }
+        func canReview() -> Bool {
+            AppPreferences.mayReviewWithAstra(
+                sensitive: false, systemAudio: false, supported: model.codexConnected, defaults: defaults)
+        }
+        XCTAssertNil(defaults.object(forKey: key))
+        AppPreferences.applyProofreadingDefaults(in: defaults)
+        XCTAssertTrue(AppPreferences.proofreadingEnabled(in: defaults))
+        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
+        XCTAssertTrue(AppPreferences.mayReviewWithLuna(in: defaults))
+        XCTAssertTrue(AppPreferences.autoReplaceAstra(in: defaults))
+        XCTAssertFalse(canReview())
         model.setConnected(true)
         for state in [ExecutorsSnapshot.Executor.State.signedOut, .unchecked, .checking, .failed] {
             update(state)
-            XCTAssertFalse(model.codexConnected)
-            model.didChooseSubscription(.codex, action: .connect, defaults: defaults)
-            XCTAssertNil(defaults.object(forKey: key))
+            XCTAssertFalse(canReview())
+            XCTAssertTrue(AppPreferences.proofreadingEnabled(in: defaults))
         }
         update(.unchecked, verified: 123)
-        XCTAssertTrue(model.codexConnected)
-        model.didChooseSubscription(.codex, action: .use, defaults: defaults)
-        model.didChooseSubscription(.codex, action: .connect, defaults: defaults)
-        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertTrue(canReview())
         update(.ready)
-        XCTAssertTrue(model.codexConnected)
-        model.didChooseSubscription(.codex, action: .use, defaults: defaults)
-        model.didChooseSubscription(.claude, action: .connect, defaults: defaults)
-        XCTAssertNil(defaults.object(forKey: key))
-        XCTAssertNil(defaults.object(forKey: AppPreferences.lunaDictationReviewKey))
-        model.didChooseSubscription(.codex, action: .connect, defaults: defaults)
-        XCTAssertTrue(defaults.bool(forKey: key))
-        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
-        XCTAssertTrue(AppPreferences.mayReviewWithLuna(in: defaults))
-        XCTAssertTrue(AppPreferences.autoReplaceAstra(in: defaults))
-        AppPreferences.setProofreading(false, in: defaults)
+        XCTAssertTrue(canReview())
         model.setConnected(false)
-        XCTAssertFalse(model.codexConnected)
+        XCTAssertFalse(canReview())
+        XCTAssertTrue(AppPreferences.proofreadingEnabled(in: defaults))
+        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
+        AppPreferences.setProofreading(false, in: defaults)
         model.setConnected(true)
         XCTAssertFalse(model.codexConnected)
         update(.unchecked, verified: 123)
         XCTAssertTrue(model.codexConnected)
+        XCTAssertFalse(canReview())
         update(.ready)
-        model.didChooseSubscription(.codex, action: .use, defaults: defaults)
-        model.didChooseSubscription(.codex, action: .connect, defaults: defaults)
-        XCTAssertFalse(defaults.bool(forKey: key))
+        XCTAssertFalse(canReview())
+        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
         XCTAssertFalse(AppPreferences.mayReviewWithLuna(in: defaults))
         XCTAssertFalse(AppPreferences.autoReplaceAstra(in: defaults))
     }
 
-    func testReviewOwnDraftRequiresExplicitScopeRegardlessOfAutomaticReplacement() throws {
+    func testUpgradesUseBroadScopeAndKeepSubsequentNarrowingAcrossRelaunch() throws {
         let name = "OpenHoot.ProofreadingSettingsTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let scope = AppPreferences.reviewOwnDraftKey
-        // A previous release may already have enabled proofreading and automatic replacement.
+        AppPreferences.completeOnboarding(in: defaults)
         defaults.set(true, forKey: AppPreferences.astraDictationReviewKey)
-        defaults.set(true, forKey: AppPreferences.autoReplaceAstraKey)
-        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
-        defaults.set(true, forKey: scope)
-        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
         defaults.set(false, forKey: AppPreferences.autoReplaceAstraKey)
+        AppPreferences.applyProofreadingDefaults(in: defaults)
+        XCTAssertTrue(AppPreferences.proofreadingEnabled(in: defaults))
         XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
-        defaults.removeObject(forKey: AppPreferences.autoReplaceAstraKey)
-        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
+        XCTAssertFalse(AppPreferences.autoReplaceAstra(in: defaults))
+        defaults.set(false, forKey: scope)
         AppPreferences.setProofreading(false, in: defaults)
-        XCTAssertNil(defaults.object(forKey: scope))
         AppPreferences.setProofreading(true, in: defaults)
-        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
-        defaults.set(false, forKey: AppPreferences.astraDictationReviewKey)
-        defaults.set(true, forKey: scope)
-        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: defaults))
+        let next = try XCTUnwrap(UserDefaults(suiteName: name))
+        AppPreferences.applyProofreadingDefaults(in: next)
+        XCTAssertTrue(AppPreferences.proofreadingEnabled(in: next))
+        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: next))
+        next.set(true, forKey: scope)
+        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: next))
+        AppPreferences.setProofreading(false, in: next)
+        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: next))
+        XCTAssertFalse(AppPreferences.proofreadingEnabled(in: defaults))
+    }
+
+    func testUpgradeEnablesBothChoicesOnceEvenIfPreviouslyOff() throws {
+        let name = "OpenHoot.ProofreadingSettingsTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        AppPreferences.completeOnboarding(in: defaults)
+        AppPreferences.setProofreading(false, in: defaults)
+        defaults.set(false, forKey: AppPreferences.reviewOwnDraftKey)
+        defaults.set(false, forKey: AppPreferences.lunaDictationReviewKey)
+        AppPreferences.applyProofreadingDefaults(in: defaults)
+        XCTAssertTrue(AppPreferences.proofreadingEnabled(in: defaults))
+        XCTAssertTrue(AppPreferences.mayReviewOwnDraft(in: defaults))
+        XCTAssertTrue(AppPreferences.onboardingCompleted(in: defaults))
+        XCTAssertFalse(AppPreferences.mayReviewWithLuna(in: defaults))
+
+        defaults.set(false, forKey: AppPreferences.reviewOwnDraftKey)
+        AppPreferences.setProofreading(false, in: defaults)
+        let next = try XCTUnwrap(UserDefaults(suiteName: name))
+        AppPreferences.applyProofreadingDefaults(in: next)
+        XCTAssertFalse(AppPreferences.proofreadingEnabled(in: next))
+        AppPreferences.setProofreading(true, in: next)
+        XCTAssertFalse(AppPreferences.mayReviewOwnDraft(in: next))
+        XCTAssertFalse(AppPreferences.mayReviewWithLuna(in: next))
+    }
+
+    func testSwitchRemainsVisibleAndEditableWhileDisconnected() async throws {
+        var enabled = true
+        let view = ProofreadingSetting(
+            enabled: Binding(get: { enabled }, set: { enabled = $0 }), ownDraft: .constant(true),
+            connected: false, supported: false, captureBusy: false)
+        let host = NSHostingView(
+            rootView: view.foregroundStyle(MainTheme.text).mainCard().padding(16)
+                .frame(width: 760).background(MainTheme.side)
+                .environment(\.colorScheme, .light).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        let id = "dictation.proofreading"
+        try await waitForLayout(in: host) { accessibilityNode(id, in: host) != nil }
+        let toggle = try XCTUnwrap(accessibilityNode(id, in: host))
+        let value: Any? = toggle.accessibilityValue?()
+        XCTAssertEqual((value as? NSNumber)?.boolValue, true)
+        try renderPreview("proofreading-disconnected", in: host)
+        XCTAssertEqual(toggle.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: host) { !enabled }
+        let off = try XCTUnwrap(accessibilityNode(id, in: host))
+        XCTAssertEqual(off.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: host) { enabled }
     }
 
     func testSingleProofreadingSwitch() async throws {
@@ -97,7 +149,7 @@ final class ProofreadingSettingsTests: XCTestCase {
             UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
             var enabled = true
             let view = ProofreadingSetting(
-                enabled: Binding(get: { enabled }, set: { enabled = $0 }), ownDraft: .constant(false),
+                enabled: Binding(get: { enabled }, set: { enabled = $0 }), ownDraft: .constant(true),
                 connected: true, supported: true, captureBusy: false)
             let host = NSHostingView(
                 rootView: view.foregroundStyle(MainTheme.text).mainCard().padding(16)
