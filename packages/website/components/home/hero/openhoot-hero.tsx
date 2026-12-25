@@ -361,7 +361,7 @@ export function OpenHootHero({
       }
       if (window.location.hash !== "#how") return;
       if (window.matchMedia(REDUCED_MOTION).matches) {
-        document.getElementById("apps")?.scrollIntoView();
+        document.getElementById("demo")?.scrollIntoView({ block: "center" });
       } else {
         window.scrollTo({ top: zoomDistance() });
       }
