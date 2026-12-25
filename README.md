@@ -115,7 +115,7 @@ When Codex is connected and OpenHoot flags a likely error on your Mac, Codex can
 
 OpenHoot can send a flagged draft and recording even if it cannot confirm the paste. Replacing text or undoing a change always requires an exact match.
 
-**Upgrading from an earlier version?** OpenHoot turns proofreading on the first time you launch this update, even if you previously turned it off. For offline dictation, turn off **Settings → Capture → Enable proofreading** before dictating. You can do this while disconnected. Later launches and reconnects keep your choice.
+**Upgrading?** If your installation already received the one-time proofreading default, this update keeps your choice. Otherwise, OpenHoot turns proofreading on once, even if you previously turned it off. For offline dictation, turn off **Settings → Capture → Enable proofreading** before dictating. You can do this while disconnected.
 
 Open **History** to copy past dictations. Viewing a task never restarts it.
 

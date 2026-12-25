@@ -99,7 +99,7 @@ Under **Settings → AI models → Dictation → Advanced…**, change **Dictati
 
 **Settings → Capture → Enable proofreading** is on by default. This switch also covers [fields OpenHoot can’t read back](#proofreading-without-readback).
 
-**Upgrading from an earlier version?** The first time you launch OpenHoot with this change, it turns proofreading on even if you previously turned it off. This happens once. You can turn it off before dictating. Later launches and reconnects keep your choice. Preview and stable have separate preferences.
+**Upgrading?** If your installation already received the one-time proofreading default, this update keeps your choice. Otherwise, OpenHoot turns proofreading on once, even if you previously turned it off. You can turn it off before dictating. Later launches and reconnects keep your choice. Preview and stable have separate preferences.
 
 Without a Codex connection, the switch still shows your setting and dictation stays on your Mac. To keep dictation local even after Codex connects, turn off **Enable proofreading**. You can do this offline. Your [local polish model](#polish) still cleans up the transcript if enabled.
 
