@@ -1,5 +1,5 @@
 type WebsiteEvent =
-  | { event: "website_page_viewed"; page: "home" | "download" | "privacy" | "terms" }
+  | { event: "website_page_viewed"; page: "home" | "assistant" | "download" | "privacy" | "terms" }
   | { event: "website_download_requested"; source: "automatic" | "manual" }
   | { event: "website_download_unavailable"; source: "page" };
 

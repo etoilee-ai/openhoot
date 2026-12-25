@@ -1,7 +1,8 @@
 <h1 align="center"><img src="assets/brand/svg/icon.svg" width="40" height="40" align="absmiddle" alt=""> OpenHoot</h1>
 
 <p align="center">
-  Tap <kbd>Right ⌥ Option</kbd> to dictate, or double‑tap to ask Codex or Claude&nbsp;Code.
+  <strong>Between Thinking and Doing, Just Speak.</strong><br>
+  Free, open-source dictation for Mac. Speak in English or Chinese, right where you type.
 </p>
 
 <p align="center">
@@ -11,37 +12,53 @@
 </p>
 
 <p align="center">
-  <a href="https://openhoot.ai/">
+  <a href="https://openhoot.ai/#how">
     <picture>
       <source media="(prefers-reduced-motion: no-preference)" srcset="docs/images/openhoot-demo.gif">
-      <img src="docs/images/how-it-works.png" alt="OpenHoot transcribes speech on your Mac. Dictation pastes text at the cursor. Voice Assistant gives your request to Codex or Claude Code.">
+      <img src="docs/images/openhoot-demo.png" width="100%" alt="In a scripted Mail reply, OpenHoot transcribes Raycast as Rekrist. Cloud proofreading corrects the name to Raycast and offers Undo.">
     </picture>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://openhoot.ai/#how">Scripted&nbsp;demo</a> &nbsp;
-  <a href="#install">Homebrew</a> &nbsp;
-  <a href="docs/guides/usage.md">User&nbsp;guide</a>
+  <a href="https://openhoot.ai/#how">Scripted demo</a> &nbsp;·&nbsp;
+  <a href="#install">Install with Homebrew</a> &nbsp;·&nbsp;
+  <a href="docs/guides/usage.md">User guide</a>
 </p>
 
 <a name="features"></a>
 <a name="how-it-works"></a>
 
-## Say “Make a hiking checklist”
+## Dictate where you type
 
-| Right&nbsp;Option | What happens |
-| --- | --- |
-| Tap&nbsp;or&nbsp;hold | **Dictation** puts those words at your cursor. |
-| Double‑tap | [Voice Assistant](#use-voice-assistant) asks Codex or Claude Code to make the list. |
+Click in an email, note or chat. Hold <kbd>Right ⌥ Option</kbd> to speak and release to insert your words. With the models installed, transcription and optional polish work offline without an account.
 
-OpenHoot is free and open source. Dictate in English or Chinese without an account. [See how both modes work](docs/images/how-it-works.png)
+### Correct misheard names
+
+In the demo, the speaker says **“It works well with Raycast and Alfred.”** The first draft gets the app’s name wrong. [Cloud proofreading](docs/guides/usage.md#proofreading) checks the recording and changes ~~Rekrist~~ to **Raycast**.
+
+OpenHoot can correct names, brands and technical terms, including English names in Chinese speech. In supported editors, it applies corrections automatically. To restore the draft, click **Undo** within five seconds, before you type again. You decide when to send.
+
+<details>
+<summary>Cloud proofreading requirements and privacy</summary>
+
+Proofreading requires Apple silicon, GPU acceleration, a [supported speech model](docs/guides/usage.md#proofreading) and a Codex sign-in with access to Astra audio input. Some editors require manual confirmation.
+
+Codex can send [audio and text to OpenAI](#privacy) and use subscription credits. For offline dictation, turn off **Settings → Capture → Enable proofreading**.
+
+</details>
+
+### More ways to dictate
+
+- [**Show live text**](docs/guides/usage.md#live-text) displays a draft beside the waveform as you speak.
+- [**Local polish**](docs/guides/usage.md#polish) can remove repetitions and add punctuation. “Meet me at at three” becomes “Meet me at three.”
+- [**Include system audio in dictation**](docs/guides/usage.md#microphone-and-system-audio) captures both sides of a call. With speech from other apps, OpenHoot labels your microphone `You` and the other apps `Them`. Get everyone’s permission first.
 
 ## Install
 
-Check [About This Mac](docs/guides/release-install.md#choose-a-build) and [download the build for your chip](#downloads). Open the `.dmg` and drag `OpenHoot.app` into Applications.
+[Download OpenHoot](#downloads) for [your Mac’s chip](docs/guides/release-install.md#choose-a-build). Open the `.dmg` and drag `OpenHoot.app` into Applications.
 
-Or install the stable release with [Homebrew](https://github.com/etoilee-ai/homebrew-tap).
+You can also install the stable release with [Homebrew](https://github.com/etoilee-ai/homebrew-tap).
 
 ```sh
 brew install etoilee-ai/tap/openhoot
@@ -59,7 +76,7 @@ brew install etoilee-ai/tap/openhoot
 
 ## Dictate your first sentence
 
-On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing [recommended models](#speech-models) from Hugging Face. Setup requires [three permissions](docs/guides/usage.md#permissions) even for dictation alone.
+On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing [recommended models](#speech-models) from Hugging Face. Setup requires [three permissions](docs/guides/usage.md#permissions) even if you only plan to dictate.
 
 1. On **Try Dictation**, allow **Microphone** and **Accessibility**.
 2. On **Voice Assistant**, allow **Screen & System Audio Recording**. Choose **Reopen to apply** if prompted.
@@ -76,36 +93,31 @@ Shortcut practice shows your microphone level without typing or saving your word
 
 <a name="everyday-shortcuts"></a>
 
-When the speech model is ready, click in a new TextEdit document. Hold <kbd>Right ⌥ Option</kbd>, say **“Bring the trail map”** and release. Wait for the words to appear before moving the cursor.
+When the speech model is ready, open a blank TextEdit document. Tap <kbd>Right ⌥ Option</kbd>, say **“Bring the notes to the meeting”** and tap again. Keep the cursor in place until the words appear.
 
-You can also tap to start and tap again to finish. Press <kbd>Esc</kbd> to cancel. Change your shortcuts and microphone in **Settings → Capture**.
-
-<details>
-<summary>See a live draft or transcribe a call</summary>
-
-- [**Show live text**](docs/guides/usage.md#live-text) displays a draft as you speak.
-- [**Include system audio in dictation**](docs/guides/usage.md#microphone-and-system-audio) captures the other side of a call. Get everyone’s permission first. When OpenHoot transcribes speech from other apps, it labels those paragraphs `Them` and yours `You`. People sharing a microphone share a label.
-
-</details>
+Press <kbd>Esc</kbd> to cancel a recording. Change your [shortcuts](docs/guides/usage.md#shortcuts) or microphone in **Settings → Capture**. To reuse a past dictation, open **History** and copy the text.
 
 ### Speech models
 
-Choose **English** or **Chinese** in **Settings → AI models → Dictation**. The [speech model](docs/guides/usage.md#speech-models) recognizes words. Optional [polish](docs/guides/usage.md#polish) can turn “meet me at at three” into “Meet me at three.”
+Choose **English** or **Chinese** in **Settings → AI models → Dictation**. The [speech model](docs/guides/usage.md#speech-models) recognizes your words. You can start dictating while the optional polish model downloads.
 
 Click **Download** for missing files or open **Advanced…** to [reuse compatible models](docs/guides/usage.md#download-in-openhoot). [Model licenses](THIRD_PARTY.md#model-files)
 
 <a name="run-a-spoken-task"></a>
 <a name="run-a-voice-task"></a>
+<a name="say-make-a-hiking-checklist"></a>
 
 ## Use Voice Assistant
 
-OpenHoot transcribes your request on your Mac. Your agent, Codex or Claude Code, may need an internet connection.
+OpenHoot transcribes your request on your Mac and passes it to Codex or Claude Code. Your agent may need an internet connection.
 
 > **[Review agent access](docs/guides/usage.md#voice-assistant) before you start.** Your agent can edit files and run commands without asking each time. It may send task text, screen context and tool results to its provider and use your subscription quota.
 
-1. Connect your installed agent in **Settings → AI models → AI subscription** and sign in.
-2. Double-tap <kbd>Right ⌥ Option</kbd> and ask for the [hiking checklist](#how-it-works). Pause to submit, or hold the second press until you finish.
+1. Connect your agent in **Settings → AI models → AI subscription** and sign in.
+2. Double-tap <kbd>Right ⌥ Option</kbd> and say **“Create a short packing list for a day hike.”** Pause to submit, or hold the second press until you finish.
 3. If the agent asks about the weather, wait for **Listening** and say **“It might rain.”** You can also reply, check progress or cancel in **Tasks**.
+
+[Compare Dictation and Voice Assistant](docs/images/how-it-works.png)
 
 ## Privacy
 
@@ -115,9 +127,7 @@ When Codex is connected and OpenHoot flags a likely error on your Mac, Codex can
 
 By default, OpenHoot can send a flagged draft and recording even if it cannot confirm the paste. To require confirmation first, choose **Settings → Capture → Proofreading scope → Only fields OpenHoot can read back**. Replacing text always requires an exact match.
 
-Open **History** to copy past dictations. Viewing a task never restarts it.
-
-OpenHoot removes dictation entries older than 30 days when it loads History and periodically while running. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text.
+OpenHoot removes dictations older than 30 days when it loads History and periodically while running. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
 
 **Usage sharing is optional.** Stable and preview builds preselect it. Your choice takes effect when you finish setup or choose **Set up later**. [Usage reports](docs/guides/usage.md#optional-usage-sharing) exclude audio, transcripts, task content, screenshots and logs.
 
@@ -125,7 +135,7 @@ The website counts visits and download requests without analytics cookies.
 
 ## Known limitations
 
-- Dictation needs a verified speech model. If polish is unavailable, you get the original transcript.
+- Dictation needs a verified speech model. If polish is unavailable, you get the original transcript. Proofreading can miss errors or suggest the wrong word. Review the result before sending.
 - [Dictation](docs/guides/usage.md#dictation) pastes at the current cursor, even if you switch apps or move to a password field. If OpenHoot cannot confirm the paste, it leaves the dictated text on your clipboard for manual pasting. Keep the intended field active and avoid dictating secrets. [Troubleshooting](docs/guides/usage.md#troubleshooting)
 - OpenHoot leaves older `Voice.app` data and preferences untouched and doesn’t import them.
 

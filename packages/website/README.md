@@ -1,6 +1,6 @@
 # @openhoot/website
 
-The [OpenHoot homepage](../../docs/design/homepage.md) uses scripted examples to show offline dictation and [Voice Assistant](../../docs/guides/usage.md#voice-assistant) with Codex or Claude Code on Mac. The download page and `/download/mac` serve the stable Apple silicon DMG. You can [build and run OpenHoot](../../BUILD.md) without running this Next.js site.
+The [OpenHoot homepage](../../docs/design/homepage.md) shows offline dictation and local polish on Mac and previews optional [cloud proofreading](../../docs/guides/usage.md#proofreading). The [Voice Assistant page](app/assistant/page.tsx) uses scripted examples of [tasks with Codex or Claude Code](../../docs/guides/usage.md#voice-assistant). The download page and `/download/mac` serve the stable Apple silicon DMG. You can [build and run OpenHoot](../../BUILD.md) without running this Next.js site.
 
 ## Local development
 
@@ -17,7 +17,7 @@ Open the address printed by Next.js, usually `http://localhost:3000`. For a prod
 
 | Location | Responsibility |
 | --- | --- |
-| [app/page.tsx](app/page.tsx), [components/home/hero](components/home/hero/) and [components/site](components/site/) | Home page, interactive demo, navigation, language control and footer |
+| [app/page.tsx](app/page.tsx), [app/assistant](app/assistant/), [components/home/hero](components/home/hero/) and [components/site](components/site/) | Product pages, interactive demos, navigation, language control and footer |
 | [app/download](app/download/) and [lib/mac-download.ts](lib/mac-download.ts) | Download page and direct download route |
 | [app/layout.tsx](app/layout.tsx), [shared artwork](../../assets/brand/svg/) and [lib/site-fonts.ts](lib/site-fonts.ts) | Metadata, document language, brand mark and self-hosted fonts |
 

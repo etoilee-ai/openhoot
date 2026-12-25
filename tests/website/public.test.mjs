@@ -198,7 +198,7 @@ test("the site serves the OpenHoot icon, browser and home screen icons, and shar
   }
 });
 
-test("the homepage introduces dictation and Voice Assistant with a video editing demo", async () => {
+test("the homepage keeps the brand headline and showcases dictation alone", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
   const html = await response.text();
@@ -209,10 +209,7 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
   assert.ok(html.includes(`<p class="vh-sub">${intro}</p>`));
   assert.ok(html.includes(`name="description" content="${intro}`));
   assert.ok(html.includes(`property="og:description" content="${intro}`));
-  assert.match(
-    html,
-    /property="og:description" content="[^"]+Voice Assistant with Codex or Claude Code/,
-  );
+  assert.match(html, /property="og:description" content="[^"]+Dictate in English or Chinese/);
   for (const meta of [
     'property="og:title"',
     'property="og:image:alt"',
@@ -224,17 +221,150 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
     );
   }
   assert.doesNotMatch(html, /vh-demo-note|Scripted demo|vh-terminal|Draft PR opened/);
-  assert.match(html, /class="vh-get-marks".*?Free.*?Offline dictation.*?Voice Assistant/);
+  assert.doesNotMatch(html, /vh-get-note|vh-get-marks|vh-replay-progress/);
+  assert.match(html, /<title>OpenHoot — Between Thinking and Doing, Just Speak\.<\/title>/);
+  assert.match(html, /property="og:site_name" content="OpenHoot"/);
+  assert.match(html, /href="\/" aria-current="page">Dictation/);
+  assert.match(html, /class="vh-mail-body"/);
+  assert.match(
+    html,
+    /role="img" aria-label="A dictated email reply[^"]*Rekrist[^"]*Raycast[^"]*Undo/,
+  );
+  assert.match(html, /Dictation and cloud proofreading demo/);
+  assert.match(html, /Which tools do you use to organize your notes/);
+  assert.match(html, /aria-label="Dictation examples"/);
+  assert.match(html, /class="vh-polish-compare"/);
+  assert.match(html, /What you said/);
+  assert.match(html, /With polish/);
+  assert.match(html, /aria-label="Messages: “I’m running ten minutes late\.”"/);
+  assert.doesNotMatch(
+    html,
+    /vh-editor-film|vh-win vh-calendar|vh-win vh-messages|Voice Assistant demo|Claude Code|vh-task-guide/,
+  );
+});
+
+test("the first desktop shows the misheard name before correcting only that word", () => {
+  const { dictation, reviewSteps } = requireWebsite("./components/home/hero/dictation.ts");
+  const phases = ["speaking", "draft", "checking", "preview", "corrected"];
+  assert.deepEqual(["speaking", ...reviewSteps.map((step) => step.phase)], phases);
+  const untilCorrection = reviewSteps.slice(0, -1).reduce((ms, step) => ms + step.duration, 0);
+  assert.ok(untilCorrection <= 1500);
+  assert.ok(reviewSteps.at(-1).duration >= 2500);
+  for (const lang of ["en", "zh", "ja"]) {
+    const { spoken, draft } = dictation(lang);
+    assert.match(draft, /Obsidian.*Rekrist.*Alfred/);
+    assert.equal(draft.replace("Rekrist", "Raycast"), spoken);
+  }
+  assert.equal(
+    dictation("zh").spoken,
+    "我最近在用 Obsidian 整理笔记，配合 Raycast 和 Alfred，效果还不错。",
+  );
+});
+
+test("proofreading keeps English names in Chinese speech and uses English throughout the English demo", () => {
+  const { proofreadingSamples } = requireWebsite("./components/home/hero/proofreading-samples.ts");
+  for (const lang of ["zh", "en"]) {
+    for (const sentence of proofreadingSamples[lang]) {
+      for (const form of ["original", "correction"]) {
+        const text = sentence
+          .map((part) => (typeof part === "string" ? part : part[form]))
+          .join("");
+        assert.equal(/\p{Script=Han}/u.test(text), lang === "zh");
+        assert.match(text, /[A-Za-z]/);
+      }
+    }
+  }
+  assert.deepEqual(
+    proofreadingSamples.zh.flat().filter((part) => typeof part !== "string"),
+    [
+      { original: "Probsit", correction: "Perplexity" },
+      { original: "Cloud", correction: "Claude" },
+      { original: "Beyer Dynamic", correction: "Beyerdynamic" },
+      { original: "Nercrest", correction: "Le Creuset" },
+    ],
+  );
+});
+
+test("each proofreading example is corrected, held for 2.5 seconds and advanced in a loop", () => {
+  const { initialPlayback, playbackDelay, proofreadingSamples, updatePlayback } = requireWebsite(
+    "./components/home/hero/proofreading-samples.ts",
+  );
+  for (const lang of ["en", "zh", "ja"]) {
+    let frame = initialPlayback;
+    for (const index of proofreadingSamples[lang].keys()) {
+      assert.deepEqual(frame, { index, applied: false, paused: false });
+      assert.equal(playbackDelay(frame), 700);
+      frame = updatePlayback(frame, "tick", lang);
+      assert.deepEqual(frame, { index, applied: true, paused: false });
+      assert.equal(playbackDelay(frame), 2500);
+      frame = updatePlayback(frame, "tick", lang);
+    }
+    assert.deepEqual(frame, initialPlayback);
+  }
+});
+
+test("undo, pause and reduced motion stop automatic proofreading until playback resumes", () => {
+  const { initialPlayback, playbackDelay, updatePlayback } = requireWebsite(
+    "./components/home/hero/proofreading-samples.ts",
+  );
+  const step = (frame, action) => updatePlayback(frame, action, "zh");
+  const corrected = step(initialPlayback, "tick");
+  const undone = step(corrected, "undo");
+  assert.equal(undone.applied, false);
+  assert.equal(playbackDelay(undone), null);
+  assert.deepEqual(step(undone, "tick"), undone);
+  assert.deepEqual(step(undone, "toggle"), initialPlayback);
+  const paused = step(corrected, "toggle");
+  assert.equal(playbackDelay(paused), null);
+  assert.deepEqual(step(initialPlayback, "reduceMotion"), paused);
+  assert.deepEqual(step(undone, "apply"), paused);
+  assert.deepEqual(step(paused, "next"), { index: 1, applied: true, paused: true });
+  assert.deepEqual(step(corrected, "next"), { index: 1, applied: false, paused: false });
+});
+
+test("the homepage previews proofreading separately from local polish", async () => {
+  const html = await (await fetch(origin)).text();
+  const proof = html.split('id="proofreading"')[1]?.split("</section>")[0];
+  assert.ok(proof);
+  assert.ok(html.indexOf('id="proofreading"') < html.indexOf('class="vh-polish"'));
+  assert.match(proof, /Cloud proofreading demo/);
+  assert.match(
+    proof,
+    /Yesterday I tried <mark>Probsit<\/mark> and Anthropic’s <mark>Cloud<\/mark> Sonnet\./,
+  );
+  assert.match(proof, /<del>Probsit<\/del>.*?<ins>Perplexity<\/ins>/);
+  assert.match(proof, /<del>Cloud<\/del>.*?<ins>Claude<\/ins>/);
+  assert.match(proof, /aria-label="Pause examples"/);
+  assert.match(proof, /aria-label="Next example"/);
+  assert.match(proof, /aria-live="off"/);
+  assert.match(proof, /<button[^>]*>Replace<\/button>/);
+  assert.doesNotMatch(
+    proof,
+    /vh-proof-note|vh-after-kicker|<details|subscription credits|Settings → Capture/,
+  );
+});
+
+test("the assistant route explains agent access and keeps task demos separate", async () => {
+  const response = await fetch(origin + "/assistant");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /<link rel="canonical" href="https:\/\/openhoot\.ai\/assistant"/);
+  assert.match(html, /<title>Voice Assistant Beta — OpenHoot<\/title>/);
+  assert.match(html, /href="\/assistant" aria-current="page">Voice Assistant/);
+  assert.match(html, /Voice Assistant demo/);
+  assert.match(html, /class="vh-windows".*?vh-calendar.*?vh-messages.*?vh-editor/);
   assert.match(
     html,
     /class="vh-editor-film".*?data-clip="coast".*?data-clip="city".*?data-clip="peaks"/,
   );
   assert.match(html, /class="vh-editor-command".*?Cut the city shot and play it back/);
-  assert.match(
-    html,
-    /class="vh-say-modes".*?aria-pressed="false">Dictation.*?aria-pressed="true">Voice Assistant demo/,
-  );
   assert.match(html, /aria-label="Video Editor: “Cut the city shot and play it back\.”"/);
+  assert.match(html, /class="vh-task-guide"/);
+  assert.match(html, /use your subscription quota/);
+  assert.doesNotMatch(
+    html,
+    /vh-mail-body|Rekrist|vh-polish-compare|vh-proof-stage|vh-highlights-grid|vh-close-key|Offline dictation/,
+  );
   for (const name of ["coast", "city", "peaks"]) {
     const shot = await fetch(origin + "/hero/" + name + ".svg");
     assert.equal(shot.status, 200);
@@ -242,10 +372,8 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
   }
   assert.match(
     html,
-    /role="img" aria-label="[^"]*simulation[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*email[^"]*video[^"]*"/i,
+    /role="img" aria-label="[^"]*simulation[^"]*Voice Assistant[^"]*message[^"]*calendar[^"]*video[^"]*"/i,
   );
-  assert.match(html, /<title>OpenHoot — Between Thinking and Doing, Just Speak\.<\/title>/);
-  assert.match(html, /property="og:site_name" content="OpenHoot"/);
   assert.match(html, /Voice Assistant requires Codex or Claude Code on your Mac/);
   assert.doesNotMatch(
     html,
@@ -254,10 +382,13 @@ test("the homepage introduces dictation and Voice Assistant with a video editing
 });
 
 test("the public navigation links to the source repository and the Mac download", async () => {
-  for (const page of ["/", "/download", "/privacy", "/terms"]) {
+  for (const page of ["/", "/assistant", "/download", "/privacy", "/terms"]) {
     const html = await (await fetch(origin + page)).text();
     const nav = html.match(/<nav [^>]*aria-label="Main".*?<\/nav>/s)?.[0];
     assert.ok(nav, page);
+    assert.match(nav, /href="\/"[^>]*>Dictation/);
+    assert.match(nav, /href="\/assistant"[^>]*>Voice Assistant/);
+    assert.ok(nav.includes('class="vh-beta">Beta</span>'), page);
     assert.ok(nav.includes('href="https://github.com/etoilee-ai/openhoot"'), page);
     assert.ok(nav.includes('href="/download"'), page);
   }
@@ -266,16 +397,17 @@ test("the public navigation links to the source repository and the Mac download"
 test("the homepage reuses a single desktop and shows the four product highlights", async () => {
   const html = await (await fetch(origin)).text();
   assert.equal(html.match(/class="vh-desk"/g)?.length, 1);
-  assert.match(html, /class="vh-windows".*?vh-mail.*?vh-calendar.*?vh-messages.*?vh-editor/);
+  assert.match(html, /class="vh-windows".*?vh-mail/);
   assert.doesNotMatch(html, /vh-lesson|vh-perks|vh-mini-wall|vh-trust-card/);
   const highlights = html.split('class="vh-highlights-grid"')[1]?.split("</section>")[0];
   assert.ok(highlights);
   assert.deepEqual(
     [...highlights.matchAll(/<h3>([^<]+)<\/h3>/g)].map((match) => match[1]),
-    ["Fast dictation", "Open source", "Free to use", "Offline and private"],
+    ["English and Chinese", "Open source", "Free to use", "Offline and private"],
   );
   assert.ok(highlights.includes('href="https://github.com/etoilee-ai/openhoot"'));
   assert.match(highlights, /MIT license/);
+  assert.match(highlights, /Dictate without an account/);
   assert.match(highlights, /Cloud proofreading and agent services may cost extra/);
   assert.match(highlights, /your Mac transcribes speech offline\. Cloud proofreading is optional/);
   assert.match(highlights, /href="\/privacy"/);

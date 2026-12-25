@@ -1,0 +1,129 @@
+// Keep both product pages in reach even on a phone. The header stays 58px
+// tall so the desktop can expand up to the same edge at every screen size.
+.vh-products {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--vh-cjk-ui, var(--vh-ui));
+
+  a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 12px;
+    font-size: 14px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.7);
+    text-decoration: none;
+    white-space: nowrap;
+    border-radius: 8px;
+
+    &[aria-current="page"] {
+      color: #fff;
+      text-decoration: underline;
+      text-decoration-thickness: 1.5px;
+      text-underline-offset: 6px;
+    }
+    &:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.08);
+    }
+    &:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 1px;
+    }
+  }
+}
+
+.vh-beta {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(125, 159, 255, 0.18);
+  color: #b9ceff;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.vh-download-arrow,
+.vh-foot-github {
+  display: none;
+}
+
+@media (max-width: 740px) {
+  .vh .vh-top .vh-nav {
+    grid-template-columns: auto 1fr auto;
+    gap: 8px;
+    .vh-wordmark {
+      display: none;
+    }
+  }
+  .vh-products {
+    justify-self: center;
+    gap: 2px;
+    a {
+      padding-inline: 8px;
+    }
+  }
+}
+
+@media (max-width: 600px) {
+  .vh .vh-top .vh-nav .vh-nav-cta {
+    justify-content: center;
+    width: 36px;
+    padding: 0;
+    .vh-apple,
+    span {
+      display: none;
+    }
+    .vh-download-arrow {
+      display: block;
+      width: 18px;
+      height: 18px;
+    }
+  }
+}
+
+@media (max-width: 520px) {
+  .vh .vh-top {
+    padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+
+    .vh-lang > button {
+      font-size: 0;
+      gap: 0;
+    }
+
+    .vh-nav {
+      gap: 4px;
+      .vh-nav-end {
+        gap: 1px;
+      }
+    }
+  }
+
+  .vh-products a {
+    gap: 4px;
+    padding-inline: 5px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 390px) {
+  .vh .vh-top .vh-nav-github {
+    display: none;
+  }
+  .vh-foot-github {
+    display: inline;
+  }
+  .vh-products a {
+    padding-inline: 3px;
+    font-size: 12px;
+  }
+
+  .vh-beta {
+    padding-inline: 4px;
+    font-size: 10px;
+  }
+  .vh .vh-top .vh-nav .vh-nav-cta {
+    width: 30px;
+  }
+}

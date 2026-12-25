@@ -6,10 +6,10 @@ const copy = {
   en: {
     title: "Why OpenHoot?",
     listening: "Dictating…",
-    speed: "Fast dictation",
-    speedLine: "Tap right Option and speak. Your words go straight to the cursor.",
+    language: "English and Chinese",
+    languageLine: "See a live draft as you speak.",
     source: "Open source",
-    sourceLine: "Read, change and share the code under the MIT license.",
+    sourceLine: "Use and modify the code under the MIT license.",
     repo: "View on GitHub",
     free: "Free to use",
     freeLine:
@@ -22,24 +22,24 @@ const copy = {
   zh: {
     title: "为什么选择 OpenHoot",
     listening: "正在听写…",
-    speed: "速度快",
-    speedLine: "按一下右侧 Option 键开始听写，说完就能在光标处看到文字。",
+    language: "中英文听写",
+    languageLine: "边说边看转写。",
     source: "开源",
-    sourceLine: "采用 MIT 许可证，你可以查看、修改和分享源码。",
+    sourceLine: "采用 MIT 许可，源码可自由修改。",
     repo: "在 GitHub 查看",
     free: "免费使用",
     freeLine: "听写无需注册或订阅。云端校对和语音助手可能产生额外费用。",
-    local: "本地离线，数据安全",
+    local: "本地离线",
     localLine: "下载模型后，语音在 Mac 上转写。云端校对可选。",
     privacy: "隐私说明",
   },
   ja: {
     title: "OpenHoot が選ばれる理由",
     listening: "音声入力中…",
-    speed: "すばやく入力",
-    speedLine: "右の Option キーを押して話すと、カーソルの位置に文字が入ります。",
+    language: "英語と中国語に対応",
+    languageLine: "話しながら下書きを確認できます。",
     source: "オープンソース",
-    sourceLine: "MIT ライセンスのもと、コードを閲覧、変更、再配布できます。",
+    sourceLine: "MIT ライセンスで改変も自由です。",
     repo: "GitHub で見る",
     free: "無料で使える",
     freeLine:
@@ -90,8 +90,8 @@ export function Highlights({ lang, freeLabel }: { lang: Lang; freeLabel: string 
               <b>Esc</b>
             </div>
           </div>
-          <h3>{t.speed}</h3>
-          <p>{t.speedLine}</p>
+          <h3>{t.language}</h3>
+          <p>{t.languageLine}</p>
         </article>
         <article>
           <div className="vh-highlight-art" aria-hidden="true">
