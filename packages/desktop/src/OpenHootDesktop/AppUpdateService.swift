@@ -11,7 +11,8 @@ package final class AppUpdateService {
         let info = Bundle.main.infoDictionary ?? [:]
         let name = info["CFBundleShortVersionString"] as? String ?? ""
         let build = info["CFBundleVersion"] as? String ?? name
-        updates = AppUpdates(currentVersion: "OpenHoot " + AppUpdates.version(name, build: build))
+        let displayName = info["CFBundleDisplayName"] as? String ?? "OpenHoot"
+        updates = AppUpdates(currentVersion: displayName + " " + AppUpdates.version(name, build: build))
     }
 
     static func configuredFeed(_ info: [String: Any]) -> String? {
@@ -20,12 +21,16 @@ package final class AppUpdateService {
         #else
             let architecture = "x64"
         #endif
-        guard let channel = info["OpenHootEnvironment"] as? String,
-            ["production", "preview"].contains(channel),
-            let key = info["SUPublicEDKey"] as? String, Data(base64Encoded: key)?.count == 32,
+        let appcast: String
+        switch (info["OpenHootEnvironment"] as? String, info["CFBundleIdentifier"] as? String) {
+        case ("production", "ai.adastralab.openhoot"): appcast = "appcast.xml"
+        case ("preview", DesktopLaunch.previewBundleID): appcast = "appcast-preview.xml"
+        default: return nil
+        }
+        guard let key = info["SUPublicEDKey"] as? String, Data(base64Encoded: key)?.count == 32,
             let feed = info["SUFeedURL"] as? String, let url = URLComponents(string: feed),
             url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil,
-            url.query == nil, url.fragment == nil, url.path.hasSuffix("/macos/\(architecture)/appcast.xml")
+            url.query == nil, url.fragment == nil, url.path.hasSuffix("/macos/\(architecture)/\(appcast)")
         else { return nil }
         return feed
     }
@@ -78,7 +83,7 @@ final class AppUpdateDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         self.feed = feed
     }
 
-    // Sparkle also consults legacy defaults shared by stable and preview builds.
+    // Older previews shared the stable bundle's Sparkle defaults.
     // Keep the signed channel and privacy policy even on a previously configured Mac.
     func feedURLString(for updater: SPUUpdater) -> String? { feed }
     func allowedSystemProfileKeys(for updater: SPUUpdater) -> [String]? { [] }

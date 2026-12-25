@@ -16,23 +16,32 @@ final class AppUpdateTests: XCTestCase {
             let other = "arm64"
         #endif
         let feed = "https://updates.example.test/macos/\(arch)/appcast.xml"
+        let previewFeed = "https://updates-dev.example.test/macos/\(arch)/appcast-preview.xml"
         let key = Data(repeating: 1, count: 32).base64EncodedString()
-        var info = ["OpenHootEnvironment": "production", "SUPublicEDKey": key, "SUFeedURL": feed]
+        var info = [
+            "OpenHootEnvironment": "production", "CFBundleIdentifier": "ai.adastralab.openhoot",
+            "SUPublicEDKey": key, "SUFeedURL": feed,
+        ]
         XCTAssertEqual(AppUpdateService.configuredFeed(info), feed)
+        info["SUFeedURL"] = previewFeed
+        XCTAssertNil(AppUpdateService.configuredFeed(info))
         info["OpenHootEnvironment"] = "development"
         XCTAssertNil(AppUpdateService.configuredFeed(info))
         info["OpenHootEnvironment"] = "preview"
-        XCTAssertEqual(AppUpdateService.configuredFeed(info), feed)
+        XCTAssertNil(AppUpdateService.configuredFeed(info))
+        info["CFBundleIdentifier"] = "ai.adastralab.openhoot.preview"
+        XCTAssertEqual(AppUpdateService.configuredFeed(info), previewFeed)
         for badFeed in [
-            feed.replacingOccurrences(of: arch, with: other),
-            feed.replacingOccurrences(of: "https:", with: "http:"),
-            feed.replacingOccurrences(of: "updates.", with: "user@updates."),
-            feed + "?token=unused", feed + "#fragment", "",
+            feed,
+            previewFeed.replacingOccurrences(of: arch, with: other),
+            previewFeed.replacingOccurrences(of: "https:", with: "http:"),
+            previewFeed.replacingOccurrences(of: "updates-dev.", with: "user@updates-dev."),
+            previewFeed + "?token=unused", previewFeed + "#fragment", "",
         ] {
             info["SUFeedURL"] = badFeed
             XCTAssertNil(AppUpdateService.configuredFeed(info))
         }
-        info["SUFeedURL"] = feed
+        info["SUFeedURL"] = previewFeed
         info["SUPublicEDKey"] = "abc="
         XCTAssertNil(AppUpdateService.configuredFeed(info))
         XCTAssertNil(AppUpdateService.configuredFeed([:]))

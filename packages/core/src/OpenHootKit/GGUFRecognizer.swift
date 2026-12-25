@@ -76,13 +76,31 @@ final class GGUFRecognizer: LocalRecognizer {
 
     deinit { transcribe_session_free(session) }
 
-    func collectDictationRisk(_ enabled: Bool) {
-        _ = openhoot_kit_qwen_set_review(session, enabled)
+    func collectDictationRisk(_ enabled: Bool, source: LocalSpeechModel.ReviewProfile.Source) {
+        // Parakeet already produced token confidences during recognition.
+        if source == .qwen { _ = openhoot_kit_qwen_set_review(session, enabled) }
+    }
+
+    func dictationRisk(for part: DictationRecognition, source: LocalSpeechModel.ReviewProfile.Source)
+        -> LocalRecognitionRisk?
+    {
+        switch source {
+        case .qwen: return qwenRisk(for: part.text)
+        case .tokenConfidence:
+            return LocalRecognitionRisk.fromTokens(part, count: Int(transcribe_n_tokens(session))) { index in
+                var token = transcribe_token()
+                transcribe_token_init(&token)
+                guard transcribe_get_token(session, Int32(index), &token) == TRANSCRIBE_OK,
+                    let raw = token.text, let text = String(validatingCString: raw)
+                else { return nil }
+                return (text, Int(token.word_index), Double(token.p))
+            }
+        }
     }
 
     /// Copy the exact byte sequence scored by the decoder before its next call.
     /// The caller associates it only with a final recognition, never a live preview.
-    func dictationRisk(for text: String) -> LocalRecognitionRisk? {
+    private func qwenRisk(for text: String) -> LocalRecognitionRisk? {
         var result = openhoot_kit_review_risk()
         guard openhoot_kit_qwen_risk(session, &result),
             (0...1).contains(result.risk), (0...3).contains(result.count),

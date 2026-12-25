@@ -144,10 +144,146 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertEqual(models.dictation.language, .chinese)
     }
 
-    func testSavedSpeechMustVerifyBeforeStartingPolish() async throws {
+    func testChineseSetupPrefersQwen17ToCachedModelsOrAnInterruptedQwen06Request() async throws {
+        let alternative = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-zh-gguf" })
+        for cached in [LocalSpeechModel.qwen06Q4, alternative.id, nil] {
+            let fixture = try Fixture(replies: [.init("", status: 503)])
+            defer { fixture.close() }
+            if let cached {
+                let old = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == cached })
+                try recordInventory(old, in: fixture)
+            } else {
+                fixture.defaults.set(LocalSpeechModel.qwen06Q4, forKey: "openhoot.onboardingDownload")
+                try fixture.library.saveResumingDownload(LocalSpeechModel.qwen06Q4)
+            }
+            let models = fixture.launch()
+            XCTAssertEqual(models.busyID, LocalSpeechModel.qwen17Q4)
+            XCTAssertEqual(models.speechPickerModel?.id, LocalSpeechModel.qwen17Q4)
+            XCTAssertEqual(models.polishPickerModel?.id, "utter-polish-0.6b-q8_0")
+            try await waitForIdle(models)
+            XCTAssertEqual(fixture.library.resumingDownload(), LocalSpeechModel.qwen17Q4)
+            XCTAssertEqual(
+                ModelDownloadFixture.requests.map { $0.url?.lastPathComponent }, ["Qwen3-ASR-1.7B-Q4_K_M.gguf"])
+        }
+    }
+
+    func testChineseUpgradeKeepsThePriorDefaultAlongsideAnotherAssistantModel() async throws {
+        let fixture = try Fixture(replies: [.init("", status: 503)])
+        defer { fixture.close() }
+        let old = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == LocalSpeechModel.qwen06Q4 })
+        let assistant = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-zh-gguf" })
+        for model in [old, assistant] { try recordInventory(model, in: fixture) }
+        var selection = SpeechModelLibrary.Selection(model: assistant)
+        selection.dictationModels["zh"] = assistant.id
+        try fixture.library.save(selection)
+        XCTAssertEqual(fixture.launch(onboarding: false).dictationRecognizer?.id, assistant.id)
+        _ = try fixture.library.selectAutomaticModels(for: .chinese)
+        let models = fixture.launch(onboarding: false)
+        XCTAssertEqual(models.busyID, LocalSpeechModel.qwen17Q4)
+        XCTAssertEqual(models.dictationRecognizer?.id, old.id)
+        try await waitForIdle(models)
+        XCTAssertEqual(models.dictationRecognizer?.id, old.id)
+        XCTAssertEqual(try fixture.library.selection().model?.id, assistant.id)
+        XCTAssertEqual(fixture.launch(onboarding: false).dictationRecognizer?.id, old.id)
+    }
+
+    func testChineseUpgradeResumesInterruptedBytesOnlyOnce() async throws {
+        let fixture = try Fixture(replies: [.init("a"), .init("b")])
+        defer { fixture.close() }
+        let old = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == LocalSpeechModel.qwen06Q4 })
+        try recordInventory(old, in: fixture)
+        try fixture.library.save(.init(model: old))
+        for _ in 0..<2 {
+            let models = fixture.launch(onboarding: false)
+            XCTAssertEqual(models.busyID, LocalSpeechModel.qwen17Q4)
+            try await waitForIdle(models)
+            XCTAssertEqual(models.partialDownloadIDs, [LocalSpeechModel.qwen17Q4])
+            XCTAssertEqual(models.dictationRecognizer?.id, old.id)
+        }
+        XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        XCTAssertEqual(ModelDownloadFixture.requests.map { $0.value(forHTTPHeaderField: "Range") }, [nil, "bytes=1-"])
+    }
+
+    func testChineseUpgradeKeepsDictationAvailableAndDoesNotRetryAFailureAtLaunch() async throws {
+        let fixture = try Fixture(language: "en-US", replies: [.init("", status: 503)])
+        defer { fixture.close() }
+        let old = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == LocalSpeechModel.qwen06Q4 })
+        try recordInventory(old, in: fixture)
+        let selection = SpeechModelLibrary.Selection(model: old, prefersGPUAcceleration: false)
+        try fixture.library.save(selection)
+        var settings = DictationSettings()
+        settings.language = .chinese
+        settings.polish = .off
+        try fixture.library.saveDictation(settings)
+        let models = fixture.launch(onboarding: false)
+        XCTAssertEqual(models.busyID, LocalSpeechModel.qwen17Q4)
+        XCTAssertEqual(models.dictationRecognizer?.id, old.id)
+        XCTAssertNil(models.captureNotice(forDictation: true))
+        XCTAssertNil(fixture.library.resumingDownload())
+        try await waitForIdle(models)
+        XCTAssertEqual(models.failedID, LocalSpeechModel.qwen17Q4)
+        XCTAssertEqual(models.dictationRecognizer?.id, old.id)
+        XCTAssertNil(models.captureNotice(forDictation: true))
+        XCTAssertEqual(try fixture.library.selection(), selection)
+        XCTAssertEqual(try fixture.library.dictationSettings(), settings)
+        XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 1)
+    }
+
+    func testDiscardingInterruptedChineseUpgradeWithdrawsTheRetry() async throws {
+        let fixture = try Fixture(replies: [.init("a")])
+        defer { fixture.close() }
+        let old = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == LocalSpeechModel.qwen06Q4 })
+        try recordInventory(old, in: fixture)
+        try fixture.library.save(.init(model: old))
+        let models = fixture.launch(onboarding: false)
+        try await waitForIdle(models)
+        let target = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == LocalSpeechModel.qwen17Q4 })
+        XCTAssertTrue(models.partialDownloadIDs.contains(target.id))
+        models.discardPartialDownload(target)
+        try await waitForIdle(models)
+        XCTAssertTrue(models.partialDownloadIDs.isEmpty)
+        XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 1)
+    }
+
+    func testChineseUpgradeIsCancellableAndLeavesAnExplicitChoiceOrAnotherTransferAlone() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-zh-gguf" })
+        let old = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.id == LocalSpeechModel.qwen06Q4 })
+        try recordInventory(old, in: fixture)
+        var selection = SpeechModelLibrary.Selection(model: old)
+        selection.dictationModels["zh"] = old.id
+        try fixture.library.save(selection)
+        XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        selection.dictationModels = [:]
+        try fixture.library.save(selection)
+        for language in [DictationLanguage.english, .model] {
+            var settings = DictationSettings()
+            settings.language = language
+            try fixture.library.saveDictation(settings)
+            XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        }
+        try fixture.library.saveDictation(DictationSettings())
+        let other = "utter-polish-0.6b-q8_0"
+        try fixture.library.saveResumingDownload(other)
+        XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        XCTAssertTrue(try fixture.library.saveResumingDownload(nil, replacing: other))
+        let models = fixture.launch(onboarding: false)
+        XCTAssertEqual(models.busyID, LocalSpeechModel.qwen17Q4)
+        models.cancel()
+        try await waitForIdle(models)
+        XCTAssertNil(models.failedID)
+        XCTAssertNil(fixture.launch(onboarding: false).busyID)
+        XCTAssertEqual(try fixture.library.selection(), selection)
+        XCTAssertNil(fixture.library.resumingDownload())
+        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+    }
+
+    func testSavedSpeechMustVerifyBeforeStartingPolish() async throws {
+        let fixture = try Fixture(language: "en-US")
+        defer { fixture.close() }
+        let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-gguf" })
         try recordInventory(speech, in: fixture)
         let inventory = TranscriptionModels(library: fixture.library, session: fixture.session)
         XCTAssertEqual(inventory.setupStatus, .downloaded)

@@ -23,7 +23,7 @@ final class DictationSelectionTests: ModelSettingsTestCase {
         let models = TranscriptionModels(library: library, session: session)
         XCTAssertEqual(models.dictation.language, .english)
         for (language, speech, polish) in [
-            (DictationLanguage.chinese, "qwen3-asr-0.6b-gguf-q4_k_m", "utter-polish-0.6b-q8_0"),
+            (DictationLanguage.chinese, "qwen3-asr-1.7b-gguf-q4_k_m", "utter-polish-0.6b-q8_0"),
             (.english, "parakeet-unified-en-0.6b-gguf-q4_k_m", "s1-mini-q4_k_m"),
         ] {
             models.selectDictationLanguage(language)

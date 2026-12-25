@@ -33,7 +33,9 @@ manual publication. The owner can pause scheduled promotion independently.
 ### Merge previews
 
 A merge preview skips GitHub publication. The preview feed delivers the Apple silicon package
-to existing preview installations. The public website serves the stable Apple silicon DMG
+to installations with the Preview bundle identifier. Previews that shared the stable identifier
+need a [one-time manual install](release-install.md#update-or-switch-channels) to join the new
+`appcast-preview.xml` feed. The public website serves the stable Apple silicon DMG
 and reads the stable feed for its version label. Only stable releases trigger the team notification.
 
 Release runs use one lock per channel. Each lock is shared with retries of earlier workflows

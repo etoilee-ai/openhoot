@@ -606,17 +606,20 @@ final class OnboardingViewTests: XCTestCase {
         let suite = "openhoot.setup.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let state = MainWindowState()
+        let state = MainWindowState(defaults: defaults)
         let hotkey = HotkeyMonitor(defaults: defaults)
         let tally = OpenHootInputTally(defaults: defaults)
         var requests: [HomeSetup.Action] = []
-        func home(ready: Bool) -> some View {
-            let setup = HomeSetup(
-                model: ready ? .ready : .missing, taskModelReady: ready,
-                missing: ready ? [] : [PermissionKind.microphone.title], screenRecordingMissing: !ready,
-                snapshot: .init(preferred: .codex, executors: [.init(id: .codex, state: ready ? .ready : .missing)]),
-                intent: .codex)
-            return HomeOverview(
+        let missing = HomeSetup(
+            model: .missing, taskModelReady: false,
+            missing: [PermissionKind.microphone.title], screenRecordingMissing: true,
+            snapshot: .init(preferred: .codex, executors: [.init(id: .codex, state: .missing)]),
+            intent: .codex)
+        func granted(_ model: HomeSetup.Model) -> HomeSetup {
+            HomeSetup(model: model, taskModelReady: true, missing: [], snapshot: Self.ready, intent: .codex)
+        }
+        func home(_ setup: HomeSetup?) -> some View {
+            HomeOverview(
                 hotkey: hotkey, tally: tally, openHootTasks: 0, setup: setup, state: state,
                 act: { requests.append($0) }
             )
@@ -624,13 +627,13 @@ final class OnboardingViewTests: XCTestCase {
             .background(MainTheme.panel).environment(\.colorScheme, .light)
             .environment(\.accessibilityEnabled, true)
         }
-        let host = NSHostingView(rootView: home(ready: false))
+        let host = NSHostingView(rootView: home(missing))
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
-        try await waitForLayout(in: host) { state.setupCardOpen }
+        try await waitForLayout(in: host) { state.setupCompletionPending }
         XCTAssertNil(accessibilityNode("home.setup.dismiss", in: host))
         try renderPreview("setup-home", in: host)
         for id in ["models", "chooseModel", "permissions", "subscription"] {
@@ -638,13 +641,28 @@ final class OnboardingViewTests: XCTestCase {
             XCTAssertEqual(action.accessibilityPerformPress?(), true)
         }
         XCTAssertEqual(requests, [.startModel, .chooseModel, .allowPermissions, .connect])
-        host.rootView = home(ready: true)
+        host.rootView = home(granted(.ready))
         try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) != nil }
         let dismiss = try XCTUnwrap(accessibilityNode("home.setup.dismiss", in: host))
         XCTAssertEqual(dismiss.accessibilityPerformPress?(), true)
-        try await waitForLayout(in: host) { !state.setupCardOpen }
-        host.rootView = home(ready: false)
-        try await waitForLayout(in: host) { state.setupCardOpen }
+        try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) == nil }
+        XCTAssertTrue(defaults.bool(forKey: AppPreferences.homeSetupDismissedKey))
+
+        // Reopen with the same window state while permissions and installed files are checked.
+        window.contentView = nil
+        let reopened = NSHostingView(rootView: home(nil))
+        window.contentView = reopened
+        for model in [HomeSetup.Model.verificationPending, .downloading(nil), .ready] {
+            reopened.rootView = home(granted(model))
+            reopened.layoutSubtreeIfNeeded()
+            XCTAssertNil(accessibilityNode("home.setup.models", in: reopened))
+            XCTAssertNil(accessibilityNode("home.setup.dismiss", in: reopened))
+        }
+        reopened.rootView = home(missing)
+        try await waitForLayout(in: reopened) { accessibilityNode("home.setup.permissions", in: reopened) != nil }
+        reopened.rootView = home(granted(.ready))
+        try await waitForLayout(in: reopened) { accessibilityNode("home.setup.permissions", in: reopened) == nil }
+        XCTAssertNil(accessibilityNode("home.setup.dismiss", in: reopened))
     }
 
     func testEachScriptedDemoFitsTheAvailableHeight() throws {

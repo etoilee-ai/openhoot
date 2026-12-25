@@ -79,11 +79,13 @@ chmod +x "$fixture/bin/open" "$fixture/bin/codesign"
 run_entry() {
   local entry=$1
   shift
+  local args=()
+  if [ "${1:-}" = --preview ]; then args=(--preview); shift; fi
   : > "$fixture/steps"
   : > "$fixture/identity"
   env -i PATH="$fixture/bin:$PATH" OPENHOOT_DEV_TEST_ARGS="$fixture/args" \
     OPENHOOT_DEV_TEST_STEPS="$fixture/steps" OPENHOOT_DEV_TEST_IDENTITY="$fixture/identity" \
-    "$@" /bin/bash "$fixture/$entry" > "$fixture/build.log" || { cat "$fixture/build.log" >&2; return 1; }
+    "$@" /bin/bash "$fixture/$entry" ${args[@]+"${args[@]}"} > "$fixture/build.log" || { cat "$fixture/build.log" >&2; return 1; }
 }
 launch() {
   run_entry scripts/dev.sh "$@"
@@ -213,15 +215,35 @@ touch "$fixture/output/OpenHoot.app/last-good"
 if run_entry scripts/build.sh OPENHOOT_DEV_TEST_SIGN_FAIL=1; then exit 1; fi
 test -e "$fixture/output/OpenHoot.app/last-good"
 test "$(cat "$fixture/steps")" = sign
-for target in OPENHOOT_ENV=preview OPENHOOT_ENV=prod CI=true CI=1; do
+assert_preview() {
+  test "$(plutil -extract CFBundleIdentifier raw -o - "$1")" = ai.adastralab.openhoot.preview
+  test "$(plutil -extract CFBundleName raw -o - "$1")" = 'OpenHoot Preview'
+  test "$(plutil -extract CFBundleDisplayName raw -o - "$1")" = 'OpenHoot Preview'
+  test "$(plutil -extract OpenHootEnvironment raw -o - "$1")" = preview
+  cmp assets/brand/AppIcon-Preview.icns "$(dirname "$1")/Resources/AppIcon.icns"
+}
+ln -s . "$fixture/output/preview"
+if run_entry scripts/build.sh --preview 2> "$fixture/error"; then exit 1; fi
+grep -q 'Preview needs a separate output' "$fixture/error"
+unlink "$fixture/output/preview"
+run_entry scripts/build.sh --preview
+assert_identities - LOCALHASH
+assert_preview "$fixture/output/preview/OpenHoot.app/Contents/Info.plist"
+test -e "$fixture/output/OpenHoot.app/last-good"
+cmp "$archive" "$fixture/output/previous.zip"
+(cd "$fixture/output/preview" && shasum -a 256 -c "$(basename "$archive").sha256")
+if run_entry scripts/build.sh --preview OPENHOOT_DEV_TEST_SIGN_FAIL=1; then exit 1; fi
+test "$(cat "$fixture/steps")" = sign
+run_entry scripts/build.sh OPENHOOT_ENV=prod OPENHOOT_DEV_TEST_SIGN_FAIL=1
+assert_identities - -
+test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = ai.adastralab.openhoot
+test "$(plutil -extract CFBundleName raw -o - "$plist")" = OpenHoot
+test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = OpenHoot
+cmp assets/brand/AppIcon-Stable.icns "$resources/AppIcon.icns"
+for target in CI=true CI=1; do
   run_entry scripts/build.sh "$target" OPENHOOT_DEV_TEST_SIGN_FAIL=1
   assert_identities - -
-  test "$(plutil -extract CFBundleName raw -o - "$plist")" = OpenHoot
-  test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = OpenHoot
-  case "$target" in
-    OPENHOOT_ENV=prod) cmp assets/brand/AppIcon-Stable.icns "$resources/AppIcon.icns" ;;
-    *) cmp assets/brand/AppIcon-Preview.icns "$resources/AppIcon.icns" ;;
-  esac
+  assert_preview "$plist"
 done
 run_entry scripts/build.sh CI=true OPENHOOT_ENV=dev OPENHOOT_DEV_TEST_SIGN_FAIL=1
 assert_identities - -

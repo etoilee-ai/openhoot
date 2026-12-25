@@ -87,9 +87,23 @@ package final class MainWindowState {
     package var expandedSteps: Set<String> = []
     /// The sentence a "view in record" link last revealed; cleared after it has been shown.
     package var highlightedSource: SentenceRef?
-    /// Home's 「完成设置」 showed something left to do this run; once all is done it stays to say
-    /// so until put away (docs/design/desktop/onboarding.md).
-    package var setupCardOpen = false
+
+    /// Only the “All set” acknowledgement is optional. Outstanding setup actions always appear.
+    private let defaults: UserDefaults
+    private(set) var setupCompletionPending = false
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func noteSetupRequirement() {
+        setupCompletionPending = !defaults.bool(forKey: AppPreferences.homeSetupDismissedKey)
+    }
+
+    func dismissSetupCompletion() {
+        defaults.set(true, forKey: AppPreferences.homeSetupDismissedKey)
+        setupCompletionPending = false
+    }
 
     package func reveal(_ source: SentenceRef) {
         selection = .home

@@ -38,10 +38,10 @@ The download URL follows the latest stable release, so the cask has no fixed SHA
 Use these steps only for a DMG or ZIP containing `OpenHoot.app`.
 
 1. Choose **OpenHoot → Quit OpenHoot** to quit the running copy. Closing the window keeps OpenHoot running.
-2. Open the DMG or extract the ZIP, then drag `OpenHoot.app` into Applications. If an older copy has a different name, macOS keeps both copies. Open the new one.
+2. Open the DMG or extract the ZIP. Drag stable `OpenHoot.app` into Applications. For **OpenHoot Preview**, create a separate folder such as `Applications/OpenHoot Preview/` and drag the app there. Both bundles use the filename `OpenHoot.app`. Replace only a previous copy of the same channel.
 3. Launch the app. [First launch](usage.md#first-launch) automatically downloads missing recommended models from Hugging Face. After setup, use **Settings → AI models** to cancel a download or [choose another model](usage.md#speech-models).
 
-Packaged builds of `OpenHoot.app` keep [settings, models and records](usage.md#local-data) under `~/.openhoot`. Follow the setup prompts to grant the required permissions. OpenHoot leaves other installations and their data untouched.
+Stable keeps [settings, models and records](usage.md#local-data) under `~/.openhoot`. Preview uses `~/.openhoot-preview`. Follow the setup prompts to grant permissions separately. Quit other copies before testing the default shortcut.
 
 ## Check a stable download
 
@@ -55,7 +55,7 @@ shasum -a 256 -c openhoot-macos-arm64.dmg.sha256
 
 Look for `openhoot-macos-arm64.dmg: OK`. For Intel, use the checksum ending in `x64.dmg.sha256`. If verification fails, stop and check the version, filenames and architecture before downloading again.
 
-The [release workflow](release-signing.md) signs distribution builds with Developer ID Application (Team `F35A6WMBBN`), submits them to Apple for notarization and attaches the ticket. Local builds, pull request artifacts and historical ad hoc releases have different signing guarantees. Use [OpenHoot Dev](../../BUILD.md) for development. Pull request artifacts can share the installed app’s identifier and affect its macOS permissions.
+The [release workflow](release-signing.md) signs distribution builds with Developer ID Application (Team `F35A6WMBBN`), submits them to Apple for notarization and attaches the ticket. Local builds, pull request artifacts and historical ad hoc releases have different signing guarantees. For repeated permission tests, [build Preview locally](../../BUILD.md#daily-development) with the same certificate.
 
 ## Update or switch channels
 
@@ -65,7 +65,15 @@ Releases with automatic updates check at launch and daily while OpenHoot is runn
 
 When the sidebar shows **A new version is ready**, choose **Restart to Update** or use the **Later** close button. To install a deferred update, go to **Settings → General** and choose **Restart Now** beside **Version**. When possible, Sparkle installs the update the next time you quit. Closing the window leaves the app running.
 
-Automatic updates stay on the installed channel and CPU architecture. If you have a preview on Apple silicon, [download the stable DMG](#choose-a-build), quit OpenHoot and replace the app in Applications to switch to stable. Intel Macs use the stable channel.
+Automatic updates stay on the installed channel and CPU architecture. To switch to stable, quit Preview and [install the stable DMG](#choose-a-build). Intel Macs use the stable channel.
+
+Older previews that shared the stable app identifier require a one-time manual installation. On Apple silicon, download the [signed Preview DMG](https://updates-dev.openhoot.ai/macos/arm64/openhoot-macos-arm64.dmg). Open just that disk image. Both channels contain `OpenHoot.app`, so check the mounted app's identifier in Terminal before installing.
+
+```sh
+plutil -extract CFBundleIdentifier raw -o - /Volumes/OpenHoot/OpenHoot.app/Contents/Info.plist
+```
+
+For `ai.adastralab.openhoot.preview`, [install Preview in its own folder](#dmg-or-zip). If the identifier is still `ai.adastralab.openhoot`, wait for the first release with the new identifier. Keep the earlier data directory intact. The new Preview starts with its own setup and permissions.
 
 Update checks contact the distribution host even when usage sharing is off. They send no system profile, recordings, transcripts, task content or logs. Dictation and polish still work offline with installed models.
 
@@ -76,7 +84,7 @@ run that built the app. Check the commit on the run page because different revis
 artifact name. [PRs without native changes](ci.md#pull-request-checks) can skip packaging.
 
 1. Sign in to GitHub with read access to the repository that ran **Checks**. Under **Artifacts**, download and extract `openhoot-macos-arm64`.
-2. Follow the [ZIP installation steps](#dmg-or-zip) with `openhoot-macos-arm64.zip` inside, replacing your previous test copy of OpenHoot.
+2. Follow the [Preview installation steps](#dmg-or-zip) with `openhoot-macos-arm64.zip` inside. Checks uses an ad hoc signature that can change on every build. macOS may ask you to grant permissions again.
 3. In **Settings → General → Build information**, compare **Commit** with `commit` in the `.zip.build.json` file next to the archive.
 
 For Intel, use the stable download above or [build from source](../../BUILD.md) on an Intel Mac

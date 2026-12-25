@@ -41,6 +41,10 @@ struct DictationModelTests {
             final.reviewRisk = .init(score: score, suspects: [])
             #expect(!eligible())
         }
+        final.reviewRisk = .init(score: 0.12, suspects: [], threshold: 0.12)
+        #expect(eligible())
+        final.reviewRisk = .init(score: 0.12, suspects: [], threshold: 0.13)
+        #expect(!eligible())
         final.reviewRisk = .init(score: 0.35, suspects: [], englishTermReview: true)
         #expect(!eligible())
         final.reviewRisk = .init(score: 0.35, suspects: [], englishTermReview: true, localWindowEvidence: true)

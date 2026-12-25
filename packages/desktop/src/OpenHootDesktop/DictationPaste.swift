@@ -67,13 +67,15 @@ enum DictationPaste {
     }
 
     static func send(
-        _ text: String, board: NSPasteboard, sensitive: Bool, review: PasteVerification? = nil
+        _ text: String, board: NSPasteboard, sensitive: Bool, review: PasteVerification? = nil,
+        beforePost: @MainActor () -> Void = {}
     ) async -> TextInsertion.Outcome {
         let check = review ?? PasteVerification()
         return await send(
             text, board: board, sensitive: sensitive,
             current: { await destination(check, sensitive: sensitive) },
-            post: PasteShortcut.send, confirmed: { await check.confirmed(text) }, confirmForReview: review != nil)
+            post: PasteShortcut.send, confirmed: { await check.confirmed(text) }, confirmForReview: review != nil,
+            beforePost: beforePost)
     }
 
     static func send(
@@ -82,7 +84,8 @@ enum DictationPaste {
         confirmed: @MainActor () async -> Bool = { false },
         confirmForReview: Bool = false,
         wait: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-        write: (NSPasteboard, NSPasteboardItem) -> Bool = { $0.writeObjects([$1]) }
+        write: (NSPasteboard, NSPasteboardItem) -> Bool = { $0.writeObjects([$1]) },
+        beforePost: @MainActor () -> Void = {}
     ) async -> TextInsertion.Outcome {
         guard !text.isEmpty, !Task.isCancelled else { return .copyFailed(concealed: true) }
         let previous = board.changeCount
@@ -108,6 +111,10 @@ enum DictationPaste {
         guard board.changeCount == ours else { return .copyFailed(concealed: true) }
         guard !Task.isCancelled else { return rollBackCancelledPaste() }
         guard destination != .manualCopy else { return .copiedPrivately }
+        // Bind any keyboard review to the destination of this shortcut. Focus
+        // can already have changed by the time the shortcut returns.
+        beforePost()
+        guard board.changeCount == ours, !Task.isCancelled else { return rollBackCancelledPaste() }
         guard await post() else {
             if Task.isCancelled { return rollBackCancelledPaste() }
             return board.changeCount == ours ? .copiedPrivately : .copyFailed(concealed: true)

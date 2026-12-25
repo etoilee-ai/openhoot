@@ -3,8 +3,8 @@ import OpenHootPresentation
 import SwiftUI
 
 /// Home's 「完成设置」 (docs/design/desktop/onboarding.md, owner 2026-12-06): the speech model, the
-/// permissions and the AI subscription as nodes from top to bottom. When all three are
-/// ready it stays visible until dismissed.
+/// permissions and the AI subscription as nodes from top to bottom. Home shows the
+/// completion message until the first acknowledgement.
 struct HomeSetupCard: View {
     let setup: HomeSetup
     /// How a voice task starts, for the line once everything is set up.

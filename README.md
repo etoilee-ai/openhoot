@@ -121,9 +121,9 @@ OpenHoot transcribes your request on your Mac and passes it to Codex or Claude C
 
 ## Privacy
 
-**Transcription and polish run on your Mac.** [Cloud proofreading](docs/guides/usage.md#proofreading) turns on by default the first time you connect ChatGPT through Codex. Turn off **Settings → Capture → Enable proofreading** to keep dictation offline.
+**Transcription and polish run on your Mac.** [Cloud proofreading](docs/guides/usage.md#proofreading) turns on by default the first time you connect ChatGPT through Codex. To keep dictation offline, turn off **Settings → Capture → Enable proofreading** while Codex is connected.
 
-When your Mac flags a draft for review, Codex can send two requests to OpenAI. Astra receives the full microphone recording and inserted draft. Luna receives the initial transcript and inserted draft. Both can use subscription credits.
+When your Mac flags a draft for review, Codex can send two requests to OpenAI. Astra receives the full microphone recording and final draft. Luna receives the initial transcript and final draft. Both can use subscription credits. [Proofreading without readback](docs/guides/usage.md#proofreading-without-readback) requires separate permission.
 
 OpenHoot removes dictations older than 30 days when it loads History and periodically while running. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
 

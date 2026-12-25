@@ -158,9 +158,10 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     /// Retry a truncated final on smaller slices of the same audio. Models without word clocks
     /// use the detected speech range and the text shared across the two overlapping decodes.
     private func decode(_ samples: [Float], draft: Bool) throws -> DictationRecognition {
-        let scoring = !draft && reviewWindows != nil ? recognizer as? GGUFRecognizer : nil
-        scoring?.collectDictationRisk(true)
-        defer { scoring?.collectDictationRisk(false) }
+        let source = !draft && reviewWindows != nil ? model.reviewProfile?.source : nil
+        let scoring = recognizer as? GGUFRecognizer
+        if let source { scoring?.collectDictationRisk(true, source: source) }
+        defer { if let source { scoring?.collectDictationRisk(false, source: source) } }
         var offset = 0
         var limit = recognizer.maxChunkSamples
         var result = DictationRecognition(text: "")
@@ -182,8 +183,8 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
                 part = DictationRecognition(text: prefix)
             }
             if !part.text.isEmpty {
-                if let scoring, reviewWindows != nil {
-                    if let window = scoring.dictationRisk(for: part.text) {
+                if let source, reviewWindows != nil {
+                    if let window = scoring?.dictationRisk(for: part, source: source) {
                         reviewWindows?.append(window)
                     } else {
                         // Missing evidence for one piece must never make a partial score appear complete.

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import OpenHootInterface
 
 /// Voice Assistant writes directly to the original control. Ordinary dictation uses
 /// the receiving app's paste support for browser and Electron editors.
@@ -143,7 +144,7 @@ package enum TextInsertion {
     /// Only ordinary dictation follows the current keyboard focus. Privacy affects
     /// storage and reporting, never which application receives the paste shortcut.
     package static func insert(
-        _ text: String, sensitive: Bool, review: Bool
+        _ text: String, sensitive: Bool, review: Bool, ownDraftPID: pid_t? = nil
     ) async -> (outcome: Outcome, editor: DictationEditor?) {
         let board = NSPasteboard.general
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
@@ -160,12 +161,21 @@ package enum TextInsertion {
         }
         guard AXIsProcessTrusted() else { return (copy(text, to: board, concealed: true), nil) }
         let check = review && !sensitive ? PasteVerification() : nil
-        let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check)
+        var ownDraft: DictationKeyboardDraft?
+        let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check) {
+            guard let ownDraftPID, AppPreferences.mayReviewOwnDraft() else { return }
+            ownDraft = DictationKeyboardDraft(pid: ownDraftPID, reviewOwnDraft: true)
+        }
         if !result.concealed {
             InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")
         }
-        guard let check, case .pasteSent(concealed: false) = result else { return (result, nil) }
-        return (result, .external(check))
+        guard case .pasteSent = result else { return (result, nil) }
+        let editor = result.concealed ? nil : check.map(DictationEditor.external)
+        if let ownDraft {
+            let preferred = await check?.pasteVerified == true ? editor : nil
+            return (result, ownDraft.afterPaste(text, preferred: preferred, check: check))
+        }
+        return (result, editor)
     }
 
     static func deliver(

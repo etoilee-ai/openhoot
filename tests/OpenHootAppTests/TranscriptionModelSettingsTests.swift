@@ -979,7 +979,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
             try makeInventory(model, in: library.directory(for: model))
         }
         // Existing installations have a global selection and no language-specific override.
-        try library.save(.init(model: other))
+        try library.save(.init(model: other, prefersGPUAcceleration: true))
         let models = TranscriptionModels(library: library)
         var selections: [(speech: String?, polish: PolishChoice)] = []
         models.onSelectionChanged = { [unowned models] in
@@ -993,6 +993,15 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         XCTAssertEqual(selections.count, 1)
         XCTAssertEqual(models.dictationRecognizer?.id, parakeet.id)
         XCTAssertEqual(models.polishPickerModel?.id, "s1-mini-q4_k_m")
+        #if arch(arm64)
+            XCTAssertTrue(models.supportsAstraReview)
+            models.setGPUAcceleration(false)
+            XCTAssertFalse(models.supportsAstraReview)
+            models.setGPUAcceleration(true)
+            XCTAssertTrue(models.supportsAstraReview)
+        #else
+            XCTAssertFalse(models.supportsAstraReview)
+        #endif
         let short = fixture(for: other)
         let directory = library.directory(for: short)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1012,6 +1021,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         reopened.setDictation { $0.language = .english }
         XCTAssertEqual(reopened.dictationRecognizer?.id, other.id)
         XCTAssertEqual(reopened.dictationRecognizer?.language, "en")
+        XCTAssertFalse(reopened.supportsAstraReview)
         XCTAssertEqual(reopened.dictation.polish, .off)
     }
 
@@ -1137,7 +1147,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         XCTAssertEqual(models.speechPickerModel?.id, DictationLanguage.recommendedASR(for: "zh"))
         XCTAssertTrue(models.modelGroups(matching: "", filter: .installed).isEmpty)
         let qwen = models.modelGroups(matching: " qwEN  普通话 ", filter: .chinese)
-        XCTAssertEqual(qwen.map(\.preferred.name), ["Qwen3-ASR 0.6B", "Qwen3-ASR 1.7B"])
+        XCTAssertEqual(qwen.map(\.preferred.name), ["Qwen3-ASR 1.7B", "Qwen3-ASR 0.6B"])
         XCTAssertEqual(qwen.first?.variants.count, 6)
         let q5 = models.modelGroups(matching: "Qwen Q5_K_M", filter: .chinese)
         XCTAssertEqual(q5.count, 2)

@@ -52,6 +52,43 @@ struct DictationReviewTests {
         return value
     }
 
+    @Test(arguments: ["edit", "empty", "release", "revoke", "interrupt"])
+    func ownDraftReviewUsesNoSelectionBeforeThereIsACorrection(_ scenario: String) async throws {
+        let scene = ReviewScene(text: sample)
+        let review = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
+        defer { review.dismiss() }
+        var editor = scene.editor
+        editor.usesKeyboardVerification = true
+        editor.reviewOwnDraft = { scenario != "revoke" }
+        editor.confirmsDraft = { _ in
+            Issue.record("Unexpected readback before model request")
+            return false
+        }
+        var statuses = [DictationReviewStatus]()
+        var calls = 0
+        review.begin(
+            id: "id", original: sample, editor: editor,
+            astra: {
+                calls += 1
+                #expect(statuses == [.checking] && scene.input.insertions == 0 && scene.strip == nil)
+                if scenario == "interrupt" { scene.onInput?() }
+                if scenario == "release" { return .lunaRelease }
+                return .init(edits: scenario == "empty" ? [] : sampleEdits)
+            }, autoReplace: { true }, status: { statuses.append($0) }, didChange: { _, _ in })
+        let expected: DictationReviewStatus =
+            switch scenario {
+            case "edit": .applied
+            case "empty": .astraUnchanged
+            case "release": .lunaReleased
+            case "revoke": .stale
+            default: .interrupted
+            }
+        try await scene.wait { statuses.last == expected }
+        #expect(calls == (scenario == "revoke" ? 0 : 1))
+        #expect(scene.input.string == (scenario == "edit" ? "我先把交互原型发给小周，确认后再同步到飞书群里。" : sample))
+        #expect(scene.input.insertions == (scenario == "edit" ? 1 : 0))
+    }
+
     @Test func keyboardVerificationStartsAutomaticallyAndOnlyUndoNeedsAClick() async throws {
         let scene = ReviewScene(text: sample)
         let review = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})

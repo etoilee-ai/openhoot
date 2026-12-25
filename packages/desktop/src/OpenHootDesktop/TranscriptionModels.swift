@@ -75,6 +75,9 @@ package final class TranscriptionModels {
     @ObservationIgnored private var temporaryDownload: PendingDownload?
     private static let setupRequestedKey = "openhoot.onboardingModelsRequested"
     private static let setupDownloadKey = "openhoot.onboardingDownload"
+    private enum ChineseUpgrade: String { case installing, resumeOnce, stopped }
+    private static let chineseUpgradeKey = "openhoot.chineseQwen17Upgrade"
+    @ObservationIgnored private var upgradingSpeech = false
 
     /// Keep the owned model and the action to repeat in one preference. Older setup downloads
     /// stored only a model ID. A picker action can change the intent for that same transfer.
@@ -229,14 +232,19 @@ package final class TranscriptionModels {
             revision: verificationRevision)
     }
 
+    // Home can verify the existing recognizer while the replacement is staged separately.
+    private var canCheckSelection: Bool {
+        busyID == nil || (upgradingSpeech && busyID != speechToCheck?.id)
+    }
+
     package func checkSelection() async {
-        guard busyID == nil else { return }
+        guard canCheckSelection else { return }
         reloadInventory()
         defer { if !Task.isCancelled { recheckChangedSources() } }
         // An absent optional polish model is a download choice, not a verification failure.
         let polish = polishPickerModel.flatMap { isInstalled($0) ? $0 : nil }
         for model in [speechToCheck, polish].compactMap({ $0 }) {
-            guard !Task.isCancelled, busyID == nil else { return }
+            guard !Task.isCancelled, canCheckSelection else { return }
             do {
                 if model.polish == nil {
                     try await verifyRecognizer(model)
@@ -371,6 +379,7 @@ package final class TranscriptionModels {
 
     package var speechPickerModel: LocalSpeechModel? {
         guard !needsModelReselection, dictationSettingsToRecover == nil else { return nil }
+        if selectionID == nil, busyID == LocalSpeechModel.qwen17Q4, let model = chineseUpgradeTarget { return model }
         return speechToCheck ?? installedSpeechCandidates.first ?? rankedSpeechModels.first
     }
 
@@ -654,6 +663,18 @@ package final class TranscriptionModels {
         }
         let resumingSetup = resume != nil && pendingDownload?.id == resume
         if first, error == nil, !needsModelReselection { defaults.set(true, forKey: Self.setupRequestedKey) }
+        // Start or resume the first Chinese recommendation before adopting an
+        // unrelated cached model. Keep explicit picker requests on their own path.
+        let firstSpeech = first && resume == nil && partialDownloadIDs.isEmpty
+        let continuingSpeech =
+            resumingSetup && pendingDownload?.action == .setup
+            && (resume == LocalSpeechModel.qwen06Q4 || resume == LocalSpeechModel.qwen17Q4)
+        if firstSpeech || continuingSpeech, selectionID == nil, error == nil, !needsModelReselection,
+            let model = chineseUpgradeTarget
+        {
+            installForSetup(model, resuming: resume == model.id)
+            return
+        }
         // A picker request can outlive publication of its files. Resolve the exact ID, but
         // keep a polish request behind the same speech verification as automatic polish.
         let requested =
@@ -673,6 +694,8 @@ package final class TranscriptionModels {
                 self.installForSetup(model, resuming: true)
             } else if first, self.partialDownloadIDs.isEmpty {
                 self.startSetup()
+            } else if !onboarding {
+                self.upgradeChineseRecognizerIfNeeded(defaults: defaults)
             }
         }
         // A repair stages its replacement beside the damaged installation. The installer
@@ -694,6 +717,50 @@ package final class TranscriptionModels {
         } else {
             continueSetup()
         }
+    }
+
+    private var chineseUpgradeTarget: LocalSpeechModel? {
+        guard dictation.language == .chinese, selection?.dictationModels["zh"] == nil,
+            let model = DictationLanguage.rankedASR(for: "zh").first, model.id == LocalSpeechModel.qwen17Q4,
+            model.isDownloadable, !isInstalled(model)
+        else { return nil }
+        return model
+    }
+
+    /// A background install, independent of first-run setup. Never write a
+    /// selection: the next automatic dictation sees the verified installation, while
+    /// an in-flight capture, a manual choice and the Voice Assistant keep their models.
+    private func upgradeChineseRecognizerIfNeeded(defaults: UserDefaults) {
+        let state = defaults.string(forKey: Self.chineseUpgradeKey).flatMap(ChineseUpgrade.init)
+        guard job == nil, pendingDownload == nil, dictationSettingsError == nil,
+            state != .stopped, let model = chineseUpgradeTarget, usableRecognizer?.id == LocalSpeechModel.qwen06Q4,
+            state != nil || !partialDownloadIDs.contains(model.id)
+        else { return }
+        // Quitting during a transfer keeps its progress. A lost connection gets one
+        // more launch, while cancellation and permanent errors require manual retry.
+        upgradingSpeech = true
+        defaults.set((state ?? .installing).rawValue, forKey: Self.chineseUpgradeKey)
+        perform(model, operation: .install, retry: .download) {
+            var next = ChineseUpgrade.stopped
+            defer {
+                self.upgradingSpeech = false
+                defaults.set(next.rawValue, forKey: Self.chineseUpgradeKey)
+            }
+            do {
+                try await self.prepareFiles(for: model, installing: true)
+            } catch let error as URLError
+                where !Task.isCancelled && state != .resumeOnce
+                && [.networkConnectionLost, .notConnectedToInternet, .timedOut].contains(error.code)
+            {
+                next = .resumeOnce
+                throw error
+            }
+        }
+    }
+
+    private func stopAutomaticUpgrade(for id: String) {
+        guard id == LocalSpeechModel.qwen17Q4 else { return }
+        setupDefaults?.set(ChineseUpgrade.stopped.rawValue, forKey: Self.chineseUpgradeKey)
     }
 
     /// Keep a saved choice intact even if it becomes unavailable. Its replacement is up to the user.
@@ -848,7 +915,9 @@ package final class TranscriptionModels {
     /// Only an existing setup transfer can resume automatically. A different explicit choice
     /// supersedes the recommendation in its own category.
     private func recordManualAction(_ action: RetryAction, for model: LocalSpeechModel) -> Bool {
-        guard action != .setup, let pending = pendingDownload else { return true }
+        guard action != .setup else { return true }
+        stopAutomaticUpgrade(for: model.id)
+        guard let pending = pendingDownload else { return true }
         let id = pending.id
         if id == model.id {
             if library.resumingDownload() == id { pendingDownload?.action = action }
@@ -1024,6 +1093,7 @@ package final class TranscriptionModels {
 
     package func discardPartialDownload(_ model: LocalSpeechModel) {
         perform(model, operation: .cleanup) {
+            self.stopAutomaticUpgrade(for: model.id)
             self.isDiscardingDownload = true
             defer { self.isDiscardingDownload = false }
             try await self.library.discardPartialDownload(for: model)
@@ -1081,6 +1151,7 @@ package final class TranscriptionModels {
 
     package func cancel() {
         if let busyID {
+            if received != nil { stopAutomaticUpgrade(for: busyID) }
             // Cancelling the speech check also cancels the polish transfer waiting on that check.
             if received == nil, busyID == dictationRecognizer?.id, let pending = pendingDownload?.id {
                 forgetDownload(pending)

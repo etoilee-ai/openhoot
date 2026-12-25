@@ -161,6 +161,7 @@ extension AppController {
         guard let id = astraCaptureID else { return }
         astraCaptureID = nil
         keyboardDraft = nil
+        reviewDraftPID = nil
         astraReview.cancel(id: id)
         corrections.dismiss(newRecording: newRecording)
     }
@@ -194,11 +195,12 @@ extension AppController {
             finish(.recognitionFailed)
             return dictation.show(.failed)
         }
-        let keyboard =
+        let privateReview =
             astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(value)
-                && UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey) ? keyboardDraft : nil
+            && UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+        let keyboard = privateReview ? keyboardDraft : nil
         let review = dictation.canReview(value, enabled: cloud, sensitive: sensitive)
-        if astraCaptureID == value.id, keyboardDraft != nil {
+        if astraCaptureID == value.id, sensitive, keyboardDraft != nil {
             if keyboard != nil {
                 InputDiagnostics.traceReview("keyboardFlagged")
             } else {
@@ -214,7 +216,8 @@ extension AppController {
         let id = dictation.id
         let spoken = dictation.speakingTime()
         dictationAttempt = nil
-        if !review && keyboard == nil { cancelAstraReview() }
+        if !review && !privateReview { cancelAstraReview() }
+        let ownDraftPID = reviewDraftPID
         Task { [weak self] in
             if let keyboard {
                 // Disabling review may cancel Astra while the local paste is queued.
@@ -225,7 +228,8 @@ extension AppController {
                     text, outcome, spoken: spoken, id: id, sensitive: true, editor: keyboard.editor, final: value)
                 return
             }
-            let (outcome, editor) = await TextInsertion.insert(text, sensitive: sensitive, review: review)
+            let (outcome, editor) = await TextInsertion.insert(
+                text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
             if !sensitive, !outcome.concealed {
                 switch outcome {
                 case .inserted, .pasteSent: finish(.inserted)
@@ -257,11 +261,13 @@ extension AppController {
         }
         switch outcome {
         case .inserted, .pasteSent:
-            let verifiedPath =
-                sensitive ? keyboardDraft != nil && editor?.usesKeyboardVerification == true : !outcome.concealed
-            if astraCaptureID == id, verifiedPath, let editor {
+            let privateDelivery = sensitive || outcome.concealed
+            if astraCaptureID == id, let editor,
+                !privateDelivery || editor.usesKeyboardVerification
+            {
                 dictation.waitForReview(id: id)
-                return reviewInsertion(text, id: id, editor: editor, final: final)
+                return reviewInsertion(
+                    text, id: id, editor: editor, final: final, sensitive: sensitive, privateDelivery: privateDelivery)
             }
             if final.polishFailed { dictation.show(.polishFailed) } else { dictation.hide() }
         case .unconfirmedPaste: dictation.show(.pasteUnconfirmed)
@@ -271,7 +277,10 @@ extension AppController {
         cancelAstraReview()
     }
 
-    private func reviewInsertion(_ text: String, id: String, editor: DictationEditor, final: DictationTranscript) {
+    private func reviewInsertion(
+        _ text: String, id: String, editor: DictationEditor, final: DictationTranscript,
+        sensitive: Bool, privateDelivery: Bool
+    ) {
         corrections.begin(
             id: id, original: text, editor: editor,
             astra: { [weak self] in
@@ -280,12 +289,14 @@ extension AppController {
                 }
                 return await self.astraReview.finish(
                     id: id, text: text, risk: final.reviewRisk,
-                    transcript: editor.usesKeyboardVerification ? final.text : final.reviewTranscript)
+                    transcript: sensitive ? final.text : final.reviewTranscript,
+                    permitted: editor.reviewOwnDraft ?? { true })
             },
             cancelAstra: { [weak self] in
                 guard let self, self.astraCaptureID == id else { return }
                 self.astraCaptureID = nil
                 self.keyboardDraft = nil
+                self.reviewDraftPID = nil
                 self.astraReview.cancel(id: id)
             },
             autoReplace: { [weak self] in
@@ -293,7 +304,7 @@ extension AppController {
             },
             status: { [weak self] status in
                 self?.dictation.reviewStatus(status, id: id)
-                if editor.usesKeyboardVerification {
+                if privateDelivery {
                     InputDiagnostics.traceReview(status.rawValue)
                     return
                 }
@@ -303,7 +314,7 @@ extension AppController {
                 InputDiagnostics.record("review", "result=\(status.rawValue)")
             },
             didChange: { [weak self] previous, revised in
-                guard !editor.usesKeyboardVerification else { return }
+                guard !privateDelivery else { return }
                 self?.openHootInputHistory.revise(id: id, from: previous, to: revised)
             })
     }

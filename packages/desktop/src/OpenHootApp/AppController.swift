@@ -27,6 +27,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     let astraReview = AstraDictationReview()
     var astraCaptureID: String?
     var keyboardDraft: DictationKeyboardDraft?
+    var reviewDraftPID: pid_t?
     /// Home's dictation numbers, counted on this Mac.
     let openHootInputTally = OpenHootInputTally()
     private let usageSharing = UsageSharing()
@@ -327,6 +328,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 if self.astraCaptureID != nil,
                     !UserDefaults.standard.bool(forKey: AppPreferences.astraDictationReviewKey)
+                        || (self.reviewDraftPID != nil && !AppPreferences.mayReviewOwnDraft())
                 {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {

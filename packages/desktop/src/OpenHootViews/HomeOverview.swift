@@ -15,8 +15,7 @@ struct HomeOverview: View {
     let state: MainWindowState
     let act: (HomeSetup.Action) -> Void
 
-    /// Something left for the person shows the card, which cannot be put away; a check alone only
-    /// while it already shows; all done once, after the card showed something left this run.
+    /// The card and its shortcut hints share one visibility decision with the idle stage.
     private var shownSetup: HomeSetup? {
         guard let setup else { return nil }
         return Self.showsCard(setup, state: state) ? setup : nil
@@ -25,7 +24,7 @@ struct HomeOverview: View {
     static func needsPerson(_ setup: HomeSetup) -> Bool { !setup.complete && !setup.onlyChecking }
 
     static func showsCard(_ setup: HomeSetup, state: MainWindowState) -> Bool {
-        needsPerson(setup) || state.setupCardOpen
+        needsPerson(setup) || state.setupCompletionPending
     }
 
     var body: some View {
@@ -33,7 +32,7 @@ struct HomeOverview: View {
             if let setup = shownSetup {
                 HomeSetupCard(
                     setup: setup, gesture: hotkey.openHootTaskGesture.text, act: act,
-                    dismiss: { state.setupCardOpen = false }
+                    dismiss: state.dismissSetupCompletion
                 )
                 .padding(.top, 16)
             }
@@ -42,15 +41,15 @@ struct HomeOverview: View {
             HStack(alignment: .top, spacing: 12) {
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootInput,
-                    unset: setup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
+                    unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootTask,
-                    unset: setup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil)
+                    unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil)
             }
             .fixedSize(horizontal: false, vertical: true)
         }
         .onChange(of: setup.map(Self.needsPerson) == true, initial: true) { _, needs in
-            if needs { state.setupCardOpen = true }
+            if needs { state.noteSetupRequirement() }
         }
         .onDisappear(perform: hotkey.cancelRecording)
     }

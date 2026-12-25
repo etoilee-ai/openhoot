@@ -12,8 +12,8 @@ export const privacyCopy = {
   en: {
     title: "Offline dictation.",
     local: {
-      title: "Speech stays on your Mac",
-      line: "OpenHoot transcribes speech locally. Dictation needs no account.",
+      title: "Local transcription",
+      line: "OpenHoot transcribes speech locally. Cloud proofreading is optional.",
     },
     control: {
       title: "You control dictation",
@@ -23,15 +23,15 @@ export const privacyCopy = {
   },
   zh: {
     title: "在 Mac 上离线听写",
-    local: { title: "语音留在这台 Mac 上", line: "OpenHoot 在本机转写，听写无需账号。" },
+    local: { title: "本机语音转写", line: "OpenHoot 在本机转写，云端校对可选。" },
     control: { title: "听写由你掌控", line: "文字插入前，按 Esc 即可取消。" },
     link: "我们如何处理数据",
   },
   ja: {
     title: "オフラインで音声入力",
     local: {
-      title: "音声処理は Mac 上で完結",
-      line: "OpenHoot は Mac 上で文字に変換します。音声入力にアカウントは不要です。",
+      title: "Mac 上で文字起こし",
+      line: "OpenHoot は Mac 上で文字に変換します。クラウド校正は任意です。",
     },
     control: {
       title: "いつでも入力を中止",

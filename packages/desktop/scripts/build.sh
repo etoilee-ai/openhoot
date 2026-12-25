@@ -4,10 +4,15 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 source scripts/lib/package-provenance.sh
 MODE=${1:-native}
+DEST=output
 case "$MODE" in
   native|--stop-running-app) ;;
   --dev) export OPENHOOT_ENV=dev ;;
-  *) echo "Usage: $0 [native|--stop-running-app|--dev]" >&2; exit 2 ;;
+  --preview)
+    export OPENHOOT_ENV=preview
+    DEST=output/preview
+    ;;
+  *) echo "Usage: $0 [native|--stop-running-app|--dev|--preview]" >&2; exit 2 ;;
 esac
 capture_build_source_state
 node scripts/lib/build-info.mjs native output/build-info/package.json
@@ -18,20 +23,31 @@ case "$BUILD_ENVIRONMENT" in
   development)
     BUNDLE_ID=ai.adastralab.openhoot.dev
     APP_NAME='OpenHoot Dev'
-    # Local builds from every checkout share the outer App's identity for macOS privacy grants.
     APP_IDENTITY=${OPENHOOT_SIGN_IDENTITY:-${OPENHOOT_DEV_APP_SIGN_IDENTITY:-}}
-    if [ -z "$APP_IDENTITY" ]; then
-      case "${CI:-}" in
-        true|1) APP_IDENTITY=- ;;
-        *) APP_IDENTITY=$(/bin/bash scripts/lib/dev-signing.sh) ;;
-      esac
-    fi
     ;;
-  *) BUNDLE_ID=ai.adastralab.openhoot; APP_NAME=OpenHoot ;;
+  preview)
+    BUNDLE_ID=ai.adastralab.openhoot.preview
+    APP_NAME='OpenHoot Preview'
+    APP_IDENTITY=${OPENHOOT_SIGN_IDENTITY:-}
+    ;;
+  production) BUNDLE_ID=ai.adastralab.openhoot; APP_NAME=OpenHoot ;;
+  *) echo "Unknown build environment: $BUILD_ENVIRONMENT" >&2; exit 1 ;;
 esac
+# The local certificate is persistent. The bundle ID in the designated
+# requirement keeps Preview's privacy grants separate from Dev's.
+if [ -z "$APP_IDENTITY" ]; then
+  case "${CI:-}" in
+    true|1) APP_IDENTITY=- ;;
+    *) APP_IDENTITY=$(/bin/bash scripts/lib/dev-signing.sh) ;;
+  esac
+fi
 case "$(uname -m)" in arm64) ARCH=arm64; SWIFT_ARCH=arm64 ;; x86_64) ARCH=x64; SWIFT_ARCH=x86_64 ;; *) exit 2 ;; esac
-APP=output/OpenHoot.app
+APP="$DEST/OpenHoot.app"
 PLIST=$APP/Contents/Info.plist
+if [ "$MODE" = --preview ] && { [ -L "$DEST" ] || [ -L "$APP" ]; }; then
+  echo 'Preview needs a separate output directory and app' >&2
+  exit 1
+fi
 # The launcher may replace a running App only after resolving its signing identity.
 if [ "$MODE" != native ]; then
   source scripts/lib/desktop-processes.sh
@@ -131,10 +147,10 @@ if [ "$MODE" = --dev ]; then
   require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
   exit 0
 fi
-ZIP="output/openhoot-macos-$ARCH.zip"
+ZIP="$DEST/openhoot-macos-$ARCH.zip"
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
-(cd output && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
+(cd "$DEST" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
 require_build_source_state "$BUILD_COMMIT" "$BUILD_SOURCE_STATE"
 write_build_record "$ZIP" "$BUILD_COMMIT" "$BUILD_DIRTY"
 echo "Packaged $PWD/$ZIP"

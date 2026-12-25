@@ -17,7 +17,9 @@ package enum ScreenRecordingRepair {
     }
 
     static func arguments(for bundleID: String?) throws -> [String] {
-        guard let bundleID, bundleID == "ai.adastralab.openhoot.dev" || bundleID == "ai.adastralab.openhoot" else {
+        guard let bundleID,
+            ["ai.adastralab.openhoot.dev", DesktopLaunch.previewBundleID, "ai.adastralab.openhoot"].contains(bundleID)
+        else {
             throw Failure.unavailable
         }
         return ["reset", "ScreenCapture", bundleID]

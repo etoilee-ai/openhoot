@@ -33,8 +33,10 @@ if [ -n "$config" ]; then
   printf '%s\n' "$response"
   exit 0
 fi
+feed=appcast.xml
+if [ "$RELEASE_CHANNEL" = preview ]; then feed=appcast-preview.xml; fi
 case "$url" in
-  https://updates.example.test/macos/*/appcast.xml)
+  https://updates.example.test/macos/*/"$feed")
     arch=${url#https://updates.example.test/macos/}
     arch=${arch%%/*}
     [ -f "$GH_FIXTURE/feeds/$arch.xml" ] || { echo 'curl: (22) The requested URL returned error: 404' >&2; exit 22; }

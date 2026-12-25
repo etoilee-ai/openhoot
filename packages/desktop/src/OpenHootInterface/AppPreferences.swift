@@ -7,11 +7,14 @@ package enum AppPreferences {
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
     /// An absent choice is distinct from explicitly turning proofreading off.
     package static let astraDictationReviewKey = "openhoot.astraDictationReview"
+    /// Connecting Codex or upgrading must never grant permission to send an unverified draft.
+    package static let reviewOwnDraftKey = "openhoot.reviewOwnDraft"
     /// Older versions offered separate choices. Preserve them across upgrades.
     package static let lunaDictationReviewKey = "openhoot.lunaDictationReview"
     package static let autoReplaceAstraKey = "openhoot.autoReplaceAstra"
 
     package static func setProofreading(_ enabled: Bool, in defaults: UserDefaults = .standard) {
+        if !enabled { defaults.removeObject(forKey: reviewOwnDraftKey) }
         if enabled, defaults.object(forKey: lunaDictationReviewKey) == nil {
             defaults.set(true, forKey: lunaDictationReviewKey)
         }
@@ -27,6 +30,10 @@ package enum AppPreferences {
             && (defaults.object(forKey: autoReplaceAstraKey) as? Bool ?? true)
     }
 
+    package static func mayReviewOwnDraft(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: astraDictationReviewKey) && defaults.bool(forKey: reviewOwnDraftKey)
+    }
+
     package static func mayReviewWithAstra(
         sensitive: Bool, systemAudio: Bool, supported: Bool, defaults: UserDefaults = .standard
     ) -> Bool {
@@ -35,6 +42,7 @@ package enum AppPreferences {
     package static let languageKey = "openhoot.interfaceLanguage"
     package static let onboardingKey = "openhoot.onboardingCompleted"
     package static let onboardingStepKey = "openhoot.onboardingStep"
+    package static let homeSetupDismissedKey = "openhoot.homeSetupDismissed"
     /// Legacy shared binding, preserved for upgrades. New bindings are saved independently.
     package static let captureShortcutKey = "openhoot.captureShortcut"
     package static let openHootInputShortcutKey = "openhoot.inputShortcut"

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import OpenHootContracts
@@ -93,18 +94,53 @@ struct HomeSetupTests {
         #expect(SubscriptionConnect.select(signedOut).selectionOnSuccess == signedOut)
     }
 
-    @Test func checkingDoesNotFlashTheCardAndARegressionBringsItBack() {
+    @Test func verifyingInstalledSpeechDoesNotReopenSetupWhileOtherChecksFinish() {
         let state = MainWindowState()
+        for model in [HomeSetup.Model.verificationPending, .downloading(nil)] {
+            for agent in [ExecutorsSnapshot.Executor.State.checking, .ready] {
+                let checking = setup(model, state: agent)
+                #expect(checking.onlyChecking)
+                #expect(!checking.complete)
+                #expect(!HomeOverview.showsCard(checking, state: state))
+            }
+            #expect(HomeOverview.showsCard(setup(model, missing: ["Microphone"]), state: state))
+            #expect(HomeOverview.showsCard(setup(model, taskReady: false), state: state))
+            #expect(HomeOverview.showsCard(setup(model, state: .signedOut), state: state))
+        }
+        #expect(HomeOverview.showsCard(setup(.failed), state: state))
+        #expect(HomeOverview.showsCard(setup(.downloading(25)), state: state))
+    }
+
+    @Test func dismissalSurvivesRepairsAndRelaunchWithoutHidingMissingRequirements() throws {
+        let suite = "openhoot.home.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Earlier releases have a first-run completion flag but no Home acknowledgement.
+        AppPreferences.completeOnboarding(in: defaults)
+        let state = MainWindowState(defaults: defaults)
         let starting = HomeSetup(model: .ready, taskModelReady: true, missing: [], snapshot: nil, intent: nil)
         #expect(starting.onlyChecking && !HomeOverview.showsCard(starting, state: state))
         #expect(!HomeOverview.showsCard(setup(state: .checking), state: state))
         #expect(!HomeOverview.showsCard(setup(), state: state))
         let unfinished = setup(missing: ["Accessibility"])
         #expect(HomeOverview.showsCard(unfinished, state: state))
-        state.setupCardOpen = true
+        state.noteSetupRequirement()
+        #expect(HomeOverview.showsCard(starting, state: state))
         #expect(HomeOverview.showsCard(setup(), state: state))
-        state.setupCardOpen = false
-        #expect(!HomeOverview.showsCard(setup(), state: state))
-        #expect(HomeOverview.showsCard(unfinished, state: state))
+        state.dismissSetupCompletion()
+
+        let reopened = try #require(UserDefaults(suiteName: suite))
+        #expect(AppPreferences.onboardingCompleted(in: reopened))
+        for window in [state, MainWindowState(defaults: reopened)] {
+            #expect(!HomeOverview.showsCard(starting, state: window))
+            #expect(!HomeOverview.showsCard(setup(.verificationPending), state: window))
+            #expect(!HomeOverview.showsCard(setup(), state: window))
+            for problem in [unfinished, setup(.failed), setup(screenRecordingMissing: true), setup(state: .signedOut)] {
+                #expect(HomeOverview.showsCard(problem, state: window))
+                window.noteSetupRequirement()
+                #expect(HomeOverview.showsCard(problem, state: window))
+                #expect(!HomeOverview.showsCard(setup(), state: window))
+            }
+        }
     }
 }
