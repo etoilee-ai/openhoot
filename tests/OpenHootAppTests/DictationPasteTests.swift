@@ -88,7 +88,7 @@ struct DictationPasteTests {
                 draft = DictationKeyboardDraft(
                     pid: 11, board: board,
                     commands: .init(
-                        active: { window == target }, select: { false }, collapse: { false },
+                        active: { window == target }, collapse: { false },
                         copy: { false }, paste: { false }, selectDraft: { _, _ in false }))
             })
         #expect(result == .pasteSent(concealed: true))
@@ -316,6 +316,111 @@ struct DictationPasteTests {
                 let expected = count == length + 1 && actual == text
                 #expect(candidate == (expected ? .range(NSRange(location: 0, length: length)) : .rejected))
             }
+        }
+    }
+
+    @Test func disappearingPlaceholderUsesTheNewCaretForBothReplaceAndUndo() throws {
+        let before = CFRange(location: 17, length: 0)
+        let original = "OH86测试，试用 Runecast 的快捷键。"
+        let revision = "OH86测试，试用 Raycast 的快捷键。"
+        let cursor = CFRange(location: 24, length: 0)
+        #expect(original.utf16.count == 24)
+        #expect(
+            PasteVerification.keyboardSelection(
+                original, replacing: before, cursor: cursor, originalCount: 22,
+                currentCount: { 29 }, read: { _ in original }) == .rejected)
+        let anchor = try #require(
+            PasteVerification.PasteAnchor(
+                before: before, originalCount: 22, cursor: cursor, count: 29, draft: original))
+        for text in [original, revision, original] {
+            let length = text.utf16.count
+            let end = CFRange(location: length, length: 0)
+            let result = anchor.selection(for: text, cursor: end, count: length + 5) { range in
+                #expect(range.location == 0 && range.length == length)
+                return text
+            }
+            #expect(result == .range(NSRange(location: 0, length: length)))
+            #expect(
+                anchor.selection(for: text, cursor: end, count: length + 5, read: { _ in nil })
+                    == .fromCaret(end: length))
+        }
+        #expect(anchor.selection(for: original, cursor: cursor, count: 29, read: { _ in "edited" }) == .rejected)
+        for (caret, count) in [
+            (CFRange(location: 23, length: 0), 28), (CFRange(location: 24, length: 1), 29), (cursor, 30),
+        ] {
+            let plan = anchor.selection(for: original, cursor: caret, count: count) { _ in
+                Issue.record("Never follow a moved caret or a changed document")
+                return original
+            }
+            #expect(plan == .rejected)
+        }
+    }
+
+    @Test func anUnchangedCaretAndSizeNeedAnIndependentValueChange() {
+        let text = "请看 Runecast 的设置。"
+        let n = text.utf16.count
+        let cursor = CFRange(location: n, length: 0)
+        for changed in [false, true] {
+            let plan = PasteVerification.PasteAnchor(
+                before: cursor, originalCount: n + 5, cursor: cursor, count: n + 5, draft: text,
+                valueChanged: changed)
+            #expect((plan != nil) == changed)
+        }
+        for (before, count) in [(CFRange(location: 2, length: 1), 7), (CFRange(location: 2, length: 0), 9)] {
+            #expect(
+                PasteVerification.PasteAnchor(
+                    before: before, originalCount: count, cursor: cursor, count: n + 5,
+                    draft: text, valueChanged: true) == nil)
+        }
+    }
+
+    @Test func aMovingMarkerCanPrecedeOtherAccessibilityNodes() {
+        let original = CFRange(location: 17, length: 0)
+        for draft in ["试试 Runecast。", "试试 Raycast。", "看 Runecast。\n\n再看 Open Hoot。", "看 Raycast。\n\n再看 OpenHoot。"] {
+            let length = draft.utf16.count
+            let selected = PasteVerification.keyboardSelection(
+                draft, replacing: original, cursor: .init(location: 16 + length, length: 0),
+                originalCount: 22, currentCount: { 22 + length },
+                read: { range in
+                    #expect(range.location == 16 && range.length == length)
+                    return draft.replacingOccurrences(of: "\n", with: "\u{200B}")
+                })
+            #expect(selected == .range(NSRange(location: 16, length: length)))
+        }
+    }
+
+    @Test func identicalRepeatedUnitsCannotProveAMarkerMoved() {
+        for draft in ["哈哈", "111", "AA"] {
+            let length = draft.utf16.count
+            let selected = PasteVerification.keyboardSelection(
+                draft, replacing: .init(location: 1, length: 0),
+                cursor: .init(location: length, length: 0), originalCount: 2, currentCount: { 2 + length },
+                read: { _ in
+                    Issue.record("A one-unit shift could include an identical character from the prefix")
+                    return draft
+                })
+            #expect(selected == .rejected)
+        }
+    }
+
+    @Test func trailingNodesCannotJustifyAReadIntoAnUnchangedPrefix() {
+        let draft = "试试 Runecast。"
+        let length = draft.utf16.count
+        for count in [nil, 22, 22 + length - 1, 22 + length + 1, NSNotFound] {
+            let result = PasteVerification.keyboardSelection(
+                draft, replacing: .init(location: 17, length: 0),
+                cursor: .init(location: 16 + length, length: 0), originalCount: 22, currentCount: { count },
+                read: { _ in
+                    Issue.record("A shifted range needs evidence of the full insertion")
+                    return draft
+                })
+            #expect(result == .rejected)
+        }
+        for actual in [nil, "不是这一句。"] {
+            let result = PasteVerification.keyboardSelection(
+                draft, replacing: .init(location: 17, length: 0), cursor: .init(location: 16 + length, length: 0),
+                originalCount: 22, currentCount: { 22 + length }, read: { _ in actual })
+            #expect(result == .rejected)
         }
     }
 

@@ -7,15 +7,13 @@ package enum AppPreferences {
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
     /// Preferences are independent of the current Codex connection.
     package static let astraDictationReviewKey = "openhoot.astraDictationReview"
-    /// Store false when the user selects only fields that can be read back.
-    package static let reviewOwnDraftKey = "openhoot.reviewOwnDraft"
     private static let proofreadingDefaultsAppliedKey = "openhoot.proofreadingDefaultsApplied"
     /// Older versions offered separate choices. Preserve them across upgrades.
     package static let lunaDictationReviewKey = "openhoot.lunaDictationReview"
     package static let autoReplaceAstraKey = "openhoot.autoReplaceAstra"
 
     /// Apply the new defaults once per app domain, including installations that
-    /// previously disabled proofreading. Later launches preserve both choices.
+    /// previously disabled proofreading. Later launches preserve the user’s setting.
     package static func applyProofreadingDefaults(in defaults: UserDefaults = .standard) {
         guard !defaults.bool(forKey: proofreadingDefaultsAppliedKey) else { return }
         if defaults.object(forKey: astraDictationReviewKey) == nil,
@@ -23,7 +21,6 @@ package enum AppPreferences {
         {
             defaults.set(true, forKey: lunaDictationReviewKey)
         }
-        defaults.set(true, forKey: reviewOwnDraftKey)
         defaults.set(true, forKey: astraDictationReviewKey)
         defaults.set(true, forKey: proofreadingDefaultsAppliedKey)
     }
@@ -46,10 +43,6 @@ package enum AppPreferences {
     package static func autoReplaceAstra(in defaults: UserDefaults = .standard) -> Bool {
         proofreadingEnabled(in: defaults)
             && (defaults.object(forKey: autoReplaceAstraKey) as? Bool ?? true)
-    }
-
-    package static func mayReviewOwnDraft(in defaults: UserDefaults = .standard) -> Bool {
-        proofreadingEnabled(in: defaults) && defaults.bool(forKey: reviewOwnDraftKey)
     }
 
     package static func mayReviewWithAstra(

@@ -26,7 +26,7 @@ struct DictationReviewTests {
         AppPreferences.applyProofreadingDefaults(in: defaults)
         func permits(_ privacy: FieldPrivacy, stereo: Bool = false, supported: Bool = true) -> Bool {
             AppPreferences.mayReviewWithAstra(
-                sensitive: privacy.requiresPrivateDictation, systemAudio: stereo, supported: supported,
+                sensitive: privacy == .sensitive, systemAudio: stereo, supported: supported,
                 defaults: defaults)
         }
         #expect(permits(.standard))
@@ -34,12 +34,15 @@ struct DictationReviewTests {
         defaults.set(false, forKey: AppPreferences.autoReplaceAstraKey)
         #expect(!AppPreferences.autoReplaceAstra(in: defaults) && permits(.standard))
         defaults.set(true, forKey: AppPreferences.autoReplaceAstraKey)
-        #expect(!permits(.unknown))
+        #expect(permits(.unknown))
+        #expect(!permits(.unknown, stereo: true))
+        #expect(!permits(.unknown, supported: false))
         #expect(!permits(.sensitive))
         #expect(!permits(.standard, stereo: true))
         #expect(!permits(.standard, supported: false))
         defaults.set(false, forKey: AppPreferences.astraDictationReviewKey)
         #expect(!permits(.standard))
+        #expect(!permits(.unknown))
         #expect(!AppPreferences.autoReplaceAstra(in: defaults))
     }
 

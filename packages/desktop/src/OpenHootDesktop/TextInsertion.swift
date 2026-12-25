@@ -163,8 +163,8 @@ package enum TextInsertion {
         let check = review && !sensitive ? PasteVerification() : nil
         var ownDraft: DictationKeyboardDraft?
         let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check) {
-            guard let ownDraftPID, AppPreferences.mayReviewOwnDraft() else { return }
-            ownDraft = DictationKeyboardDraft(pid: ownDraftPID, reviewOwnDraft: true)
+            guard let ownDraftPID, AppPreferences.proofreadingEnabled() else { return }
+            ownDraft = DictationKeyboardDraft(pid: ownDraftPID)
         }
         if !result.concealed {
             InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")
@@ -172,6 +172,9 @@ package enum TextInsertion {
         guard case .pasteSent = result else { return (result, nil) }
         let editor = result.concealed ? nil : check.map(DictationEditor.external)
         if let ownDraft {
+            if !result.concealed, Bundle.main.bundleIdentifier == DesktopLaunch.previewBundleID {
+                ownDraft.reportFailure = { InputDiagnostics.record("review", "step=\($0)") }
+            }
             let preferred = await check?.pasteVerified == true ? editor : nil
             return (result, ownDraft.afterPaste(text, preferred: preferred, check: check))
         }

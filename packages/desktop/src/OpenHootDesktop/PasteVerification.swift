@@ -1,15 +1,22 @@
 import AppKit
 import Carbon.HIToolbox
 
+protocol DictationDraftVerification: Sendable {
+    func keyboardSelection(_ text: String) async -> PasteVerification.KeyboardSelection
+    func confirmsKeyboardReplacement(_ text: String, at start: Int) async -> Bool
+}
+
 /// One paste attempt. Keep blocking Accessibility calls and the captured field on the same actor.
-actor PasteVerification {
+actor PasteVerification: DictationDraftVerification {
     private(set) var original: (pid: pid_t, field: AXUIElement, selection: CFRange?)?
     private(set) var pasteVerified = false
     private var originalCount: Int?
+    private var pasted: PasteAnchor?
 
     func inspect(_ pid: pid_t, browser: Bool, sensitive: Bool) -> DictationPaste.Destination {
         original = nil
         originalCount = nil
+        pasted = nil
         pasteVerified = false
         // Query focus by itself. Some apps return an error for the same attribute
         // in a batch, even while a text area is focused.
@@ -33,7 +40,7 @@ actor PasteVerification {
         if !sensitive, result == .editor, !IsSecureEventInputEnabled() {
             let insertion = field.selectedTextRange()
             original = (pid, field, insertion)
-            if let insertion, insertion.location > 0, insertion.length == 0 {
+            if let insertion, insertion.length == 0 {
                 originalCount = value(kAXNumberOfCharactersAttribute) as? Int
             }
         }
@@ -49,16 +56,36 @@ actor PasteVerification {
         return CFEqual(field, focused) && TextInsertion.inspect(focused).privacy == .standard
     }
 
-    func confirmed(_ text: String) async -> Bool {
+    /// Only a placeholder with exactly the draft's width can disappear
+    /// without changing either the caret offset or the character count.
+    func needsChangeSignal(for text: String) -> pid_t? {
+        guard let (pid, _, selection) = original, let selection, let originalCount,
+            selection.length == 0, selection.location == text.utf16.count, selection.location < originalCount
+        else { return nil }
+        return pid
+    }
+
+    func confirmed(_ text: String, valueChanged: Bool = false) async -> Bool {
         guard let (pid, field, range) = original, let selection = range else { return false }
-        guard await Self.frontmost(pid), sameEditor(),
-            Self.matches(
-                text, replacing: selection, cursor: field.selectedTextRange(),
-                read: { range in
-                    guard !IsSecureEventInputEnabled() else { return nil }
-                    return field.string(in: range)
-                }), sameEditor()
-        else { return false }
+        guard await Self.frontmost(pid), sameEditor() else { return false }
+        let cursor = field.selectedTextRange()
+        let matches = Self.matches(text, replacing: selection, cursor: cursor) { range in
+            guard !IsSecureEventInputEnabled() else { return nil }
+            return field.string(in: range)
+        }
+        if !matches, pasted == nil, !pasteVerified, let originalCount, let cursor,
+            cursor.location == text.utf16.count, !text.isEmpty,
+            let count = field.attributeValues([kAXNumberOfCharactersAttribute])?[0] as? Int,
+            let anchor = PasteAnchor(
+                before: selection, originalCount: originalCount, cursor: cursor, count: count, draft: text,
+                valueChanged: valueChanged),
+            !Task.isCancelled, sameEditor(),
+            let actual = field.string(in: CFRange(location: 0, length: cursor.location)),
+            Self.reflects(actual, draft: text), sameEditor(), await Self.frontmost(pid)
+        {
+            pasted = anchor
+        }
+        guard matches, sameEditor() else { return false }
         pasteVerified = await Self.frontmost(pid)
         return pasteVerified
     }
@@ -68,6 +95,41 @@ actor PasteVerification {
     enum KeyboardSelection: Equatable, Sendable {
         case rejected, unanchored
         case range(NSRange)
+        case fromCaret(end: Int)
+    }
+
+    /// Rich editors may drop placeholder nodes when the first paste arrives.
+    /// Remember the layout *after* that paste. A candidate still needs a fresh,
+    /// exact Copy immediately before every replacement, including Undo.
+    struct PasteAnchor: Sendable {
+        let trailing: Int
+
+        init?(
+            before: CFRange, originalCount: Int, cursor: CFRange, count: Int, draft: String,
+            valueChanged: Bool = false
+        ) {
+            let length = draft.utf16.count
+            guard length > 0, before.length == 0, before.location > 0,
+                before.location < originalCount, originalCount < NSNotFound,
+                cursor.length == 0, cursor.location == length, cursor.location < count,
+                count < NSNotFound, count - cursor.location == originalCount - before.location,
+                count != originalCount || valueChanged
+            else { return nil }
+            trailing = count - cursor.location
+        }
+
+        func selection(
+            for text: String, cursor: CFRange?, count: Int?, read: (CFRange) -> String?
+        ) -> KeyboardSelection {
+            guard !text.isEmpty, let cursor, cursor.length == 0, cursor.location == text.utf16.count,
+                let count, count >= cursor.location, count < NSNotFound, count - cursor.location == trailing
+            else { return .rejected }
+            guard let value = read(CFRange(location: 0, length: cursor.location)) else {
+                return .fromCaret(end: cursor.location)
+            }
+            guard PasteVerification.reflects(value, draft: text) else { return .rejected }
+            return .range(NSRange(location: 0, length: cursor.location))
+        }
     }
 
     func keyboardSelection(_ text: String) async -> KeyboardSelection {
@@ -76,13 +138,22 @@ actor PasteVerification {
         }
         guard let (pid, field, selection) = original else { return .unanchored }
         guard await Self.frontmost(pid), sameEditor() else { return .rejected }
-        let candidate = Self.keyboardSelection(
-            text, replacing: selection, cursor: field.selectedTextRange(), originalCount: originalCount,
-            currentCount: { field.attributeValues([kAXNumberOfCharactersAttribute], timeout: 0.03)?[0] as? Int },
-            read: { range in
-                guard !Task.isCancelled, !IsSecureEventInputEnabled() else { return nil }
-                return field.string(in: range)
-            })
+        let cursor = field.selectedTextRange()
+        func count() -> Int? {
+            field.attributeValues([kAXNumberOfCharactersAttribute], timeout: 0.03)?[0] as? Int
+        }
+        func read(_ range: CFRange) -> String? {
+            guard !Task.isCancelled, !IsSecureEventInputEnabled() else { return nil }
+            return field.string(in: range)
+        }
+        let candidate: KeyboardSelection
+        if let pasted {
+            candidate = pasted.selection(for: text, cursor: cursor, count: count(), read: read)
+        } else {
+            candidate = Self.keyboardSelection(
+                text, replacing: selection, cursor: cursor, originalCount: originalCount,
+                currentCount: count, read: read)
+        }
         guard sameEditor(), await Self.frontmost(pid), !Task.isCancelled else { return .rejected }
         return candidate
     }
@@ -100,11 +171,17 @@ actor PasteVerification {
         let distance = cursor.location - start
         let length = text.utf16.count
         let span: NSRange
-        // Some rich editors move an invisible end marker from before the
-        // initial caret to after it. Require independent evidence of growth.
-        if distance == length - 1, start > 0, selection.length == 0, originalCount == start,
-            let count = currentCount(), count != NSNotFound, count > cursor.location
+        // A rich editor may move a marker from before the caret to after the
+        // pasted text. If other nodes follow the caret, the field must grow
+        // by the full draft length before trying the shifted range.
+        if distance == length - 1, start > 0, selection.length == 0,
+            let originalCount, originalCount >= start, originalCount != NSNotFound,
+            let count = currentCount(), count != NSNotFound, count > cursor.location,
+            originalCount == start || count - originalCount == length
         {
+            // A caret lagging one unit could select the preceding character
+            // and still copy the same draft when every code unit is identical.
+            guard !text.utf16.dropFirst().elementsEqual(text.utf16.dropLast()) else { return .rejected }
             span = NSRange(location: cursor.location - length, length: length)
         } else if distance != length {
             // Missing separators and CRLF have different AX widths. Use the

@@ -121,11 +121,13 @@ OpenHoot transcribes your request on your Mac and passes it to Codex or Claude C
 
 ## Privacy
 
-**Transcription and polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, the switch stays on and dictation stays local. You can turn off **Settings → Capture → Enable proofreading** even when offline.
+**Transcription and polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, dictation stays local.
 
 When Codex is connected and OpenHoot flags a likely error on your Mac, Codex can send OpenAI the full microphone recording and final draft for Astra, plus the first transcript and final draft for Luna. Both requests can use subscription credits. OpenHoot skips detected password fields and recordings that include system audio.
 
-By default, OpenHoot can send a flagged draft and recording even if it cannot confirm the paste. To require confirmation first, choose **Settings → Capture → Proofreading scope → Only fields OpenHoot can read back**. Replacing text always requires an exact match.
+OpenHoot can send a flagged draft and recording even if it cannot confirm the paste. Replacing text or undoing a change always requires an exact match.
+
+**Upgrading?** If your installation already received the one-time proofreading default, this update keeps your choice. Otherwise, OpenHoot turns proofreading on once, even if you previously turned it off. For offline dictation, turn off **Settings → Capture → Enable proofreading** before dictating. You can do this while disconnected.
 
 OpenHoot removes dictations older than 30 days when it loads History and periodically while running. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
 

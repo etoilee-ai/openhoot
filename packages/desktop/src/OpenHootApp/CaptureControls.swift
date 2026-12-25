@@ -338,20 +338,13 @@ extension AppController {
                 let supported =
                     model.codexConnected && microphone.isPhysicalMicrophone
                     && speechModels.supportsAstraReview
-                let useAstra = AppPreferences.mayReviewWithAstra(
-                    sensitive: sensitive, systemAudio: systemAudio, supported: supported)
-                // The scope controls whether the draft needs readback before review.
-                // An unknown field still gets only local scores and no History or polish.
-                if privacy != .sensitive, !systemAudio, supported,
-                    AppPreferences.proofreadingEnabled()
-                {
-                    if AppPreferences.mayReviewOwnDraft() {
-                        reviewDraftPID = origin.pid
-                    } else if privacy == .unknown {
-                        keyboardDraft = DictationKeyboardDraft(pid: origin.pid)
-                    }
-                }
-                let localRiskOnly = sensitive && (keyboardDraft != nil || reviewDraftPID != nil)
+                let eligible = AppPreferences.mayReviewWithAstra(
+                    sensitive: privacy == .sensitive, systemAudio: systemAudio, supported: supported)
+                reviewDraftPID = eligible ? origin.pid : nil
+                // Unknown fields get local confidence only. Defer review until a flagged draft
+                // is pasted to the original app, without enabling History or polish.
+                let useAstra = eligible && !sensitive
+                let localRiskOnly = privacy == .unknown && reviewDraftPID != nil
                 if useAstra || localRiskOnly {
                     astraCaptureID = self.dictation.id
                     astraReview.begin(id: self.dictation.id, deferPreparation: localRiskOnly)

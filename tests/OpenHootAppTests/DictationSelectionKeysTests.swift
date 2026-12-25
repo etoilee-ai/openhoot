@@ -6,13 +6,13 @@ import Testing
 
 @MainActor
 struct DictationSelectionKeysTests {
-    @Test func selectingToTheStartUsesOneTaggedShortcutRegardlessOfLength() throws {
+    @Test func extendingTheSelectionUsesTaggedShiftLeft() throws {
         var events: [CGEvent] = []
-        #expect(DictationSelectionKeys.press(.extend, shortcuts: .standard, post: { events.append($0) }))
+        #expect(DictationSelectionKeys.press(.extendLeft, shortcuts: .standard, post: { events.append($0) }))
         #expect(events.count == 2)
-        #expect(events.allSatisfy { $0.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_UpArrow) })
+        #expect(events.allSatisfy { $0.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_LeftArrow) })
         #expect(events.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) == DictationEditor.editEventTag })
-        #expect(events.allSatisfy { $0.flags == [.maskCommand, .maskShift] })
+        #expect(events.allSatisfy { $0.flags == .maskShift })
         #expect(events.map(\.type) == [.keyDown, .keyUp])
         let first = try #require(events.first)
         let key = try #require(NSEvent(cgEvent: first))
@@ -149,7 +149,7 @@ struct DictationSelectionKeysTests {
         let cancelled = await Task { @MainActor in
             var types: [CGEventType] = []
             let success = DictationSelectionKeys.press(
-                .extend, shortcuts: .standard,
+                .extendLeft, shortcuts: .standard,
                 post: { event in
                     types.append(event.type)
                     if event.type == .keyDown { withUnsafeCurrentTask { $0?.cancel() } }
@@ -178,14 +178,14 @@ struct DictationSelectionKeysTests {
 
     @Test func invalidOrConflictingKeysNeverPost() {
         var shortcuts = CaptureShortcuts.standard
-        shortcuts.openHootTask = .combinationDoubleTap(keyCode: CGKeyCode(kVK_UpArrow), modifiers: [.command, .shift])
+        shortcuts.openHootTask = .combinationDoubleTap(keyCode: CGKeyCode(kVK_LeftArrow), modifiers: .shift)
         shortcuts.openHootInput = .combination(keyCode: CGKeyCode(kVK_ANSI_C), modifiers: .command)
         var sent = false
         for key in [kVK_Return, kVK_ANSI_KeypadEnter, kVK_ANSI_C] {
             #expect(
                 !DictationSelectionKeys.press(.copy(CGKeyCode(key)), shortcuts: shortcuts, post: { _ in sent = true }))
         }
-        #expect(!DictationSelectionKeys.press(.extend, shortcuts: shortcuts, post: { _ in sent = true }))
+        #expect(!DictationSelectionKeys.press(.extendLeft, shortcuts: shortcuts, post: { _ in sent = true }))
         #expect(!sent)
     }
 }
