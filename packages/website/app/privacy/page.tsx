@@ -47,8 +47,9 @@ const sections: LegalSection[] = [
       <>
         <h3>Offline dictation on your Mac</h3>
         <p>
-          Dictation works offline without an account. OpenHoot transcribes audio and, if you choose,
-          polishes the text on your Mac. It stores settings, models and dictation history locally.
+          Dictation can work offline without an account. OpenHoot transcribes audio and, if you
+          choose, polishes the text on your Mac. It stores settings, models and dictation history
+          locally. Cloud proofreading, described below, is a separate feature.
         </p>
         <p>
           When setup first opens, OpenHoot checks installed models and can reuse compatible files in
@@ -70,6 +71,52 @@ const sections: LegalSection[] = [
         <p>
           The app inserts text at the cursor or copies it to the clipboard. The receiving app and
           any clipboard tools you use may handle that text under their own privacy policies.
+        </p>
+        <h3>Cloud proofreading with Codex</h3>
+        <p>
+          On supported Macs, proofreading can check a locally transcribed draft for recognition
+          errors using your ChatGPT account through Codex. <strong>Enable proofreading</strong> in
+          Settings → Capture turns on by default when you first explicitly connect ChatGPT through
+          Codex. Detecting Codex, selecting an already connected account or connecting Claude does
+          not enable proofreading. If you turn it off, reconnecting keeps it off. Updates preserve
+          your choice.
+        </p>
+        <p>
+          When proofreading is enabled, Codex can prepare empty sessions with OpenAI while you
+          dictate. Preparation sends no audio or text. OpenHoot checks recognition confidence on
+          your Mac. For eligible microphone dictation flagged for review, Codex can send two
+          requests to OpenAI under your account:
+        </p>
+        <ul>
+          <li>
+            <strong>Astra:</strong> the full microphone recording and the final dictation draft,
+            including local polish if it succeeds.
+          </li>
+          <li>
+            <strong>Luna:</strong> the first transcript and the final dictation draft, without
+            audio.
+          </li>
+        </ul>
+        <p>
+          These requests can use your subscription credits. The first transcript and recording may
+          contain words removed by local polish. Neither request includes surrounding editor text,
+          copied selections, personal dictionaries or custom polish instructions. OpenHoot excludes
+          detected secure input and system audio from cloud proofreading.
+        </p>
+        <p>
+          By default, OpenHoot verifies the draft in the receiving app before sending it for
+          proofreading. You can separately choose{" "}
+          <strong>Also proofread in fields OpenHoot can&rsquo;t read back</strong> under Settings →
+          Capture → Proofreading scope and confirm that wider scope. With that option enabled, an
+          eligible recording and draft can be sent even when the editor did not accept the paste. An
+          unidentified field may be sensitive. Clipboard managers may see temporary selections used
+          to check the text locally.
+        </p>
+        <p>
+          Turn off <strong>Enable proofreading</strong> in Settings → Capture to stop future cloud
+          proofreading requests and clear the wider scope permission. Turning it off cannot recall
+          data already sent. Transcription and optional local polish continue to work offline with
+          installed models. Proofreading is independent of optional Mac usage statistics.
         </p>
         <h3>Optional spoken tasks</h3>
         <p>
@@ -190,6 +237,10 @@ const sections: LegalSection[] = [
       <>
         <ul>
           <li>To transcribe and optionally polish speech locally on your Mac.</li>
+          <li>
+            To check eligible dictation for recognition errors using Codex when proofreading is
+            enabled.
+          </li>
           <li>To interpret and carry out spoken tasks you request using your selected agents.</li>
           <li>To run the public website, deliver downloads and respond to support requests.</li>
           <li>
@@ -237,6 +288,14 @@ const sections: LegalSection[] = [
                 <td>Hugging Face</td>
                 <td>Speech and polish model downloads</td>
                 <td>Requested file name, model revision and IP address</td>
+              </tr>
+              <tr>
+                <td>OpenAI</td>
+                <td>Cloud proofreading through your connected Codex account</td>
+                <td>
+                  For eligible dictation, the full microphone recording and final draft for Astra;
+                  the first transcript and final draft for Luna
+                </td>
               </tr>
               <tr>
                 <td>Neon</td>
@@ -314,7 +373,7 @@ const sections: LegalSection[] = [
             entries when it runs. The installation identifier stays in the app preferences on your
             Mac for as long as you keep those preferences, even when sharing is off. The website
             identifier is discarded when the document is unloaded. The PostHog row below covers both
-            current and earlier events. The remaining service records come from earlier versions.
+            current and earlier events. Other records from earlier versions are described below.
           </p>
           <table>
             <thead>
@@ -327,8 +386,10 @@ const sections: LegalSection[] = [
               <tr>
                 <td>Audio</td>
                 <td>
-                  Mac audio is transcribed locally. For earlier cloud recordings, missed-audio files
-                  were deleted after confirmation or within about one hour.
+                  Mac audio is transcribed locally. Recordings and transcripts sent to OpenAI for
+                  cloud proofreading are subject to OpenAI&rsquo;s terms, privacy policy and your
+                  account settings. For earlier cloud recordings, missed-audio files were deleted
+                  after confirmation or within about one hour.
                 </td>
               </tr>
               <tr>
@@ -429,10 +490,11 @@ const sections: LegalSection[] = [
             it.
           </li>
           <li>
-            <strong>Withdrawing consent:</strong> turn off Help improve OpenHoot in Settings →
-            General on your Mac. Older releases may put this switch under Privacy. For website
-            statistics, enable Global Privacy Control or Do Not Track in your browser. You can also
-            contact us to withdraw consent to processing.
+            <strong>Withdrawing consent:</strong> turn off Enable proofreading in Settings → Capture
+            to stop future cloud proofreading requests. Turn off Help improve OpenHoot in Settings →
+            General to stop Mac usage statistics. Older releases may put the statistics switch under
+            Privacy. For website statistics, enable Global Privacy Control or Do Not Track in your
+            browser. You can also contact us to withdraw consent to processing.
           </li>
           <li>
             Send requests to <LegalMail />. We may need to verify your identity, and we respond
@@ -518,10 +580,12 @@ export default function PrivacyPage() {
       current="/privacy"
       intro={<PrivacyIntro />}
       title="Privacy Policy"
-      effective="15 December 2026"
+      effective="25 December 2026"
       sections={sections}
       summary={[
-        "The Mac app transcribes and optionally polishes speech offline. You can clear the preselected usage sharing checkbox during setup or turn sharing off later in Settings.",
+        "The Mac app transcribes and optionally polishes speech offline, without requiring an account.",
+        "Cloud proofreading through Codex can send eligible microphone recordings and dictation drafts to OpenAI. First connecting ChatGPT through Codex enables it by default; you can turn it off in Settings → Capture.",
+        "Usage sharing is separate. You can clear the preselected usage sharing checkbox during setup or turn sharing off later in Settings.",
         "During setup, OpenHoot automatically downloads missing recommended models from Hugging Face. You can cancel these downloads.",
         "For spoken tasks, Codex or Claude Code may send task text, screen context and tool results to its provider.",
         "We count page visits and download requests without analytics cookies. PostHog processes website and optional Mac statistics in the United States.",

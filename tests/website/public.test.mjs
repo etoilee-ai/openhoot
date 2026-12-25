@@ -276,12 +276,12 @@ test("the homepage reuses a single desktop and shows the four product highlights
   );
   assert.ok(highlights.includes('href="https://github.com/etoilee-ai/openhoot"'));
   assert.match(highlights, /MIT license/);
-  assert.match(highlights, /Agent services may cost extra/);
-  assert.match(highlights, /your Mac transcribes speech offline/);
+  assert.match(highlights, /Cloud proofreading and agent services may cost extra/);
+  assert.match(highlights, /your Mac transcribes speech offline\. Cloud proofreading is optional/);
   assert.match(highlights, /href="\/privacy"/);
 });
 
-test("the legal pages distinguish offline dictation, optional agents and earlier services", async () => {
+test("the legal pages distinguish offline dictation, cloud proofreading, optional agents and earlier services", async () => {
   const text = async (path) => {
     const html = await (await fetch(origin + path)).text();
     return html
@@ -293,7 +293,32 @@ test("the legal pages distinguish offline dictation, optional agents and earlier
 
   const privacy = await text("/privacy");
   assert.match(privacy, /covers the website at openhoot\.ai/);
-  assert.match(privacy, /Effective 15 December 2026/);
+  assert.match(privacy, /Effective 25 December 2026/);
+  assert.match(
+    privacy,
+    /Local transcription OpenHoot transcribes speech locally\. Cloud proofreading is optional/,
+  );
+  assert.doesNotMatch(privacy, /Speech stays on your Mac/);
+  assert.match(
+    privacy,
+    /Enable proofreading in Settings → Capture turns on by default when you first explicitly connect ChatGPT through Codex/,
+  );
+  assert.match(privacy, /Preparation sends no audio or text/);
+  assert.match(privacy, /Astra: the full microphone recording and the final dictation draft/);
+  assert.match(privacy, /Luna: the first transcript and the final dictation draft, without audio/);
+  assert.match(
+    privacy,
+    /Neither request includes surrounding editor text, copied selections, personal dictionaries or custom polish instructions/,
+  );
+  assert.match(privacy, /Also proofread in fields OpenHoot can.{1,12}t read back/);
+  assert.match(privacy, /even when the editor did not accept the paste/);
+  assert.match(
+    privacy,
+    /stop future cloud proofreading requests and clear the wider scope permission/,
+  );
+  assert.match(privacy, /cannot recall data already sent/);
+  assert.match(privacy, /Proofreading is independent of optional Mac usage statistics/);
+  assert.match(privacy, /OpenAI Cloud proofreading through your connected Codex account/);
   assert.match(
     privacy,
     /checks installed models and can reuse compatible files in the Hugging Face cache on your Mac without an internet connection/,
