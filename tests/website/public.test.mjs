@@ -314,8 +314,26 @@ test("the legal pages distinguish offline dictation, cloud proofreading, optiona
   assert.match(privacy, /even when the editor did not accept the paste/);
   assert.match(
     privacy,
-    /stop future cloud proofreading requests and clear the wider scope permission/,
+    /Turn off Enable proofreading in Settings → Capture while Codex is connected to stop future cloud proofreading requests and clear the wider scope permission/,
   );
+  assert.match(
+    privacy,
+    /Disconnecting Codex stops new cloud proofreading requests while disconnected, but does not clear either permission/,
+  );
+  assert.match(
+    privacy,
+    /The switch appears off and is unavailable while disconnected, even if proofreading was previously enabled/,
+  );
+  assert.match(privacy, /reconnect Codex and turn proofreading off before dictating again/);
+  assert.match(
+    privacy,
+    /previously enabled proofreading and wider scope can resume on reconnection/,
+  );
+  assert.match(
+    privacy,
+    /Withdrawing consent: while Codex is connected, turn off Enable proofreading in Settings → Capture to stop future cloud proofreading requests and clear the wider scope permission/,
+  );
+  assert.match(privacy, /Disconnecting Codex alone does not withdraw these permissions/);
   assert.match(privacy, /cannot recall data already sent/);
   assert.match(privacy, /Proofreading is independent of optional Mac usage statistics/);
   assert.match(privacy, /OpenAI Cloud proofreading through your connected Codex account/);

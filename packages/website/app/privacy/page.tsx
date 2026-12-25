@@ -113,10 +113,16 @@ const sections: LegalSection[] = [
           to check the text locally.
         </p>
         <p>
-          Turn off <strong>Enable proofreading</strong> in Settings → Capture to stop future cloud
-          proofreading requests and clear the wider scope permission. Turning it off cannot recall
-          data already sent. Transcription and optional local polish continue to work offline with
-          installed models. Proofreading is independent of optional Mac usage statistics.
+          Turn off <strong>Enable proofreading</strong> in Settings → Capture while Codex is
+          connected to stop future cloud proofreading requests and clear the wider scope permission.
+          Disconnecting Codex stops new cloud proofreading requests while disconnected, but does not
+          clear either permission. The switch appears off and is unavailable while disconnected,
+          even if proofreading was previously enabled. If you have disconnected and wish to withdraw
+          permission, reconnect Codex and turn proofreading off before dictating again. Otherwise,
+          previously enabled proofreading and wider scope can resume on reconnection. Turning it off
+          cannot recall data already sent. Transcription and optional local polish continue to work
+          offline with installed models. Proofreading is independent of optional Mac usage
+          statistics.
         </p>
         <h3>Optional spoken tasks</h3>
         <p>
@@ -490,11 +496,14 @@ const sections: LegalSection[] = [
             it.
           </li>
           <li>
-            <strong>Withdrawing consent:</strong> turn off Enable proofreading in Settings → Capture
-            to stop future cloud proofreading requests. Turn off Help improve OpenHoot in Settings →
-            General to stop Mac usage statistics. Older releases may put the statistics switch under
-            Privacy. For website statistics, enable Global Privacy Control or Do Not Track in your
-            browser. You can also contact us to withdraw consent to processing.
+            <strong>Withdrawing consent:</strong> while Codex is connected, turn off Enable
+            proofreading in Settings → Capture to stop future cloud proofreading requests and clear
+            the wider scope permission. Disconnecting Codex alone does not withdraw these
+            permissions. If disconnected, reconnect and turn proofreading off before dictating
+            again. Turn off Help improve OpenHoot in Settings → General to stop Mac usage
+            statistics. Older releases may put the statistics switch under Privacy. For website
+            statistics, enable Global Privacy Control or Do Not Track in your browser. You can also
+            contact us to withdraw consent to processing.
           </li>
           <li>
             Send requests to <LegalMail />. We may need to verify your identity, and we respond
@@ -584,7 +593,7 @@ export default function PrivacyPage() {
       sections={sections}
       summary={[
         "The Mac app transcribes and optionally polishes speech offline, without requiring an account.",
-        "Cloud proofreading through Codex can send eligible microphone recordings and dictation drafts to OpenAI. First connecting ChatGPT through Codex enables it by default; you can turn it off in Settings → Capture.",
+        "Cloud proofreading through Codex can send eligible microphone recordings and dictation drafts to OpenAI. First connecting ChatGPT through Codex enables it by default; you can turn it off in Settings → Capture while Codex is connected.",
         "Usage sharing is separate. You can clear the preselected usage sharing checkbox during setup or turn sharing off later in Settings.",
         "During setup, OpenHoot automatically downloads missing recommended models from Hugging Face. You can cancel these downloads.",
         "For spoken tasks, Codex or Claude Code may send task text, screen context and tool results to its provider.",

@@ -99,7 +99,7 @@ Under **Settings → AI models → Dictation → Advanced…**, change **Dictati
 
 **Settings → Capture → Enable proofreading** turns on by default when you first connect ChatGPT through Codex. Detecting Codex, switching to an already connected Codex account or connecting Claude does not enable it. OpenHoot preserves your previous choices on upgrade. If you turn proofreading off, reconnecting keeps it off.
 
-With proofreading off or Codex disconnected, dictation stays on your Mac. Your [local polish model](#polish) still cleans up the transcript if enabled. It does not ask you to approve individual changes.
+With proofreading off or Codex disconnected, dictation stays on your Mac. Disconnecting Codex preserves your proofreading and wider-scope choices, even though the switch appears off and is unavailable while disconnected. To withdraw those permissions, connect Codex and turn off **Enable proofreading** in **Settings → Capture** before dictating again. Your [local polish model](#polish) still cleans up the transcript if enabled. It does not ask you to approve individual changes.
 
 Proofreading requires Apple silicon, GPU acceleration and a Codex sign-in with access to GPT-6.3 Astra audio input. Choose Parakeet Unified English 0.6B for English or Qwen3-ASR 1.7B or 0.6B for Chinese, English or automatic language detection. All three use the Q4_K_M variant. Choose English explicitly with Qwen to use its English confidence threshold.
 
