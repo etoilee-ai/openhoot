@@ -7,6 +7,16 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct DictationKeyboardDraftTests {
+    private struct CaretVerification: DictationDraftVerification {
+        let prefixLength: Int
+
+        func keyboardSelection(_ text: String) async -> PasteVerification.KeyboardSelection {
+            .fromCaret(end: prefixLength + text.utf16.count)
+        }
+
+        func confirmsKeyboardReplacement(_ text: String, at start: Int) async -> Bool { false }
+    }
+
     /// Exercise the real pasteboard transaction and native text selection offscreen.
     @MainActor
     private final class Composer {
@@ -19,6 +29,7 @@ struct DictationKeyboardDraftTests {
         var copies = 0
         var pastes = 0
         var selects = 0
+        var keyDowns = 0
         var onCopy: (() -> Void)?
         var publish: ((NSPasteboard, String) -> Void)?
         var onCollapse: (() -> Void)?
@@ -59,9 +70,19 @@ struct DictationKeyboardDraftTests {
                         }
                         return true
                     },
-                    selectDraft: { text, _ in
+                    selectDraft: { text, selection in
                         self.selects += 1
                         guard self.acceptsSelection else { return false }
+                        if case .fromCaret(let end) = selection {
+                            guard self.view.selectedRange() == NSRange(location: end, length: 0) else { return false }
+                            return await DictationSelectionKeys.selectDraft(
+                                text, shortcuts: .standard, active: { self.available },
+                                post: { event in
+                                    guard event.type == .keyDown else { return }
+                                    self.keyDowns += 1
+                                    self.view.moveLeftAndModifySelection(nil)
+                                }, pause: {})
+                        }
                         for _ in text { self.view.moveLeftAndModifySelection(nil) }
                         return true
                     }))
@@ -275,6 +296,43 @@ struct DictationKeyboardDraftTests {
         #expect(fixture.view.string == prefix + text + suffix)
         #expect(fixture.view.selectedRange() == NSRange(location: (prefix + text).utf16.count, length: 0))
         #expect(fixture.pastes == 2 && fixture.board.string(forType: .string) == "clipboard sentinel")
+    }
+
+    @Test(arguments: [true, false])
+    func richTextSelectionFromCaretRequiresAnExactCopyBeforeReplacingOrUndoing(mismatch: Bool) async throws {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let prefix = "已有草稿 🗂️。"
+        let suffix = "后面的文字保留。"
+        let middle = String(repeating: "保留这一段的中文、标点和英文 API。", count: 6)
+        let text = "先试试 Runecast。\n\n" + middle + "\n再看 Open Hoot 👩‍💻。"
+        let revised = "先试试 Raycast。\n\n" + middle + "\n再看 OpenHoot 👩‍💻。"
+        fixture.view.isRichText = true
+        fixture.view.string = prefix + suffix
+        fixture.view.setSelectedRange(NSRange(location: prefix.utf16.count, length: 0))
+        let draft = fixture.makeDraft()
+        fixture.view.insertText(text, replacementRange: fixture.view.selectedRange())
+        let receipt = draft.afterPaste(
+            text, preferred: nil, check: CaretVerification(prefixLength: prefix.utf16.count), allowed: { true })
+        let editor = try #require(receipt)
+        #expect(await editor.locate(text, revised)?.canUndo == true)
+        if mismatch {
+            fixture.publish = { board, value in
+                board.clearContents()
+                board.setString(value.replacingOccurrences(of: "API", with: "APX"), forType: .string)
+            }
+            #expect(await editor.replace(text, revised) == .stale)
+            #expect(fixture.keyDowns == text.count && fixture.copies == 1 && fixture.pastes == 0)
+        } else {
+            #expect(await editor.replace(text, revised) == .changed)
+            #expect(fixture.view.string == prefix + revised + suffix)
+            #expect(await editor.replace(revised, text) == .changed)
+            #expect(fixture.keyDowns == 2 * (text.count + revised.count))
+            #expect(fixture.copies == 4 && fixture.pastes == 2)
+        }
+        #expect(fixture.view.string == prefix + text + suffix)
+        #expect(fixture.view.selectedRange() == NSRange(location: (prefix + text).utf16.count, length: 0))
+        #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
     }
 
     @Test func aDifferentSelectionOrDisablingReviewCanNeverAuthorizeAnEdit() async throws {

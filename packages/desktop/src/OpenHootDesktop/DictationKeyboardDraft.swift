@@ -11,7 +11,7 @@ final class DictationKeyboardDraft {
         let collapse: @MainActor () -> Bool
         let copy: @MainActor () -> Bool
         let paste: @MainActor () async -> Bool
-        let selectDraft: @MainActor (String, NSRange?) async -> Bool
+        let selectDraft: @MainActor (String, PasteVerification.KeyboardSelection) async -> Bool
     }
 
     private let pid: pid_t
@@ -19,7 +19,7 @@ final class DictationKeyboardDraft {
     private let commands: Commands
     private var current: String?
     private var preferred: DictationEditor?
-    private var pasteCheck: PasteVerification?
+    private var pasteCheck: (any DictationDraftVerification)?
     private var verifiedStart: Int?
     private var allowed: @MainActor () -> Bool = { true }
     private var usePreferred = false
@@ -34,14 +34,24 @@ final class DictationKeyboardDraft {
             else { return false }
             return origin.field == target.field
         }
-        let selectDraft: @MainActor (String, NSRange?) async -> Bool = { text, observed in
+        let selectDraft: @MainActor (String, PasteVerification.KeyboardSelection) async -> Bool = { text, selection in
             // A writable range avoids long key sequences even when the editor
             // cannot expose the text itself. Copy must still match before paste.
             let caret = origin.field?.selectedTextRange()
             if let caret, caret.length != 0 { return false }
-            if let observed, caret?.location != observed.upperBound { return false }
-            if let field = origin.field, field.isAttributeSettable(kAXSelectedTextRangeAttribute),
-                let caret, let span = observed ?? Self.selection(for: text, endingAt: caret)
+            let requested: NSRange?
+            switch selection {
+            case .rejected: return false
+            case .fromCaret(let end):
+                guard caret?.location == end else { return false }
+                requested = nil
+            case .range(let range):
+                guard caret?.location == range.upperBound else { return false }
+                requested = range
+            case .unanchored: requested = caret.flatMap { Self.selection(for: text, endingAt: $0) }
+            }
+            if let span = requested, let caret, let field = origin.field,
+                field.isAttributeSettable(kAXSelectedTextRangeAttribute)
             {
                 guard sameTarget() else { return false }
                 let inputs = DictationSelectionKeys.editingInputCount()
@@ -177,7 +187,7 @@ final class DictationKeyboardDraft {
     /// Adopt one ordinary paste without selecting, copying or presuming it succeeded.
     /// A verified editor keeps its inline highlights and native replacement method.
     func afterPaste(
-        _ text: String, preferred: DictationEditor?, check: PasteVerification? = nil,
+        _ text: String, preferred: DictationEditor?, check: (any DictationDraftVerification)? = nil,
         allowed: @escaping @MainActor () -> Bool = { AppPreferences.proofreadingEnabled() }
     ) -> DictationEditor? {
         guard current == nil, !text.isEmpty, allowed(), active else { return nil }
@@ -295,13 +305,10 @@ final class DictationKeyboardDraft {
     /// Input cancels this task. Never collapse a selection in another window.
     private func verify(_ expected: String, leaveSelected: Bool) async -> Verification {
         guard active, !expected.isEmpty else { return .stale }
-        let observed: NSRange?
-        switch await pasteCheck?.keyboardSelection(expected) {
-        case .rejected:
+        let selection = await pasteCheck?.keyboardSelection(expected) ?? .unanchored
+        if selection == .rejected {
             reportFailure("rangeRejected")
             return .stale
-        case .range(let range): observed = range
-        case .unanchored, nil: observed = nil
         }
         let before = board.changeCount
         let saved = Clipboard.snapshot(from: board)
@@ -310,7 +317,7 @@ final class DictationKeyboardDraft {
             reportFailure("clipboardUnavailable")
             return .unavailable
         }
-        guard await commands.selectDraft(expected, observed) else {
+        guard await commands.selectDraft(expected, selection) else {
             reportFailure("selectionUnavailable")
             return active && board.changeCount == before ? .unavailable : .stale
         }
@@ -350,7 +357,13 @@ final class DictationKeyboardDraft {
             reportFailure("targetOrClipboardChanged")
             return .stale
         }
-        if leaveSelected { verifiedStart = observed?.location }
+        if leaveSelected {
+            switch selection {
+            case .range(let range): verifiedStart = range.location
+            case .fromCaret(let end): verifiedStart = end - expected.utf16.count
+            case .unanchored, .rejected: verifiedStart = nil
+            }
+        }
         selected = false
         return .matched
     }

@@ -71,11 +71,59 @@ enum DictationPaste {
         beforePost: @MainActor () -> Void = {}
     ) async -> TextInsertion.Outcome {
         let check = review ?? PasteVerification()
+        let change = PasteChange()
+        defer { change.stop() }
         return await send(
             text, board: board, sensitive: sensitive,
-            current: { await destination(check, sensitive: sensitive) },
-            post: PasteShortcut.send, confirmed: { await check.confirmed(text) }, confirmForReview: review != nil,
+            current: {
+                let result = await destination(check, sensitive: sensitive)
+                if result == .editor, !sensitive, let pid = await review?.needsChangeSignal(for: text) {
+                    change.start(pid)
+                }
+                return result
+            },
+            post: PasteShortcut.send, confirmed: { await check.confirmed(text, valueChanged: change.received) },
+            confirmForReview: review != nil,
             beforePost: beforePost)
+    }
+
+    /// Observe only the paste chord and its existing delivery wait. No field value
+    /// is requested. The callback and teardown run on the same main run loop.
+    private final class PasteChange {
+        private var observer: AXObserver?
+        private var field: AXUIElement?
+        private(set) var received = false
+
+        @MainActor func start(_ pid: pid_t) {
+            guard PasteVerification.frontmost(pid),
+                let field = TextInsertion.focusedElement(owner: AXUIElementCreateApplication(pid), pid: pid),
+                TextInsertion.inspect(field).privacy == .standard
+            else { return }
+            var observer: AXObserver?
+            let status = AXObserverCreate(
+                pid,
+                { _, target, _, context in
+                    guard let context else { return }
+                    let change = Unmanaged<PasteChange>.fromOpaque(context).takeUnretainedValue()
+                    if change.field == target { change.received = true }
+                }, &observer)
+            guard status == .success, let observer,
+                AXObserverAddNotification(
+                    observer, field, kAXValueChangedNotification as CFString,
+                    Unmanaged.passUnretained(self).toOpaque()) == .success
+            else { return }
+            self.observer = observer
+            self.field = field
+            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
+
+        @MainActor func stop() {
+            guard let observer, let field else { return }
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+            AXObserverRemoveNotification(observer, field, kAXValueChangedNotification as CFString)
+            self.observer = nil
+            self.field = nil
+        }
     }
 
     static func send(
