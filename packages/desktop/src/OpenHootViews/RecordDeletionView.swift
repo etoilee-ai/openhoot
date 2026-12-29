@@ -3,38 +3,6 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-package struct SettingsControlRow<Control: View>: View {
-    let title: String
-    let description: String?
-    /// The description reports a problem rather than what the setting does.
-    let warning: Bool
-    let control: Control
-
-    package init(
-        _ title: String, description: String?, warning: Bool = false,
-        @ViewBuilder control: () -> Control
-    ) {
-        self.title = title
-        self.description = description
-        self.warning = warning
-        self.control = control()
-    }
-
-    package var body: some View {
-        HStack(spacing: 20) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 14, weight: .semibold))
-                if let description {
-                    Text(description).font(.system(size: 12.5))
-                        .foregroundStyle(warning ? MainTheme.danger : MainTheme.muted)
-                        .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            control
-        }.padding(.horizontal, 20).padding(.vertical, 16).frame(minHeight: 72)
-    }
-}
-
 /// The prompt or confirmation `recordActions.dialog` names, over the main window.
 package struct RecordDeletionView: View {
     package let recordActions: RecordActions

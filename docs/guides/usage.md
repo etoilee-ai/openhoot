@@ -14,7 +14,7 @@ The first two steps each have one main button. Each click or shortcut requests o
 
 Shortcut practice is optional. Choose **Change shortcut** to try another key or combination. If access is missing, use the shortcut to request it. After granting all permissions for a step, press the shortcut again to practice. Voice Assistant shows scripted examples. Practice shows your microphone level without taking screenshots, inserting text, saving your words or running a task.
 
-Use **Back** to revisit a step. Quitting before you finish saves your place. After setup, **Home → Finish setting up** shows missing models and permissions. If you chose **Set up later**, you can connect your subscription on the **Voice Assistant** row on **Home**.
+Use **Back** to revisit a step. Quitting before you finish saves your place. After setup, **Home → Finish setting up** shows missing models and permissions. If you chose **Set up later**, you can connect your subscription with **Connect** on **Home**.
 
 To try real dictation, wait for the speech model to finish installing. Click inside a new TextEdit document, tap right ⌥ Option, say “Bring the notes at three,” then tap again. Check the inserted text.
 
@@ -22,7 +22,7 @@ The interface follows the system language by default. The dictation language is 
 
 On first launch, OpenHoot registers to open when you log in to your Mac. If setup is unfinished, the setup window comes to the front at login. After setup, only the island appears and the main window stays closed. To turn this off, go to **Settings → General → Launch OpenHoot at login**. If macOS asks for approval, allow OpenHoot in **System Settings → General → Login Items**. Updates keep your existing choice.
 
-To change the icon in the Dock and the sidebar, choose one under **Settings → App icon**. **Background** switches the four alternatives between light and dark. The default icon is always dark. The Dock shows your choice while OpenHoot is running, and the default icon returns after you quit. Finder always shows the default icon.
+To change the icon in the Dock and the main window, choose one under **Settings → App icon**. **Background** switches the four alternatives between light and dark. The default icon is always dark. The Dock shows your choice while OpenHoot is running, and the default icon returns after you quit. Finder always shows the default icon.
 
 ## Permissions
 
@@ -40,9 +40,9 @@ If the recording switch is on but OpenHoot still asks for access, return to setu
 
 ## Shortcuts
 
-Tap **right ⌥ Option** to start and tap again to finish. If you previously denied microphone access, the shortcut opens the microphone settings directly. You can also hold it while speaking and release to finish. Press **Esc** to cancel.
+Tap **right ⌥ Option** to start and tap again to finish. If you previously denied microphone access, the shortcut opens the microphone settings directly. You can also hold it while speaking and release to finish. Press **Esc** to cancel. **Undo** brings the recording back for three seconds.
 
-Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). To replace either shortcut, click it in **Settings → Capture**. You can also change any shortcut shown on **Home**. Press a key, a key combination or a mouse side button (Mouse 4–8) once or twice. This changes only the selected shortcut. Press **Esc** to cancel or choose **Reset** to restore its default. Left and right modifiers are distinct. Avoid shortcuts you use for typing.
+Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). To replace either shortcut, click it in **Settings → Capture**. **Home** also lets you change a shortcut that cannot be used. Press a key, a key combination or a mouse side button (Mouse 4–8) once or twice. This changes only the selected shortcut. Press **Esc** to cancel or choose **Reset** to restore its default. Left and right modifiers are distinct. Avoid shortcuts you use for typing.
 
 Mouse shortcuts require Accessibility permission. A bound button replaces its usual action, such as Back or Forward, on every mouse sending that button number. This includes single clicks when you bind a double-click. If a driver intercepts the button, or you use a programmable keypad or pedal, map it to an unused key such as F13–F20 and record that key in the same shortcut field.
 
@@ -53,10 +53,10 @@ Mouse shortcuts require Accessibility permission. A bound button replaces its us
 
 1. Install a [speech model](#speech-models). In **Settings → AI models → AI subscription**, choose **Connect** and complete the agent’s sign-in if prompted.
 2. Use **Intent detection** to choose which agent interprets the request. Use **Agent tasks** to choose which agent carries it out. Each has its own model, effort and Fast settings. Connecting a subscription selects it for both roles.
-3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” Pause to submit. To speak through pauses, hold the second press and release to submit. Press **Esc** to discard the capture.
+3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” Pause to submit. To speak through pauses, hold the second press and release to submit. Press **Esc** or choose **✕** to cancel the request. A canceled request cannot be brought back.
 4. Follow progress in OpenHoot. Answer a question or review a Computer Use confirmation on the island. You can cancel a running task, follow up on a recent task or open a supported session in the agent app. Opening History never starts saved work.
 
-**Replying to a task.** While the card says **Listening**, your first transcribed reply goes to that task. You can answer part of a question, ask for details or change the plan. For example, if the agent asks for an address and phone number, you can say “Use the office address. I’ll give you the number later.” In **Tasks**, type an answer in the field below the conversation, or click its microphone and speak. Click the microphone again to stop listening without replying. Starting dictation or a new spoken task pauses the card’s microphone. Collapse the card to stop listening if other people are speaking nearby.
+**Replying to a task.** While the card says **Listening**, your first transcribed reply goes to that task. You can answer part of a question, ask for details or change the plan. For example, if the agent asks for an address and phone number, you can say “Use the office address. I’ll give you the number later.” In **Tasks**, type an answer in the field below the task, or click its microphone and speak. Click the microphone again to stop listening without replying. Starting dictation or a new spoken task pauses the card’s microphone. Collapse the card to stop listening if other people are speaking nearby.
 
 **Confirming a step.** Say “Go ahead” to approve the action as shown, use the confirmation button or choose **Cancel step** to decline. You can also say “Wait, change the date to Friday” or ask a question. OpenHoot returns those words to the agent and leaves the proposed action unapproved. A revised action that needs approval gets a new confirmation.
 
@@ -70,18 +70,40 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 ## Dictation
 
-Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation before insertion starts. With automatic polish you can cancel while you wait for polishing. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
+Place the cursor in an editable field, start dictation, speak and finish. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
 
 When you dictate into another app, OpenHoot puts the finished text on this Mac’s clipboard and sends **⌘V** once. It restores the previous contents if it has a complete copy and can confirm the paste. **If OpenHoot can’t confirm an ordinary paste, it leaves your words on the clipboard.** Some editors accept the text without letting OpenHoot verify it. Check the field before pressing **⌘V** yourself. OpenHoot never retries automatically or overwrites a newer copy.
 
+The capsule at the bottom of the screen shows your voice while you speak and a tick once the text has been sent to the field. Move the pointer over it to cancel with **✕** or finish with **✓**. If your microphone delivers no sound for four seconds, it says **No sound detected**.
+
+**Canceling.** Press **Esc** or choose **✕** at any time before insertion starts, also while you wait for polishing. If you had said something, **Canceled** stays for three seconds. **Undo** types the text into the field you are in at that moment. OpenHoot finishes the transcript on this Mac during those seconds and forgets it if you don't undo. Press **Esc** again to drop it at once.
+
+**Reviewing changes.** When polish or your dictionary changes a longer dictation a lot, the capsule shows the number of changes instead of the tick. Choose **View** to see them. **Use as spoken** puts your original words in place of the typed text until you type, click elsewhere or switch apps. **Copy as spoken** copies them. OpenHoot does not offer this for private fields, dictation with system audio or text that is being proofread.
+
 Some apps draw their own text boxes and can receive a paste even when macOS cannot identify the field. In browsers, OpenHoot sends **⌘V** only when it can verify that the focused field is editable. Otherwise, you can paste the text yourself. Inside OpenHoot, dictation can insert text directly without changing the clipboard.
 
-**Avoid dictating passwords or other secrets.** OpenHoot can paste into password fields. It never reads their contents to check a paste. If it detects secure input or cannot identify the field when you start dictation, it skips polish, History and statistics for that recording. The clipboard copy stays on this Mac, where other apps and clipboard managers may read it.
+**Avoid dictating passwords or other secrets.** OpenHoot can paste into password fields. It never reads their contents to check a paste. If it detects secure input or cannot identify the field when you start dictation, it skips polish, History, statistics and [recordings](#recordings) for that dictation. The clipboard copy stays on this Mac, where other apps and clipboard managers may read it.
 
-- **Copied to clipboard** means you can paste the words yourself. Check the field first, then press **⌘V** if the words are missing.
+- **Copied** means you can paste the words yourself. Check the field first, then press **⌘V** if the words are missing.
 - **Check whether the text was pasted** means the clipboard changed during delivery. OpenHoot keeps the newer copy. Check the editor before trying again. OpenHoot asks VoiceOver to announce this warning once without moving focus or reading your dictation aloud.
 
-Home keeps your cumulative word count and estimated time saved on this Mac.
+### Counts
+
+Home and Insights count the dictations OpenHoot delivered: words, speaking time, the hour and the app that received them. The numbers stay on this Mac and hold no text. Daily numbers start with the first launch of a version that keeps them. That launch also counts the dictations still in History, whose speaking time and app are unknown. Deleting a dictation does not change the numbers.
+
+### Dictionary
+
+Add names and terms under **Dictionary** to correct their spelling in finished dictations. OpenHoot replaces words on this Mac after recognition and polish, just before it inserts the text. The dictionary does not change what the speech model hears. Use **Heard as** for a word that comes out as something else. Without it, OpenHoot only corrects names with a capital inside, such as OpenHoot, and counts the others. OpenHoot leaves detected password fields alone.
+
+The dictionary stays on this Mac. With [proofreading](#proofreading) on, a draft sent to Codex contains words the dictionary has already corrected, never the dictionary itself.
+
+### History
+
+**History** lists your dictations and spoken tasks by day. Filter by **Dictation** or **Voice Assistant**, choose an app or search the final text and the words as spoken. Select an entry to read it. If polish, the dictionary or proofreading changed the text, **Changes** marks what was removed and added, and **As spoken** shows the original words. Use ↑ and ↓ to move, **⌘C** to copy, **⌘F** to search, Space to play a [recording](#recordings) and Delete to remove a dictation. Delete a spoken task on the **Tasks** page. Dictations saved by earlier versions show only their text and time.
+
+### Recordings
+
+**Settings → Capture → Keep recordings** is off by default. While it is on, OpenHoot keeps the microphone's sound of each delivered dictation for seven days so you can play it in History. OpenHoot keeps no recording of a private dictation, one that includes system audio or one longer than 30 minutes. If you turn the setting off, existing recordings are deleted when their seven days end. To delete one sooner, delete its dictation in History. Recordings are left out of Time Machine backups.
 
 ### Optional usage sharing
 
@@ -91,9 +113,15 @@ While sharing is on, the app sends new usage outcomes, timings and reliability c
 
 ### Live text
 
-Turn on **Settings → Capture → Show live text** to see a draft beside the waveform during dictation and Voice Assistant requests. The draft can appear even when the cursor is in a password field or OpenHoot cannot identify the field. If you include system audio in dictation, drafts can also show speech from other apps. Stop or cancel the recording or switch off live text to hide it.
+**Settings → Capture → While you speak** sets what you see during dictation and Voice Assistant requests. **Play example** shows each choice without recording.
 
-Live text is off by default. If you enabled it in a version that hid drafts in password fields, turn it on again to use it with all fields.
+- **Voice only** shows the waveform without words. This is the default.
+- **At the bottom** shows the draft above the waveform, up to three lines.
+- **By the cursor** shows the draft where you are typing. If the app does not tell where its cursor is, the draft appears at the bottom.
+
+A draft can appear even when the cursor is in a password field or OpenHoot cannot identify the field. If you include system audio in dictation, drafts can also show speech from other apps. Stop or cancel the recording or choose **Voice only** to hide it.
+
+If you had turned on **Show live text** in an earlier version, OpenHoot shows the draft at the bottom until you choose something else.
 
 Under **Settings → AI models → Dictation → Advanced…**, change **Dictation update rate** to control how often the draft changes. **On stop** waits until you finish to transcribe. New choices apply to the next recording.
 
@@ -118,9 +146,9 @@ Neither request includes custom polish instructions, surrounding editor text or 
 
 OpenHoot skips both checks if it detects a password field or secure input, if the recording includes system audio or if recognition is incomplete or unscored. Recording duration does not change that decision. OpenHoot sends the entire recording in a single Astra request. Long requests can take more time, use more credits or exceed a provider limit. If local polish fails, a complete scored recognition can still be reviewed. A review failure or timeout leaves the inserted text in place. OpenHoot asks for all clear word corrections, with no fixed edit count. Astra can miss errors or make mistakes. It is instructed to preserve local cleanup, including removed fillers. No suggested words are automatically saved to a dictionary.
 
-The bottom capsule shows **Checking** only when an eligible check starts. A skipped check has no review message. If Luna finishes first and finds no reason to wait, OpenHoot ends the check and ignores any later Astra suggestions. Otherwise, Astra review proceeds as usual, even if Luna is unavailable. Cancelling an in-flight request may leave work running at the provider and does not guarantee a refund.
+The bottom capsule shows **Checking…** only when an eligible check starts. A skipped check has no review message. If Luna finishes first and finds no reason to wait, OpenHoot ends the check and ignores any later Astra suggestions. Otherwise, Astra review proceeds as usual, even if Luna is unavailable. Cancelling an in-flight request may leave work running at the provider and does not guarantee a refund.
 
-The **Checking** capsule closes immediately when Luna ends the check early, Astra suggests no changes or OpenHoot filters out all suggestions. The draft stays as written and may still contain mistakes. You decide when to send it. If the review fails, **Review incomplete** appears. Suggestions open beside the editor and the capsule closes. You can start a new recording while a check is running. Review feedback stays off the island.
+The **Checking…** capsule closes immediately when Luna ends the check early, Astra suggests no changes or OpenHoot filters out all suggestions. The draft stays as written and may still contain mistakes. You decide when to send it. If the review fails, **Review incomplete** appears. Suggestions open beside the editor and the capsule closes. You can start a new recording while a check is running. Review feedback stays off the island.
 
 OpenHoot applies corrections automatically by default. A green outline briefly marks the original words. If the editor cannot locate a word reliably, the strip shades that original word instead. After about half a second, OpenHoot applies the changes together. The new words briefly turn green and the strip shows each original word next to its replacement. Click **Undo** within five seconds to restore the inserted draft, including any local polish. Scroll across a long strip to see all the changes.
 
@@ -203,7 +231,10 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 
 | Path | Contents |
 | --- | --- |
-| `openhoot-input/history.json` | Recent dictation text, subject to a 30-day retention period. |
+| `openhoot-input/history.json` | Recent dictation text, the words as spoken, speaking time and the receiving app, subject to a 30-day retention period. |
+| `openhoot-input/usage.json` | Words, dictations and speaking time by day, hour and app, without text. |
+| `openhoot-input/dictionary.json` | Your dictionary. |
+| `openhoot-input/recordings/` | Recordings of dictations, kept for seven days while **Keep recordings** is on. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |
 | `context/captures/` | Voice Assistant source transcripts for follow-ups. Earlier versions may also have left dictation files here. |
 | `tasks/` | Task workspaces and results, including older versions. |
@@ -233,6 +264,6 @@ The default combined limit is 512 MiB. `OPENHOOT_TRACE_MAX_BYTES` accepts a posi
 | Speech model verification failed | Open **Model settings → Advanced…**. Choose **Repair** if available, **Use** to recheck a local copy, or select another installed model. |
 | The shortcut does nothing | Check the selected model and microphone, then right-click the island and choose **Dictation**. Quit other copies using the same shortcut. |
 | The text did not appear | Check where the cursor was when dictation finished. If the words are still on the clipboard, click the field and press **⌘V**. Otherwise, check **History** for a copy. |
-| You see **Copied to clipboard** | Click an editable field and press **⌘V**. If this keeps happening in TextEdit, check **Accessibility** for the running copy of OpenHoot. |
+| You see **Copied** | Click an editable field and press **⌘V**. If this keeps happening in TextEdit, check **Accessibility** for the running copy of OpenHoot. |
 | Dictation sounds correct but a cleanup is missing | Check **Dictation language** and **Advanced… → Polish model** in [Dictation settings](#speech-models). Test with polish off to compare. |
 | The helper cannot start | Check that no other copy is using the same data directory or port. Keep the files in place. |

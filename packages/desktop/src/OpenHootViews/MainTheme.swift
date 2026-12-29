@@ -23,6 +23,8 @@ package enum MainTheme {
     package static let primaryButton = color(0x111214)
     package static let done = Color(red: 0.02, green: 0.44, blue: 0.26)
     package static let muted = color(0x5c6370)
+    /// Quieter than `muted`, for marks only: a chart's middle level, a field's clear button.
+    package static let faint = color(0x8b919c)
     package static let accent = color(0x4a679f)
     package static let accentSoft = color(0xedf1f7)
     package static let running = color(0x885000)
@@ -35,7 +37,7 @@ package enum MainTheme {
     package static let brandDeep = color(0x7f95bd)
     package static let stop = color(0xc92837)
     /// From the sides of a page to its content, on every page.
-    package static let pageInset: CGFloat = 38
+    package static let pageInset: CGFloat = 48
     package static let speakers = [
         color(0x4a679f), color(0x097054), color(0xa32b67), color(0x935014), color(0x116491),
     ]
@@ -170,6 +172,7 @@ package struct MainMenuPicker<Value: Hashable>: View {
     package let label: String
     package let options: [Option]
     @Binding package var selection: Value
+    /// The most it takes.
     package let width: CGFloat
 
     package init(
@@ -197,59 +200,45 @@ package struct MainMenuPicker<Value: Hashable>: View {
 struct MainMenuButton<Content: View>: View {
     let title: String
     var systemImage: String?
+    /// The most it takes; a longer title is cut at its end.
     var width: CGFloat = 200
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         Menu(content: content) {
-            HStack(spacing: 8) {
-                if let systemImage {
-                    Image(systemName: systemImage).accessibilityHidden(true)
+            UpToWidth(width: width - 28) {
+                HStack(spacing: 8) {
+                    if let systemImage {
+                        Image(systemName: systemImage).accessibilityHidden(true)
+                    }
+                    Text(title).lineLimit(1).truncationMode(.tail)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(MainTheme.muted)
                 }
-                Text(title)
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(MainTheme.muted)
             }
+            .padding(.trailing, -4)
         }
-        .menuStyle(.button).buttonStyle(MainMenuButtonStyle(width: width)).fixedSize()
+        .menuStyle(.button).buttonStyle(PageButtonStyle()).fixedSize()
     }
 }
 
-/// The closed popup: the size and border of a secondary `MainButtonStyle`, with the value in
-/// regular weight.
-private struct MainMenuButtonStyle: ButtonStyle {
+/// As wide as its content, up to a limit.
+private struct UpToWidth: Layout {
     let width: CGFloat
-    @Environment(\.isEnabled) private var enabled
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 12.5)).foregroundStyle(MainTheme.text)
-            .padding(.leading, 12).padding(.trailing, 10).frame(width: width, height: 30)
-            .background(MainTheme.panel, in: Capsule(style: .circular))
-            .overlay(Capsule(style: .circular).strokeBorder(MainTheme.strongLine))
-            .contentShape(Capsule(style: .circular))
-            .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(.init(width: min(width, proposal.width ?? width), height: proposal.height))
+            ?? .zero
     }
-}
 
-package struct MainNavigationStyle: ButtonStyle {
-    package let selected: Bool
-    @State private var hovering = false
-    package func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(
-                selected
-                    ? MainTheme.active
-                    : (hovering || configuration.isPressed ? MainTheme.hover : .clear),
-                in: RoundedRectangle(cornerRadius: 9)
-            )
-            .onHover { hovering = $0 }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
     }
 }
 
 package struct MainSwitchStyle: ToggleStyle {
     @Environment(\.isEnabled) private var enabled
+    @ReduceMotion private var reduceMotion
     package func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.isOn.toggle()
@@ -257,9 +246,9 @@ package struct MainSwitchStyle: ToggleStyle {
             Capsule().fill(configuration.isOn ? MainTheme.text : MainTheme.strongLine)
                 .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                     Circle().fill(.white).frame(width: 18, height: 18).padding(3)
-                        .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
                 }
                 .frame(width: 40, height: 24)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isOn)
         }.buttonStyle(.plain).opacity(enabled ? 1 : 0.45)
             // VoiceOver reads each switch's own label and state, as a standard toggle.
             .accessibilityRepresentation {

@@ -36,10 +36,10 @@ struct TaskModelSettingsView: View {
                 .id(snapshot.preferred)
                 .id(session)
             } else if snapshot?.storageErrorText() == nil {
-                Text(Self.summary(snapshot)).font(.callout).foregroundStyle(MainTheme.muted)
+                Text(Self.summary(snapshot)).font(.system(size: 14)).foregroundStyle(MainTheme.muted)
             }
             if let error = snapshot?.storageErrorText() {
-                Text(error).font(.callout).foregroundStyle(MainTheme.danger).textSelection(.enabled)
+                Text(error).font(.system(size: 13)).foregroundStyle(MainTheme.danger).textSelection(.enabled)
             }
         }
     }
@@ -71,7 +71,7 @@ private struct TaskModelPicker: View {
             if model.hasOverrides {
                 Button(L10n.text("恢复默认设置", "Restore defaults")) {
                     send(.executorSetModel(agent, model: nil))
-                }.buttonStyle(MainButtonStyle()).accessibilityIdentifier("taskModel.restore")
+                }.buttonStyle(PageButtonStyle()).accessibilityIdentifier("taskModel.restore")
             }
         }
         .task(id: refreshID) {

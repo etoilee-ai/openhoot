@@ -73,8 +73,8 @@ enum MarkdownText {
     private static let hairline = NSColor(MainTheme.line)
     private static let done = NSColor(MainTheme.done)
 
-    private static let size: CGFloat = 14
-    private static let lineSpacing: CGFloat = 6
+    private static let size: CGFloat = 15
+    private static let lineSpacing: CGFloat = 5
     private static let blockSpacing: CGFloat = 8
     private static let indent: CGFloat = 14
     private static let markWidth: CGFloat = 20

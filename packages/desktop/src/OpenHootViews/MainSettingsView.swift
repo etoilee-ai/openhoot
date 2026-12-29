@@ -1,25 +1,28 @@
 import OpenHootContracts
 import OpenHootDesktop
 import OpenHootInterface
-import OpenHootPageRendering
 import OpenHootPresentation
 import SwiftUI
 
-package struct MainSettingsView: View {
+/// Settings' main page, in parts: a name at the left and its rows at the right.
+struct MainSettingsView: View {
+    /// The part whose rows open the pages about models.
+    static let modelsID = "ai-models"
+
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @Environment(UsageSharing.self) private var usageSharing: UsageSharing?
-    package let model: ActivityOverlayModel
-    package let inputDevices: AudioInputDevices
-    package let hotkey: HotkeyMonitor
-    package let speechModels: TranscriptionModels
-    package let intentModels: IntentModels
-    package let openDebug: () -> Void
-    package let permissions: SystemPermissions
-    package let launchAtLogin: LaunchAtLoginModel
-    package let openPage: (SettingsPage) -> Void
+    let model: ActivityOverlayModel
+    let inputs: AudioInputSnapshot
+    let hotkey: HotkeyMonitor
+    let speechModels: TranscriptionModels
+    let intentModels: IntentModels
+    let openDebug: () -> Void
+    let permissions: SystemPermissions
+    let launchAtLogin: LaunchAtLoginModel
+    let openPage: (SettingsPage) -> Void
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
-    @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
+    @AppStorage(AppPreferences.keepRecordingsKey) private var keepRecordings = false
     @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading = true
     /// The chosen language; none follows the system, as before the person chooses (owner 2026-12-04).
     @AppStorage(AppPreferences.languageKey) private var chosenLanguage: String?
@@ -31,22 +34,24 @@ package struct MainSettingsView: View {
         chosenLanguage.flatMap(AppLanguage.init(rawValue:)) ?? AppPreferences.systemLanguage()
     }
 
-    package var body: some View {
-        VStack(alignment: .leading, spacing: 26) {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 36) {
             SettingsSection(L10n.text("采集", "Capture")) {
                 shortcut(.openHootInput)
                 SettingsDivider()
                 shortcut(.openHootTask)
                 SettingsDivider()
-                row(L10n.text("麦克风", "Microphone"), description: microphoneDescription) {
+                SettingsControlRow(L10n.text("麦克风", "Microphone"), description: microphoneDescription) {
                     MainMenuPicker(
                         L10n.text("麦克风", "Microphone"), options: microphoneOptions,
                         selection: $microphoneUID
                     ).disabled(captureBusy)
                 }
                 SettingsDivider()
+                SpeakingDisplaySetting()
+                SettingsDivider()
                 let systemAudioTitle = L10n.text("语音输入时录制系统音频", "Include system audio in dictation")
-                row(
+                SettingsControlRow(
                     systemAudioTitle,
                     description: L10n.text(
                         "系统音频转出文字时，麦克风标为 You，系统音频标为 Them。",
@@ -56,54 +61,56 @@ package struct MainSettingsView: View {
                         .labelsHidden().toggleStyle(MainSwitchStyle()).disabled(captureBusy)
                 }
                 SettingsDivider()
-                let liveTextTitle = L10n.text("显示实时文字", "Show live text")
-                let liveTextDescription = L10n.text(
-                    "即使光标在密码框中，胶囊也会显示实时文字。语音输入时如果录制系统音频，还可能显示其他应用中的语音。",
-                    "Drafts appear on screen even when the cursor is in a password field. "
-                        + "If you include system audio in dictation, drafts can also show speech from other apps.")
-                row(liveTextTitle, description: liveTextDescription) {
-                    Toggle(liveTextTitle, isOn: $capsuleLiveText)
-                        .labelsHidden().toggleStyle(MainSwitchStyle())
-                        .accessibilityHint(liveTextDescription)
-                }
-                SettingsDivider()
                 ProofreadingSetting(
                     enabled: Binding(get: { proofreading }, set: { AppPreferences.setProofreading($0) }),
                     connected: model.codexConnected,
                     supported: speechModels.supportsAstraReview && !dictationSystemAudio,
                     captureBusy: captureBusy)
+                SettingsDivider()
+                let keepTitle = L10n.text("保留录音", "Keep recordings")
+                let keepNote = L10n.text(
+                    "每段录音在这台 Mac 上存一份，留 7 天，可以在「语音记录」里回放。这一份不会上传。"
+                        + "密码框里的、录了系统音频的和超过 30 分钟的不留。关掉以后，已经留下的满 7 天才删除。",
+                    "Keep a copy of each recording on this Mac for 7 days, so you can play it back in History. "
+                        + "The copy is never uploaded. Nothing is kept from password fields, dictations with system "
+                        + "audio or recordings over 30 minutes. After you turn this off, copies already kept are "
+                        + "deleted when their 7 days end.")
+                SettingsControlRow(keepTitle, description: keepNote) {
+                    Toggle(keepTitle, isOn: $keepRecordings)
+                        .labelsHidden().toggleStyle(MainSwitchStyle())
+                        .accessibilityHint(keepNote).accessibilityIdentifier("dictation.keepRecordings")
+                }
             }
             SettingsSection(L10n.text("AI 模型", "AI models")) {
                 SettingsLinkRow(
                     SubscriptionSettingsView.title,
-                    description: SubscriptionSettingsView.summary(
+                    value: SubscriptionSettingsView.summary(
                         model.currentExecutors,
                         inUse: intentModels.agent ?? model.currentExecutors?.preferred)
                 ) { openPage(.subscription) }
                 SettingsDivider()
-                SettingsLinkRow(TranscriptionModelSettings.title, description: speechModels.dictationSummary) {
+                SettingsLinkRow(TranscriptionModelSettings.title, value: speechModels.dictationSummary) {
                     openPage(.transcription)
                 }
                 SettingsDivider()
-                SettingsLinkRow(L10n.text("意图识别", "Intent detection"), description: intentModels.summary) {
+                SettingsLinkRow(L10n.text("意图识别", "Intent detection"), value: intentModels.summary) {
                     openPage(.intentDetection)
                 }
                 SettingsDivider()
                 SettingsLinkRow(
                     L10n.text("任务执行", "Agent tasks"),
-                    description: TaskModelSettingsView.summary(model.currentExecutors)
+                    value: TaskModelSettingsView.summary(model.currentExecutors)
                 ) {
                     openPage(.taskExecution)
                 }
             }
-            // The permission rows themselves, on the card they draw.
-            VStack(alignment: .leading, spacing: 12) {
-                EnvironmentHeading(title: L10n.text("权限", "Permissions"))
+            .id(Self.modelsID)
+            SettingsSection(L10n.text("权限", "Permissions")) {
                 PermissionsSection(permissions: permissions, surface: "settings")
             }
             AppIconSettings()
             SettingsSection(L10n.text("通用", "General")) {
-                row(
+                SettingsControlRow(
                     L10n.text("语言", "Language"),
                     description: L10n.text(
                         "默认跟随系统，切换后立即更新应用界面",
@@ -121,7 +128,7 @@ package struct MainSettingsView: View {
                 }
                 SettingsDivider()
                 let loginTitle = L10n.text("开机自动启动", "Launch OpenHoot at login")
-                row(loginTitle, description: launchAtLogin.description) {
+                SettingsControlRow(loginTitle, description: launchAtLogin.description) {
                     Toggle(
                         loginTitle,
                         isOn: Binding(get: { launchAtLogin.on }, set: { launchAtLogin.set($0) })
@@ -138,32 +145,22 @@ package struct MainSettingsView: View {
                     AppUpdateRow(updates: updates).id("app-updates")
                     SettingsDivider()
                 }
-                DisclosureGroup {
-                    buildInformation.padding(.top, 10)
-                } label: {
-                    Text(L10n.text("构建信息", "Build information"))
-                        .font(.system(size: 14, weight: .semibold))
-                }
-                .padding(.horizontal, 20).padding(.vertical, 16)
+                SettingsDisclosureRow(title: L10n.text("构建信息", "Build information")) { buildInformation }
                 // Only builds made on this Mac open the core's diagnostics page (owner 2026-12-04).
                 if DesktopRuntime.localBuild {
                     SettingsDivider()
-                    row(
+                    SettingsControlRow(
                         L10n.text("调试页面", "Diagnostics page"),
                         description: L10n.text(
                             "在浏览器里打开本机 core 的调试页面，只在本地构建里显示",
                             "Opens the local core's diagnostics page in the browser; local builds only"
                         )
                     ) {
-                        Button(
-                            L10n.text("打开", "Open"), systemImage: "arrow.up.right.square",
-                            action: openDebug
-                        ).buttonStyle(MainButtonStyle())
+                        Button(L10n.text("打开", "Open"), action: openDebug).buttonStyle(PageButtonStyle())
                     }
                 }
             }
         }
-        .padding(.top, 2)
         // macOS keeps the login item: it may have changed in System Settings.
         .onAppear(perform: launchAtLogin.refresh)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -175,7 +172,7 @@ package struct MainSettingsView: View {
     private func shortcut(_ use: ShortcutPurpose) -> some View {
         let description = use.description(
             hotkey, recordingHere: hotkey.recordingPurpose == use)
-        return row(use.title, description: description.text, warning: description.warns) {
+        return SettingsControlRow(use.title, description: description.text, warning: description.warns) {
             CaptureShortcutButton(hotkey: hotkey, use: use)
         }
     }
@@ -202,11 +199,11 @@ package struct MainSettingsView: View {
                 buildField(
                     "系统 / 架构", "System / architecture",
                     "\(info.os?.rawValue ?? "—") / \(info.arch?.rawValue ?? "—")")
-            }.font(.system(size: 12.5)).textSelection(.enabled).frame(
-                maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.system(size: 13)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         } else {
             Text(L10n.text("构建信息不可用", "Build information unavailable"))
-                .font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
+                .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
         }
     }
 
@@ -215,10 +212,8 @@ package struct MainSettingsView: View {
         var options: [MainMenuPicker<String>.Option] = [
             .init("", L10n.text("跟随系统", "Follow system"))
         ]
-        options += inputDevices.snapshot.devices.map { .init($0.uid, $0.name) }
-        if !microphoneUID.isEmpty,
-            !inputDevices.snapshot.devices.contains(where: { $0.uid == microphoneUID })
-        {
+        options += inputs.devices.map { .init($0.uid, $0.name) }
+        if !microphoneUID.isEmpty, !inputs.devices.contains(where: { $0.uid == microphoneUID }) {
             options.append(
                 .init(
                     microphoneUID, L10n.text("所选设备未连接", "Selected device disconnected"),
@@ -229,7 +224,7 @@ package struct MainSettingsView: View {
 
     private var microphoneDescription: String {
         if captureBusy { return L10n.text("停止采集后可切换麦克风", "Stop capture to change the microphone") }
-        guard let device = try? inputDevices.snapshot.selectedDevice(uid: microphoneUID) else {
+        guard let device = try? inputs.selectedDevice(uid: microphoneUID) else {
             return microphoneUID.isEmpty
                 ? L10n.text("没有可用的系统默认输入设备", "No system default input is available")
                 : L10n.text("重新连接该设备，或选择其他麦克风", "Reconnect this device or select another microphone")
@@ -246,33 +241,10 @@ package struct MainSettingsView: View {
     private func buildField(_ chinese: String, _ english: String, _ value: String?) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text(L10n.text(chinese, english)).foregroundStyle(MainTheme.muted)
-                .frame(width: 120, alignment: .leading)
+                .frame(width: 160, alignment: .leading)
             Text(value ?? L10n.text("不可用", "Unavailable"))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func row<Control: View>(
-        _ title: String, description: String? = nil, warning: Bool = false,
-        @ViewBuilder control: () -> Control
-    ) -> some View {
-        SettingsControlRow(title, description: description, warning: warning, control: control)
-    }
-}
-
-struct SettingsBreadcrumb: View {
-    let title: String
-    let back: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button(SettingsPage.main.title, action: back).buttonStyle(.plain).foregroundStyle(MainTheme.muted)
-            Image(systemName: "chevron.forward").font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(MainTheme.muted).accessibilityHidden(true)
-            Text(title)
-        }
-        .font(.system(size: 13, weight: .medium))
-        .padding(.bottom, 8)
     }
 }
 
@@ -307,60 +279,5 @@ struct ProofreadingSetting: View {
                 .accessibilityHint(hint).accessibilityIdentifier("dictation.proofreading")
                 .disabled(!enabled && captureBusy)
         }
-    }
-}
-
-/// One group of settings: its name, then its rows on one card. The heading lines up with the page
-/// title and the card's edge, and the card fills the page's column (owner 2026-12-04).
-package struct SettingsSection<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: () -> Content
-
-    package init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
-        self.title = title
-        self.content = content
-    }
-
-    package var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            EnvironmentHeading(title: title)
-            VStack(spacing: 0) { content() }
-                .mainCard().clipShape(RoundedRectangle(cornerRadius: 14))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// Between two rows of a card: it starts where their text starts.
-package struct SettingsDivider: View {
-    package init() {}
-    package var body: some View { Divider().padding(.leading, 20) }
-}
-
-/// A row that opens its own page: the whole row is the button, marked by a chevron.
-package struct SettingsLinkRow: View {
-    let title: String
-    let description: String
-    let action: () -> Void
-    @State private var hovering = false
-
-    package init(_ title: String, description: String, action: @escaping () -> Void) {
-        self.title = title
-        self.description = description
-        self.action = action
-    }
-
-    package var body: some View {
-        Button(action: action) {
-            SettingsControlRow(title, description: description) {
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(MainTheme.muted)
-            }
-            .background(hovering ? MainTheme.hover : .clear)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityHint(L10n.text("打开\(title)", "Opens \(title)"))
     }
 }

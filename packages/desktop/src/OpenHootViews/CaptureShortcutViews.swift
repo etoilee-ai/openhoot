@@ -65,13 +65,14 @@ package struct CaptureShortcutButton: View {
     private var recordingHere: Bool { hotkey.recordingPurpose == use }
 
     package var body: some View {
-        HStack(spacing: 8) {
+        let keys = use.keys(hotkey)?.joined(separator: " ")
+        HStack(spacing: 16) {
             if !hotkey.recording,
                 hotkey.shortcuts[use] != CaptureShortcuts.standard[use]
                     || hotkey.problem(for: use) != nil
             {
                 Button(L10n.text("恢复默认", "Reset"), action: { hotkey.restoreStandard(for: use) })
-                    .buttonStyle(MainButtonStyle())
+                    .buttonStyle(PlainWordStyle())
             }
             Button {
                 if recordingHere {
@@ -80,34 +81,20 @@ package struct CaptureShortcutButton: View {
                     hotkey.beginRecording(for: use)
                 }
             } label: {
-                Text(
-                    recordingHere
-                        ? L10n.text("请按快捷键…", "Press a shortcut…")
-                        : use.keys(hotkey)?.joined(separator: " ") ?? L10n.text("未设置", "Not set")
-                )
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(
-                    recordingHere
-                        ? MainTheme.accent
-                        : use.keys(hotkey) == nil ? MainTheme.muted : MainTheme.text
-                )
-                .padding(.horizontal, 12).frame(minWidth: 120).frame(height: 30)
-                .background(
-                    recordingHere ? MainTheme.accentSoft : .clear,
-                    in: RoundedRectangle(cornerRadius: 8)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(
-                        recordingHere ? MainTheme.accent : MainTheme.strongLine)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 8))
+                Text(recordingHere ? L10n.text("请按快捷键…", "Press a shortcut…") : keys ?? L10n.text("未设置", "Not set"))
+                    .foregroundStyle(keys == nil && !recordingHere ? MainTheme.muted : MainTheme.text)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PageButtonStyle())
+            .overlay {
+                if recordingHere {
+                    Capsule(style: .circular).strokeBorder(MainTheme.text, lineWidth: 2).allowsHitTesting(false)
+                }
+            }
             .help(CaptureShortcutText.help(for: hotkey.shortcuts[use]))
             .accessibilityLabel(
-                L10n.text("\(use.title)快捷键：", "\(use.title) shortcut: ")
-                    + (use.keys(hotkey)?.joined(separator: " ") ?? L10n.text("未设置", "Not set")))
+                L10n.text("\(use.title)快捷键：", "\(use.title) shortcut: ") + (keys ?? L10n.text("未设置", "Not set")))
         }
+        .fixedSize()
         .onDisappear(perform: hotkey.cancelRecording)
     }
 }

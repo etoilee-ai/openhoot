@@ -1,6 +1,17 @@
 import Foundation
 import Observation
 
+/// The app a dictation went to, named as macOS named it at the time.
+package struct DictationApp: Codable, Equatable, Hashable, Sendable {
+    package let bundleID: String
+    package let name: String
+
+    package init(bundleID: String, name: String) {
+        self.bundleID = bundleID
+        self.name = name
+    }
+}
+
 /// Every dictation that was typed in or copied, kept on this Mac only for 30 days (owner
 /// 2026-12-02): 语音记录 lists it beside the spoken tasks, each
 /// with a copy button. The app excludes private dictation even if it was pasted.
@@ -15,11 +26,27 @@ package final class OpenHootInputHistory {
         package let text: String
         /// Epoch milliseconds, like task times.
         package let at: Double
+        /// The words as recognised, before polish, the dictionary and proofreading. Nil in records
+        /// saved by earlier versions, which kept only the text and the time.
+        package let spoken: String?
+        /// How long the person spoke.
+        package let seconds: Double?
+        /// The app the words went to.
+        package let app: DictationApp?
+        /// Voice Assistant wrote the text for the person, who said something else.
+        package let assistant: Bool?
 
-        package init(id: String, text: String, at: Double) {
+        package init(
+            id: String, text: String, at: Double, spoken: String? = nil, seconds: Double? = nil,
+            app: DictationApp? = nil, assistant: Bool? = nil
+        ) {
             self.id = id
             self.text = text
             self.at = at
+            self.spoken = spoken
+            self.seconds = seconds
+            self.app = app
+            self.assistant = assistant
         }
     }
 
@@ -49,11 +76,18 @@ package final class OpenHootInputHistory {
     }
 
     /// Keeps a dictation's text once; empty text is not kept.
-    package func record(_ text: String, id: String, at: Date = Date()) {
+    package func record(
+        _ text: String, id: String, at: Date = Date(), spoken: String? = nil, seconds: Double? = nil,
+        app: DictationApp? = nil, assistant: Bool? = nil
+    ) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !items.contains(where: { $0.id == id }) else { return }
         items = Self.recent(items, at: at)
-        items.append(Item(id: id, text: text, at: at.timeIntervalSince1970 * 1000))
+        items.append(
+            Item(
+                id: id, text: text, at: at.timeIntervalSince1970 * 1000,
+                spoken: spoken?.trimmingCharacters(in: .whitespacesAndNewlines), seconds: seconds, app: app,
+                assistant: assistant))
         persist()
     }
 
@@ -62,7 +96,18 @@ package final class OpenHootInputHistory {
         guard !text.isEmpty, let index = items.firstIndex(where: { $0.id == id }),
             items[index].text.utf16.elementsEqual(expected.utf16)
         else { return }
-        items[index] = Item(id: id, text: text, at: items[index].at)
+        let item = items[index]
+        items[index] = Item(
+            id: id, text: text, at: item.at, spoken: item.spoken, seconds: item.seconds, app: item.app,
+            assistant: item.assistant)
+        persist()
+    }
+
+    /// Delete one dictation at the person's request. Home and Insights keep its numbers, which
+    /// hold no words.
+    package func remove(id: String) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items.remove(at: index)
         persist()
     }
 

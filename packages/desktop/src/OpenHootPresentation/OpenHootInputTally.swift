@@ -60,15 +60,22 @@ package final class OpenHootInputTally {
 
     /// Chinese, Japanese and Korean count by character, other languages by word; punctuation and
     /// spaces do not count.
-    package static func count(_ text: String) -> Int {
-        var count = 0
+    nonisolated package static func count(_ text: String) -> Int {
+        let counts = counts(text)
+        return counts.characters + counts.words
+    }
+
+    /// The two parts of `count`, which people type at different speeds.
+    nonisolated package static func counts(_ text: String) -> (characters: Int, words: Int) {
+        var characters = 0
+        var words = 0
         var inWord = false
         for scalar in text.unicodeScalars {
             if ideographic(scalar) {
-                count += 1
+                characters += 1
                 inWord = false
             } else if CharacterSet.alphanumerics.contains(scalar) {
-                if !inWord { count += 1 }
+                if !inWord { words += 1 }
                 inWord = true
             } else if inWord, "'’-".unicodeScalars.contains(scalar) {
                 // "don't" and "e-mail" stay one word.
@@ -77,10 +84,10 @@ package final class OpenHootInputTally {
                 inWord = false
             }
         }
-        return count
+        return (characters, words)
     }
 
-    private static func ideographic(_ scalar: Unicode.Scalar) -> Bool {
+    nonisolated static func ideographic(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF,
             0x20000...0x3134F:

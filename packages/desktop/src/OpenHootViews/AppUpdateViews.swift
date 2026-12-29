@@ -40,65 +40,52 @@ struct AppUpdateRow: View {
                     ProgressView().controlSize(.small)
                 case .downloading(_, let progress):
                     Text(progress.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "…")
-                        .font(.system(size: 12.5, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(MainTheme.accent).padding(.horizontal, 10).frame(height: 26)
-                        .background(MainTheme.accentSoft, in: Capsule())
+                        .font(.system(size: 14)).monospacedDigit().foregroundStyle(MainTheme.muted)
                 case .ready:
                     Button(L10n.text("立即重启", "Restart Now")) { updates.restart() }
-                        .buttonStyle(MainButtonStyle(primary: true))
+                        .buttonStyle(PageButtonStyle(primary: true))
                         .accessibilityIdentifier("update-restart")
                 case .idle, .latest, .offered, .failed:
                     Button(L10n.text("检查更新", "Check for Updates")) { updates.check() }
-                        .buttonStyle(MainButtonStyle())
+                        .buttonStyle(PageButtonStyle())
                         .accessibilityIdentifier("update-check")
                 }
             }
             if case .downloading(_, let progress) = updates.phase {
                 ProgressView(value: progress).progressViewStyle(.linear).tint(MainTheme.text)
-                    .padding(.horizontal, 20).padding(.bottom, 14)
+                    .padding(.bottom, 14)
             }
         }
     }
 }
 
+/// The bar at the foot of the window while a downloaded version waits for a restart.
 struct AppUpdateCard: View {
     let updates: AppUpdates
-    @State private var hovering = false
 
     var body: some View {
         if updates.showCard, let version = updates.readyVersion {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .top, spacing: 4) {
-                    Text(L10n.text("新版本已准备好", "A new version is ready"))
-                        .font(.system(size: 13, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 0) {
+                PageRule()
+                HStack(spacing: 16) {
+                    Image(systemName: "arrow.down.circle").font(.system(size: 14)).accessibilityHidden(true)
+                    Text(
+                        L10n.text(
+                            "新版本已准备好。重启 OpenHoot 后用上 \(version)。",
+                            "A new version is ready. Restart OpenHoot to use \(version).")
+                    )
+                    .font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
-                    let later = L10n.text("稍后再说", "Later")
-                    Button {
-                        updates.dismiss()
-                    } label: {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                            .frame(width: 20, height: 20).contentShape(Rectangle())
-                            .background(hovering ? MainTheme.active : .clear, in: Circle())
-                    }
-                    .buttonStyle(.plain).foregroundStyle(hovering ? MainTheme.text : MainTheme.muted)
-                    .onHover { hovering = $0 }.accessibilityLabel(later).help(later)
-                    .accessibilityIdentifier("update-later")
+                    Button(L10n.text("稍后再说", "Later")) { updates.dismiss() }
+                        .buttonStyle(PlainWordStyle()).fixedSize()
+                        .accessibilityIdentifier("update-later")
+                    Button(L10n.text("重启以完成更新", "Restart to Update")) { updates.restart() }
+                        .buttonStyle(PageButtonStyle(primary: true, small: true)).fixedSize()
+                        .accessibilityIdentifier("update-restart-card")
                 }
-                Text(L10n.text("重启 OpenHoot 后用上 \(version)。", "Restart OpenHoot to use \(version)."))
-                    .font(.system(size: 12)).foregroundStyle(MainTheme.muted)
-                    .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-                Button {
-                    updates.restart()
-                } label: {
-                    Text(L10n.text("重启以完成更新", "Restart to Update")).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(MainButtonStyle(primary: true))
-                .accessibilityIdentifier("update-restart-card")
+                .padding(.horizontal, MainTheme.pageInset).frame(height: 51)
             }
-            .padding(12).background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(MainTheme.line))
-            .padding(.bottom, 8)
+            .background(MainTheme.panel)
         }
     }
 }

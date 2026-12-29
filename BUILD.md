@@ -92,7 +92,7 @@ The reset preserves partial downloads. If any remain, finish setup and open **Se
 
 - macOS forgets privacy decisions and app preferences for `ai.adastralab.openhoot.dev`, including shortcuts, onboarding progress and usage totals. The Dev app removes its previous **Launch OpenHoot at login** registration. The first launch after the reset registers it again by default.
 - Under `~/.openhoot-dev/` and its per-build data directories, OpenHoot clears model selections, dictation settings, the download resume marker and saved agent choices. It moves each active `.env` into a private `.before-onboarding.*` directory next to it and prints the backup path.
-- Downloaded models, history, tasks, external agent logins and signing keys stay in place. The installed app and older apps keep their own settings and permissions.
+- Downloaded models, history, daily numbers, the dictionary, recordings, tasks, external agent logins and signing keys stay in place. The installed app and older apps keep their own settings and permissions.
 
 The command stops if it finds another running Dev copy, a linked settings path or a custom home or port override. For an inspection that leaves permission decisions intact and disables the microphone, see [manual checks](docs/guides/validation.md#manual-checks).
 

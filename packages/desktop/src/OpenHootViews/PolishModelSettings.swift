@@ -15,7 +15,7 @@ struct PolishModelSettings: View {
                 SettingsDivider()
                 SettingsControlRow(L10n.text("润色提示词", "Polish instructions"), description: model.variantName) {
                     Button(L10n.text("编辑提示词", "Edit instructions")) { editingPrompt = model }
-                        .buttonStyle(MainButtonStyle())
+                        .buttonStyle(PageButtonStyle())
                         .accessibilityIdentifier("polish.editInstructions")
                 }
             }
@@ -32,7 +32,7 @@ struct PolishModelSettings: View {
                         }
                     }
                 }.menuStyle(.borderlessButton).fixedSize().disabled(models.busyID != nil)
-                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 20).padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.bottom, 14)
             }
         }
         .sheet(item: $editingPrompt) { model in PolishPromptEditor(models: models, model: model) }

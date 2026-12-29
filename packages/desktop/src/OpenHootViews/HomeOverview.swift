@@ -4,25 +4,18 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
+/// Home below the capture stage: what still needs setting up, then the words dictated, a chart of
+/// the days and the latest things said.
 struct HomeOverview: View {
     let hotkey: HotkeyMonitor
-    let tally: OpenHootInputTally
-    let openHootTasks: Int
+    let model: ActivityOverlayModel
+    let records: DictationStores
 
     /// The speech model, the permissions and the optional AI subscription; nil until the permissions were
     /// read once, so nothing shows as missing for a moment at launch.
     let setup: HomeSetup?
     let state: MainWindowState
     let act: (HomeSetup.Action) -> Void
-
-    /// In a narrow window a shortcut's description stands under its title instead of beside it.
-    @State private var narrow = false
-
-    /// The card and its shortcut hints share one visibility decision with the idle stage.
-    private var shownSetup: HomeSetup? {
-        guard let setup else { return nil }
-        return Self.showsCard(setup, state: state) ? setup : nil
-    }
 
     static func needsPerson(_ setup: HomeSetup) -> Bool { !setup.complete && !setup.onlyChecking }
 
@@ -32,243 +25,250 @@ struct HomeOverview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let setup = shownSetup {
+            if let setup, Self.showsCard(setup, state: state) {
                 HomeSetupCard(
                     setup: setup, gesture: hotkey.openHootTaskGesture.text, act: act,
                     dismiss: state.dismissSetupCompletion
                 )
+                .padding(.top, 6)
             }
-            HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
-                .padding(.top, shownSetup == nil ? 6 : 22).padding(.bottom, 22)
-            Rectangle().fill(MainTheme.text).frame(height: 1).accessibilityHidden(true)
-            HomeShortcutRow(
-                hotkey: hotkey, use: .openHootInput, stacked: narrow,
-                unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
-            HomeShortcutRow(
-                hotkey: hotkey, use: .openHootTask, stacked: narrow,
-                unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil,
-                needs: setup?.assistantNeeds, act: act)
-        }
-        .onGeometryChange(for: Bool.self) {
-            $0.size.width < 640
-        } action: {
-            narrow = $0
+            ForEach(ShortcutPurpose.allCases, id: \.self) { use in
+                if HomeShortcutProblem.shows(hotkey, for: use) { HomeShortcutProblem(hotkey: hotkey, use: use) }
+            }
+            HomeFigures(
+                hotkey: hotkey, model: model, records: records, state: state,
+                waits: setup.map { Self.needsPerson($0) && $0.inputUnset } == true)
         }
         .onChange(of: setup.map(Self.needsPerson) == true, initial: true) { _, needs in
             if needs { state.noteSetupRequirement() }
         }
-        .onDisappear(perform: hotkey.cancelRecording)
     }
 }
 
-/// Dictated words and estimated time saved on this Mac.
-struct HomeStats: View {
-    let words: Int
-    let openHootTasks: Int
-    let savedMinutes: Int
+/// Holds only what it observes, so the words of a capture under way do not count everything again.
+private struct HomeFigures: View {
+    let hotkey: HotkeyMonitor
+    let model: ActivityOverlayModel
+    let records: DictationStores
+    let state: MainWindowState
+    let waits: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 24) {
-            cell(L10n.text("语音输入", "Dictation"), [(words.formatted(), L10n.text("字", "words"))])
-            cell(
-                ShortcutPurpose.openHootTask.title,
-                [("\(openHootTasks)", L10n.text("次", openHootTasks == 1 ? "request" : "requests"))])
-            cell(L10n.text("节省时间", "Time saved"), Self.saved(savedMinutes), info: Self.savedNote)
+        // The days move on at midnight, also while the window stays open.
+        TimelineView(.everyMinute) { context in
+            HomeNumbers(
+                hotkey: hotkey, model: model, records: records, state: state, waits: waits, now: context.date)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(L10n.text("使用统计", "Usage"))
+    }
+}
+
+struct HomeNumbers: View {
+    let hotkey: HotkeyMonitor
+    let model: ActivityOverlayModel
+    let records: DictationStores
+    let state: MainWindowState
+    /// Dictation cannot start before the card above is done.
+    var waits = false
+    let now: Date
+
+    var body: some View {
+        let spoken = OpenHootHistory.entries(model.allTasks)
+        let summary = HomeSummary(usage: records.usage, spoken: spoken, days: state.usageDays, now: now)
+        let rows = HomeRecentRow.latest(spoken: spoken, inputs: records.history.items, now: now)
+        let shortcut = HomeShortcut(hotkey)
+        let unused = records.tally.words == 0 && records.usage.firstDay == nil && rows.isEmpty
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .bottom, spacing: 24) {
+                TightText(
+                    unused ? shortcut?.headline ?? summary.headline : summary.headline, size: 92, tracking: -4,
+                    tabular: false
+                )
+                .lineLimit(1).minimumScaleFactor(0.4).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).frame(height: 100)
+                .accessibilityAddTraits(.isHeader)
+                beside(summary)
+            }
+            .padding(.top, 16)
+            HomeChart(points: records.usage.days(30, now: now), range: state.usageDays, now: now)
+                .padding(.top, 26)
+            HomeRecent(rows: rows, hint: hint(shortcut), open: state.revealRecord)
+                .padding(.top, 24)
+        }
+    }
+
+    private func hint(_ shortcut: HomeShortcut?) -> String {
+        (waits ? L10n.text("先在上面完成设置。", "Finish setting up above first. ") : "")
+            + (shortcut?.firstUse ?? HomeSetup.dictationHint)
+    }
+
+    /// The range and what the days in it come to. The height stays, so the tabs do not move with
+    /// the number of lines.
+    private func beside(_ summary: HomeSummary) -> some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            WordTabs(
+                L10n.text("时间范围", "Range"),
+                options: MainWindowState.usageDays.map { ($0, L10n.text("\($0) 天", "\($0) days")) },
+                selection: state.usageDays
+            ) { state.usageDays = $0 }
+            .help(HomeSummary.countedNote(total: records.tally.words))
+            VStack(alignment: .trailing, spacing: 0) {
+                ForEach(summary.lines, id: \.self) { Text($0).frame(height: 20) }
+            }
+            .font(.system(size: 14)).monospacedDigit().foregroundStyle(MainTheme.muted)
+            .help(HomeSummary.savedNote)
+        }
+        .fixedSize().frame(minHeight: 96, alignment: .top)
+    }
+}
+
+/// What Home says about the last days: the words in large type and up to three lines beside them.
+struct HomeSummary: Equatable {
+    let headline: String
+    let lines: [String]
+
+    @MainActor init(
+        usage: DictationUsage, spoken: [OpenHootHistory.Entry], days: Int, now: Date,
+        calendar: Calendar = DictationUsage.calendar
+    ) {
+        let total = usage.total(days, now: now)
+        let start = usage.days(days, now: now).first?.date ?? now
+        let tasks = spoken.count { $0.at >= start.timeIntervalSince1970 * 1000 }
+        headline = PageText.words(total.words)
+        let anything = usage.firstDay != nil || !spoken.isEmpty
+        lines = [
+            Self.counted(dictations: total.dictations, tasks: tasks, ever: anything),
+            Self.saved(
+                total.savedMinutes, since: usage.partlyKept(days, now: now), now: now, calendar: calendar),
+            usage.change(days, now: now).map { Self.change($0, days: days) },
+        ].compactMap(\.self)
+    }
+
+    static func counted(dictations: Int, tasks: Int, ever: Bool = true) -> String {
+        let asked = L10n.text(
+            "\(PageText.number(tasks)) 个任务", tasks == 1 ? "1 task" : "\(PageText.number(tasks)) tasks")
+        let spoken = PageText.dictations(dictations)
+        switch (dictations > 0, tasks > 0) {
+        case (true, true): return L10n.text("共 \(spoken)、\(asked)", "in \(spoken) and \(asked)")
+        case (true, false): return L10n.text("共 \(spoken)", "in \(spoken)")
+        case (false, true): return asked
+        case (false, false):
+            return ever
+                ? L10n.text("没有语音输入", "Nothing dictated") : L10n.text("还没有语音输入", "Nothing dictated yet")
+        }
+    }
+
+    /// Whole hours from the first one on: it is an estimate. `since` is the day speaking time began to
+    /// be kept, when that is later than the first of these days.
+    static func saved(_ minutes: Int?, since: Date?, now: Date, calendar: Calendar) -> String? {
+        guard let minutes, minutes > 0 else { return nil }
+        let hours = Int((Double(minutes) / 60).rounded())
+        let time =
+            minutes < 60
+            ? L10n.text("\(minutes) 分钟", "\(minutes) min") : L10n.text("\(hours) 小时", "\(hours) hr")
+        guard let since else { return L10n.text("比打字省了约 \(time)", "about \(time) saved over typing") }
+        let day = PageText.day(since, now: now, calendar: calendar)
+        return L10n.text("\(day)以来比打字省了约 \(time)", "about \(time) saved over typing since \(day)")
+    }
+
+    static func change(_ percent: Int, days: Int) -> String {
+        let change = percent > 0 ? "+\(percent)%" : "\(percent)%"
+        return L10n.text("比前 \(days) 天 \(change)", "\(change) vs previous \(days) days")
+    }
+
+    static func countedNote(total: Int) -> String {
+        L10n.text(
+            "只数已经完成的语音输入。装上 OpenHoot 以来一共 \(PageText.words(total))。",
+            "Counts finished dictations. \(PageText.words(total)) since you installed OpenHoot.")
     }
 
     static var savedNote: String {
-        L10n.text(
-            "按打字每分钟 \(Int(OpenHootInputTally.typingPerMinute)) 字估算，已减去说话的时间",
-            "Estimated against typing \(Int(OpenHootInputTally.typingPerMinute)) words a minute, "
-                + "less the time spent speaking")
-    }
-
-    /// Minutes, or hours and minutes from an hour on, each a number and its unit.
-    static func saved(_ minutes: Int) -> [(String, String)] {
-        guard minutes >= 60 else { return [("\(minutes)", L10n.text("分钟", "min"))] }
-        let hours = [("\(minutes / 60)", L10n.text("小时", "h"))]
-        return minutes % 60 == 0 ? hours : hours + [("\(minutes % 60)", L10n.text("分", "min"))]
-    }
-
-    private func cell(_ title: String, _ parts: [(String, String)], info: String? = nil)
-        -> some View
-    {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Text(title)
-                if let info {
-                    Image(systemName: "info.circle").font(.system(size: 11.5)).help(info)
-                        .accessibilityLabel(info)
-                }
-            }
-            .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                ForEach(parts.indices, id: \.self) { index in
-                    Text(parts[index].0).font(.system(size: 26, weight: .semibold)).tracking(-0.6)
-                        .foregroundStyle(MainTheme.text).monospacedDigit()
-                    if !parts[index].1.isEmpty {
-                        Text(parts[index].1).font(.system(size: 13))
-                            .foregroundStyle(MainTheme.muted)
-                            .padding(.trailing, index < parts.count - 1 ? 4 : 0)
-                    }
-                }
-            }
-            .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        let (words, characters) = (Int(DictationUsage.typedWords), Int(DictationUsage.typedCharacters))
+        return L10n.text(
+            "按每分钟打 \(characters) 个汉字或 \(words) 个英文单词估算，已减去说话的时间。",
+            "Compared with typing \(words) words or \(characters) Chinese characters a minute, less the time you spent speaking."
+        )
     }
 }
 
-/// One use of the shortcut on a line of its own: what it does, and its keys, which record a new
-/// shortcut when clicked, with "Reset" once it differs from the standard one.
-struct HomeShortcutRow: View {
+/// The dictation shortcut in Home's sentences. Nil while it cannot be used.
+struct HomeShortcut {
+    private let key: String
+    private let tap: (chinese: String, english: String)
+    private let double: Bool
+
+    @MainActor init?(_ hotkey: HotkeyMonitor) {
+        guard hotkey.problem(for: .openHootInput) == nil else { return nil }
+        let shortcut = hotkey.shortcuts[.openHootInput]
+        key = Self.short(hotkey.title(for: .openHootInput).text)
+        double = shortcut.isDoubleTap
+        if case .modifierTap = shortcut.physical {
+            tap = ("短按", "tap")
+        } else {
+            tap = ("按一下", "press")
+        }
+    }
+
+    /// `Right ⌥`: a modifier's symbol says enough in a sentence.
+    static func short(_ title: String) -> String {
+        let words = title.split(separator: " ")
+        guard words.count > 1, let last = words.last, ["Control", "Option", "Shift", "Command"].contains(last)
+        else { return title }
+        return words.dropLast().joined(separator: " ")
+    }
+
+    /// Chinese sets a key that does not begin or end in Chinese apart from the words beside it.
+    private var before: String { key.unicodeScalars.first?.properties.isIdeographic == true ? "" : " " }
+    private var after: String { key.unicodeScalars.last?.properties.isIdeographic == true ? "" : " " }
+
+    var headline: String {
+        double
+            ? L10n.text("双击\(before)\(key)", "Double-tap \(key)") : L10n.text("按\(before)\(key)", "Press \(key)")
+    }
+
+    var anywhere: String {
+        double
+            ? L10n.text("在任意 App 里语音输入，双击\(before)\(key)。", "To dictate in any app, double-tap \(key).")
+            : L10n.text(
+                "在任意 App 里语音输入，\(tap.chinese)或按住\(before)\(key)。",
+                "To dictate in any app, \(tap.english) or hold \(key).")
+    }
+
+    var firstUse: String {
+        let start = double ? ("双击", "double-tap") : tap
+        return L10n.text(
+            "把光标放在能打字的地方，\(start.0)\(before)\(key)\(after)开始说话，再按一下结束。",
+            "Put the cursor anywhere you can type, then \(start.1) \(key) to start and \(tap.english) it again to finish."
+        )
+    }
+}
+
+/// A shortcut that cannot be used, with the ways to put it right. Settings changes shortcuts that work.
+private struct HomeShortcutProblem: View {
     let hotkey: HotkeyMonitor
     let use: ShortcutPurpose
-    let stacked: Bool
-    /// Setup this use needs is not finished: a hint in place of the description, nothing more
-    /// (docs/design/desktop/onboarding.md).
-    var unset = false
-    /// The AI subscription this use waits for: its status and button stand in place of the
-    /// description and the keys, which would do nothing yet.
-    var needs: HomeSetup.Item?
-    var act: (HomeSetup.Action) -> Void = { _ in }
-    @State private var hovered = false
 
-    private var recordingHere: Bool { hotkey.recordingPurpose == use }
-
-    private var keys: [String]? { use.keys(hotkey) }
-    private var title: String { use.title }
-    private var description: (text: String, warns: Bool) {
-        use.description(hotkey, recordingHere: recordingHere)
-    }
-    private var resettable: Bool {
-        !hotkey.recording
-            && (hotkey.shortcuts[use] != CaptureShortcuts.standard[use] || hotkey.problem(for: use) != nil)
+    static func shows(_ hotkey: HotkeyMonitor, for use: ShortcutPurpose) -> Bool {
+        hotkey.recordingPurpose == use || hotkey.notice(for: use) != nil || hotkey.problem(for: use) != nil
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            if stacked {
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
-                    name
-                    note
+                    Text(L10n.text("\(use.title)快捷键", "\(use.title) shortcut"))
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(CaptureShortcutText.description(hotkey, for: use)).font(.system(size: 13)).lineSpacing(3)
+                        .foregroundStyle(
+                            CaptureShortcutText.warns(hotkey, for: use) ? MainTheme.danger : MainTheme.muted
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            } else {
-                HStack(spacing: 0) {
-                    name.frame(width: 150, alignment: .leading)
-                    note
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                CaptureShortcutButton(hotkey: hotkey, use: use).fixedSize()
             }
-            Spacer(minLength: 0)
-            if !stacked && !recordingHere && needs == nil {
-                Text(L10n.text("点击修改", "Click to change"))
-                    .font(.system(size: 12)).foregroundStyle(MainTheme.muted).lineLimit(1).fixedSize()
-                    .opacity(hovered ? 1 : 0).accessibilityHidden(true)
-            }
-            if resettable && needs == nil {
-                Button(L10n.text("恢复默认", "Reset"), action: { hotkey.restoreStandard(for: use) })
-                    .buttonStyle(.plain).font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
-                    .fixedSize()
-            }
-            if let action = needs?.action, let label = needs?.actionTitle {
-                Button(label) { act(action) }
-                    .buttonStyle(CapturePillStyle(height: 36, inset: 18)).fixedSize()
-                    .accessibilityLabel("\(title) · \(label)")
-                    .accessibilityIdentifier("home.setup.subscription")
-            } else {
-                binding.onDisappear {
-                    if recordingHere { hotkey.cancelRecording() }
-                }
-            }
+            .padding(.vertical, 12)
+            Hairline()
         }
-        .padding(.vertical, 10).frame(minHeight: 68)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
-        }
-    }
-
-    private var name: some View {
-        Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-    }
-
-    @ViewBuilder private var note: some View {
-        if let needs {
-            Text(needs.status).font(.system(size: 13)).lineSpacing(3)
-                .foregroundStyle(needs.mark == .problem ? MainTheme.danger : MainTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-        } else if unset && !recordingHere && !description.warns {
-            SetupHintTag()
-        } else {
-            Text(description.text).font(.system(size: 13)).lineSpacing(3)
-                .foregroundStyle(description.warns ? MainTheme.danger : MainTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var binding: some View {
-        Button {
-            if recordingHere {
-                hotkey.cancelRecording()
-            } else {
-                hotkey.beginRecording(for: use)
-            }
-        } label: {
-            HStack(spacing: 8) {
-                if recordingHere {
-                    cap(L10n.text("请按快捷键…", "Press a shortcut…"))
-                } else if let keys {
-                    ForEach(keys.indices, id: \.self) { cap(keys[$0]) }
-                } else {
-                    cap(L10n.text("未设置", "Not set"))
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).fixedSize()
-        .onHover { hovered = $0 }
-        .help(
-            recordingHere
-                ? L10n.text("再点一下取消", "Click again to cancel")
-                : CaptureShortcutText.help(for: hotkey.shortcuts[use])
-        )
-        .accessibilityLabel(
-            L10n.text("\(title)快捷键：", "\(title) shortcut: ")
-                + (keys?.joined(separator: " ") ?? L10n.text("未设置", "Not set"))
-        )
-        .accessibilityHint(L10n.text("点击后按下新的快捷键", "Click, then press a new shortcut"))
-    }
-
-    private func cap(_ text: String) -> some View {
-        Text(text).font(.system(size: 14, weight: .medium)).lineLimit(1)
-            .foregroundStyle(recordingHere ? MainTheme.accent : keys == nil ? MainTheme.muted : MainTheme.text)
-            .padding(.horizontal, 13).frame(height: 36)
-            .background(
-                recordingHere ? MainTheme.accentSoft : hovered ? MainTheme.side : MainTheme.panel,
-                in: RoundedRectangle(cornerRadius: 9)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9).strokeBorder(
-                    recordingHere ? MainTheme.accent : MainTheme.strongLine))
-    }
-}
-
-/// 「未完成设置」 in a shortcut's line: a hint, not an error.
-struct SetupHintTag: View {
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "info.circle").accessibilityHidden(true)
-            Text(L10n.text("未完成设置", "Setup unfinished"))
-        }
-        .font(.system(size: 13, weight: .medium)).foregroundStyle(MainTheme.running)
-        .help(
-            L10n.text(
-                "在上面的「完成设置」里接着设置", "Finish it in Finish setting up above")
-        )
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }

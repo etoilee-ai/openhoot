@@ -127,11 +127,11 @@ struct MainWindowPlacementTests {
     }
 
     @Test func windowNeverGetsSmallerThanItsContentNeeds() {
-        #expect(MainWindowPlacement.allowed(CGSize(width: 435, height: 278)) == CGSize(width: 800, height: 560))
-        #expect(MainWindowPlacement.allowed(CGSize(width: 900, height: 300)) == CGSize(width: 900, height: 560))
+        #expect(MainWindowPlacement.allowed(CGSize(width: 435, height: 278)) == CGSize(width: 880, height: 600))
+        #expect(MainWindowPlacement.allowed(CGSize(width: 900, height: 300)) == CGSize(width: 900, height: 600))
         #expect(MainWindowPlacement.allowed(CGSize(width: 1040, height: 720)) == CGSize(width: 1040, height: 720))
         let saved = MainWindowPlacement.enlarged(CGRect(x: 100, y: 500, width: 435, height: 278))
-        #expect(saved == CGRect(x: 100, y: 218, width: 800, height: 560))
+        #expect(saved == CGRect(x: 100, y: 178, width: 880, height: 600))
     }
 
     @Test func centersFirstWindowOnVerticallyArrangedDisplay() {

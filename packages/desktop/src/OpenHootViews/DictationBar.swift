@@ -5,51 +5,86 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// The capsule's window: bottom centre of the screen with the pointer, above the Dock. It never
-/// takes focus or a click, so the field being typed into keeps them.
-/// The capsule grows within a fixed transparent canvas, keeping its centre and shadow on screen.
+/// The window for what shows while speaking: at the bottom centre of the screen with the keyboard,
+/// above the Dock. It never takes focus, so the field being typed into keeps it, and it lets clicks
+/// through except on the shape while that has buttons. The window keeps its size; the shape in it
+/// changes, so nothing around the shape moves.
 @MainActor
 package final class DictationBarController {
-    /// The capsule with only a waveform, a spinner or an icon in it.
-    package static let size = CGSize(width: 92, height: 36)
-    static let maximumWidth: CGFloat = 300
-    /// Room around the capsule for its caption and its shadow.
-    private static let canvas = CGSize(width: maximumWidth + 32, height: 64)
-    /// Space between the bar and the Dock or the bottom of the screen.
-    private static let margin: CGFloat = 18
+    package struct Actions {
+        package var cancel, done, undo, useAsSpoken: @MainActor () -> Void
+        /// True once the words are on the clipboard.
+        package var copyAsSpoken: @MainActor () -> Bool
+
+        package init(
+            cancel: @escaping @MainActor () -> Void = {}, done: @escaping @MainActor () -> Void = {},
+            undo: @escaping @MainActor () -> Void = {}, useAsSpoken: @escaping @MainActor () -> Void = {},
+            copyAsSpoken: @escaping @MainActor () -> Bool = { false }
+        ) {
+            self.cancel = cancel
+            self.done = done
+            self.undo = undo
+            self.useAsSpoken = useAsSpoken
+            self.copyAsSpoken = copyAsSpoken
+        }
+    }
+
+    static let canvas = CGSize(width: 640, height: 420)
+    /// Below the shape, for its shadow.
+    static let floor: CGFloat = 40
+    /// Between the shape and the Dock or the bottom of the screen.
+    private static let margin: CGFloat = 16
 
     private let model: DictationModel
+    private let stage = DictationBarStage()
     private let panel: NSPanel
+    private let cursor: DictationCursorWindow
+    private var placed: String?
+    private var closing: Task<Void, Never>?
+    private var pointerTimer: Timer?
+    private var pointerMonitors: [Any] = []
 
-    package init(model: DictationModel, meter: LevelMeter) {
+    package init(
+        model: DictationModel, meter: LevelMeter, actions: Actions = .init(), forceReduceMotion: Bool = false
+    ) {
         self.model = model
-        panel = NSPanel(
-            contentRect: CGRect(origin: .zero, size: Self.canvas),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        // The window would keep the shadow of the capsule's first width; the capsule draws its own.
-        panel.hasShadow = false
-        panel.level = .statusBar
-        panel.collectionBehavior = [
-            .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
-        ]
-        panel.hidesOnDeactivate = false
-        panel.canHide = false
-        panel.isReleasedWhenClosed = false
-        panel.becomesKeyOnlyIfNeeded = true
-        // The capsule only reports status. Approval stays beside the editor.
-        panel.ignoresMouseEvents = true
-        let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter))
+        panel = Self.overlay(size: Self.canvas)
+        cursor = DictationCursorWindow(model: model, stage: stage, bar: panel, forceReduceMotion: forceReduceMotion)
+        stage.open = false
+        let host = FirstClickHostingView(
+            rootView: DictationBarView(model: model, meter: meter, stage: stage, actions: actions)
+                .environment(\.forceReduceMotion, forceReduceMotion))
         host.sizingOptions = []
         panel.contentView = host
         follow()
     }
 
-    /// Shows and hides the window with the bar.
+    /// A transparent window over every app and Space. It has no `.stationary`: with it the window
+    /// can be missing from another app's full-screen Space.
+    static func overlay(size: CGSize) -> NSPanel {
+        let panel = DictationReviewPanel(
+            contentRect: CGRect(origin: .zero, size: size),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        // The shapes draw their own; the window would keep the shadow of the first one.
+        panel.hasShadow = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
+        panel.isReleasedWhenClosed = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.animationBehavior = .none
+        // OpenHoot is hardly ever the app in front while someone dictates.
+        panel.allowsToolTipsWhenApplicationIsInactive = true
+        panel.ignoresMouseEvents = true
+        return panel
+    }
+
     private func follow() {
         withObservationTracking {
-            _ = model.visible
+            _ = (model.phase, model.startedAt)
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.update()
@@ -59,153 +94,348 @@ package final class DictationBarController {
     }
 
     private func update() {
-        guard model.visible else {
-            panel.orderOut(nil)
-            return
-        }
-        guard !panel.isVisible else { return }
-        let pointer = NSEvent.mouseLocation
-        let screen =
-            NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
-            ?? NSScreen.screens.first
-        guard let area = screen?.visibleFrame else { return }
-        // The capsule sits centred in the canvas, so its bottom stays `margin` above the Dock.
-        panel.setFrame(
-            CGRect(
-                x: area.midX - Self.canvas.width / 2,
-                y: area.minY + Self.margin - (Self.canvas.height - Self.size.height) / 2,
-                width: Self.canvas.width, height: Self.canvas.height), display: true)
+        cursor.update()
+        guard model.visible else { return leave() }
+        closing?.cancel()
+        closing = nil
+        // The person may have gone to another display since the last recording.
+        if !stage.open || placed != model.id { place() }
+        guard !stage.open else { return }
         panel.orderFrontRegardless()
+        stage.open = true
+        watchPointer()
+        stayOnScreen()
+    }
+
+    private func place() {
+        placed = model.id
+        // The main screen is the one with the keyboard, not the first one.
+        guard let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        panel.setFrame(Self.frame(in: area), display: true)
+    }
+
+    static func frame(in area: CGRect) -> CGRect {
+        CGRect(
+            x: (area.midX - canvas.width / 2).rounded(), y: area.minY + margin - floor, width: canvas.width,
+            height: canvas.height)
+    }
+
+    /// Ordering a window front while a full-screen Space comes in can leave it behind.
+    private func stayOnScreen() {
+        Task { [weak self] in
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, self.stage.open, !self.panel.occlusionState.contains(.visible) else { return }
+                self.panel.orderFrontRegardless()
+            }
+        }
+    }
+
+    /// The shape fades first.
+    private func leave() {
+        guard stage.open else { return }
+        stage.open = false
+        stopPointer()
+        closing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            self?.panel.orderOut(nil)
+        }
+    }
+
+    // MARK: Pointer
+
+    /// As the island does it: the timer notices the shape changing under a resting pointer, the
+    /// monitors answer a moving one at once.
+    private func watchPointer() {
+        guard pointerTimer == nil else { return }
+        let timer = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackPointer() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pointerTimer = timer
+        let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        let global = NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackPointer() }
+        }
+        let local = NSEvent.addLocalMonitorForEvents(matching: moves) { [weak self] event in
+            MainActor.assumeIsolated { self?.trackPointer() }
+            return event
+        }
+        pointerMonitors = [global, local].compactMap { $0 }
+    }
+
+    private func stopPointer() {
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+        for monitor in pointerMonitors { NSEvent.removeMonitor(monitor) }
+        pointerMonitors = []
+        panel.ignoresMouseEvents = true
+        stage.over = false
+    }
+
+    private func trackPointer() {
+        let shape = Self.onScreen(stage.frame, in: panel.frame)
+        let over = DictationBarLook.takesClicks(model) && shape.contains(NSEvent.mouseLocation)
+        if panel.ignoresMouseEvents == over { panel.ignoresMouseEvents = !over }
+        if stage.over != over { stage.over = over }
+        model.pointer(inside: over)
+    }
+
+    /// From the hosting view's coordinates, which start at the top, to the screen's.
+    static func onScreen(_ frame: CGRect, in window: CGRect) -> CGRect {
+        CGRect(
+            x: window.minX + frame.minX, y: window.maxY - frame.maxY, width: frame.width, height: frame.height)
     }
 }
 
-/// The listening waveform can share a line with the current draft. Once listening ends, the
-/// spinner, clipboard caption and other outcomes have the capsule to themselves.
+/// The first click acts, although OpenHoot is not the app in front.
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// What the window knows and the model does not.
+@MainActor
+@Observable
+final class DictationBarStage {
+    /// The window is on screen, so the shape can come in.
+    var open = true
+    /// The pointer is on the shape while it has something to click.
+    var over = false
+    /// The dictation whose words cannot stay by the cursor. They show at the bottom instead.
+    var lostCaret: String?
+    /// The shape in the window, for the pointer.
+    @ObservationIgnored var frame = CGRect.zero
+    @ObservationIgnored let bars = DictationBarMeter()
+    @ObservationIgnored private let choice: @MainActor () -> AppPreferences.SpeakingDisplay
+
+    init(choice: @escaping @MainActor () -> AppPreferences.SpeakingDisplay = { AppPreferences.speakingDisplay() }) {
+        self.choice = choice
+    }
+
+    /// Where the words of this recording show. Only dictation types at the cursor.
+    func display(of model: DictationModel) -> AppPreferences.SpeakingDisplay {
+        let choice = choice()
+        guard choice == .cursor else { return choice }
+        return model.kind == .input && lostCaret != model.id ? .cursor : .bottom
+    }
+}
+
+/// What the shape shows at one moment.
+struct DictationBarLook: Equatable {
+    enum Action: Equatable {
+        case undo
+        case view
+
+        var title: String {
+            switch self {
+            case .undo: L10n.text("撤销", "Undo")
+            case .view: L10n.text("查看", "View")
+            }
+        }
+    }
+
+    enum Press: Equatable {
+        case cancel
+        case done
+        case action(Action)
+    }
+
+    var bars: DictationBarMeter.Motion?
+    var words: String?
+    var clock: String?
+    var buttons = false
+    var action: Action?
+    var ticked = false
+    /// The last lines of the words so far, when they show at the bottom.
+    var panel: [DictationLines.Line]?
+    var card = false
+
+    @MainActor
+    init?(_ model: DictationModel, at now: Date, display: AppPreferences.SpeakingDisplay, over: Bool) {
+        switch model.phase {
+        case .hidden: return nil
+        case .listening:
+            let silent = model.silent(at: now)
+            bars = silent ? .still : .voice
+            guard !model.practice else { return }
+            words = silent ? L10n.text("没有听到声音", "No sound detected") : nil
+            let length = model.speakingTime(at: now)
+            clock = length >= DictationModel.clockDelay ? Self.clock(length) : nil
+            buttons = over
+            panel = display == .bottom ? DictationPanel.lines(firm: model.firm, loose: model.loose) : nil
+        case .finishing:
+            bars = .sweep
+            guard model.waiting(at: now) else { return }
+            words =
+                model.kind == .task
+                ? L10n.text("正在处理…", "Working on it…") : L10n.text("正在识别…", "Transcribing…")
+        case .verifyingReview:
+            // The words are in the field already.
+            bars = .sweep
+            words = model.waiting(at: now) ? L10n.text("校对中…", "Checking…") : nil
+        case .reviewing:
+            bars = .sweep
+            words = model.caption?.text
+        case .pasted: ticked = true
+        case .canceled:
+            words = model.caption?.text
+            action = model.kind == .input ? .undo : nil
+        case .changed:
+            card = model.changesOpen && model.changes != nil
+            words = card ? nil : model.changes?.title
+            action = card ? nil : .view
+        case .copied, .pasteUnconfirmed, .failed, .deliveryFailed, .unheard, .reviewFailed, .polishFailed:
+            words = model.caption?.text
+        }
+    }
+
+    /// What moves the shape: a line that comes or goes, but not a word or a second.
+    var layout: Self {
+        var layout = self
+        layout.clock = clock == nil ? nil : ""
+        layout.panel = panel?.map { .init(id: $0.id, firm: "", loose: "") }
+        return layout
+    }
+
+    /// Silence, a long wait and the length of a recording show without an event.
+    @MainActor static func watchesTime(_ model: DictationModel) -> Bool {
+        switch model.phase {
+        case .listening, .finishing, .verifyingReview: true
+        default: false
+        }
+    }
+
+    @MainActor static func takesClicks(_ model: DictationModel) -> Bool {
+        switch model.phase {
+        case .listening: !model.practice
+        case .canceled: model.kind == .input
+        case .changed: true
+        default: false
+        }
+    }
+
+    static func clock(_ length: TimeInterval) -> String {
+        let (minutes, seconds) = Int(length).quotientAndRemainder(dividingBy: 60)
+        guard minutes >= 60 else { return String(format: "%d:%02d", minutes, seconds) }
+        return String(format: "%d:%02d:%02d", minutes / 60, minutes % 60, seconds)
+    }
+}
+
+/// The shape at the bottom of its window.
 struct DictationBarView: View {
     let model: DictationModel
     let meter: LevelMeter
-    @AppStorage(AppPreferences.capsuleLiveTextKey) private var showsLiveText = false
+    var stage = DictationBarStage()
+    var actions = DictationBarController.Actions()
     @ReduceMotion private var reduceMotion
 
-    private static let background = Color(red: 24 / 255, green: 24 / 255, blue: 28 / 255)
-        .opacity(0.94)
-    private static let muted = Color.white.opacity(0.55)
-
     var body: some View {
-        let caption = showsLiveText ? model.liveCaption : nil
-        TimelineView(.periodic(from: .now, by: 0.5)) { context in
-            content(at: context.date, caption: caption)
-                .padding(.horizontal, 14)
-                .frame(
-                    minWidth: DictationBarController.size.width,
-                    maxWidth: DictationBarController.maximumWidth,
-                    minHeight: DictationBarController.size.height,
-                    maxHeight: DictationBarController.size.height
-                )
-                .background(Self.background, in: Capsule(style: .circular))
-                .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.13)))
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-                .fixedSize()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        TimelineView(.animation(minimumInterval: 0.5, paused: !DictationBarLook.watchesTime(model))) { context in
+            let look =
+                stage.open
+                ? DictationBarLook(model, at: context.date, display: stage.display(of: model), over: stage.over) : nil
+            ZStack(alignment: .bottom) {
+                if let look {
+                    DictationBarShape(look: look, model: model, meter: meter, stage: stage, actions: actions)
+                        .transition(reduceMotion ? .opacity.animation(.linear(duration: 0.12)) : .dictationShape)
+                }
+            }
+            .animation(.linear(duration: 0.14), value: look == nil)
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.phase)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: caption)
+        .padding(.bottom, DictationBarController.floor)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .environment(\.colorScheme, .dark)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.spoken ?? "")
-        .accessibilityValue(caption ?? "")
-    }
-
-    @ViewBuilder private func content(at now: Date, caption: String?) -> some View {
-        switch model.phase {
-        case .listening:
-            HStack(spacing: 10) {
-                Waveform(
-                    meter: meter, active: true, weak: model.quiet(at: now),
-                    listening: model.kind != .input)
-                if let caption {
-                    CapsuleTranscript(text: caption)
-                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                }
-            }
-        case .finishing, .verifyingReview: ProgressView().controlSize(.small)
-        case .reviewing:
-            status {
-                if reduceMotion {
-                    icon("text.magnifyingglass", .white)
-                } else {
-                    ProgressArc(color: .white).frame(width: 16, height: 16)
-                }
-            }
-        case .reviewFailed, .polishFailed, .pasteUnconfirmed: status { icon("exclamationmark.circle", .white) }
-        case .copied: status { icon("doc.on.clipboard", .white) }
-        case .failed, .deliveryFailed: icon("exclamationmark.circle", Self.muted)
-        case .unheard: status { EmptyView() }
-        case .hidden: EmptyView()
-        }
-    }
-
-    private func status<Symbol: View>(@ViewBuilder _ symbol: () -> Symbol) -> some View {
-        HStack(spacing: 6) {
-            symbol()
-            Text(model.caption?.text ?? "")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-        }
-    }
-
-    private func icon(_ name: String, _ color: Color) -> some View {
-        Image(systemName: name).font(.system(size: 14, weight: .semibold)).foregroundStyle(color)
     }
 }
 
-/// The text takes its natural width up to the room left by the waveform. Positioning the full
-/// line inside that viewport keeps the latest words visible when the recognizer revises a draft.
-private struct CapsuleTranscript: View {
-    let text: String
+private struct DictationBarShape: View {
+    let look: DictationBarLook
+    let model: DictationModel
+    let meter: LevelMeter
+    let stage: DictationBarStage
+    let actions: DictationBarController.Actions
     @ReduceMotion private var reduceMotion
-    @State private var previous = ""
+    /// The recordings that ended while this shape was up.
+    @State private var endings = 0
 
     var body: some View {
-        let line = text.components(separatedBy: .newlines).joined(separator: " ")
-        var prior = previous.makeIterator()
-        let prefix = line.prefix { $0 == prior.next() }
-        let fresh = line[prefix.endIndex...]
-        let animate = !reduceMotion
-        let glyphs = Text(verbatim: line)
-            .keyframeAnimator(initialValue: 1.0, trigger: line) { _, opacity in
-                Text(verbatim: String(prefix))
-                    + Text(verbatim: String(fresh))
-                    .foregroundColor(.white.opacity(animate ? opacity : 1))
+        let outline = RoundedRectangle(cornerRadius: look.panel != nil || look.card ? 4 : 3, style: .continuous)
+        content
+            .clipShape(outline)
+            .background { outline.fill(DictationBarColor.body).shadow(color: .black.opacity(0.22), radius: 6, y: 4) }
+            .overlay { outline.strokeBorder(DictationBarColor.edge).allowsHitTesting(false) }
+            .background {
+                // Without a trait the value is not passed on.
+                Color.clear.accessibilityElement().accessibilityLabel(model.spoken ?? "").accessibilityValue(heard)
+                    .accessibilityAddTraits(.isStaticText).accessibilityIdentifier("dictation-bar")
+            }
+            .accessibilityElement(children: .contain)
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .global)
+            } action: {
+                stage.frame = $0
+            }
+            // Inside the animation, so that the middle and the lower edge stay where they are.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.84), value: look.layout)
+            .keyframeAnimator(initialValue: 1.0, trigger: endings) { shape, scale in
+                shape.scaleEffect(reduceMotion ? 1 : scale, anchor: .bottom)
             } keyframes: { _ in
-                MoveKeyframe(0)
-                LinearKeyframe(1, duration: 0.2)
+                // The press is felt in the shape before anything else changes.
+                MoveKeyframe(0.955)
+                SpringKeyframe(1, duration: 0.4, spring: Spring(response: 0.26, dampingRatio: 0.62))
             }
-            .foregroundStyle(.white)
-            .fixedSize()
+            .onChange(of: model.phase) { before, now in
+                if before == .listening, now == .finishing { endings += 1 }
+            }
+    }
 
-        // Let the same SwiftUI font shape and measure the line. A separate NSString measurement
-        // can drift by several pixels over CJK punctuation and font substitutions.
-        Text(verbatim: line)
-            .hidden()
-            .overlay {
-                ViewThatFits(in: .horizontal) {
-                    glyphs
-                    Color.clear
-                        .overlay(alignment: .trailing) { glyphs }
-                        .clipped()
-                        .mask {
-                            HStack(spacing: 0) {
-                                LinearGradient(colors: [.clear, .white], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 42)
-                                Rectangle()
-                            }
-                        }
-                }
+    @ViewBuilder private var content: some View {
+        ZStack(alignment: .bottom) {
+            if let lines = look.panel {
+                DictationPanel(
+                    look: look, lines: lines, bars: stage.bars, meter: meter, assistant: model.kind == .task,
+                    press: press
+                )
+                .id(model.startedAt).transition(.dictationPart)
+            } else if look.card, let changes = model.changes {
+                DictationChangesCard(
+                    changes: changes, spoken: model.spokenWords, restorable: model.restorable, actions: actions,
+                    close: model.hide
+                )
+                .transition(.dictationPart)
+            } else {
+                DictationPill(
+                    look: look, bars: stage.bars, meter: meter, assistant: model.kind == .task, press: press
+                )
+                .transition(.dictationPart)
             }
-            .font(.system(size: 13))
-            .lineLimit(1)
-            .onChange(of: line) { old, _ in previous = old }
+        }
+    }
+
+    /// VoiceOver reads what the shape shows in words beside its state.
+    private var heard: String {
+        if look.panel != nil, let words = model.liveCaption { return words }
+        return look.bars == nil ? "" : look.words ?? ""
+    }
+
+    private func press(_ press: DictationBarLook.Press) {
+        switch press {
+        case .cancel: actions.cancel()
+        case .done: actions.done()
+        case .action(.undo): actions.undo()
+        case .action(.view): model.openChanges()
+        }
+    }
+}
+
+extension AnyTransition {
+    fileprivate static var dictationShape: AnyTransition {
+        .asymmetric(
+            insertion: .opacity.animation(.linear(duration: 0.12)).combined(
+                with: .scale(scale: 0.90, anchor: .bottom).animation(.spring(response: 0.24, dampingFraction: 0.80))),
+            removal: .opacity.animation(.linear(duration: 0.14)).combined(
+                with: .scale(scale: 0.96, anchor: .bottom).animation(.spring(response: 0.24, dampingFraction: 0.80))))
     }
 }

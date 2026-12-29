@@ -55,7 +55,7 @@ An attempt starts when the app asks the helper to begin dictation. Setup, practi
 
 Recognition time adds up calls that process audio and finalize the local stream. It excludes waiting for the next microphone packet. Polish time sums the calls that returned an edit, including an empty edit, into one sample per dictation. A call that throws or skips a paragraph adds no time. If an edit arrives as the polish deadline expires, its time still counts and the original wording stays in place. Discarding the dictation drops all timings. A setup failure still counts as a fallback and preserves the original wording. If no call returned an edit, the dictation contributes no polish timing sample. P95 is the smallest measured value that covers at least 95% of samples. Unavailable timings and skipped passes add no samples.
 
-The [local protocol](../contracts/app-helper.md#dictation) carries the timings. Existing word and time totals stay on this Mac across launches. Non-private deliveries add to those totals. The separate [dictation history and storage settings](usage.md) are unchanged.
+The [local protocol](../contracts/app-helper.md#dictation) carries the timings. Word and time totals stay on this Mac across launches, as do the numbers by day, hour and app and the dictionary. Non-private deliveries add to those totals. Usage sharing never includes them. The separate [dictation history and storage settings](usage.md) are unchanged.
 
 ### Voice Assistant
 

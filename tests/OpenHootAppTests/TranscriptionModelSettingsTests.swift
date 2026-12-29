@@ -64,11 +64,11 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
     }
 
     func testChineseModelPickerDoesNotStartADownloadOnRender() async throws {
-        try await checkSetupDownloads(in: .chinese)
+        try await withInterface(in: .chinese) { try await checkSetupDownloads(in: .chinese) }
     }
 
     func testEnglishModelPickerDoesNotStartADownloadOnRender() async throws {
-        try await checkSetupDownloads(in: .english)
+        try await withInterface(in: .english) { try await checkSetupDownloads(in: .english) }
     }
 
     private func checkSetupDownloads(in language: AppLanguage) async throws {
@@ -80,9 +80,6 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         let session = ModelDownloadFixture.session([])
         defer { session.invalidateAndCancel() }
         let models = TranscriptionModels(library: library, session: session)
-        let previous = UserDefaults.standard.string(forKey: AppPreferences.languageKey)
-        defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
-        UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
         let host = NSHostingView(
             rootView: TranscriptionModelSettings(models: models, onboarding: true).font(.system(size: 14))
                 .foregroundStyle(MainTheme.text).padding(20).frame(width: 640, height: 500, alignment: .top)
@@ -123,7 +120,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
     private func expandModelControls(in host: NSView) async throws {
         try await waitForLayout(in: host) { accessibilityNode("dictation.language", in: host) != nil }
         let picker = try XCTUnwrap(accessibilityNode("dictation.language", in: host))
-        XCTAssertEqual(picker.accessibilityLabel?(), L10n.text("语音输入语言", "Dictation language"))
+        XCTAssertEqual(accessibilityName(picker), L10n.text("语音输入语言", "Dictation language"))
         XCTAssertNil(accessibilityNode("dictation.speechModel", in: host))
         XCTAssertNil(accessibilityNode("dictation.polishModel", in: host))
         XCTAssertNil(accessibilityNode("dictation.restore", in: host))
@@ -1865,11 +1862,11 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
     }
 
     func testModelPickerFitsSettingsAtMinimumWindowWidthInChinese() async throws {
-        try await assertModelPickerFitsSettings(in: .chinese)
+        try await withInterface(in: .chinese) { try await assertModelPickerFitsSettings(in: .chinese) }
     }
 
     func testModelPickerFitsSettingsAtMinimumWindowWidthInEnglish() async throws {
-        try await assertModelPickerFitsSettings(in: .english)
+        try await withInterface(in: .english) { try await assertModelPickerFitsSettings(in: .english) }
     }
 
     private func assertModelPickerFitsSettings(in language: AppLanguage) async throws {
@@ -1892,9 +1889,6 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         models.refresh()
         XCTAssertEqual(models.installed[cohere.id]?.source, .hub)
         XCTAssertNil(models.installed[whisper.id])
-        let previous = UserDefaults.standard.string(forKey: AppPreferences.languageKey)
-        defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
-        UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
         XCTAssertEqual(SettingsPage.transcription.title, language == .chinese ? "语音输入" : "Dictation")
         let view = TranscriptionModelSettings(models: models)
         let menu = modelMenu(models)

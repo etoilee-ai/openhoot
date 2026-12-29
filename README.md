@@ -50,7 +50,7 @@ Codex can send [audio and text to OpenAI](#privacy) and use subscription credits
 
 ### More ways to dictate
 
-- [**Show live text**](docs/guides/usage.md#live-text) displays a draft beside the waveform as you speak.
+- [**While you speak**](docs/guides/usage.md#live-text) can show the draft at the bottom of the screen or by the cursor.
 - [**Local polish**](docs/guides/usage.md#polish) can remove repetitions and add punctuation. “Meet me at at three” becomes “Meet me at three.”
 - [**Include system audio in dictation**](docs/guides/usage.md#microphone-and-system-audio) captures both sides of a call. With speech from other apps, OpenHoot labels your microphone `You` and the other apps `Them`. Get everyone’s permission first.
 
@@ -129,7 +129,7 @@ OpenHoot can send a flagged draft and recording even if it cannot confirm the pa
 
 **Upgrading?** If your installation already received the one-time proofreading default, this update keeps your choice. Otherwise, OpenHoot turns proofreading on once, even if you previously turned it off. For offline dictation, turn off **Settings → Capture → Enable proofreading** before dictating. You can do this while disconnected.
 
-OpenHoot removes dictations older than 30 days when it loads History and periodically while running. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
+OpenHoot removes dictations older than 30 days when it loads History and periodically while running. Keeping recordings is off by default. When on, they stay on your Mac for seven days. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
 
 **Usage sharing is optional.** Stable and preview builds preselect it. Your choice takes effect when you finish setup or choose **Set up later**. [Usage reports](docs/guides/usage.md#optional-usage-sharing) exclude audio, transcripts, task content, screenshots and logs.
 

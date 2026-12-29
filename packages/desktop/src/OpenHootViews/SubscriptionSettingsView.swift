@@ -27,41 +27,40 @@ struct SubscriptionSettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(OnboardingText.subscriptionNote).font(.system(size: 13))
+        VStack(alignment: .leading, spacing: PageMetrics.titleGap) {
+            Text(OnboardingText.subscriptionNote).font(.system(size: 14))
                 .foregroundStyle(MainTheme.muted).lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading)
             if let error = snapshot?.storageErrorText() {
-                Text(error).font(.system(size: 12.5)).foregroundStyle(MainTheme.danger)
+                Text(error).font(.system(size: 13)).foregroundStyle(MainTheme.danger)
                     .textSelection(.enabled)
             }
             VStack(spacing: 0) {
                 ForEach(AgentSubscription.all(snapshot, traces: traces)) { row in
-                    if row.id != .claude { Divider().padding(.leading, 72) }
-                    HStack(spacing: 16) {
+                    if row.id != .claude { SettingsDivider() }
+                    HStack(spacing: 24) {
                         SubscriptionRowLabel(row: row)
                         offer(row)
                     }
-                    .padding(.horizontal, 20).frame(minHeight: 64).padding(.vertical, 6)
+                    .padding(.vertical, 14)
                 }
             }
-            .mainCard()
+            .settingsRows()
         }
-        .padding(.top, 10)
     }
 
     @ViewBuilder private func offer(_ row: AgentSubscription) -> some View {
         switch row.offer(inUse: inUse) {
         case .inUse:
             Label(L10n.text("正在使用", "In use"), systemImage: "checkmark")
-                .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(MainTheme.text)
+                .font(.system(size: 14)).foregroundStyle(MainTheme.muted)
         case .use:
             Button(L10n.text("改用", "Use this")) { use(row.id) }
-                .buttonStyle(MainButtonStyle())
+                .buttonStyle(PageButtonStyle())
         case .connect:
             // Nothing to connect to before the core reports its agents.
             Button(L10n.text("连接", "Connect")) { connect(row.id) }
-                .buttonStyle(MainButtonStyle(primary: true)).disabled(snapshot == nil)
+                .buttonStyle(PageButtonStyle(primary: true)).disabled(snapshot == nil)
         }
     }
 }

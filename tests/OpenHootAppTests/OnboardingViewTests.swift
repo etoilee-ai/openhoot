@@ -393,11 +393,14 @@ final class OnboardingViewTests: XCTestCase {
     private func visitSteps(size: CGSize, language: AppLanguage = .english, practiceKey: CaptureShortcut? = nil)
         async throws
     {
+        try await withInterface(in: language) {
+            try await visitEveryStep(size: size, language: language, practiceKey: practiceKey)
+        }
+    }
+
+    private func visitEveryStep(size: CGSize, language: AppLanguage, practiceKey: CaptureShortcut?) async throws {
         let previews = ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil
         let suffix = language == .english ? "" : "-zh-Hans"
-        let previous = UserDefaults.standard.string(forKey: AppPreferences.languageKey)
-        UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
-        defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
         let suite = "openhoot.setup.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -608,7 +611,8 @@ final class OnboardingViewTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = MainWindowState(defaults: defaults)
         let hotkey = HotkeyMonitor(defaults: defaults)
-        let tally = OpenHootInputTally(defaults: defaults)
+        let records = DictationStores(tally: OpenHootInputTally(defaults: defaults))
+        let model = readyModel()
         var requests: [HomeSetup.Action] = []
         let missing = HomeSetup(
             model: .missing, taskModelReady: false,
@@ -620,12 +624,12 @@ final class OnboardingViewTests: XCTestCase {
         }
         func home(_ setup: HomeSetup?) -> some View {
             HomeOverview(
-                hotkey: hotkey, tally: tally, openHootTasks: 0, setup: setup, state: state,
+                hotkey: hotkey, model: model, records: records, setup: setup, state: state,
                 act: { requests.append($0) }
             )
-            .padding(24).frame(width: 730, height: 600, alignment: .top)
+            .padding(.horizontal, 48).frame(width: 1040, height: 960, alignment: .top)
             .background(MainTheme.panel).environment(\.colorScheme, .light)
-            .environment(\.accessibilityEnabled, true)
+            .environment(\.accessibilityEnabled, true).environment(\.forceReduceMotion, true)
         }
         let host = NSHostingView(rootView: home(missing))
         let window = NSWindow(

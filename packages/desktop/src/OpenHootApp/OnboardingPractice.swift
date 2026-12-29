@@ -58,8 +58,7 @@ extension AppController {
                 try session.listen(
                     meter: meter,
                     onFrame: { frame in
-                        // About -38 dBFS, above the noise of a quiet room.
-                        if !flow.heardVoice, frame.level >= 0.3 { flow.heardVoice = true }
+                        if !flow.heardVoice, frame.level >= DictationModel.soundLevel { flow.heardVoice = true }
                     },
                     onFailure: { [weak self] problem in
                         self?.releasePracticeMicrophone()

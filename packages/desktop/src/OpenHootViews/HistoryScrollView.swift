@@ -8,13 +8,14 @@ struct HistoryScrollView<Content: View>: View {
     let state: MainWindowState
     /// The question the page ends with: a new one scrolls into sight.
     var question: TaskQuestionReference? = nil
+    var maximumWidth: CGFloat = 880
     @ViewBuilder let content: () -> Content
 
     private static var contentID: String { "history-content" }
 
     var body: some View {
         GeometryReader { panel in
-            let columnWidth = min(880, max(0, panel.size.width - 2 * MainTheme.pageInset))
+            let columnWidth = min(maximumWidth, max(0, panel.size.width - 2 * MainTheme.pageInset))
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12, content: content)

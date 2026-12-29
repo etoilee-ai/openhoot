@@ -12,17 +12,14 @@ private struct UpdateControls: View {
     let updates: AppUpdates
 
     var body: some View {
-        HStack(spacing: 0) {
-            if updates.showCard {
-                AppUpdateCard(updates: updates)
-                    .padding(.horizontal, 12).frame(width: 216)
-            }
+        VStack(spacing: 0) {
             SettingsSection(L10n.text("通用", "General")) {
                 AppUpdateRow(updates: updates)
             }
             .padding(.horizontal, 32).frame(maxHeight: .infinity)
             .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 16))
             .padding(10)
+            AppUpdateCard(updates: updates)
         }
         .font(.system(size: 14)).foregroundStyle(MainTheme.text)
         .background(MainTheme.side).tint(MainTheme.accent)
@@ -118,12 +115,12 @@ final class AppUpdateViewTests: XCTestCase {
         XCTAssertEqual(restarts, 1)
     }
 
-    func testRestartFromSidebar() async throws {
+    func testRestartFromTheFootOfTheWindow() async throws {
         let updates = AppUpdates(currentVersion: "OpenHoot 1.0 (445)")
         var restarts = 0
         updates.ready("1.0 (446)") { restarts += 1 }
         let host = NSHostingView(
-            rootView: AppUpdateCard(updates: updates).frame(width: 192).environment(\.accessibilityEnabled, true))
+            rootView: AppUpdateCard(updates: updates).frame(width: 880).environment(\.accessibilityEnabled, true))
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: host.fittingSize),
             styleMask: [.titled], backing: .buffered, defer: false)

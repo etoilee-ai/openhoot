@@ -9,26 +9,18 @@ import OpenHootPresentation
 import SwiftUI
 
 package enum MainSection: String, CaseIterable, Identifiable {
-    case home, records, tasks, settings
-
-    /// Visible sections above the separate Settings button.
-    package static let sidebar: [MainSection] = [.home, .records, .tasks]
+    /// In the order of the top bar.
+    case home, insights, records, tasks, dictionary, settings
 
     package var id: Self { self }
     package var title: String {
         switch self {
         case .home: L10n.text("首页", "Home")
+        case .insights: L10n.text("统计", "Insights")
         case .records: L10n.text("语音记录", "History")
         case .tasks: L10n.text("任务", "Tasks")
+        case .dictionary: L10n.text("词典", "Dictionary")
         case .settings: L10n.text("设置", "Settings")
-        }
-    }
-    package var symbol: String {
-        switch self {
-        case .home: "house"
-        case .records: "waveform"
-        case .tasks: "checkmark.circle"
-        case .settings: "gearshape"
         }
     }
 }
@@ -55,7 +47,7 @@ package enum SettingsPage {
     }
 }
 
-/// What the tasks page shows on the right.
+/// What the tasks page shows beside its list.
 package enum TaskFocus: Hashable, Sendable {
     case task(String)
 }
@@ -63,11 +55,8 @@ package enum TaskFocus: Hashable, Sendable {
 /// Navigation belongs to the retained window, not to a transient page or the core connection.
 @MainActor @Observable
 package final class MainWindowState {
-    /// The window opens on Home, where capture starts (owner 2026-12-02). Another page folds the
-    /// task list (owner 2026-12-04).
-    package var selection: MainSection = .home {
-        didSet { if selection != .tasks { foldTasks() } }
-    }
+    /// The window opens on Home, where capture starts (owner 2026-12-02).
+    package var selection: MainSection = .home
     package var settingsPage = SettingsPage.main
     var revealUpdates = false
     /// The first-run steps replace the window's content until they are finished.
@@ -78,11 +67,11 @@ package final class MainWindowState {
     package var liveTranscriptOpen = false
     /// Restore the last open task when possible. Otherwise use `TaskList.focus`.
     package var taskFocus: TaskFocus?
-    /// The tasks listed under 任务 in the sidebar: folded until 任务 is clicked, and again once
-    /// another page is chosen or the window closes (owner 2026-12-04).
-    package var taskListOpen = false
-    /// How many tasks the open list shows: a page, and another page for each 更多.
-    package var taskListShown = TaskList.page
+    /// The entry History shows beside its list; it picks one itself without a choice.
+    package var recordFocus: String?
+    /// The last 7 or 30 days, on Home and Insights. A window that opens again starts at 7.
+    package var usageDays = MainWindowState.usageDays[0]
+    package static let usageDays = [7, 30]
     package var expandedTasks: Set<String> = []
     package var expandedSteps: Set<String> = []
     /// The sentence a "view in record" link last revealed; cleared after it has been shown.
@@ -111,35 +100,30 @@ package final class MainWindowState {
         highlightedSource = source
     }
 
-    /// Opens a task on the tasks page with the list shown, as History's "View task" does.
+    /// A page from the top bar. Settings opens on its main page, also from one of its own pages.
+    package func open(_ section: MainSection) {
+        selection = section
+        if section == .settings { settingsPage = .main }
+    }
+
+    /// Opens a task on the tasks page, as History's "View task" does.
     package func revealTask(_ id: String) {
         selection = .tasks
-        taskListOpen = true
         taskFocus = .task(id)
     }
 
-    /// 任务 in the sidebar: from another page it opens the tasks page with the list shown; on the
-    /// tasks page it shows or hides the list and the page stays.
-    package func openTasks() {
-        if selection == .tasks {
-            if taskListOpen { foldTasks() } else { taskListOpen = true }
-        } else {
-            selection = .tasks
-            taskListOpen = true
-        }
-    }
-
-    /// 收起 under the list, or 任务 on the tasks page: the list folds, and opens again at one page.
-    package func foldTasks() {
-        taskListOpen = false
-        taskListShown = TaskList.page
+    /// Opens an entry in History, as the latest dictations on Home do.
+    package func revealRecord(_ id: String) {
+        selection = .records
+        recordFocus = id
     }
 }
 
 /// Pure screen geometry, also exercised with synthetic multi-display arrangements in offline tests.
 package enum MainWindowPlacement {
-    /// Below this the sidebar's tasks and the page titles no longer fit.
-    package static let minimum = CGSize(width: 800, height: 560)
+    /// Below this the page names and the text beside a list no longer fit.
+    package static let minimum = CGSize(width: 880, height: 600)
+    package static let standard = CGSize(width: 1040, height: 800)
 
     package static func allowed(_ size: CGSize) -> CGSize {
         CGSize(width: max(size.width, minimum.width), height: max(size.height, minimum.height))
@@ -261,8 +245,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     private let intentModels: IntentModels
     private let agents = InstalledAgents()
     private let speechModels: TranscriptionModels
-    private let openHootInputTally: OpenHootInputTally
-    private let openHootInputHistory: OpenHootInputHistory
+    private let records: DictationStores
     private let usageSharing: UsageSharing
     private let updates: AppUpdates
     private let launchAtLogin: LaunchAtLoginModel
@@ -277,7 +260,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         model: ActivityOverlayModel, meter: LevelMeter, hotkey: HotkeyMonitor, port: Int,
         recordActions: RecordActions,
         speechModels: TranscriptionModels, intentModels: IntentModels,
-        openHootInputTally: OpenHootInputTally, openHootInputHistory: OpenHootInputHistory,
+        records: DictationStores,
         usageSharing: UsageSharing, updates: AppUpdates, launchAtLogin: LaunchAtLoginModel,
         toggleCapture: @escaping () -> Void, openDebug: @escaping () -> Void,
         send: @escaping (AppMessage) -> Void, resolvePort: (() -> Int?)? = nil
@@ -288,8 +271,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         self.recordActions = recordActions
         self.speechModels = speechModels
         self.intentModels = intentModels
-        self.openHootInputTally = openHootInputTally
-        self.openHootInputHistory = openHootInputHistory
+        self.records = records
         self.usageSharing = usageSharing
         self.updates = updates
         self.launchAtLogin = launchAtLogin
@@ -319,7 +301,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         // Activation is asynchronous; only requested reveals override other apps' ordering.
         if forceFront { window.orderFrontRegardless() }
-        // With keyboard navigation enabled, AppKit focuses the first sidebar button on open.
+        // With keyboard navigation enabled, AppKit focuses the first page name on open.
         if opening { window.makeFirstResponder(nil) }
         state.visible = true
     }
@@ -404,8 +386,8 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         workspaceReady = nil
     }
     package func windowWillClose(_ notification: Notification) {
-        // The window opens again with the task list folded.
-        state.foldTasks()
+        // The window opens again on the latest numbers.
+        state.usageDays = MainWindowState.usageDays[0]
         windowHidden()
         details.markStale()
     }
@@ -458,14 +440,14 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
 
     private func makeWindow(on screen: NSScreen) -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720),
+            contentRect: NSRect(origin: .zero, size: MainWindowPlacement.standard),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.title = "OpenHoot"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
-        window.backgroundColor = NSColor(MainTheme.side)
+        window.backgroundColor = NSColor(MainTheme.panel)
         window.delegate = self
         window.identifier = NSUserInterfaceItemIdentifier("openhoot-main-window")
         window.isReleasedWhenClosed = false
@@ -481,8 +463,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
                 openDebug: openDebug, onboarding: onboardingFlow, permissions: permissions,
                 send: send,
                 finishOnboarding: { [weak self] in self?.finishOnboarding() },
-                openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
-                launchAtLogin: launchAtLogin
+                records: records, launchAtLogin: launchAtLogin
             ).environment(usageSharing).environment(updates))
         host.sizingOptions = []
         window.contentView = host

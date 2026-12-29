@@ -1,69 +1,123 @@
-import OpenHootContracts
+import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// 语音记录: the time and what was said, by day, spoken tasks and dictations together. Every
-/// entry copies its words; one that became a task also opens it on the tasks page
-/// (owner 2026-12-02). Rows sit on the page with only a line between them, no card around a day
-/// (owner 2026-12-04).
+/// 语音记录: what was said, by day, spoken tasks and dictations together. Each day's name stays at the
+/// top while its entries scroll.
 struct OpenHootHistoryList: View {
-    let entries: [OpenHootHistory.Entry]
-    let openTask: (String) -> Void
+    static let width: CGFloat = 348
+    /// The rows keep their width beside a scroll bar that is always shown.
+    private static let rowWidth: CGFloat = 324
+
+    let days: [OpenHootHistory.Day]
+    let chosen: String
+    /// What was searched for.
+    let words: String
+    let now: Date
+    let choose: (OpenHootHistory.Entry) -> Void
 
     var body: some View {
-        let days = Dictionary(grouping: entries) {
-            Calendar.current.startOfDay(for: Date(timeIntervalSince1970: $0.at / 1000))
-        }
-        ForEach(days.keys.sorted(by: >), id: \.self) { day in
-            Text(Self.dayLabel(day)).font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(MainTheme.muted).padding(.top, 16)
-            VStack(spacing: 0) {
-                let rows = (days[day] ?? []).sorted { $0.at > $1.at }
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, entry in
-                    if index > 0 { Divider() }
-                    OpenHootHistoryRow(entry: entry, openTask: openTask)
+        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+            ForEach(days) { day in
+                Section {
+                    ForEach(day.entries) { entry in
+                        OpenHootHistoryRow(entry: entry, chosen: entry.id == chosen, words: words) { choose(entry) }
+                            .id(entry.id)
+                    }
+                } header: {
+                    OpenHootHistoryDay(day: day.id, count: day.entries.count, now: now)
                 }
             }
         }
+        .frame(width: Self.rowWidth).padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The names of days and moments in History.
+enum HistoryDate {
+    /// `Today`, `Yesterday` or `Dec 3`.
+    static func name(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return L10n.text("今天", "Today") }
+        return isYesterday(date, now: now, calendar: calendar)
+            ? L10n.text("昨天", "Yesterday") : PageText.day(date, now: now, calendar: calendar)
     }
 
-    private static func dayLabel(_ day: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return L10n.text("今天", "Today") }
-        if calendar.isDateInYesterday(day) { return L10n.text("昨天", "Yesterday") }
-        return day.formatted(.dateTime.month().day().weekday())
+    /// What follows the name: `Thu, Dec 3` for today and yesterday, otherwise `Thursday`.
+    static func detail(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) || isYesterday(date, now: now, calendar: calendar) {
+            return PageText.weekdayAndDay(date, now: now, calendar: calendar)
+        }
+        let style = Date.FormatStyle(locale: PageText.locale(), calendar: calendar, timeZone: calendar.timeZone)
+        return date.formatted(style.weekday(.wide))
+    }
+
+    private static func isYesterday(_ date: Date, now: Date, calendar: Calendar) -> Bool {
+        calendar.date(byAdding: .day, value: -1, to: now).map { calendar.isDate(date, inSameDayAs: $0) } ?? false
+    }
+}
+
+extension OpenHootHistory.Entry {
+    var date: Date { Date(timeIntervalSince1970: at / 1000) }
+
+    /// Where the words went; nil where it was not kept.
+    var place: String? { kind == .task ? ShortcutPurpose.openHootTask.title : app?.name }
+}
+
+private struct OpenHootHistoryDay: View {
+    let day: Date
+    let count: Int
+    let now: Date
+
+    var body: some View {
+        let (name, detail) = (HistoryDate.name(day, now: now), HistoryDate.detail(day, now: now))
+        HStack(spacing: 6) {
+            Text(name).fontWeight(.semibold)
+            Text(detail).foregroundStyle(MainTheme.muted)
+            Spacer(minLength: 0)
+            Text("\(count)").foregroundStyle(MainTheme.muted)
+        }
+        .font(.system(size: 13)).monospacedDigit().lineLimit(1)
+        .frame(height: 44).background(MainTheme.panel)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.text("\(name)，\(detail)，\(count) 条", "\(name), \(detail), \(count) listed"))
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
 private struct OpenHootHistoryRow: View {
     let entry: OpenHootHistory.Entry
-    let openTask: (String) -> Void
-    @State private var hovered = false
+    let chosen: Bool
+    let words: String
+    let choose: () -> Void
+    @State private var hovering = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            Text(
-                Date(timeIntervalSince1970: entry.at / 1000).formatted(
-                    date: .omitted, time: .shortened)
-            )
-            .font(.system(size: 12.5)).monospacedDigit().foregroundStyle(MainTheme.muted)
-            .frame(width: 52, alignment: .leading)
-            // Not selectable: in the page's lazy stack, selectable rows sent SwiftUI into a layout
-            // loop that froze the App while scrolling. The copy button copies the words.
-            Text(entry.said).font(.system(size: 15)).lineSpacing(5).lineLimit(4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            CopyTextButton(
-                text: entry.said, title: L10n.text("复制", "Copy"), compact: true,
-                visible: hovered)
-            if entry.kind == .task {
-                Button(L10n.text("查看任务", "View task")) { openTask(entry.id) }
-                    .buttonStyle(.plain).font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(MainTheme.accent)
+        let place = [entry.place, PageText.time(entry.date)].compactMap(\.self)
+        Button(action: choose) {
+            VStack(alignment: .leading, spacing: 4) {
+                // Not selectable: in the page's lazy stack, selectable rows sent SwiftUI into a layout
+                // loop that froze the App while scrolling. The open entry's text is selectable.
+                Text(HistoryText.marked(entry.preview, words: words, size: 14))
+                    .font(.system(size: 14, weight: chosen ? .semibold : .medium))
+                    .lineSpacing(3).lineLimit(2).multilineTextAlignment(.leading).padding(.vertical, 1.5)
+                Text(place.joined(separator: L10n.text(" · ", ", ")))
+                    .font(.system(size: 13)).monospacedDigit().foregroundStyle(MainTheme.muted)
+                    .lineLimit(1).frame(height: 18)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, chosen ? 16 : 0)
+            .overlay(alignment: .leading) {
+                if chosen { Capsule().fill(MainTheme.text).frame(width: 5) }
+            }
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .opacity(hovering && !chosen ? 0.7 : 1)
         }
-        .padding(.vertical, 14)
-        .contentShape(Rectangle())
-        .onHover { hovered = $0 }
+        .buttonStyle(.plain).onHover { hovering = $0 }
+        .padding(.bottom, 1).overlay(alignment: .bottom) { Hairline() }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("history.entry")
     }
 }

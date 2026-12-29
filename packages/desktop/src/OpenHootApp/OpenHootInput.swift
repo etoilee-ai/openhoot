@@ -48,9 +48,12 @@ extension AppController {
             guard capturing else { return cancelPendingCapture() }
             if dictating { finishDictation() } else { toggleCapture() }
         case .discard:
+            // A click on the capsule belongs to its buttons. The recording then goes on until the
+            // next press.
+            if PanelClick.joinedShortcut() { return }
             // The press was part of something else, a symbol typed with ⌥ or an ⌥-click.
             guard capturing else { return cancelPendingCapture() }
-            if dictating { cancelDictation() } else { cancelOpenHootTask() }
+            if dictating { discardDictation() } else { cancelOpenHootTask(silently: true) }
         }
     }
 
@@ -61,7 +64,7 @@ extension AppController {
         clearCaptureProblem()
         refreshProblem()
         guard model.connected, !lacksSpeechModel(), !lacksAgent() else {
-            cancelDictation()
+            discardDictation()
             return
         }
         dismissDictation()
@@ -114,6 +117,9 @@ extension AppController {
         dictation.begin()
         dictationAttempt = nil
         privateDictationID = nil
+        passwordDictationID = nil
+        systemAudioDictationID = nil
+        forgetDictation()
         clearCaptureProblem()
         refreshProblem()
         installEscapeMonitor()
@@ -137,8 +143,58 @@ extension AppController {
         stopCapture(tellCore: false)
     }
 
-    /// Esc: nothing is typed.
+    /// Esc or ✕. Whether Esc meant the capsule.
+    @discardableResult
+    func dismissCapsule() -> Bool {
+        let phase = dictation.phase
+        if phase == .changed {
+            dictation.hide()
+        } else if dictation.kind == .task {
+            cancelOpenHootTask()
+        } else {
+            cancelDictation()
+        }
+        return dictation.phase != phase
+    }
+
+    /// Nothing is typed. For a moment Undo can bring the dictation back, so the helper goes on to
+    /// the final text as if it had ended.
     private func cancelDictation() {
+        // The helper drops a recording it has not confirmed, and one that waits for system audio.
+        let finishes = !capturing || (coreAcknowledgedCapture && systemDictationAudio?.isRecording != false)
+        switch dictation.cancelStep(finishes: finishes) {
+        case .none: return
+        case .discard: discardDictation()
+        case .drop: dictation.hide()
+        case .keep:
+            shortcutGesture.cancelPending()
+            dictationDeadline?.cancel()
+            dictationDeadline = nil
+            // First, so the stop waits for nothing.
+            dictation.cancel()
+            if capturing { stopCapture(tellCore: true) }
+        }
+    }
+
+    /// The text goes to the field with the keyboard focus now, with the privacy decided at the start.
+    func undoCancel() {
+        guard let events = dictation.undoCancel() else { return }
+        installEscapeMonitor()
+        awaitDictationEnd(raw: recognizedDictation?.id == dictation.id ? recognizedDictation : nil)
+        for event in events { dictationHeard(event) }
+    }
+
+    /// The time for Undo is over, or something else took the capsule.
+    func giveUpCanceledDictation(_ id: String) {
+        // Only useful while the helper still works on it.
+        client.send(.cancelFinishingDictation(id: id))
+        dictationAttempt?.finish(.cancelled)
+        cancelAstraReview()
+        forgetDictation()
+    }
+
+    /// Nothing is typed and nothing shows.
+    private func discardDictation() {
         guard dictation.kind == .input, dictating || dictation.phase == .finishing else { return }
         shortcutGesture.cancelPending()
         if !capturing, captureAudio != nil { return cancelPendingCapture() }
@@ -153,8 +209,15 @@ extension AppController {
         cancelAstraReview()
         dictationDeadline?.cancel()
         dictationDeadline = nil
+        forgetDictation()
         dictation.hide()
         removeEscapeMonitor()
+    }
+
+    /// Nothing was delivered, so the first transcript and the sound leave memory.
+    private func forgetDictation() {
+        recognizedDictation = nil
+        dictationRecording = nil
     }
 
     func cancelAstraReview(newRecording: Bool = false) {
@@ -166,6 +229,7 @@ extension AppController {
     }
 
     func dictationHeard(_ value: DictationTranscript) {
+        if dictation.hold(value) { return }
         // Only the dictation the capsule shows: never one cancelled before, nor in a spoken task.
         guard dictation.owns(value) else { return }
         dictation.heard(value)
@@ -175,6 +239,7 @@ extension AppController {
             astraCaptureID == dictation.id && !sensitive
             && AppPreferences.proofreadingEnabled()
         guard value.ended else {
+            recognizedDictation = value
             if cloud, !value.failed, value.unconfirmed.isEmpty {
                 astraReview.stageDraft(value.text, id: dictation.id)
             }
@@ -191,15 +256,20 @@ extension AppController {
         }
         if value.failed {
             cancelAstraReview()
+            forgetDictation()
             finish(.recognitionFailed)
             return dictation.show(.failed)
         }
+        // The dictionary has the last word on spelling, after recognition and polish.
+        var corrected = value
+        if passwordDictationID != value.id { corrected.text = dictationDictionary.correct(value.text) }
         let privateReview =
-            astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(value)
+            astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(corrected)
             && AppPreferences.proofreadingEnabled()
-        let review = dictation.canReview(value, enabled: cloud, sensitive: sensitive)
-        guard let text = dictation.takeTextForInsertion(value) else {
+        let review = dictation.canReview(corrected, enabled: cloud, sensitive: sensitive)
+        guard let text = dictation.takeTextForInsertion(corrected) else {
             cancelAstraReview()
+            forgetDictation()
             finish(.empty)
             return dictation.hide()
         }
@@ -209,9 +279,18 @@ extension AppController {
         dictationAttempt = nil
         if !review && !privateReview { cancelAstraReview() }
         let ownDraftPID = reviewDraftPID
+        let words = (recognizedDictation?.id == id ? recognizedDictation?.text : nil) ?? value.text
+        let recognized = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        recognizedDictation = nil
+        let mayOffer =
+            !sensitive && systemAudioDictationID != id && !value.polishFailed
+            && DictationOffer.possible(spoken: recognized, typed: text)
+        // Long texts take a while to compare, which must not hold up the paste.
+        let comparison = mayOffer ? Task.detached { DictationOffer(spoken: recognized, typed: text) } : nil
         Task { [weak self] in
+            let app = Self.frontApp()
             let (outcome, editor) = await TextInsertion.insert(
-                text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
+                text, sensitive: sensitive, review: review, keepsEditor: mayOffer, ownDraftPID: ownDraftPID)
             if !sensitive, !outcome.concealed {
                 switch outcome {
                 case .inserted, .pasteSent: finish(.inserted)
@@ -222,20 +301,28 @@ extension AppController {
                 }
             }
             self?.dictationTyped(
-                text, outcome, spoken: spoken, id: id, sensitive: sensitive, editor: editor, final: value)
+                text, outcome, spoken: spoken, recognized: recognized, app: app, id: id,
+                sensitive: sensitive, editor: editor, final: corrected, comparison: comparison)
         }
     }
 
     private func dictationTyped(
-        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, id: String, sensitive: Bool,
-        editor: DictationEditor?, final: DictationTranscript
+        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, recognized: String,
+        app: DictationApp?, id: String, sensitive: Bool, editor: DictationEditor?, final: DictationTranscript,
+        comparison: Task<DictationOffer?, Never>?
     ) {
         if privateDictationID == id { privateDictationID = nil }
         if outcome.countsAsDelivery, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
+            dictationUsage.record(text, seconds: spoken, app: app)
         }
-        // Private dictations stay out of OpenHoot History.
-        if !outcome.concealed, !sensitive { openHootInputHistory.record(text, id: id) }
+        // Private dictations stay out of OpenHoot History, and their sound never reaches the disk.
+        if !outcome.concealed, !sensitive {
+            openHootInputHistory.record(text, id: id, spoken: recognized, seconds: spoken, app: app)
+            saveDictationRecording(id: id)
+        } else if dictationRecording?.id == id {
+            dictationRecording = nil
+        }
         // A later paste must never attach to a different recording.
         guard dictation.id == id, dictation.phase == .finishing else {
             if astraCaptureID == id { cancelAstraReview() }
@@ -251,12 +338,61 @@ extension AppController {
                 return reviewInsertion(
                     text, id: id, editor: editor, final: final, sensitive: sensitive, privateDelivery: privateDelivery)
             }
-            if final.polishFailed { dictation.show(.polishFailed) } else { dictation.hide() }
-        case .unconfirmedPaste: dictation.show(.pasteUnconfirmed)
-        case .copied, .copiedPrivately: dictation.show(.copied)
-        case .copyFailed: dictation.show(.deliveryFailed)
+            if !privateDelivery, let comparison {
+                offerChanges(
+                    comparison, restore: DictationRestore(id: id, typed: text, spoken: recognized, editor: editor))
+            } else {
+                dictation.delivered(.typed, polishFailed: final.polishFailed)
+            }
+        case .unconfirmedPaste: dictation.delivered(.unconfirmed)
+        case .copied, .copiedPrivately: dictation.delivered(.copied)
+        case .copyFailed: dictation.delivered(.failed)
         }
         cancelAstraReview()
+    }
+
+    /// After a paste that changed a lot, the capsule offers a look at what changed instead of the tick.
+    private func offerChanges(_ comparison: Task<DictationOffer?, Never>, restore: DictationRestore) {
+        Task { [weak self] in
+            let offer = await comparison.value
+            let ready = offer == nil ? false : await restore.ready()
+            guard let self, dictation.id == restore.id, dictation.phase == .finishing else { return }
+            dictation.delivered(.typed, offer: offer, restorable: ready)
+            guard offer != nil else { return }
+            dictationRestore = restore
+            installEscapeMonitor()
+            restore.watch { [weak self] in
+                // The key can also be the shortcut that has just begun the next recording.
+                guard let self, dictation.id == restore.id, dictation.phase == .changed else { return }
+                dictation.restorable = false
+                // Esc is the editor's again.
+                removeEscapeMonitor()
+            }
+        }
+    }
+
+    /// Replaces the typed text with the recognised words, in History too. If the field no longer
+    /// takes them, they go to the clipboard.
+    func useAsSpoken() {
+        guard dictation.restorable, let restore = dictationRestore else { return }
+        dictation.restorable = false
+        Task { [weak self] in
+            let result = await restore.replace()
+            guard let self else { return }
+            if result == .restored {
+                openHootInputHistory.revise(id: restore.id, from: restore.typed, to: restore.spoken)
+            }
+            // The person closed the card or began to speak again.
+            guard dictation.id == restore.id, dictation.phase == .changed else { return }
+            if result == .restored { return dictation.delivered(.typed) }
+            guard TextPasteboard.copy(restore.spoken) else { return dictation.delivered(.failed) }
+            if result == .unconfirmed { dictation.delivered(.unconfirmed) } else { dictation.showRestoreFailed() }
+        }
+    }
+
+    func stopOfferingChanges() {
+        dictationRestore?.stop()
+        dictationRestore = nil
     }
 
     private func reviewInsertion(
@@ -269,12 +405,13 @@ extension AppController {
                 guard let self, self.astraCaptureID == id, self.dictation.id == id, !Task.isCancelled else {
                     return .init(failure: .unavailable)
                 }
-                return await self.astraReview.finish(
+                let review = await self.astraReview.finish(
                     id: id, text: text, risk: final.reviewRisk,
                     transcript: sensitive ? final.text : final.reviewTranscript,
                     permitted: { [weak self] in
                         self?.model.codexConnected == true && (editor.reviewOwnDraft?() ?? true)
                     })
+                return review.corrected(by: self.dictationDictionary.correct)
             },
             cancelAstra: { [weak self] in
                 guard let self, self.astraCaptureID == id else { return }
@@ -302,35 +439,6 @@ extension AppController {
             })
     }
 
-    /// An unreadable file is set aside rather than overwritten; one that can't be set aside is
-    /// never written over. A failed save is said once on the island, and the dictation stays
-    /// listed until OpenHoot quits.
-    func loadOpenHootInputHistory() -> OpenHootInputHistory {
-        let file = OpenHootInputHistoryFile(home: openHootHome)
-        var items: [OpenHootInputHistory.Item] = []
-        var writable = true
-        do {
-            if let data = try file.read() { items = try OpenHootInputHistory.decode(data) }
-        } catch {
-            do { try file.setAside() } catch { writable = false }
-        }
-        var told = false
-        let history = OpenHootInputHistory(items: items) { [weak self] data in
-            if writable, (try? file.write(data)) != nil { return }
-            guard !told else { return }
-            told = true
-            self?.model.inform(
-                AppText("语音记录没能保存到这台 Mac", "Couldn't save History on this Mac"))
-        }
-        openHootInputExpiry = Task { [weak history] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60 * 60))
-                history?.expire()
-            }
-        }
-        return history
-    }
-
     /// Once recognition is complete, even a lost final polish event can deliver the original text.
     func awaitDictationEnd(raw: DictationTranscript? = nil) {
         let timeout: Duration = raw == nil ? dictationRecognitionTimeout : .seconds(35)
@@ -347,6 +455,7 @@ extension AppController {
             }
             self.dictationDeadline = nil
             self.cancelAstraReview()
+            self.forgetDictation()
             self.removeEscapeMonitor()
             if self.dictation.kind == .input,
                 self.dictation.phase == .listening || self.dictation.phase == .finishing
@@ -358,22 +467,21 @@ extension AppController {
     }
 
     func installEscapeMonitor() {
-        guard escapeMonitor == nil else { return }
-        escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        guard escapeMonitors.isEmpty else { return }
+        let others = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == UInt16(kVK_Escape) else { return }
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.dictation.kind == .task {
-                    self.cancelOpenHootTask()
-                } else {
-                    self.cancelDictation()
-                }
-            }
+            MainActor.assumeIsolated { _ = self?.dismissCapsule() }
         }
+        // The global monitor never sees keys pressed in OpenHoot. There the capsule comes first.
+        let own = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == UInt16(kVK_Escape) else { return event }
+            return MainActor.assumeIsolated { self?.dismissCapsule() == true } ? nil : event
+        }
+        escapeMonitors = [others, own].compactMap { $0 }
     }
 
     func removeEscapeMonitor() {
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        escapeMonitor = nil
+        for monitor in escapeMonitors { NSEvent.removeMonitor(monitor) }
+        escapeMonitors = []
     }
 }
