@@ -23,16 +23,28 @@ struct HomeOverviewTests {
             }
         }
         .frame(width: size.width, height: size.height)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = scale
-        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        // Render into sRGB once instead of converting a separate NSColor for every sample.
+        let width = Int(size.width * scale)
+        let height = Int(size.height * scale)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try #require(
+                CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.scaleBy(x: scale, y: scale)
+            ImageRenderer(content: view).render(rasterizationScale: scale) { _, draw in draw(context) }
+        }
         // Sample the same middle half of the wave at both display scales.
-        let quarter = bitmap.pixelsHigh / 4
-        let columns = Array(stride(from: 0, to: bitmap.pixelsWide, by: 4))
+        let quarter = height / 4
+        let columns = Array(stride(from: 0, to: width, by: 4))
         let visible = columns.filter { x in
             (quarter..<(3 * quarter)).contains { y in
-                guard let dot = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-                return dot.redComponent < 0.68 && dot.blueComponent - dot.redComponent > 0.12
+                let offset = (y * width + x) * 4
+                let red = Double(pixels[offset]) / 255
+                let blue = Double(pixels[offset + 2]) / 255
+                return red < 0.68 && blue - red > 0.12
             }
         }
         #expect(visible.count > columns.count / 6)
