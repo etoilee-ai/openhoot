@@ -2,8 +2,8 @@ import Foundation
 import OpenHootContracts
 import OpenHootInterface
 
-/// Home's 「完成设置」 (docs/design/desktop/onboarding.md, owner 2026-12-06): the speech model, the
-/// permissions and the AI subscription, top to bottom, each done or what is left of it.
+/// Home's 「完成设置」 (docs/design/desktop/onboarding.md): the speech model and the permissions, each
+/// done or what is left of it. The AI subscription is optional and only Voice Assistant needs it.
 package struct HomeSetup: Equatable {
     /// The node beside an item.
     package enum Mark: Equatable {
@@ -60,18 +60,17 @@ package struct HomeSetup: Equatable {
         subscription = Self.agent(snapshot, intent: intent)
     }
 
-    package var items: [Item] { [model, permissions, subscription] }
+    package var items: [Item] { [model, permissions] }
     package var remaining: Int { items.filter { !$0.done }.count }
     package var complete: Bool { remaining == 0 }
     private var checkingSubscription: Bool { subscription.mark == .busy(nil) && subscription.action == nil }
-    package var onlyChecking: Bool {
-        guard permissions.done, taskModelReady else { return false }
-        if checkingSpeech { return subscription.done || checkingSubscription }
-        return model.done && checkingSubscription
-    }
+    package var onlyChecking: Bool { permissions.done && taskModelReady && checkingSpeech }
+    /// The subscription while Voice Assistant cannot run without attention to it. A routine check is
+    /// not reported, so nothing changes for a moment at launch.
+    package var assistantNeeds: Item? { subscription.done || checkingSubscription ? nil : subscription }
     package var inputUnset: Bool { !dictationReady || !dictationPermissionsGranted }
     package var taskUnset: Bool {
-        !taskModelReady || !permissions.done || (!subscription.done && !checkingSubscription)
+        !taskModelReady || !permissions.done || assistantNeeds != nil
     }
     private let dictationReady: Bool
 
@@ -183,7 +182,7 @@ package struct HomeSetup: Equatable {
                 mark: .problem, action: .connect, actionTitle: L10n.text("重试", "Retry"))
         }
         return Item(
-            title: title, status: L10n.text("还没连接", "Not connected"),
+            title: title, status: L10n.text("连接 Claude 或 ChatGPT 后可用", "Connect Claude or ChatGPT to use it"),
             mark: .todo, action: .connect, actionTitle: L10n.text("连接", "Connect"))
     }
 }

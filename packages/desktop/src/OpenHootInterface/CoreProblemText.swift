@@ -306,7 +306,7 @@ package enum CoreProblemText {
         // Tasks.
         "task.action_outcome": .init(chinese: "{detail}", english: "{detail}"),
         "task.interrupted": .init(
-            chinese: "执行因核心退出而中断，请确认已有操作后再继续。",
+            chinese: "任务做到一半时 OpenHoot 退出了，请先确认已完成的操作再继续。",
             english: "OpenHoot quit while this task was running. Check what it already did before continuing."),
         "task.recovered_not_dispatched": .init(
             chinese: "补录不再派发任务，这条断网期间的历史指令没有执行。",

@@ -25,6 +25,56 @@ final class AsyncTaskEngineTests: XCTestCase {
         try? FileManager.default.removeItem(at: home)
     }
 
+    /// Quitting ends recognition and models first. An agent that exits meanwhile was interrupted.
+    @MainActor
+    func testATaskThatBreaksOffWhileQuittingIsInterruptedAndAFinishedOneIsKept() async throws {
+        for (outcome, saved) in [("failed", "running"), ("done", "done")] {
+            let directory = home.appendingPathComponent(outcome)
+            let config = try Configuration(environment: [
+                "OPENHOOT_HOME": directory.path, "OPENHOOT_STRATEGY": "settle:100",
+            ])
+            let stream = TestStream()
+            let client = UUID()
+            var created = false
+            var running = false
+            var ended = false
+            var returned = false
+            let core = try CoreEngine(
+                config: config,
+                detection: { _ in
+                    guard !created else { return [] }
+                    created = true
+                    return [
+                        [
+                            "action": "create", "id": NSNull(), "key": "weather", "origin": "user",
+                            "kind": "research", "title": "查询天气", "dispatchText": "正在查询天气",
+                            "instruction": "查询天气", "quote": "帮我查一下天气", "repo": NSNull(),
+                        ]
+                    ]
+                },
+                execution: { _, _, _ in
+                    running = true
+                    while !ended { try? await Task.sleep(for: .milliseconds(5)) }
+                    returned = true
+                    return (outcome, outcome == "done" ? "SUMMARY: 晴。" : "Claude Code exited before answering")
+                }, streamFactory: { stream },
+                shutdownModels: {
+                    ended = true
+                    while !returned { try? await Task.sleep(for: .milliseconds(5)) }
+                    try? await Task.sleep(for: .milliseconds(50))
+                })
+            core.connect(id: client) { _ in }
+            core.send(id: client, command: .openHootTaskStart())
+            try await until { stream.started }
+            stream.onTokens([SpeechToken(text: "帮我查一下天气", isFinal: true, speaker: "S1")])
+            core.send(id: client, command: .captureStop)
+            try await until { running }
+            await core.shutdown()
+            let records = try LocalTaskRepository(home: directory, store: SQLiteStore(home: directory)).loadTasks()
+            XCTAssertEqual(records.map(\.status), [saved])
+        }
+    }
+
     @MainActor
     func testSpokenCapitalReachesTheDispatchCueBeforeExecutorProgress() async throws {
         let config = try Configuration(environment: [

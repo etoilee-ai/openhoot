@@ -101,6 +101,7 @@ package struct MainSettingsView: View {
                 EnvironmentHeading(title: L10n.text("权限", "Permissions"))
                 PermissionsSection(permissions: permissions, surface: "settings")
             }
+            AppIconSettings()
             SettingsSection(L10n.text("通用", "General")) {
                 row(
                     L10n.text("语言", "Language"),

@@ -51,6 +51,7 @@ package enum AppPreferences {
         !sensitive && !systemAudio && supported && proofreadingEnabled(in: defaults)
     }
     package static let languageKey = "openhoot.interfaceLanguage"
+    package static let appIconKey = "openhoot.appIcon"
     package static let onboardingKey = "openhoot.onboardingCompleted"
     package static let onboardingStepKey = "openhoot.onboardingStep"
     package static let homeSetupDismissedKey = "openhoot.homeSetupDismissed"
@@ -86,6 +87,10 @@ package enum AppPreferences {
     package static func language(in defaults: UserDefaults = .standard) -> AppLanguage {
         defaults.string(forKey: languageKey).flatMap(AppLanguage.init(rawValue:))
             ?? systemLanguage()
+    }
+
+    package static func appIcon(in defaults: UserDefaults = .standard) -> AppIconChoice {
+        AppIconChoice(saved: defaults.string(forKey: appIconKey))
     }
 
     /// The language before the person chooses one: Chinese when macOS prefers Chinese, else English.

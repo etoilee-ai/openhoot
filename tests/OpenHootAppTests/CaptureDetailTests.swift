@@ -360,6 +360,18 @@ struct CaptureDetailTests {
         #expect(store.stale)
     }
 
+    @Test func theRecordingLengthHoldsUntilTheNextRecording() throws {
+        let store = store(body: extendedTrace)
+        store.newCapture(observedStart: true)
+        #expect(store.captureStartedAt != nil && store.captureEndedAt == nil)
+        store.captureEnded()
+        let end = try #require(store.captureEndedAt)
+        store.captureEnded()
+        #expect(store.captureEndedAt == end)
+        store.newCapture(observedStart: true)
+        #expect(store.captureEndedAt == nil)
+    }
+
     @Test func stoppingDetailPollingPreservesDataAndSendsNoControls() async {
         let store = store(body: extendedTrace)
         let polling = Task { await store.poll() }

@@ -60,6 +60,22 @@ struct DeferredTaskTests {
         return String(decoding: try! encoder.encode(message), as: UTF8.self)
     }
 
+    @Test func aTypedAnswerIsKeptUntilItsQuestionIsSettled() {
+        let model = model()
+        let first = Self.task("a", .asking)
+        let second = Self.task("b", seq: 2, .asking)
+        model.apply(.task(first))
+        model.apply(.task(second))
+        model.setReplyDraft("先发给我", for: first.questionReference)
+        #expect(model.replyDraft(for: first.questionReference) == "先发给我")
+        #expect(model.replyDraft(for: second.questionReference).isEmpty)
+        model.apply(.task(second))
+        #expect(model.replyDraft(for: first.questionReference) == "先发给我")
+        model.apply(.task(Self.task("a", .running, revision: 3)))
+        #expect(model.replyDraft(for: first.questionReference).isEmpty)
+        #expect(model.replyDrafts.isEmpty)
+    }
+
     // MARK: Toasts
 
     @Test func waitingAndAskingCuesToastWhatTheTaskWaitsForOrAsks() {
@@ -153,6 +169,87 @@ struct DeferredTaskTests {
         #expect(cards == [question, nil, question])
         model.answer(question, .answer, heard: "只发给我")
         #expect(sent.count == 1)
+    }
+
+    /// The main window's microphone answers its own question, whatever the island shows.
+    @Test func theMainWindowListensForTheQuestionWhoseMicrophoneWasPressed() {
+        let model = model()
+        model.setConnected(true)
+        var cards: [ActivityOverlayModel.Question?] = []
+        var again = 0
+        var stops = 0
+        var sent: [AppMessage] = []
+        model.onQuestionCard = { cards.append($0) }
+        model.onListenAgain = { again += 1 }
+        model.onStopListening = { stops += 1 }
+        model.onReply = { sent.append($0) }
+        let question = ActivityOverlayModel.Question(taskID: "a", revision: 2)
+        model.apply(.task(Self.task("a", .asking)))
+        #expect(model.listeningQuestion == nil && !model.cannotListen(to: question))
+
+        model.listen(to: question)
+        #expect(cards == [question] && again == 0)
+        #expect(model.cannotListen(to: question))
+        model.questionListening = .listening
+        #expect(model.listening(to: question) == .listening)
+        #expect(model.listening(to: .init(taskID: "b", revision: 2)) == .off)
+        model.questionListening = .ended
+        model.listen(to: question)
+        #expect(again == 1 && cards == [question])
+
+        model.stopListening(to: question)
+        #expect(stops == 1 && cards == [question, nil])
+        model.answer(question, .answer, heard: "太晚了")
+        #expect(sent.isEmpty)
+
+        model.listen(to: question)
+        model.answer(question, .answer, heard: "发给全组")
+        #expect(sent.count == 1)
+        model.apply(.task(Self.task("a", .running, revision: 3)))
+        #expect(model.voiceQuestion == nil && model.listeningQuestion == nil)
+    }
+
+    @Test func aConnectorConfirmationCannotQueueATaskMicrophone() {
+        let model = model()
+        model.setConnected(true)
+        let question = ActivityOverlayModel.Question(taskID: "a", revision: 2)
+        model.apply(.task(Self.task("a", .asking)))
+        var cards: [ActivityOverlayModel.Question?] = []
+        model.onQuestionCard = { cards.append($0) }
+        model.onListenAgain = { Issue.record("A task cannot restart the confirmation microphone") }
+        model.connectorReviewHeight = NotchGeometry.confirmation
+        model.questionListening = .listening
+        #expect(!model.canListen(to: question))
+        model.listen(to: question)
+        model.listenAgain()
+        #expect(model.voiceQuestion == nil)
+        #expect(model.listening(to: question) == .off)
+        model.connectorReviewHeight = nil
+        #expect(cards.isEmpty)
+        model.listen(to: question)
+        #expect(cards == [question])
+        model.connectorReviewHeight = NotchGeometry.confirmation
+        model.connectorReviewHeight = nil
+        #expect(cards == [question, nil])
+    }
+
+    @Test func typingTakesOverAPausedVoiceReply() {
+        let model = model()
+        model.setConnected(true)
+        let question = ActivityOverlayModel.Question(taskID: "a", revision: 2)
+        model.apply(.task(Self.task("a", .asking)))
+        var stops = 0
+        model.onStopListening = { stops += 1 }
+        model.listen(to: question)
+        model.questionListening = .paused
+        model.setReplyDraft("Just me", for: question)
+        model.listen(to: question)
+        #expect(stops == 1 && model.voiceQuestion == nil)
+        #expect(!model.canListen(to: question))
+        model.apply(.cue(.asking, taskId: "a"))
+        #expect(model.questionCard == question && model.listeningQuestion == nil)
+        model.setReplyDraft("", for: question)
+        #expect(model.canListen(to: question))
     }
 
     @Test func aLaterQuestionAtTheSameRevisionAcceptsAnotherReply() {

@@ -671,6 +671,18 @@ package final class TaskLedger {
         tasks[position].progressProblem = problem
         changed(position)
     }
+
+    /// Preserve evidence of actions without finishing the interrupted turn. History explains
+    /// the interruption from the saved running status.
+    package func recordActionReceipts(_ receipts: [ConnectorActionReceipt], for id: String, revision: Int) {
+        guard !receipts.isEmpty, let position = index(id), tasks[position].revision == revision,
+            tasks[position].status == "running", tasks[position].allowsLocalConnectors,
+            tasks[position].actionReceipts != receipts
+        else { return }
+        tasks[position].actionReceipts = receipts
+        changed(position)
+    }
+
     /// `failure` is why the run failed; a `BLOCKED:` reply is recorded as `TaskFailure.blocked`
     /// whatever the run reported, and a task that ends done keeps none.
     @discardableResult

@@ -44,12 +44,12 @@ extension AppController {
         }
     }
 
-    func toggleCapture(trigger: ActivityOverlayModel.CaptureTrigger, origin: CaptureOrigin? = nil) {
+    func toggleCapture(origin: CaptureOrigin? = nil) {
         guard !mainWindow.showsOnboarding else { return }
         if capturing && dictating { return finishDictation() }
         clearCaptureProblem()
         refreshProblem()
-        switch model.captureControl(for: trigger) {
+        switch model.captureControl {
         case .stopping: return
         case .stopAttached:
             // Only the connection that started this recording can feed it audio.
@@ -107,13 +107,14 @@ extension AppController {
             return true
         case .needsSetup: break
         }
-        let action = ActivityOverlayModel.IslandAction(label: AppText("AI 订阅", "AI subscription")) {
+        let action = ActivityOverlayModel.IslandAction(label: AppText("连接", "Connect")) {
             [weak self] in
             self?.endLaunch(ready: false)
             self?.mainWindow.showSettings(.subscription)
         }
         model.inform(
-            AppText("使用语音助手前，请先连接本机 Agent", "Connect a local agent to use Voice Assistant"), action: action)
+            AppText("连接 Claude 或 ChatGPT 后，才能使用语音助手", "Connect Claude or ChatGPT to use Voice Assistant"),
+            action: action)
         return true
     }
 

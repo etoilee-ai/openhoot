@@ -264,6 +264,7 @@ package final class CoreEngine {
         guard !closing else { return }
         stopSpeechReview()
         closing = true
+        executions.beginShutdown()
         pendingStart = nil
         let runs = self.runs
         for run in runs {

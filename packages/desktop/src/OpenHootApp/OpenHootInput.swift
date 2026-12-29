@@ -31,7 +31,7 @@ extension AppController {
         case .startOpenHootInput:
             if let origin { beginDictation(origin: origin) }
         case .startOpenHootTask:
-            if !capturing { toggleCapture(trigger: .shortcut, origin: origin ?? .current(pid: nil)) }
+            if !capturing { toggleCapture(origin: origin ?? .current(pid: nil)) }
             if press == .held { holdOpenHootTask() }
         case .upgradeToOpenHootTask: upgradeToOpenHootTask()
         case .hold:
@@ -46,7 +46,7 @@ extension AppController {
                 return
             }
             guard capturing else { return cancelPendingCapture() }
-            if dictating { finishDictation() } else { toggleCapture(trigger: .shortcut) }
+            if dictating { finishDictation() } else { toggleCapture() }
         case .discard:
             // The press was part of something else, a symbol typed with ⌥ or an ⌥-click.
             guard capturing else { return cancelPendingCapture() }

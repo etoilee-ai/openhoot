@@ -38,14 +38,18 @@ struct HomeSetupTests {
         #expect(requiredFirst.inputUnset && requiredFirst.taskUnset)
         let checking = setup(screenRecordingMissing: true, state: .checking)
         #expect(!checking.onlyChecking && !checking.inputUnset && checking.taskUnset)
+        let deferred = setup(screenRecordingMissing: true, state: .missing)
+        #expect(deferred.remaining == 1 && !deferred.permissions.done)
+        #expect(setup(state: .missing).complete)
         let ready = setup()
         #expect(ready.complete && !ready.inputUnset && !ready.taskUnset)
     }
 
-    @Test func threeIndependentActionsAndPerShortcutReadiness() {
+    @Test func independentActionsAndPerShortcutReadiness() {
         let fresh = setup(.missing, taskReady: false, missing: ["Microphone"], state: .missing)
-        #expect(fresh.remaining == 3)
-        #expect(fresh.items.map(\.action) == [.startModel, .allowPermissions, .connect])
+        #expect(fresh.remaining == 2)
+        #expect(fresh.items.map(\.action) == [.startModel, .allowPermissions])
+        #expect(fresh.assistantNeeds?.action == .connect)
         #expect(fresh.inputUnset && fresh.taskUnset)
         let waiting = setup(.verificationPending)
         #expect(waiting.inputUnset && waiting.model.mark == .todo && waiting.model.action == .chooseModel)
@@ -60,11 +64,12 @@ struct HomeSetupTests {
         #expect(unreadable.inputUnset && !unreadable.taskUnset)
         #expect(unreadable.model.mark == .problem && unreadable.model.action == .chooseModel)
         let signedOut = setup(state: .signedOut)
-        #expect(!signedOut.inputUnset && signedOut.taskUnset)
+        #expect(signedOut.complete && !signedOut.inputUnset && signedOut.taskUnset)
         #expect(signedOut.subscription.action == .signIn(.codex))
         #expect(setup(state: .offline).subscription.action == .connect)
-        #expect(setup(state: .unchecked, saved: true).complete)
-        #expect(!setup(state: .unchecked).complete)
+        #expect(setup(state: .unchecked, saved: true).assistantNeeds == nil)
+        #expect(setup(state: .unchecked).assistantNeeds != nil)
+        #expect(setup(state: .checking).assistantNeeds == nil)
         let taskModelMissing = setup(taskReady: false)
         #expect(!taskModelMissing.inputUnset && taskModelMissing.taskUnset)
         #expect(taskModelMissing.model.action == .chooseModel)
@@ -74,8 +79,8 @@ struct HomeSetupTests {
         let pending = setup(state: .signingIn)
         #expect(pending.subscription.mark == .busy(nil))
         #expect(pending.subscription.action == .signIn(.codex))
-        #expect(!pending.onlyChecking && !pending.inputUnset && pending.taskUnset)
-        #expect(HomeOverview.showsCard(pending, state: MainWindowState()))
+        #expect(pending.assistantNeeds != nil && !pending.inputUnset && pending.taskUnset)
+        #expect(!HomeOverview.showsCard(pending, state: MainWindowState()))
     }
 
     @Test(arguments: ExecutorsSnapshot.ID.allCases)
@@ -105,7 +110,7 @@ struct HomeSetupTests {
             }
             #expect(HomeOverview.showsCard(setup(model, missing: ["Microphone"]), state: state))
             #expect(HomeOverview.showsCard(setup(model, taskReady: false), state: state))
-            #expect(HomeOverview.showsCard(setup(model, state: .signedOut), state: state))
+            #expect(!HomeOverview.showsCard(setup(model, state: .signedOut), state: state))
         }
         #expect(HomeOverview.showsCard(setup(.failed), state: state))
         #expect(HomeOverview.showsCard(setup(.downloading(25)), state: state))
@@ -119,7 +124,7 @@ struct HomeSetupTests {
         AppPreferences.completeOnboarding(in: defaults)
         let state = MainWindowState(defaults: defaults)
         let starting = HomeSetup(model: .ready, taskModelReady: true, missing: [], snapshot: nil, intent: nil)
-        #expect(starting.onlyChecking && !HomeOverview.showsCard(starting, state: state))
+        #expect(starting.complete && !HomeOverview.showsCard(starting, state: state))
         #expect(!HomeOverview.showsCard(setup(state: .checking), state: state))
         #expect(!HomeOverview.showsCard(setup(), state: state))
         let unfinished = setup(missing: ["Accessibility"])
@@ -135,7 +140,7 @@ struct HomeSetupTests {
             #expect(!HomeOverview.showsCard(starting, state: window))
             #expect(!HomeOverview.showsCard(setup(.verificationPending), state: window))
             #expect(!HomeOverview.showsCard(setup(), state: window))
-            for problem in [unfinished, setup(.failed), setup(screenRecordingMissing: true), setup(state: .signedOut)] {
+            for problem in [unfinished, setup(.failed), setup(screenRecordingMissing: true)] {
                 #expect(HomeOverview.showsCard(problem, state: window))
                 window.noteSetupRequirement()
                 #expect(HomeOverview.showsCard(problem, state: window))

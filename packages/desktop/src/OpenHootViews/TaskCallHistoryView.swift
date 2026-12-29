@@ -42,7 +42,7 @@ struct TaskCallHistoryView: View {
                             "执行过程 · \(calls.count) 次工具调用",
                             calls.count == 1
                                 ? "Steps · 1 tool call" : "Steps · \(calls.count) tool calls")
-                    ).font(.subheadline.weight(.semibold))
+                    ).font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
                 }
             } else if loaded && !unavailable && details.hasEmptyExecutionLog(for: task.id) {
                 Text(L10n.text("此任务没有已记录的工具调用。", "No tool calls were recorded for this task."))

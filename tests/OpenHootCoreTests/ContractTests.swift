@@ -192,7 +192,7 @@ extension ContractTests {
     func testTaskAndPageProblemsAreOptionalBesideTheirText() throws {
         var task = TaskSnapshot(
             id: "t1", seq: 1, origin: .user, kind: .code, title: "Fix", dispatchText: "正在Fix",
-            status: .failed, summary: "执行因核心退出而中断，请确认已有操作后再继续。", startedAt: 1,
+            status: .failed, summary: "任务做到一半时 OpenHoot 退出了，请先确认已完成的操作再继续。", startedAt: 1,
             resultError: "结果展示未能完成，原始结果已保留。")
         let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as! [String: Any]
         for key in ["summaryProblem", "resultProblem", "dispatchProblem"] { XCTAssertNil(plain[key], key) }
@@ -200,7 +200,7 @@ extension ContractTests {
         task.resultProblem = CoreProblem("result.routing_failed", text: task.resultError!)
         task.dispatchProblem = CoreProblem("task.starting", ["title": "Fix"], text: task.dispatchText)
         let coded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as! [String: Any]
-        XCTAssertEqual(coded["summary"] as? String, "执行因核心退出而中断，请确认已有操作后再继续。")
+        XCTAssertEqual(coded["summary"] as? String, "任务做到一半时 OpenHoot 退出了，请先确认已完成的操作再继续。")
         XCTAssertEqual((coded["summaryProblem"] as? [String: Any])?["code"] as? String, "task.interrupted")
         XCTAssertEqual((coded["dispatchProblem"] as? [String: Any])?["params"] as? [String: String], ["title": "Fix"])
         XCTAssertEqual(

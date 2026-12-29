@@ -222,6 +222,37 @@ final class SpokenReplyTests: XCTestCase {
         XCTAssertEqual(replies, ["先等等", "先等等"])
     }
 
+    @MainActor
+    func testClosingTheMicrophoneDropsTheReplyAndCanListenAgain() async throws {
+        let mic = TestMicrophone()
+        let listener = SpokenReplyListener(microphone: AudioInputCoordinator(mic))
+        defer { listener.begin(nil, context: nil) }
+        listener.connected = true
+        listener.input = .idle
+        var session: UUID?
+        listener.send = { if case .reviewSpeechClip(let id, _) = $0 { session = id } }
+        listener.onDecision = { _, _, _ in XCTFail("A closed microphone must not answer") }
+        listener.begin(.confirmation(UUID()), context: confirmation)
+        try await emitReply(mic)
+        let id = try XCTUnwrap(session)
+        listener.stopListening()
+        XCTAssertEqual(listener.state, .ended)
+        XCTAssertFalse(mic.started)
+        listener.result("确认", session: id)
+        XCTAssertEqual(listener.state, .ended)
+        listener.input = .capture
+        listener.input = .idle
+        listener.connected = false
+        listener.connected = true
+        XCTAssertEqual(listener.state, .ended)
+        listener.listenAgain()
+        XCTAssertEqual(listener.state, .preparing)
+        listener.input = .capture
+        listener.stopListening()
+        listener.input = .idle
+        XCTAssertEqual(listener.state, .ended)
+    }
+
     /// A clip with no recognized speech reopens the listening window without sending a reply.
     @MainActor
     func testAnIdleReplyStreamsItsAudioAndRestartsTheWindowAfterAnEmptyClip() async throws {

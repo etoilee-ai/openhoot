@@ -39,7 +39,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Whether a capture is on, spoken task or dictation; only a spoken task reaches the island.
     var capturing = false
     /// The capture on is dictation.
-    var dictating = false
+    var dictating = false {
+        didSet { model.dictating = dictating }
+    }
     /// What the presses of the shortcut do.
     var shortcutGesture = ShortcutCapture<CaptureOrigin>()
     /// A double tap's second tap turned dictation into a spoken task and finished its start
@@ -240,6 +242,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         connectorActions.onListenAgain = { [weak self] in self?.spokenReply.listenAgain() }
         model.onQuestionCard = { [weak self] _ in self?.updateReplyCard() }
         model.onListenAgain = { [weak self] in self?.spokenReply.listenAgain() }
+        model.onStopListening = { [weak self] in self?.spokenReply.stopListening() }
 
         panel = ActivityOverlayController(
             model: model, meter: meter, forcePill: forcePill, forceReduceMotion: forceReduceMotion,
@@ -313,7 +316,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             recordActions: recordActions, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
             usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
-            toggleCapture: { [weak self] in self?.toggleCapture(trigger: .home) },
+            toggleCapture: { [weak self] in self?.toggleCapture() },
             openDebug: { [weak self] in self?.menuOpenDebugPage() },
             send: { [weak self] in self?.client.send($0) },
             resolvePort: { [weak self] in self?.resolvedCorePort })

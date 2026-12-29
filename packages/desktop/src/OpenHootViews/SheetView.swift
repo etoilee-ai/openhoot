@@ -240,7 +240,7 @@ package struct SheetView: View {
     /// the question right under the tabs (owner 2026-12-06), its answers at the right, and the strip
     /// that listens for a spoken answer.
     private func question(_ task: TaskSnapshot, _ ask: TaskAskSnapshot) -> some View {
-        let listening = model.questionCard?.taskID == task.id ? model.questionListening : .off
+        let listening = model.questionCard?.taskID == task.id ? model.listening(to: model.questionCard) : .off
         // OpenHoot's own question already offers cancelling as one of its answers.
         let cancels = !TaskWaitText.optionsCancel(task)
         return VStack(alignment: .leading, spacing: 0) {

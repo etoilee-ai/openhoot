@@ -342,7 +342,7 @@ struct CoreProblemTextTests {
     @Test func taskAndRecordFieldsPreferTheirCodes() {
         var task = TaskSnapshot(
             id: "t1", seq: 1, origin: .user, kind: .code, title: "Fix", dispatchText: "正在修复",
-            status: .failed, summary: "执行因核心退出而中断，请确认已有操作后再继续。", startedAt: 1,
+            status: .failed, summary: "任务做到一半时 OpenHoot 退出了，请先确认已完成的操作再继续。", startedAt: 1,
             resultError: "结果展示未能完成，原始结果已保留。")
         #expect(task.summaryText(in: .english) == task.summary, "no code: shown as written")
         task.summaryProblem = CoreProblem("task.interrupted", text: "")
@@ -351,7 +351,7 @@ struct CoreProblemTextTests {
         #expect(
             task.summaryText(in: .english)
                 == "OpenHoot quit while this task was running. Check what it already did before continuing.")
-        #expect(task.summaryText(in: .chinese) == "执行因核心退出而中断，请确认已有操作后再继续。")
+        #expect(task.summaryText(in: .chinese) == "任务做到一半时 OpenHoot 退出了，请先确认已完成的操作再继续。")
         #expect(
             task.resultErrorText(in: .english)
                 == "The result could not be prepared for display. The original result is kept.")

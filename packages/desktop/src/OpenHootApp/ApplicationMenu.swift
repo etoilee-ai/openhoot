@@ -93,7 +93,7 @@ extension AppController {
         return menu
     }
 
-    @objc private func menuToggleCapture() { toggleCapture(trigger: .menu) }
+    @objc private func menuToggleCapture() { toggleCapture() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
     @objc func menuOpenDebugPage() {
