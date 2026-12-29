@@ -20,9 +20,10 @@ final class ExecutionWorkflow {
     private let completed: (TaskRecord) -> Void
     /// Which executor ran a finished revision.
     private let executed: (TaskRecord, String) -> Void
-    private var closing = false
-    /// The core is quitting. Its first steps can already end an agent, before `shutdown` stops them all.
-    private var quitting = false
+    /// Stop admitting work before model shutdown. In-flight results still belong to their
+    /// revisions until the runner itself is stopped.
+    private enum Phase { case active, quitting, closed }
+    private var phase = Phase.active
     private struct ScheduledJob {
         let revision: Int
         var deferredWakeID: String?
@@ -59,10 +60,10 @@ final class ExecutionWorkflow {
         self.executed = executed
     }
 
-    func beginShutdown() { quitting = true }
+    func beginShutdown() { phase = .quitting }
 
     func shutdown() async {
-        closing = true
+        phase = .closed
         await runner.shutdown()
         for job in Array(jobs.values) { await job.task.value }
     }
@@ -114,7 +115,7 @@ final class ExecutionWorkflow {
 
     private func schedule(_ id: String, wakeID: String?) {
         // An answer never reaches an executor, whatever path asked for it.
-        guard let task = ledger.task(id), task.kind != "answer", !closing else { return }
+        guard phase == .active, let task = ledger.task(id), task.kind != "answer" else { return }
         // An agent may describe a spoken reply only after its capture and detection have ended.
         let deferredWakeID = task.continuation?.dispatchState == nil ? nil : wakeID
         let previous = jobs[id]?.task
@@ -124,10 +125,10 @@ final class ExecutionWorkflow {
             defer {
                 if jobs[id]?.revision == task.revision { jobs.removeValue(forKey: id) }
             }
-            while runningJobs >= maxConcurrent && !closing {
+            while runningJobs >= maxConcurrent && phase == .active {
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            guard !closing, let latest = ledger.task(id), latest.status == "running",
+            guard phase == .active, let latest = ledger.task(id), latest.status == "running",
                 latest.revision == task.revision
             else {
                 diagnostics.finished(task, state: "cancelled")
@@ -183,12 +184,15 @@ final class ExecutionWorkflow {
             // A presentation amendment owns the original local outcome even if it advanced several
             // revisions. Ordinary amendments and cancellations still discard superseded results.
             let awaitingPresentation = presentationSources[id] == task.revision
-            // A run that breaks off while quitting was interrupted, not failed: its record stays
-            // "running", which the next launch shows as interrupted. A finished result is still kept.
-            let interrupted = quitting && status == "failed"
+            // An executor that disappears as the core quits leaves its task interrupted.
+            // Keep reported failures, including completed turns with unconfirmed actions.
+            let interrupted =
+                phase == .quitting && status == "failed"
+                && (failure == nil || failure == TaskFailure(.protocol, .executorExitedEarly)
+                    || failure == TaskFailure(.running, .executorNoResult))
             guard status != "cancelled", !interrupted, let current = ledger.task(id), owns(current, from: task) else {
                 diagnostics.finished(
-                    task, state: status == "cancelled" || interrupted || closing ? "cancelled" : "superseded")
+                    task, state: status == "cancelled" || interrupted || phase == .closed ? "cancelled" : "superseded")
                 return
             }
             // Publishing the report and the ledger result must share the same revision fence.
@@ -259,7 +263,7 @@ final class ExecutionWorkflow {
     /// Whether a run started at `task`'s revision still owns the task. Only then is what it reports
     /// kept or learned.
     private func owns(_ current: TaskRecord, from task: TaskRecord) -> Bool {
-        !closing && current.status == "running"
+        phase != .closed && current.status == "running"
             && (current.revision == task.revision
                 || (presentationSources[task.id] == task.revision && current.allowsLocalConnectors))
     }

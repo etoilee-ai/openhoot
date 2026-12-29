@@ -1,5 +1,6 @@
 import CSQLite
 import Foundation
+import OpenHootConnectorContracts
 import OpenHootPorts
 import OpenHootTelemetry
 import XCTest
@@ -15,10 +16,14 @@ import XCTest
 @MainActor
 private final class PreparedExecutor: TaskExecuting {
     let result: ExecutionResult
+    var onRun: (() -> Void)?
     init(_ result: ExecutionResult) { self.result = result }
     func run(
         _ task: TaskRecord, transcript: String, mayDefer: Bool, progress: @escaping (TaskProgress) -> Void
-    ) async -> ExecutionResult { result }
+    ) async -> ExecutionResult {
+        onRun?()
+        return result
+    }
     func cancel(_ id: String) {}
     func shutdown() async {}
 }
@@ -194,23 +199,42 @@ final class TaskFailureTests: XCTestCase {
     private func execute(
         _ result: ExecutionResult, repository: MemoryTaskRepository = MemoryTaskRepository(),
         context: @escaping (TaskRecord) throws -> String = { _ in "" },
+        quitDuringRun: Bool = false,
         log: any RuntimeLogging
     ) async throws -> TaskRecord {
         let ledger = TaskLedger()
         var settled = false
+        let executor = PreparedExecutor(result)
         let workflow = ExecutionWorkflow(
-            maxConcurrent: 1, ledger: ledger, executor: PreparedExecutor(result),
+            maxConcurrent: 1, ledger: ledger, executor: executor,
             repository: repository, diagnostics: RuntimeDiagnostics(),
             telemetry: CoreTelemetry(log: log, heartbeats: nil), context: context,
             publish: { _ in }, settled: { settled = true }, completed: { _ in })
+        if quitDuringRun { executor.onRun = { [weak workflow] in workflow?.beginShutdown() } }
         workflow.handle(
             try ledger.apply(
                 TaskUpdate(
                     action: "create", id: nil, key: "fixture", origin: "user", kind: "code",
                     title: "Fixture", dispatchText: "Fixture", instruction: "Do it.",
                     quote: "Do it.", repo: nil)))
-        try await until { settled }
+        try await until { quitDuringRun ? workflow.pendingCount == 0 : settled }
         return try XCTUnwrap(ledger.tasks.first)
+    }
+
+    @MainActor
+    func testQuittingPreservesAnUnconfirmedActionButInterruptsAnEarlyExit() async throws {
+        let receipt = ConnectorActionReceipt(
+            connector: .official("computer-use"), id: UUID(), state: .unconfirmed, explanation: "No receipt")
+        var result = ExecutionResult(status: .done, text: "SUMMARY: Sent")
+        result.applyActionReceipts([receipt])
+        let blocked = try await execute(result, quitDuringRun: true, log: RecordingLog())
+        XCTAssertEqual(blocked.status, "failed")
+        XCTAssertEqual(blocked.actionReceipts, [receipt])
+        XCTAssertEqual(blocked.failure, .blocked)
+
+        let exit = ExecutionResult(status: .failed, text: "", failure: TaskFailure(.protocol, .executorExitedEarly))
+        let interrupted = try await execute(exit, quitDuringRun: true, log: RecordingLog())
+        XCTAssertEqual(interrupted.status, "running")
     }
 
     private struct WorkflowCase {
