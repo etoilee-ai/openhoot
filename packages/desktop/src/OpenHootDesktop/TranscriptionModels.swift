@@ -380,9 +380,17 @@ package final class TranscriptionModels {
         )
     }
 
+    /// Until activation, a compatible cache must not hide the current download or its retry action.
+    private var initialSpeechRequest: LocalSpeechModel? {
+        guard selectionID == nil, let id = busyID ?? (failure?.action == .setup ? failedID : nil),
+            let model = missingSpeechRecommendation, model.id == id
+        else { return nil }
+        return model
+    }
+
     package var speechPickerModel: LocalSpeechModel? {
         guard !needsModelReselection, dictationSettingsToRecover == nil else { return nil }
-        if selectionID == nil, busyID == LocalSpeechModel.qwen17Q4, let model = chineseUpgradeTarget { return model }
+        if let model = initialSpeechRequest { return model }
         return speechToCheck ?? installedSpeechCandidates.first ?? rankedSpeechModels.first
     }
 
@@ -707,21 +715,21 @@ package final class TranscriptionModels {
         if resumingSetup, pendingDownload?.action == .setup, error == nil, !needsModelReselection,
             savedDictationModel == nil,
             let code = dictation.language.code, let speech = DictationLanguage.rankedASR(for: code).first,
-            (dictation.lastAutomaticLanguage == dictation.language && speech.id == resume)
+            ((selectionID == nil || dictation.lastAutomaticLanguage == dictation.language) && speech.id == resume)
                 || (onboarding && usingSystemDefault
                     && (resume == LocalSpeechModel.parakeetEnglishQ4 || resume == LocalSpeechModel.qwen17Q4))
         {
             installForSetup(speech, resuming: speech.id == resume, replacing: speech.id != resume)
             return
         }
-        // Start or resume the first Chinese recommendation before adopting an
-        // unrelated cached model. Keep explicit picker requests on their own path.
+        // Start the language recommendation before adopting a compatible cached
+        // alternative. Keep explicit picker requests on their own path.
         let firstSpeech = first && resume == nil && partialDownloadIDs.isEmpty
         let continuingSpeech =
-            resumingSetup && pendingDownload?.action == .setup
+            dictation.language == .chinese && resumingSetup && pendingDownload?.action == .setup
             && (resume == LocalSpeechModel.qwen06Q4 || resume == LocalSpeechModel.qwen17Q4)
         if firstSpeech || continuingSpeech, selectionID == nil, error == nil, !needsModelReselection,
-            let model = chineseUpgradeTarget
+            let model = missingSpeechRecommendation
         {
             installForSetup(model, resuming: resume == model.id)
             return
@@ -770,9 +778,9 @@ package final class TranscriptionModels {
         }
     }
 
-    private var chineseUpgradeTarget: LocalSpeechModel? {
-        guard dictation.language == .chinese, selection?.dictationModels["zh"] == nil,
-            let model = DictationLanguage.rankedASR(for: "zh").first, model.id == LocalSpeechModel.qwen17Q4,
+    private var missingSpeechRecommendation: LocalSpeechModel? {
+        guard let code = dictation.language.code, selection?.dictationModels[code] == nil,
+            let model = DictationLanguage.rankedASR(for: code).first,
             model.isDownloadable, !isInstalled(model)
         else { return nil }
         return model
@@ -784,7 +792,8 @@ package final class TranscriptionModels {
     private func upgradeChineseRecognizerIfNeeded(defaults: UserDefaults) {
         let state = defaults.string(forKey: Self.chineseUpgradeKey).flatMap(ChineseUpgrade.init)
         guard job == nil, pendingDownload == nil, dictationSettingsError == nil,
-            state != .stopped, let model = chineseUpgradeTarget, usableRecognizer?.id == LocalSpeechModel.qwen06Q4,
+            state != .stopped, dictation.language == .chinese, let model = missingSpeechRecommendation,
+            model.id == LocalSpeechModel.qwen17Q4, usableRecognizer?.id == LocalSpeechModel.qwen06Q4,
             state != nil || !partialDownloadIDs.contains(model.id)
         else { return }
         // Quitting during a transfer keeps its progress. A lost connection gets one
@@ -827,7 +836,7 @@ package final class TranscriptionModels {
             guard failedID == model.id || rejections[model.id] != nil else { return nil }
             return model.isDownloadable ? model : nil
         }
-        return installedSpeechCandidates.first(where: isUsable) ?? speechPickerModel
+        return initialSpeechRequest ?? installedSpeechCandidates.first(where: isUsable) ?? speechPickerModel
     }
 
     /// Home can explicitly retry after an interruption or put an existing model to use.

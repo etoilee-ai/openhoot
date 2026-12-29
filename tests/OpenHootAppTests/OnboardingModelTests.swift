@@ -249,6 +249,28 @@ final class OnboardingModelTests: XCTestCase {
         try ModelInstallation.record(speech, in: directory)
     }
 
+    func testEnglishSetupPrefersAndResumesParakeetWithAMultilingualCache() async throws {
+        let fixture = try Fixture(language: "en-US", replies: [.init("a"), .init("", status: 503)])
+        defer { fixture.close() }
+        let qwen = try XCTUnwrap(DictationLanguage.rankedASR(for: "zh").first)
+        XCTAssertTrue(qwen.supports("en"))
+        try recordInventory(qwen, in: fixture)
+        let models = fixture.launch()
+        let speech = LocalSpeechModel.parakeetEnglishQ4
+        XCTAssertEqual(models.busyID, speech)
+        XCTAssertEqual(models.speechPickerModel?.id, speech)
+        XCTAssertTrue(models.confirmOnboardingLanguage())
+        try await waitForIdle(models)
+        XCTAssertEqual(models.setupStatus, .failed)
+        XCTAssertEqual(models.setupModel?.id, speech)
+        XCTAssertEqual(fixture.library.resumingDownload(), speech)
+
+        let reopened = fixture.launch(onboarding: false)
+        XCTAssertEqual(reopened.busyID, speech)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(ModelDownloadFixture.requests.map { $0.value(forHTTPHeaderField: "Range") }, [nil, "bytes=1-"])
+    }
+
     func testEnglishOnlyCacheDoesNotBlockTheChineseRecommendation() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
@@ -403,18 +425,26 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
     }
 
+    func testCachedEnglishRecommendationIsVerifiedWithoutDownloading() async throws {
+        let fixture = try Fixture(language: "en-US")
+        defer { fixture.close() }
+        let speech = try XCTUnwrap(DictationLanguage.rankedASR(for: "en").first)
+        try recordInventory(speech, in: fixture)
+        let inventory = TranscriptionModels(library: fixture.library, session: fixture.session)
+        XCTAssertEqual(inventory.setupStatus, .downloaded)
+        inventory.prepareForLaunch(onboarding: true, defaults: fixture.defaults)
+        XCTAssertEqual(inventory.busyID, speech.id)
+        XCTAssertEqual(inventory.setupStatus, .downloading(nil))
+        inventory.cancel()
+        try await waitForIdle(inventory)
+        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+    }
+
     func testSavedSpeechMustVerifyBeforeStartingPolish() async throws {
         let fixture = try Fixture(language: "en-US")
         defer { fixture.close() }
         let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-gguf" })
         try recordInventory(speech, in: fixture)
-        let inventory = TranscriptionModels(library: fixture.library, session: fixture.session)
-        XCTAssertEqual(inventory.setupStatus, .downloaded)
-        inventory.prepareForLaunch(onboarding: true, defaults: fixture.defaults)
-        XCTAssertEqual(inventory.setupStatus, .downloading(nil))
-        inventory.cancel()
-        try await waitForIdle(inventory)
-        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
         try fixture.library.save(.init(model: speech, prefersGPUAcceleration: false))
         let models = fixture.launch()
         XCTAssertEqual(models.busyID, speech.id)
