@@ -261,11 +261,9 @@ extension AppController {
             return dictation.show(.failed)
         }
         // The dictionary has the last word on spelling, after recognition and polish. A password is
-        // typed as it was spoken, also when the keyboard went to its field only since the start.
+        // typed as it was spoken.
         var corrected = value
-        if passwordDictationID != value.id, !IsSecureEventInputEnabled() {
-            corrected.text = dictationDictionary.correct(value.text)
-        }
+        if passwordDictationID != value.id { corrected.text = dictationDictionary.correct(value.text) }
         let privateReview =
             astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(corrected)
             && AppPreferences.proofreadingEnabled()
@@ -290,7 +288,17 @@ extension AppController {
             && DictationOffer.possible(spoken: recognized, typed: text)
         // Long texts take a while to compare, which must not hold up the paste.
         let comparison = mayOffer ? Task.detached { DictationOffer(spoken: recognized, typed: text) } : nil
+        let uncorrected = value.text.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { [weak self] in
+            // The keyboard can have gone to a password field since the start.
+            if text != uncorrected, await CaptureOrigin.current().privacy == .sensitive {
+                self?.cancelAstraReview()
+                let (outcome, _) = await TextInsertion.insert(uncorrected, sensitive: true, review: false)
+                self?.dictationTyped(
+                    uncorrected, outcome, spoken: spoken, recognized: recognized, app: nil, id: id,
+                    sensitive: true, editor: nil, final: value, comparison: nil)
+                return
+            }
             let app = Self.frontApp()
             let (outcome, editor) = await TextInsertion.insert(
                 text, sensitive: sensitive, review: review, keepsEditor: mayOffer, ownDraftPID: ownDraftPID)

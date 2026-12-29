@@ -215,7 +215,7 @@ private struct HistoryBrowser: View {
             now = Date()
             if !visible { player.stop() }
         }
-        .onChange(of: model.capturing, initial: true) { _, on in player.microphoneOn = on }
+        .onChange(of: model.microphoneOn, initial: true) { _, on in player.microphoneOn = on }
         // The text is listed before its recording is written.
         .onChange(of: records.history.recorded) { _, id in
             if let entry = listing.entry(chosen), entry.id == id, recording == nil { open(entry) }

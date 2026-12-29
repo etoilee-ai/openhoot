@@ -13,6 +13,7 @@ extension AppController {
     /// The capsule shows dictation and spoken requests. Only spoken tasks also appear on the island.
     private func setCapturing(_ on: Bool) {
         capturing = on
+        model.microphoneOn = on
         // A capture that ended before its wake leaves nothing for a later wake to skip.
         if !on { startSounded = false }
         model.setCapturing(on && !dictating)
@@ -427,14 +428,7 @@ extension AppController {
         // Someone else can be speaking on a recorded system track while this person stays quiet.
         if dictating { dictation.sound(level: systemDictationAudio?.isRecording == true ? 1 : frame.level) }
         guard model.core.source == .microphone else { return }
-        if dictating, dictationRecording?.id == dictation.id {
-            // Switched off while speaking, it is off for this dictation too.
-            if AppPreferences.keepsRecordings() {
-                dictationRecording?.audio.append(frame.bytes)
-            } else {
-                dictationRecording = nil
-            }
-        }
+        if dictating, dictationRecording?.id == dictation.id { dictationRecording?.audio.append(frame.bytes) }
         if let systemDictationAudio {
             systemDictationAudio.microphone(frame)
         } else {

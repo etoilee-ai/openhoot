@@ -100,6 +100,7 @@ final class HistoryPageTests: XCTestCase {
     @MainActor private struct Page {
         let host: NSView
         let window: NSWindow
+        let model: ActivityOverlayModel
         let state: MainWindowState
         let records: DictationStores
     }
@@ -141,7 +142,7 @@ final class HistoryPageTests: XCTestCase {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         windows.append(window)
-        return Page(host: host, window: window, state: state, records: records)
+        return Page(host: host, window: window, model: model, state: state, records: records)
     }
 
     private func record(_ id: String, silent: Bool = false) throws {
@@ -441,6 +442,13 @@ final class HistoryPageTests: XCTestCase {
         try await down(in: page)
         // Another entry stopped it
         try await shows("Play", in: page)
+        try await press("Play", in: page)
+        try await shows("Pause", in: page)
+        // Dictation is not a capture for the island, but the microphone hears the recording.
+        page.model.microphoneOn = true
+        try await shows("Play", in: page)
+        try await key(" ", 49, in: page)
+        XCTAssertNil(node("Pause", in: page.host))
     }
 
     func testDeletingTakesTheRecordingAlongAndOpensAnotherEntry() async throws {

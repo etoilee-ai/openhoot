@@ -72,11 +72,16 @@ extension AppController {
             AppPreferences.keepsRecordings() && !systemAudio ? (dictation.id, DictationRecording()) : nil
     }
 
+    /// Switched off before the text arrived, it is off for that dictation too, also when it is
+    /// switched on again meanwhile.
+    func dropRecordingIfSwitchedOff() {
+        if dictationRecording != nil, !AppPreferences.keepsRecordings() { dictationRecording = nil }
+    }
+
     /// The sound reaches the disk only here, after the text was delivered outside a private field.
     func saveDictationRecording(id: String) {
         guard let recording = dictationRecording, recording.id == id else { return }
         dictationRecording = nil
-        guard AppPreferences.keepsRecordings() else { return }
         Task { [recordings, weak self] in
             let saved = await Task.detached { (try? recordings.save(recording.audio, id: id)) != nil }.value
             guard let self else { return }

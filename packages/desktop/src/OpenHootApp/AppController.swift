@@ -353,6 +353,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.dropRecordingIfSwitchedOff()
                 if self.astraCaptureID != nil, !AppPreferences.proofreadingEnabled() {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {
