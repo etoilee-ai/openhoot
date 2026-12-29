@@ -21,6 +21,7 @@ struct OnboardingView: View {
     let choose: (ExecutorsSnapshot.ID) -> Void
     let finish: () -> Void
     @State private var showingSharingDetails = false
+    @State private var languageSaveFailed = false
     /// Reopening the same agent during the dismissal animation starts a new attempt.
     private struct ConnectionAttempt: Equatable {
         let id = UUID()
@@ -32,6 +33,7 @@ struct OnboardingView: View {
     @State private var validating: Task<Void, Never>?
     private var steps: [String] {
         [
+            L10n.text("听写语言", "Language"),
             ShortcutPurpose.openHootInput.title, ShortcutPurpose.openHootTask.title,
             L10n.text("AI 订阅", "AI subscription"),
         ]
@@ -89,6 +91,7 @@ struct OnboardingView: View {
             hotkey.cancelRecording()
             keyLit = false
         }
+        .onChange(of: speechModels.onboardingLanguage) { languageSaveFailed = false }
         .onChange(of: subscriptionReady, initial: true) { _, ready in
             if ready { agents.refresh() }
         }
@@ -132,7 +135,7 @@ struct OnboardingView: View {
                 .padding(.leading, 98).padding(.trailing, 16)
                 .frame(height: proxy.size.height)
                 .overlay {
-                    stepBar(compact: proxy.size.width < 1000)
+                    stepBar(compact: proxy.size.width < 1050)
                 }
             }
             .frame(height: 56)
@@ -179,12 +182,19 @@ struct OnboardingView: View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     Spacer(minLength: 0).frame(maxHeight: size.height * 0.10)
-                    if flow.practice != nil {
+                    if flow.isLanguageStep {
+                        OnboardingLanguagePicker(models: speechModels)
+                    } else if flow.practice != nil {
                         practiceWords
                     } else {
                         subscriptionWords
                     }
                     Spacer(minLength: 20)
+                    if flow.isLanguageStep, languageSaveFailed {
+                        Text(L10n.text("无法保存听写语言，请重试。", "Couldn’t save your dictation language. Try again."))
+                            .font(.system(size: 13)).foregroundStyle(MainTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
+                    }
                     if permissions.known, !flow.permissionRows.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             PracticePermissionList(flow: flow, permissions: permissions)
@@ -210,7 +220,12 @@ struct OnboardingView: View {
                 .frame(width: left, height: size.height)
                 let right = CGSize(width: size.width - left, height: size.height)
                 Group {
-                    if let practice = flow.practice {
+                    if flow.isLanguageStep {
+                        OnboardingLanguageSample(
+                            language: speechModels.onboardingLanguage ?? speechModels.dictation.language
+                        )
+                        .padding(.horizontal, 32)
+                    } else if let practice = flow.practice {
                         illustration(practice, in: right)
                     } else {
                         subscriptionList.frame(maxWidth: 540).padding(.horizontal, right.width < 430 ? 16 : 30)
@@ -239,7 +254,13 @@ struct OnboardingView: View {
 
     /// Each practice offers just the next action. Continue never doubles as a permission request.
     @ViewBuilder private var primaryButton: some View {
-        if grants == nil || permissions.statuses.values.contains(.asking) {
+        if flow.isLanguageStep {
+            action(L10n.text("下一步", "Next"), id: "onboarding.next") {
+                guard flow.isLanguageStep else { return }
+                languageSaveFailed = !speechModels.confirmOnboardingLanguage()
+                if !languageSaveFailed { flow.next(granted: []) }
+            }
+        } else if grants == nil || permissions.statuses.values.contains(.asking) {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: 44)
                 .accessibilityLabel(L10n.text("正在等待授权", "Waiting for permission"))
         } else if let grants, let missing = flow.nextAsk(granted: grants) {
@@ -591,7 +612,7 @@ private struct OnboardingButtonStyle: ButtonStyle {
     }
 }
 
-/// A quiet, cool backdrop shared by all three illustrations.
+/// A quiet, cool backdrop shared by the setup illustrations.
 private struct OnboardingBackdrop: View {
     var body: some View {
         ZStack {

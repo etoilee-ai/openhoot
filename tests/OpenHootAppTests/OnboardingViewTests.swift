@@ -89,7 +89,69 @@ final class OnboardingViewTests: XCTestCase {
         try await visitSteps(size: Self.minimum)
     }
 
-    // Wait for the real key highlight separately from the three-step permission and setup flow.
+    func testLanguageStepSwitchesAnActiveDownloadOnlyOnNext() async throws {
+        let suite = "openhoot.language.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let home = FileManager.default.temporaryDirectory.appending(path: suite)
+        let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "hub"), systemLanguages: ["en"])
+        let session = ModelDownloadFixture.session([.init("a", finish: false), .init("", status: 503)])
+        defer {
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: home)
+        }
+        let models = TranscriptionModels(library: library, session: session)
+        models.prepareForLaunch(onboarding: true, defaults: defaults)
+        let flow = OnboardingFlow()
+        let readings = PermissionReadings()
+        let permissions = readings.makePermissions()
+        let view = OnboardingView(
+            flow: flow, model: readyModel(), hotkey: HotkeyMonitor(defaults: defaults), meter: LevelMeter(),
+            permissions: permissions, speechModels: models,
+            agents: InstalledAgents(home: home, application: { _ in nil }),
+            send: { _ in XCTFail() }, choose: { _ in XCTFail() }, finish: { XCTFail() }
+        )
+        .environment(\.forceReduceMotion, true).environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: Self.wide), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func press(_ id: String) throws {
+            let button = try XCTUnwrap(accessibilityNode("onboarding." + id, in: host))
+            XCTAssertEqual(button.accessibilityPerformPress?(), true)
+        }
+        try await waitForLayout(in: host) {
+            ModelDownloadFixture.requests.count == 1 && accessibilityNode("onboarding.models", in: host) != nil
+        }
+        try press("language.zh")
+        try await waitForLayout(in: host) { models.onboardingLanguage == .chinese }
+        XCTAssertEqual(permissions.status(.microphone), .notAsked)
+        XCTAssertTrue(readings.opened.withLock { $0.isEmpty })
+        XCTAssertTrue(readings.enabled.withLock { $0.isEmpty })
+        XCTAssertEqual(models.busyID, LocalSpeechModel.parakeetEnglishQ4)
+        XCTAssertEqual(try library.dictationSettings().language, .english)
+        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+            try renderPreview("setup-language-draft", in: host)
+        }
+        try press("next")
+        try await waitForLayout(in: host) {
+            models.failedID == LocalSpeechModel.qwen17Q4 && accessibilityNode("onboarding.authorize", in: host) != nil
+        }
+        XCTAssertEqual(try library.dictationSettings().language, .chinese)
+        XCTAssertEqual(flow.practice, .openHootInput)
+        XCTAssertEqual(permissions.status(.microphone), .notAsked)
+        try press("back")
+        try await waitForLayout(in: host) { accessibilityNode("onboarding.language.zh", in: host) != nil }
+        XCTAssertNil(models.onboardingLanguage)
+        XCTAssertEqual(models.dictation.language, .chinese)
+        try press("next")
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 2)
+        XCTAssertNil(models.busyID)
+    }
+
+    // Wait for the real key highlight separately from permission checks and setup.
     func testWideShortcutFeedback() async throws {
         try await visitSteps(size: Self.wide, practiceKey: .standard)
     }
@@ -199,7 +261,7 @@ final class OnboardingViewTests: XCTestCase {
             try? FileManager.default.removeItem(at: home)
         }
         let flow = OnboardingFlow()
-        flow.resume(at: 3)
+        flow.resume(at: OnboardingFlow.Step.setup.rawValue)
         let sharing = try UsageSharingTests.previewSharing(defaults: defaults)
         let model = readyModel()
         if deferringSignIn {
@@ -352,10 +414,10 @@ final class OnboardingViewTests: XCTestCase {
 
         readings.enabled.withLock { $0 = PermissionKind.allCases }
         await permissions.refresh().value
-        for step in 1...2 {
+        for step in [OnboardingFlow.Step.openHootInput, .openHootTask] {
             try await waitForLayout(in: host) {
-                flow.step == step && accessibilityNode("onboarding.next", in: host) != nil
-                    && (accessibilityNode("onboarding.back", in: host) != nil) == (step == 2)
+                flow.step == step.rawValue && accessibilityNode("onboarding.next", in: host) != nil
+                    && accessibilityNode("onboarding.back", in: host) != nil
             }
             let action = try XCTUnwrap(accessibilityNode("onboarding.next", in: host))
             XCTAssertEqual(action.accessibilityPerformPress?(), true)
@@ -404,7 +466,8 @@ final class OnboardingViewTests: XCTestCase {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         defer { try? FileManager.default.removeItem(at: home) }
         let models = TranscriptionModels(
-            library: SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache")))
+            library: SpeechModelLibrary(
+                home: home, hubCache: home.appending(path: "cache"), systemLanguages: [language.rawValue]))
         let readings = PermissionReadings()
         let permissions = readings.makePermissions()
         let flow = OnboardingFlow()
@@ -445,15 +508,29 @@ final class OnboardingViewTests: XCTestCase {
             contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
-        for step in 1...3 {
-            if step < 3 {
+        try await waitForLayout(in: host) { accessibilityNode("onboarding.language.en", in: host) != nil }
+        XCTAssertTrue(flow.isLanguageStep)
+        XCTAssertEqual(permissions.status(.microphone), .notAsked)
+        XCTAssertNil(accessibilityNode("onboarding.back", in: host))
+        XCTAssertNil(accessibilityNode("onboarding.authorize", in: host))
+        XCTAssertNil(accessibilityNode("onboarding.permission.microphone", in: host))
+        let nextLanguage = try XCTUnwrap(accessibilityNode("onboarding.next", in: host))
+        XCTAssertEqual(
+            nextLanguage.accessibilityLabel?() ?? nextLanguage.accessibilityTitle?(), L10n.text("下一步", "Next"))
+        if previews, practiceKey == nil {
+            try renderPreview("setup-\(Int(size.width))-1" + suffix, in: host)
+        }
+        XCTAssertEqual(nextLanguage.accessibilityPerformPress?(), true)
+        XCTAssertNil(models.onboardingLanguage)
+        for step in [OnboardingFlow.Step.openHootInput, .openHootTask, .setup] {
+            if step != .setup {
                 // Let the view's initial permission read expose the button before the simulated click.
                 try await waitForLayout(in: host) {
-                    flow.step == step && accessibilityNode("onboarding.authorize", in: host) != nil
+                    flow.step == step.rawValue && accessibilityNode("onboarding.authorize", in: host) != nil
                 }
                 assertCannotAdvance(in: host)
                 if previews, size == Self.wide, practiceKey == nil {
-                    let name = step == 1 ? "setup-first-launch" : "setup-screen-recording"
+                    let name = step == .openHootInput ? "setup-dictation" : "setup-screen-recording"
                     try renderPreview(name + suffix, in: host)
                 }
                 if let key = practiceKey {
@@ -479,7 +556,7 @@ final class OnboardingViewTests: XCTestCase {
                     XCTAssertFalse(sharing.enabled)
                     return
                 }
-                if step == 1 {
+                if step == .openHootInput {
                     let microphone = try XCTUnwrap(accessibilityNode("onboarding.authorize", in: host))
                     XCTAssertEqual(microphone.accessibilityPerformPress?(), true)
                     try await waitForLayout(in: host) {
@@ -527,13 +604,13 @@ final class OnboardingViewTests: XCTestCase {
                 await permissions.refresh().value
             }
             try await waitForLayout(in: host) {
-                flow.step == step && accessibilityNode("onboarding.next", in: host) != nil
-                    && (accessibilityNode("onboarding.later", in: host) != nil) == (step == 3)
+                flow.step == step.rawValue && accessibilityNode("onboarding.next", in: host) != nil
+                    && (accessibilityNode("onboarding.later", in: host) != nil) == (step == .setup)
             }
             XCTAssertNil(accessibilityNode("onboarding.authorize", in: host))
             XCTAssertNil(accessibilityNode("onboarding.reopen", in: host))
-            XCTAssertEqual(accessibilityNode("onboarding.back", in: host) != nil, step > 1)
-            if step == 3 {
+            XCTAssertNotNil(accessibilityNode("onboarding.back", in: host))
+            if step == .setup {
                 let note = try XCTUnwrap(accessibilityNode("onboarding.subscriptionNote", in: host))
                 let value: Any? = note.accessibilityValue?()
                 let text: String? = value as? String ?? note.accessibilityLabel?()
@@ -543,9 +620,9 @@ final class OnboardingViewTests: XCTestCase {
             XCTAssertEqual(models.setupStatus, .missing)
             XCTAssertEqual(completed, 0)
             if previews {
-                try renderPreview("setup-\(Int(size.width))-\(step)" + suffix, in: host)
+                try renderPreview("setup-\(Int(size.width))-\(step.rawValue)" + suffix, in: host)
             }
-            if step == 3 {
+            if step == .setup {
                 XCTAssertFalse(sharing.enabled)
                 if size != Self.wide {
                     // A helper snapshot can arrive after setup is already on the final step.
@@ -590,8 +667,9 @@ final class OnboardingViewTests: XCTestCase {
                     XCTAssertEqual(flow.picked, .claude)
                 }
             }
-            let action = try XCTUnwrap(accessibilityNode(step == 3 ? "onboarding.later" : "onboarding.next", in: host))
-            if step < 3 {
+            let action = try XCTUnwrap(
+                accessibilityNode(step == .setup ? "onboarding.later" : "onboarding.next", in: host))
+            if step != .setup {
                 let title: String? = action.accessibilityLabel?() ?? action.accessibilityTitle?()
                 XCTAssertEqual(title, L10n.text("继续", "Continue"))
             }

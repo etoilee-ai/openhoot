@@ -13,6 +13,12 @@ struct OnboardingPracticeTests {
     private let dictation: Set<PracticeAsk> = [.microphone, .accessibility]
     private let allPermissions = Set(PracticeAsk.allCases)
 
+    private func dictationPractice() -> OnboardingFlow {
+        let flow = OnboardingFlow()
+        flow.next(granted: [])
+        return flow
+    }
+
     private func connectedModel() -> ActivityOverlayModel {
         let model = ActivityOverlayModel(
             geometry: NotchGeometry(
@@ -24,7 +30,7 @@ struct OnboardingPracticeTests {
 
     @Test func homeUsesTheLatestCaptureStateAfterPractice() {
         let model = connectedModel()
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         flow.togglePractice()
         var state = CoreState.initial
         state.capture = .starting
@@ -96,6 +102,42 @@ struct OnboardingPracticeTests {
         #expect(model.captureControl == .stopAttached)
     }
 
+    @Test func languageStepNeedsNoPermissionsAndIgnoresPracticeShortcuts() {
+        let flow = OnboardingFlow()
+        flow.reconcile(granted: allPermissions)
+        #expect(flow.isLanguageStep && flow.practice == nil && flow.permissionRows.isEmpty)
+        #expect(flow.isSetUp(granted: []) && flow.nextAsk(granted: []) == nil)
+        #expect(!flow.ask(.microphone))
+        var shortcut = PracticeShortcut()
+        let toggle = shortcut.toggle(.down(second: false), trigger: .shared, flow: flow) {
+            Issue.record("Language selection must not request permission")
+            return false
+        }
+        flow.togglePractice()
+        #expect(toggle == nil && flow.presses == 0 && !flow.listening)
+        flow.next(granted: [])
+        #expect(flow.practice == .openHootInput && flow.asking == nil)
+        #expect(flow.ask(.microphone))
+        flow.back()
+        #expect(flow.isLanguageStep && flow.asking == nil)
+    }
+
+    @Test func savedStepsKeepTheirMeaningAcrossTheNewLanguageStep() throws {
+        let suite = "openhoot.onboarding.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let previousSteps: [OnboardingFlow.Step] = [.openHootInput, .openHootTask, .setup]
+        for (offset, step) in previousSteps.enumerated() {
+            defaults.set(offset + 1, forKey: AppPreferences.onboardingStepKey)
+            #expect(AppPreferences.onboardingStep(in: defaults) == step.rawValue)
+        }
+        for step in OnboardingFlow.Step.allCases {
+            AppPreferences.saveOnboardingStep(step.rawValue, in: defaults)
+            #expect(AppPreferences.onboardingStep(in: defaults) == step.rawValue)
+        }
+    }
+
     @Test func resumeTheLastStepWithoutReopeningTheMicrophone() throws {
         let suite = "openhoot.onboarding.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -104,6 +146,7 @@ struct OnboardingPracticeTests {
         #expect(AppPreferences.onboardingStep(in: defaults) == 1)
         let flow = OnboardingFlow()
         flow.onStepChanged = { AppPreferences.saveOnboardingStep($0, in: defaults) }
+        flow.next(granted: [])
         flow.next(granted: dictation)
         flow.next(granted: allPermissions)
         #expect(AppPreferences.onboardingStep(in: defaults) == OnboardingFlow.Step.setup.rawValue)
@@ -127,7 +170,7 @@ struct OnboardingPracticeTests {
         let flow = OnboardingFlow()
         flow.resume(at: -1)
         flow.back()
-        #expect(flow.practice == .openHootInput)
+        #expect(flow.isLanguageStep)
         flow.resume(at: Int.max)
         flow.next(granted: allPermissions)
         #expect(flow.isLastStep && flow.practice == nil)
@@ -137,7 +180,7 @@ struct OnboardingPracticeTests {
     }
 
     @Test func eachPracticeOnlyOffersItsOwnPermissions() {
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         #expect(flow.permissionRows.map(\.kind) == PermissionKind.requiredForDictation)
         #expect(!flow.ask(.screenRecording))
         #expect(flow.nextAsk(granted: []) == .microphone)
@@ -182,7 +225,7 @@ struct OnboardingPracticeTests {
             },
             readStatuses: { [.microphone: mic.withLock { $0 }, .accessibility: .notAsked] })
         await permissions.refresh(checkForReopen: false).value
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         var shortcut = PracticeShortcut()
         for press in [ShortcutPress.down(second: false), .held, .up(long: true, alone: true)] {
             let toggle = shortcut.toggle(press, trigger: .shared, flow: flow) {
@@ -195,14 +238,14 @@ struct OnboardingPracticeTests {
         #expect(prompts == 1 && opened.isEmpty)
         await permissions.refresh(checkForReopen: false).value
         flow.reconcile(granted: PracticePermissions.granted(permissions))
-        #expect(flow.asking == nil && flow.step == 1 && opened.isEmpty)
+        #expect(flow.asking == nil && flow.practice == .openHootInput && opened.isEmpty)
         #expect(flow.nextAsk(granted: PracticePermissions.granted(permissions)) == .accessibility)
         let toggle = shortcut.toggle(.down(second: false), trigger: .shared, flow: flow) {
             PracticePermissions.canPractice(flow, permissions)
         }
         #expect(toggle == nil && flow.asking == .accessibility)
         try await eventually("Accessibility settings") { permissions.status(.accessibility) == .waiting }
-        #expect(flow.asking == nil && flow.step == 1 && !flow.practiced)
+        #expect(flow.asking == nil && flow.practice == .openHootInput && !flow.practiced)
         #expect(opened == [PermissionKind.accessibility.settingsURL])
     }
 
@@ -222,7 +265,7 @@ struct OnboardingPracticeTests {
             },
             readStatuses: { [.microphone: mic.withLock { $0 }, .accessibility: .notAsked] })
         await permissions.refresh(checkForReopen: false).value
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         #expect(!PracticePermissions.canPractice(flow, permissions))
         try await eventually("microphone denial") { permissions.status(.microphone) == .denied }
         #expect(opened.isEmpty)
@@ -232,7 +275,7 @@ struct OnboardingPracticeTests {
         #expect(!PracticePermissions.canPractice(flow, permissions))
         try await eventually("a new visit after returning without a grant") { opened.count == 2 }
         #expect(prompts == 1 && opened.last == PermissionKind.microphone.settingsURL)
-        #expect(!flow.listening && flow.step == 1)
+        #expect(!flow.listening && flow.practice == .openHootInput)
     }
 
     @Test func leavingPracticeCancelsAQueuedShortcutPrompt() async {
@@ -248,7 +291,7 @@ struct OnboardingPracticeTests {
             },
             readStatuses: { [.microphone: .notAsked] })
         await permissions.refresh(checkForReopen: false).value
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         #expect(!PracticePermissions.canPractice(flow, permissions))
         flow.cancelPermissionRequest()
         await Task.yield()
@@ -264,7 +307,7 @@ struct OnboardingPracticeTests {
             }, screenRecordingInNewLaunch: { false },
             readStatuses: { [.microphone: .granted, .accessibility: .granted, .screenRecording: .notAsked] })
         await permissions.refresh(checkForReopen: false).value
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         flow.next(granted: dictation)
         var shortcut = PracticeShortcut()
         for second in [false, true] {
@@ -277,12 +320,12 @@ struct OnboardingPracticeTests {
             if !second { #expect(flow.asking == nil && opened.isEmpty) }
         }
         try await eventually("screen recording settings") { permissions.status(.screenRecording) == .waiting }
-        #expect(opened == [PermissionKind.screenRecording.settingsURL] && flow.step == 2)
+        #expect(opened == [PermissionKind.screenRecording.settingsURL] && flow.practice == .openHootTask)
     }
 
     @Test(arguments: [Set<PracticeAsk>(), [.microphone], [.accessibility], [.microphone, .screenRecording]])
     func practicingDictationCannotReplaceEitherGrant(_ partial: Set<PracticeAsk>) {
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         flow.togglePractice()
         flow.togglePractice()
         #expect(flow.practiced && !flow.isSetUp(granted: partial))
@@ -334,7 +377,7 @@ struct OnboardingPracticeTests {
             readStatuses: { [.microphone: .granted, .accessibility: .granted, .screenRecording: .notAsked] })
         await permissions.refresh().value
         permissions.applyScreenRecordingProbe(true)
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         flow.next(granted: PracticePermissions.granted(permissions))
         var shortcut = PracticeShortcut()
         func tap(second: Bool) {
@@ -366,7 +409,7 @@ struct OnboardingPracticeTests {
     }
 
     @Test func onlyCompletingATryCountsAndCancellationStopsListeningOnce() {
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         var changes: [Bool] = []
         flow.onListeningChanged = { changes.append($0) }
         flow.togglePractice()
@@ -391,7 +434,7 @@ struct OnboardingPracticeTests {
     }
 
     @Test func shortcutLightsWhileHeldEvenWhenThePermissionPromptStopsPractice() {
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         var shortcut = PracticeShortcut()
         let toggle = shortcut.toggle(.down(second: false), trigger: .shared, flow: flow) {
             flow.stopPractice()
@@ -405,7 +448,7 @@ struct OnboardingPracticeTests {
     }
 
     @Test func cancelledPracticeAndNavigationClearAnUnreleasedShortcut() {
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         var shortcut = PracticeShortcut()
         _ = shortcut.toggle(.down(second: false), trigger: .shared, flow: flow)
         #expect(flow.shortcutDown)
@@ -419,7 +462,7 @@ struct OnboardingPracticeTests {
     }
 
     @Test func sharedBindingPracticesOnlyTheGestureOnScreen() {
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         var shortcut = PracticeShortcut()
         func press(_ press: ShortcutPress) {
             if shortcut.toggle(press, trigger: .shared, flow: flow) != nil { flow.togglePractice() }
@@ -466,7 +509,7 @@ struct OnboardingPracticeTests {
     }
 
     @Test func aJoinedPressCancelsAndAHeldBindingEndsOnRelease() {
-        let flow = OnboardingFlow()
+        let flow = dictationPractice()
         var shortcut = PracticeShortcut()
         func press(_ press: ShortcutPress) {
             if shortcut.toggle(press, trigger: .openHootInput, flow: flow) != nil { flow.togglePractice() }

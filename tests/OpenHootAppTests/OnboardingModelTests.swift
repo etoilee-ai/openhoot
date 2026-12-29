@@ -44,6 +44,129 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertNil(models.busyID)
     }
 
+    func testOnlyConfirmingADifferentLanguageReplacesTheSystemDownload() async throws {
+        let chunk = Data(repeating: 1, count: 1_048_576)
+        let fixture = try Fixture(
+            language: "en-US", replies: [.init(data: chunk, finish: false), .init("a"), .init("", status: 503)])
+        defer { fixture.close() }
+        let models = fixture.launch()
+        let english = LocalSpeechModel.parakeetEnglishQ4
+        let chinese = LocalSpeechModel.qwen17Q4
+        let deadline = ContinuousClock.now + .seconds(2)
+        while models.received == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(models.received, Int64(chunk.count))
+        XCTAssertTrue(models.confirmOnboardingLanguage())
+        let changedSystem = SpeechModelLibrary(
+            home: fixture.home, hubCache: fixture.home.appending(path: "hub"), systemLanguages: ["zh-Hans"])
+        XCTAssertEqual(try changedSystem.dictationSettings().language, .english)
+        models.onboardingLanguage = .chinese
+        XCTAssertEqual(try fixture.library.dictationSettings().language, .english)
+        XCTAssertEqual(fixture.library.resumingDownload(), english)
+        models.onboardingLanguage = .english
+        XCTAssertTrue(models.confirmOnboardingLanguage())
+        XCTAssertEqual(models.busyID, english)
+        XCTAssertEqual(models.received, Int64(chunk.count))
+
+        models.onboardingLanguage = .chinese
+        XCTAssertTrue(models.confirmOnboardingLanguage())
+        XCTAssertNil(models.onboardingLanguage)
+        XCTAssertEqual(try fixture.library.dictationSettings().language, .chinese)
+        XCTAssertEqual(fixture.library.resumingDownload(), chinese)
+        try await waitForIdle(models)
+        XCTAssertEqual(models.failedID, chinese)
+        XCTAssertEqual(models.partialDownloadIDs, [english, chinese])
+        let reopened = fixture.launch(onboarding: false)
+        XCTAssertEqual(reopened.busyID, chinese)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(
+            ModelDownloadFixture.requests.map { $0.value(forHTTPHeaderField: "Range") }, [nil, nil, "bytes=1-"])
+    }
+
+    func testUnconfirmedPrefetchFollowsANewSystemLanguageOnRelaunch() async throws {
+        let fixture = try Fixture(language: "en", replies: [.init("a"), .init("", status: 503)])
+        defer { fixture.close() }
+        let models = fixture.launch()
+        try await waitForIdle(models)
+        XCTAssertEqual(fixture.library.resumingDownload(), LocalSpeechModel.parakeetEnglishQ4)
+        let library = SpeechModelLibrary(
+            home: fixture.home, hubCache: fixture.home.appending(path: "hub"), systemLanguages: ["zh-Hant"])
+        let reopened = TranscriptionModels(library: library, session: fixture.session)
+        reopened.prepareForLaunch(onboarding: true, defaults: fixture.defaults)
+        XCTAssertEqual(reopened.dictation.language, .chinese)
+        XCTAssertEqual(reopened.busyID, LocalSpeechModel.qwen17Q4)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(library.resumingDownload(), LocalSpeechModel.qwen17Q4)
+        XCTAssertEqual(reopened.partialDownloadIDs, [LocalSpeechModel.parakeetEnglishQ4])
+    }
+
+    func testUnreadableSettingsDoNotGetReplacedWhenConfirmingALanguage() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let url = fixture.library.dictationURL
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let damaged = Data("unreadable".utf8)
+        try damaged.write(to: url)
+        let models = fixture.launch()
+        models.onboardingLanguage = .english
+        XCTAssertFalse(models.confirmOnboardingLanguage())
+        XCTAssertEqual(try Data(contentsOf: url), damaged)
+        XCTAssertNotNil(models.dictationSettingsError)
+        XCTAssertNil(models.busyID)
+        XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+    }
+
+    func testReturningToLanguageStepCanReplaceOrCancelAQueuedSwitch() async throws {
+        for cancel in [false, true] {
+            let fixture = try Fixture()
+            defer { fixture.close() }
+            let models = fixture.launch()
+            models.onboardingLanguage = .english
+            XCTAssertTrue(models.confirmOnboardingLanguage())
+            models.onboardingLanguage = .chinese
+            XCTAssertTrue(models.confirmOnboardingLanguage())
+            if cancel { models.cancel() }
+            try await waitForIdle(models)
+            XCTAssertEqual(models.dictation.language, .chinese)
+            XCTAssertEqual(fixture.library.resumingDownload(), cancel ? nil : LocalSpeechModel.qwen17Q4)
+            XCTAssertEqual(ModelDownloadFixture.requests.count, cancel ? 0 : 1)
+        }
+    }
+
+    func testSwitchToEnglishAfterChineseSpeechStillInstallsAndResumesParakeet() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let qwen = try XCTUnwrap(DictationLanguage.rankedASR(for: "zh").first)
+        try recordInventory(qwen, in: fixture)
+        try fixture.library.save(.init(model: qwen))
+        let models = fixture.launch(onboarding: false)
+        models.startSetup()
+        XCTAssertEqual(models.busyID, models.polishPickerModel?.id)
+        models.onboardingLanguage = .english
+        XCTAssertTrue(models.confirmOnboardingLanguage())
+        try await waitForIdle(models)
+        XCTAssertEqual(models.failedID, LocalSpeechModel.parakeetEnglishQ4)
+        XCTAssertEqual(models.selectionID, qwen.id)
+        XCTAssertEqual(models.polishPickerModel?.id, "s1-mini-q4_k_m")
+        let reopened = fixture.launch()
+        XCTAssertEqual(reopened.busyID, LocalSpeechModel.parakeetEnglishQ4)
+        try await waitForIdle(reopened)
+        XCTAssertEqual(ModelDownloadFixture.requests.count, 2)
+    }
+
+    func testLanguageSwitchDoesNotTakeOverAnotherAppsResumeMarker() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let models = fixture.launch()
+        let other = LocalSpeechModel.qwen06Q4
+        XCTAssertTrue(try fixture.library.saveResumingDownload(other, replacing: LocalSpeechModel.qwen17Q4))
+        models.onboardingLanguage = .english
+        XCTAssertTrue(models.confirmOnboardingLanguage())
+        try await waitForIdle(models)
+        XCTAssertEqual(models.failedID, LocalSpeechModel.parakeetEnglishQ4)
+        XCTAssertEqual(fixture.library.resumingDownload(), other)
+        XCTAssertNil(fixture.launch().busyID)
+    }
+
     func testAutomaticSpeechStartsOnceAndResumesAfterLeavingSetup() async throws {
         let fixture = try Fixture(language: "en-US", replies: [.init("a"), .init("", status: 503)])
         defer { fixture.close() }

@@ -4,13 +4,14 @@ OpenHoot turns speech into text on your Mac. Transcription and optional polish w
 
 ## First launch
 
-[Install OpenHoot](release-install.md) and open it. OpenHoot checks installed models and the local cache, then automatically downloads missing recommendations from Hugging Face. The speech model installs first. The top bar shows read-only progress throughout setup. After setup, manage downloads and choose your dictation language in **Settings → AI models → Dictation**.
+[Install OpenHoot](release-install.md) and open it. OpenHoot preselects **Chinese** if Chinese is your Mac’s first language and **English** otherwise. It checks installed models and the local cache, then starts downloading missing recommendations from Hugging Face while you choose. The speech model installs first, followed by optional polish. You can follow progress in the top bar and continue setup without waiting.
 
-The first two steps each have one main button. Each click or shortcut requests one permission. The button changes to **Continue** when all permissions for that step and the previous one are active. If all required permissions are already active, you can continue without another prompt. The permission rows show the current status.
+1. On **Choose your dictation language**, select **English** or **Chinese**. Your choice takes effect when you click **Next**. If you changed languages, OpenHoot switches to the new recommendations and reuses matching files. The interface follows the system language by default. You can change it separately in the top bar.
+2. On **Try Dictation**, choose **Allow microphone** or press right ⌥ Option, then accept the macOS prompt. The shortcut lights up blue on the keyboard when you press it. Then choose **Open Accessibility settings** and turn on OpenHoot. Return to OpenHoot and choose **Continue**.
+3. On **Voice Assistant**, choose **Open screen recording settings** and turn on OpenHoot under **Screen & System Audio Recording**. If OpenHoot shows **Reopen to apply**, choose it. OpenHoot returns to step 3 and checks access again. Choose **Continue** once all three permissions are active.
+4. On **Connect your AI subscription**, choose Claude or ChatGPT to connect, or choose **Set up later** to defer only the subscription. [Cloud proofreading](#proofreading) is on by default. Without a Codex connection, dictation stays on your Mac.
 
-1. On **Try Dictation**, choose **Allow microphone** or press right ⌥ Option, then accept the macOS prompt. The shortcut lights up blue on the keyboard when you press it. Then choose **Open Accessibility settings** and turn on OpenHoot. Return to OpenHoot and choose **Continue**.
-2. On **Voice Assistant**, choose **Open screen recording settings** and turn on OpenHoot under **Screen & System Audio Recording**. If OpenHoot shows **Reopen to apply**, choose it. OpenHoot returns to step 2 and checks access again. Choose **Continue** once all three permissions are active.
-3. On **Connect your AI subscription**, choose Claude or ChatGPT to connect, or choose **Set up later** to defer only the subscription. [Cloud proofreading](#proofreading) is on by default. Without a Codex connection, dictation stays on your Mac.
+On the two permission screens, each click or shortcut requests one permission. The button changes to **Continue** once all permissions required so far are active. OpenHoot skips prompts for permissions you already granted.
 
 Shortcut practice is optional. Choose **Change shortcut** to try another key or combination. If access is missing, use the shortcut to request it. After granting all permissions for a step, press the shortcut again to practice. Voice Assistant shows scripted examples. Practice shows your microphone level without taking screenshots, inserting text, saving your words or running a task.
 
@@ -18,7 +19,7 @@ Use **Back** to revisit a step. Quitting before you finish saves your place. Aft
 
 To try real dictation, wait for the speech model to finish installing. Click inside a new TextEdit document, tap right ⌥ Option, say “Bring the notes at three,” then tap again. Check the inserted text.
 
-The interface follows the system language by default. The dictation language is a separate setting. After setup, click the Dock icon or choose **Window → Open main window**. OpenHoot does not keep a status icon in the system menu bar. Closing the window leaves OpenHoot running. Choose **Quit OpenHoot** to exit.
+After setup, click the Dock icon or choose **Window → Open main window**. To change your dictation language or manage downloads, open [**Settings → AI models → Dictation**](#speech-models). OpenHoot does not keep a status icon in the system menu bar. Closing the window leaves OpenHoot running. Choose **Quit OpenHoot** to exit.
 
 On first launch, OpenHoot registers to open when you log in to your Mac. If setup is unfinished, the setup window comes to the front at login. After setup, only the island appears and the main window stays closed. To turn this off, go to **Settings → General → Launch OpenHoot at login**. If macOS asks for approval, allow OpenHoot in **System Settings → General → Login Items**. Updates keep your existing choice.
 

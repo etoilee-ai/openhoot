@@ -21,6 +21,8 @@ package final class TranscriptionModels {
     /// A fresh library has a default selection. A saved selection that could not be loaded needs an explicit choice.
     package var needsModelReselection: Bool { selection == nil }
     package private(set) var dictation = DictationSettings()
+    /// A draft survives a change of interface language without affecting the running download.
+    package var onboardingLanguage: DictationLanguage?
     package private(set) var installed: [String: SpeechModelLibrary.Location] = [:]
     package private(set) var partialDownloadIDs: Set<String> = []
     package var selectedLanguage: String? { selection?.model?.language }
@@ -70,6 +72,7 @@ package final class TranscriptionModels {
     private let verifier = ModelFileVerifier()
     private let session: URLSession
     private var job: Task<Void, Never>?
+    @ObservationIgnored private var setupAfterCancellation: LocalSpeechModel?
     @ObservationIgnored private var setupDefaults: UserDefaults?
     @ObservationIgnored private var usesTemporaryDownload = false
     @ObservationIgnored private var temporaryDownload: PendingDownload?
@@ -453,6 +456,41 @@ package final class TranscriptionModels {
             setDictation { $0.language = .model }
             return
         }
+        if selectAutomaticModels(for: language), selectionID == nil { useInstalledModel() }
+    }
+
+    private var usingSystemDefault: Bool {
+        selectionID == nil && !needsModelReselection && dictationSettingsToRecover == nil
+            && !FileManager.default.fileExists(atPath: library.dictationURL.path)
+    }
+
+    /// Confirm only on Next. An unchanged choice keeps the transfer, its progress and any manual overrides.
+    package func confirmOnboardingLanguage() -> Bool {
+        guard let language = onboardingLanguage, language != dictation.language else {
+            // The first successful installation normally saves this default. Keep the
+            // confirmed language even if macOS changes before that download finishes.
+            if usingSystemDefault {
+                do { try library.saveDictation(dictation) } catch {
+                    self.error = error.localizedDescription
+                    return false
+                }
+            }
+            onboardingLanguage = nil
+            return true
+        }
+        guard let code = language.code, let speech = DictationLanguage.rankedASR(for: code).first,
+            selectAutomaticModels(for: language)
+        else { return false }
+        onboardingLanguage = nil
+        // An installed multilingual recognizer can already understand the new language.
+        // Still prepare its recommended model before starting the new polish download.
+        job?.cancel()
+        setupAfterCancellation = nil
+        installForSetup(speech, replacing: true)
+        return true
+    }
+
+    private func selectAutomaticModels(for language: DictationLanguage) -> Bool {
         do {
             let (settings, selected) = try library.selectAutomaticModels(for: language)
             let changed = settings != dictation || selected != selection
@@ -463,10 +501,11 @@ package final class TranscriptionModels {
             error = nil
             if let pending = pendingDownload { forgetDownload(pending.id) }
             if changed { onSelectionChanged?() }
-            if selectionID == nil { useInstalledModel() }
+            return true
         } catch {
             reloadInventory()
             if dictationSettingsError == nil { self.error = error.localizedDescription }
+            return false
         }
     }
 
@@ -663,6 +702,18 @@ package final class TranscriptionModels {
         }
         let resumingSetup = resume != nil && pendingDownload?.id == resume
         if first, error == nil, !needsModelReselection { defaults.set(true, forKey: Self.setupRequestedKey) }
+        // Before Next, macOS can change the default between launches. After Next,
+        // resume the confirmed recommendation even if a multilingual fallback is installed.
+        if resumingSetup, pendingDownload?.action == .setup, error == nil, !needsModelReselection,
+            savedDictationModel == nil,
+            let code = dictation.language.code, let speech = DictationLanguage.rankedASR(for: code).first,
+            (dictation.lastAutomaticLanguage == dictation.language && speech.id == resume)
+                || (onboarding && usingSystemDefault
+                    && (resume == LocalSpeechModel.parakeetEnglishQ4 || resume == LocalSpeechModel.qwen17Q4))
+        {
+            installForSetup(speech, resuming: speech.id == resume, replacing: speech.id != resume)
+            return
+        }
         // Start or resume the first Chinese recommendation before adopting an
         // unrelated cached model. Keep explicit picker requests on their own path.
         let firstSpeech = first && resume == nil && partialDownloadIDs.isEmpty
@@ -800,8 +851,8 @@ package final class TranscriptionModels {
         }
     }
 
-    func installForSetup(_ model: LocalSpeechModel, resuming: Bool = false) {
-        guard job == nil else { return }
+    func installForSetup(_ model: LocalSpeechModel, resuming: Bool = false, replacing: Bool = false) {
+        guard job == nil || replacing else { return }
         let next: @MainActor () -> Void = { [weak self] in
             // Activating speech can change the dictation language. Resolve polish only now.
             guard model.polish == nil, let self, let polish = self.setupModel, polish.polish != nil else { return }
@@ -811,7 +862,7 @@ package final class TranscriptionModels {
         if !resuming && repairing && !model.isDownloadable {
             return perform(model, operation: .recheck, then: next) { try await self.prepareFiles(for: model) }
         }
-        guard resuming || (model.isDownloadable && (repairing || needsDownload(model))) else {
+        guard replacing || resuming || (model.isDownloadable && (repairing || needsDownload(model))) else {
             return use(model, retry: .setup, then: next)
         }
         var action = RetryAction.setup
@@ -852,6 +903,12 @@ package final class TranscriptionModels {
                 self.error = error.localizedDescription
                 return
             }
+        }
+        // Publish the new resume marker before returning to the UI, but wait for
+        // the old job to release its staging lock and clear its progress.
+        if replacing, job != nil {
+            setupAfterCancellation = model
+            return
         }
         if action != .setup {
             return install(model, use: action == .choose, retry: action, resuming: resuming, then: nil)
@@ -1130,7 +1187,10 @@ package final class TranscriptionModels {
                         polish: model.polish != nil,
                         result: Task.isCancelled ? .cancelled : finished ? .success : .failed))
                 // Start the next installation before observers see an idle state.
-                if !Task.isCancelled {
+                if let replacement = setupAfterCancellation {
+                    setupAfterCancellation = nil
+                    installForSetup(replacement, resuming: pendingDownload?.id == replacement.id)
+                } else if !Task.isCancelled {
                     if finished { next?() }
                     recheckChangedSources()
                 }
@@ -1150,6 +1210,11 @@ package final class TranscriptionModels {
     }
 
     package func cancel() {
+        if let replacement = setupAfterCancellation {
+            setupAfterCancellation = nil
+            forgetDownload(replacement.id)
+            return
+        }
         if let busyID {
             if received != nil { stopAutomaticUpgrade(for: busyID) }
             // Cancelling the speech check also cancels the polish transfer waiting on that check.
