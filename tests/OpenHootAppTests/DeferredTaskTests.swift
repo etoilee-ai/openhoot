@@ -209,6 +209,49 @@ struct DeferredTaskTests {
         #expect(model.voiceQuestion == nil && model.listeningQuestion == nil)
     }
 
+    @Test func aConnectorConfirmationCannotQueueATaskMicrophone() {
+        let model = model()
+        model.setConnected(true)
+        let question = ActivityOverlayModel.Question(taskID: "a", revision: 2)
+        model.apply(.task(Self.task("a", .asking)))
+        var cards: [ActivityOverlayModel.Question?] = []
+        model.onQuestionCard = { cards.append($0) }
+        model.onListenAgain = { Issue.record("A task cannot restart the confirmation microphone") }
+        model.connectorReviewHeight = NotchGeometry.confirmation
+        model.questionListening = .listening
+        #expect(!model.canListen(to: question))
+        model.listen(to: question)
+        model.listenAgain()
+        #expect(model.voiceQuestion == nil)
+        #expect(model.listening(to: question) == .off)
+        model.connectorReviewHeight = nil
+        #expect(cards.isEmpty)
+        model.listen(to: question)
+        #expect(cards == [question])
+        model.connectorReviewHeight = NotchGeometry.confirmation
+        model.connectorReviewHeight = nil
+        #expect(cards == [question, nil])
+    }
+
+    @Test func typingTakesOverAPausedVoiceReply() {
+        let model = model()
+        model.setConnected(true)
+        let question = ActivityOverlayModel.Question(taskID: "a", revision: 2)
+        model.apply(.task(Self.task("a", .asking)))
+        var stops = 0
+        model.onStopListening = { stops += 1 }
+        model.listen(to: question)
+        model.questionListening = .paused
+        model.setReplyDraft("Just me", for: question)
+        model.listen(to: question)
+        #expect(stops == 1 && model.voiceQuestion == nil)
+        #expect(!model.canListen(to: question))
+        model.apply(.cue(.asking, taskId: "a"))
+        #expect(model.questionCard == question && model.listeningQuestion == nil)
+        model.setReplyDraft("", for: question)
+        #expect(model.canListen(to: question))
+    }
+
     @Test func aLaterQuestionAtTheSameRevisionAcceptsAnotherReply() {
         let model = model()
         model.setConnected(true)

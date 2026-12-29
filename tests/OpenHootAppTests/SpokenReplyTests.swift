@@ -240,8 +240,17 @@ final class SpokenReplyTests: XCTestCase {
         XCTAssertFalse(mic.started)
         listener.result("确认", session: id)
         XCTAssertEqual(listener.state, .ended)
+        listener.input = .capture
+        listener.input = .idle
+        listener.connected = false
+        listener.connected = true
+        XCTAssertEqual(listener.state, .ended)
         listener.listenAgain()
         XCTAssertEqual(listener.state, .preparing)
+        listener.input = .capture
+        listener.stopListening()
+        listener.input = .idle
+        XCTAssertEqual(listener.state, .ended)
     }
 
     /// A clip with no recognized speech reopens the listening window without sending a reply.

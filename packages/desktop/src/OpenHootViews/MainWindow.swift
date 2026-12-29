@@ -423,6 +423,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
 
     private func windowHidden() {
         state.visible = false
+        model.stopListening(to: model.voiceQuestion)
         if state.onboarding {
             dragGuide.dismiss()
             onboardingFlow.cancelPermissionRequest()

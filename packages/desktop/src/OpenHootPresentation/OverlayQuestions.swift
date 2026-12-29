@@ -55,10 +55,16 @@ extension ActivityOverlayModel {
 
     package func setReplyDraft(_ text: String, for question: Question?) {
         guard let question, asking(question) != nil else { return }
+        // Take over before the next microphone callback, even if dictation has paused the reply.
+        if !text.isEmpty, replyDrafts[question] == nil { stopListening(to: question) }
         replyDrafts[question] = text.isEmpty ? nil : text
+        publishQuestionCard()
     }
 
-    package func listenAgain() { onListenAgain?() }
+    package func listenAgain() {
+        guard listeningQuestion != nil else { return }
+        onListenAgain?()
+    }
 
     /// What the microphone does for this question; it only ever listens for one.
     package func listening(to question: Question?) -> ReplyListening {
@@ -70,7 +76,15 @@ extension ActivityOverlayModel {
         question != nil && question == voiceQuestion && question == listeningQuestion && questionListening == .off
     }
 
+    package func canListen(to question: Question?) -> Bool {
+        guard connected, !confirmingConnectorAction, let question, replyDrafts[question] == nil,
+            let task = asking(question)
+        else { return false }
+        return Self.canReply(task)
+    }
+
     package func listen(to question: Question) {
+        guard canListen(to: question) else { return }
         let already = listeningQuestion == question
         voiceQuestion = question
         // Pressing a question's microphone again starts over after its window ran out or failed.

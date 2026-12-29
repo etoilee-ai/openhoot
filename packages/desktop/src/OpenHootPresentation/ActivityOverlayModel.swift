@@ -37,7 +37,11 @@ package final class ActivityOverlayModel {
         didSet { publishQuestionCard() }
     }
     package var connectorReviewHeight: CGFloat? {
-        didSet { publishQuestionCard() }
+        didSet {
+            // A confirmation takes the microphone. A task must not resume in the background.
+            if confirmingConnectorAction, voiceQuestion != nil { voiceQuestion = nil }
+            publishQuestionCard()
+        }
     }
     package var confirmingConnectorAction: Bool { connectorReviewHeight != nil }
     /// A Computer Use confirmation the person folded away by hand; pointing at the island unfolds
@@ -198,6 +202,7 @@ package final class ActivityOverlayModel {
     package var listeningQuestion: Question? {
         guard !confirmingConnectorAction else { return nil }
         if let voiceQuestion, let task = asking(voiceQuestion), Self.canReply(task) { return voiceQuestion }
+        guard let questionCard, replyDrafts[questionCard] == nil else { return nil }
         return questionCard
     }
     /// A question answered on the island: its card stays a moment, saying how, before the island

@@ -54,7 +54,7 @@ struct TaskReplyField: View {
         case .preparing: L10n.text("正在准备麦克风…", "Getting the microphone ready…")
         case .listening: L10n.text("正在听，直接说就行", "Listening. Go ahead and speak.")
         case .transcribing: L10n.text("正在识别…", "Transcribing…")
-        case .off where model.cannotListen(to: question):
+        case .off where model.confirmingConnectorAction || model.cannotListen(to: question):
             L10n.text("现在没法听你说，请输入回答", "Can’t listen right now. Type your answer.")
         default: L10n.text("输入回答，或点麦克风直接说", "Type an answer, or use the microphone")
         }
@@ -75,10 +75,6 @@ struct TaskReplyField: View {
         .overlay(shape.strokeBorder(focused ? MainTheme.muted : MainTheme.strongLine))
         .contentShape(shape)
         .onTapGesture { focused = true }
-        // Typing takes over: words overheard meanwhile must not answer first.
-        .onChange(of: draft) { _, draft in
-            if !draft.isEmpty, microphoneOn { model.stopListening(to: question) }
-        }
         // A microphone the island opened keeps listening there.
         .onDisappear { if question == model.voiceQuestion { model.stopListening(to: question) } }
     }
@@ -118,7 +114,7 @@ struct TaskReplyField: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!model.connected || delivered || voice == .paused)
+        .disabled(!model.canListen(to: question) || delivered || voice == .paused)
         .help(microphoneLabel).accessibilityLabel(microphoneLabel)
     }
 

@@ -95,13 +95,16 @@ struct ReplyUtterance {
             case .judging(let heard):
                 // Switching microphones ends the helper's review. Keep the completed reply.
                 decided(heard, .answer, session: generation)
-            case .heard: break
+            case .heard, .ended: break
             default: begin(card, context: context)
             }
         }
     }
     package var connected = false {
-        didSet { if connected != oldValue, let card { begin(card, context: context) } }
+        didSet {
+            guard connected != oldValue, let card, state != .ended else { return }
+            begin(card, context: context)
+        }
     }
     package var send: ((AppMessage) -> Void)?
     package var onState: ((SpokenReplyState) -> Void)?
@@ -182,7 +185,7 @@ struct ReplyUtterance {
     /// The person closed the microphone; the card can listen again.
     package func stopListening() {
         switch state {
-        case .preparing, .listening, .transcribing, .hearing, .judging: stop(.ended)
+        case .preparing, .listening, .transcribing, .hearing, .judging, .paused: stop(.ended)
         default: break
         }
     }
