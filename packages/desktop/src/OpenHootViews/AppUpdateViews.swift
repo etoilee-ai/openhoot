@@ -54,7 +54,7 @@ struct AppUpdateRow: View {
                 }
             }
             if case .downloading(_, let progress) = updates.phase {
-                ProgressView(value: progress).progressViewStyle(.linear).tint(MainTheme.accent)
+                ProgressView(value: progress).progressViewStyle(.linear).tint(MainTheme.text)
                     .padding(.horizontal, 20).padding(.bottom, 14)
             }
         }

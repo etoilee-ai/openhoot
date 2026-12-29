@@ -9,7 +9,7 @@ struct HistoryScrollView<Content: View>: View {
 
     var body: some View {
         GeometryReader { panel in
-            let columnWidth = min(880, max(0, panel.size.width - 64))
+            let columnWidth = min(880, max(0, panel.size.width - 2 * MainTheme.pageInset))
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12, content: content)

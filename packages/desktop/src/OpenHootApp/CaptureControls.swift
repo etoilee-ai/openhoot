@@ -107,13 +107,14 @@ extension AppController {
             return true
         case .needsSetup: break
         }
-        let action = ActivityOverlayModel.IslandAction(label: AppText("AI 订阅", "AI subscription")) {
+        let action = ActivityOverlayModel.IslandAction(label: AppText("连接", "Connect")) {
             [weak self] in
             self?.endLaunch(ready: false)
             self?.mainWindow.showSettings(.subscription)
         }
         model.inform(
-            AppText("使用语音助手前，请先连接本机 Agent", "Connect a local agent to use Voice Assistant"), action: action)
+            AppText("连接 Claude 或 ChatGPT 后，才能使用语音助手", "Connect Claude or ChatGPT to use Voice Assistant"),
+            action: action)
         return true
     }
 

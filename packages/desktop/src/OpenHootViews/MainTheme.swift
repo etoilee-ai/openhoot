@@ -9,32 +9,35 @@ extension Font {
     static let connectorBody = Font.system(size: 12)
 }
 
-/// Light surfaces and controls for the main window. The island uses its own dark palette.
+/// Light surfaces and controls for the main window: black, white and neutral greys, with one muted
+/// blue kept for the particles, links and what waits for the person. The island uses its own dark palette.
 package enum MainTheme {
-    package static let side = color(0xf6f7f9)
+    package static let side = color(0xf3f4f6)
     package static let panel = Color.white
-    package static let soft = color(0xf2f4f7)
-    package static let hover = color(0xebeff5)
-    package static let active = color(0xe3e8f0)
-    package static let line = color(0xe1e5eb)
-    package static let strongLine = color(0xbfc7d3)
-    package static let text = color(0x17191e)
-    package static let primaryButton = color(0x3b3d42)
+    package static let soft = color(0xf3f4f6)
+    package static let hover = color(0xeceef1)
+    package static let active = color(0xe4e6ea)
+    package static let line = color(0xe4e6ea)
+    package static let strongLine = color(0xc9cdd4)
+    package static let text = color(0x111214)
+    package static let primaryButton = color(0x111214)
     package static let done = Color(red: 0.02, green: 0.44, blue: 0.26)
-    package static let muted = color(0x555e6c)
-    package static let accent = color(0x1c56c8)
-    package static let accentSoft = color(0xeaf1ff)
+    package static let muted = color(0x5c6370)
+    package static let accent = color(0x4a679f)
+    package static let accentSoft = color(0xedf1f7)
     package static let running = color(0x885000)
     package static let runningSoft = color(0xfff2d8)
     package static let danger = color(0xb52437)
-    package static let stage = color(0xf4f8ff)
-    package static let particle = color(0x345185)
-    package static let particleSpark = color(0x4a97ec)
-    package static let brandBright = color(0x2359c4)
-    package static let brandDeep = color(0x4778df)
+    package static let stage = color(0xf5f7fa)
+    package static let particle = color(0x56688a)
+    package static let particleSpark = color(0x7f95bd)
+    package static let brandBright = color(0x4a679f)
+    package static let brandDeep = color(0x7f95bd)
     package static let stop = color(0xc92837)
+    /// From the sides of a page to its content, on every page.
+    package static let pageInset: CGFloat = 38
     package static let speakers = [
-        color(0x2359c4), color(0x097054), color(0xa32b67), color(0x935014), color(0x116491),
+        color(0x4a679f), color(0x097054), color(0xa32b67), color(0x935014), color(0x116491),
     ]
 
     private static func color(_ value: UInt32) -> Color {
@@ -51,27 +54,30 @@ package struct MainButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     package func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 12.5, weight: .semibold))
-            .padding(.horizontal, 12).frame(height: 30)
+            .padding(.horizontal, 14).frame(height: 30)
             .foregroundStyle(destructive ? Color.white : primary ? MainTheme.side : MainTheme.text)
             .background(
                 destructive ? MainTheme.danger : primary ? MainTheme.primaryButton : MainTheme.panel,
-                in: RoundedRectangle(cornerRadius: 8)
+                in: Capsule(style: .circular)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8).strokeBorder(
+                Capsule(style: .circular).strokeBorder(
                     primary || destructive ? .clear : MainTheme.strongLine)
             )
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
     }
 }
 
-/// The capture control on the stage and beside the small sphere: a 44-point pill.
+/// The capture control on the stage and beside the small sphere: a 44-point pill. A shortcut's line
+/// uses a lower one, as high as its keys.
 package struct CapturePillStyle: ButtonStyle {
+    var height: CGFloat = 44
+    var inset: CGFloat = 20
     package func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 13)).foregroundStyle(MainTheme.text)
-            .padding(.horizontal, 18).frame(height: 44)
+        configuration.label.font(.system(size: 13, weight: .medium)).foregroundStyle(MainTheme.text)
+            .padding(.horizontal, inset).frame(height: height)
             .background {
-                Capsule(style: .circular).fill(MainTheme.side.opacity(0.7))
+                Capsule(style: .circular).fill(MainTheme.panel)
                 Capsule(style: .circular).strokeBorder(MainTheme.strongLine)
             }
             .contentShape(Capsule(style: .circular))
@@ -220,9 +226,9 @@ private struct MainMenuButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 12.5)).foregroundStyle(MainTheme.text)
             .padding(.leading, 12).padding(.trailing, 10).frame(width: width, height: 30)
-            .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(MainTheme.strongLine))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .background(MainTheme.panel, in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(MainTheme.strongLine))
+            .contentShape(Capsule(style: .circular))
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
     }
 }

@@ -1,6 +1,6 @@
 # First launch
 
-[OnboardingView](../../../packages/desktop/src/OpenHootViews/OnboardingView.swift) opens inside the main window on a fresh installation. The top bar shows the current step, model progress and the language menu. The main window uses a light appearance with charcoal buttons. The island and dictation capsule keep their dark backgrounds in the app and the demo. A white pane holds the instructions and actions. The illustration or subscription choices fill the pale blue pane beside it. Both panes remain visible at the minimum window size.
+[OnboardingView](../../../packages/desktop/src/OpenHootViews/OnboardingView.swift) opens inside the main window on a fresh installation. The top bar shows the current step, model progress and the language menu. The main window uses a light appearance in black, white and neutral greys, with black buttons. One muted blue is kept for the particles, links and items waiting for the person. The island and dictation capsule keep their dark backgrounds in the app and the demo. A white pane holds the instructions and actions. The illustration or subscription choices fill the pale grey-blue pane beside it. Both panes remain visible at the minimum window size.
 
 ## Three steps
 
@@ -26,11 +26,13 @@ The app verifies and activates speech before starting optional polish. A failed 
 
 ## Home
 
-[Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists three items in order. The model row offers direct download, activation or retry alongside the picker. If a permission is revoked after setup, Home offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available. The subscription opens the selection or sign-in dialog. Optional polish and usage sharing never count as missing. Dictation does not require an agent. The Voice Assistant shortcut also checks the selected task model and both agent roles.
+[Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists two items in order: the speech model and the permissions. The model row offers direct download, activation or retry alongside the picker. If a permission is revoked after setup, Home offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available. The AI subscription is optional. Until one is connected, the Voice Assistant line offers **Connect**, **Sign in** or **Retry** in place of its shortcut, Home hides **Start**, and the stage says how to dictate. The button opens the selection or sign-in dialog, and pressing the shortcut says what to connect. A missing subscription, optional polish and usage sharing never count as missing. Dictation does not require an agent. The Voice Assistant shortcut also checks the selected task model and both agent roles.
 
-The checklist replaces the idle stage when a setup item needs attention. Home waits for the first permission reading. Routine speech model verification and subscription checks do not open the checklist, even when both checks run at launch. An active capture always keeps its stage.
+![Home without an AI subscription. Dictation shows its shortcut and Voice Assistant offers Connect.](../../images/home-without-subscription.png)
 
-When the last outstanding item becomes ready, **Got it** dismisses **All set**. OpenHoot remembers this choice across window closures and app restarts, separately from the three first-launch steps. A missing model, a failed check, a revoked permission or a disconnected subscription still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
+The checklist replaces the idle stage when a setup item needs attention. Home waits for the first permission reading. Routine speech model verification and the state of the subscription do not open the checklist. An active capture always keeps its stage.
+
+When the last outstanding item becomes ready, **Got it** dismisses **All set**. OpenHoot remembers this choice across window closures and app restarts, separately from the three first-launch steps. A missing model, a failed check or a revoked permission still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
 
 Signing back in from Home preserves separate agents for intent detection and execution. Choosing a subscription explicitly sets both roles.
 

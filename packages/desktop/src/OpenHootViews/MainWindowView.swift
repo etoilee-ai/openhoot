@@ -60,6 +60,13 @@ package struct MainWindowView: View {
     private var stageAnimation: Animation? {
         reduceMotion ? nil : .timingCurve(0.3, 0.7, 0.2, 1, duration: 0.75)
     }
+    /// The old words are gone before the sphere crosses them; the new ones wait until it has passed.
+    private var wordsTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.35).delay(0.3)),
+            removal: .opacity.animation(.easeOut(duration: 0.18)))
+    }
     /// The listening block's most height: about seven sentences in a standard window, less in a
     /// short one, so the records below stay reachable.
     private var liveHeight: CGFloat { min(Self.maxLiveHeight, max(260, (panelHeight - 40) * 0.7)) }
@@ -100,6 +107,7 @@ package struct MainWindowView: View {
     var mainLayout: some View {
         HStack(spacing: 0) {
             sidebar
+            Rectangle().fill(MainTheme.line).frame(width: 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 if !(state.selection == .tasks && taskFocus != nil) {
                     header
@@ -153,10 +161,7 @@ package struct MainWindowView: View {
                     liveContentHeight = 0
                 }
             }
-            .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 16))
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(MainTheme.line))
-            .padding([.top, .bottom, .trailing], 10)
+            .background(MainTheme.panel)
         }
         .overlay {
             if state.visible, let dialog = recordActions.dialog {
@@ -201,7 +206,7 @@ package struct MainWindowView: View {
                 }
             }
             .frame(maxWidth: 880, alignment: .leading)
-            .padding(.horizontal, 32).padding(.bottom, 32)
+            .padding(.horizontal, MainTheme.pageInset).padding(.bottom, 32)
             .frame(maxWidth: .infinity, alignment: .top)
         }
     }
@@ -315,7 +320,7 @@ package struct MainWindowView: View {
             }
         }
         .frame(maxWidth: 880, alignment: .leading)
-        .padding(.horizontal, 32).padding(.top, state.selection == .home ? 12 : 22)
+        .padding(.horizontal, MainTheme.pageInset).padding(.top, state.selection == .home ? 24 : 32)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, alignment: .center)
     }
@@ -349,7 +354,7 @@ package struct MainWindowView: View {
                     : L10n.text("查看全文", "View full transcript")
             ) { state.liveTranscriptOpen.toggle() }
             .buttonStyle(.plain).font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
-            captureButton
+            captureButton.hidden()
         }
     }
 
@@ -358,10 +363,10 @@ package struct MainWindowView: View {
     /// small sphere in its title row and the transcript under it, newest at the bottom.
     private var stage: some View {
         ZStack {
-            MainTheme.stage
+            MainTheme.stage.overlay { CaptureParticles.stageGlow.opacity(heard ? 0 : 1) }
             if heard {
                 VStack(spacing: 0) {
-                    listening.padding(.horizontal, 18).padding(.top, 13).padding(.bottom, 13)
+                    listening.padding(.horizontal, 22).padding(.top, 10).padding(.bottom, 16)
                         .frame(height: Self.listeningRowHeight)
                     if !state.liveTranscriptOpen {
                         LiveTranscript(
@@ -373,9 +378,16 @@ package struct MainWindowView: View {
                     }
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
-                .transition(.opacity)
+                .transition(wordsTransition)
             } else {
-                stageWords.background { CaptureParticles.stageGlow }.transition(.opacity)
+                stageWords.transition(wordsTransition)
+            }
+        }
+        // One button over both forms, so it stays still while the words around it change.
+        // Start runs Voice Assistant, so it waits for a subscription; Stop always stays.
+        .overlay(alignment: .topTrailing) {
+            if captureActive || assistantAvailable {
+                captureButton.padding(.top, 16).padding(.trailing, 22)
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity)
@@ -388,51 +400,63 @@ package struct MainWindowView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14).strokeBorder(MainTheme.line).opacity(heard ? 1 : 0)
         )
+        .overlay(alignment: .bottomTrailing) {
+            if heard && !state.liveTranscriptOpen { copyTranscript.padding(14) }
+        }
+        .onHover { recordHovered = $0 }
         .frame(maxWidth: 880)
-        .padding(.horizontal, 32).padding(.bottom, 6)
+        .padding(.horizontal, MainTheme.pageInset).padding(.bottom, 16)
         .frame(maxWidth: .infinity)
         .animation(stageAnimation, value: heard)
         .animation(stageAnimation, value: state.liveTranscriptOpen)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: liveContentHeight)
     }
 
-    /// Idle or before any words, the stage; then the listening block, as tall as its transcript
-    /// until it reaches `liveHeight`, where the transcript scrolls inside it.
+    /// The stage before any words; lower in a short window, so both shortcuts below stay in view.
+    private var idleStageHeight: CGFloat { panelHeight > 0 && panelHeight < 640 ? 240 : 330 }
+
+    /// Idle or before any words, the stage; then the listening block, never lower than the stage so
+    /// nothing below it moves when the first words arrive, and as tall as its transcript until it
+    /// reaches `liveHeight`, where the transcript scrolls inside it.
     private var stageHeight: CGFloat {
-        guard heard else { return 330 }
+        guard heard else { return idleStageHeight }
         if state.liveTranscriptOpen { return Self.listeningRowHeight }
-        return min(liveHeight, Self.listeningRowHeight + liveContentHeight)
+        return max(idleStageHeight, min(liveHeight, Self.listeningRowHeight + liveContentHeight))
     }
 
     /// The stage before any words: whether it is ready or listening, and Start or Stop.
     private var stageWords: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             // Idle, the stage says one thing: it is ready. Start shows the shortcut on hover.
             HStack(spacing: 6) {
+                // Listening, the title below says so; only the time stands here.
                 if captureActive {
-                    Text(L10n.text("现在", "Now") + " · " + listeningLabel)
                     elapsed
                 } else {
                     stageNotice
                 }
                 Spacer(minLength: 0)
-                captureButton
+                captureButton.hidden()
             }
-            .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(MainTheme.muted)
+            .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
             Spacer(minLength: 0)
             Text(captureActive ? listeningLabel : L10n.text("随时可以开始", "Ready when you are"))
-                .font(.system(size: 20, weight: .medium)).foregroundStyle(MainTheme.text)
+                .font(.system(size: 20, weight: .semibold)).tracking(-0.3).foregroundStyle(MainTheme.text)
             if captureActive {
                 Text(
                     microphoneName
                         ?? L10n.text(
                             "有人说话后，转写会立刻出现。", "The transcript appears as soon as someone speaks.")
                 )
-                .font(.system(size: 13.5)).foregroundStyle(MainTheme.muted)
+                .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+            } else if !assistantAvailable {
+                Text(HomeSetup.dictationHint).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
             }
         }
         .padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 18)
     }
+
+    private var assistantAvailable: Bool { homeSetup?.assistantNeeds == nil }
 
     private var captureButton: some View {
         CaptureButton(
@@ -462,7 +486,7 @@ package struct MainWindowView: View {
     @ViewBuilder private var stageNotice: some View {
         if !model.connected {
             Text(L10n.text("连接中…", "Connecting…"))
-        } else if model.captureShortcut == nil {
+        } else if model.captureShortcut == nil && assistantAvailable {
             Text(model.startHint).foregroundStyle(MainTheme.danger)
         }
     }
@@ -470,14 +494,22 @@ package struct MainWindowView: View {
     /// Home (owner 2026-12-02): the stage above, the capture under way, then the numbers and the
     /// shortcut.
     @ViewBuilder private var home: some View {
-        if captureActive && heard {
+        if captureActive && heard && (state.liveTranscriptOpen || !liveTasks.unplaced.isEmpty) {
             // What is being said lives in the listening block above; opened, it reads as the page.
+            // In the block, Copy sits in the block's own corner, and without tasks nothing stands here,
+            // so the numbers below keep their place when the first words arrive.
             VStack(alignment: .leading, spacing: 12) {
-                if state.liveTranscriptOpen { transcript }
-                recordFooter
+                if state.liveTranscriptOpen {
+                    transcript
+                    HStack {
+                        Spacer()
+                        copyTranscript
+                    }
+                }
                 linkedTasks
             }
-            .padding(.top, 6).onHover { recordHovered = $0 }
+            .padding(.top, 6)
+            .onHover { recordHovered = $0 }
             .id("current-transcript")
             .transition(.opacity)
         }
@@ -600,15 +632,12 @@ package struct MainWindowView: View {
             })
     }
 
-    private var recordFooter: some View {
-        HStack {
-            Spacer()
-            CopyTextButton(
-                text: { transcriptText }, isEmpty: details.detail?.hasTranscript != true && latestTranscript == nil,
-                title: L10n.text("复制转写", "Copy transcript"),
-                compact: true,
-                visible: recordHovered)
-        }
+    private var copyTranscript: some View {
+        CopyTextButton(
+            text: { transcriptText }, isEmpty: details.detail?.hasTranscript != true && latestTranscript == nil,
+            title: L10n.text("复制转写", "Copy transcript"),
+            compact: true,
+            visible: recordHovered)
     }
 
     @ViewBuilder private var linkedTasks: some View {
@@ -848,9 +877,9 @@ struct LanguageMenu: View {
     }
 }
 
-/// The transcript of the capture under way, inside the listening block. The newest words rest on
-/// the bottom edge and stay in view as more arrive; the oldest lines above fade under a veil of
-/// the block's own colour. Reading back up stops the following, and new sentences are counted on a
+/// The transcript of the capture under way, inside the listening block. The first words start under
+/// the title row, and the newest stay in view as more arrive; the oldest lines above fade under a
+/// veil of the block's own colour. Reading back up stops the following, and new sentences are counted on a
 /// button that returns to the newest.
 private struct LiveTranscript<Content: View>: View {
     /// Confirmed sentences so far, to count the ones that arrive while reading back.
@@ -885,8 +914,8 @@ private struct LiveTranscript<Content: View>: View {
                 .padding(.horizontal, 22)
             }
             .scrollIndicators(.never)
-            // Short, it sits on the bottom edge; opened, it starts at the newest line.
-            .defaultScrollAnchor(.bottom, for: .alignment)
+            // Short, it starts under the title row; opened, it starts at the newest line.
+            .defaultScrollAnchor(.top, for: .alignment)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             // Only the reader moves it away from the bottom; following new lines does not count.
             .onScrollPhaseChange { _, phase in
@@ -979,7 +1008,7 @@ private struct CaptureButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 9) {
                 RoundedRectangle(cornerRadius: active ? 3 : 4.5)
                     .fill(active ? MainTheme.stop : MainTheme.brandBright)
                     .frame(width: 9, height: 9)

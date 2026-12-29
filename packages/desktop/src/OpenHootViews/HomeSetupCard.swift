@@ -2,8 +2,9 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// Home's 「完成设置」 (docs/design/desktop/onboarding.md, owner 2026-12-06): the speech model, the
-/// permissions and the AI subscription as nodes from top to bottom. Home shows the
+/// Home's 「完成设置」 (docs/design/desktop/onboarding.md, owner 2026-12-06): the speech model and
+/// the permissions as nodes from top to bottom. The optional AI subscription is offered in Voice
+/// Assistant's own line instead. Home shows the
 /// completion message until the first acknowledgement.
 struct HomeSetupCard: View {
     let setup: HomeSetup
@@ -14,33 +15,36 @@ struct HomeSetupCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header.padding(.horizontal, 18).padding(.bottom, 14)
+            header.padding(.bottom, 16)
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(setup.items.enumerated()), id: \.offset) { index, item in
-                    row(item, last: index == setup.items.count - 1)
+                    row(
+                        item, last: index == setup.items.count - 1,
+                        primary: index == setup.items.firstIndex { $0.action != nil })
                 }
             }
-            .padding(.horizontal, 18)
         }
-        .padding(.top, 14).padding(.bottom, 16)
-        .mainCard()
+        .padding(EdgeInsets(top: 18, leading: 22, bottom: 22, trailing: 22))
+        .background(MainTheme.stage, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("完成设置", "Finish setting up"))
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(
                 setup.complete
                     ? L10n.text("都设置好了", "All set") : L10n.text("完成设置", "Finish setting up")
             )
-            .font(.system(size: 14.5, weight: .semibold))
+            .font(.system(size: 20, weight: .semibold)).tracking(-0.3)
             Text(
                 setup.complete
-                    ? L10n.text("\(gesture)，说一件要做的事。", "\(gesture) and say what to do.")
+                    ? setup.assistantNeeds == nil
+                        ? L10n.text("\(gesture)，说一件要做的事。", "\(gesture) and say what to do.")
+                        : HomeSetup.dictationHint
                     : L10n.text("还差 \(setup.remaining) 项", "\(setup.remaining) left")
             )
-            .font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
+            .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
             Spacer(minLength: 8)
             if setup.complete {
                 Button(L10n.text("知道了", "Got it"), action: dismiss)
@@ -50,13 +54,14 @@ struct HomeSetupCard: View {
         .frame(minHeight: 30)
     }
 
-    /// A node and its words; the line under a node leads to the next one, blue once it is done.
-    private func row(_ item: HomeSetup.Item, last: Bool) -> some View {
+    /// A node and its words; the line under a node leads to the next one, black once it is done.
+    /// Only the first item that can be acted on has the filled button.
+    private func row(_ item: HomeSetup.Item, last: Bool, primary: Bool) -> some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 0) {
                 SetupNode(mark: item.mark)
                 if !last {
-                    Capsule().fill(item.done ? MainTheme.accent : MainTheme.strongLine)
+                    Capsule().fill(item.done ? MainTheme.text : MainTheme.strongLine)
                         .frame(width: 2).frame(maxHeight: .infinity).padding(.vertical, 5)
                 }
             }
@@ -65,7 +70,7 @@ struct HomeSetupCard: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title).font(.system(size: 14, weight: .semibold))
                         .frame(minHeight: 22)
-                    Text(item.status).font(.system(size: 12.5)).lineSpacing(3)
+                    Text(item.status).font(.system(size: 13)).lineSpacing(3)
                         .foregroundStyle(item.mark == .problem ? MainTheme.danger : MainTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -76,7 +81,7 @@ struct HomeSetupCard: View {
                             .buttonStyle(MainButtonStyle()).fixedSize()
                             .accessibilityIdentifier("home.setup.chooseModel")
                     }
-                    Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: true))
+                    Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: primary))
                         .fixedSize()
                         .accessibilityLabel("\(item.title) · \(title)")
                         .accessibilityIdentifier(action.identifier)
@@ -99,7 +104,14 @@ extension HomeSetup.Action {
     }
 }
 
-/// A setup item's node: a blue check, an empty ring, a ring filling as it downloads, or a red !.
+extension HomeSetup {
+    /// What works without an AI subscription.
+    static var dictationHint: String {
+        L10n.text("点一下任意输入框，就可以开始语音输入", "Click in any text field and start dictating")
+    }
+}
+
+/// A setup item's node: a black check, an empty ring, a ring filling as it downloads, or a red !.
 struct SetupNode: View {
     let mark: HomeSetup.Mark
     @State private var turning = false
@@ -109,7 +121,7 @@ struct SetupNode: View {
         ZStack {
             switch mark {
             case .done:
-                Circle().fill(MainTheme.accent)
+                Circle().fill(MainTheme.text)
                 Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
                     .foregroundStyle(MainTheme.side)
             case .todo:
@@ -119,7 +131,7 @@ struct SetupNode: View {
                 Circle().inset(by: 1.3).stroke(MainTheme.strongLine, lineWidth: 2.6)
                 Circle().inset(by: 1.3)
                     .trim(from: 0, to: max(0.02, min(1, fraction ?? 0.25)))
-                    .stroke(MainTheme.accent, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+                    .stroke(MainTheme.text, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
                     .rotationEffect(.degrees(-90 + (fraction == nil && turning ? 360 : 0)))
                     .animation(
                         fraction == nil && !reduceMotion

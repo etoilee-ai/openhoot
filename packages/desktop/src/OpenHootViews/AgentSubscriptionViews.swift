@@ -76,7 +76,7 @@ struct SubscriptionList: View {
                 radio(on)
             }
             .padding(.horizontal, 20).frame(minHeight: 64).padding(.vertical, 6)
-            .background(on ? MainTheme.accent.opacity(0.05) : .clear)
+            .background(on ? MainTheme.side : .clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -87,7 +87,7 @@ struct SubscriptionList: View {
     private func radio(_ on: Bool) -> some View {
         ZStack {
             if on {
-                Circle().fill(MainTheme.accent)
+                Circle().fill(MainTheme.text)
                 Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
                     .foregroundStyle(MainTheme.side)
             } else {

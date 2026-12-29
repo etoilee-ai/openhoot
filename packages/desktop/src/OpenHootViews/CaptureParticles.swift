@@ -22,6 +22,9 @@ package struct CaptureParticleFrame: Sendable {
     package var volume = 0.0
     /// Milliseconds; fixed at zero when motion is reduced.
     package var time = 0.0
+    /// Radians, summed frame by frame: `time` is so large that a turning speed which changes during
+    /// the move must never multiply it, or every frame lands on an unrelated angle.
+    package var rotation = 0.0
     package var stage = CGRect.zero
     package var slot: CGRect?
 }
@@ -31,6 +34,7 @@ package struct CaptureParticleFrame: Sendable {
 final class CaptureParticleMotion {
     private var frame = CaptureParticleFrame()
     private var last: Date?
+    private var dockVelocity = 0.0
 
     func advance(
         to date: Date, gathered: Bool, compact: Bool, level: Double, still: Bool, stage: CGRect,
@@ -38,16 +42,28 @@ final class CaptureParticleMotion {
     ) -> CaptureParticleFrame {
         let gather = gathered ? 1.0 : 0
         let dock = compact && slot != nil ? 1.0 : 0
+        // The title row leaves before the sphere has grown back; keep the place it grows from.
+        let slot = slot ?? (frame.dock > 0.001 ? frame.slot : nil)
         let volume = gathered ? sqrt(min(1, max(0, level))) : 0
         if still || last == nil {
             frame.gather = gather
             frame.dock = dock
+            dockVelocity = 0
             frame.volume = 0
+            frame.rotation = 0
         } else {
             // The prototype eased once per 60 Hz frame; scale by elapsed time for other refresh rates.
             let frames = min(6, max(0, date.timeIntervalSince(last ?? date) * 60))
             frame.gather += (gather - frame.gather) * (1 - pow(0.95, frames))
-            frame.dock += (dock - frame.dock) * (1 - pow(0.945, frames))
+            // A critically damped spring starts and stops at rest and can turn back midway.
+            let seconds = frames / 60
+            let speed = 6.5
+            let offset = frame.dock - dock
+            let drive = (dockVelocity + speed * offset) * seconds
+            let decay = exp(-speed * seconds)
+            frame.dock = dock + (offset + drive) * decay
+            dockVelocity = (dockVelocity - speed * drive) * decay
+            frame.rotation += seconds * (0.22 + 0.2 * frame.dock)
             frame.volume += (volume - frame.volume) * (1 - pow(0.88, frames))
         }
         last = date
@@ -71,6 +87,8 @@ package struct CaptureParticles: View {
 
     @ReduceMotion private var reduceMotion
     @State private var motion = CaptureParticleMotion()
+    /// Between two forms, drawn at the full 60 frames a second; 30 are enough otherwise.
+    @State private var moving = false
 
     package init(
         gathered: Bool, compact: Bool, meter: LevelMeter?, active: Bool, stage: CGRect, slot: CGRect?
@@ -85,13 +103,14 @@ package struct CaptureParticles: View {
 
     static var stageGlow: some View {
         EllipticalGradient(
-            colors: [MainTheme.brandDeep.opacity(0.3), MainTheme.brandDeep.opacity(0)])
+            colors: [MainTheme.brandDeep.opacity(0.34), MainTheme.brandDeep.opacity(0)])
             .frame(width: 640, height: 320).blur(radius: 24).offset(y: -8)
     }
 
     package var body: some View {
         // Paused while the window is hidden, and with Reduce Motion, where one still frame is drawn.
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: moving ? 1.0 / 60 : 1.0 / 30, paused: !active || reduceMotion)) {
+            context in
             let frame = motion.advance(
                 to: context.date, gathered: gathered, compact: compact,
                 level: Double(meter?.level ?? 0), still: reduceMotion, stage: stage, slot: slot)
@@ -100,6 +119,11 @@ package struct CaptureParticles: View {
             }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
+        .task(id: [gathered, compact]) {
+            moving = true
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { moving = false }
+        }
     }
 }
 
@@ -107,13 +131,20 @@ package enum CaptureParticleRenderer {
     private static let columns = 84
     private static let rows = 30
     private static let sphere = 1100
+    /// Dots of the small sphere: enough to read as a sphere, few enough to stay apart.
+    private static let docked = 170
     private static let golden = Double.pi * (3 - sqrt(5))
 
     /// The field grid and its correspondence to the sphere do not change between frames.
     private struct Seed: Sendable {
         let z, perspective, baseline, fieldOffset, waveX, waveZ: Double
-        let y, ring, angle, delay, twinklePhase: Double
-        let sphereMember, stays, spark: Bool
+        let y, ring, angle, delay: Double
+        let sphereMember: Bool
+        /// Its direction on the large sphere, and that of the small sphere's dot it moves to.
+        let place: SIMD3<Double>
+        var dockPlace: SIMD3<Double>
+        /// One dot of the large sphere becomes each dot of the small one; the rest fade.
+        var stays = false
 
         init(index: Int) {
             let total = columns * rows
@@ -130,15 +161,37 @@ package enum CaptureParticleRenderer {
             ring = sqrt(max(0, 1 - y * y))
             angle = golden * Double(point)
             delay = noise(index)
-            twinklePhase = Double(point) * 1.7
-            stays = sphereMember && noise(point + 77) < 0.3
-            spark = stays && noise(point + 5) < 0.42
+            place = direction(point, of: sphere)
+            dockPlace = place
         }
     }
 
     private static let fieldSeeds = (0..<(columns * rows)).map(Seed.init)
-    private static let sphereSeeds = fieldSeeds.filter(\.sphereMember)
+    /// The small sphere is an even spiral of its own, not a sample of the large one. The
+    /// nearest dot slides to each of its places while the others shrink away where they are.
+    private static let sphereSeeds: [Seed] = {
+        var seeds = fieldSeeds.filter(\.sphereMember)
+        let places = (0..<docked).map { direction($0, of: docked) }
+        for place in places {
+            let nearest = seeds.indices.filter { !seeds[$0].stays }
+                .max { dot(seeds[$0].place, place) < dot(seeds[$1].place, place) }
+            guard let nearest else { continue }
+            seeds[nearest].stays = true
+            seeds[nearest].dockPlace = place
+        }
+        return seeds
+    }()
     private static let dockSeeds = sphereSeeds.filter(\.stays)
+
+    /// The unit vector of one dot of an even spiral of `count` dots.
+    private static func direction(_ point: Int, of count: Int) -> SIMD3<Double> {
+        let y = 1 - (Double(point) + 0.5) / Double(count) * 2
+        let ring = sqrt(max(0, 1 - y * y))
+        let angle = golden * Double(point)
+        return SIMD3(cos(angle) * ring, y, sin(angle) * ring)
+    }
+
+    private static func dot(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { (a * b).sum() }
 
     private static func noise(_ index: Int) -> Double {
         let value = sin(Double(index) * 12.9898) * 43758.5453
@@ -159,7 +212,7 @@ package enum CaptureParticleRenderer {
         let time = frame.time
         let volume = frame.volume
         let gather = frame.gather
-        let k = frame.slot == nil ? 0 : ease(frame.dock)
+        let k = frame.slot == nil ? 0 : min(1, max(0, frame.dock))
         let dockRadius = Double(frame.slot?.width ?? 0) / 2
         let startX = hx + hw / 2
         let startY = hy + hh * 0.44
@@ -168,33 +221,41 @@ package enum CaptureParticleRenderer {
         if let slot = frame.slot {
             centerX += (Double(slot.midX) - startX) * k
             // The sphere leaves along an arc that rises before it settles.
-            centerY += (Double(slot.midY) - startY) * k - sin(.pi * k) * 26
+            centerY += (Double(slot.midY) - startY) * k - sin(.pi * k) * 14
         }
+        // Shrinks by an even ratio, so the change of size reads as steady.
         let radius =
-            hh * (0.24 + 0.06 * volume) * (1 - k) + dockRadius * (0.6 + 0.14 * volume) * k
-        let rotation = time * (0.00022 + k * 0.0002)
+            pow(hh * (0.24 + 0.06 * volume), 1 - k) * pow(max(1, dockRadius * (0.74 + 0.08 * volume)), k)
+        let rotation = frame.rotation
+        let turnX = cos(rotation)
+        let turnZ = sin(rotation)
+        let settle = ease(k / 0.85)
+        let others = 1 - ease((k - 0.02) / 0.5)
         // Once the field has gathered, its non-members are transparent. The docked sphere
-        // retains only its original highlight dots. Both cutoffs are below the alpha threshold.
-        let particles = gather < 0.999 ? fieldSeeds : (k < 0.99 ? sphereSeeds : dockSeeds)
+        // keeps one dot for each of its places. Both cutoffs are below the alpha threshold.
+        let particles = gather < 0.999 ? fieldSeeds : (k < 0.9 ? sphereSeeds : dockSeeds)
         for seed in particles {
             let wave =
                 sin(seed.waveX + time * 0.0008) * cos(seed.waveZ - time * 0.0006)
             let fieldX = startX + seed.fieldOffset * hw
             let fieldY = hy + hh * seed.baseline - wave * 20 * seed.perspective
             let theta = seed.angle + rotation
-            let depth = (sin(theta) * seed.ring + 1) / 2
+            var place = seed.place + (seed.dockPlace - seed.place) * settle
+            place /= max(0.001, sqrt(dot(place, place)))
+            let across = place.x * turnX - place.z * turnZ
+            let depth = (place.z * turnX + place.x * turnZ + 1) / 2
             let ripple =
                 1
                 + ((0.02 + 0.11 * volume) * sin(seed.y * 7 + time * 0.0016)
                     + (0.012 + 0.055 * volume) * sin(theta * 3 - time * 0.0011))
-                * (1 - 0.35 * k)
+                * (1 - 0.8 * k)
             let e = ease(gather * 1.5 - seed.delay * 0.5)
             let swirl = sin(.pi * e) * 26
             let px =
-                fieldX + (centerX + cos(theta) * seed.ring * radius * ripple - fieldX) * e + cos(
+                fieldX + (centerX + across * radius * ripple - fieldX) * e + cos(
                     theta) * swirl
             let py =
-                fieldY + (centerY + seed.y * radius * ripple - fieldY) * e + sin(theta) * swirl
+                fieldY + (centerY + place.y * radius * ripple - fieldY) * e + sin(theta) * swirl
                 * 0.5
             let outside =
                 k < 0.01
@@ -203,7 +264,7 @@ package enum CaptureParticleRenderer {
             if outside { continue }
 
             let stays = seed.stays
-            let keep = stays ? 1 : 1 - k
+            let keep = stays ? 1 : others
             // The field thins out toward the bottom, where the stage's title is written.
             let below = (fieldY - (hy + hh * 0.56)) / (hh * 0.44)
             var floorFade = 1.0
@@ -213,13 +274,15 @@ package enum CaptureParticleRenderer {
                     ? 1 - 0.84 * below / 0.74 : max(0, 0.16 - 0.16 * (below - 0.74) / 0.26)
             }
             let field = (0.28 + 0.76 * seed.z) * (0.68 + 0.32 * wave) * floorFade * (1 - e)
-            let orb = seed.sphereMember ? (0.18 + depth * 0.78) * (0.65 + 0.45 * volume) * e : 0
-            let twinkle = 1 - 0.35 * k * (0.5 + 0.5 * sin(time * 0.004 + seed.twinklePhase))
-            let alpha = min(1, (field + orb) * keep * twinkle)
+            // Seen this small, the far side would show between the near dots and blur the pattern.
+            let large = (0.18 + depth * 0.78) * (0.65 + 0.45 * volume)
+            let small = ease((depth - 0.3) / 0.55) * (0.88 + 0.12 * volume)
+            let orb = seed.sphereMember ? (large + (small - large) * k) * e : 0
+            let alpha = min(1, (field + orb) * keep)
             if alpha <= 0.02 { continue }
             let size =
                 ((0.98 + seed.perspective * 1.04) * (1 - e) + (0.8 + depth * 1.8 + volume * 0.8) * e)
-                * (1 - 0.2 * k)
+                * (1 - 0.18 * k) * (0.4 + 0.6 * keep)
 
             var color = MainTheme.brandBright
             if e < 0.5 {
@@ -227,8 +290,6 @@ package enum CaptureParticleRenderer {
                     wave > 0.72
                     ? MainTheme.brandBright
                     : (wave > 0.45 ? MainTheme.brandDeep : MainTheme.particle)
-            } else if k > 0.6 && seed.spark {
-                color = MainTheme.particleSpark
             }
             // Every particle is a round dot, as the design system requires.
             let rect = CGRect(x: px - size / 2, y: py - size / 2, width: size, height: size)
