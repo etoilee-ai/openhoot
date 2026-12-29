@@ -207,22 +207,30 @@ test("the homepage keeps the brand headline and showcases dictation alone", asyn
   assert.match(html, /property="og:image" content="https:\/\/openhoot\.ai\/opengraph-image/);
   const intro = "Dictation and Voice Assistant for Mac. Free forever and open source.";
   assert.ok(html.includes(`<p class="vh-sub">${intro}</p>`));
-  assert.ok(html.includes(`name="description" content="${intro}`));
-  assert.ok(html.includes(`property="og:description" content="${intro}`));
-  assert.match(html, /property="og:description" content="[^"]+Dictate in English or Chinese/);
+  const title = "OpenHoot — Free Mac Dictation for Names and Technical Terms";
+  assert.ok(html.includes(`<title>${title}</title>`));
+  assert.match(
+    html.replaceAll("<!-- -->", ""),
+    /<h1[^>]*>Between Thinking and Doing, <span>Just Speak\.<\/span><\/h1>/,
+  );
+  for (const meta of ['property="og:title"', 'name="twitter:title"']) {
+    assert.ok(html.includes(`${meta} content="${title}"`));
+  }
   for (const meta of [
-    'property="og:title"',
-    'property="og:image:alt"',
-    'name="twitter:title"',
-    'name="twitter:image:alt"',
+    'name="description"',
+    'property="og:description"',
+    'name="twitter:description"',
   ]) {
+    const description = html.split(`${meta} content="`)[1]?.split('"')[0];
+    assert.match(description, /English or Chinese.*Optional cloud proofreading.*proper nouns/);
+  }
+  for (const meta of ['property="og:image:alt"', 'name="twitter:image:alt"']) {
     assert.ok(
       html.includes(`${meta} content="OpenHoot — Between Thinking and Doing, Just Speak."`),
     );
   }
   assert.doesNotMatch(html, /vh-demo-note|Scripted demo|vh-terminal|Draft PR opened/);
   assert.doesNotMatch(html, /vh-get-note|vh-get-marks|vh-replay-progress/);
-  assert.match(html, /<title>OpenHoot — Between Thinking and Doing, Just Speak\.<\/title>/);
   assert.match(html, /property="og:site_name" content="OpenHoot"/);
   assert.match(html, /href="\/" aria-current="page">Dictation/);
   assert.match(html, /class="vh-mail-body"/);
@@ -349,7 +357,10 @@ test("the assistant route explains agent access and keeps task demos separate", 
   assert.equal(response.status, 200);
   const html = await response.text();
   assert.match(html, /<link rel="canonical" href="https:\/\/openhoot\.ai\/assistant"/);
-  assert.match(html, /<title>Voice Assistant Beta — OpenHoot<\/title>/);
+  assert.match(
+    html,
+    /<title>Voice Assistant Beta for Mac .*Codex and Claude Code .*OpenHoot<\/title>/,
+  );
   assert.match(html, /href="\/assistant" aria-current="page">Voice Assistant/);
   assert.match(html, /Voice Assistant demo/);
   assert.match(html, /class="vh-windows".*?vh-calendar.*?vh-messages.*?vh-editor/);
@@ -382,7 +393,7 @@ test("the assistant route explains agent access and keeps task demos separate", 
 });
 
 test("the public navigation links to the source repository and the Mac download", async () => {
-  for (const page of ["/", "/assistant", "/download", "/privacy", "/terms"]) {
+  for (const page of ["/", "/assistant", "/download", "/privacy", "/terms", "/blog"]) {
     const html = await (await fetch(origin + page)).text();
     const nav = html.match(/<nav [^>]*aria-label="Main".*?<\/nav>/s)?.[0];
     assert.ok(nav, page);
@@ -590,4 +601,101 @@ test("Privacy and Terms are public static pages linked from the homepage", async
   const home = await (await fetch(`${origin}/`)).text();
   assert.match(home, /<a href="\/privacy">Privacy<\/a>/);
   assert.match(home, /<a href="\/terms">Terms<\/a>/);
+});
+
+test("robots points to a sitemap containing only canonical public pages", async () => {
+  const robots = await fetch(origin + "/robots.txt");
+  assert.equal(robots.status, 200);
+  assert.match(robots.headers.get("content-type"), /^text\/plain/);
+  const rules = await robots.text();
+  assert.match(rules, /^User-Agent: \*$/im);
+  assert.match(rules, /^Allow: \/$/m);
+  assert.match(rules, /^Disallow: \/api\/$/m);
+  assert.match(rules, /^Disallow: \/download\/mac$/m);
+  assert.match(rules, /^Sitemap: https:\/\/openhoot\.ai\/sitemap\.xml$/m);
+  const response = await fetch(origin + "/sitemap.xml");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /xml/);
+  const xml = await response.text();
+  const urls = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
+  const paths = [
+    "/",
+    "/zh",
+    "/ja",
+    "/assistant",
+    "/zh/assistant",
+    "/ja/assistant",
+    "/download",
+    "/privacy",
+    "/terms",
+  ];
+  assert.deepEqual(urls.sort(), paths.map((path) => "https://openhoot.ai" + path).sort());
+  for (const path of paths) {
+    const res = await fetch(origin + path, { redirect: "manual" });
+    assert.equal(res.status, 200, path);
+    const html = (await res.text()).split("</body>")[0];
+    const canonical = html.match(/<link rel="canonical" href="([^"]+)"/)?.[1];
+    assert.equal(new URL(canonical).href, "https://openhoot.ai" + path);
+    assert.doesNotMatch(html, /name="robots" content="[^"]*noindex/);
+    assert.ok(html.includes(`property="og:url" content="${canonical}"`));
+    assert.match(html, /property="og:image" content="https:\/\/openhoot\.ai\/opengraph-image/);
+    assert.doesNotMatch(html.split("</header>")[0], /href="\/blog"/);
+    assert.match(html.split("<footer")[1], /href="\/blog"/);
+  }
+});
+
+test("product translations have reciprocal links, language and content before hydration", async () => {
+  const locales = [
+    ["en", "", "proper nouns", "Say what you need."],
+    ["zh-Hans", "/zh", "专有名词", "说出任务"],
+    ["ja", "/ja", "固有名詞", "声で頼めば"],
+  ];
+  for (const product of ["", "/assistant"]) {
+    for (const [lang, prefix, term, heading] of locales) {
+      const path = prefix + product || "/";
+      const html = (await (await fetch(origin + path)).text()).split("</body>")[0];
+      assert.ok(html.includes(`<html lang="${lang}"`), path);
+      const header = html.split("</header>")[0];
+      const body = html.split("</header>")[1].split("<footer")[0];
+      assert.ok(body.includes(product ? heading : term), path);
+      for (const [code, subpath] of [...locales, ["x-default", ""]]) {
+        const target = subpath + product || "/";
+        const link = html.match(
+          new RegExp(`<link rel="alternate" hreflang="${code}" href="([^"]+)"`, "i"),
+        );
+        assert.equal(new URL(link?.[1]).href, "https://openhoot.ai" + target);
+        if (code !== "x-default") assert.ok(header.includes(`href="${target}"`), path);
+      }
+      const data = JSON.parse(
+        html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)?.[1],
+      );
+      const [site, page] = data["@graph"];
+      assert.equal(site["@type"], "WebSite");
+      assert.equal(site.url, "https://openhoot.ai/");
+      assert.equal(page["@type"], "WebPage");
+      assert.equal(page.url, "https://openhoot.ai" + path);
+      assert.equal(page.isPartOf["@id"], site["@id"]);
+      assert.equal(page.inLanguage, lang);
+      assert.ok(html.includes(`<title>${page.name}</title>`));
+      if (!product) {
+        assert.ok(page.description.includes(term));
+        assert.match(body, /usage\.md#proofreading/);
+      }
+    }
+  }
+});
+
+test("the blog index is useful but excluded from search until the first post", async () => {
+  const response = await fetch(origin + "/blog");
+  assert.equal(response.status, 200);
+  const html = (await response.text()).split("</body>")[0];
+  assert.match(html, /<meta name="robots" content="noindex, follow"/);
+  assert.match(html, /<h1>OpenHoot Blog<\/h1>/);
+  assert.match(html, /href="\/#proofreading"/);
+  assert.match(
+    html,
+    /href="https:\/\/github\.com\/etoilee-ai\/openhoot\/blob\/main\/docs\/guides\/usage\.md"/,
+  );
+  assert.doesNotMatch(html.split("</header>")[0], /href="\/blog"/);
+  assert.doesNotMatch(html, /<article\b|BlogPosting/);
 });

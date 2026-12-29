@@ -8,6 +8,7 @@
   text-align: center;
 }
 
+.vh .vh-proof .vh-after-line,
 .vh .vh-polish .vh-after-line {
   margin: 16px auto 28px;
   text-wrap: balance;
@@ -16,6 +17,25 @@
 .vh .vh-proof {
   --mint: #a4efc2;
   scroll-margin-top: 38px;
+  .vh-after-line {
+    max-width: 38em;
+    line-height: 1.5;
+  }
+  .vh-proof-guide {
+    display: inline-block;
+    margin-top: 18px;
+    padding: 5px;
+    color: var(--mint);
+    font-size: 15px;
+    text-underline-offset: 4px;
+    &:hover {
+      text-decoration: underline;
+    }
+    &:focus-visible {
+      outline: 2px solid var(--mint);
+      outline-offset: 3px;
+    }
+  }
   button {
     cursor: pointer;
     &:focus-visible {

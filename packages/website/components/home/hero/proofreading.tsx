@@ -2,7 +2,7 @@
 
 import { useEffect, useReducer, useRef, useState } from "react";
 import { OpenHootIcon } from "../../site/openhoot-icon";
-import type { Lang } from "../../site/site-shell";
+import { OPENHOOT_REPOSITORY_URL, type Lang } from "../../site/site-shell";
 import {
   initialPlayback,
   playbackDelay,
@@ -15,6 +15,8 @@ import {
 const copy = {
   en: {
     title: "Catch misheard names.",
+    line: "Did dictation type “Cloud” when you said “Claude”? Optional cloud proofreading checks your recording to help correct proper nouns and technical terms.",
+    guide: "How proofreading works",
     example: "Cloud proofreading demo",
     pause: "Pause examples",
     play: "Play examples",
@@ -24,6 +26,8 @@ const copy = {
   },
   zh: {
     title: "专有名词，听错了也能改",
+    line: "中英混说时，语音输入把 Claude 写成了 Cloud？可选的云端校对会对照录音，帮你纠正听错的人名、品牌名和技术术语。",
+    guide: "了解校对原理和使用条件（英文）",
     example: "云端校对演示",
     pause: "暂停轮播",
     play: "开始轮播",
@@ -33,6 +37,8 @@ const copy = {
   },
   ja: {
     title: "聞き違えた固有名詞も修正",
+    line: "英語や中国語で話したときに、アプリ名や専門用語が別の言葉になってしまうことがあります。必要に応じてクラウド校正で録音と照らし合わせ、修正できます。",
+    guide: "校正の仕組みと利用条件（英語）",
     example: "クラウド校正例（日本語訳）",
     pause: "自動再生を一時停止",
     play: "自動再生を開始",
@@ -46,7 +52,15 @@ export function Proofreading({ lang }: { lang: Lang }) {
   return (
     <section className="vh-proof" id="proofreading" aria-labelledby="vh-proof-title">
       <h2 id="vh-proof-title">{copy[lang].title}</h2>
+      <p className="vh-after-line">{copy[lang].line}</p>
       <ProofreadingExample key={lang} lang={lang} />
+      <a
+        className="vh-proof-guide"
+        href={`${OPENHOOT_REPOSITORY_URL}/blob/main/docs/guides/usage.md#proofreading`}
+        hrefLang="en"
+      >
+        {copy[lang].guide} <span aria-hidden="true">↗</span>
+      </a>
     </section>
   );
 }

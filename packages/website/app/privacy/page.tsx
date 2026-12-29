@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../../lib/product-metadata";
 import Link from "next/link";
 import { PrivacyIntro } from "../../components/site/privacy-intro";
 import {
@@ -9,12 +10,11 @@ import {
 } from "../../components/legal/legal-page";
 import { siteUrl } from "../../lib/site-url";
 
-export const metadata: Metadata = {
-  title: "Privacy Policy — OpenHoot",
-  description:
-    "How OpenHoot collects, uses, discloses and retains personal data on the website and in the Mac app.",
-  alternates: { canonical: "/privacy" },
-};
+export const metadata: Metadata = pageMetadata(
+  "/privacy",
+  "Privacy Policy — OpenHoot",
+  "How OpenHoot collects, uses, discloses and retains personal data on the website and in the Mac app.",
+);
 
 const sections: LegalSection[] = [
   {

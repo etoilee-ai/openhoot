@@ -23,6 +23,12 @@ Open the address printed by Next.js, usually `http://localhost:3000`. For a prod
 
 At build time, [the brand routes](app/brand/) serve the shared [brand artwork](../../assets/brand/) as static SVGs at `/brand/mark.svg` and `/brand/icon.svg`. The site displays the transparent owl in white against dark backgrounds. The download guide, browser tab and README use the dark tile. Next.js renders the tile into the [Apple touch icon](app/apple-icon.tsx) and [share card](app/opengraph-image.tsx).
 
+## Search and languages
+
+The English product pages use `/` and `/assistant`. [Product routes](lib/product-routes.ts) map the same pages to `/zh` and `/ja` prefixes. Each URL renders its own language before JavaScript runs. The language picker links to the corresponding translation. Shared pages use the referring product language, the saved choice or the browser preference. Product translations count toward the existing home and assistant page totals.
+
+Keep [page metadata](lib/product-metadata.ts), [robots.txt](app/robots.ts) and the [sitemap](app/sitemap.ts) aligned. Only include canonical, indexable pages. The footer links to [Blog](app/blog/page.tsx). Once the first article is live, remove the index page’s `noindex` and add the index and article URLs to the sitemap.
+
 ## Statistics
 
 The production site counts page views and download requests. The [collector](server/analytics.ts) also accepts fixed-format events from Mac users with usage sharing enabled. Set the sensitive, production-only variable `OPENHOOT_POSTHOG_PROJECT_740206_TOKEN` to the project token from [OpenHoot on PostHog US](https://us.posthog.com/project/740206/settings/project). Never use a personal API key or a public build variable. Missing configuration stops forwarding. Local and preview deployments skip collection. See [event definitions and checks](../../docs/guides/posthog.md).

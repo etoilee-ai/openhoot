@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { pageMetadata } from "../../lib/product-metadata";
 import Link from "next/link";
 import {
   LegalMail,
@@ -8,12 +9,11 @@ import {
 } from "../../components/legal/legal-page";
 import { siteUrl } from "../../lib/site-url";
 
-export const metadata: Metadata = {
-  title: "Terms of Service — OpenHoot",
-  description:
-    "The terms that apply when you use the OpenHoot website, the Mac app and website services.",
-  alternates: { canonical: "/terms" },
-};
+export const metadata: Metadata = pageMetadata(
+  "/terms",
+  "Terms of Service — OpenHoot",
+  "The terms that apply when you use the OpenHoot website, the Mac app and website services.",
+);
 
 const sections: LegalSection[] = [
   {

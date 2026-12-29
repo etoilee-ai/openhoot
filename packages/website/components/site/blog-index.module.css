@@ -1,0 +1,32 @@
+.resources {
+  width: min(100%, 30rem);
+  margin: 2.5rem auto 0;
+  border-top: 1px solid var(--vp-line);
+  text-align: start;
+}
+
+.resources a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--vp-line);
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.resources span {
+  color: var(--vp-blue);
+  font-size: 1.25rem;
+}
+
+.resources a:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+.resources a:focus-visible {
+  outline: 2px solid var(--vp-blue);
+  outline-offset: 4px;
+}

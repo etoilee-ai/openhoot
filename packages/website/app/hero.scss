@@ -3741,8 +3741,9 @@ html:has(.vh) {
     translate: 0 0;
     transition-delay: 0s;
   }
-  li button {
+  li :is(button, a) {
     display: flex;
+    text-decoration: none;
     align-items: center;
     justify-content: space-between;
     gap: 14px;
@@ -3836,7 +3837,7 @@ html:has(.vh) {
   }
   // labels and buttons: the UI face, medium rather than bold, a hair of tracking
   .vh-links a,
-  .vh-lang button,
+  .vh-lang :is(button, a),
   .vh-nav-cta,
   .vh-btn,
   .vh-close-btn,

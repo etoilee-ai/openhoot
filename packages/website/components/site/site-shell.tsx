@@ -9,13 +9,15 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { usePathname } from "next/navigation";
+import { languageTags, productPaths, productRoute, type Lang } from "../../lib/product-routes";
 import { OpenHootIcon } from "./openhoot-icon";
 import "../../app/product-nav.scss";
 
 export const OPENHOOT_REPOSITORY_URL = "https://github.com/etoilee-ai/openhoot";
 
 /** The public site's languages. Legal text stays in English. */
-export type Lang = "en" | "zh" | "ja";
+export type { Lang };
 export const LANGS: { id: Lang; short: string; name: string }[] = [
   { id: "en", short: "EN", name: "English" },
   { id: "zh", short: "中文", name: "简体中文" },
@@ -25,6 +27,7 @@ export type NavCopy = {
   main: string;
   home: string;
   footer: string;
+  blog: string;
   beta: string;
   dictation: string;
   assistant: string;
@@ -38,6 +41,7 @@ export const NAV_COPY: Record<Lang, NavCopy> = {
     main: "Main",
     home: "OpenHoot home",
     footer: "Footer",
+    blog: "Blog",
     beta: "Beta",
     dictation: "Dictation",
     assistant: "Voice Assistant",
@@ -50,6 +54,7 @@ export const NAV_COPY: Record<Lang, NavCopy> = {
     main: "主导航",
     home: "OpenHoot 首页",
     footer: "页脚",
+    blog: "博客",
     beta: "测试版",
     dictation: "语音输入",
     assistant: "语音助手",
@@ -62,6 +67,7 @@ export const NAV_COPY: Record<Lang, NavCopy> = {
     main: "メイン",
     home: "OpenHoot ホーム",
     footer: "フッター",
+    blog: "ブログ",
     beta: "ベータ",
     dictation: "音声入力",
     assistant: "音声アシスタント",
@@ -73,6 +79,11 @@ export const NAV_COPY: Record<Lang, NavCopy> = {
 };
 
 function preferredSiteLang(): Lang {
+  // A visitor may have landed on a translated product URL without using the picker.
+  if (document.referrer.startsWith(location.origin + "/")) {
+    const previous = productRoute(new URL(document.referrer).pathname);
+    if (previous) return previous.lang;
+  }
   try {
     const saved = window.localStorage.getItem("vh-lang");
     if (saved === "en" || saved === "zh" || saved === "ja") return saved;
@@ -84,14 +95,15 @@ function preferredSiteLang(): Lang {
   return primary === "zh" || primary === "ja" ? primary : "en";
 }
 
-/** All public pages follow the browser language until the visitor chooses one. */
+/** Each product URL keeps its own language before and after hydration. */
 export function useSiteLang(): [Lang, (next: Lang) => void] {
-  const [lang, setLang] = useState<Lang>("en");
+  const routeLang = productRoute(usePathname())?.lang;
+  const [lang, setLang] = useState<Lang>(routeLang ?? "en");
   useLayoutEffect(() => {
-    setLang(preferredSiteLang());
-  }, []);
+    if (!routeLang) setLang(preferredSiteLang());
+  }, [routeLang]);
   useLayoutEffect(() => {
-    document.documentElement.lang = lang === "zh" ? "zh-Hans" : lang;
+    document.documentElement.lang = languageTags[lang];
   }, [lang]);
   const choose = (next: Lang) => {
     setLang(next);
@@ -150,7 +162,7 @@ export function SiteNav({
   return (
     <header className="vh-top" data-scrolled={scrolled || undefined}>
       <nav className="vh-nav" aria-label={copy.main}>
-        <a className="vh-brand" href="/" aria-label={copy.home}>
+        <a className="vh-brand" href={productPaths["/"][lang]} aria-label={copy.home}>
           <OpenHootIcon size={28} />
           <span className="vh-wordmark">
             OpenHoot
@@ -158,10 +170,13 @@ export function SiteNav({
           </span>
         </a>
         <div className="vh-products">
-          <a href="/" aria-current={current === "/" ? "page" : undefined}>
+          <a href={productPaths["/"][lang]} aria-current={current === "/" ? "page" : undefined}>
             {copy.dictation}
           </a>
-          <a href="/assistant" aria-current={current === "/assistant" ? "page" : undefined}>
+          <a
+            href={productPaths["/assistant"][lang]}
+            aria-current={current === "/assistant" ? "page" : undefined}
+          >
             {copy.assistant} <span className="vh-beta">{copy.beta}</span>
           </a>
         </div>
@@ -182,27 +197,53 @@ export function SiteNav({
               {LANGS.find((item) => item.id === lang)?.short}
             </button>
             <ul role="menu" aria-label={copy.language}>
-              {LANGS.map((item) => (
-                <li key={item.id} role="none">
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    lang={item.id === "zh" ? "zh-Hans" : item.id}
-                    aria-checked={item.id === lang}
-                    tabIndex={open ? 0 : -1}
-                    onClick={() => {
-                      onLang(item.id);
-                      languageButton.current?.focus();
-                      setOpen(false);
-                    }}
-                  >
+              {LANGS.map((item) => {
+                const props = {
+                  role: "menuitemradio",
+                  lang: languageTags[item.id],
+                  "aria-checked": item.id === lang,
+                  tabIndex: open ? 0 : -1,
+                  onClick: () => {
+                    onLang(item.id);
+                    languageButton.current?.focus();
+                    setOpen(false);
+                  },
+                };
+                const label = (
+                  <>
                     {item.name}
                     <svg viewBox="0 0 16 16" aria-hidden="true">
                       <path d="m3.6 8.5 3 3 5.8-6.600" />
                     </svg>
-                  </button>
-                </li>
-              ))}
+                  </>
+                );
+                return (
+                  <li key={item.id} role="none">
+                    {current === "/" || current === "/assistant" ? (
+                      <a
+                        {...props}
+                        href={productPaths[current][item.id]}
+                        hrefLang={props.lang}
+                        onClick={(event) => {
+                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+                            return;
+                          if (item.id === lang) event.preventDefault();
+                          if (location.hash === "#proofreading" || location.hash === "#how") {
+                            event.currentTarget.hash = location.hash;
+                          }
+                          props.onClick();
+                        }}
+                      >
+                        {label}
+                      </a>
+                    ) : (
+                      <button {...props} type="button">
+                        {label}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </div>
           <a className="vh-nav-github" href={OPENHOOT_REPOSITORY_URL} aria-label="GitHub">
@@ -271,9 +312,10 @@ export function SiteFoot({ lang }: { lang: Lang }) {
       </div>
       <div className="vh-foot-row">
         <nav aria-label={copy.footer}>
-          <a href="/">{copy.dictation}</a>
-          <a href="/assistant">{copy.assistant}</a>
+          <a href={productPaths["/"][lang]}>{copy.dictation}</a>
+          <a href={productPaths["/assistant"][lang]}>{copy.assistant}</a>
           <a href="/download">{copy.download}</a>
+          <a href="/blog">{copy.blog}</a>
           <a href="/privacy">{copy.privacy}</a>
           <a href="/terms">{copy.terms}</a>
           <a className="vh-foot-github" href={OPENHOOT_REPOSITORY_URL}>
