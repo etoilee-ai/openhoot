@@ -1,69 +1,93 @@
 import OpenHootContracts
+import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// 语音记录: the time and what was said, by day, spoken tasks and dictations together. Every
-/// entry copies its words; one that became a task also opens it on the tasks page
-/// (owner 2026-12-02). Rows sit on the page with only a line between them, no card around a day
-/// (owner 2026-12-04).
-struct OpenHootHistoryList: View {
+/// 语音记录: what was said by day on the left, spoken tasks and dictations together, and the chosen
+/// record in full on the right. Every record copies its words; one that became a task also opens it
+/// on the tasks page.
+struct OpenHootHistoryView: View {
     let entries: [OpenHootHistory.Entry]
+    @Bindable var state: MainWindowState
+    let side: CGFloat
+    let narrow: Bool
     let openTask: (String) -> Void
 
+    /// The record last chosen while it is there, otherwise the newest.
+    static func shown(_ id: String?, in entries: [OpenHootHistory.Entry]) -> OpenHootHistory.Entry? {
+        entries.first { $0.id == id } ?? entries.first
+    }
+
     var body: some View {
-        let days = Dictionary(grouping: entries) {
-            Calendar.current.startOfDay(for: Date(timeIntervalSince1970: $0.at / 1000))
-        }
-        ForEach(days.keys.sorted(by: >), id: \.self) { day in
-            Text(Self.dayLabel(day)).font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(MainTheme.muted).padding(.top, 16)
-            VStack(spacing: 0) {
-                let rows = (days[day] ?? []).sorted { $0.at > $1.at }
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, entry in
-                    if index > 0 { Divider() }
-                    OpenHootHistoryRow(entry: entry, openTask: openTask)
+        if let entry = Self.shown(state.historyFocus, in: entries) {
+            MainSplit(side: side, narrow: narrow) {
+                MainDayList(
+                    items: entries, selection: entry.id, at: \.at, title: \.said,
+                    accessibility: L10n.text("语音记录", "History"), open: { state.historyFocus = $0 }
+                ) { entry in
+                    Text(Self.kind(entry)) + Text(L10n.text("，", ", ")) + recordTime(entry.at)
                 }
+            } detail: {
+                OpenHootHistoryDetail(entry: entry, side: side, narrow: narrow, openTask: openTask)
+                    .id(entry.id)
             }
         }
     }
 
-    private static func dayLabel(_ day: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return L10n.text("今天", "Today") }
-        if calendar.isDateInYesterday(day) { return L10n.text("昨天", "Yesterday") }
-        return day.formatted(.dateTime.month().day().weekday())
+    static func kind(_ entry: OpenHootHistory.Entry) -> String {
+        entry.kind == .task ? ShortcutPurpose.openHootTask.title : ShortcutPurpose.openHootInput.title
     }
 }
 
-private struct OpenHootHistoryRow: View {
+private struct OpenHootHistoryDetail: View {
     let entry: OpenHootHistory.Entry
+    let side: CGFloat
+    let narrow: Bool
     let openTask: (String) -> Void
-    @State private var hovered = false
+
+    /// A sentence or two reads large; a long dictation reads as a page.
+    private var size: CGFloat { entry.said.count > 280 ? 18 : narrow ? 24 : 30 }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            Text(
-                Date(timeIntervalSince1970: entry.at / 1000).formatted(
-                    date: .omitted, time: .shortened)
-            )
-            .font(.system(size: 12.5)).monospacedDigit().foregroundStyle(MainTheme.muted)
-            .frame(width: 52, alignment: .leading)
-            // Not selectable: in the page's lazy stack, selectable rows sent SwiftUI into a layout
-            // loop that froze the App while scrolling. The copy button copies the words.
-            Text(entry.said).font(.system(size: 15)).lineSpacing(5).lineLimit(4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            CopyTextButton(
-                text: entry.said, title: L10n.text("复制", "Copy"), compact: true,
-                visible: hovered)
-            if entry.kind == .task {
-                Button(L10n.text("查看任务", "View task")) { openTask(entry.id) }
-                    .buttonStyle(.plain).font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(MainTheme.accent)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(OpenHootHistoryView.kind(entry))
+                Spacer(minLength: 12)
+                TaskStartTime(startedAt: entry.at)
             }
+            .font(.system(size: 14)).foregroundStyle(MainTheme.muted).frame(height: 44)
+            .padding(.trailing, side)
+            ScrollView {
+                Text(entry.said).font(.system(size: size, weight: .medium))
+                    .tracking(size >= 24 ? -0.6 : 0).lineSpacing(size >= 24 ? 6 : 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 14).padding(.trailing, side).padding(.bottom, 32)
+                    .background { HistoryScrollBar() }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .overlay(alignment: .bottom) {
+                // Long words fade out before the line instead of being cut by it.
+                LinearGradient(
+                    colors: [MainTheme.panel.opacity(0), MainTheme.panel], startPoint: .top, endPoint: .bottom
+                )
+                .frame(height: 32).padding(.trailing, side)
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            HStack(spacing: 20) {
+                CopyTextButton(text: entry.said, title: L10n.text("复制", "Copy"), primary: true)
+                if entry.kind == .task {
+                    Button(L10n.text("查看任务", "View task")) { openTask(entry.id) }
+                        .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(MainTheme.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 74)
+            .overlay(alignment: .top) {
+                Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
+            }
+            .padding(.trailing, side)
         }
-        .padding(.vertical, 14)
-        .contentShape(Rectangle())
-        .onHover { hovered = $0 }
+        .padding(.leading, MainSplit<EmptyView, EmptyView>.gutter)
     }
 }

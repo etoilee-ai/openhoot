@@ -15,7 +15,7 @@ private struct UpdateControls: View {
         HStack(spacing: 0) {
             if updates.showCard {
                 AppUpdateCard(updates: updates)
-                    .padding(.horizontal, 12).frame(width: 216)
+                    .padding(.horizontal, 12)
             }
             SettingsSection(L10n.text("通用", "General")) {
                 AppUpdateRow(updates: updates)
@@ -25,7 +25,7 @@ private struct UpdateControls: View {
             .padding(10)
         }
         .font(.system(size: 14)).foregroundStyle(MainTheme.text)
-        .background(MainTheme.side).tint(MainTheme.accent)
+        .background(MainTheme.panel).tint(MainTheme.accent)
         .environment(\.colorScheme, .light).environment(\.forceReduceMotion, true)
         .environment(\.accessibilityEnabled, true)
     }
@@ -52,7 +52,7 @@ final class AppUpdateViewTests: XCTestCase {
         let host = NSHostingView(rootView: UpdateControls(updates: updates))
         host.sizingOptions = []
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 920, height: 210),
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 210),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .aqua)
         window.contentView = host
@@ -118,12 +118,12 @@ final class AppUpdateViewTests: XCTestCase {
         XCTAssertEqual(restarts, 1)
     }
 
-    func testRestartFromSidebar() async throws {
+    func testRestartFromTheUpdateCard() async throws {
         let updates = AppUpdates(currentVersion: "OpenHoot 1.0 (445)")
         var restarts = 0
         updates.ready("1.0 (446)") { restarts += 1 }
         let host = NSHostingView(
-            rootView: AppUpdateCard(updates: updates).frame(width: 192).environment(\.accessibilityEnabled, true))
+            rootView: AppUpdateCard(updates: updates).environment(\.accessibilityEnabled, true))
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: host.fittingSize),
             styleMask: [.titled], backing: .buffered, defer: false)

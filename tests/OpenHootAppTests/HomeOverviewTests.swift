@@ -117,7 +117,6 @@ struct HomeOverviewTests {
         let state = MainWindowState()
         #expect(state.selection == .home)
         #expect(MainSection.allCases == [.home, .records, .tasks, .settings])
-        #expect(MainSection.sidebar == [.home, .records, .tasks])
         state.reveal(SentenceRef(meetingID: "m1", n: 1))
         #expect(state.selection == .home && state.liveTranscriptOpen)
     }

@@ -107,6 +107,13 @@ package struct CaptureParticles: View {
             .frame(width: 640, height: 320).blur(radius: 24).offset(y: -8)
     }
 
+    /// The same glow behind a stage of another height, faded out before the stage's own edges.
+    static func stageGlow(height: CGFloat) -> some View {
+        EllipticalGradient(
+            colors: [MainTheme.brandDeep.opacity(0.26), MainTheme.brandDeep.opacity(0)])
+            .frame(width: height * 2.8, height: height)
+    }
+
     package var body: some View {
         // Paused while the window is hidden, and with Reduce Motion, where one still frame is drawn.
         TimelineView(.animation(minimumInterval: moving ? 1.0 / 60 : 1.0 / 30, paused: !active || reduceMotion)) {

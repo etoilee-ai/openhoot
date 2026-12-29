@@ -35,7 +35,12 @@ package enum MainTheme {
     package static let brandDeep = color(0x7f95bd)
     package static let stop = color(0xc92837)
     /// From the sides of a page to its content, on every page.
-    package static let pageInset: CGFloat = 38
+    package static let pageInset: CGFloat = 48
+    /// The widest a page's content grows; a wider window adds margin.
+    package static let pageWidth: CGFloat = 1180
+
+    /// The margin on each side of a page in a window this wide.
+    package static func side(in width: CGFloat) -> CGFloat { max(pageInset, (width - pageWidth) / 2) }
     package static let speakers = [
         color(0x4a679f), color(0x097054), color(0xa32b67), color(0x935014), color(0x116491),
     ]
@@ -51,10 +56,12 @@ package struct MainButtonStyle: ButtonStyle {
     package var primary = false
     /// The confirming button of a confirmation that deletes or turns something off: red.
     package var destructive = false
+    /// The height of the navigation bar's own controls, for a page's main button.
+    package var large = false
     @Environment(\.isEnabled) private var enabled
     package func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 12.5, weight: .semibold))
-            .padding(.horizontal, 14).frame(height: 30)
+        configuration.label.font(.system(size: large ? 14 : 12.5, weight: .semibold))
+            .padding(.horizontal, large ? 16 : 14).frame(height: large ? 34 : 30)
             .foregroundStyle(destructive ? Color.white : primary ? MainTheme.side : MainTheme.text)
             .background(
                 destructive ? MainTheme.danger : primary ? MainTheme.primaryButton : MainTheme.panel,
@@ -68,20 +75,33 @@ package struct MainButtonStyle: ButtonStyle {
     }
 }
 
-/// The capture control on the stage and beside the small sphere: a 44-point pill. A shortcut's line
-/// uses a lower one, as high as its keys.
+/// The capture control in the navigation bar, and a shortcut's own button, as high as its keys.
 package struct CapturePillStyle: ButtonStyle {
-    var height: CGFloat = 44
-    var inset: CGFloat = 20
+    var height: CGFloat = 34
+    var inset: CGFloat = 16
     package func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 13, weight: .medium)).foregroundStyle(MainTheme.text)
+        CapturePill(configuration: configuration, height: height, inset: inset)
+    }
+}
+
+/// Under the pointer only the fill changes, so the pill keeps its size and place.
+private struct CapturePill: View {
+    let configuration: ButtonStyleConfiguration
+    let height: CGFloat
+    let inset: CGFloat
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        configuration.label.font(.system(size: 14, weight: .semibold)).foregroundStyle(MainTheme.text)
             .padding(.horizontal, inset).frame(height: height)
             .background {
-                Capsule(style: .circular).fill(MainTheme.panel)
+                Capsule(style: .circular).fill(hovering && enabled ? MainTheme.hover : MainTheme.panel)
                 Capsule(style: .circular).strokeBorder(MainTheme.strongLine)
             }
             .contentShape(Capsule(style: .circular))
             .opacity(configuration.isPressed ? 0.7 : 1)
+            .onHover { hovering = $0 }
     }
 }
 
@@ -199,6 +219,7 @@ struct MainMenuButton<Content: View>: View {
     var systemImage: String?
     var width: CGFloat = 200
     @ViewBuilder let content: () -> Content
+    @Environment(\.settingsPlain) private var plain
 
     var body: some View {
         Menu(content: content) {
@@ -208,12 +229,24 @@ struct MainMenuButton<Content: View>: View {
                 }
                 Text(title)
                     .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(MainTheme.muted)
+                    .frame(maxWidth: plain ? 240 : .infinity, alignment: plain ? .trailing : .leading)
+                Image(systemName: plain ? "chevron.down" : "chevron.up.chevron.down")
+                    .font(.system(size: plain ? 11 : 9, weight: .semibold)).foregroundStyle(MainTheme.muted)
             }
         }
         .menuStyle(.button).buttonStyle(MainMenuButtonStyle(width: width)).fixedSize()
+    }
+}
+
+private struct SettingsPlainKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Settings' own page: rows sit on the page between lines, with no card around them.
+    var settingsPlain: Bool {
+        get { self[SettingsPlainKey.self] }
+        set { self[SettingsPlainKey.self] = newValue }
     }
 }
 
@@ -222,29 +255,25 @@ struct MainMenuButton<Content: View>: View {
 private struct MainMenuButtonStyle: ButtonStyle {
     let width: CGFloat
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.settingsPlain) private var plain
 
-    func makeBody(configuration: Configuration) -> some View {
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        if plain {
+            configuration.label.font(.system(size: 14)).foregroundStyle(MainTheme.text)
+                .frame(height: 30).contentShape(Rectangle())
+                .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
+        } else {
+            pill(configuration)
+        }
+    }
+
+    private func pill(_ configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 12.5)).foregroundStyle(MainTheme.text)
             .padding(.leading, 12).padding(.trailing, 10).frame(width: width, height: 30)
             .background(MainTheme.panel, in: Capsule(style: .circular))
             .overlay(Capsule(style: .circular).strokeBorder(MainTheme.strongLine))
             .contentShape(Capsule(style: .circular))
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
-    }
-}
-
-package struct MainNavigationStyle: ButtonStyle {
-    package let selected: Bool
-    @State private var hovering = false
-    package func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(
-                selected
-                    ? MainTheme.active
-                    : (hovering || configuration.isPressed ? MainTheme.hover : .clear),
-                in: RoundedRectangle(cornerRadius: 9)
-            )
-            .onHover { hovering = $0 }
     }
 }
 

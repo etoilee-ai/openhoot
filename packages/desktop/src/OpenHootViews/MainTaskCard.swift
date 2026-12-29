@@ -78,7 +78,7 @@ package struct MainTaskCard: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .padding(.horizontal, 7).frame(height: 19)
                                 .background(
-                                    embedded ? MainTheme.hover : MainTheme.soft, in: Capsule())
+                                    MainTheme.soft, in: Capsule())
                             }
                             Text(Date(timeIntervalSince1970: task.startedAt / 1000), style: .time)
                             // A question shows in full under this line, with its answers.
@@ -97,7 +97,7 @@ package struct MainTaskCard: View {
                     Text(status).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(tone)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
                         .foregroundStyle(.tertiary)
-                }.padding(.horizontal, embedded ? 14 : 18).padding(.vertical, embedded ? 11 : 15)
+                }.padding(.horizontal, embedded ? 0 : 18).padding(.vertical, embedded ? 14 : 15)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityValue(
@@ -108,7 +108,7 @@ package struct MainTaskCard: View {
             // A question waits for the person, so it shows whether or not the card is expanded.
             if asks {
                 question
-                    .padding(.leading, embedded ? 46 : 50).padding(.trailing, embedded ? 14 : 18)
+                    .padding(.leading, embedded ? 32 : 50).padding(.trailing, embedded ? 0 : 18)
                     .padding(.bottom, embedded ? 12 : 16)
             }
 
@@ -116,19 +116,25 @@ package struct MainTaskCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     history
                     outcome(revision: nil)
-                }.padding(.leading, embedded ? 46 : 50).padding(.trailing, embedded ? 14 : 18)
+                }.padding(.leading, embedded ? 32 : 50).padding(.trailing, embedded ? 0 : 18)
                     .padding(
                         .bottom, embedded ? 14 : 18)
             }
         }
-        .background(
-            embedded ? MainTheme.soft : MainTheme.panel,
-            in: RoundedRectangle(cornerRadius: embedded ? 11 : 14)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: embedded ? 11 : 14).strokeBorder(
-                embedded ? .clear : MainTheme.line)
-        )
+        .background(embedded ? .clear : MainTheme.panel, in: RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            // In the transcript a task is a line of the page, between two rules it shares.
+            if embedded {
+                VStack {
+                    Rectangle().fill(MainTheme.line).frame(height: 1)
+                    Spacer(minLength: 0)
+                    Rectangle().fill(MainTheme.line).frame(height: 1)
+                }
+                .padding(.bottom, -1).allowsHitTesting(false).accessibilityHidden(true)
+            } else {
+                RoundedRectangle(cornerRadius: 14).strokeBorder(MainTheme.line)
+            }
+        }
         .contextMenu {
             if recordActions.canDelete(task) {
                 Button(L10n.text("删除任务", "Delete task"), role: .destructive) { recordActions.requestDelete(task) }
@@ -504,7 +510,7 @@ package struct MainTaskCard: View {
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
-                                embedded ? MainTheme.panel : MainTheme.soft,
+                                MainTheme.soft,
                                 in: RoundedRectangle(cornerRadius: 12))
                         if let revision = quote.revision, openRevisions.contains(revision) {
                             revisionResult(revision)
@@ -740,7 +746,8 @@ struct TaskStatusLook {
     }
     var tone: Color {
         switch task.status {
-        case .running, .asking, .proposed: MainTheme.running
+        case .running: MainTheme.running
+        case .asking, .proposed: MainTheme.accent
         case .failed: MainTheme.danger
         default: MainTheme.muted
         }

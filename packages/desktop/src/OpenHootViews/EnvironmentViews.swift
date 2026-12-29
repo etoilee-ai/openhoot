@@ -60,6 +60,8 @@ package struct PermissionsSection: View {
     /// The rows shown, in this order.
     package let kinds: [PermissionKind]
 
+    @Environment(\.settingsPlain) private var plain
+
     package static let all = PermissionKind.allCases
 
     package init(
@@ -73,13 +75,21 @@ package struct PermissionsSection: View {
     }
 
     package var body: some View {
+        Group {
+            if plain { rows } else { rows.mainCard() }
+        }
+        .modifier(PermissionRefresh(permissions: permissions, kinds: resting ? [] : kinds))
+    }
+
+    private var rows: some View {
         VStack(spacing: 0) {
             ForEach(kinds) { kind in
-                if kind != kinds.first { Divider().padding(.leading, 72) }
+                if kind != kinds.first {
+                    if plain { SettingsDivider() } else { Divider().padding(.leading, 72) }
+                }
                 row(kind)
             }
-        }.mainCard()
-            .modifier(PermissionRefresh(permissions: permissions, kinds: resting ? [] : kinds))
+        }
     }
 
     @ViewBuilder private func row(_ kind: PermissionKind) -> some View {
@@ -250,15 +260,18 @@ private struct PermissionRow<Control: View>: View {
     let description: String
     let fix: String?
     @ViewBuilder let control: () -> Control
+    @Environment(\.settingsPlain) private var plain
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
-            Image(systemName: symbol).font(.system(size: 16)).foregroundStyle(MainTheme.muted)
-                .frame(width: 36, height: 36)
-                .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 10))
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 14, weight: .semibold))
-                Text(description).font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
+            if !plain {
+                Image(systemName: symbol).font(.system(size: 16)).foregroundStyle(MainTheme.muted)
+                    .frame(width: 36, height: 36)
+                    .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 10))
+            }
+            VStack(alignment: .leading, spacing: plain ? 4 : 5) {
+                Text(title).font(.system(size: plain ? 15 : 14, weight: .semibold))
+                Text(description).font(.system(size: plain ? 13 : 12.5)).foregroundStyle(MainTheme.muted)
                     .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 if let fix {
                     Text(fix).font(.system(size: 12.5)).foregroundStyle(MainTheme.danger)
@@ -266,15 +279,22 @@ private struct PermissionRow<Control: View>: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             control().fixedSize()
-        }.padding(.horizontal, 20).padding(.vertical, 18)
+        }
+        .padding(.horizontal, plain ? 0 : 20).padding(.vertical, plain ? 14 : 18)
+        .frame(minHeight: plain ? 70 : nil)
     }
 }
 
 private struct GrantedLabel: View {
     var text = L10n.text("已开启", "On")
+    @Environment(\.settingsPlain) private var plain
     var body: some View {
-        Label(text, systemImage: "checkmark").font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(MainTheme.text)
+        if plain {
+            Text(text).font(.system(size: 14)).foregroundStyle(MainTheme.muted)
+        } else {
+            Label(text, systemImage: "checkmark").font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(MainTheme.text)
+        }
     }
 }
 

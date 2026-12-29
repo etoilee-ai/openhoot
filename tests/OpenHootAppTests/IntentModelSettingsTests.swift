@@ -323,7 +323,6 @@ final class IntentModelSettingsTests: XCTestCase {
             }, send: { commands.append($0) })
         let host = NSHostingView(
             rootView: VStack(alignment: .leading, spacing: 12) {
-                SettingsBreadcrumb(title: TaskModelSettingsView.title) {}
                 page
             }.padding(12).frame(width: 534).fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(MainTheme.text).background(MainTheme.side)
@@ -482,7 +481,6 @@ final class IntentModelSettingsTests: XCTestCase {
             for source in IntentModels.Source.allCases {
                 models.select(source)
                 let page = VStack(alignment: .leading, spacing: 12) {
-                    SettingsBreadcrumb(title: IntentModelSettingsView.title) {}
                     IntentModelSettingsView(models: models)
                 }.padding(12).frame(width: 534).fixedSize(horizontal: false, vertical: true)
                 let host = NSHostingView(rootView: page)

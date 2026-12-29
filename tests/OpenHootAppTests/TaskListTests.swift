@@ -1,7 +1,9 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import OpenHootContracts
+@testable import OpenHootPresentation
 @testable import OpenHootViews
 
 @MainActor
@@ -14,7 +16,7 @@ struct TaskListTests {
             status: status, startedAt: Double(seq) * 1000, revision: 1)
     }
 
-    @Test func theSidebarListsTheNewestWithoutGroupsOrCancelledTasks() {
+    @Test func thePageListsTheNewestWithoutGroupsOrCancelledTasks() {
         let tasks = (1...12).map { seq in
             Self.task(
                 "t\(seq)", seq: seq,
@@ -50,25 +52,34 @@ struct TaskListTests {
         #expect(TaskList.focus(nil, tasks: []) == nil)
     }
 
-    @Test func tasksInTheSidebarOpenThePageOrFoldTheList() {
+    @Test func aSpokenRecordOpensItsTaskOnTheTasksPage() {
         let state = MainWindowState()
-        #expect(!state.taskListOpen, "the list stays folded until 任务 is clicked")
-        state.openTasks()
-        #expect(state.selection == .tasks && state.taskListOpen)
-        // Folding, by 任务 or by 收起, opens the list again at one page.
-        state.taskListShown += TaskList.page
-        state.openTasks()
-        #expect(state.selection == .tasks && !state.taskListOpen)
-        #expect(state.taskListShown == TaskList.page)
-
-        // History's "View task" opens that task with the list shown.
         state.selection = .records
         state.revealTask("t1")
-        #expect(state.selection == .tasks && state.taskListOpen && state.taskFocus == .task("t1"))
+        #expect(state.selection == .tasks && state.taskFocus == .task("t1"))
+    }
 
-        // Another page folds the list.
-        state.taskListShown += TaskList.page
-        state.selection = .settings
-        #expect(!state.taskListOpen && state.taskListShown == TaskList.page)
+    @Test func theListsGroupTheirRowsByDayNewestFirst() throws {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_790_000_000))
+        let yesterday = try #require(calendar.date(byAdding: .day, value: -1, to: today))
+        func item(_ id: String, _ date: Date) -> OpenHootInputHistory.Item {
+            .init(id: id, text: id, at: date.timeIntervalSince1970 * 1000)
+        }
+        let items = [
+            item("late", today.addingTimeInterval(7200)), item("early", today.addingTimeInterval(60)),
+            item("before", yesterday.addingTimeInterval(3600)),
+        ]
+        let days = MainDayList<OpenHootInputHistory.Item, EmptyView>.days(items, at: \.at)
+        #expect(days.map(\.id) == [today, yesterday])
+        #expect(days.map { $0.items.map(\.id) } == [["late", "early"], ["before"]])
+    }
+
+    @Test func historyKeepsTheRecordLastOpenedWhileItIsThere() {
+        let entries = OpenHootHistory.entries(
+            [], inputs: [.init(id: "b", text: "b", at: 2000), .init(id: "a", text: "a", at: 1000)])
+        #expect(OpenHootHistoryView.shown("a", in: entries)?.id == "a")
+        #expect(OpenHootHistoryView.shown("gone", in: entries)?.id == entries.first?.id)
+        #expect(OpenHootHistoryView.shown(nil, in: []) == nil)
     }
 }

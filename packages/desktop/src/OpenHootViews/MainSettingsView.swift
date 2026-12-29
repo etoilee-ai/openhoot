@@ -5,34 +5,29 @@ import OpenHootPageRendering
 import OpenHootPresentation
 import SwiftUI
 
-package struct MainSettingsView: View {
+struct MainSettingsView<Details: View>: View {
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @Environment(UsageSharing.self) private var usageSharing: UsageSharing?
-    package let model: ActivityOverlayModel
-    package let inputDevices: AudioInputDevices
-    package let hotkey: HotkeyMonitor
-    package let speechModels: TranscriptionModels
-    package let intentModels: IntentModels
-    package let openDebug: () -> Void
-    package let permissions: SystemPermissions
-    package let launchAtLogin: LaunchAtLoginModel
-    package let openPage: (SettingsPage) -> Void
+    let model: ActivityOverlayModel
+    let inputDevices: AudioInputDevices
+    let hotkey: HotkeyMonitor
+    let speechModels: TranscriptionModels
+    let intentModels: IntentModels
+    let openDebug: () -> Void
+    let permissions: SystemPermissions
+    let launchAtLogin: LaunchAtLoginModel
+    @Binding var open: Set<SettingsPage>
+    /// What an AI models row unfolds.
+    @ViewBuilder let details: (SettingsPage) -> Details
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
     @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading = true
-    /// The chosen language; none follows the system, as before the person chooses (owner 2026-12-04).
-    @AppStorage(AppPreferences.languageKey) private var chosenLanguage: String?
 
     private var captureBusy: Bool { model.capturing || model.core.capture != .off }
 
-    /// The language in use: the chosen one, else the system's.
-    private var language: AppLanguage {
-        chosenLanguage.flatMap(AppLanguage.init(rawValue:)) ?? AppPreferences.systemLanguage()
-    }
-
-    package var body: some View {
-        VStack(alignment: .leading, spacing: 26) {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 36) {
             SettingsSection(L10n.text("采集", "Capture")) {
                 shortcut(.openHootInput)
                 SettingsDivider()
@@ -74,52 +69,26 @@ package struct MainSettingsView: View {
                     captureBusy: captureBusy)
             }
             SettingsSection(L10n.text("AI 模型", "AI models")) {
-                SettingsLinkRow(
-                    SubscriptionSettingsView.title,
+                unfolding(
+                    .subscription, SubscriptionSettingsView.title,
                     description: SubscriptionSettingsView.summary(
                         model.currentExecutors,
-                        inUse: intentModels.agent ?? model.currentExecutors?.preferred)
-                ) { openPage(.subscription) }
+                        inUse: intentModels.agent ?? model.currentExecutors?.preferred))
                 SettingsDivider()
-                SettingsLinkRow(TranscriptionModelSettings.title, description: speechModels.dictationSummary) {
-                    openPage(.transcription)
-                }
+                unfolding(
+                    .transcription, TranscriptionModelSettings.title, description: speechModels.dictationSummary)
                 SettingsDivider()
-                SettingsLinkRow(L10n.text("意图识别", "Intent detection"), description: intentModels.summary) {
-                    openPage(.intentDetection)
-                }
+                unfolding(.intentDetection, IntentModelSettingsView.title, description: intentModels.summary)
                 SettingsDivider()
-                SettingsLinkRow(
-                    L10n.text("任务执行", "Agent tasks"),
-                    description: TaskModelSettingsView.summary(model.currentExecutors)
-                ) {
-                    openPage(.taskExecution)
-                }
+                unfolding(
+                    .taskExecution, TaskModelSettingsView.title,
+                    description: TaskModelSettingsView.summary(model.currentExecutors))
             }
-            // The permission rows themselves, on the card they draw.
-            VStack(alignment: .leading, spacing: 12) {
-                EnvironmentHeading(title: L10n.text("权限", "Permissions"))
+            SettingsSection(L10n.text("权限", "Permissions")) {
                 PermissionsSection(permissions: permissions, surface: "settings")
             }
             AppIconSettings()
             SettingsSection(L10n.text("通用", "General")) {
-                row(
-                    L10n.text("语言", "Language"),
-                    description: L10n.text(
-                        "默认跟随系统，切换后立即更新应用界面",
-                        "Follows the system unless you choose; the interface updates at once")
-                ) {
-                    MainMenuPicker(
-                        L10n.text("界面语言", "Interface language"),
-                        options: [.init(nil, L10n.text("跟随系统", "System"))]
-                            + AppLanguage.allCases.map {
-                                MainMenuPicker<AppLanguage?>.Option($0, $0.name)
-                            },
-                        selection: Binding(
-                            get: { chosenLanguage.flatMap(AppLanguage.init(rawValue:)) },
-                            set: { chosenLanguage = $0?.rawValue }))
-                }
-                SettingsDivider()
                 let loginTitle = L10n.text("开机自动启动", "Launch OpenHoot at login")
                 row(loginTitle, description: launchAtLogin.description) {
                     Toggle(
@@ -144,7 +113,7 @@ package struct MainSettingsView: View {
                     Text(L10n.text("构建信息", "Build information"))
                         .font(.system(size: 14, weight: .semibold))
                 }
-                .padding(.horizontal, 20).padding(.vertical, 16)
+                .padding(.vertical, 16)
                 // Only builds made on this Mac open the core's diagnostics page (owner 2026-12-04).
                 if DesktopRuntime.localBuild {
                     SettingsDivider()
@@ -163,12 +132,23 @@ package struct MainSettingsView: View {
                 }
             }
         }
-        .padding(.top, 2)
         // macOS keeps the login item: it may have changed in System Settings.
         .onAppear(perform: launchAtLogin.refresh)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin.refresh()
         }
+    }
+
+    private func unfolding(_ page: SettingsPage, _ title: String, description: String) -> some View {
+        SettingsDisclosureRow(
+            title, description: description,
+            open: Binding(
+                get: { open.contains(page) },
+                set: { if $0 { open.insert(page) } else { open.remove(page) } })
+        ) {
+            details(page)
+        }
+        .id(page)
     }
 
     /// One use of the shortcut: what it does and its keys, which record a new shortcut when clicked.
@@ -260,22 +240,6 @@ package struct MainSettingsView: View {
     }
 }
 
-struct SettingsBreadcrumb: View {
-    let title: String
-    let back: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button(SettingsPage.main.title, action: back).buttonStyle(.plain).foregroundStyle(MainTheme.muted)
-            Image(systemName: "chevron.forward").font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(MainTheme.muted).accessibilityHidden(true)
-            Text(title)
-        }
-        .font(.system(size: 13, weight: .medium))
-        .padding(.bottom, 8)
-    }
-}
-
 struct ProofreadingSetting: View {
     @Binding var enabled: Bool
     let connected: Bool
@@ -310,11 +274,12 @@ struct ProofreadingSetting: View {
     }
 }
 
-/// One group of settings: its name, then its rows on one card. The heading lines up with the page
-/// title and the card's edge, and the card fills the page's column (owner 2026-12-04).
+/// One group of settings under a black line: its name on the left, its rows on the right with only a
+/// line between them.
 package struct SettingsSection<Content: View>: View {
     let title: String
     @ViewBuilder let content: () -> Content
+    @State private var narrow = false
 
     package init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
@@ -322,45 +287,78 @@ package struct SettingsSection<Content: View>: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            EnvironmentHeading(title: title)
-            VStack(spacing: 0) { content() }
-                .mainCard().clipShape(RoundedRectangle(cornerRadius: 14))
+        VStack(spacing: 0) {
+            MainPageRule()
+            HStack(alignment: .top, spacing: 0) {
+                Text(title).font(.system(size: 22, weight: .semibold)).tracking(-0.5)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 14).frame(width: narrow ? 152 : 208, alignment: .leading)
+                VStack(spacing: 0) {
+                    content()
+                    SettingsDivider()
+                }
+                .environment(\.settingsPlain, true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Bool.self) {
+            $0.size.width < 860
+        } action: {
+            narrow = $0
+        }
     }
 }
 
-/// Between two rows of a card: it starts where their text starts.
+/// Between two rows: it starts where their text starts.
 package struct SettingsDivider: View {
+    @Environment(\.settingsPlain) private var plain
     package init() {}
-    package var body: some View { Divider().padding(.leading, 20) }
+    package var body: some View {
+        Rectangle().fill(MainTheme.line).frame(height: 1).padding(.leading, plain ? 0 : 20)
+            .accessibilityHidden(true)
+    }
 }
 
-/// A row that opens its own page: the whole row is the button, marked by a chevron.
-package struct SettingsLinkRow: View {
+/// A row that unfolds its settings under it: the whole row is the button, and its chevron turns down.
+struct SettingsDisclosureRow<Content: View>: View {
     let title: String
     let description: String
-    let action: () -> Void
+    @Binding var open: Bool
+    @ViewBuilder let content: () -> Content
     @State private var hovering = false
+    @ReduceMotion private var reduceMotion
 
-    package init(_ title: String, description: String, action: @escaping () -> Void) {
+    init(
+        _ title: String, description: String, open: Binding<Bool>, @ViewBuilder content: @escaping () -> Content
+    ) {
         self.title = title
         self.description = description
-        self.action = action
+        _open = open
+        self.content = content
     }
 
-    package var body: some View {
-        Button(action: action) {
-            SettingsControlRow(title, description: description) {
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(MainTheme.muted)
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { open.toggle() }
+            } label: {
+                SettingsControlRow(title, description: description) {
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(hovering ? MainTheme.text : MainTheme.muted)
+                        .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12, height: 12)
+                }
+                .contentShape(Rectangle())
             }
-            .background(hovering ? MainTheme.hover : .clear)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityValue(open ? L10n.text("已展开", "Expanded") : L10n.text("已收起", "Collapsed"))
+            if open {
+                // Its cards keep their own margins and bordered menus.
+                content().environment(\.settingsPlain, false)
+                    .padding(.top, 2).padding(.bottom, 20)
+                    .transition(.opacity)
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityHint(L10n.text("打开\(title)", "Opens \(title)"))
+        .clipped()
     }
 }

@@ -15,8 +15,8 @@ struct HomeOverview: View {
     let state: MainWindowState
     let act: (HomeSetup.Action) -> Void
 
-    /// In a narrow window a shortcut's description stands under its title instead of beside it.
-    @State private var narrow = false
+    /// A short window lowers the cards, so both stay in view.
+    var tight = false
 
     /// The card and its shortcut hints share one visibility decision with the idle stage.
     private var shownSetup: HomeSetup? {
@@ -39,20 +39,17 @@ struct HomeOverview: View {
                 )
             }
             HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
-                .padding(.top, shownSetup == nil ? 6 : 22).padding(.bottom, 22)
-            Rectangle().fill(MainTheme.text).frame(height: 1).accessibilityHidden(true)
-            HomeShortcutRow(
-                hotkey: hotkey, use: .openHootInput, stacked: narrow,
-                unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
-            HomeShortcutRow(
-                hotkey: hotkey, use: .openHootTask, stacked: narrow,
-                unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil,
-                needs: setup?.assistantNeeds, act: act)
-        }
-        .onGeometryChange(for: Bool.self) {
-            $0.size.width < 640
-        } action: {
-            narrow = $0
+                .padding(.top, shownSetup == nil ? 12 : 40).padding(.bottom, 20)
+            HStack(alignment: .top, spacing: tight ? 12 : 16) {
+                HomeShortcutCard(
+                    hotkey: hotkey, use: .openHootInput, tight: tight,
+                    unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
+                HomeShortcutCard(
+                    hotkey: hotkey, use: .openHootTask, tight: tight,
+                    unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil,
+                    needs: setup?.assistantNeeds, act: act)
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .onChange(of: setup.map(Self.needsPerson) == true, initial: true) { _, needs in
             if needs { state.noteSetupRequirement() }
@@ -124,12 +121,12 @@ struct HomeStats: View {
     }
 }
 
-/// One use of the shortcut on a line of its own: what it does, and its keys, which record a new
-/// shortcut when clicked, with "Reset" once it differs from the standard one.
-struct HomeShortcutRow: View {
+/// One use of the shortcut on a card of its own: what it does, and its keys in a grey well, which
+/// records a new shortcut when clicked, with "Reset" once it differs from the standard one.
+struct HomeShortcutCard: View {
     let hotkey: HotkeyMonitor
     let use: ShortcutPurpose
-    let stacked: Bool
+    let tight: Bool
     /// Setup this use needs is not finished: a hint in place of the description, nothing more
     /// (docs/design/desktop/onboarding.md).
     var unset = false
@@ -150,64 +147,70 @@ struct HomeShortcutRow: View {
         !hotkey.recording
             && (hotkey.shortcuts[use] != CaptureShortcuts.standard[use] || hotkey.problem(for: use) != nil)
     }
+    private var wellInset: CGFloat { tight ? 8 : 10 }
 
     var body: some View {
-        HStack(spacing: 12) {
-            if stacked {
-                VStack(alignment: .leading, spacing: 2) {
-                    name
-                    note
-                }
-            } else {
-                HStack(spacing: 0) {
-                    name.frame(width: 150, alignment: .leading)
-                    note
-                }
-            }
-            Spacer(minLength: 0)
-            if !stacked && !recordingHere && needs == nil {
-                Text(L10n.text("点击修改", "Click to change"))
-                    .font(.system(size: 12)).foregroundStyle(MainTheme.muted).lineLimit(1).fixedSize()
-                    .opacity(hovered ? 1 : 0).accessibilityHidden(true)
-            }
-            if resettable && needs == nil {
-                Button(L10n.text("恢复默认", "Reset"), action: { hotkey.restoreStandard(for: use) })
-                    .buttonStyle(.plain).font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
-                    .fixedSize()
-            }
-            if let action = needs?.action, let label = needs?.actionTitle {
-                Button(label) { act(action) }
-                    .buttonStyle(CapturePillStyle(height: 36, inset: 18)).fixedSize()
-                    .accessibilityLabel("\(title) · \(label)")
-                    .accessibilityIdentifier("home.setup.subscription")
-            } else {
-                binding.onDisappear {
-                    if recordingHere { hotkey.cancelRecording() }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+                if resettable && needs == nil {
+                    Button(L10n.text("恢复默认", "Reset"), action: { hotkey.restoreStandard(for: use) })
+                        .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                        .fixedSize()
+                        .accessibilityLabel(L10n.text("\(title)，恢复默认", "Reset \(title)"))
                 }
             }
+            .frame(height: 24)
+            note.frame(minHeight: 20).padding(.top, 2)
+            // Wells stay level when one card's note runs longer.
+            Spacer(minLength: tight ? 12 : 20)
+            well
         }
-        .padding(.vertical, 10).frame(minHeight: 68)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
-        }
-    }
-
-    private var name: some View {
-        Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+        .padding(.top, tight ? 14 : 18).padding(.horizontal, tight ? 18 : 20).padding(.bottom, tight ? 18 : 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .mainCard()
     }
 
     @ViewBuilder private var note: some View {
         if let needs {
-            Text(needs.status).font(.system(size: 13)).lineSpacing(3)
-                .foregroundStyle(needs.mark == .problem ? MainTheme.danger : MainTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            words(needs.status, warns: needs.mark == .problem)
         } else if unset && !recordingHere && !description.warns {
             SetupHintTag()
         } else {
-            Text(description.text).font(.system(size: 13)).lineSpacing(3)
-                .foregroundStyle(description.warns ? MainTheme.danger : MainTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            words(description.text, warns: description.warns)
         }
+    }
+
+    private func words(_ text: String, warns: Bool) -> some View {
+        Text(text).font(.system(size: 13)).lineSpacing(3)
+            .foregroundStyle(warns ? MainTheme.danger : MainTheme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var well: some View {
+        if let action = needs?.action, let label = needs?.actionTitle {
+            ground(MainTheme.stage) {
+                Button(label) { act(action) }
+                    .buttonStyle(CapturePillStyle(height: ShortcutCap.height)).fixedSize()
+                    .accessibilityLabel("\(title) · \(label)")
+                    .accessibilityIdentifier("home.setup.subscription")
+            }
+        } else {
+            binding.onDisappear {
+                if recordingHere { hotkey.cancelRecording() }
+            }
+        }
+    }
+
+    private func ground<Content: View>(_ color: Color, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            content()
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, wellInset).padding(.trailing, 14)
+        .frame(height: ShortcutCap.height + 2 * wellInset)
+        .background(color, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var binding: some View {
@@ -218,18 +221,26 @@ struct HomeShortcutRow: View {
                 hotkey.beginRecording(for: use)
             }
         } label: {
-            HStack(spacing: 8) {
+            ground(recordingHere ? MainTheme.accentSoft : MainTheme.stage) {
                 if recordingHere {
-                    cap(L10n.text("请按快捷键…", "Press a shortcut…"))
+                    ShortcutCap(text: L10n.text("请按快捷键…", "Press a shortcut…"), look: .recording)
                 } else if let keys {
-                    ForEach(keys.indices, id: \.self) { cap(keys[$0]) }
+                    ForEach(keys.indices, id: \.self) { ShortcutCap(text: keys[$0]) }
                 } else {
-                    cap(L10n.text("未设置", "Not set"))
+                    ShortcutCap(text: L10n.text("未设置", "Not set"), look: .empty)
                 }
             }
-            .contentShape(Rectangle())
+            .overlay(alignment: .trailing) {
+                if !recordingHere {
+                    Text(L10n.text("点击修改", "Click to change"))
+                        .font(.system(size: 12)).foregroundStyle(MainTheme.muted).lineLimit(1).fixedSize()
+                        .padding(.trailing, 14)
+                        .opacity(hovered ? 1 : 0).accessibilityHidden(true)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(.plain).fixedSize()
+        .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(
             recordingHere
@@ -242,18 +253,26 @@ struct HomeShortcutRow: View {
         )
         .accessibilityHint(L10n.text("点击后按下新的快捷键", "Click, then press a new shortcut"))
     }
+}
 
-    private func cap(_ text: String) -> some View {
-        Text(text).font(.system(size: 14, weight: .medium)).lineLimit(1)
-            .foregroundStyle(recordingHere ? MainTheme.accent : keys == nil ? MainTheme.muted : MainTheme.text)
-            .padding(.horizontal, 13).frame(height: 36)
-            .background(
-                recordingHere ? MainTheme.accentSoft : hovered ? MainTheme.side : MainTheme.panel,
-                in: RoundedRectangle(cornerRadius: 9)
+/// One key of a shortcut, drawn as a keycap.
+struct ShortcutCap: View {
+    enum Look { case key, recording, empty }
+    let text: String
+    var look = Look.key
+
+    static let height: CGFloat = 38
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9)
+        let edge = look == .recording ? MainTheme.accent : MainTheme.strongLine
+        Text(text).font(.system(size: 15, weight: .semibold)).lineLimit(1).fixedSize()
+            .foregroundStyle(
+                look == .recording ? MainTheme.accent : look == .empty ? MainTheme.muted : MainTheme.text
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9).strokeBorder(
-                    recordingHere ? MainTheme.accent : MainTheme.strongLine))
+            .padding(.horizontal, 13).frame(minWidth: 46).frame(height: Self.height)
+            .background(MainTheme.panel, in: shape)
+            .overlay(shape.strokeBorder(edge))
     }
 }
 

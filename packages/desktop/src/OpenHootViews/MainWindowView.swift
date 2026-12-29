@@ -33,11 +33,9 @@ package struct MainWindowView: View {
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @State private var connecting: SubscriptionConnect?
     @State private var choosingModels = false
-    @State private var recordHovered = false
-    /// The content panel's height, which caps the listening block.
-    @State private var panelHeight: CGFloat = 700
-    /// The live transcript's own height; the listening block grows with it up to `liveHeight`.
-    @State private var liveContentHeight: CGFloat = 0
+    @State private var updateOpen = true
+    /// The window's content, which sets the margins and the stage's height.
+    @State private var panel = CGSize(width: 1040, height: 720)
     @AppStorage(AppPreferences.languageKey) private var language = AppPreferences.systemLanguage()
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @ReduceMotion private var reduceMotion
@@ -69,12 +67,11 @@ package struct MainWindowView: View {
             insertion: .opacity.animation(.easeOut(duration: 0.35).delay(0.3)),
             removal: .opacity.animation(.easeOut(duration: 0.18)))
     }
-    /// The listening block's most height: about seven sentences in a standard window, less in a
-    /// short one, so the records below stay reachable.
-    private var liveHeight: CGFloat { min(Self.maxLiveHeight, max(260, (panelHeight - 40) * 0.7)) }
-    /// The listening block's title row: the small sphere's slot and its padding.
-    private static let listeningRowHeight: CGFloat = 82
-    private static let maxLiveHeight: CGFloat = 460
+    private var side: CGFloat { MainTheme.side(in: panel.width) }
+    private var narrow: Bool { panel.width < 960 }
+    private var tight: Bool { panel.height < 640 }
+    /// The transcript takes the page over from the stage, the numbers and the shortcuts.
+    private var transcribing: Bool { captureActive && heard }
 
     package var body: some View {
         Group {
@@ -89,7 +86,7 @@ package struct MainWindowView: View {
             }
         }
         .font(.system(size: 14)).foregroundStyle(MainTheme.text)
-        .background(MainTheme.side).tint(MainTheme.accent)
+        .background(state.onboarding ? MainTheme.side : MainTheme.panel).tint(MainTheme.accent)
         .environment(\.colorScheme, .light).ignoresSafeArea()
         .environment(\.locale, language.locale).environment(\.replyMeter, meter)
         .id(language)
@@ -107,81 +104,71 @@ package struct MainWindowView: View {
     }
 
     var mainLayout: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Rectangle().fill(MainTheme.line).frame(width: 1).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                if !(state.selection == .tasks && taskFocus != nil) {
-                    header
-                }
-                // While 「完成设置」 shows, it takes the idle stage's place; put away, the stage
-                // comes back (owner 2026-12-07). A capture always shows it.
-                if state.selection == .home && (captureActive || idleStage) {
-                    stage.transition(.opacity)
-                }
-                switch state.selection {
-                case .home, .records:
-                    HistoryScrollView(state: state) {
-                        if state.selection == .home {
-                            home
-                        } else {
-                            records
+        VStack(alignment: .leading, spacing: 0) {
+            MainNavigationBar(
+                model: model, state: state, updates: updates, narrow: narrow, updateOpen: $updateOpen
+            ) {
+                if recording || (assistantAvailable && !setupNeedsPerson) { captureButton }
+            }
+            .padding(.horizontal, side)
+            header.padding(.horizontal, side)
+            switch state.selection {
+            case .home: home
+            case .records: records.padding(.top, 18)
+            case .tasks: tasks.padding(.top, 18)
+            case .settings:
+                ScrollViewReader { proxy in
+                    settings.onChange(of: state.revealUpdates, initial: true) {
+                        if state.revealUpdates {
+                            proxy.scrollTo("app-updates", anchor: .center)
+                            state.revealUpdates = false
                         }
                     }
-                case .tasks:
-                    // A new focus starts at the top of its page.
-                    let asking = askingTask
-                    HistoryScrollView(state: state, question: asking?.questionReference) { tasks }.id(taskFocus)
-                    if let asking {
-                        TaskReplyField(task: asking, model: model)
-                            .id(asking.questionReference)
-                            .frame(maxWidth: 880)
-                            .padding(.horizontal, MainTheme.pageInset).padding(.top, 8).padding(.bottom, 28)
-                            .frame(maxWidth: .infinity)
-                    }
-                case .settings:
-                    ScrollViewReader { proxy in
-                        settings.onChange(of: state.revealUpdates, initial: true) {
-                            if state.revealUpdates {
-                                proxy.scrollTo("app-updates", anchor: .center)
-                                state.revealUpdates = false
-                            }
-                        }
+                    .task(id: state.revealSettings) {
+                        guard let page = state.revealSettings else { return }
+                        // The row unfolds first, then scrolls to the top.
+                        try? await Task.sleep(for: .milliseconds(50))
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(page, anchor: .top)
+                        state.revealSettings = nil
                     }
                 }
+                .padding(.top, 18)
             }
-            .overlayPreferenceValue(CaptureParticleAnchors.self) { anchors in
-                GeometryReader { proxy in
-                    if state.selection == .home, let stage = anchors[.stage] {
-                        CaptureParticles(
-                            gathered: captureActive, compact: heard,
-                            // The meter also follows the microphone of a spoken reply.
-                            meter: model.understandingCapture ? nil : meter,
-                            active: state.visible, stage: proxy[stage],
-                            slot: anchors[.slot].map { proxy[$0] })
-                    }
-                }
-            }
-            .onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-            } action: {
-                panelHeight = $0
-            }
-            .onChange(of: captureActive) { _, active in
-                if active {
-                    state.liveTranscriptOpen = false
-                    liveContentHeight = 0
-                }
-            }
-            // The next recording can start while the previous one is still being worked out.
-            .onChange(of: details.captureStartedAt) { _, start in
-                if start != nil {
-                    state.liveTranscriptOpen = false
-                    liveContentHeight = 0
-                }
-            }
-            .background(MainTheme.panel)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlayPreferenceValue(CaptureParticleAnchors.self) { anchors in
+            GeometryReader { proxy in
+                if state.selection == .home, let stage = anchors[.stage] {
+                    CaptureParticles(
+                        gathered: captureActive, compact: heard,
+                        // The meter also follows the microphone of a spoken reply.
+                        meter: model.understandingCapture ? nil : meter,
+                        active: state.visible, stage: proxy[stage],
+                        slot: anchors[.slot].map { proxy[$0] })
+                }
+            }
+        }
+        .onGeometryChange(for: CGSize.self) {
+            $0.size
+        } action: {
+            panel = $0
+        }
+        .onChange(of: captureActive) { _, active in
+            if active { state.liveTranscriptOpen = false }
+        }
+        // The next recording can start while the previous one is still being worked out.
+        .onChange(of: details.captureStartedAt) { _, start in
+            if start != nil { state.liveTranscriptOpen = false }
+        }
+        .overlay(alignment: .topTrailing) {
+            if updateOpen, let updates {
+                AppUpdateCard(updates: updates)
+                    .padding(.top, MainNavigationBar<EmptyView>.height + 4).padding(.trailing, side)
+            }
+        }
+        .onChange(of: updates?.readyVersion) { updateOpen = true }
+        .background(MainTheme.panel)
         .overlay {
             if state.visible, let dialog = recordActions.dialog {
                 RecordDeletionView(recordActions: recordActions, dialog: dialog)
@@ -191,6 +178,7 @@ package struct MainWindowView: View {
         }
         .animation(stageAnimation, value: captureActive)
         .animation(stageAnimation, value: idleStage)
+        .animation(stageAnimation, value: heard)
     }
 
     private var idleStage: Bool {
@@ -198,293 +186,135 @@ package struct MainWindowView: View {
         return !HomeOverview.showsCard(setup, state: state)
     }
 
+    /// 「完成设置」 takes the idle stage's place while it shows; a capture always has its stage.
+    private var shownSetup: HomeSetup? {
+        guard !captureActive, let setup = homeSetup, HomeOverview.showsCard(setup, state: state) else { return nil }
+        return setup
+    }
+    private var setupNeedsPerson: Bool { homeSetup.map(HomeOverview.needsPerson) == true }
+
     private var settings: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                switch state.settingsPage {
-                case .transcription:
-                    TranscriptionModelSettings(models: speechModels)
-                case .intentDetection:
-                    IntentModelSettingsView(models: intentModels)
-                case .taskExecution:
-                    TaskModelSettingsView(overlay: model, fetchCatalog: intentModels.fetchCatalog, send: send)
-                case .subscription:
-                    SubscriptionSettingsView(
-                        snapshot: model.currentExecutors, traces: agents.found,
-                        inUse: subscriptionInUse, use: useSubscription,
-                        connect: { connecting = .select($0) }
-                    )
-                    // Discover local installations here. Check the CLI only when connecting.
-                    .onAppear { agents.refresh() }
-                case .main:
-                    MainSettingsView(
-                        model: model, inputDevices: inputDevices, hotkey: hotkey,
-                        speechModels: speechModels, intentModels: intentModels, openDebug: openDebug,
-                        permissions: permissions,
-                        launchAtLogin: launchAtLogin, openPage: { state.settingsPage = $0 })
-                }
-            }
-            .frame(maxWidth: 880, alignment: .leading)
-            .padding(.horizontal, MainTheme.pageInset).padding(.bottom, 32)
-            .frame(maxWidth: .infinity, alignment: .top)
+            MainSettingsView(
+                model: model, inputDevices: inputDevices, hotkey: hotkey,
+                speechModels: speechModels, intentModels: intentModels, openDebug: openDebug,
+                permissions: permissions, launchAtLogin: launchAtLogin,
+                open: Binding(get: { state.openSettings }, set: { state.openSettings = $0 }),
+                details: settingsDetails
+            )
+            // The width comes from the window: a mouse's scroll bar must not move the right edge.
+            .frame(width: max(0, panel.width - 2 * side), alignment: .leading)
+            .padding(.leading, side).padding(.bottom, 48)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { HistoryScrollBar() }
         }
     }
 
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 10) {
-                SidebarBrandMark()
-                Text("OpenHoot").font(.system(size: 16, weight: .bold))
-            }.padding(.horizontal, 10).padding(.bottom, 16).padding(.top, 50)
-            // In a short window the task list and the sections below it scroll; the list itself
-            // keeps the height of one page.
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(MainSection.sidebar) { section in
-                        navigation(section)
-                        if section == .tasks && state.taskListOpen && hasTaskList {
-                            TaskSidebarList(
-                                model: model, state: state, focus: taskFocus)
-                        }
-                    }
-                }
-                .padding(.bottom, 20)
-            }
-            .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
-            if let updates { AppUpdateCard(updates: updates) }
-            navigation(.settings)
+    /// What an AI models row unfolds.
+    @ViewBuilder private func settingsDetails(_ page: SettingsPage) -> some View {
+        switch page {
+        case .main: EmptyView()
+        case .transcription:
+            TranscriptionModelSettings(models: speechModels)
+        case .intentDetection:
+            IntentModelSettingsView(models: intentModels)
+        case .taskExecution:
+            TaskModelSettingsView(overlay: model, fetchCatalog: intentModels.fetchCatalog, send: send)
+        case .subscription:
+            SubscriptionSettingsView(
+                snapshot: model.currentExecutors, traces: agents.found,
+                inUse: subscriptionInUse, use: useSubscription,
+                connect: { connecting = .select($0) }
+            )
+            // Discover local installations here. Check the CLI only when connecting.
+            .onAppear { agents.refresh() }
         }
-        .padding(.horizontal, 12).padding(.bottom, 14).frame(width: 216)
-    }
-
-    private func navigation(_ section: MainSection) -> some View {
-        // While the list shows under 任务, its rows say what runs and what asks.
-        let listed = section == .tasks && state.taskListOpen && hasTaskList
-        return Button {
-            if section == .tasks { state.openTasks() } else { state.selection = section }
-            // Settings opens on its main page, also from one of its own pages.
-            if section == .settings { state.settingsPage = .main }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: section.symbol).font(
-                    .system(size: 16)
-                )
-                .frame(width: 28)
-                Text(section.title).font(
-                    .system(size: 14, weight: state.selection == section ? .semibold : .regular))
-                Spacer()
-                if section == .settings, updates?.readyVersion != nil {
-                    Circle().fill(MainTheme.accent).frame(width: 7, height: 7)
-                        .accessibilityLabel(L10n.text("新版本已准备好", "A new version is ready"))
-                }
-                let running = model.tasks.filter { $0.status == .running }.count
-                if section == .tasks && !listed && running > 0 {
-                    Text("\(running)").font(.system(size: 11.5, weight: .semibold))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
-                        .background(MainTheme.runningSoft, in: Capsule()).foregroundStyle(
-                            MainTheme.running
-                        )
-                        .accessibilityLabel(L10n.text("\(running) 个进行中", "\(running) running"))
-                }
-                // Questions wait for the person; tasks that continue on their own are not counted.
-                let asking = model.tasks.filter { $0.status == .asking }.count
-                if section == .tasks && !listed && asking > 0 {
-                    HStack(spacing: 2) {
-                        Image(systemName: "questionmark").font(.system(size: 9, weight: .bold))
-                        Text("\(asking)").font(.system(size: 11.5, weight: .semibold))
-                            .monospacedDigit()
-                    }
-                    .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
-                    .background(MainTheme.accentSoft, in: Capsule())
-                    .foregroundStyle(MainTheme.accent)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(
-                        L10n.text("\(asking) 个等你回复", "\(asking) need your reply"))
-                }
-                if section == .tasks && hasTaskList {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(MainTheme.muted)
-                        .rotationEffect(.degrees(state.taskListOpen ? 90 : 0))
-                        .animation(
-                            reduceMotion ? nil : .easeOut(duration: 0.15), value: state.taskListOpen
-                        )
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 10).frame(height: 38).contentShape(Rectangle())
-        }
-        .buttonStyle(MainNavigationStyle(selected: state.selection == section))
-        .accessibilityValue(state.selection == section ? L10n.text("已选中", "Selected") : "")
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        MainPageHeader {
             if state.selection == .home {
-                // Nothing sits above the stage: once words arrive, its own title row holds the
-                // small sphere, the time and Stop.
-                if let action = model.problemAction {
-                    Button(action.label, action: action.run).buttonStyle(MainButtonStyle())
-                }
-            } else if state.selection == .settings && state.settingsPage != .main {
-                SettingsBreadcrumb(title: state.settingsPage.title) { state.settingsPage = .main }
+                homeTitle
             } else {
-                Text(state.selection.title).font(.system(size: 18, weight: .bold))
+                Text(state.selection.title)
             }
-        }
-        .frame(maxWidth: 880, alignment: .leading)
-        .padding(.horizontal, MainTheme.pageInset).padding(.top, state.selection == .home ? 24 : 32)
-        .padding(.bottom, 10)
-        .frame(maxWidth: .infinity, alignment: .center)
-    }
-
-    /// The listening block's title row: the small sphere settles into the round slot.
-    private var listening: some View {
-        HStack(spacing: 14) {
-            Circle().fill(MainTheme.stage).overlay(Circle().strokeBorder(MainTheme.line))
-                .frame(width: 56, height: 56)
-                .anchorPreference(key: CaptureParticleAnchors.self, value: .bounds) {
-                    [.slot: $0]
-                }
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 10) {
-                    Text(listeningLabel).font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(MainTheme.text)
-                    elapsed.font(.system(size: 14))
-                }
-                if let captureSource {
-                    Text(captureSource).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-            // Viewing the whole transcript folds the block to this row, so the words say where the
-            // transcript goes rather than what the block does.
-            Button(
-                state.liveTranscriptOpen
-                    ? L10n.text("回到实时", "Back to live")
-                    : L10n.text("查看全文", "View full transcript")
-            ) { state.liveTranscriptOpen.toggle() }
-            .buttonStyle(.plain).font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
-            captureButton.hidden()
+        } accessory: {
+            if state.selection == .home { homeNote }
         }
     }
 
-    /// The capture stage: the particle field while idle, the large sphere while listening. Once
-    /// words arrive it becomes the listening block in the same place, at a fixed height: the
-    /// small sphere in its title row and the transcript under it, newest at the bottom.
-    private var stage: some View {
-        ZStack {
-            MainTheme.stage.overlay { CaptureParticles.stageGlow.opacity(heard ? 0 : 1) }
-            if heard {
-                VStack(spacing: 0) {
-                    listening.padding(.horizontal, 22).padding(.top, 10).padding(.bottom, 16)
-                        .frame(height: Self.listeningRowHeight)
-                    if !state.liveTranscriptOpen {
-                        LiveTranscript(
-                            sentences: details.detail?.sentences.count ?? 0,
-                            veil: min(140, (liveHeight - Self.listeningRowHeight) * 0.4),
-                            maximumContentHeight: Self.maxLiveHeight - Self.listeningRowHeight,
-                            contentHeight: $liveContentHeight
-                        ) { transcript }
-                    }
-                }
-                .frame(maxHeight: .infinity, alignment: .top)
-                .transition(wordsTransition)
-            } else {
-                stageWords.transition(wordsTransition)
+    @ViewBuilder private var homeTitle: some View {
+        if captureActive {
+            HStack(spacing: 12) {
+                Text(listeningLabel)
+                elapsed.foregroundStyle(MainTheme.muted)
             }
+        } else if let setup = shownSetup {
+            Text(setup.complete ? L10n.text("都设置好了", "All set") : L10n.text("完成设置", "Finish setting up"))
+        } else {
+            Text(L10n.text("随时可以开始", "Ready when you are"))
         }
-        // One button over both forms, so it stays still while the words around it change.
-        // Start runs Voice Assistant, so it waits for a subscription; Stop always stays.
-        .overlay(alignment: .topTrailing) {
-            if recording || assistantAvailable {
-                captureButton.padding(.top, 16).padding(.trailing, 22)
-            }
-        }
-        .frame(minWidth: 0, maxWidth: .infinity)
-        .frame(height: stageHeight)
-        // Added to the slot its title row reports, which a plain anchor preference would replace.
-        .transformAnchorPreference(key: CaptureParticleAnchors.self, value: .bounds) {
-            $0[.stage] = $1
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14).strokeBorder(MainTheme.line).opacity(heard ? 1 : 0)
-        )
-        .overlay(alignment: .bottomTrailing) {
-            if heard && !state.liveTranscriptOpen { copyTranscript.padding(14) }
-        }
-        .onHover { recordHovered = $0 }
-        .frame(maxWidth: 880)
-        .padding(.horizontal, MainTheme.pageInset).padding(.bottom, 16)
-        .frame(maxWidth: .infinity)
-        .animation(stageAnimation, value: heard)
-        .animation(stageAnimation, value: state.liveTranscriptOpen)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: liveContentHeight)
     }
 
-    /// The stage before any words; lower in a short window, so both shortcuts below stay in view.
-    private var idleStageHeight: CGFloat { panelHeight > 0 && panelHeight < 640 ? 240 : 330 }
-
-    /// Idle or before any words, the stage; then the listening block, never lower than the stage so
-    /// nothing below it moves when the first words arrive, and as tall as its transcript until it
-    /// reaches `liveHeight`, where the transcript scrolls inside it.
-    private var stageHeight: CGFloat {
-        guard heard else { return idleStageHeight }
-        if state.liveTranscriptOpen { return Self.listeningRowHeight }
-        return max(idleStageHeight, min(liveHeight, Self.listeningRowHeight + liveContentHeight))
-    }
-
-    /// The stage before any words: whether it is ready or listening, and Start or Stop.
-    private var stageWords: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Idle, the stage says one thing: it is ready. Start shows the shortcut on hover.
-            HStack(spacing: 6) {
-                // Listening, the title below says so; only the time stands here.
-                if captureActive {
-                    elapsed
-                } else {
-                    stageNotice
-                }
-                Spacer(minLength: 0)
-                captureButton.hidden()
-            }
-            .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-            Spacer(minLength: 0)
-            Text(captureActive ? listeningLabel : L10n.text("随时可以开始", "Ready when you are"))
-                .font(.system(size: 20, weight: .semibold)).tracking(-0.3).foregroundStyle(MainTheme.text)
+    /// Beside Home's title: the microphone while capturing, what is left to set up, or what stops a
+    /// capture from starting, only while it is true.
+    @ViewBuilder private var homeNote: some View {
+        HStack(spacing: 18) {
             if captureActive {
                 Text(
                     captureSource
-                        ?? L10n.text(
-                            "有人说话后，转写会立刻出现。", "The transcript appears as soon as someone speaks.")
-                )
-                .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                        ?? L10n.text("有人说话后，转写会立刻出现。", "The transcript appears as soon as someone speaks."))
+            } else if let setup = shownSetup {
+                if !setup.complete { Text(L10n.text("还差 \(setup.remaining) 项", "\(setup.remaining) left")) }
+            } else if !model.connected {
+                Text(L10n.text("连接中…", "Connecting…"))
+            } else if model.captureShortcut == nil && assistantAvailable {
+                Text(model.startHint).foregroundStyle(MainTheme.danger)
             } else if !assistantAvailable {
-                Text(HomeSetup.dictationHint).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                Text(HomeSetup.dictationHint)
+            }
+            if let action = model.problemAction {
+                Button(action.label, action: action.run).buttonStyle(MainButtonStyle())
+            }
+            if transcribing {
+                // The small sphere settles here; its dots end on the page's edge.
+                Color.clear.frame(width: 48, height: 20)
+                    .overlay {
+                        Color.clear.frame(width: 48, height: 48)
+                            .anchorPreference(key: CaptureParticleAnchors.self, value: .bounds) { [.slot: $0] }
+                    }
+                    .padding(.trailing, -6).accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 18)
     }
+
+    /// The stage before any words, over the window's whole width: lower in a short window, so both
+    /// shortcuts below stay in view.
+    private var stageHeight: CGFloat { min(400, max(136, panel.height - 448)) }
+    private static let stageTop: CGFloat = 8
 
     private var assistantAvailable: Bool { homeSetup?.assistantNeeds == nil }
 
+    /// In the navigation bar on every page. Start runs Voice Assistant, so it waits for a
+    /// subscription, and shows Home, where the capture is; Stop always stays.
     private var captureButton: some View {
         CaptureButton(
             active: recording,
             unavailable: !model.connected || model.captureControl == .stopping,
-            shortcut: model.captureShortcut?.text, action: toggleCapture)
+            shortcut: model.captureShortcut?.text
+        ) {
+            if !recording { state.selection = .home }
+            toggleCapture()
+        }
     }
 
     @ViewBuilder private var elapsed: some View {
         if model.connected, let start = details.captureStartedAt {
             if let end = details.captureEndedAt {
-                Text(duration(end.timeIntervalSince(start))).monospacedDigit()
+                Text(Self.duration(end.timeIntervalSince(start))).monospacedDigit()
             } else {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(duration(context.date.timeIntervalSince(start))).monospacedDigit()
+                    Text(Self.duration(context.date.timeIntervalSince(start))).monospacedDigit()
                 }
             }
         }
@@ -506,45 +336,85 @@ package struct MainWindowView: View {
         return model.core.capture == .on ? L10n.text("正在听", "Listening") : L10n.text("正在开始", "Starting")
     }
 
-    /// What stops a capture from starting, said on the stage only while it is true.
-    @ViewBuilder private var stageNotice: some View {
-        if !model.connected {
-            Text(L10n.text("连接中…", "Connecting…"))
-        } else if model.captureShortcut == nil && assistantAvailable {
-            Text(model.startHint).foregroundStyle(MainTheme.danger)
-        }
-    }
-
-    /// Home (owner 2026-12-02): the stage above, the capture under way, then the numbers and the
-    /// shortcut.
-    @ViewBuilder private var home: some View {
-        if captureActive && heard && (state.liveTranscriptOpen || !liveTasks.unplaced.isEmpty) {
-            // What is being said lives in the listening block above; opened, it reads as the page.
-            // In the block, Copy sits in the block's own corner, and without tasks nothing stands here,
-            // so the numbers below keep their place when the first words arrive.
-            VStack(alignment: .leading, spacing: 12) {
-                if state.liveTranscriptOpen {
-                    transcript
-                    HStack {
-                        Spacer()
-                        copyTranscript
-                    }
+    /// Home (owner 2026-12-02): the stage above, then the numbers and the shortcuts. Once words
+    /// arrive, the transcript is the page.
+    private var home: some View {
+        VStack(spacing: 0) {
+            if transcribing {
+                liveTranscript.transition(wordsTransition)
+            } else {
+                if captureActive || idleStage {
+                    Color.clear.frame(height: Self.stageTop + stageHeight)
+                } else {
+                    MainPageRule().padding(.horizontal, side).padding(.top, 18).opacity(shownSetup == nil ? 0 : 1)
                 }
-                linkedTasks
+                HistoryScrollView(state: state) {
+                    HomeOverview(
+                        hotkey: hotkey, tally: openHootInputTally,
+                        openHootTasks: OpenHootHistory.entries(model.allTasks).count,
+                        setup: homeSetup, state: state, act: setupAction, tight: tight
+                    )
+                }
+                .transition(.opacity)
             }
-            .padding(.top, 6)
-            .onHover { recordHovered = $0 }
-            .id("current-transcript")
-            .transition(.opacity)
         }
-        HomeOverview(
-            hotkey: hotkey, tally: openHootInputTally, openHootTasks: OpenHootHistory.entries(model.allTasks).count,
-            setup: homeSetup, state: state, act: setupAction
-        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(alignment: .top) {
+            // The particles keep this place while the page over it changes.
+            if captureActive || idleStage {
+                Color.clear
+                    .overlay { CaptureParticles.stageGlow(height: stageHeight).opacity(heard ? 0 : 1) }
+                    .frame(height: stageHeight)
+                    // Added to the slot the title row reports, which a plain anchor preference would replace.
+                    .transformAnchorPreference(key: CaptureParticleAnchors.self, value: .bounds) {
+                        $0[.stage] = $1
+                    }
+                    .padding(.top, Self.stageTop)
+            }
+        }
         .modifier(PermissionRefresh(permissions: permissions, kinds: PermissionsSection.all))
         .sheet(isPresented: $choosingModels) {
             OnboardingModelPicker(models: speechModels)
         }
+    }
+
+    /// What is being said. It follows the newest words; opened in full, it stays where it is read.
+    private var liveTranscript: some View {
+        VStack(spacing: 0) {
+            MainPageRule().padding(.horizontal, side)
+            if state.liveTranscriptOpen {
+                HistoryScrollView(state: state) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        transcript
+                        linkedTasks
+                    }
+                    .padding(.top, 20).id("current-transcript")
+                }
+            } else {
+                LiveTranscript(sentences: details.detail?.sentences.count ?? 0) {
+                    transcript
+                    linkedTasks
+                }
+                .padding(.horizontal, side)
+            }
+            HStack {
+                // The words say where the transcript goes rather than what the page does.
+                Button(
+                    state.liveTranscriptOpen
+                        ? L10n.text("回到实时", "Back to live")
+                        : L10n.text("查看全文", "View full transcript")
+                ) { state.liveTranscriptOpen.toggle() }
+                .buttonStyle(.plain).font(.system(size: 14, weight: .medium)).foregroundStyle(MainTheme.muted)
+                Spacer(minLength: 12)
+                copyTranscript
+            }
+            .frame(height: 74)
+            .overlay(alignment: .top) {
+                Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
+            }
+            .padding(.horizontal, side)
+        }
+        .padding(.top, 18)
     }
 
     private var homeSetup: HomeSetup? {
@@ -639,41 +509,40 @@ package struct MainWindowView: View {
     @ViewBuilder private var records: some View {
         let entries = OpenHootHistory.entries(model.allTasks, inputs: openHootInputHistory.items)
         if entries.isEmpty {
+            MainPageRule().padding(.horizontal, side)
             MainEmptyState(
                 title: L10n.text("还没有语音记录", "Nothing here yet"), symbol: "waveform",
                 text: (model.captureShortcut.map {
                     L10n.text("\($0.text)，", "\($0.text) and ")
-                } ?? L10n.text("在首页点开始，", "Use Start on Home and "))
+                } ?? L10n.text("点右上角的开始，", "Use Start and "))
                     + L10n.text(
                         "告诉语音助手你想做什么。", "tell Voice Assistant what you need.")
             ) { EmptyView() }
+        } else {
+            OpenHootHistoryView(
+                entries: entries, state: state, side: side, narrow: narrow,
+                openTask: {
+                    model.onTaskDetailOpened?("main_window")
+                    state.revealTask($0)
+                })
         }
-        OpenHootHistoryList(
-            entries: entries,
-            openTask: {
-                model.onTaskDetailOpened?("main_window")
-                state.revealTask($0)
-            })
     }
 
     private var copyTranscript: some View {
         CopyTextButton(
             text: { transcriptText }, isEmpty: details.detail?.hasTranscript != true && latestTranscript == nil,
-            title: L10n.text("复制转写", "Copy transcript"),
-            compact: true,
-            visible: recordHovered)
+            title: L10n.text("复制转写", "Copy transcript"))
     }
 
     @ViewBuilder private var linkedTasks: some View {
         let linked = liveTasks.unplaced
         if !linked.isEmpty {
-            Divider()
             Text(
                 L10n.text(
                     "未对应到句子的任务 · \(linked.count)",
                     "Tasks without a matching sentence · \(linked.count)")
             )
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.system(size: 13)).foregroundStyle(MainTheme.muted).padding(.top, 20).padding(.bottom, 8)
             ForEach(linked) { task in
                 MainTaskCard(
                     task: task, model: model, state: state, details: details,
@@ -688,9 +557,12 @@ package struct MainWindowView: View {
         return CaptureDetail.Sentence(speaker: latest.speaker, text: latest.text).labeledText
     }
 
-    private func duration(_ seconds: TimeInterval) -> String {
+    /// 0:24, or 1:02:03 from an hour on.
+    static func duration(_ seconds: TimeInterval) -> String {
         let seconds = max(0, Int(seconds))
-        return String(format: "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+        let clock = String(format: "%d:%02d", (seconds % 3600) / 60, seconds % 60)
+        return seconds < 3600
+            ? clock : String(format: "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
     }
 
     @ViewBuilder private var transcript: some View {
@@ -758,17 +630,19 @@ package struct MainWindowView: View {
             if let label = sentence.speakerLabel(includesSystemSpeech: includesSystemSpeech) {
                 Text(label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(color)
             }
-            Text(sentence.text).font(.system(size: 15)).lineSpacing(7).textSelection(.enabled)
-                .foregroundStyle(provisional ? .secondary : .primary)
+            Text(sentence.text).font(.system(size: 20, weight: .medium)).tracking(-0.2).lineSpacing(7).textSelection(
+                .enabled
+            )
+            .foregroundStyle(provisional ? .secondary : .primary)
             if !rows.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
                         taskRow(row, placement: source.map { "live:\($0.n)" } ?? "live")
                     }
-                }.padding(.top, 6)
+                }.padding(.top, 10)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             source != nil && state.highlightedSource == source ? MainTheme.accentSoft : .clear,
@@ -801,10 +675,6 @@ package struct MainWindowView: View {
         return colors[speaker] ?? MainTheme.muted
     }
 
-    private var hasTaskList: Bool {
-        !TaskList.listed(model.allTasks).isEmpty
-    }
-
     /// What the tasks page shows: the task last opened while it is still there, otherwise the one
     /// that most needs the person.
     private var taskFocus: TaskFocus? {
@@ -821,33 +691,67 @@ package struct MainWindowView: View {
         return task
     }
 
-    /// Display the focused task or the empty state.
+    /// The tasks by day beside the focused one, or the empty state.
     @ViewBuilder private var tasks: some View {
         let focus = taskFocus
         Group {
-            switch focus {
-            case .task(let id)?:
-                if let task = model.allTasks.first(where: { $0.id == id }) {
-                    MainTaskCard(
-                        task: task, model: model, state: state, details: details, embedded: false,
-                        recordActions: recordActions, page: true)
+            if case .task(let id)? = focus, let task = model.allTasks.first(where: { $0.id == id }) {
+                MainSplit(side: side, narrow: narrow) {
+                    MainDayList(
+                        items: TaskList.listed(model.allTasks), selection: id, at: \.startedAt, title: \.title,
+                        accessibility: L10n.text("任务列表", "Task list"),
+                        open: {
+                            model.onTaskDetailOpened?("main_window")
+                            state.taskFocus = .task($0)
+                        }
+                    ) { task in
+                        let look = TaskStatusLook(task: task)
+                        Text(look.word).fontWeight(.semibold).foregroundStyle(look.tone)
+                        recordTime(task.startedAt)
+                    }
+                } detail: {
+                    taskPage(task)
                 }
-            case nil:
-                MainEmptyState(
-                    title: L10n.text("还没有任务", "No tasks yet"), symbol: "checkmark.circle",
-                    text: L10n.text(
-                        "告诉语音助手你想做什么。任务进展和结果会显示在这里。",
-                        "Tell Voice Assistant what you’d like done. Task progress and results will appear here."
-                    )
-                ) {
-                    Button(L10n.text("去首页", "Go to Home")) { state.selection = .home }
-                        .buttonStyle(MainButtonStyle())
+            } else {
+                VStack(spacing: 0) {
+                    MainPageRule().padding(.horizontal, side)
+                    MainEmptyState(
+                        title: L10n.text("还没有任务", "No tasks yet"), symbol: "checkmark.circle",
+                        text: L10n.text(
+                            "告诉语音助手你想做什么。任务进展和结果会显示在这里。",
+                            "Tell Voice Assistant what you’d like done. Task progress and results will appear here."
+                        )
+                    ) {
+                        Button(L10n.text("去首页", "Go to Home")) { state.selection = .home }
+                            .buttonStyle(MainButtonStyle())
+                    }
                 }
             }
         }
         .task(id: focus) {
             // The page keeps what it opened, and the list shows it.
             if state.taskFocus != focus { state.taskFocus = focus }
+        }
+    }
+
+    private func taskPage(_ task: TaskSnapshot) -> some View {
+        let gutter = MainSplit<EmptyView, EmptyView>.gutter
+        let asking = askingTask
+        return VStack(spacing: 0) {
+            // A new focus starts at the top of its page.
+            HistoryScrollView(
+                state: state, question: asking?.questionReference, leading: gutter, trailing: side
+            ) {
+                MainTaskCard(
+                    task: task, model: model, state: state, details: details, embedded: false,
+                    recordActions: recordActions, page: true)
+            }
+            .id(taskFocus)
+            if let asking {
+                TaskReplyField(task: asking, model: model)
+                    .id(asking.questionReference)
+                    .padding(.leading, gutter).padding(.trailing, side).padding(.top, 8).padding(.bottom, 28)
+            }
         }
     }
 }
@@ -910,19 +814,12 @@ struct LanguageMenu: View {
     }
 }
 
-/// The transcript of the capture under way, inside the listening block. The first words start under
-/// the title row, and the newest stay in view as more arrive; the oldest lines above fade under a
-/// veil of the block's own colour. Reading back up stops the following, and new sentences are counted on a
+/// The transcript of the capture under way. The first words start under the title, and the newest
+/// stay in view as more arrive; the oldest lines above fade under a veil of the page's colour. Reading back up stops the following, and new sentences are counted on a
 /// button that returns to the newest.
 private struct LiveTranscript<Content: View>: View {
     /// Confirmed sentences so far, to count the ones that arrive while reading back.
     let sentences: Int
-    /// The height of the veil over the oldest lines.
-    let veil: CGFloat
-    /// Maximum space the block can give the transcript beneath the listening row.
-    let maximumContentHeight: CGFloat
-    /// Measured transcript height, capped at `maximumContentHeight`.
-    @Binding var contentHeight: CGFloat
     @ViewBuilder let content: () -> Content
     @State private var following = true
     /// Sentences when following stopped.
@@ -944,7 +841,7 @@ private struct LiveTranscript<Content: View>: View {
                     Color.clear.frame(height: 15).id(Self.newest)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22)
+                .padding(.top, 20)
             }
             .scrollIndicators(.never)
             // Short, it starts under the title row; opened, it starts at the newest line.
@@ -970,8 +867,7 @@ private struct LiveTranscript<Content: View>: View {
             .onScrollGeometryChange(for: CGFloat.self) {
                 $0.contentSize.height
             } action: {
-                _, height in
-                contentHeight = min(height, maximumContentHeight)
+                _, _ in
                 // After this layout pass: a scroll asked for during it is dropped.
                 if following { Task { @MainActor in showNewest(proxy) } }
             }
@@ -979,19 +875,19 @@ private struct LiveTranscript<Content: View>: View {
                 // Light enough that the oldest line still reads faintly under it.
                 LinearGradient(
                     stops: [
-                        .init(color: MainTheme.stage.opacity(0.72), location: 0),
-                        .init(color: MainTheme.stage.opacity(0.42), location: 0.4),
-                        .init(color: MainTheme.stage.opacity(0), location: 1),
+                        .init(color: MainTheme.panel.opacity(0.72), location: 0),
+                        .init(color: MainTheme.panel.opacity(0.42), location: 0.4),
+                        .init(color: MainTheme.panel.opacity(0), location: 1),
                     ], startPoint: .top, endPoint: .bottom
                 )
-                .frame(height: veil).opacity(above ? 1 : 0).allowsHitTesting(false)
+                .frame(height: 96).opacity(above ? 1 : 0).allowsHitTesting(false)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: above)
             }
             .overlay(alignment: .bottom) {
                 if !following {
                     ZStack(alignment: .bottom) {
                         LinearGradient(
-                            colors: [MainTheme.stage.opacity(0), MainTheme.stage],
+                            colors: [MainTheme.panel.opacity(0), MainTheme.panel],
                             startPoint: .top, endPoint: .bottom
                         )
                         .frame(height: 56).allowsHitTesting(false)
@@ -1036,40 +932,25 @@ private struct CaptureButton: View {
     let unavailable: Bool
     let shortcut: String?
     let action: () -> Void
-    @State private var hovering = false
     /// Start takes Stop's place, so a second press of Stop must not begin a recording.
     @State private var stoppedAt: Date?
-    @ReduceMotion private var reduceMotion
 
     var body: some View {
         Button {
             if !active, let stoppedAt, Date().timeIntervalSince(stoppedAt) < 0.8 { return }
             action()
         } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: active ? 3 : 4.5)
                     .fill(active ? MainTheme.stop : MainTheme.brandBright)
                     .frame(width: 9, height: 9)
                 Text(active ? L10n.text("停止", "Stop") : L10n.text("开始", "Start"))
-                if hovering, !unavailable, let shortcut {
-                    Text(shortcut)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(MainTheme.muted).lineLimit(1).fixedSize()
-                        .padding(.horizontal, 7).frame(height: 22)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6).strokeBorder(MainTheme.strongLine)
-                        )
-                        .padding(.leading, 2).padding(.trailing, -6)
-                        .transition(.opacity)
-                        .accessibilityHidden(true)
-                }
             }
         }
         .buttonStyle(CapturePillStyle()).focusEffectDisabled().disabled(unavailable)
         .opacity(unavailable ? 0.5 : 1)
-        .onHover { hovering = $0 }
+        .help(shortcut ?? "")
         .onChange(of: active) { _, active in stoppedAt = active ? nil : Date() }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hovering)
         // The shortcut is still announced to people who cannot hover.
         .accessibilityHint(shortcut.map { L10n.text("快捷键：\($0)", "Shortcut: \($0)") } ?? "")
     }

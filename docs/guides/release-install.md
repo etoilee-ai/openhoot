@@ -63,7 +63,7 @@ If an earlier release has no update checker or sends you to a browser to downloa
 
 Releases with automatic updates check at launch and daily while OpenHoot is running. To check now, choose **OpenHoot → Check for Updates…** or **Settings → General → Check for Updates**. OpenHoot downloads and verifies signed updates in the background. The **Version** row shows when an automatic download is in progress. If you start the check manually and Sparkle reports the download size, the row also shows the percentage downloaded.
 
-When the sidebar shows **A new version is ready**, choose **Restart to Update** or use the **Later** close button. To install a deferred update, go to **Settings → General** and choose **Restart Now** beside **Version**. When possible, Sparkle installs the update the next time you quit. Closing the window leaves the app running.
+When the window shows **A new version is ready**, choose **Restart to Update** or **Later**. After **Later**, a blue dot marks **Settings** until you install the update. To install a deferred update, go to **Settings → General** and choose **Restart Now** beside **Version**. When possible, Sparkle installs the update the next time you quit. Closing the window leaves the app running.
 
 Automatic updates stay on the installed channel and CPU architecture. To switch to stable, quit Preview and [install the stable DMG](#choose-a-build). Intel Macs use the stable channel.
 
