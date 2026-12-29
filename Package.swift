@@ -84,7 +84,10 @@ let package = Package(
             resources: [
                 .copy("Resources/policy.json"), .copy("Resources/debug.html"),
                 .copy("Resources/Brand/icon.svg"), .copy("Resources/Brand/mark.svg"),
-            ]),
+            ]
+                + ["echo", "halo", "fold", "arc"].flatMap { icon in
+                    ["light", "dark", "mark"].map { .copy("Resources/AppIcons/\(icon)-\($0).png") }
+                }),
         .target(
             name: "OpenHootPersistence",
             dependencies: [

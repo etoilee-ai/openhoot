@@ -74,4 +74,5 @@ instance.onReopen {
 }
 // A regular app: it stays in the Dock and the app switcher, and a Dock click reopens the main window.
 application.setActivationPolicy(.regular)
+AppIcons.apply()
 withExtendedLifetime(instance) { application.run() }
