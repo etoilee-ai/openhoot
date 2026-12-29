@@ -77,20 +77,36 @@ final class OnboardingViewTests: XCTestCase {
         }
     }
 
-    func testWideLanguageAndDictation() async throws {
-        try await visitSteps(size: Self.wide, visit: .languageAndDictation)
+    func testWideLanguage() async throws {
+        try await visitSteps(size: Self.wide, only: .language)
     }
 
-    func testWideVoiceAssistantAndDeferredSetup() async throws {
-        try await visitSteps(size: Self.wide, visit: .assistantAndSubscription)
+    func testWideDictation() async throws {
+        try await visitSteps(size: Self.wide, only: .openHootInput)
     }
 
-    func testChineseLanguageAndDictation() async throws {
-        try await visitSteps(size: Self.wide, language: .chinese, visit: .languageAndDictation)
+    func testWideVoiceAssistant() async throws {
+        try await visitSteps(size: Self.wide, only: .openHootTask)
     }
 
-    func testChineseVoiceAssistantAndDeferredSetup() async throws {
-        try await visitSteps(size: Self.wide, language: .chinese, visit: .assistantAndSubscription)
+    func testWideDeferredSetup() async throws {
+        try await visitSteps(size: Self.wide, only: .setup)
+    }
+
+    func testChineseLanguage() async throws {
+        try await visitSteps(size: Self.wide, language: .chinese, only: .language)
+    }
+
+    func testChineseDictation() async throws {
+        try await visitSteps(size: Self.wide, language: .chinese, only: .openHootInput)
+    }
+
+    func testChineseVoiceAssistant() async throws {
+        try await visitSteps(size: Self.wide, language: .chinese, only: .openHootTask)
+    }
+
+    func testChineseDeferredSetup() async throws {
+        try await visitSteps(size: Self.wide, language: .chinese, only: .setup)
     }
 
     func testMinimumWindowStepsAndDeferredSetup() async throws {
@@ -463,11 +479,10 @@ final class OnboardingViewTests: XCTestCase {
             size: Self.wide, language: .chinese, practiceKey: .combination(keyCode: 49, modifiers: [.control, .option]))
     }
 
-    // Keep one complete minimum-size visit and exercise the wide layouts in shorter visits.
-    private enum Visit { case all, languageAndDictation, assistantAndSubscription }
-
+    // Visit every step at minimum size. At full size, check each localized page and its transition separately.
     private func visitSteps(
-        size: CGSize, language: AppLanguage = .english, visit: Visit = .all, practiceKey: CaptureShortcut? = nil
+        size: CGSize, language: AppLanguage = .english, only: OnboardingFlow.Step? = nil,
+        practiceKey: CaptureShortcut? = nil
     ) async throws {
         let previews = ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil
         let suffix = language == .english ? "" : "-zh-Hans"
@@ -484,11 +499,12 @@ final class OnboardingViewTests: XCTestCase {
                 home: home, hubCache: home.appending(path: "cache"), systemLanguages: [language.rawValue]))
         let readings = PermissionReadings()
         let flow = OnboardingFlow()
-        if visit == .assistantAndSubscription {
+        let start = only ?? (practiceKey == nil ? .language : .openHootInput)
+        flow.resume(at: start.rawValue)
+        if start == .openHootTask {
             readings.enabled.withLock { $0 = PermissionKind.requiredForDictation }
-            flow.resume(at: OnboardingFlow.Step.openHootTask.rawValue)
-        } else if practiceKey != nil {
-            flow.resume(at: OnboardingFlow.Step.openHootInput.rawValue)
+        } else if start == .setup {
+            readings.enabled.withLock { $0 = PermissionKind.allCases }
         }
         let permissions = readings.makePermissions()
         let model = ActivityOverlayModel(
@@ -528,7 +544,7 @@ final class OnboardingViewTests: XCTestCase {
             contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
-        if visit != .assistantAndSubscription, practiceKey == nil {
+        if start == .language {
             try await waitForLayout(in: host) { accessibilityNode("onboarding.language.en", in: host) != nil }
             XCTAssertTrue(flow.isLanguageStep)
             XCTAssertEqual(permissions.status(.microphone), .notAsked)
@@ -543,10 +559,14 @@ final class OnboardingViewTests: XCTestCase {
             }
             XCTAssertEqual(nextLanguage.accessibilityPerformPress?(), true)
             XCTAssertNil(models.onboardingLanguage)
+            if only == .language {
+                try await waitForLayout(in: host) { accessibilityNode("onboarding.authorize", in: host) != nil }
+                XCTAssertEqual(flow.practice, .openHootInput)
+                XCTAssertEqual(checks, 0)
+                return
+            }
         }
-        let steps: [OnboardingFlow.Step] =
-            visit == .assistantAndSubscription
-            ? [.openHootTask, .setup] : [.openHootInput, .openHootTask, .setup]
+        let steps: [OnboardingFlow.Step] = only.map { [$0] } ?? [.openHootInput, .openHootTask, .setup]
         for step in steps {
             if step != .setup {
                 // Let the view's initial permission read expose the button before the simulated click.
@@ -699,12 +719,20 @@ final class OnboardingViewTests: XCTestCase {
                 XCTAssertEqual(title, L10n.text("继续", "Continue"))
             }
             XCTAssertEqual(action.accessibilityPerformPress?(), true)
-            if visit == .languageAndDictation {
+            if only == .openHootInput {
                 try await waitForLayout(in: host) {
                     accessibilityNode("onboarding.permission.screen_recording", in: host) != nil
                 }
                 XCTAssertEqual(flow.practice, .openHootTask)
                 XCTAssertEqual(checks, 0)
+                return
+            }
+            if only == .openHootTask {
+                try await waitForLayout(in: host) {
+                    accessibilityNode("onboarding.later", in: host) != nil && checks == 1
+                }
+                XCTAssertTrue(flow.isLastStep)
+                XCTAssertEqual(completed, 0)
                 return
             }
         }
