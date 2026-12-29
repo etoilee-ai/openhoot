@@ -33,7 +33,7 @@ enum WireMapping {
             } else {
                 snapshot.status = .failed
                 snapshot.summaryProblem = CoreProblem(
-                    "task.interrupted", text: "执行因核心退出而中断，请确认已有操作后再继续。")
+                    "task.interrupted", text: "任务做到一半时 OpenHoot 退出了，请先确认已完成的操作再继续。")
             }
             snapshot.summary = snapshot.summaryProblem?.legacyText
         case TaskRecord.waiting, TaskRecord.asking:

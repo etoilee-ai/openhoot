@@ -89,15 +89,16 @@ package final class ActivityOverlayModel {
     package internal(set) var capturing = false
     /// Home and its action must agree even when another connection owns the audio.
     package enum CaptureControl { case start, stopLocal, stopAttached, stopping }
-    package enum CaptureTrigger { case home, menu, shortcut }
     var captureStopPending = false
 
-    package var captureControl: CaptureControl { captureControl(for: .home) }
+    /// The App's own recording is dictation, whose text must arrive before anything else starts.
+    package var dictating = false
+    /// The recording has ended and the helper is still working out what was said. The microphone
+    /// is free, so the next recording can start before this result arrives, except after dictation.
+    package var understandingCapture: Bool { connected && !capturing && core.capture == .stopping }
 
-    package func captureControl(for trigger: CaptureTrigger) -> CaptureControl {
-        // Home displays the finishing recording. A menu or shortcut can start the next one
-        // as soon as the helper releases the input, before the previous result arrives.
-        if trigger == .home, core.capture == .stopping { return .stopping }
+    package var captureControl: CaptureControl {
+        if understandingCapture, dictating { return .stopping }
         if capturing { return .stopLocal }
         guard core.isCapturing else { return .start }
         return captureStopPending ? .stopping : .stopAttached
@@ -188,6 +189,17 @@ package final class ActivityOverlayModel {
         guard let task = islandTasks.first(where: { $0.id == id }), Self.canReply(task) else { return nil }
         return task.questionReference
     }
+    /// The question whose microphone the person pressed in the main window.
+    package internal(set) var voiceQuestion: Question? {
+        didSet { publishQuestionCard() }
+    }
+    /// The one question OpenHoot listens for: the one asked for in the main window, else the one in
+    /// sight on the island.
+    package var listeningQuestion: Question? {
+        guard !confirmingConnectorAction else { return nil }
+        if let voiceQuestion, let task = asking(voiceQuestion), Self.canReply(task) { return voiceQuestion }
+        return questionCard
+    }
     /// A question answered on the island: its card stays a moment, saying how, before the island
     /// closes.
     package struct AnsweredQuestion: Equatable {
@@ -212,11 +224,15 @@ package final class ActivityOverlayModel {
     package var questionListening = ReplyListening.off
     /// "Listen again" on the question after the listening window ran out.
     @ObservationIgnored package var onListenAgain: (() -> Void)?
+    /// The person closed the microphone of the question on show.
+    @ObservationIgnored package var onStopListening: (() -> Void)?
     /// Questions the person collapsed: they no longer open by themselves.
     @ObservationIgnored var foldedQuestions: Set<Question> = []
     /// Questions already answered aloud, until the core's update arrives: a second sentence meanwhile
     /// is not another answer.
     @ObservationIgnored var answeredAloud: Set<Question> = []
+    /// Answers being typed, kept while their question is still open.
+    var replyDrafts: [Question: String] = [:]
     @ObservationIgnored var questionCloseTimer: Task<Void, Never>?
     /// How long an answered question's card stays, showing the answer, before the island closes.
     package static let answeredQuestionDuration = 2.5

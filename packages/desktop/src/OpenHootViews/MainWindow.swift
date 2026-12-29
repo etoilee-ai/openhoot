@@ -138,6 +138,19 @@ package final class MainWindowState {
 
 /// Pure screen geometry, also exercised with synthetic multi-display arrangements in offline tests.
 package enum MainWindowPlacement {
+    /// Below this the sidebar's tasks and the page titles no longer fit.
+    package static let minimum = CGSize(width: 800, height: 560)
+
+    package static func allowed(_ size: CGSize) -> CGSize {
+        CGSize(width: max(size.width, minimum.width), height: max(size.height, minimum.height))
+    }
+
+    /// A window saved smaller than the minimum grows from its top left corner.
+    package static func enlarged(_ frame: CGRect) -> CGRect {
+        let size = allowed(frame.size)
+        return CGRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
+    }
+
     package static func centered(size: CGSize, in visibleFrame: CGRect) -> CGRect {
         let size = CGSize(
             width: min(size.width, visibleFrame.width),
@@ -400,6 +413,12 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     package func windowDidDeminiaturize(_ notification: Notification) { state.visible = true }
     package func windowDidResize(_ notification: Notification) { positionWindowButtons() }
 
+    /// AppKit clears `contentMinSize` when the window with this hosting view first appears, so the
+    /// minimum is also kept here.
+    package func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        MainWindowPlacement.allowed(frameSize)
+    }
+
     package func windowDidResignKey(_ notification: Notification) { endPractice() }
 
     private func windowHidden() {
@@ -450,7 +469,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         window.identifier = NSUserInterfaceItemIdentifier("openhoot-main-window")
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.contentMinSize = NSSize(width: 800, height: 560)
+        window.contentMinSize = MainWindowPlacement.minimum
         let host = NSHostingView(
             rootView: MainWindowView(
                 model: model, state: state, details: details, inputDevices: inputDevices,
@@ -488,7 +507,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     private func recoverPlacement(_ window: NSWindow, preferred: NSScreen) {
         guard !window.styleMask.contains(.fullScreen) else { return }
         let frame = MainWindowPlacement.recovered(
-            window.frame, screens: NSScreen.screens.map(\.visibleFrame),
+            MainWindowPlacement.enlarged(window.frame), screens: NSScreen.screens.map(\.visibleFrame),
             preferred: preferred.visibleFrame
         )
         if window.frame != frame { window.setFrame(frame, display: window.isVisible) }

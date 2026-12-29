@@ -44,12 +44,12 @@ extension AppController {
         }
     }
 
-    func toggleCapture(trigger: ActivityOverlayModel.CaptureTrigger, origin: CaptureOrigin? = nil) {
+    func toggleCapture(origin: CaptureOrigin? = nil) {
         guard !mainWindow.showsOnboarding else { return }
         if capturing && dictating { return finishDictation() }
         clearCaptureProblem()
         refreshProblem()
-        switch model.captureControl(for: trigger) {
+        switch model.captureControl {
         case .stopping: return
         case .stopAttached:
             // Only the connection that started this recording can feed it audio.

@@ -42,7 +42,8 @@ extension CoreEngine {
             @MainActor (_ sensitive: Bool, _ systemAudio: Bool) throws -> DictationCapture?
         )? = nil,
         polishing: @escaping PolishDictation = { _ in nil },
-        followUpTasks: Int = 0
+        followUpTasks: Int = 0,
+        shutdownModels: @escaping @MainActor () async -> Void = {}
     ) throws {
         let store = SQLiteStore(home: config.home)
         let localContext = LocalCaptureContextRepository(home: config.home)
@@ -57,6 +58,7 @@ extension CoreEngine {
             executor: executor
                 ?? FixtureExecutor(operation: execution, onCancel: onCancel),
             streamFactory: { _ in streamFactory?() ?? TestStream() },
+            shutdownModels: shutdownModels,
             cancellationEvidence: CancellationEvidence(
                 direct: policy.cancellation.direct, excluded: policy.cancellation.excluded,
                 clauseBoundary: policy.cancellation.clauseBoundary, closed: policy.cancellation.closed),

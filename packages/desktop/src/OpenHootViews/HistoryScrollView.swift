@@ -1,11 +1,16 @@
 import AppKit
+import OpenHootContracts
 import SwiftUI
 
 /// Home, Tasks and Records share a viewport-sized column. A card's or transcript's ideal width
 /// must never determine the scroll view's width when a tab first appears.
 struct HistoryScrollView<Content: View>: View {
     let state: MainWindowState
+    /// The question the page ends with: a new one scrolls into sight.
+    var question: TaskQuestionReference? = nil
     @ViewBuilder let content: () -> Content
+
+    private static var contentID: String { "history-content" }
 
     var body: some View {
         GeometryReader { panel in
@@ -18,8 +23,14 @@ struct HistoryScrollView<Content: View>: View {
                         .padding(.bottom, 32)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background { HistoryScrollBar() }
+                        .id(Self.contentID)
                 }
                 .id(state.selection)
+                .task(id: question) {
+                    guard question != nil else { return }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if !Task.isCancelled { proxy.scrollTo(Self.contentID, anchor: .bottom) }
+                }
                 .task(id: state.highlightedSource) {
                     guard let source = state.highlightedSource,
                         state.selection == .home

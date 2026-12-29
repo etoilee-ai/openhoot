@@ -21,6 +21,8 @@ final class ExecutionWorkflow {
     /// Which executor ran a finished revision.
     private let executed: (TaskRecord, String) -> Void
     private var closing = false
+    /// The core is quitting. Its first steps can already end an agent, before `shutdown` stops them all.
+    private var quitting = false
     private struct ScheduledJob {
         let revision: Int
         var deferredWakeID: String?
@@ -56,6 +58,8 @@ final class ExecutionWorkflow {
         self.completed = completed
         self.executed = executed
     }
+
+    func beginShutdown() { quitting = true }
 
     func shutdown() async {
         closing = true
@@ -179,9 +183,12 @@ final class ExecutionWorkflow {
             // A presentation amendment owns the original local outcome even if it advanced several
             // revisions. Ordinary amendments and cancellations still discard superseded results.
             let awaitingPresentation = presentationSources[id] == task.revision
-            guard status != "cancelled", let current = ledger.task(id), owns(current, from: task) else {
+            // A run that breaks off while quitting was interrupted, not failed: its record stays
+            // "running", which the next launch shows as interrupted. A finished result is still kept.
+            let interrupted = quitting && status == "failed"
+            guard status != "cancelled", !interrupted, let current = ledger.task(id), owns(current, from: task) else {
                 diagnostics.finished(
-                    task, state: status == "cancelled" || closing ? "cancelled" : "superseded")
+                    task, state: status == "cancelled" || interrupted || closing ? "cancelled" : "superseded")
                 return
             }
             // Publishing the report and the ledger result must share the same revision fence.

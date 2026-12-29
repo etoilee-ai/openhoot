@@ -96,7 +96,7 @@ final class CoreProblemTests: XCTestCase {
         restored.restore([running, routing])
         let interrupted = WireMapping.history(try XCTUnwrap(restored.resultTask(running.id)))
         XCTAssertEqual(interrupted.status, .failed)
-        XCTAssertEqual(interrupted.summary, "执行因核心退出而中断，请确认已有操作后再继续。")
+        XCTAssertEqual(interrupted.summary, "任务做到一半时 OpenHoot 退出了，请先确认已完成的操作再继续。")
         XCTAssertEqual(interrupted.summaryProblem?.code, "task.interrupted")
         XCTAssertEqual(interrupted.summaryProblem?.legacyText, interrupted.summary)
         let result = WireMapping.history(try XCTUnwrap(restored.resultTask(routing.id)))

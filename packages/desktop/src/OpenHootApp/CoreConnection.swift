@@ -42,6 +42,8 @@ extension AppController {
         case .state(let state) where state.isCapturing && !model.core.isCapturing:
             mainWindow?.details.newCapture(
                 excluding: model.transcript, observedStart: state.capture == .starting)
+        case .state(let state) where !state.isCapturing && model.core.isCapturing:
+            mainWindow?.details.captureEnded()
         case .snapshot(_, let transcript, _) where transcript == nil:
             mainWindow?.details.newCapture()
         default: break
@@ -76,12 +78,12 @@ extension AppController {
     }
 
     /// OpenHoot listens for a reply to the card in sight on the island: a Computer Use confirmation,
-    /// else the question on show. Not while it reads a line aloud, which it would hear: the card
+    /// else the question on show there or being answered by voice in the main window. Not while it reads a line aloud, which it would hear: the card
     /// says so and listens once the line ends.
     func updateReplyCard() {
         let wanted =
             visibleReview.map(ReplyCard.confirmation)
-            ?? model.questionCard.map(ReplyCard.question)
+            ?? model.listeningQuestion.map(ReplyCard.question)
         guard wanted != spokenReply.card else { return }
         let context: ReviewSpeechCard? =
             switch wanted {

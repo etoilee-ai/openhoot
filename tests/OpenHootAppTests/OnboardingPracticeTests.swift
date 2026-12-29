@@ -38,9 +38,9 @@ struct OnboardingPracticeTests {
         #expect(model.captureControl == .stopAttached)
         state.capture = .stopping
         model.apply(.state(state))
-        #expect(model.captureControl == .stopping)
+        #expect(model.captureControl == .start && model.understandingCapture)
         model.apply(.state(.initial))
-        #expect(model.captureControl == .start)
+        #expect(model.captureControl == .start && !model.understandingCapture)
 
         model.setCapturing(true)
         #expect(model.captureControl == .stopLocal)
@@ -51,7 +51,7 @@ struct OnboardingPracticeTests {
         #expect(model.captureControl == .start)
     }
 
-    @Test func menuAndShortcutCanStartWhileHomeStillShowsStopping() {
+    @Test func theNextRecordingCanStartWhileThePreviousIsWorkedOut() {
         let model = connectedModel()
         var state = CoreState.initial
         state.capture = .on
@@ -61,14 +61,16 @@ struct OnboardingPracticeTests {
         model.requestedCaptureStop()
         state.capture = .stopping
         model.apply(.state(state))
-        #expect(model.captureControl == .stopping)
-        #expect(model.captureControl(for: .menu) == .start)
-        #expect(model.captureControl(for: .shortcut) == .start)
+        #expect(model.captureControl == .start && model.understandingCapture)
+
+        // Dictated text must arrive before the next recording.
+        model.dictating = true
+        #expect(model.captureControl == .stopping && model.understandingCapture)
+        model.dictating = false
 
         // Releasing a held shortcut can finish the next recording before its first state arrives.
         model.setCapturing(true)
-        #expect(model.captureControl(for: .shortcut) == .stopLocal)
-        #expect(model.captureControl(for: .menu) == .stopLocal)
+        #expect(model.captureControl == .stopLocal && !model.understandingCapture)
     }
 
     @Test func eachAttachedRecordingCanBeStoppedEvenWithoutAnIdleState() {

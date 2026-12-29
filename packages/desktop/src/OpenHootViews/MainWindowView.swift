@@ -49,8 +49,10 @@ package struct MainWindowView: View {
         RecordTasks(meetingID: details.detail?.captureID, tasks: model.allTasks)
     }
 
-    /// Capture is on, or still starting or stopping.
-    private var captureActive: Bool { model.captureControl != .start }
+    /// The microphone records, or is starting or stopping.
+    private var recording: Bool { model.captureControl != .start }
+    /// Home shows a capture until what was said in it is worked out.
+    private var captureActive: Bool { recording || model.understandingCapture }
     /// The current capture has transcript text: the stage folds away and the conversation takes over.
     private var heard: Bool {
         guard captureActive else { return false }
@@ -89,7 +91,7 @@ package struct MainWindowView: View {
         .font(.system(size: 14)).foregroundStyle(MainTheme.text)
         .background(MainTheme.side).tint(MainTheme.accent)
         .environment(\.colorScheme, .light).ignoresSafeArea()
-        .environment(\.locale, language.locale)
+        .environment(\.locale, language.locale).environment(\.replyMeter, meter)
         .id(language)
         // Home and onboarding show speech readiness even after the picker closes.
         .task(id: state.visible ? speechModels.selectionCheckID : nil) {
@@ -128,7 +130,15 @@ package struct MainWindowView: View {
                     }
                 case .tasks:
                     // A new focus starts at the top of its page.
-                    HistoryScrollView(state: state) { tasks }.id(taskFocus)
+                    let asking = askingTask
+                    HistoryScrollView(state: state, question: asking?.questionReference) { tasks }.id(taskFocus)
+                    if let asking {
+                        TaskReplyField(task: asking, model: model)
+                            .id(asking.questionReference)
+                            .frame(maxWidth: 880)
+                            .padding(.horizontal, MainTheme.pageInset).padding(.top, 8).padding(.bottom, 28)
+                            .frame(maxWidth: .infinity)
+                    }
                 case .settings:
                     ScrollViewReader { proxy in
                         settings.onChange(of: state.revealUpdates, initial: true) {
@@ -144,7 +154,9 @@ package struct MainWindowView: View {
                 GeometryReader { proxy in
                     if state.selection == .home, let stage = anchors[.stage] {
                         CaptureParticles(
-                            gathered: captureActive, compact: heard, meter: meter,
+                            gathered: captureActive, compact: heard,
+                            // The meter also follows the microphone of a spoken reply.
+                            meter: model.understandingCapture ? nil : meter,
                             active: state.visible, stage: proxy[stage],
                             slot: anchors[.slot].map { proxy[$0] })
                     }
@@ -157,6 +169,13 @@ package struct MainWindowView: View {
             }
             .onChange(of: captureActive) { _, active in
                 if active {
+                    state.liveTranscriptOpen = false
+                    liveContentHeight = 0
+                }
+            }
+            // The next recording can start while the previous one is still being worked out.
+            .onChange(of: details.captureStartedAt) { _, start in
+                if start != nil {
                     state.liveTranscriptOpen = false
                     liveContentHeight = 0
                 }
@@ -340,8 +359,8 @@ package struct MainWindowView: View {
                         .foregroundStyle(MainTheme.text)
                     elapsed.font(.system(size: 14))
                 }
-                if let microphoneName {
-                    Text(microphoneName).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                if let captureSource {
+                    Text(captureSource).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
                         .lineLimit(1)
                 }
             }
@@ -386,7 +405,7 @@ package struct MainWindowView: View {
         // One button over both forms, so it stays still while the words around it change.
         // Start runs Voice Assistant, so it waits for a subscription; Stop always stays.
         .overlay(alignment: .topTrailing) {
-            if captureActive || assistantAvailable {
+            if recording || assistantAvailable {
                 captureButton.padding(.top, 16).padding(.trailing, 22)
             }
         }
@@ -444,7 +463,7 @@ package struct MainWindowView: View {
                 .font(.system(size: 20, weight: .semibold)).tracking(-0.3).foregroundStyle(MainTheme.text)
             if captureActive {
                 Text(
-                    microphoneName
+                    captureSource
                         ?? L10n.text(
                             "有人说话后，转写会立刻出现。", "The transcript appears as soon as someone speaks.")
                 )
@@ -460,24 +479,35 @@ package struct MainWindowView: View {
 
     private var captureButton: some View {
         CaptureButton(
-            active: captureActive,
+            active: recording,
             unavailable: !model.connected || model.captureControl == .stopping,
             shortcut: model.captureShortcut?.text, action: toggleCapture)
     }
 
     @ViewBuilder private var elapsed: some View {
         if model.connected, let start = details.captureStartedAt {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text(duration(context.date.timeIntervalSince(start))).monospacedDigit()
+            if let end = details.captureEndedAt {
+                Text(duration(end.timeIntervalSince(start))).monospacedDigit()
+            } else {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(duration(context.date.timeIntervalSince(start))).monospacedDigit()
+                }
             }
         }
     }
 
-    private var microphoneName: String? {
-        try? inputDevices.snapshot.selectedDevice(uid: microphoneUID).name
+    /// The microphone in use, or that nothing is recorded any more.
+    private var captureSource: String? {
+        if model.understandingCapture { return L10n.text("录音已结束", "Recording ended") }
+        return try? inputDevices.snapshot.selectedDevice(uid: microphoneUID).name
     }
 
     private var listeningLabel: String {
+        if model.understandingCapture {
+            return model.dictating
+                ? L10n.text("正在整理文字", "Finishing")
+                : L10n.text("正在理解你说的话", "Thinking")
+        }
         if model.captureControl == .stopping { return L10n.text("正在停止", "Stopping") }
         return model.core.capture == .on ? L10n.text("正在听", "Listening") : L10n.text("正在开始", "Starting")
     }
@@ -788,6 +818,15 @@ package struct MainWindowView: View {
             state.taskFocus, tasks: model.allTasks)
     }
 
+    /// The task on the page while it waits for an answer this Mac can give.
+    private var askingTask: TaskSnapshot? {
+        guard case .task(let id)? = taskFocus,
+            let task = model.allTasks.first(where: { $0.id == id }),
+            MainTaskCard.asks(task), task.ask != nil, ActivityOverlayModel.canReply(task)
+        else { return nil }
+        return task
+    }
+
     /// Display the focused task or the empty state.
     @ViewBuilder private var tasks: some View {
         let focus = taskFocus
@@ -1004,10 +1043,15 @@ private struct CaptureButton: View {
     let shortcut: String?
     let action: () -> Void
     @State private var hovering = false
+    /// Start takes Stop's place, so a second press of Stop must not begin a recording.
+    @State private var stoppedAt: Date?
     @ReduceMotion private var reduceMotion
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if !active, let stoppedAt, Date().timeIntervalSince(stoppedAt) < 0.8 { return }
+            action()
+        } label: {
             HStack(spacing: 9) {
                 RoundedRectangle(cornerRadius: active ? 3 : 4.5)
                     .fill(active ? MainTheme.stop : MainTheme.brandBright)
@@ -1030,6 +1074,7 @@ private struct CaptureButton: View {
         .buttonStyle(CapturePillStyle()).focusEffectDisabled().disabled(unavailable)
         .opacity(unavailable ? 0.5 : 1)
         .onHover { hovering = $0 }
+        .onChange(of: active) { _, active in stoppedAt = active ? nil : Date() }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hovering)
         // The shortcut is still announced to people who cannot hover.
         .accessibilityHint(shortcut.map { L10n.text("快捷键：\($0)", "Shortcut: \($0)") } ?? "")

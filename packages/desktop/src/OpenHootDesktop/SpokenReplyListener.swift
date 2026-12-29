@@ -173,10 +173,18 @@ struct ReplyUtterance {
         }
     }
 
-    /// "Listen again" after the window ran out.
+    /// "Listen again" after the window ran out, or after listening failed.
     package func listenAgain() {
-        guard let card, state == .ended else { return }
+        guard let card, state == .ended || state == .unavailable else { return }
         begin(card, context: context)
+    }
+
+    /// The person closed the microphone; the card can listen again.
+    package func stopListening() {
+        switch state {
+        case .preparing, .listening, .transcribing, .hearing, .judging: stop(.ended)
+        default: break
+        }
     }
 
     private func receive(_ frame: Data) {
