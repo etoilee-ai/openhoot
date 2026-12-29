@@ -143,15 +143,17 @@ package enum TextInsertion {
 
     /// Only ordinary dictation follows the current keyboard focus. Privacy affects
     /// storage and reporting, never which application receives the paste shortcut.
+    /// `keepsEditor` returns an editor without a review, to put the words as spoken back.
     package static func insert(
-        _ text: String, sensitive: Bool, review: Bool, ownDraftPID: pid_t? = nil
+        _ text: String, sensitive: Bool, review: Bool, keepsEditor: Bool = false, ownDraftPID: pid_t? = nil
     ) async -> (outcome: Outcome, editor: DictationEditor?) {
         let board = NSPasteboard.general
+        let wantsEditor = review || keepsEditor
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
             let view = NSApp?.keyWindow?.firstResponder as? NSTextView
             let start = view?.selectedRange().location
             let outcome = insertHere(text, view: view, board: board, sensitive: sensitive)
-            guard review, !outcome.concealed, case .inserted = outcome, let view, let start else {
+            guard wantsEditor, !outcome.concealed, case .inserted = outcome, let view, let start else {
                 return (outcome, nil)
             }
             return (
@@ -160,7 +162,7 @@ package enum TextInsertion {
             )
         }
         guard AXIsProcessTrusted() else { return (copy(text, to: board, concealed: true), nil) }
-        let check = review && !sensitive ? PasteVerification() : nil
+        let check = wantsEditor && !sensitive ? PasteVerification() : nil
         var ownDraft: DictationKeyboardDraft?
         let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check) {
             guard let ownDraftPID, AppPreferences.proofreadingEnabled() else { return }

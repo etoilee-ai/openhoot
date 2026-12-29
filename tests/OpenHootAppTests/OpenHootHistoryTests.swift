@@ -57,4 +57,99 @@ struct OpenHootHistoryTests {
         #expect(entries.map(\.kind) == [.input, .task, .input])
         #expect(entries[0].taskIDs.isEmpty)
     }
+
+    // MARK: The History page
+
+    private static let day = 86_400_000.0
+    private static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }()
+    private static let notes = DictationApp(bundleID: "com.apple.Notes", name: "Notes")
+    private static let mail = DictationApp(bundleID: "com.apple.mail", name: "Mail")
+
+    private static var mixed: [OpenHootHistory.Entry] {
+        OpenHootHistory.entries(
+            [task("t", said: "Plan the café visit", at: 20 * day + 5_000)],
+            inputs: [
+                .init(id: "d1", text: "Lunch at the CAFE", at: 20 * day + 4_000, spoken: "um, lunch", app: mail),
+                .init(id: "d2", text: "Second note", at: 20 * day + 3_000, spoken: "the zweite note", app: notes),
+                .init(id: "d3", text: "Written reply", at: 19 * day, app: notes, assistant: true),
+                .init(id: "d4", text: "An old one", at: 18 * day),
+            ])
+    }
+
+    private static func listed(_ query: OpenHootHistory.Query) -> [String] {
+        OpenHootHistory.Listing(mixed, query: query, calendar: calendar).entries.map(\.id)
+    }
+
+    @Test func filtersAndSearchHaveToHoldTogether() {
+        #expect(Self.listed(.init()) == ["t", "d1", "d2", "d3", "d4"])
+        #expect(Self.listed(.init(filter: .dictation)) == ["d1", "d2", "d4"])
+        #expect(Self.listed(.init(filter: .assistant)) == ["t", "d3"])
+        #expect(Self.listed(.init(app: Self.notes.bundleID)) == ["d2", "d3"])
+        #expect(Self.listed(.init(search: "  café ")) == ["t", "d1"], "Case and accents are ignored")
+        #expect(Self.listed(.init(search: "ZWEITE")) == ["d2"], "The words as spoken count")
+        #expect(Self.listed(.init(filter: .dictation, app: Self.mail.bundleID, search: "cafe")) == ["d1"])
+        #expect(Self.listed(.init(search: "Notes")).isEmpty, "The app's name is not searched")
+    }
+
+    @Test func entriesAreGroupedByDayInTheirOrder() {
+        let days = OpenHootHistory.Listing(Self.mixed, calendar: Self.calendar).days
+        #expect(days.map { $0.entries.map(\.id) } == [["t", "d1", "d2"], ["d3"], ["d4"]])
+        #expect(days.map(\.id.timeIntervalSince1970) == [20, 19, 18].map { $0 * 86_400 })
+    }
+
+    @Test func oneEntryIsAlwaysOpen() {
+        let all = OpenHootHistory.Listing(Self.mixed, calendar: Self.calendar)
+        #expect(all.entry(nil)?.id == "t" && all.entry("d3")?.id == "d3")
+        let dictations = OpenHootHistory.Listing(Self.mixed, query: .init(filter: .dictation), calendar: Self.calendar)
+        #expect(dictations.entry("d3")?.id == "d1", "The first one stands in for a hidden one")
+        #expect(all.neighbour(of: "t", by: 1)?.id == "d1" && all.neighbour(of: "t", by: -1) == nil)
+        #expect(all.successor(of: "d1") == "d2" && all.successor(of: "d4") == "d3")
+        #expect(OpenHootHistory.Listing([]).entry("t") == nil)
+    }
+
+    @Test func appsAreCountedTheMostUsedFirst() {
+        let apps = OpenHootHistory.apps(Self.mixed)
+        #expect(apps.map(\.app) == [Self.notes, Self.mail] && apps.map(\.count) == [2, 1])
+        let even = OpenHootHistory.apps(Self.mixed.filter { $0.id != "d3" })
+        #expect(even.map(\.app) == [Self.mail, Self.notes], "The latest first among equals")
+    }
+
+    @Test func searchFindsEveryPlace() {
+        func found(_ words: String, in text: String) -> [String] {
+            OpenHootHistory.matches(words, in: text).map { String(text[$0]) }
+        }
+        #expect(found("cafe", in: "Café, CAFE and cafés") == ["Café", "CAFE", "café"])
+        #expect(found("周三", in: "我们周三开会，周三见") == ["周三", "周三"])
+        #expect(found("", in: "text").isEmpty && found("x", in: "").isEmpty)
+    }
+
+    @Test func aMonthOfHistoryIsSearchedBetweenKeystrokes() {
+        let text = String(repeating: "Could everyone please add their notes before the end of the day? ", count: 4)
+        let entries = OpenHootHistory.entries(
+            [], inputs: (0..<3_000).map { .init(id: "\($0)", text: text, at: Double($0) * 800_000, spoken: text) })
+        let clock = ContinuousClock()
+        let time = clock.measure {
+            #expect(OpenHootHistory.Listing(entries, query: .init(search: "missing")).entries.isEmpty)
+        }
+        #expect(time < .milliseconds(400))
+    }
+
+    @Test func longTextOpensInSmallerType() {
+        #expect(OpenHootHistory.TextSize(String(repeating: "a", count: 160)) == .large)
+        #expect(OpenHootHistory.TextSize(String(repeating: "a", count: 161)) == .medium)
+        #expect(OpenHootHistory.TextSize(String(repeating: "字", count: 80)) == .large)
+        #expect(OpenHootHistory.TextSize(String(repeating: "字", count: 81)) == .medium)
+        #expect(OpenHootHistory.TextSize(String(repeating: "字", count: 241)) == .small)
+    }
+
+    @Test func recordsOfEarlierVersionsAndLengthsAreTold() {
+        #expect(Self.mixed.filter(\.textOnly).map(\.id) == ["d4"])
+        #expect([0, 9.9, 92, 3_725].map(OpenHootHistory.clock) == ["0:00", "0:09", "1:32", "62:05"])
+        let lines = OpenHootHistory.entries([], inputs: [.init(id: "d", text: "One\n\ntwo", at: 0)])
+        #expect(lines[0].preview == "One two")
+    }
 }

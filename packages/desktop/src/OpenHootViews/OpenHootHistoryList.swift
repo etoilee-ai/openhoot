@@ -1,93 +1,123 @@
-import OpenHootContracts
 import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// 语音记录: what was said by day on the left, spoken tasks and dictations together, and the chosen
-/// record in full on the right. Every record copies its words; one that became a task also opens it
-/// on the tasks page.
-struct OpenHootHistoryView: View {
-    let entries: [OpenHootHistory.Entry]
-    @Bindable var state: MainWindowState
-    let side: CGFloat
-    let narrow: Bool
-    let openTask: (String) -> Void
+/// 语音记录: what was said, by day, spoken tasks and dictations together. Each day's name stays at the
+/// top while its entries scroll.
+struct OpenHootHistoryList: View {
+    static let width: CGFloat = 348
+    /// The rows keep their width beside a scroll bar that is always shown.
+    private static let rowWidth: CGFloat = 324
 
-    /// The record last chosen while it is there, otherwise the newest.
-    static func shown(_ id: String?, in entries: [OpenHootHistory.Entry]) -> OpenHootHistory.Entry? {
-        entries.first { $0.id == id } ?? entries.first
-    }
+    let days: [OpenHootHistory.Day]
+    let chosen: String
+    /// What was searched for.
+    let words: String
+    let now: Date
+    let choose: (OpenHootHistory.Entry) -> Void
 
     var body: some View {
-        if let entry = Self.shown(state.historyFocus, in: entries) {
-            MainSplit(side: side, narrow: narrow) {
-                MainDayList(
-                    items: entries, selection: entry.id, at: \.at, title: \.said,
-                    accessibility: L10n.text("语音记录", "History"), open: { state.historyFocus = $0 }
-                ) { entry in
-                    Text(Self.kind(entry)) + Text(L10n.text("，", ", ")) + recordTime(entry.at)
+        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+            ForEach(days) { day in
+                Section {
+                    ForEach(day.entries) { entry in
+                        OpenHootHistoryRow(entry: entry, chosen: entry.id == chosen, words: words) { choose(entry) }
+                            .id(entry.id)
+                    }
+                } header: {
+                    OpenHootHistoryDay(day: day.id, count: day.entries.count, now: now)
                 }
-            } detail: {
-                OpenHootHistoryDetail(entry: entry, side: side, narrow: narrow, openTask: openTask)
-                    .id(entry.id)
             }
         }
-    }
-
-    static func kind(_ entry: OpenHootHistory.Entry) -> String {
-        entry.kind == .task ? ShortcutPurpose.openHootTask.title : ShortcutPurpose.openHootInput.title
+        .frame(width: Self.rowWidth).padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-private struct OpenHootHistoryDetail: View {
-    let entry: OpenHootHistory.Entry
-    let side: CGFloat
-    let narrow: Bool
-    let openTask: (String) -> Void
+/// The names of days and moments in History.
+enum HistoryDate {
+    /// `Today`, `Yesterday` or `Dec 3`.
+    static func name(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return L10n.text("今天", "Today") }
+        return isYesterday(date, now: now, calendar: calendar)
+            ? L10n.text("昨天", "Yesterday") : PageText.day(date, now: now, calendar: calendar)
+    }
 
-    /// A sentence or two reads large; a long dictation reads as a page.
-    private var size: CGFloat { entry.said.count > 280 ? 18 : narrow ? 24 : 30 }
+    /// What follows the name: `Thu, Dec 3` for today and yesterday, otherwise `Thursday`.
+    static func detail(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) || isYesterday(date, now: now, calendar: calendar) {
+            return PageText.weekdayAndDay(date, now: now, calendar: calendar)
+        }
+        let style = Date.FormatStyle(locale: PageText.locale(), calendar: calendar, timeZone: calendar.timeZone)
+        return date.formatted(style.weekday(.wide))
+    }
+
+    private static func isYesterday(_ date: Date, now: Date, calendar: Calendar) -> Bool {
+        calendar.date(byAdding: .day, value: -1, to: now).map { calendar.isDate(date, inSameDayAs: $0) } ?? false
+    }
+}
+
+extension OpenHootHistory.Entry {
+    var date: Date { Date(timeIntervalSince1970: at / 1000) }
+
+    /// Where the words went; nil where it was not kept.
+    var place: String? { kind == .task ? ShortcutPurpose.openHootTask.title : app?.name }
+}
+
+private struct OpenHootHistoryDay: View {
+    let day: Date
+    let count: Int
+    let now: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(OpenHootHistoryView.kind(entry))
-                Spacer(minLength: 12)
-                TaskStartTime(startedAt: entry.at)
-            }
-            .font(.system(size: 14)).foregroundStyle(MainTheme.muted).frame(height: 44)
-            .padding(.trailing, side)
-            ScrollView {
-                Text(entry.said).font(.system(size: size, weight: .medium))
-                    .tracking(size >= 24 ? -0.6 : 0).lineSpacing(size >= 24 ? 6 : 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 14).padding(.trailing, side).padding(.bottom, 32)
-                    .background { HistoryScrollBar() }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .overlay(alignment: .bottom) {
-                // Long words fade out before the line instead of being cut by it.
-                LinearGradient(
-                    colors: [MainTheme.panel.opacity(0), MainTheme.panel], startPoint: .top, endPoint: .bottom
-                )
-                .frame(height: 32).padding(.trailing, side)
-                .allowsHitTesting(false).accessibilityHidden(true)
-            }
-            HStack(spacing: 20) {
-                CopyTextButton(text: entry.said, title: L10n.text("复制", "Copy"), primary: true)
-                if entry.kind == .task {
-                    Button(L10n.text("查看任务", "View task")) { openTask(entry.id) }
-                        .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(MainTheme.muted)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 74)
-            .overlay(alignment: .top) {
-                Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
-            }
-            .padding(.trailing, side)
+        let (name, detail) = (HistoryDate.name(day, now: now), HistoryDate.detail(day, now: now))
+        HStack(spacing: 6) {
+            Text(name).fontWeight(.semibold)
+            Text(detail).foregroundStyle(MainTheme.muted)
+            Spacer(minLength: 0)
+            Text("\(count)").foregroundStyle(MainTheme.muted)
         }
-        .padding(.leading, MainSplit<EmptyView, EmptyView>.gutter)
+        .font(.system(size: 13)).monospacedDigit().lineLimit(1)
+        .frame(height: 44).background(MainTheme.panel)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.text("\(name)，\(detail)，\(count) 条", "\(name), \(detail), \(count) listed"))
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct OpenHootHistoryRow: View {
+    let entry: OpenHootHistory.Entry
+    let chosen: Bool
+    let words: String
+    let choose: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let place = [entry.place, PageText.time(entry.date)].compactMap(\.self)
+        Button(action: choose) {
+            VStack(alignment: .leading, spacing: 4) {
+                // Not selectable: in the page's lazy stack, selectable rows sent SwiftUI into a layout
+                // loop that froze the App while scrolling. The open entry's text is selectable.
+                Text(HistoryText.marked(entry.preview, words: words, size: 14))
+                    .font(.system(size: 14, weight: chosen ? .semibold : .medium))
+                    .lineSpacing(3).lineLimit(2).multilineTextAlignment(.leading).padding(.vertical, 1.5)
+                Text(place.joined(separator: L10n.text(" · ", ", ")))
+                    .font(.system(size: 13)).monospacedDigit().foregroundStyle(MainTheme.muted)
+                    .lineLimit(1).frame(height: 18)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, chosen ? 16 : 0)
+            .overlay(alignment: .leading) {
+                if chosen { Capsule().fill(MainTheme.text).frame(width: 5) }
+            }
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .opacity(hovering && !chosen ? 0.7 : 1)
+        }
+        .buttonStyle(.plain).onHover { hovering = $0 }
+        .padding(.bottom, 1).overlay(alignment: .bottom) { Hairline() }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("history.entry")
     }
 }

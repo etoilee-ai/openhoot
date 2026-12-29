@@ -13,12 +13,12 @@ import Testing
 @Suite @MainActor
 struct HomeOverviewTests {
     @Test(arguments: [1.0, 2.0])
-    func idleWaveStaysVisibleAtTheMinimumWindowSize(_ scale: Double) throws {
-        let size = CGSize(width: MainWindowPlacement.minimum.width, height: 136)
-        let view = MainTheme.panel.overlay { CaptureParticles.stageGlow(height: size.height) }.overlay {
+    func idleWaveStaysVisibleOnTheLightStage(_ scale: Double) throws {
+        let size = CGSize(width: 944, height: 132)
+        let view = MainTheme.stage.overlay(alignment: .top) { CaptureParticles.stageGlow }.overlay {
             Canvas { graphics, bounds in
                 var frame = CaptureParticleFrame()
-                frame.stage = CGRect(origin: .zero, size: bounds)
+                frame.stage = bounds
                 CaptureParticleRenderer.draw(frame, in: &graphics)
             }
         }
@@ -50,12 +50,36 @@ struct HomeOverviewTests {
         #expect(visible.count > columns.count / 6)
     }
 
+    @Test func theDotsStepBackBehindTheStagesWords() throws {
+        func inked(caption: CGRect?) throws -> Double {
+            let size = CGSize(width: 944, height: 132)
+            let view = Canvas { graphics, bounds in
+                var frame = CaptureParticleFrame()
+                frame.stage = bounds
+                frame.caption = caption
+                CaptureParticleRenderer.draw(frame, in: &graphics)
+            }
+            .frame(width: size.width, height: size.height)
+            let bitmap = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
+            var sum = 0.0
+            for x in stride(from: 22, to: 430, by: 2) {
+                for y in stride(from: 70, to: 116, by: 2) {
+                    sum += Double(bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0)
+                }
+            }
+            return sum
+        }
+        let open = try inked(caption: nil)
+        #expect(open > 0)
+        #expect(try inked(caption: CGRect(x: 22, y: 69, width: 408, height: 47)) < open * 0.5)
+    }
+
     @Test func theDockedSphereRemainsVisibleWhileTheFieldIsGatheringOrReturning() throws {
         let size = CGSize(width: 128, height: 128)
         let view = Canvas { graphics, bounds in
             var frame = CaptureParticleFrame()
-            frame.stage = CGRect(origin: .zero, size: bounds)
-            frame.slot = frame.stage.insetBy(dx: 24, dy: 24)
+            frame.stage = bounds
+            frame.slot = CGRect(origin: .zero, size: bounds).insetBy(dx: 24, dy: 24)
             frame.gather = 0.95
             frame.dock = 0.99
             CaptureParticleRenderer.draw(frame, in: &graphics)
@@ -107,9 +131,6 @@ struct HomeOverviewTests {
         let slow = OpenHootInputTally(defaults: defaults())
         slow.record("好", spoken: 120)
         #expect(slow.savedMinutes == 0)
-        #expect(HomeStats.saved(5).map(\.0) == ["5"])
-        #expect(HomeStats.saved(60).map(\.0) == ["1"])
-        #expect(HomeStats.saved(125).map(\.0) == ["2", "5"])
     }
 
     @Test func speakingTimeRunsFromStartToTheStop() {
@@ -127,7 +148,7 @@ struct HomeOverviewTests {
     @Test func theWindowOpensOnHomeWhereTheCaptureUnderWayShows() {
         let state = MainWindowState()
         #expect(state.selection == .home)
-        #expect(MainSection.allCases == [.home, .records, .tasks, .settings])
+        #expect(MainSection.allCases == [.home, .insights, .records, .tasks, .dictionary, .settings])
         state.reveal(SentenceRef(meetingID: "m1", n: 1))
         #expect(state.selection == .home && state.liveTranscriptOpen)
     }

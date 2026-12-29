@@ -40,55 +40,52 @@ struct AppUpdateRow: View {
                     ProgressView().controlSize(.small)
                 case .downloading(_, let progress):
                     Text(progress.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "…")
-                        .font(.system(size: 12.5, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(MainTheme.accent).padding(.horizontal, 10).frame(height: 26)
-                        .background(MainTheme.accentSoft, in: Capsule())
+                        .font(.system(size: 14)).monospacedDigit().foregroundStyle(MainTheme.muted)
                 case .ready:
                     Button(L10n.text("立即重启", "Restart Now")) { updates.restart() }
-                        .buttonStyle(MainButtonStyle(primary: true))
+                        .buttonStyle(PageButtonStyle(primary: true))
                         .accessibilityIdentifier("update-restart")
                 case .idle, .latest, .offered, .failed:
                     Button(L10n.text("检查更新", "Check for Updates")) { updates.check() }
-                        .buttonStyle(MainButtonStyle())
+                        .buttonStyle(PageButtonStyle())
                         .accessibilityIdentifier("update-check")
                 }
             }
             if case .downloading(_, let progress) = updates.phase {
                 ProgressView(value: progress).progressViewStyle(.linear).tint(MainTheme.text)
-                    .padding(.horizontal, 20).padding(.bottom, 14)
+                    .padding(.bottom, 14)
             }
         }
     }
 }
 
-/// Under the navigation bar once a version is downloaded: restart now, or later. Later leaves a dot
-/// beside Settings.
+/// The bar at the foot of the window while a downloaded version waits for a restart.
 struct AppUpdateCard: View {
     let updates: AppUpdates
 
     var body: some View {
         if updates.showCard, let version = updates.readyVersion {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(L10n.text("新版本已准备好", "A new version is ready"))
-                    .font(.system(size: 16, weight: .semibold))
-                Text(L10n.text("重启 OpenHoot 后用上 \(version)。", "Restart OpenHoot to use \(version)."))
-                    .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-                    .lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
-                HStack(spacing: 18) {
-                    Button(L10n.text("重启以完成更新", "Restart to Update")) { updates.restart() }
-                        .buttonStyle(MainButtonStyle(primary: true, large: true)).fixedSize()
-                        .accessibilityIdentifier("update-restart-card")
+            VStack(spacing: 0) {
+                PageRule()
+                HStack(spacing: 16) {
+                    Image(systemName: "arrow.down.circle").font(.system(size: 14)).accessibilityHidden(true)
+                    Text(
+                        L10n.text(
+                            "新版本已准备好。重启 OpenHoot 后用上 \(version)。",
+                            "A new version is ready. Restart OpenHoot to use \(version).")
+                    )
+                    .font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
                     Button(L10n.text("稍后再说", "Later")) { updates.dismiss() }
-                        .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(MainTheme.muted).fixedSize()
+                        .buttonStyle(PlainWordStyle()).fixedSize()
                         .accessibilityIdentifier("update-later")
+                    Button(L10n.text("重启以完成更新", "Restart to Update")) { updates.restart() }
+                        .buttonStyle(PageButtonStyle(primary: true, small: true)).fixedSize()
+                        .accessibilityIdentifier("update-restart-card")
                 }
-                .padding(.top, 18)
+                .padding(.horizontal, MainTheme.pageInset).frame(height: 51)
             }
-            .padding(20).frame(width: 304, alignment: .leading)
-            .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(MainTheme.line))
-            .shadow(color: .black.opacity(0.12), radius: 16, y: 10)
+            .background(MainTheme.panel)
         }
     }
 }

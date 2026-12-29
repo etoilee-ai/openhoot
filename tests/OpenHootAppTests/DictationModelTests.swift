@@ -125,15 +125,15 @@ struct DictationModelTests {
         model.reviewStatus(.checking, id: id)
         model.reviewStatus(.checking, id: id)
         #expect(model.visible && model.phase == .reviewing && model.liveCaption == nil)
-        #expect(model.caption?.text(in: .chinese) == "校对中")
-        #expect(model.caption?.text(in: .english) == "Checking")
-        #expect(spoken == [L10n.text("校对中", "Checking")])
+        #expect(model.caption?.text(in: .chinese) == "校对中…")
+        #expect(model.caption?.text(in: .english) == "Checking…")
+        #expect(spoken == [L10n.text("校对中…", "Checking…")])
         model.reviewStatus(result, id: id)
         #expect(model.phase == .hidden && !model.visible)
         #expect(model.caption == nil && model.spoken == nil)
         model.reviewStatus(.astraTimedOut, id: id)
         model.reviewStatus(.previewing, id: id)
-        #expect(!model.visible && spoken == [L10n.text("校对中", "Checking")])
+        #expect(!model.visible && spoken == [L10n.text("校对中…", "Checking…")])
         model.begin()
         model.reviewStatus(.interrupted, id: id)
         model.reviewStatus(.astraTimedOut, id: id)
@@ -184,26 +184,230 @@ struct DictationModelTests {
         #expect(model.phase == .listening && model.kind == .task)
     }
 
-    @Test func openHootInputListensAndTurnsQuietOnlyAfterSilence() {
+    @Test func onlySilenceSinceTheMicrophoneOpenedSaysNoSound() {
         let model = DictationModel()
         let start = Date(timeIntervalSince1970: 1_000)
         model.begin(at: start)
         #expect(model.visible && model.phase == .listening && model.kind == .input)
-        #expect(!model.quiet(at: start.addingTimeInterval(DictationModel.silenceHint - 0.1)))
-        #expect(model.quiet(at: start.addingTimeInterval(DictationModel.silenceHint)))
-        model.heard(.init(text: "你好", id: model.id))
-        #expect(!model.quiet(at: start.addingTimeInterval(10)), "Words were heard")
+        #expect(!model.silent(at: start.addingTimeInterval(60)), "macOS may still ask for the microphone")
+        let opened = start.addingTimeInterval(60)
+        model.sound(level: 0.1, at: opened)
+        #expect(!model.silent(at: opened.addingTimeInterval(DictationModel.silenceHint - 0.1)))
+        #expect(model.silent(at: opened.addingTimeInterval(DictationModel.silenceHint)))
+        model.sound(level: 0.6, at: opened.addingTimeInterval(5))
+        #expect(!model.silent(at: opened.addingTimeInterval(60)), "A later pause is not a problem")
         #expect(model.spoken != nil, "VoiceOver still hears what the capsule shows")
     }
 
-    @Test func practiceNeverTurnsQuietSinceNothingIsTranscribed() {
+    @Test func practiceNeverSaysNoSoundSinceNothingIsTranscribed() {
         let model = DictationModel()
         let start = Date(timeIntervalSince1970: 1_000)
         model.begin(.input, practice: true, at: start)
+        model.sound(level: 0, at: start)
         #expect(model.practice && model.phase == .listening)
-        #expect(!model.quiet(at: start.addingTimeInterval(10)))
+        #expect(!model.silent(at: start.addingTimeInterval(10)))
         model.begin(at: start)
-        #expect(!model.practice && model.quiet(at: start.addingTimeInterval(10)))
+        model.sound(level: 0, at: start)
+        #expect(!model.practice && model.silent(at: start.addingTimeInterval(10)))
+    }
+
+    @Test func undoBringsBackACanceledDictationWithWhatArrivedMeanwhile() {
+        let model = DictationModel()
+        var dropped: [String] = []
+        model.onDrop = { dropped.append($0) }
+        model.begin()
+        let id = model.id
+        model.heard(.init(text: "One", id: id))
+        model.cancel()
+        #expect(model.phase == .canceled && model.said == "One")
+        #expect(!model.owns(.init(text: "One two", ended: true, id: id)))
+        #expect(model.hold(.init(text: "One two", ended: true, id: id)))
+        #expect(!model.hold(.init(text: "Another", ended: true, id: "other")))
+        #expect(model.undoCancel() == nil, "The second click of a double click on ✕")
+        #expect(model.phase == .canceled)
+        #expect(model.undoCancel(at: Date() + 1)?.map(\.text) == ["One two"])
+        #expect(model.phase == .finishing && dropped.isEmpty)
+        #expect(model.owns(.init(text: "One two", ended: true, id: id)))
+
+        model.cancel()
+        model.begin()
+        #expect(dropped == [id], "A new recording gives the canceled one up")
+        #expect(model.phase == .listening && model.undoCancel(at: Date() + 1) == nil)
+        model.cancel()
+        model.hide()
+        #expect(dropped.count == 2 && model.phase == .hidden)
+    }
+
+    @Test func theNextRecordingWaitsOnlyForTheText() {
+        let model = DictationModel()
+        model.begin()
+        #expect(!model.awaitsText)
+        model.finishing()
+        #expect(model.awaitsText)
+        let final = DictationTranscript(text: "It is Monday", ended: true, id: model.id)
+        model.place(id: model.id)
+        #expect(model.awaitsText, "Nothing was taken for the field yet")
+        _ = model.takeTextForInsertion(final)
+        #expect(model.awaitsText)
+        model.place(id: "other")
+        #expect(model.awaitsText)
+        model.place(id: model.id)
+        #expect(model.phase == .finishing && !model.awaitsText, "What changed may still be worked out")
+        model.begin()
+        model.finishing()
+        #expect(model.awaitsText)
+    }
+
+    @Test func onlyTheOfferWaitsForAPointerThatRestsOnIt() async throws {
+        let model = DictationModel()
+        model.begin()
+        model.cancel()
+        model.pointer(inside: true)
+        #expect(model.phase == .canceled && model.hides, "The pointer is still where ✕ was")
+        model.begin()
+        model.offer(.init(spoken: "um so", text: "So"), spoken: "um so", restorable: false)
+        model.pointer(inside: true)
+        #expect(!model.hides)
+        model.pointer(inside: false)
+        #expect(model.hides)
+        model.hide()
+    }
+
+    @Test func onlyARecordingWithSomethingSaidCanComeBack() {
+        let model = DictationModel()
+        #expect(model.cancelStep(finishes: true) == .none)
+        model.begin()
+        #expect(model.cancelStep(finishes: true) == .discard, "Nothing was said yet")
+        model.sound(level: 0.1)
+        #expect(model.cancelStep(finishes: true) == .discard)
+        model.sound(level: 0.6)
+        #expect(model.cancelStep(finishes: true) == .keep, "No words arrive before the end with On stop")
+        #expect(model.cancelStep(finishes: false) == .discard, "The helper has no recording to finish")
+        model.begin()
+        model.heard(.init(text: "", unconfirmed: "quiet words", id: model.id))
+        #expect(model.cancelStep(finishes: true) == .keep)
+        model.finishing()
+        #expect(model.cancelStep(finishes: true) == .keep, "Also while waiting for the text")
+        model.cancel()
+        #expect(model.cancelStep(finishes: true) == .drop, "A second Esc")
+
+        model.begin()
+        model.finishing()
+        let final = DictationTranscript(text: "on its way", ended: true, id: model.id)
+        model.heard(final)
+        #expect(model.takeTextForInsertion(final) == "on its way")
+        #expect(model.cancelStep(finishes: true) == .none, "The text is already on its way")
+        model.begin(.input, practice: true)
+        #expect(model.cancelStep(finishes: true) == .none)
+        model.begin(.task)
+        #expect(model.cancelStep(finishes: true) == .none, "A spoken task is canceled its own way")
+    }
+
+    @Test func undoTypesOnceWithTheTimeSpokenBeforeTheCancel() {
+        let model = DictationModel()
+        let start = Date(timeIntervalSince1970: 1_000)
+        model.begin(at: start)
+        model.cancel(at: start.addingTimeInterval(4))
+        var raw = DictationTranscript(text: "um the plan", id: model.id)
+        raw.polishing = true
+        let final = DictationTranscript(text: "The plan", ended: true, id: model.id)
+        #expect(model.hold(raw) && model.hold(final))
+        #expect(model.takeTextForInsertion(final) == nil, "Nothing is typed while canceled")
+        #expect(model.undoCancel() == [raw, final])
+        #expect(model.undoCancel() == nil && !model.hold(final))
+        #expect(model.speakingTime(at: start.addingTimeInterval(60)) == 4)
+        #expect(model.takeTextForInsertion(final) == "The plan" && model.takeTextForInsertion(final) == nil)
+    }
+
+    @Test func aCanceledTaskSaysSoAndNeverComesBack() {
+        var spoken: [String] = []
+        let model = DictationModel(announce: { spoken.append($0) })
+        model.onDrop = { _ in Issue.record("Nothing is kept for a spoken task") }
+        model.begin(.task)
+        model.handling()
+        model.cancel()
+        #expect(model.phase == .canceled && spoken == [L10n.text("已取消", "Canceled")])
+        #expect(model.undoCancel(at: Date() + 1) == nil && !model.hold(.init(text: "late", ended: true, id: model.id)))
+        model.hide()
+        #expect(!model.visible)
+    }
+
+    @Test func wordsAreFirmOnceTwoDraftsAgree() {
+        let model = DictationModel()
+        model.begin()
+        model.heard(.init(text: "", unconfirmed: "Move it to Mon", id: model.id))
+        #expect(model.firm.isEmpty && model.loose == "Move it to Mon")
+        model.heard(.init(text: "", unconfirmed: "Move it to Monday at", id: model.id))
+        #expect(model.firm == "Move it to " && model.loose == "Monday at")
+        #expect(DictationModel.agreed("我们周三开", "我们周五开会") == "我们周")
+        #expect(DictationModel.agreed("用 Open", "用 OpenHoot 开会") == "用 ")
+        #expect(DictationModel.agreed("Done.", "Done. Next") == "Done.")
+    }
+
+    @Test func manyChangesStayOnOfferUntilClosed() {
+        let model = DictationModel()
+        model.begin()
+        let changes = DictationChanges(spoken: "um so it is monday", text: "It is Monday")
+        model.offer(changes, spoken: "um so it is monday", restorable: true)
+        #expect(model.phase == .changed && model.changes == changes && model.restorable && !model.changesOpen)
+        model.openChanges()
+        #expect(model.changesOpen && model.spokenWords == "um so it is monday")
+        model.hide()
+        #expect(model.changes == nil && !model.changesOpen && !model.restorable && !model.visible)
+    }
+
+    private let rambling = """
+        um so the first round went well uh four of the five people that we asked finished like without help \
+        and uh second the finish page is you know too long
+        """
+    private let tidy = """
+        The first round went well. Four of the five people we asked finished without help. \
+        Second, the finish page is too long.
+        """
+
+    @Test func onlyManyChangesToALongDictationAreWorthALook() throws {
+        let offer = try #require(DictationOffer(spoken: rambling, typed: tidy))
+        #expect(offer.changes.count >= DictationOffer.fewestChanges && offer.spoken == rambling)
+        #expect(DictationOffer(spoken: rambling, typed: rambling) == nil)
+        #expect(DictationOffer(spoken: rambling, typed: rambling + ".") == nil, "Too little changed")
+        #expect(DictationOffer(spoken: "um a b c d e f", typed: "A, B, C, D, E, F") == nil, "Too short")
+        let rewritten = try #require(
+            DictationOffer(spoken: "we should probably meet some time soon", typed: "Let's schedule a call."))
+        #expect(rewritten.changes.rewritten && rewritten.changes.count < DictationOffer.fewestChanges)
+        let chinese = String(repeating: "嗯我们周三开会", count: 5)
+        #expect(DictationOffer(spoken: chinese, typed: chinese.replacingOccurrences(of: "嗯", with: "")) == nil)
+        #expect(DictationOffer.possible(spoken: chinese, typed: "我们周三开会"))
+        #expect(!DictationOffer.possible(spoken: String(chinese.prefix(29)), typed: "我们周三开会"))
+    }
+
+    @Test func aPasteThatChangedALotOffersALookInsteadOfTheTick() throws {
+        let offer = try #require(DictationOffer(spoken: rambling, typed: tidy))
+        let model = DictationModel()
+        model.begin()
+        model.delivered(.typed, offer: offer, restorable: true)
+        #expect(model.phase == .changed && model.spokenWords == rambling && model.restorable)
+        model.openChanges()
+        model.delivered(.typed)
+        #expect(model.phase == .pasted && model.changes == nil && !model.changesOpen, "The words were put back")
+        model.begin()
+        model.delivered(.copied, offer: offer, restorable: true)
+        #expect(model.phase == .copied && model.changes == nil, "Nothing in the field to look at")
+    }
+
+    @Test func wordsThatCannotGoBackAreCopiedAndTheCapsuleSaysSo() throws {
+        let offer = try #require(DictationOffer(spoken: rambling, typed: tidy))
+        var spoken: [String] = []
+        let model = DictationModel(announce: { spoken.append($0) })
+        model.begin()
+        model.showRestoreFailed()
+        #expect(model.phase == .listening, "Only while the changes are on offer")
+        model.delivered(.typed, offer: offer, restorable: true)
+        model.showRestoreFailed()
+        #expect(model.phase == .copied && model.caption?.text(in: .english) == "Couldn’t replace it. Copied as spoken.")
+        #expect(model.caption?.text(in: .chinese) == "没能换回，原话已复制" && spoken == [model.caption?.text])
+        model.begin()
+        model.show(.copied)
+        #expect(model.caption?.text(in: .english) == "Copied")
     }
 
     @Test func inputCaptionShowsThisRecordingsFirstDraftAndHidesWhenListeningEnds() {
@@ -255,8 +459,9 @@ struct DictationModelTests {
         let start = Date(timeIntervalSince1970: 1_000)
         model.begin(.task, at: start)
         #expect(model.phase == .listening && model.kind == .task)
+        model.sound(level: 0, at: start)
         #expect(
-            !model.quiet(at: start.addingTimeInterval(60)), "Its silence is the core's to judge")
+            !model.silent(at: start.addingTimeInterval(60)), "Its silence is the core's to judge")
         #expect(!model.owns(.init(text: "不该出现", ended: true, id: model.id)))
         model.heard(.init(text: "不该出现", id: model.id))
         model.finishing()
@@ -278,7 +483,7 @@ struct DictationModelTests {
         model.handling()
         model.show(.unheard)
         #expect(model.caption?.text(in: .chinese) == "没听到要做的事")
-        #expect(model.caption?.text(in: .english) == "Didn't catch a task")
+        #expect(model.caption?.text(in: .english) == "Didn’t catch a task")
         model.begin()
         model.handling()
         #expect(model.phase == .listening, "Dictation finishes its own way")
@@ -287,17 +492,23 @@ struct DictationModelTests {
         #expect(model.phase == .listening, "Practice handles nothing")
     }
 
-    @Test func typedInTheCapsuleLeavesAndOtherwiseAnIconSaysWhy() async throws {
+    @Test func aDeliveryEndsWithATickOrSaysWhatToDo() {
         let model = DictationModel()
-        model.begin()
-        model.heard(.init(text: "你好", id: model.id))
-        model.finishing()
-        #expect(model.phase == .finishing && model.text == "你好")
-        model.hide()
-        #expect(!model.visible, "Typed in: no tick, the capsule just leaves")
-        model.begin()
-        model.show(.copied)
-        #expect(model.phase == .copied && model.spoken?.isEmpty == false)
+        func after(_ delivery: DictationModel.Delivery, polishFailed: Bool = false) -> DictationModel.Phase {
+            model.begin()
+            model.finishing()
+            model.delivered(delivery, polishFailed: polishFailed)
+            return model.phase
+        }
+        #expect(after(.typed) == .pasted && model.caption == nil && model.spoken?.isEmpty == false)
+        #expect(after(.typed, polishFailed: true) == .polishFailed)
+        #expect(after(.unconfirmed, polishFailed: true) == .pasteUnconfirmed)
+        #expect(after(.copied) == .copied && model.spoken?.isEmpty == false)
+        #expect(after(.failed) == .deliveryFailed && model.spoken == model.caption?.text)
+        model.begin(.task)
+        model.handling()
+        model.delivered(.typed)
+        #expect(model.phase == .pasted, "Voice Assistant's typed text ends the same way")
     }
 
     @Test func anUnconfirmedPasteAsksForACheckWithoutRepeatingTheWords() {
@@ -341,10 +552,14 @@ struct DictationModelTests {
         model.finishing()
         #expect(model.caption == nil)
         model.show(.copied)
-        #expect(model.caption?.text(in: .chinese) == "已复制到剪贴板")
-        #expect(model.caption?.text(in: .english) == "Copied to clipboard")
+        #expect(model.caption?.text(in: .chinese) == "已复制")
+        #expect(model.caption?.text(in: .english) == "Copied")
+        #expect(model.spoken != model.caption?.text, "VoiceOver also says what to do next")
         model.show(.failed)
-        #expect(model.caption == nil, "An icon alone: nothing for the person to do")
+        #expect(model.caption?.text(in: .english) == "Transcription failed")
+        model.begin(.task)
+        model.show(.failed)
+        #expect(model.caption?.text(in: .english) == "Couldn't handle it")
         model.hide()
         #expect(model.caption == nil)
     }

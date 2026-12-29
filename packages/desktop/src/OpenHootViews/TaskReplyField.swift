@@ -5,7 +5,7 @@ import OpenHootPresentation
 import SwiftUI
 
 /// Where the person answers a task's question: typed, or spoken into the microphone in the same
-/// field. On the tasks page it stays under the scrolling conversation; a card holds a lower one.
+/// field. On the tasks page it stays under the scrolling text; a card holds a lower one.
 struct TaskReplyField: View {
     let task: TaskSnapshot
     let model: ActivityOverlayModel
@@ -20,8 +20,8 @@ struct TaskReplyField: View {
         Binding(get: { draft }, set: { model.setReplyDraft($0, for: question) })
     }
     private var voice: ReplyListening { model.listening(to: question) }
-    private var side: CGFloat { compact ? 30 : 36 }
-    private var inset: CGFloat { compact ? 6 : 9 }
+    private var side: CGFloat { compact ? 28 : 36 }
+    private static let inset: CGFloat = 6
 
     /// The words of a spoken answer take the place of typed ones.
     private var spoken: (text: String, tentative: String)? {
@@ -61,7 +61,7 @@ struct TaskReplyField: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
+        HStack(alignment: .bottom, spacing: compact ? 4 : 8) {
             HStack(spacing: 10) {
                 if microphoneOn, let meter { ReplyLevelBars(meter: meter) }
                 words
@@ -70,17 +70,18 @@ struct TaskReplyField: View {
             microphone
             send
         }
-        .padding(.leading, compact ? 14 : 18).padding(.trailing, inset).padding(.vertical, inset)
+        .padding(.leading, compact ? 14 : 18).padding(.trailing, Self.inset).padding(.vertical, Self.inset)
         .background(MainTheme.panel, in: shape)
-        .overlay(shape.strokeBorder(focused ? MainTheme.muted : MainTheme.strongLine))
+        .overlay(shape.strokeBorder(focused ? MainTheme.text : MainTheme.strongLine))
         .contentShape(shape)
         .onTapGesture { focused = true }
         // A microphone the island opened keeps listening there.
         .onDisappear { if question == model.voiceQuestion { model.stopListening(to: question) } }
     }
 
+    /// Round ends for one line; an answer of several lines keeps the same corners.
     private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: compact ? 14 : 18, style: .continuous)
+        RoundedRectangle(cornerRadius: side / 2 + Self.inset, style: .circular)
     }
 
     private var words: some View {
@@ -98,7 +99,7 @@ struct TaskReplyField: View {
                     .lineLimit(3).truncationMode(.head)
             }
         }
-        .font(.system(size: 14))
+        .font(.system(size: compact ? 14 : 15))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -108,15 +109,17 @@ struct TaskReplyField: View {
             if microphoneOn { model.stopListening(to: question) } else { model.listen(to: question) }
         } label: {
             Image(systemName: "mic").font(.system(size: compact ? 13 : 15, weight: .medium))
-                .foregroundStyle(microphoneOn ? MainTheme.accent : MainTheme.muted)
+                .foregroundStyle(MainTheme.text)
                 .frame(width: side, height: side)
-                .background(microphoneOn ? MainTheme.accentSoft : .clear, in: Circle())
+                .background(microphoneOn ? MainTheme.hover : .clear, in: Circle())
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .disabled(!model.canListen(to: question) || delivered || voice == .paused)
+        .buttonStyle(RoundButtonStyle())
+        .disabled(!hears).opacity(hears ? 1 : 0.35)
         .help(microphoneLabel).accessibilityLabel(microphoneLabel)
     }
+
+    private var hears: Bool { model.canListen(to: question) && !delivered && voice != .paused }
 
     private var microphoneLabel: String {
         microphoneOn
@@ -126,12 +129,12 @@ struct TaskReplyField: View {
     private var send: some View {
         Button(action: submit) {
             Image(systemName: "arrow.up").font(.system(size: compact ? 13 : 15, weight: .semibold))
-                .foregroundStyle(sendable ? MainTheme.panel : MainTheme.muted)
+                .foregroundStyle(MainTheme.panel)
                 .frame(width: side, height: side)
-                .background(sendable ? MainTheme.primaryButton : MainTheme.active, in: Circle())
+                .background(sendable ? MainTheme.text : MainTheme.strongLine, in: Circle())
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain).disabled(!sendable)
+        .buttonStyle(RoundButtonStyle()).disabled(!sendable)
         .help(L10n.text("发送", "Send")).accessibilityLabel(L10n.text("发送回答", "Send answer"))
     }
 
@@ -141,6 +144,14 @@ struct TaskReplyField: View {
         // The same words must not arrive a second time as a spoken reply.
         model.stopListening(to: question)
         model.reply(task, answer: answer)
+    }
+}
+
+/// The field's round buttons draw their own look while they can't be used; the plain style would
+/// fade them once more.
+private struct RoundButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 
@@ -155,7 +166,7 @@ private struct ReplyLevelBars: View {
             let level = reduceMotion ? 0.5 : min(1, CGFloat(meter.level).squareRoot() * 2)
             HStack(spacing: 3) {
                 ForEach(Self.shares.indices, id: \.self) { index in
-                    Capsule().fill(MainTheme.accent)
+                    Capsule().fill(MainTheme.text)
                         .frame(width: 3, height: 5 + 13 * level * Self.shares[index])
                 }
             }

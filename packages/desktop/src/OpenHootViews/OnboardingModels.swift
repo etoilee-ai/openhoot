@@ -47,9 +47,9 @@ struct OnboardingModelPicker: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text(L10n.text("离线语音输入", "Offline dictation")).font(.headline)
+                    Text(L10n.text("离线语音输入", "Offline dictation")).font(.system(size: 22, weight: .semibold))
                     Spacer()
-                    Button(L10n.text("完成", "Done")) { dismiss() }.buttonStyle(MainButtonStyle())
+                    Button(L10n.text("完成", "Done")) { dismiss() }.buttonStyle(PageButtonStyle())
                 }
                 if models.dictationSettingsToRecover == nil {
                     Text(
@@ -61,7 +61,7 @@ struct OnboardingModelPicker: View {
                 }
                 TranscriptionModelSettings(models: models, onboarding: true)
             }.padding(20)
-        }.frame(width: 620, height: 436)
+        }.frame(width: 620, height: 436).background(MainTheme.panel)
     }
 }
 

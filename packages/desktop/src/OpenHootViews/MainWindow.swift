@@ -9,22 +9,25 @@ import OpenHootPresentation
 import SwiftUI
 
 package enum MainSection: String, CaseIterable, Identifiable {
-    case home, records, tasks, settings
+    /// In the order of the top bar.
+    case home, insights, records, tasks, dictionary, settings
 
     package var id: Self { self }
     package var title: String {
         switch self {
         case .home: L10n.text("首页", "Home")
+        case .insights: L10n.text("统计", "Insights")
         case .records: L10n.text("语音记录", "History")
         case .tasks: L10n.text("任务", "Tasks")
+        case .dictionary: L10n.text("词典", "Dictionary")
         case .settings: L10n.text("设置", "Settings")
         }
     }
 }
 
-/// Settings, and the AI models rows that unfold in place on it.
+/// Settings and local model selection.
 package enum SettingsPage {
-    case main, subscription, transcription, intentDetection, taskExecution, updates
+    case main, subscription, transcription, intentDetection, taskExecution
 
     @MainActor package static func microphoneRecoveryAction(
         for reason: AudioInputError?, show: @escaping @MainActor (SettingsPage) -> Void
@@ -32,9 +35,19 @@ package enum SettingsPage {
         guard reason == .silent else { return nil }
         return .init(label: AppText("麦克风设置", "Microphone Settings")) { show(.main) }
     }
+
+    var title: String {
+        switch self {
+        case .main: L10n.text("设置", "Settings")
+        case .transcription: TranscriptionModelSettings.title
+        case .subscription: SubscriptionSettingsView.title
+        case .intentDetection: IntentModelSettingsView.title
+        case .taskExecution: TaskModelSettingsView.title
+        }
+    }
 }
 
-/// The task the tasks page shows in full.
+/// What the tasks page shows beside its list.
 package enum TaskFocus: Hashable, Sendable {
     case task(String)
 }
@@ -43,25 +56,25 @@ package enum TaskFocus: Hashable, Sendable {
 @MainActor @Observable
 package final class MainWindowState {
     /// The window opens on Home, where capture starts (owner 2026-12-02).
-    package var selection: MainSection = .home {
-        didSet {
-            if selection != .settings { revealSettings = nil }
-        }
-    }
-    /// The AI models rows unfolded on Settings.
-    var openSettings: Set<SettingsPage> = []
-    /// The row a notice or a menu asked for; cleared once it is in view.
-    var revealSettings: SettingsPage?
+    package var selection: MainSection = .home
+    package var settingsPage = SettingsPage.main
+    var revealUpdates = false
     /// The first-run steps replace the window's content until they are finished.
     package var onboarding = false
     package var visible = false
-    /// While capturing, the transcript reads as a page that stays where it is scrolled, instead of
-    /// following the newest words. Each capture starts by following.
+    /// While capturing, the transcript reads as the page instead of in the fixed-height listening
+    /// block. Each capture starts in the block.
     package var liveTranscriptOpen = false
     /// Restore the last open task when possible. Otherwise use `TaskList.focus`.
     package var taskFocus: TaskFocus?
-    /// The record chosen in History; without it, the newest shows.
-    package var historyFocus: String?
+    /// An entry another page asks History to open.
+    package var recordFocus: String?
+    /// The entry the person chose in History, also after a look at another page. Without a choice
+    /// the newest one is open.
+    var recordChosen: String?
+    /// The last 7 or 30 days, on Home and Insights. A window that opens again starts at 7.
+    package var usageDays = MainWindowState.usageDays[0]
+    package static let usageDays = [7, 30]
     package var expandedTasks: Set<String> = []
     package var expandedSteps: Set<String> = []
     /// The sentence a "view in record" link last revealed; cleared after it has been shown.
@@ -84,20 +97,16 @@ package final class MainWindowState {
         setupCompletionPending = false
     }
 
-    func showSettings(_ page: SettingsPage) {
-        selection = .settings
-        switch page {
-        case .main: openSettings = []
-        case .updates: break
-        default: openSettings.insert(page)
-        }
-        revealSettings = page
-    }
-
     package func reveal(_ source: SentenceRef) {
         selection = .home
         liveTranscriptOpen = true
         highlightedSource = source
+    }
+
+    /// A page from the top bar. Settings opens on its main page, also from one of its own pages.
+    package func open(_ section: MainSection) {
+        selection = section
+        if section == .settings { settingsPage = .main }
     }
 
     /// Opens a task on the tasks page, as History's "View task" does.
@@ -105,12 +114,19 @@ package final class MainWindowState {
         selection = .tasks
         taskFocus = .task(id)
     }
+
+    /// Opens an entry in History, as the latest dictations on Home do.
+    package func revealRecord(_ id: String) {
+        selection = .records
+        recordFocus = id
+    }
 }
 
 /// Pure screen geometry, also exercised with synthetic multi-display arrangements in offline tests.
 package enum MainWindowPlacement {
-    /// Below this the navigation bar and the shortcut cards no longer fit.
-    package static let minimum = CGSize(width: 800, height: 560)
+    /// Below this the page names and the text beside a list no longer fit.
+    package static let minimum = CGSize(width: 880, height: 600)
+    package static let standard = CGSize(width: 1040, height: 800)
 
     package static func allowed(_ size: CGSize) -> CGSize {
         CGSize(width: max(size.width, minimum.width), height: max(size.height, minimum.height))
@@ -232,8 +248,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     private let intentModels: IntentModels
     private let agents = InstalledAgents()
     private let speechModels: TranscriptionModels
-    private let openHootInputTally: OpenHootInputTally
-    private let openHootInputHistory: OpenHootInputHistory
+    private let records: DictationStores
     private let usageSharing: UsageSharing
     private let updates: AppUpdates
     private let launchAtLogin: LaunchAtLoginModel
@@ -248,7 +263,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         model: ActivityOverlayModel, meter: LevelMeter, hotkey: HotkeyMonitor, port: Int,
         recordActions: RecordActions,
         speechModels: TranscriptionModels, intentModels: IntentModels,
-        openHootInputTally: OpenHootInputTally, openHootInputHistory: OpenHootInputHistory,
+        records: DictationStores,
         usageSharing: UsageSharing, updates: AppUpdates, launchAtLogin: LaunchAtLoginModel,
         toggleCapture: @escaping () -> Void, openDebug: @escaping () -> Void,
         send: @escaping (AppMessage) -> Void, resolvePort: (() -> Int?)? = nil
@@ -259,8 +274,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         self.recordActions = recordActions
         self.speechModels = speechModels
         self.intentModels = intentModels
-        self.openHootInputTally = openHootInputTally
-        self.openHootInputHistory = openHootInputHistory
+        self.records = records
         self.usageSharing = usageSharing
         self.updates = updates
         self.launchAtLogin = launchAtLogin
@@ -290,7 +304,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         // Activation is asynchronous; only requested reveals override other apps' ordering.
         if forceFront { window.orderFrontRegardless() }
-        // With keyboard navigation enabled, AppKit focuses the first navigation button on open.
+        // With keyboard navigation enabled, AppKit focuses the first page name on open.
         if opening { window.makeFirstResponder(nil) }
         state.visible = true
     }
@@ -309,11 +323,13 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     package func showUpdates() {
-        showSettings(.updates)
+        state.revealUpdates = true
+        showSettings(.main)
     }
 
     package func showSettings(_ page: SettingsPage) {
-        state.showSettings(page)
+        state.selection = .settings
+        state.settingsPage = page
         show()
     }
 
@@ -373,6 +389,8 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         workspaceReady = nil
     }
     package func windowWillClose(_ notification: Notification) {
+        // The window opens again on the latest numbers.
+        state.usageDays = MainWindowState.usageDays[0]
         windowHidden()
         details.markStale()
     }
@@ -425,7 +443,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
 
     private func makeWindow(on screen: NSScreen) -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720),
+            contentRect: NSRect(origin: .zero, size: MainWindowPlacement.standard),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.title = "OpenHoot"
@@ -448,8 +466,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
                 openDebug: openDebug, onboarding: onboardingFlow, permissions: permissions,
                 send: send,
                 finishOnboarding: { [weak self] in self?.finishOnboarding() },
-                openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
-                launchAtLogin: launchAtLogin
+                records: records, launchAtLogin: launchAtLogin
             ).environment(usageSharing).environment(updates))
         host.sizingOptions = []
         window.contentView = host

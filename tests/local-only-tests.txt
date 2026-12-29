@@ -5,6 +5,8 @@
 # faster or add its identifier here. One `Target.Suite/test` identifier per line, sorted
 # (LC_ALL=C sort); swift-testing identifiers keep their parentheses.
 # Catalog-sized checksum verification and first-time model picker layout can exceed 1 s on CI.
+OpenHootAppTests.DictationBarLayoutTests/hiddenBarsAreNotDrawn()
+OpenHootAppTests.DictationBarLayoutTests/theShapeChangesAroundItsLowerMiddle()
 OpenHootAppTests.DictationSelectionTests/testRelaunchChecksTheUncachedFallbackBeforeReportingReadiness
 OpenHootAppTests.DictationSelectionTests/testRestoreReusesAVerifiedFallbackWhenTheRecommendationIsCorrupt
 OpenHootAppTests.DictationSelectionTests/testVerifiedSpeechIsReadyBeforeOptionalPolishAndChangedWeightsLoseReadiness

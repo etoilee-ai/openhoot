@@ -1,32 +1,25 @@
+import AppKit
 import OpenHootDesktop
 import SwiftUI
 
-/// Where the capture particles are drawn, reported by the views that own those places.
-package enum CaptureParticlePlace: Hashable, Sendable { case stage, slot }
-
-package struct CaptureParticleAnchors: PreferenceKey {
-    package static var defaultValue: [CaptureParticlePlace: Anchor<CGRect>] { [:] }
-    package static func reduce(
-        value: inout [CaptureParticlePlace: Anchor<CGRect>],
-        nextValue: () -> [CaptureParticlePlace: Anchor<CGRect>]
-    ) {
-        value.merge(nextValue()) { _, new in new }
-    }
-}
-
-/// One instant of the particles: a field (`gather` 0), a sphere in the stage (`gather` 1), or a
-/// small sphere in the slot (`dock` 1).
+/// One instant of the particles: a calm wave (`gather` 0), a sphere in the stage (`gather` 1), or a
+/// small sphere in the round slot beside the title (`dock` 1).
 package struct CaptureParticleFrame: Sendable {
     package var gather = 0.0
     package var dock = 0.0
     package var volume = 0.0
-    /// Milliseconds; fixed at zero when motion is reduced.
-    package var time = 0.0
+    /// Milliseconds; one chosen instant when motion is reduced.
+    package var time = CaptureParticleFrame.stillTime
     /// Radians, summed frame by frame: `time` is so large that a turning speed which changes during
     /// the move must never multiply it, or every frame lands on an unrelated angle.
     package var rotation = 0.0
-    package var stage = CGRect.zero
-    package var slot: CGRect?
+    package var stage = CGSize.zero
+    package var slot = CaptureParticles.slot
+    /// The words on the wave, which its dots step back for.
+    package var caption: CGRect?
+
+    /// The wave rises over the middle and leaves the title's corner quiet.
+    package static let stillTime = 52_000.0
 }
 
 /// Smooths the capture state into a frame. Kept by the view between display frames.
@@ -37,13 +30,10 @@ final class CaptureParticleMotion {
     private var dockVelocity = 0.0
 
     func advance(
-        to date: Date, gathered: Bool, compact: Bool, level: Double, still: Bool, stage: CGRect,
-        slot: CGRect?
+        to date: Date, gathered: Bool, compact: Bool, level: Double, still: Bool, stage: CGSize, caption: CGRect?
     ) -> CaptureParticleFrame {
         let gather = gathered ? 1.0 : 0
-        let dock = compact && slot != nil ? 1.0 : 0
-        // The title row leaves before the sphere has grown back; keep the place it grows from.
-        let slot = slot ?? (frame.dock > 0.001 ? frame.slot : nil)
+        let dock = compact ? 1.0 : 0
         let volume = gathered ? sqrt(min(1, max(0, level))) : 0
         if still || last == nil {
             frame.gather = gather
@@ -67,58 +57,63 @@ final class CaptureParticleMotion {
             frame.volume += (volume - frame.volume) * (1 - pow(0.88, frames))
         }
         last = date
-        frame.time = still ? 0 : date.timeIntervalSinceReferenceDate * 1000
+        frame.time = still ? CaptureParticleFrame.stillTime : date.timeIntervalSinceReferenceDate * 1000
         frame.stage = stage
-        frame.slot = slot
+        frame.caption = caption
         return frame
     }
 }
 
-/// The approved "capture to conversation" particles: a slow field before capture, a sphere that
-/// swells with the microphone while listening, and a small sphere beside the title once there is
-/// a transcript. Decorative only; the state it shows is always written next to it.
+/// The approved "capture to conversation" particles, filling the capture stage: a slow wave before
+/// capture, a sphere that swells with the microphone while listening, and a small sphere beside the
+/// title once there is a transcript. Decorative only; the state it shows is always written next to it.
 package struct CaptureParticles: View {
+    /// The round place beside the title of a capture with words, from the stage's top left corner.
+    nonisolated package static let slot = CGRect(x: 22, y: 16, width: 56, height: 56)
+
     package let gathered: Bool
     package let compact: Bool
     package let meter: LevelMeter?
     package let active: Bool
-    package let stage: CGRect
-    package let slot: CGRect?
+    package let caption: CGRect?
 
     @ReduceMotion private var reduceMotion
     @State private var motion = CaptureParticleMotion()
     /// Between two forms, drawn at the full 60 frames a second; 30 are enough otherwise.
     @State private var moving = false
+    /// Other windows hide all of this one, or it is on another Space.
+    @State private var covered = false
 
-    package init(
-        gathered: Bool, compact: Bool, meter: LevelMeter?, active: Bool, stage: CGRect, slot: CGRect?
-    ) {
+    package init(gathered: Bool, compact: Bool, meter: LevelMeter?, active: Bool, caption: CGRect?) {
         self.gathered = gathered
         self.compact = compact
         self.meter = meter
         self.active = active
-        self.stage = stage
-        self.slot = slot
+        self.caption = caption
     }
 
-    /// The glow fades out before the stage's edges.
-    static func stageGlow(height: CGFloat) -> some View {
-        EllipticalGradient(
-            colors: [MainTheme.brandDeep.opacity(0.26), MainTheme.brandDeep.opacity(0)])
-            .frame(width: height * 2.8, height: height)
+    /// Light behind the particles, centred 100 below the stage's top edge at every height.
+    static var stageGlow: some View {
+        EllipticalGradient(colors: [MainTheme.brandDeep.opacity(0.34), MainTheme.brandDeep.opacity(0)])
+            .frame(width: 640, height: 320).offset(y: -60)
     }
 
     package var body: some View {
-        // Paused while the window is hidden, and with Reduce Motion, where one still frame is drawn.
-        TimelineView(.animation(minimumInterval: moving ? 1.0 / 60 : 1.0 / 30, paused: !active || reduceMotion)) {
-            context in
-            let frame = motion.advance(
-                to: context.date, gathered: gathered, compact: compact,
-                level: Double(meter?.level ?? 0), still: reduceMotion, stage: stage, slot: slot)
-            Canvas(rendersAsynchronously: true) { graphics, _ in
-                CaptureParticleRenderer.draw(frame, in: &graphics)
+        GeometryReader { stage in
+            // Paused while nobody can see it, and with Reduce Motion, where one still frame is drawn.
+            TimelineView(
+                .animation(
+                    minimumInterval: moving ? 1.0 / 60 : 1.0 / 30, paused: !active || covered || reduceMotion)
+            ) { context in
+                let frame = motion.advance(
+                    to: context.date, gathered: gathered, compact: compact,
+                    level: Double(meter?.level ?? 0), still: reduceMotion, stage: stage.size, caption: caption)
+                Canvas(rendersAsynchronously: true) { graphics, _ in
+                    CaptureParticleRenderer.draw(frame, in: &graphics)
+                }
             }
         }
+        .background { WindowSight { covered = !$0 } }
         .allowsHitTesting(false).accessibilityHidden(true)
         .task(id: [gathered, compact]) {
             moving = true
@@ -126,6 +121,30 @@ package struct CaptureParticles: View {
             if !Task.isCancelled { moving = false }
         }
     }
+}
+
+/// Says when any of the window comes into sight, and when none of it is left to see.
+struct WindowSight: NSViewRepresentable {
+    let changed: (Bool) -> Void
+
+    final class Marker: NSView {
+        var changed: (Bool) -> Void = { _ in }
+
+        override func viewWillMove(toWindow next: NSWindow?) {
+            super.viewWillMove(toWindow: next)
+            let name = NSWindow.didChangeOcclusionStateNotification
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            guard let next else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(look), name: name, object: next)
+        }
+
+        @objc private func look() {
+            if let window { changed(window.occlusionState.contains(.visible)) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ marker: Marker, context: Context) { marker.changed = changed }
 }
 
 package enum CaptureParticleRenderer {
@@ -209,28 +228,22 @@ package enum CaptureParticleRenderer {
     }
 
     package static func draw(_ frame: CaptureParticleFrame, in graphics: inout GraphicsContext) {
-        let hx = Double(frame.stage.minX)
-        let hy = Double(frame.stage.minY)
-        let hw = Double(frame.stage.width)
-        let hh = Double(frame.stage.height)
-        guard hw > 0, hh > 0 else { return }
+        let width = Double(frame.stage.width)
+        let height = Double(frame.stage.height)
+        guard width > 0, height > 0 else { return }
         let time = frame.time
         let volume = frame.volume
         let gather = frame.gather
-        let k = frame.slot == nil ? 0 : min(1, max(0, frame.dock))
-        let dockRadius = Double(frame.slot?.width ?? 0) / 2
-        let startX = hx + hw / 2
-        let startY = hy + hh * 0.44
-        var centerX = startX
-        var centerY = startY
-        if let slot = frame.slot {
-            centerX += (Double(slot.midX) - startX) * k
-            // The sphere leaves along an arc that rises before it settles.
-            centerY += (Double(slot.midY) - startY) * k - sin(.pi * k) * 14
-        }
+        let k = min(1, max(0, frame.dock))
+        let dockRadius = Double(frame.slot.width) / 2
+        let startX = width / 2
+        let startY = height * 0.47
+        let centerX = startX + (Double(frame.slot.midX) - startX) * k
+        // The sphere leaves along an arc that rises before it settles.
+        let centerY = startY + (Double(frame.slot.midY) - startY) * k - sin(.pi * k) * 14
         // Shrinks by an even ratio, so the change of size reads as steady.
         let radius =
-            pow(hh * (0.24 + 0.06 * volume), 1 - k) * pow(max(1, dockRadius * (0.74 + 0.08 * volume)), k)
+            pow(height * (0.3 + 0.06 * volume), 1 - k) * pow(max(1, dockRadius * (0.74 + 0.08 * volume)), k)
         let rotation = frame.rotation
         let turnX = cos(rotation)
         let turnZ = sin(rotation)
@@ -242,8 +255,8 @@ package enum CaptureParticleRenderer {
         for seed in particles {
             let wave =
                 sin(seed.waveX + time * 0.0008) * cos(seed.waveZ - time * 0.0006)
-            let fieldX = startX + seed.fieldOffset * hw
-            let fieldY = hy + hh * seed.baseline - wave * 20 * seed.perspective
+            let fieldX = startX + seed.fieldOffset * width
+            let fieldY = height * seed.baseline - wave * 20 * seed.perspective
             let theta = seed.angle + rotation
             var place = seed.place + (seed.dockPlace - seed.place) * settle
             place /= max(0.001, sqrt(dot(place, place)))
@@ -264,14 +277,14 @@ package enum CaptureParticleRenderer {
                 * 0.5
             let outside =
                 k < 0.01
-                ? px < hx || px > hx + hw || py < hy || py > hy + hh
-                : e < 0.02 && (fieldX < hx || fieldX > hx + hw || fieldY > hy + hh)
+                ? px < 0 || px > width || py < 0 || py > height
+                : e < 0.02 && (fieldX < 0 || fieldX > width || fieldY > height)
             if outside { continue }
 
             let stays = seed.stays
             let keep = stays ? 1 : others
             // The field thins out toward the bottom, where the stage's title is written.
-            let below = (fieldY - (hy + hh * 0.56)) / (hh * 0.44)
+            let below = (fieldY - height * 0.56) / (height * 0.44)
             var floorFade = 1.0
             if below > 0 {
                 floorFade =
@@ -283,8 +296,12 @@ package enum CaptureParticleRenderer {
             let large = (0.18 + depth * 0.78) * (0.65 + 0.45 * volume)
             let small = ease((depth - 0.3) / 0.55) * (0.88 + 0.12 * volume)
             let orb = seed.sphereMember ? (large + (small - large) * k) * e : 0
-            let alpha = min(1, (field + orb) * keep)
+            var alpha = min(1, (field + orb) * keep)
             if alpha <= 0.02 { continue }
+            if e < 0.5, let caption = frame.caption, px < caption.maxX, py > caption.minY - 3 {
+                if alpha < 0.1 { continue }
+                alpha *= 0.3
+            }
             let size =
                 ((0.98 + seed.perspective * 1.04) * (1 - e) + (0.8 + depth * 1.8 + volume * 0.8) * e)
                 * (1 - 0.18 * k) * (0.4 + 0.6 * keep)

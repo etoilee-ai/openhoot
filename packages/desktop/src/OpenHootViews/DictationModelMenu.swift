@@ -155,33 +155,34 @@ struct ModelInstallationProgress: View {
         if let id = models.busyID, let model = catalog.first(where: { $0.id == id }) {
             HStack(spacing: 10) {
                 let stage = model.polish == nil ? L10n.text("语音识别", "Speech") : L10n.text("润色", "Polish")
-                Text(showDetails ? model.variantName : stage).font(.caption).lineLimit(2)
+                Text(showDetails ? model.variantName : stage).lineLimit(2)
                 if let bytes = models.received, bytes < model.bytes {
                     ProgressView(value: Double(bytes), total: Double(model.bytes))
-                    Text(TranscriptionModelSettings.size(bytes)).font(.caption).monospacedDigit()
+                    Text(TranscriptionModelSettings.size(bytes)).monospacedDigit()
                 } else {
                     Spacer()
                     ProgressView().controlSize(.small)
                     Text(
                         models.isDiscardingDownload
-                            ? L10n.text("正在清理…", "Discarding…") : L10n.text("正在校验…", "Verifying…")
-                    ).font(.caption)
+                            ? L10n.text("正在清理…", "Discarding…") : L10n.text("正在校验…", "Verifying…"))
                 }
                 if !models.isDiscardingDownload {
-                    Button(L10n.text("取消", "Cancel")) { models.cancel() }.buttonStyle(MainButtonStyle())
+                    Button(L10n.text("取消", "Cancel")) { models.cancel() }.buttonStyle(PageButtonStyle(small: true))
                 }
-            }.foregroundStyle(MainTheme.muted).padding(.horizontal, 20).padding(.bottom, 12)
+            }
+            .font(.system(size: 13)).foregroundStyle(MainTheme.muted).tint(MainTheme.text).padding(.bottom, 14)
         }
         let paused = catalog.filter { models.partialDownloadIDs.contains($0.id) && $0.id != models.busyID }
         if !paused.isEmpty && !showDetails {
             Text(L10n.text("在「高级…」中管理未完成的下载", "Manage incomplete downloads in Advanced."))
-                .font(.caption).foregroundStyle(MainTheme.muted).padding(.bottom, 12)
+                .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 14)
         } else if !paused.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(L10n.text("未完成的安装", "Incomplete installations")).font(.caption)
+                Text(L10n.text("未完成的安装", "Incomplete installations"))
                 ForEach(paused) { model in
                     HStack(spacing: 10) {
-                        Text(model.variantName).font(.caption).lineLimit(2)
+                        Text(model.variantName).lineLimit(2)
                         Spacer()
                         if model.isDownloadable {
                             Button(L10n.text("继续下载并使用", "Resume & use")) { models.install(model, use: true) }
@@ -199,11 +200,11 @@ struct ModelInstallationProgress: View {
                             )
                             .accessibilityIdentifier("model.discardPartial.\(model.id)")
                     }
-                    .buttonStyle(MainButtonStyle())
+                    .buttonStyle(PageButtonStyle(small: true))
                     .disabled(models.busyID != nil)
                 }
             }
-            .foregroundStyle(MainTheme.muted).padding(.horizontal, 20).padding(.bottom, 12)
+            .font(.system(size: 13)).foregroundStyle(MainTheme.muted).padding(.bottom, 14)
             .alert(
                 L10n.text("丢弃未完成的安装？", "Discard partial installation?"),
                 isPresented: Binding(

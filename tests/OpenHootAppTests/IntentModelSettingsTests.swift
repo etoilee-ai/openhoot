@@ -323,6 +323,7 @@ final class IntentModelSettingsTests: XCTestCase {
             }, send: { commands.append($0) })
         let host = NSHostingView(
             rootView: VStack(alignment: .leading, spacing: 12) {
+                SettingsBreadcrumb(title: TaskModelSettingsView.title) {}
                 page
             }.padding(12).frame(width: 534).fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(MainTheme.text).background(MainTheme.side)
@@ -470,22 +471,22 @@ final class IntentModelSettingsTests: XCTestCase {
         XCTAssertNotNil(accessibilityNode("taskModel.restore", in: host))
     }
 
-    func testModelControlsFitAtMinimumWidthInBothLanguages() {
+    func testModelControlsFitAtMinimumWidthInBothLanguages() async {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
-        let previous = UserDefaults.standard.string(forKey: AppPreferences.languageKey)
-        defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
         let models = IntentModels(home: home)
         for language in AppLanguage.allCases {
-            UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
-            for source in IntentModels.Source.allCases {
-                models.select(source)
-                let page = VStack(alignment: .leading, spacing: 12) {
-                    IntentModelSettingsView(models: models)
-                }.padding(12).frame(width: 534).fixedSize(horizontal: false, vertical: true)
-                let host = NSHostingView(rootView: page)
-                XCTAssertLessThanOrEqual(host.fittingSize.width, 536)
-                XCTAssertGreaterThan(host.fittingSize.height, 300)
+            await withInterface(in: language) {
+                for source in IntentModels.Source.allCases {
+                    models.select(source)
+                    let page = VStack(alignment: .leading, spacing: 12) {
+                        SettingsBreadcrumb(title: IntentModelSettingsView.title) {}
+                        IntentModelSettingsView(models: models)
+                    }.padding(12).frame(width: 534).fixedSize(horizontal: false, vertical: true)
+                    let host = NSHostingView(rootView: page)
+                    XCTAssertLessThanOrEqual(host.fittingSize.width, 536)
+                    XCTAssertGreaterThan(host.fittingSize.height, 300)
+                }
             }
         }
     }

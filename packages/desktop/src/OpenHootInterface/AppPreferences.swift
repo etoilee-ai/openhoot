@@ -5,6 +5,28 @@ package enum AppPreferences {
     package static let dictationSystemAudioKey = "openhoot.dictationSystemAudio"
     package static let microphoneKey = "openhoot.microphoneUID"
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
+    package static let speakingDisplayKey = "openhoot.speakingDisplay"
+    package static let keepRecordingsKey = "openhoot.keepRecordings"
+
+    /// What shows while someone dictates. A choice made with the earlier live text switch stays.
+    package enum SpeakingDisplay: String, CaseIterable, Sendable {
+        case voice, bottom, cursor
+    }
+
+    package static func speakingDisplay(in defaults: UserDefaults = .standard) -> SpeakingDisplay {
+        defaults.string(forKey: speakingDisplayKey).flatMap(SpeakingDisplay.init)
+            ?? (defaults.bool(forKey: capsuleLiveTextKey) ? .bottom : .voice)
+    }
+
+    package static func setSpeakingDisplay(_ display: SpeakingDisplay, in defaults: UserDefaults = .standard) {
+        defaults.set(display.rawValue, forKey: speakingDisplayKey)
+    }
+
+    /// Off until the person switches it on in Settings.
+    package static func keepsRecordings(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: keepRecordingsKey)
+    }
+
     /// Preferences are independent of the current Codex connection.
     package static let astraDictationReviewKey = "openhoot.astraDictationReview"
     private static let proofreadingDefaultsAppliedKey = "openhoot.proofreadingDefaultsApplied"

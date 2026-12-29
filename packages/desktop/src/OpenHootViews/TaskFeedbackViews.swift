@@ -25,9 +25,9 @@ package enum TaskFeedbackText {
     }
 }
 
-/// "Useful" / "Not useful" beside a completed result's actions in the main window, as icons whose
-/// words are their tooltips. "Not useful" offers an optional reason; either way one choice is
-/// sent, and the latest one is shown (a filled icon, and the reason in the tooltip).
+/// "Useful" / "Not useful" beside a completed result's actions in the main window, as words: the
+/// chosen one is ink and bold. "Not useful" offers an optional reason; either way one choice is
+/// sent, and the latest one is shown.
 package struct TaskFeedbackControl: View {
     package let feedback: TaskFeedbackChoice?
     package let enabled: Bool
@@ -42,39 +42,31 @@ package struct TaskFeedbackControl: View {
     }
 
     package var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 16) {
+            let useful = feedback?.rating == .useful
             Button {
                 send(TaskFeedbackChoice(rating: .useful))
             } label: {
-                Label(
-                    TaskFeedbackText.useful,
-                    systemImage: feedback?.rating == .useful ? "hand.thumbsup.fill" : "hand.thumbsup"
-                )
-                .labelStyle(.iconOnly)
+                StableWord(title: TaskFeedbackText.useful, selected: useful)
             }
-            .buttonStyle(MainButtonStyle())
-            .help(TaskFeedbackText.useful)
+            .buttonStyle(PlainWordStyle(color: useful ? MainTheme.text : MainTheme.muted))
+            .accessibilityAddTraits(useful ? .isSelected : [])
+            let notUseful = feedback?.rating == .notUseful ? feedback : nil
             Menu {
                 TaskFeedbackReasons(send: send)
             } label: {
-                Label(
-                    notUsefulText,
-                    systemImage: feedback?.rating == .notUseful
-                        ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                )
-                .labelStyle(.iconOnly)
+                StableWord(
+                    title: notUseful.map(TaskFeedbackText.choice) ?? TaskFeedbackText.notUseful,
+                    selected: notUseful != nil)
             }
-            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(MainButtonStyle()).fixedSize()
-            .help(notUsefulText)
+            .menuStyle(.button).menuIndicator(.hidden)
+            .buttonStyle(PlainWordStyle(color: notUseful == nil ? MainTheme.muted : MainTheme.text))
+            .fixedSize()
+            .accessibilityAddTraits(notUseful == nil ? [] : .isSelected)
         }
         .disabled(!enabled)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("结果反馈", "Result feedback"))
-    }
-
-    /// "Not useful", or the saved choice with its reason.
-    private var notUsefulText: String {
-        feedback?.rating == .notUseful ? TaskFeedbackText.choice(feedback!) : TaskFeedbackText.notUseful
     }
 }
 

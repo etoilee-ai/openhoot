@@ -51,7 +51,7 @@ struct ActivityOverlayDetailTests {
             || node.accessibilityRole?() == .menuButton,
             let frame = node.accessibilityFrame?()
         {
-            return [(node.accessibilityLabel?() ?? node.accessibilityTitle?() ?? "", frame)]
+            return [(accessibilityName(node) ?? "", frame)]
         }
         return (node.accessibilityChildren?() ?? []).flatMap { buttons(in: $0 as AnyObject) }
     }

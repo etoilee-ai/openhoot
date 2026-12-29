@@ -115,11 +115,10 @@ final class ProofreadingSettingsTests: XCTestCase {
     }
 
     func testSingleProofreadingSwitch() async throws {
-        let previous = UserDefaults.standard.string(forKey: AppPreferences.languageKey)
-        defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
         for language in [AppLanguage.chinese, .english] {
-            UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
-            try await checkSwitch(connected: true, preview: "proofreading-\(language.rawValue)")
+            try await withInterface(in: language) {
+                try await checkSwitch(connected: true, preview: "proofreading-\(language.rawValue)")
+            }
         }
     }
 

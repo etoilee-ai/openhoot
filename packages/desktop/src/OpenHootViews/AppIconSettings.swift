@@ -2,7 +2,7 @@ import OpenHootDesktop
 import OpenHootInterface
 import SwiftUI
 
-/// Chooses the icon the Dock and the main window show: the tile's color, then one icon of five.
+/// Chooses the icon the Dock and the top bar show: the tile's color, then one icon of five.
 struct AppIconSettings: View {
     @AppStorage(AppPreferences.appIconKey) private var saved: String?
     /// The tile shown while the default icon, which has none, is chosen.
@@ -17,23 +17,24 @@ struct AppIconSettings: View {
                 L10n.text("底色", "Background"),
                 description: L10n.text("默认图标只有深色", "The default icon is always dark")
             ) {
-                MainSegmentedControl(
+                WordTabs(
+                    L10n.text("底色", "Background"),
                     options: [
                         (.light, L10n.text("浅色", "Light")), (.dark, L10n.text("深色", "Dark")),
                     ],
                     selection: tile
                 ) { choose(choice.style, tile: $0) }
             }
-            SettingsDivider()
-            HStack(spacing: 0) {
+            HStack(spacing: 8) {
                 ForEach(AppIconChoice.Style.allCases, id: \.self) { style in
                     AppIconButton(choice: AppIconChoice(style, tile: tile), selected: style == choice.style) {
                         choose(style, tile: tile)
                     }
-                    .frame(maxWidth: .infinity)
                 }
             }
-            .padding(.top, 24).padding(.bottom, 20)
+            // The tiles line up with the row's words; the ring around the chosen one reaches outside.
+            .padding(.leading, -AppIconButton.inset).padding(.top, -2).padding(.bottom, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -47,7 +48,8 @@ struct AppIconSettings: View {
 
 struct AppIconButton: View {
     /// The tile as drawn. The artwork adds the standard margin of a Mac icon around it for its shadow.
-    static let tile: CGFloat = 76
+    static let tile: CGFloat = 78
+    static let inset: CGFloat = 10
     private static let artwork = tile * 1024 / 824
     let choice: AppIconChoice
     let selected: Bool
@@ -66,41 +68,31 @@ struct AppIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 12) {
-                Group {
-                    if let image = AppIcons.image(for: choice) {
-                        Image(nsImage: image).resizable().interpolation(.high)
-                            .frame(width: Self.artwork, height: Self.artwork)
-                    }
+            Group {
+                if let image = AppIcons.image(for: choice) {
+                    Image(nsImage: image).resizable().interpolation(.high)
+                        .frame(width: Self.artwork, height: Self.artwork)
                 }
-                .frame(width: Self.tile, height: Self.tile)
-                // A white tile would otherwise lose its top edge on the white card.
-                .overlay {
-                    if choice.style != .original && choice.tile == .light {
-                        RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(MainTheme.line)
-                    }
-                }
-                .padding(7)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 25, style: .continuous)
-                        .strokeBorder(
-                            selected ? MainTheme.text : hovering ? MainTheme.strongLine : .clear, lineWidth: 2)
-                }
-                Text(Self.title(choice.style))
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? MainTheme.text : MainTheme.muted)
+            }
+            .frame(width: Self.tile, height: Self.tile)
+            .padding(Self.inset)
+            .overlay {
+                RoundedRectangle(cornerRadius: 20)
+                    .strokeBorder(selected ? MainTheme.text : hovering ? MainTheme.strongLine : .clear, lineWidth: 2)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .help(Self.title(choice.style)).accessibilityLabel(Self.title(choice.style))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("app-icon.\(choice.style.rawValue)")
     }
 }
 
-/// The owl in the navigation bar: the chosen icon's, without its tile or the Preview badge.
+/// The owl at the top of the window: the chosen icon's, without its tile or the Preview badge.
 struct BrandMark: View {
+    var size: CGFloat = 28
     @AppStorage(AppPreferences.appIconKey) private var saved: String?
     private static let original: NSImage =
         DesktopRuntime.brandMarkURL.flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage
@@ -108,6 +100,6 @@ struct BrandMark: View {
     var body: some View {
         Image(nsImage: AppIcons.mark(for: AppIconChoice(saved: saved)) ?? Self.original)
             .resizable().interpolation(.high).scaledToFit()
-            .frame(width: 26, height: 26).accessibilityHidden(true)
+            .frame(width: size, height: size).accessibilityHidden(true)
     }
 }

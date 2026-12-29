@@ -91,6 +91,8 @@ package final class ActivityOverlayModel {
     /// The line under the notch for `presence`: only Computer Use at work has one.
     package var presenceLine: String? { computerUse?.line() }
     package internal(set) var capturing = false
+    /// The App itself is listening, for dictation too.
+    package var microphoneOn = false
     /// Home and its action must agree even when another connection owns the audio.
     package enum CaptureControl { case start, stopLocal, stopAttached, stopping }
     var captureStopPending = false

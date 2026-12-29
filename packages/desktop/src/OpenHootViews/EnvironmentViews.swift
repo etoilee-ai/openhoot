@@ -60,8 +60,6 @@ package struct PermissionsSection: View {
     /// The rows shown, in this order.
     package let kinds: [PermissionKind]
 
-    @Environment(\.settingsPlain) private var plain
-
     package static let all = PermissionKind.allCases
 
     package init(
@@ -75,21 +73,13 @@ package struct PermissionsSection: View {
     }
 
     package var body: some View {
-        Group {
-            if plain { rows } else { rows.mainCard() }
-        }
-        .modifier(PermissionRefresh(permissions: permissions, kinds: resting ? [] : kinds))
-    }
-
-    private var rows: some View {
         VStack(spacing: 0) {
             ForEach(kinds) { kind in
-                if kind != kinds.first {
-                    if plain { SettingsDivider() } else { Divider().padding(.leading, 72) }
-                }
+                if kind != kinds.first { SettingsDivider() }
                 row(kind)
             }
         }
+        .modifier(PermissionRefresh(permissions: permissions, kinds: resting ? [] : kinds))
     }
 
     @ViewBuilder private func row(_ kind: PermissionKind) -> some View {
@@ -107,7 +97,7 @@ package struct PermissionsSection: View {
     private var microphone: some View {
         let status = resting ? .notAsked : permissions.status(.microphone)
         return PermissionRow(
-            symbol: "mic", title: PermissionKind.microphone.title,
+            title: PermissionKind.microphone.title,
             description: L10n.text(
                 "语音输入和语音助手都需要使用麦克风。",
                 "Dictation and Voice Assistant both use the microphone."),
@@ -124,11 +114,11 @@ package struct PermissionsSection: View {
             case .denied:
                 Button(L10n.text("打开系统设置", "Open System Settings")) {
                     permissions.openSettings(.microphone)
-                }.buttonStyle(MainButtonStyle())
+                }.buttonStyle(PageButtonStyle())
             default:
                 Button(L10n.text("允许使用麦克风", "Allow microphone")) {
                     Task { await permissions.request(.microphone, surface: surface) }
-                }.buttonStyle(MainButtonStyle(primary: true))
+                }.buttonStyle(PageButtonStyle(primary: true))
             }
         }
     }
@@ -136,7 +126,7 @@ package struct PermissionsSection: View {
     private var accessibility: some View {
         let status = resting ? .notAsked : permissions.status(.accessibility)
         return PermissionRow(
-            symbol: "accessibility", title: PermissionKind.accessibility.title,
+            title: PermissionKind.accessibility.title,
             description: L10n.text(
                 "用于在光标处输入文字，也让语音助手能操作其他应用。",
                 "Lets OpenHoot type at the cursor and Voice Assistant control other apps."),
@@ -152,7 +142,7 @@ package struct PermissionsSection: View {
             default:
                 Button(L10n.text("打开系统设置", "Open System Settings")) {
                     Task { await permissions.request(.accessibility, surface: surface) }
-                }.buttonStyle(MainButtonStyle(primary: true))
+                }.buttonStyle(PageButtonStyle(primary: true))
             }
         }
     }
@@ -163,7 +153,6 @@ package struct PermissionsSection: View {
         let onUntilReopen =
             status == .waiting && permissions.awaitingReopen.contains(.screenRecording)
         return PermissionRow(
-            symbol: "rectangle.dashed.badge.record",
             title: PermissionKind.screenRecording.title,
             description: L10n.text(
                 "允许语音助手截取当前窗口。语音输入时也可录制系统音频。",
@@ -176,28 +165,24 @@ package struct PermissionsSection: View {
             case .granted: GrantedLabel()
             case .asking: WaitingLabel(text: L10n.text("正在检查录屏权限…", "Checking screen recording access…"))
             case .waiting where onUntilReopen:
-                VStack(alignment: .trailing, spacing: 6) {
-                    Label(
-                        L10n.text("已打开，重新打开 \(app) 后生效", "On. Reopen \(app) to use it"),
-                        systemImage: "checkmark"
-                    )
-                    .font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
+                VStack(alignment: .trailing, spacing: 8) {
+                    GrantedLabel(text: L10n.text("已打开，重新打开 \(app) 后生效", "On. Reopen \(app) to use it"))
                     Button(L10n.text("重新打开 \(app)", "Reopen \(app)")) { permissions.reopen() }
-                        .buttonStyle(MainButtonStyle(primary: true))
+                        .buttonStyle(PageButtonStyle(primary: true))
                 }
             case .waiting:
                 VStack(alignment: .trailing, spacing: 8) {
                     SettingsWait { permissions.openSettings(.screenRecording) }
                     ScreenRecordingRepairPrompt(permissions: permissions) { title, confirm in
                         Button(title, action: confirm)
-                            .buttonStyle(.link)
+                            .buttonStyle(PlainWordStyle())
                             .accessibilityIdentifier("permissions.screenRecording.repair")
                     }
                 }
             default:
                 Button(L10n.text("打开系统设置", "Open System Settings")) {
                     Task { await permissions.request(.screenRecording, surface: surface) }
-                }.buttonStyle(MainButtonStyle(primary: true))
+                }.buttonStyle(PageButtonStyle(primary: true))
             }
         }
     }
@@ -255,46 +240,30 @@ struct ScreenRecordingRepairPrompt<Control: View>: View {
 }
 
 private struct PermissionRow<Control: View>: View {
-    let symbol: String
     let title: String
     let description: String
+    /// What to do in System Settings, while something is left to do there.
     let fix: String?
     @ViewBuilder let control: () -> Control
-    @Environment(\.settingsPlain) private var plain
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            if !plain {
-                Image(systemName: symbol).font(.system(size: 16)).foregroundStyle(MainTheme.muted)
-                    .frame(width: 36, height: 36)
-                    .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 10))
-            }
-            VStack(alignment: .leading, spacing: plain ? 4 : 5) {
-                Text(title).font(.system(size: plain ? 15 : 14, weight: .semibold))
-                Text(description).font(.system(size: plain ? 13 : 12.5)).foregroundStyle(MainTheme.muted)
-                    .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-                if let fix {
-                    Text(fix).font(.system(size: 12.5)).foregroundStyle(MainTheme.danger)
-                        .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            control().fixedSize()
-        }
-        .padding(.horizontal, plain ? 0 : 20).padding(.vertical, plain ? 14 : 18)
-        .frame(minHeight: plain ? 70 : nil)
+        SettingsControlRow(title, note: note) { control().fixedSize() }
+    }
+
+    private var note: Text {
+        guard let fix else { return Text(description) }
+        return Text(description) + Text("\n" + fix).foregroundStyle(MainTheme.danger)
     }
 }
 
 private struct GrantedLabel: View {
     var text = L10n.text("已开启", "On")
-    @Environment(\.settingsPlain) private var plain
     var body: some View {
-        if plain {
-            Text(text).font(.system(size: 14)).foregroundStyle(MainTheme.muted)
-        } else {
-            Label(text, systemImage: "checkmark").font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(MainTheme.text)
+        HStack(spacing: 7) {
+            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).accessibilityHidden(true)
+            Text(text).font(.system(size: 14))
         }
+        .foregroundStyle(MainTheme.muted)
     }
 }
 
@@ -303,10 +272,10 @@ private struct SettingsWait: View {
     let open: () -> Void
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
+        VStack(alignment: .trailing, spacing: 8) {
             WaitingLabel()
             Button(L10n.text("打开系统设置", "Open System Settings"), action: open)
-                .buttonStyle(MainButtonStyle())
+                .buttonStyle(PageButtonStyle())
         }
     }
 }
@@ -316,10 +285,10 @@ private struct WaitingLabel: View {
     static var prompt: String { L10n.text("等你在弹窗里选择", "Waiting for your answer") }
     var text = L10n.text("等你在系统设置里打开", "Waiting for System Settings")
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             ProgressView().controlSize(.small)
             Text(text)
-        }.font(.system(size: 12.5)).foregroundStyle(MainTheme.running)
+        }.font(.system(size: 14)).foregroundStyle(MainTheme.running)
     }
 }
 

@@ -13,16 +13,18 @@ extension AppController {
     /// The capsule shows dictation and spoken requests. Only spoken tasks also appear on the island.
     private func setCapturing(_ on: Bool) {
         capturing = on
+        model.microphoneOn = on
         // A capture that ended before its wake leaves nothing for a later wake to skip.
         if !on { startSounded = false }
         model.setCapturing(on && !dictating)
         guard !dictating else { return }
         if on {
-            // A double press can replace a provisional dictation with a task on the same microphone.
-            dictationAttempt = nil
             openHootTaskWake = nil
             typingOpenHootTaskInput = nil
             dictation.begin(.task)
+            // After `begin`, which gives a canceled dictation up. A double press can also replace a
+            // provisional dictation with a task on the same microphone.
+            dictationAttempt = nil
         } else if dictation.kind == .task {
             // Only a capsule still listening leaves: one turning waits for its result, and a
             // result already showing (copied, nothing to do) keeps its time, as when an input
@@ -63,7 +65,7 @@ extension AppController {
             return
         case .start:
             // A permission prompt or a finishing dictation still belongs to the previous request.
-            guard captureAudio == nil, !(dictating && dictation.phase == .finishing) else { return }
+            guard captureAudio == nil, !(dictating && dictation.awaitsText) else { return }
         }
         guard !needsMicrophoneSettings(), !lacksSpeechModel(), !lacksAgent() else { return }
         if model.connected {
@@ -191,24 +193,29 @@ extension AppController {
         // The capsule turning for this request ends as dictation's does.
         let turning = turnsFor(wakeID)
         if turning { typingOpenHootTaskInput = wakeID }
+        let app = Self.frontApp()
         Task { [weak self] in
             guard let outcome = await TextInsertion.deliverTask(text, to: target), let self else { return }
             // Private copies, including unverified destinations, stay out of History.
-            if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID) }
+            if !outcome.concealed {
+                self.openHootInputHistory.record(text, id: wakeID, app: app, assistant: true)
+            }
             if self.typingOpenHootTaskInput == wakeID { self.typingOpenHootTaskInput = nil }
             let hasCapsule = turning && self.turnsFor(wakeID)
             switch outcome {
-            case .inserted, .pasteSent, .unconfirmedPaste:
-                if hasCapsule { self.dictation.hide() }
+            case .inserted, .pasteSent:
+                if hasCapsule { self.dictation.delivered(.typed) }
+            case .unconfirmedPaste:
+                if hasCapsule { self.dictation.delivered(.unconfirmed) }
             case .copied, .copiedPrivately:
                 if hasCapsule {
-                    self.dictation.show(.copied)
+                    self.dictation.delivered(.copied)
                 } else {
                     self.model.inform(AppText("已复制到剪贴板", "Copied to clipboard"))
                 }
             case .copyFailed:
                 if hasCapsule {
-                    self.dictation.show(.deliveryFailed)
+                    self.dictation.delivered(.failed)
                 } else {
                     self.model.inform(AppText("未能写入或复制到剪贴板", "Couldn’t insert or copy to the clipboard"))
                 }
@@ -239,15 +246,16 @@ extension AppController {
         }
     }
 
-    /// Esc while a spoken task listens or its request is handled: nothing is
-    /// dispatched or typed, and the capsule just leaves, as for dictation.
-    func cancelOpenHootTask() {
-        guard dictation.kind == .task, !dictation.practice, typingOpenHootTaskInput == nil,
-            dictation.phase == .listening || dictation.phase == .finishing
+    /// Esc or ✕ while a spoken task listens or its request is handled: nothing is dispatched or
+    /// typed, and the capsule says so. A finished request would run, so there is no Undo.
+    /// `silently`: the shortcut was part of something else.
+    func cancelOpenHootTask(silently: Bool = false) {
+        guard dictation.kind == .task, !dictation.practice else { return }
+        if dictation.phase == .canceled { return dictation.hide() }
+        guard typingOpenHootTaskInput == nil, dictation.phase == .listening || dictation.phase == .finishing
         else { return }
         taskInputTargets.cancel(captureID: dictation.id, wakeID: openHootTaskWake)
-        dictation.hide()
-        removeEscapeMonitor()
+        if silently { dictation.hide() } else { dictation.cancel() }
         model.openHootTaskCancelled()
         if capturing, !dictating {
             stopCapture(tellCore: true, discard: true)
@@ -263,14 +271,16 @@ extension AppController {
     /// with the capsule.
     func followCapsule() {
         withObservationTracking {
-            _ = dictation.visible
-            _ = dictation.kind
+            _ = (dictation.phase, dictation.kind, dictation.changesOpen)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 self.updateWatchingScreen()
+                if self.dictation.phase != .changed { self.stopOfferingChanges() }
                 // Esc means something only while the capsule is up.
                 if !self.dictation.visible { self.removeEscapeMonitor() }
+                // The person may have typed on before opening the card, which also closes with Esc.
+                if self.dictation.changesOpen { self.installEscapeMonitor() }
                 self.followCapsule()
             }
         }
@@ -278,7 +288,7 @@ extension AppController {
 
     private func updateWatchingScreen() {
         model.watchScreen(
-            screenReadGeneration == captureGeneration && dictation.visible
+            screenReadGeneration == captureGeneration && dictation.visible && dictation.phase != .canceled
                 && dictation.kind == .task)
     }
 
@@ -335,7 +345,10 @@ extension AppController {
                 let sensitive = privacy.requiresPrivateDictation
                 guard generation == captureGeneration, dictating else { return }
                 privateDictationID = sensitive ? self.dictation.id : nil
+                passwordDictationID = privacy == .sensitive ? self.dictation.id : nil
+                systemAudioDictationID = systemAudio ? self.dictation.id : nil
                 dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
+                if !sensitive { beginDictationRecording(systemAudio: systemAudio) }
                 let supported =
                     model.codexConnected && microphone.isPhysicalMicrophone
                     && speechModels.supportsAstraReview
@@ -410,10 +423,12 @@ extension AppController {
     }
 
     private func forward(_ frame: SampledAudioFrame, generation: Int) {
-        guard generation == captureGeneration, capturing, model.core.source == .microphone
-        else {
-            return
-        }
+        guard generation == captureGeneration, capturing else { return }
+        // The first frames, before the core confirms the source, count for "No sound detected" too.
+        // Someone else can be speaking on a recorded system track while this person stays quiet.
+        if dictating { dictation.sound(level: systemDictationAudio?.isRecording == true ? 1 : frame.level) }
+        guard model.core.source == .microphone else { return }
+        if dictating, dictationRecording?.id == dictation.id { dictationRecording?.audio.append(frame.bytes) }
         if let systemDictationAudio {
             systemDictationAudio.microphone(frame)
         } else {

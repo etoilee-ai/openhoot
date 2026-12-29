@@ -48,23 +48,19 @@ package struct CopyTextButton: View {
     private let compact: Bool
     private let visible: Bool
     private let iconOnly: Bool
-    private let primary: Bool
     @State private var copied = false
     @FocusState private var focused: Bool
 
-    package init(
-        text: String, title: String, compact: Bool = false, visible: Bool = true, iconOnly: Bool = false,
-        primary: Bool = false
-    ) {
+    package init(text: String, title: String, compact: Bool = false, visible: Bool = true, iconOnly: Bool = false) {
         self.init(
             text: { text }, isEmpty: text.isEmpty, title: title, compact: compact,
-            visible: visible, iconOnly: iconOnly, primary: primary)
+            visible: visible, iconOnly: iconOnly)
     }
 
     /// Format long transcripts only when the copy action needs the full text.
     package init(
         text: @escaping () -> String, isEmpty: Bool, title: String, compact: Bool = false,
-        visible: Bool = true, iconOnly: Bool = false, primary: Bool = false
+        visible: Bool = true, iconOnly: Bool = false
     ) {
         self.text = text
         self.isEmpty = isEmpty
@@ -72,7 +68,6 @@ package struct CopyTextButton: View {
         self.compact = compact
         self.visible = visible
         self.iconOnly = iconOnly
-        self.primary = primary
     }
 
     package var body: some View {
@@ -83,8 +78,6 @@ package struct CopyTextButton: View {
                     .opacity(visible || focused || copied ? 1 : 0)
             } else if iconOnly {
                 button.labelStyle(.iconOnly).buttonStyle(MainButtonStyle())
-            } else if primary {
-                button.labelStyle(.titleOnly).buttonStyle(MainButtonStyle(primary: true, large: true))
             } else {
                 button.buttonStyle(MainButtonStyle())
             }

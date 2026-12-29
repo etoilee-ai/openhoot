@@ -33,7 +33,19 @@ final class AppController: NSObject, NSApplicationDelegate {
     let appUpdates = AppUpdateService()
     /// 语音记录's dictations, kept in OPENHOOT_HOME on this Mac.
     private(set) lazy var openHootInputHistory = loadOpenHootInputHistory()
-    /// Drops dictations past 30 days while OpenHoot runs.
+    /// Words and times by day for Home and Insights.
+    private(set) lazy var dictationUsage = loadDictationUsage()
+    private(set) lazy var dictationDictionary = loadDictationDictionary()
+    private(set) lazy var recordings = DictationRecordings(home: openHootHome)
+    /// The first transcript of the dictation under way, which History shows as spoken.
+    var recognizedDictation: DictationTranscript?
+    /// Its sound, while Keep recordings is on and the field is not private.
+    var dictationRecording: (id: String, audio: DictationRecording)?
+    /// Carries other people's voices, so the capsule offers no look at what changed.
+    var systemAudioDictationID: String?
+    /// Puts the words as spoken back while the capsule offers a look at the changes.
+    var dictationRestore: DictationRestore?
+    /// Drops dictations past 30 days, and recordings past seven, while OpenHoot runs.
     var openHootInputExpiry: Task<Void, Never>?
     private var dictationBar: DictationBarController?
     /// Whether a capture is on, spoken task or dictation; only a spoken task reaches the island.
@@ -54,10 +66,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     var dictationRecognitionTimeout: Duration = .seconds(15)
     /// Keep the privacy decision through microphone shutdown and final recognition.
     var privateDictationID: String?
+    /// A field known to take a password; the dictionary must not alter what goes into it.
+    var passwordDictationID: String?
     /// A double press keeps the first press's destination when dictation becomes a spoken task.
     var captureOrigin: CaptureOrigin?
-    /// Esc during dictation; it sees other apps' keys only with the Accessibility permission.
-    var escapeMonitor: Any?
+    /// Esc while the capsule is up: in OpenHoot, and in other apps with the Accessibility permission.
+    var escapeMonitors: [Any] = []
     let hotkey = HotkeyMonitor()
     let connectorActions = ConnectorActionQueue()
     /// Listens for a spoken reply to the card on the island; the capsule's waveform follows it.
@@ -248,7 +262,16 @@ final class AppController: NSObject, NSApplicationDelegate {
             model: model, meter: meter, forcePill: forcePill, forceReduceMotion: forceReduceMotion,
             actions: connectorActions)
         panel.menu = { [weak self] in self?.hiddenMenu() ?? NSMenu() }
-        dictationBar = DictationBarController(model: dictation, meter: meter)
+        dictation.onDrop = { [weak self] in self?.giveUpCanceledDictation($0) }
+        dictationBar = DictationBarController(
+            model: dictation, meter: meter,
+            actions: .init(
+                cancel: { [weak self] in self?.dismissCapsule() },
+                done: { [weak self] in if self?.capturing == true { self?.toggleCapture() } },
+                undo: { [weak self] in self?.undoCancel() },
+                useAsSpoken: { [weak self] in self?.useAsSpoken() },
+                copyAsSpoken: { [dictation] in CopyFeedback.copy(dictation.spokenWords) }),
+            forceReduceMotion: forceReduceMotion)
         followCapsule()
 
         // `OPENHOOT_CORE_PORT` only attaches. `OPENHOOT_PORT` is the core's own setting, which a core started
@@ -314,7 +337,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         mainWindow = MainWindowController(
             model: model, meter: meter, hotkey: hotkey, port: corePort,
             recordActions: recordActions, speechModels: speechModels, intentModels: intentModels,
-            openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
+            records: .init(
+                tally: openHootInputTally, history: openHootInputHistory, usage: dictationUsage,
+                dictionary: dictationDictionary, recordings: recordings),
             usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
             toggleCapture: { [weak self] in self?.toggleCapture() },
             openDebug: { [weak self] in self?.menuOpenDebugPage() },
@@ -328,6 +353,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.dropRecordingIfSwitchedOff()
                 if self.astraCaptureID != nil, !AppPreferences.proofreadingEnabled() {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {

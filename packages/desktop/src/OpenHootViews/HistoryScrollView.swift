@@ -8,22 +8,19 @@ struct HistoryScrollView<Content: View>: View {
     let state: MainWindowState
     /// The question the page ends with: a new one scrolls into sight.
     var question: TaskQuestionReference? = nil
-    /// The space beside the column; without it, the page's own margins.
-    var leading: CGFloat? = nil
-    var trailing: CGFloat? = nil
+    var maximumWidth: CGFloat = 880
     @ViewBuilder let content: () -> Content
 
     private static var contentID: String { "history-content" }
 
     var body: some View {
         GeometryReader { panel in
-            let side = MainTheme.side(in: panel.size.width)
-            let columnWidth = max(0, panel.size.width - (leading ?? side) - (trailing ?? side))
+            let columnWidth = min(maximumWidth, max(0, panel.size.width - 2 * MainTheme.pageInset))
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12, content: content)
                         .frame(width: columnWidth)
-                        .padding(.leading, leading ?? side)
+                        .padding(.leading, (panel.size.width - columnWidth) / 2)
                         .padding(.bottom, 32)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background { HistoryScrollBar() }
@@ -53,7 +50,7 @@ struct HistoryScrollView<Content: View>: View {
 }
 
 /// Keep AppKit's hit area, dragging, accessibility and system visibility preference.
-struct HistoryScrollBar: NSViewRepresentable {
+private struct HistoryScrollBar: NSViewRepresentable {
     final class Marker: NSView {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

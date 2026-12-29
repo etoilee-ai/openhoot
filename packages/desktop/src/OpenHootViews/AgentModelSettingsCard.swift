@@ -4,6 +4,7 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
+/// Which agent works, and how its model is set.
 struct AgentModelSettingsCard<Controls: View>: View {
     let agent: ExecutorsSnapshot.ID?
     let description: String
@@ -29,10 +30,7 @@ struct AgentModelSettingsCard<Controls: View>: View {
             }
             controls
         }
-        .background {
-            RoundedRectangle(cornerRadius: 12).fill(MainTheme.panel)
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(MainTheme.line) }
-        }
+        .settingsRows()
     }
 }
 
@@ -110,12 +108,12 @@ struct AgentModelPickerRow: View {
 
     var body: some View {
         SettingsControlRow(L10n.text("模型", "Model"), description: catalogDescription) {
-            HStack(spacing: 8) {
+            HStack(spacing: 12) {
                 if catalog == .loading {
                     ProgressView().controlSize(.small)
                 } else {
                     Button(action: refresh) { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.plain).help(L10n.text("刷新模型列表", "Refresh model list"))
+                        .buttonStyle(PlainWordStyle()).help(L10n.text("刷新模型列表", "Refresh model list"))
                         .accessibilityLabel(L10n.text("刷新模型列表", "Refresh model list"))
                 }
                 MainMenuButton(title: selectedName ?? current) { modelChoices }

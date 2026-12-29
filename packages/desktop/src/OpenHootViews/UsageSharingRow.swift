@@ -14,24 +14,29 @@ struct UsageSharingRow: View {
         )
     }
 
+    private static let privacyURL = URL(string: "https://openhoot.ai/privacy")!
+
     static var privacyLink: some View {
-        Link(L10n.text("隐私政策", "Privacy Policy"), destination: URL(string: "https://openhoot.ai/privacy")!)
+        Link(L10n.text("隐私政策", "Privacy Policy"), destination: privacyURL)
             .font(.system(size: 12.5))
     }
 
-    @Environment(\.settingsPlain) private var plain
-
     var body: some View {
         let title = L10n.text("帮助改进 OpenHoot", "Help improve OpenHoot")
-        let description = Self.explanation
-        VStack(alignment: .leading, spacing: 0) {
-            SettingsControlRow(title, description: description) {
-                Toggle(title, isOn: Binding(get: { sharing.enabled }, set: { sharing.setEnabled($0) }))
-                    .labelsHidden().toggleStyle(MainSwitchStyle())
-                    .accessibilityIdentifier("usage.sharing")
-                    .accessibilityHint(description)
-            }
-            Self.privacyLink.padding(.horizontal, plain ? 0 : 20).padding(.bottom, 16)
+        SettingsControlRow(title, note: Text(Self.explanation + L10n.text("", " ")) + Text(Self.inlineLink)) {
+            Toggle(title, isOn: Binding(get: { sharing.enabled }, set: { sharing.setEnabled($0) }))
+                .labelsHidden().toggleStyle(MainSwitchStyle())
+                .accessibilityIdentifier("usage.sharing")
+                .accessibilityHint(Self.explanation)
         }
+        .tint(MainTheme.text)
+    }
+
+    /// The same link at the end of the explanation.
+    private static var inlineLink: AttributedString {
+        var link = AttributedString(L10n.text("隐私政策", "Privacy Policy"))
+        link.link = privacyURL
+        link.underlineStyle = .single
+        return link
     }
 }

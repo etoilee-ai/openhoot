@@ -10,6 +10,17 @@ import XCTest
     return nil
 }
 
+/// What VoiceOver calls the node. A menu carries its name as its title on macOS 27, in styled text,
+/// and as its label before.
+@MainActor func accessibilityName(_ node: AnyObject) -> String? {
+    let label: String? = node.accessibilityLabel?()
+    if let label { return label }
+    let selector = #selector(NSAccessibilityProtocol.accessibilityTitle)
+    guard let node = node as? NSObject, node.responds(to: selector) else { return nil }
+    let title = node.perform(selector)?.takeUnretainedValue()
+    return (title as? NSAttributedString)?.string ?? title as? String
+}
+
 /// Lays the host out until `ready` holds or the timeout passes; SwiftUI state can land a layout pass late.
 @MainActor func waitForLayout(
     in host: NSView, timeout: Duration = .seconds(2), until ready: () -> Bool,
