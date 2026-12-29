@@ -39,6 +39,27 @@ struct HomeOverviewTests {
         #expect(visible.count > columns.count / 6)
     }
 
+    @Test func theDockedSphereRemainsVisibleWhileTheFieldIsGatheringOrReturning() throws {
+        let size = CGSize(width: 128, height: 128)
+        let view = Canvas { graphics, bounds in
+            var frame = CaptureParticleFrame()
+            frame.stage = CGRect(origin: .zero, size: bounds)
+            frame.slot = frame.stage.insetBy(dx: 24, dy: 24)
+            frame.gather = 0.95
+            frame.dock = 0.99
+            CaptureParticleRenderer.draw(frame, in: &graphics)
+        }
+        .frame(width: size.width, height: size.height)
+        let image = try #require(ImageRenderer(content: view).cgImage)
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let visible = (0..<bitmap.pixelsWide).filter { x in
+            (0..<bitmap.pixelsHigh).contains { y in
+                (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1
+            }
+        }
+        #expect(visible.count > 20)
+    }
+
     private func defaults() -> UserDefaults {
         let name = "openhoot.tests.home.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

@@ -166,21 +166,25 @@ package enum CaptureParticleRenderer {
         }
     }
 
-    private static let fieldSeeds = (0..<(columns * rows)).map(Seed.init)
-    /// The small sphere is an even spiral of its own, not a sample of the large one. The
-    /// nearest dot slides to each of its places while the others shrink away where they are.
-    private static let sphereSeeds: [Seed] = {
-        var seeds = fieldSeeds.filter(\.sphereMember)
-        let places = (0..<docked).map { direction($0, of: docked) }
-        for place in places {
-            let nearest = seeds.indices.filter { !seeds[$0].stays }
-                .max { dot(seeds[$0].place, place) < dot(seeds[$1].place, place) }
-            guard let nearest else { continue }
+    /// Docking can overlap gathering in either direction. Assign each dock position to the
+    /// nearest available sphere member in the field so all three passes use the same dots.
+    private static let fieldSeeds: [Seed] = {
+        var seeds = (0..<(columns * rows)).map(Seed.init)
+        var available = seeds.indices.filter { seeds[$0].sphereMember }
+        for point in 0..<docked {
+            let place = direction(point, of: docked)
+            guard
+                let index = available.indices.max(by: {
+                    dot(seeds[available[$0]].place, place) < dot(seeds[available[$1]].place, place)
+                })
+            else { break }
+            let nearest = available.remove(at: index)
             seeds[nearest].stays = true
             seeds[nearest].dockPlace = place
         }
         return seeds
     }()
+    private static let sphereSeeds = fieldSeeds.filter(\.sphereMember)
     private static let dockSeeds = sphereSeeds.filter(\.stays)
 
     /// The unit vector of one dot of an even spiral of `count` dots.

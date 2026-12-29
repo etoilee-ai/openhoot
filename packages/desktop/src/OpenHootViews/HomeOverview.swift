@@ -181,7 +181,9 @@ struct HomeShortcutRow: View {
                     .accessibilityLabel("\(title) · \(label)")
                     .accessibilityIdentifier("home.setup.subscription")
             } else {
-                binding
+                binding.onDisappear {
+                    if recordingHere { hotkey.cancelRecording() }
+                }
             }
         }
         .padding(.vertical, 10).frame(minHeight: 68)

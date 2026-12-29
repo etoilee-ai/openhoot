@@ -81,6 +81,7 @@ let package = Package(
             dependencies: ["OpenHootSupport", "OpenHootContracts", "OpenHootConnectorContracts"]),
         .target(
             name: "OpenHootConfiguration", dependencies: ["OpenHootSupport", "OpenHootContracts"],
+            exclude: ["Resources/AppIcons/svg"],
             resources: [
                 .copy("Resources/policy.json"), .copy("Resources/debug.html"),
                 .copy("Resources/Brand/icon.svg"), .copy("Resources/Brand/mark.svg"),

@@ -38,6 +38,9 @@ struct HomeSetupTests {
         #expect(requiredFirst.inputUnset && requiredFirst.taskUnset)
         let checking = setup(screenRecordingMissing: true, state: .checking)
         #expect(!checking.onlyChecking && !checking.inputUnset && checking.taskUnset)
+        let deferred = setup(screenRecordingMissing: true, state: .missing)
+        #expect(deferred.remaining == 1 && !deferred.permissions.done)
+        #expect(setup(state: .missing).complete)
         let ready = setup()
         #expect(ready.complete && !ready.inputUnset && !ready.taskUnset)
     }
