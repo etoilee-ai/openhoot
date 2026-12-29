@@ -29,7 +29,7 @@ package enum MainTheme {
     package static let runningSoft = color(0xfff2d8)
     package static let danger = color(0xb52437)
     package static let stage = color(0xf5f7fa)
-    package static let particle = color(0x56688a)
+    package static let particle = color(0x4e6189)
     package static let particleSpark = color(0x7f95bd)
     package static let brandBright = color(0x4a679f)
     package static let brandDeep = color(0x7f95bd)
