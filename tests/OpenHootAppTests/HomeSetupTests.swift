@@ -45,6 +45,16 @@ struct HomeSetupTests {
         #expect(ready.complete && !ready.inputUnset && !ready.taskUnset)
     }
 
+    @Test func startOnEveryPageWaitsForPermissionsAndAnAvailableAssistant() {
+        #expect(!HomeOverview.showsStart(nil))
+        #expect(!HomeOverview.showsStart(setup(screenRecordingMissing: true)))
+        #expect(!HomeOverview.showsStart(setup(missing: ["Accessibility"])))
+        #expect(!HomeOverview.showsStart(setup(state: .checking)))
+        #expect(!HomeOverview.showsStart(setup(state: .missing)))
+        #expect(HomeOverview.showsStart(setup(state: .unchecked, saved: true)))
+        #expect(HomeOverview.showsStart(setup()))
+    }
+
     @Test func independentActionsAndPerShortcutReadiness() {
         let fresh = setup(.missing, taskReady: false, missing: ["Microphone"], state: .missing)
         #expect(fresh.remaining == 2)

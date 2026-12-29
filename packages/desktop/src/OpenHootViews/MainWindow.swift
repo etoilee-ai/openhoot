@@ -24,7 +24,7 @@ package enum MainSection: String, CaseIterable, Identifiable {
 
 /// Settings, and the AI models rows that unfold in place on it.
 package enum SettingsPage {
-    case main, subscription, transcription, intentDetection, taskExecution
+    case main, subscription, transcription, intentDetection, taskExecution, updates
 
     @MainActor package static func microphoneRecoveryAction(
         for reason: AudioInputError?, show: @escaping @MainActor (SettingsPage) -> Void
@@ -43,12 +43,15 @@ package enum TaskFocus: Hashable, Sendable {
 @MainActor @Observable
 package final class MainWindowState {
     /// The window opens on Home, where capture starts (owner 2026-12-02).
-    package var selection: MainSection = .home
+    package var selection: MainSection = .home {
+        didSet {
+            if selection != .settings { revealSettings = nil }
+        }
+    }
     /// The AI models rows unfolded on Settings.
     var openSettings: Set<SettingsPage> = []
     /// The row a notice or a menu asked for; cleared once it is in view.
     var revealSettings: SettingsPage?
-    var revealUpdates = false
     /// The first-run steps replace the window's content until they are finished.
     package var onboarding = false
     package var visible = false
@@ -79,6 +82,16 @@ package final class MainWindowState {
     func dismissSetupCompletion() {
         defaults.set(true, forKey: AppPreferences.homeSetupDismissedKey)
         setupCompletionPending = false
+    }
+
+    func showSettings(_ page: SettingsPage) {
+        selection = .settings
+        switch page {
+        case .main: openSettings = []
+        case .updates: break
+        default: openSettings.insert(page)
+        }
+        revealSettings = page
     }
 
     package func reveal(_ source: SentenceRef) {
@@ -296,16 +309,11 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     package func showUpdates() {
-        state.revealUpdates = true
-        showSettings(.main)
+        showSettings(.updates)
     }
 
     package func showSettings(_ page: SettingsPage) {
-        state.selection = .settings
-        if page != .main {
-            state.openSettings.insert(page)
-            state.revealSettings = page
-        }
+        state.showSettings(page)
         show()
     }
 

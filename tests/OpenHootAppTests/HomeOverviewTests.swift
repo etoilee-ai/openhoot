@@ -12,9 +12,10 @@ import Testing
 /// only.
 @Suite @MainActor
 struct HomeOverviewTests {
-    @Test func idleWaveStaysVisibleOnTheLightStage() throws {
-        let size = CGSize(width: 750, height: 330)
-        let view = MainTheme.stage.overlay { CaptureParticles.stageGlow }.overlay {
+    @Test(arguments: [1.0, 2.0])
+    func idleWaveStaysVisibleAtTheMinimumWindowSize(_ scale: Double) throws {
+        let size = CGSize(width: MainWindowPlacement.minimum.width, height: 136)
+        let view = MainTheme.panel.overlay { CaptureParticles.stageGlow(height: size.height) }.overlay {
             Canvas { graphics, bounds in
                 var frame = CaptureParticleFrame()
                 frame.stage = CGRect(origin: .zero, size: bounds)
@@ -22,16 +23,14 @@ struct HomeOverviewTests {
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        let host = NSHostingView(rootView: view)
-        host.frame.size = size
-        host.layoutSubtreeIfNeeded()
-        let bitmap = try renderPreview("home-idle-wave", in: host)
-        // Sample the wave away from the title and the Start button, at any display scale.
-        let mid = bitmap.pixelsHigh / 2
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        // Sample the same middle half of the wave at both display scales.
+        let quarter = bitmap.pixelsHigh / 4
         let columns = Array(stride(from: 0, to: bitmap.pixelsWide, by: 4))
         let visible = columns.filter { x in
-            (mid - 32..<mid + 32).contains { y in
+            (quarter..<(3 * quarter)).contains { y in
                 guard let dot = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
                 return dot.redComponent < 0.68 && dot.blueComponent - dot.redComponent > 0.12
             }

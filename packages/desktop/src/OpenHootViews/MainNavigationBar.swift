@@ -102,9 +102,11 @@ private struct MainNavigationItem: View {
 
     var body: some View {
         Button {
-            state.selection = section
-            // Settings opens folded.
-            if section == .settings { state.openSettings = [] }
+            if section == .settings {
+                state.showSettings(.main)
+            } else {
+                state.selection = section
+            }
         } label: {
             HStack(spacing: 5) {
                 Text(section.title).font(.system(size: 14, weight: selected ? .semibold : .medium))

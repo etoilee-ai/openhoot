@@ -108,7 +108,7 @@ package struct MainWindowView: View {
             MainNavigationBar(
                 model: model, state: state, updates: updates, narrow: narrow, updateOpen: $updateOpen
             ) {
-                if recording || (assistantAvailable && !setupNeedsPerson) { captureButton }
+                if recording || HomeOverview.showsStart(homeSetup) { captureButton }
             }
             .padding(.horizontal, side)
             header.padding(.horizontal, side)
@@ -118,18 +118,14 @@ package struct MainWindowView: View {
             case .tasks: tasks.padding(.top, 18)
             case .settings:
                 ScrollViewReader { proxy in
-                    settings.onChange(of: state.revealUpdates, initial: true) {
-                        if state.revealUpdates {
-                            proxy.scrollTo("app-updates", anchor: .center)
-                            state.revealUpdates = false
-                        }
-                    }
-                    .task(id: state.revealSettings) {
+                    settings.task(id: state.revealSettings) {
                         guard let page = state.revealSettings else { return }
-                        // The row unfolds first, then scrolls to the top.
-                        try? await Task.sleep(for: .milliseconds(50))
-                        guard !Task.isCancelled else { return }
-                        proxy.scrollTo(page, anchor: .top)
+                        // Let an unfolded row lay out before scrolling to it.
+                        if state.openSettings.contains(page) {
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        guard !Task.isCancelled, state.revealSettings == page else { return }
+                        proxy.scrollTo(page, anchor: page == .updates ? .center : .top)
                         state.revealSettings = nil
                     }
                 }
@@ -137,6 +133,12 @@ package struct MainWindowView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // Home and Settings already refresh their permission controls on activation.
+            if state.selection == .records || state.selection == .tasks {
+                permissions.refresh(checkForReopen: false)
+            }
+        }
         .overlayPreferenceValue(CaptureParticleAnchors.self) { anchors in
             GeometryReader { proxy in
                 if state.selection == .home, let stage = anchors[.stage] {
@@ -191,7 +193,6 @@ package struct MainWindowView: View {
         guard !captureActive, let setup = homeSetup, HomeOverview.showsCard(setup, state: state) else { return nil }
         return setup
     }
-    private var setupNeedsPerson: Bool { homeSetup.map(HomeOverview.needsPerson) == true }
 
     private var settings: some View {
         ScrollView {
@@ -213,7 +214,7 @@ package struct MainWindowView: View {
     /// What an AI models row unfolds.
     @ViewBuilder private func settingsDetails(_ page: SettingsPage) -> some View {
         switch page {
-        case .main: EmptyView()
+        case .main, .updates: EmptyView()
         case .transcription:
             TranscriptionModelSettings(models: speechModels)
         case .intentDetection:
@@ -268,9 +269,9 @@ package struct MainWindowView: View {
                 if !setup.complete { Text(L10n.text("还差 \(setup.remaining) 项", "\(setup.remaining) left")) }
             } else if !model.connected {
                 Text(L10n.text("连接中…", "Connecting…"))
-            } else if model.captureShortcut == nil && assistantAvailable {
+            } else if model.captureShortcut == nil && HomeOverview.showsStart(homeSetup) {
                 Text(model.startHint).foregroundStyle(MainTheme.danger)
-            } else if !assistantAvailable {
+            } else if homeSetup?.assistantNeeds != nil {
                 Text(HomeSetup.dictationHint)
             }
             if let action = model.problemAction {
@@ -292,8 +293,6 @@ package struct MainWindowView: View {
     /// shortcuts below stay in view.
     private var stageHeight: CGFloat { min(400, max(136, panel.height - 448)) }
     private static let stageTop: CGFloat = 8
-
-    private var assistantAvailable: Bool { homeSetup?.assistantNeeds == nil }
 
     /// In the navigation bar on every page. Start runs Voice Assistant, so it waits for a
     /// subscription, and shows Home, where the capture is; Stop always stays.
@@ -512,11 +511,9 @@ package struct MainWindowView: View {
             MainPageRule().padding(.horizontal, side)
             MainEmptyState(
                 title: L10n.text("还没有语音记录", "Nothing here yet"), symbol: "waveform",
-                text: (model.captureShortcut.map {
-                    L10n.text("\($0.text)，", "\($0.text) and ")
-                } ?? L10n.text("点右上角的开始，", "Use Start and "))
-                    + L10n.text(
-                        "告诉语音助手你想做什么。", "tell Voice Assistant what you need.")
+                text: L10n.text(
+                    "语音输入的文字和交给语音助手的请求会显示在这里。",
+                    "Your dictations and Voice Assistant requests will appear here.")
             ) { EmptyView() }
         } else {
             OpenHootHistoryView(
@@ -696,9 +693,11 @@ package struct MainWindowView: View {
         let focus = taskFocus
         Group {
             if case .task(let id)? = focus, let task = model.allTasks.first(where: { $0.id == id }) {
-                MainSplit(side: side, narrow: narrow) {
+                // A cancelled task can open from History even when there are no list rows.
+                let listed = TaskList.listed(model.allTasks)
+                MainSplit(side: side, narrow: narrow, showsList: !listed.isEmpty) {
                     MainDayList(
-                        items: TaskList.listed(model.allTasks), selection: id, at: \.startedAt, title: \.title,
+                        items: listed, selection: id, at: \.startedAt, title: \.title,
                         accessibility: L10n.text("任务列表", "Task list"),
                         open: {
                             model.onTaskDetailOpened?("main_window")
@@ -710,7 +709,7 @@ package struct MainWindowView: View {
                         recordTime(task.startedAt)
                     }
                 } detail: {
-                    taskPage(task)
+                    taskPage(task, gutter: listed.isEmpty ? 0 : MainSplit<EmptyView, EmptyView>.gutter)
                 }
             } else {
                 VStack(spacing: 0) {
@@ -734,8 +733,7 @@ package struct MainWindowView: View {
         }
     }
 
-    private func taskPage(_ task: TaskSnapshot) -> some View {
-        let gutter = MainSplit<EmptyView, EmptyView>.gutter
+    private func taskPage(_ task: TaskSnapshot, gutter: CGFloat) -> some View {
         let asking = askingTask
         return VStack(spacing: 0) {
             // A new focus starts at the top of its page.
@@ -925,8 +923,7 @@ private struct LiveTranscript<Content: View>: View {
     }
 }
 
-/// Start or Stop. The shortcut that does the same from any app shows beside the label while the
-/// pointer rests on the button, and not otherwise: someone who presses the key never needs it.
+/// Start or Stop, with the global shortcut in the tooltip.
 private struct CaptureButton: View {
     let active: Bool
     let unavailable: Bool

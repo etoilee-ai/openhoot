@@ -101,13 +101,7 @@ package struct CaptureParticles: View {
         self.slot = slot
     }
 
-    static var stageGlow: some View {
-        EllipticalGradient(
-            colors: [MainTheme.brandDeep.opacity(0.34), MainTheme.brandDeep.opacity(0)])
-            .frame(width: 640, height: 320).blur(radius: 24).offset(y: -8)
-    }
-
-    /// The same glow behind a stage of another height, faded out before the stage's own edges.
+    /// The glow fades out before the stage's edges.
     static func stageGlow(height: CGFloat) -> some View {
         EllipticalGradient(
             colors: [MainTheme.brandDeep.opacity(0.26), MainTheme.brandDeep.opacity(0)])

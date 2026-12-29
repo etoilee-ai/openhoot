@@ -44,7 +44,8 @@ struct MainDayList<Item: Identifiable, Meta: View>: View where Item.ID == String
             .focusable().focusEffectDisabled().focused($focused)
             .onKeyPress(.upArrow) { move(-1, in: days, proxy: proxy) }
             .onKeyPress(.downArrow) { move(1, in: days, proxy: proxy) }
-            .task { if let selection { proxy.scrollTo(selection) } }
+            // Deletion or expiry can change the selection without a key press.
+            .task(id: selection) { if let selection { proxy.scrollTo(selection) } }
         }
         .accessibilityElement(children: .contain).accessibilityLabel(accessibility)
     }
@@ -98,8 +99,11 @@ struct MainDayList<Item: Identifiable, Meta: View>: View where Item.ID == String
         guard !ids.isEmpty else { return .ignored }
         let current = selection.flatMap(ids.firstIndex(of:))
         let next = ids[current.map { min(max($0 + step, 0), ids.count - 1) } ?? 0]
-        if next != selection { open(next) }
-        proxy.scrollTo(next)
+        if next != selection {
+            open(next)
+        } else {
+            proxy.scrollTo(next)
+        }
         return .handled
     }
 }
@@ -109,6 +113,7 @@ struct MainDayList<Item: Identifiable, Meta: View>: View where Item.ID == String
 struct MainSplit<List: View, Detail: View>: View {
     let side: CGFloat
     let narrow: Bool
+    var showsList = true
     @ViewBuilder let list: () -> List
     @ViewBuilder let detail: () -> Detail
 
@@ -118,8 +123,10 @@ struct MainSplit<List: View, Detail: View>: View {
         VStack(spacing: 0) {
             MainPageRule().padding(.trailing, side)
             HStack(spacing: 0) {
-                list().frame(width: narrow ? 256 : 348)
-                Rectangle().fill(MainTheme.line).frame(width: 1).accessibilityHidden(true)
+                if showsList {
+                    list().frame(width: narrow ? 256 : 348)
+                    Rectangle().fill(MainTheme.line).frame(width: 1).accessibilityHidden(true)
+                }
                 detail().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }

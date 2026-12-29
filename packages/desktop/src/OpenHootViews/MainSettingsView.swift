@@ -68,6 +68,7 @@ struct MainSettingsView<Details: View>: View {
                     supported: speechModels.supportsAstraReview && !dictationSystemAudio,
                     captureBusy: captureBusy)
             }
+            .id(SettingsPage.main)
             SettingsSection(L10n.text("AI 模型", "AI models")) {
                 unfolding(
                     .subscription, SubscriptionSettingsView.title,
@@ -104,7 +105,7 @@ struct MainSettingsView<Details: View>: View {
                     SettingsDivider()
                 }
                 if let updates {
-                    AppUpdateRow(updates: updates).id("app-updates")
+                    AppUpdateRow(updates: updates).id(SettingsPage.updates)
                     SettingsDivider()
                 }
                 DisclosureGroup {
@@ -134,6 +135,10 @@ struct MainSettingsView<Details: View>: View {
         }
         // macOS keeps the login item: it may have changed in System Settings.
         .onAppear(perform: launchAtLogin.refresh)
+        // Inline model controls share the window with the shortcut recorder.
+        .onChange(of: open) {
+            if hotkey.recording { hotkey.cancelRecording() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin.refresh()
         }
@@ -146,7 +151,10 @@ struct MainSettingsView<Details: View>: View {
                 get: { open.contains(page) },
                 set: { if $0 { open.insert(page) } else { open.remove(page) } })
         ) {
-            details(page)
+            details(page).simultaneousGesture(
+                TapGesture().onEnded {
+                    if hotkey.recording { hotkey.cancelRecording() }
+                })
         }
         .id(page)
     }

@@ -26,6 +26,11 @@ struct HomeOverview: View {
 
     static func needsPerson(_ setup: HomeSetup) -> Bool { !setup.complete && !setup.onlyChecking }
 
+    static func showsStart(_ setup: HomeSetup?) -> Bool {
+        guard let setup else { return false }
+        return setup.subscription.done && !needsPerson(setup)
+    }
+
     static func showsCard(_ setup: HomeSetup, state: MainWindowState) -> Bool {
         needsPerson(setup) || state.setupCompletionPending
     }
@@ -203,10 +208,20 @@ struct HomeShortcutCard: View {
         }
     }
 
-    private func ground<Content: View>(_ color: Color, @ViewBuilder content: () -> Content) -> some View {
+    private func ground<Content: View>(
+        _ color: Color, showHint: Bool = false, @ViewBuilder content: () -> Content
+    ) -> some View {
         HStack(spacing: 8) {
             content()
             Spacer(minLength: 0)
+            if showHint {
+                ViewThatFits(in: .horizontal) {
+                    Text(L10n.text("点击修改", "Click to change"))
+                        .font(.system(size: 12)).foregroundStyle(MainTheme.muted).fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .accessibilityHidden(true)
+            }
         }
         .padding(.leading, wellInset).padding(.trailing, 14)
         .frame(height: ShortcutCap.height + 2 * wellInset)
@@ -221,21 +236,13 @@ struct HomeShortcutCard: View {
                 hotkey.beginRecording(for: use)
             }
         } label: {
-            ground(recordingHere ? MainTheme.accentSoft : MainTheme.stage) {
+            ground(recordingHere ? MainTheme.accentSoft : MainTheme.stage, showHint: hovered && !recordingHere) {
                 if recordingHere {
                     ShortcutCap(text: L10n.text("请按快捷键…", "Press a shortcut…"), look: .recording)
                 } else if let keys {
                     ForEach(keys.indices, id: \.self) { ShortcutCap(text: keys[$0]) }
                 } else {
                     ShortcutCap(text: L10n.text("未设置", "Not set"), look: .empty)
-                }
-            }
-            .overlay(alignment: .trailing) {
-                if !recordingHere {
-                    Text(L10n.text("点击修改", "Click to change"))
-                        .font(.system(size: 12)).foregroundStyle(MainTheme.muted).lineLimit(1).fixedSize()
-                        .padding(.trailing, 14)
-                        .opacity(hovered ? 1 : 0).accessibilityHidden(true)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 12))

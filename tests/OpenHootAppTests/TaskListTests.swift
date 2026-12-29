@@ -28,6 +28,9 @@ struct TaskListTests {
                 == [12, 11, 10, 9, 8, 7, 6, 4, 3, 2, 1].map { "t\($0)" })
         // With nothing else to open, the page opens the newest task the list shows.
         let cancelled = Self.task("cancelled", seq: 2, .cancelled)
+        // History can still open the detail with no visible row on the left.
+        #expect(TaskList.listed([cancelled]).isEmpty)
+        #expect(TaskList.focus(.task("cancelled"), tasks: [cancelled]) == .task("cancelled"))
         #expect(
             TaskList.focus(nil, tasks: [Self.task("done", seq: 1), cancelled])
                 == .task("done"))
