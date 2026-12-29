@@ -223,17 +223,54 @@ struct DictationModelTests {
         #expect(!model.owns(.init(text: "One two", ended: true, id: id)))
         #expect(model.hold(.init(text: "One two", ended: true, id: id)))
         #expect(!model.hold(.init(text: "Another", ended: true, id: "other")))
-        #expect(model.undoCancel()?.map(\.text) == ["One two"])
+        #expect(model.undoCancel() == nil, "The second click of a double click on ✕")
+        #expect(model.phase == .canceled)
+        #expect(model.undoCancel(at: Date() + 1)?.map(\.text) == ["One two"])
         #expect(model.phase == .finishing && dropped.isEmpty)
         #expect(model.owns(.init(text: "One two", ended: true, id: id)))
 
         model.cancel()
         model.begin()
         #expect(dropped == [id], "A new recording gives the canceled one up")
-        #expect(model.phase == .listening && model.undoCancel() == nil)
+        #expect(model.phase == .listening && model.undoCancel(at: Date() + 1) == nil)
         model.cancel()
         model.hide()
         #expect(dropped.count == 2 && model.phase == .hidden)
+    }
+
+    @Test func theNextRecordingWaitsOnlyForTheText() {
+        let model = DictationModel()
+        model.begin()
+        #expect(!model.awaitsText)
+        model.finishing()
+        #expect(model.awaitsText)
+        let final = DictationTranscript(text: "It is Monday", ended: true, id: model.id)
+        model.place(id: model.id)
+        #expect(model.awaitsText, "Nothing was taken for the field yet")
+        _ = model.takeTextForInsertion(final)
+        #expect(model.awaitsText)
+        model.place(id: "other")
+        #expect(model.awaitsText)
+        model.place(id: model.id)
+        #expect(model.phase == .finishing && !model.awaitsText, "What changed may still be worked out")
+        model.begin()
+        model.finishing()
+        #expect(model.awaitsText)
+    }
+
+    @Test func onlyTheOfferWaitsForAPointerThatRestsOnIt() async throws {
+        let model = DictationModel()
+        model.begin()
+        model.cancel()
+        model.pointer(inside: true)
+        #expect(model.phase == .canceled && model.hides, "The pointer is still where ✕ was")
+        model.begin()
+        model.offer(.init(spoken: "um so", text: "So"), spoken: "um so", restorable: false)
+        model.pointer(inside: true)
+        #expect(!model.hides)
+        model.pointer(inside: false)
+        #expect(model.hides)
+        model.hide()
     }
 
     @Test func onlyARecordingWithSomethingSaidCanComeBack() {
@@ -290,7 +327,7 @@ struct DictationModelTests {
         model.handling()
         model.cancel()
         #expect(model.phase == .canceled && spoken == [L10n.text("已取消", "Canceled")])
-        #expect(model.undoCancel() == nil && !model.hold(.init(text: "late", ended: true, id: model.id)))
+        #expect(model.undoCancel(at: Date() + 1) == nil && !model.hold(.init(text: "late", ended: true, id: model.id)))
         model.hide()
         #expect(!model.visible)
     }

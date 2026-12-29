@@ -98,7 +98,7 @@ extension AppController {
         guard model.captureControl != .stopAttached else { return }
         // The previous text is still coming (the core may be polishing it): a new bar now would
         // drop it.
-        guard dictation.phase != .finishing else { return }
+        guard !dictation.awaitsText else { return }
         guard !needsMicrophoneSettings(), !lacksSpeechModel(forDictation: true) else { return }
         guard model.connected else {
             connectionProblem =
@@ -260,9 +260,12 @@ extension AppController {
             finish(.recognitionFailed)
             return dictation.show(.failed)
         }
-        // The dictionary has the last word on spelling, after recognition and polish.
+        // The dictionary has the last word on spelling, after recognition and polish. A password is
+        // typed as it was spoken, also when the keyboard went to its field only since the start.
         var corrected = value
-        if passwordDictationID != value.id { corrected.text = dictationDictionary.correct(value.text) }
+        if passwordDictationID != value.id, !IsSecureEventInputEnabled() {
+            corrected.text = dictationDictionary.correct(value.text)
+        }
         let privateReview =
             astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(corrected)
             && AppPreferences.proofreadingEnabled()
@@ -352,21 +355,34 @@ extension AppController {
     }
 
     /// After a paste that changed a lot, the capsule offers a look at what changed instead of the tick.
+    /// The comparison never holds up the next recording, and a slow one not even the tick.
     private func offerChanges(_ comparison: Task<DictationOffer?, Never>, restore: DictationRestore) {
+        dictation.place(id: restore.id)
+        let tick = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, dictation.id == restore.id, dictation.phase == .finishing
+            else { return }
+            dictation.delivered(.typed)
+        }
         Task { [weak self] in
             let offer = await comparison.value
             let ready = offer == nil ? false : await restore.ready()
-            guard let self, dictation.id == restore.id, dictation.phase == .finishing else { return }
+            tick.cancel()
+            guard let self, dictation.id == restore.id, [.finishing, .pasted, .hidden].contains(dictation.phase)
+            else { return }
+            guard offer != nil else {
+                if dictation.phase == .finishing { dictation.delivered(.typed) }
+                return
+            }
             dictation.delivered(.typed, offer: offer, restorable: ready)
-            guard offer != nil else { return }
             dictationRestore = restore
             installEscapeMonitor()
             restore.watch { [weak self] in
                 // The key can also be the shortcut that has just begun the next recording.
                 guard let self, dictation.id == restore.id, dictation.phase == .changed else { return }
                 dictation.restorable = false
-                // Esc is the editor's again.
-                removeEscapeMonitor()
+                // Esc is the editor's again, unless it still has the open card to close.
+                if !dictation.changesOpen { removeEscapeMonitor() }
             }
         }
     }
@@ -469,12 +485,14 @@ extension AppController {
     func installEscapeMonitor() {
         guard escapeMonitors.isEmpty else { return }
         let others = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == UInt16(kVK_Escape) else { return }
+            // A key held a little long is still one press, not a second one that gives up Undo.
+            guard event.keyCode == UInt16(kVK_Escape), !event.isARepeat else { return }
             MainActor.assumeIsolated { _ = self?.dismissCapsule() }
         }
         // The global monitor never sees keys pressed in OpenHoot. There the capsule comes first.
         let own = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == UInt16(kVK_Escape) else { return event }
+            if event.isARepeat { return MainActor.assumeIsolated { self?.dictation.visible == true } ? nil : event }
             return MainActor.assumeIsolated { self?.dismissCapsule() == true } ? nil : event
         }
         escapeMonitors = [others, own].compactMap { $0 }

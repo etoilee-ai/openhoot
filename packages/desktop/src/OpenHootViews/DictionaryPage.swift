@@ -19,7 +19,7 @@ struct DictionaryPage: View {
         TimelineView(.everyMinute) { time in
             DictionaryContent(editor: editor, now: time.date)
         }
-        .modifier(DictionaryUses(records: records) { editor.uses = $0 })
+        .modifier(DictionaryUses(records: records, visible: state.visible) { editor.uses = $0 })
     }
 }
 

@@ -55,12 +55,14 @@ package struct DictationRecordings: Sendable {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
+        // History finds the recording only once it is complete.
+        let partial = directory.appendingPathComponent("\(id).partial.\(Self.pathExtension)")
         do {
-            try Self.write(recording.samples, to: url)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try Self.write(recording.samples, to: partial)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: partial.path)
+            try FileManager.default.moveItem(at: partial, to: url)
         } catch {
-            // A half-written file would show a player that cannot play.
-            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: partial)
             throw error
         }
     }

@@ -17,7 +17,7 @@ struct InsightsPage: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .modifier(DictionaryUses(records: records) { uses = $0 })
+        .modifier(DictionaryUses(records: records, visible: state.visible) { uses = $0 })
     }
 }
 

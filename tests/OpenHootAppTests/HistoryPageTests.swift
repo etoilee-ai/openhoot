@@ -395,6 +395,28 @@ final class HistoryPageTests: XCTestCase {
         try renderPreview("history-long", in: page.host)
     }
 
+    func testTheChosenEntryIsKeptWhileAnotherPageIsOpen() async throws {
+        let first = page()
+        try await settle(first)
+        XCTAssertNil(first.state.recordChosen, "Nobody chose the newest one")
+        try await down(in: first)
+        let chosen = try XCTUnwrap(first.state.recordChosen)
+        try await settle(first)
+        XCTAssertEqual(first.state.recordChosen, chosen)
+        first.state.revealRecord("long")
+        try await shows("Changes 2", in: first)
+        XCTAssertEqual(first.state.recordChosen, "long")
+    }
+
+    func testARecordingAppearsOnceItIsWritten() async throws {
+        let page = page(open: Self.review)
+        try await settle(page)
+        XCTAssertNil(node("Play", in: page.host))
+        try record(Self.review)
+        page.records.history.recordingSaved(Self.review)
+        try await shows("Play", in: page)
+    }
+
     /// Silent, and skipped where no sound device can play it.
     func testPlaybackStopsWithTheWindowAndWithTheEntry() async throws {
         try record(Self.review, silent: true)

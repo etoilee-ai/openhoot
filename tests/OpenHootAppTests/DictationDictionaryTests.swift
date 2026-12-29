@@ -47,6 +47,28 @@ struct DictationDictionaryTests {
         #expect(dictionary.correct("one can") == "one canary")
     }
 
+    @Test func aWordThatContainsAHeardFormStaysWhenItIsAlreadyRight() {
+        let dictionary = dictionary([
+            ("通义千问", "千问"), ("飞书文档", "书文档"), ("notion ai", "notion"), ("林月华", ""), ("林悦", "林月"),
+        ])
+        #expect(dictionary.correct("用通义千问写的，千问很快") == "用通义千问写的，通义千问很快")
+        #expect(dictionary.correct("打开飞书文档") == "打开飞书文档")
+        #expect(dictionary.correct("Open Notion AI, then notion") == "Open Notion AI, then notion ai")
+        #expect(dictionary.correct("请林月华和林月看看") == "请林月华和林悦看看")
+        let once = dictionary.correct("我用千问和notion 写")
+        #expect(once == "我用通义千问和 notion ai 写" && dictionary.correct(once) == once)
+    }
+
+    @Test func aLongTextIsCorrectedWithoutAPause() {
+        let words = (0..<100).map { ("Product\($0)X", "product number \($0) please") }
+        let text = String(repeating: "we moved product number 42 please to Monday and told everyone about it. ", count: 40)
+        let dictionary = dictionary(words)
+        var corrected = ""
+        let time = ContinuousClock().measure { corrected = dictionary.correct(text) }
+        #expect(corrected.components(separatedBy: "Product42X").count == 41 && !corrected.contains("please"))
+        #expect(time < .milliseconds(900), "\(time)")
+    }
+
     @Test func proofreadingCannotUndoADictionaryWord() {
         let dictionary = dictionary([("OpenHoot", "open hood")])
         let review = DictationTranscript.AstraReview(

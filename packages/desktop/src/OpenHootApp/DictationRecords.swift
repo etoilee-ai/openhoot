@@ -76,11 +76,14 @@ extension AppController {
     func saveDictationRecording(id: String) {
         guard let recording = dictationRecording, recording.id == id else { return }
         dictationRecording = nil
+        guard AppPreferences.keepsRecordings() else { return }
         Task { [recordings, weak self] in
             let saved = await Task.detached { (try? recordings.save(recording.audio, id: id)) != nil }.value
-            if !saved {
-                self?.model.inform(AppText("这段录音没能保存", "Couldn't save this recording"))
-            }
+            guard let self else { return }
+            guard saved else { return model.inform(AppText("这段录音没能保存", "Couldn't save this recording")) }
+            // Deleted while its sound was being written.
+            guard openHootInputHistory.items.contains(where: { $0.id == id }) else { return recordings.remove(id) }
+            openHootInputHistory.recordingSaved(id)
         }
     }
 

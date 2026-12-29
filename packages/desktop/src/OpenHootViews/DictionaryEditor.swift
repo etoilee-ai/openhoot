@@ -117,6 +117,9 @@ final class DictionaryEditor {
         self.order = order
     }
 
+    /// The chosen word while the list shows it. Renaming can take it out of the search.
+    var chosen: String? { selection.flatMap { id in rows.contains { $0.id == id } ? id : nil } }
+
     // MARK: Adding
 
     /// The line for a new word is always there while the dictionary is empty.

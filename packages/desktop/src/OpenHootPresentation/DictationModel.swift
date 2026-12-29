@@ -78,6 +78,8 @@ package final class DictationModel {
     package static let waitHint: TimeInterval = 4
     /// A recording shows its length from here on.
     package static let clockDelay: TimeInterval = 30
+    /// How soon after a cancel Undo answers.
+    package static let undoDelay: TimeInterval = 0.5
     /// Louder than a quiet room, on the meter's 0 to 1. About -38 dBFS.
     package static let soundLevel: Float = 0.3
 
@@ -105,6 +107,8 @@ package final class DictationModel {
     /// Every capture sends a fresh id on `capture.start`; the helper echoes it on `dictation`.
     @ObservationIgnored package private(set) var id = UUID().uuidString
     @ObservationIgnored private var insertionStarted = false
+    /// The text has arrived. What changed in it may still be worked out.
+    @ObservationIgnored private var placed = false
     /// When dictation stopped listening, for Home's speaking time.
     @ObservationIgnored package private(set) var stoppedAt: Date?
     @ObservationIgnored private var hideTimer: Task<Void, Never>?
@@ -113,6 +117,7 @@ package final class DictationModel {
     @ObservationIgnored private var soundHeard = false
     /// The helper's events for a canceled dictation, until it is brought back or dropped.
     @ObservationIgnored private var held: [DictationTranscript] = []
+    @ObservationIgnored private var canceledAt: Date?
     /// The canceled dictation with this id is given up for good.
     @ObservationIgnored package var onDrop: ((String) -> Void)?
     /// What changed between the words as spoken and the text that was typed, while on offer.
@@ -159,7 +164,17 @@ package final class DictationModel {
         listeningSince = nil
         soundHeard = false
         insertionStarted = false
+        placed = false
         phase = .listening
+    }
+
+    /// The words are still coming, so another recording would drop them.
+    package var awaitsText: Bool { phase == .finishing && !placed }
+
+    /// The text is in the field, and the next recording can begin.
+    package func place(id: String) {
+        guard self.id == id, insertionStarted else { return }
+        placed = true
     }
 
     /// How long the person spoke: from the start to the stop, or to now while still listening.
@@ -275,6 +290,7 @@ package final class DictationModel {
         guard phase == .listening || phase == .finishing, !practice, !insertionStarted else { return }
         if stoppedAt == nil { stoppedAt = now }
         held = []
+        canceledAt = now
         show(.canceled)
     }
 
@@ -286,8 +302,10 @@ package final class DictationModel {
     }
 
     /// Undo: waits for the text again. Returns the events that arrived meanwhile, to handle now.
-    package func undoCancel() -> [DictationTranscript]? {
+    /// It appears where ✕ was, so the second click of a double click does not count.
+    package func undoCancel(at now: Date = Date()) -> [DictationTranscript]? {
         guard phase == .canceled, kind == .input else { return nil }
+        if let canceledAt, now.timeIntervalSince(canceledAt) < Self.undoDelay { return nil }
         hideTimer?.cancel()
         hideTimer = nil
         phase = .finishing
@@ -338,9 +356,10 @@ package final class DictationModel {
         if let caption { announce(caption.text) }
     }
 
-    /// A result that can be acted on stays while the pointer is on it, and starts over once it leaves.
+    /// The offer to look at the changes stays while the pointer is on it, and starts over once it
+    /// leaves. A canceled dictation leaves in any case: the pointer is still where ✕ was.
     package func pointer(inside: Bool) {
-        guard phase == .changed || phase == .canceled, !changesOpen else { return }
+        guard phase == .changed, !changesOpen else { return }
         if inside {
             hideTimer?.cancel()
             hideTimer = nil
@@ -348,6 +367,9 @@ package final class DictationModel {
             startTimer()
         }
     }
+
+    /// The capsule leaves by itself.
+    var hides: Bool { hideTimer != nil }
 
     package func finishing(at now: Date = Date()) {
         guard kind == .input, phase == .listening else { return }

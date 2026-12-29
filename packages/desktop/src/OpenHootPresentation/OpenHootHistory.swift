@@ -179,9 +179,11 @@ extension OpenHootHistory {
 
     private static func match(_ words: String, in text: String, from start: String.Index? = nil) -> Range<String.Index>?
     {
-        text.range(
-            of: words, options: [.caseInsensitive, .diacriticInsensitive],
-            range: (start ?? text.startIndex)..<text.endIndex)
+        // Searching a Swift string takes several times as long, which typing in the search would show.
+        Range(
+            (text as NSString).range(
+                of: words, options: [.caseInsensitive, .diacriticInsensitive],
+                range: NSRange((start ?? text.startIndex)..<text.endIndex, in: text)), in: text)
     }
 
     /// Every place the words stand in a text, ignoring case and accents.

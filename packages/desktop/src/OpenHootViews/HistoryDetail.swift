@@ -132,7 +132,7 @@ struct HistoryDetail: View {
     private var actions: some View {
         HStack(spacing: 20) {
             Button(copied ? CopyFeedback.confirmation : L10n.text("复制", "Copy")) {
-                copied = CopyFeedback.copy(entry.said)
+                copied = CopyFeedback.copy(shown)
             }
             .buttonStyle(PageButtonStyle(primary: true)).copyConfirmation($copied)
             .keyboardShortcut(copyKey ? KeyboardShortcut("c") : nil)
@@ -156,6 +156,9 @@ struct HistoryDetail: View {
             }
         }
     }
+
+    /// The text of the version on show. The changes stand for the final text.
+    private var shown: String { version == .spoken ? entry.spoken ?? entry.said : entry.said }
 
     private func word(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Text(title).frame(height: 34).fixedSize() }.buttonStyle(PlainWordStyle())

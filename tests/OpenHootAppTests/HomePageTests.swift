@@ -287,6 +287,13 @@ final class HomePageTests: ModelSettingsTestCase {
             XCTAssertEqual(saved(12), "about 12 min saved over typing")
             XCTAssertEqual(saved(61), "about 1 hr saved over typing")
             XCTAssertEqual(saved(100, since: date(1, 4)), "about 2 hr saved over typing since Jan 4")
+            XCTAssertEqual(
+                HomeSummary.lifetime(words: 12_345, tasks: 12, savedMinutes: 301),
+                "Counts finished dictations. Since you installed OpenHoot: 12,345 words, 12 tasks, "
+                    + "about 5 hr saved over typing.")
+            XCTAssertEqual(
+                HomeSummary.lifetime(words: 1, tasks: 0, savedMinutes: 0),
+                "Counts finished dictations. Since you installed OpenHoot: 1 word.")
             XCTAssertEqual(HomeSummary.change(61, days: 7), "+61% vs previous 7 days")
             XCTAssertEqual(HomeSummary.change(-3, days: 30), "-3% vs previous 30 days")
             XCTAssertEqual(HomeSummary.change(0, days: 7), "0% vs previous 7 days")

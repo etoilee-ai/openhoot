@@ -67,8 +67,11 @@ package final class MainWindowState {
     package var liveTranscriptOpen = false
     /// Restore the last open task when possible. Otherwise use `TaskList.focus`.
     package var taskFocus: TaskFocus?
-    /// The entry History shows beside its list; it picks one itself without a choice.
+    /// An entry another page asks History to open.
     package var recordFocus: String?
+    /// The entry the person chose in History, also after a look at another page. Without a choice
+    /// the newest one is open.
+    var recordChosen: String?
     /// The last 7 or 30 days, on Home and Insights. A window that opens again starts at 7.
     package var usageDays = MainWindowState.usageDays[0]
     package static let usageDays = [7, 30]

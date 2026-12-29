@@ -14,7 +14,7 @@ struct HistoryPlayer: View {
                 Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.system(size: 16))
                     .offset(x: player.playing ? 0 : 1)
             }
-            .buttonStyle(HistoryPlayStyle())
+            .buttonStyle(HistoryPlayStyle()).disabled(player.microphoneOn)
             .help(player.playing ? L10n.text("暂停（空格键）", "Pause (space)") : L10n.text("播放（空格键）", "Play (space)"))
             .accessibilityLabel(player.playing ? L10n.text("暂停", "Pause") : L10n.text("播放", "Play"))
             RecordingWave(

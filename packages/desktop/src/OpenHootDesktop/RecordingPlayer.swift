@@ -11,6 +11,10 @@ package final class RecordingPlayer {
     package private(set) var duration: TimeInterval = 0
     /// See `RecordingLevels`; empty until they are read.
     package private(set) var levels: [Double] = []
+    /// While the microphone is on it would hear the recording, so nothing plays.
+    package var microphoneOn = false {
+        didSet { if microphoneOn, playing { stop() } }
+    }
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var following: Task<Void, Never>?
@@ -42,7 +46,7 @@ package final class RecordingPlayer {
             player.pause()
             position = player.currentTime
             ended()
-        } else if player.play() {
+        } else if !microphoneOn, player.play() {
             playing = true
             follow(player)
         }

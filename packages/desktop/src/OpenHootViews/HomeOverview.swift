@@ -86,7 +86,8 @@ struct HomeNumbers: View {
                 .lineLimit(1).minimumScaleFactor(0.4).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: 100)
                 .accessibilityAddTraits(.isHeader)
-                beside(summary)
+                .help(lifetime(tasks: spoken.count))
+                beside(summary, lifetime: lifetime(tasks: spoken.count))
             }
             .padding(.top, 16)
             HomeChart(points: records.usage.days(30, now: now), range: state.usageDays, now: now)
@@ -101,16 +102,20 @@ struct HomeNumbers: View {
             + (shortcut?.firstUse ?? HomeSetup.dictationHint)
     }
 
+    private func lifetime(tasks: Int) -> String {
+        HomeSummary.lifetime(words: records.tally.words, tasks: tasks, savedMinutes: records.tally.savedMinutes)
+    }
+
     /// The range and what the days in it come to. The height stays, so the tabs do not move with
     /// the number of lines.
-    private func beside(_ summary: HomeSummary) -> some View {
+    private func beside(_ summary: HomeSummary, lifetime: String) -> some View {
         VStack(alignment: .trailing, spacing: 8) {
             WordTabs(
                 L10n.text("时间范围", "Range"),
                 options: MainWindowState.usageDays.map { ($0, L10n.text("\($0) 天", "\($0) days")) },
                 selection: state.usageDays
             ) { state.usageDays = $0 }
-            .help(HomeSummary.countedNote(total: records.tally.words))
+            .help(lifetime)
             VStack(alignment: .trailing, spacing: 0) {
                 ForEach(summary.lines, id: \.self) { Text($0).frame(height: 20) }
             }
@@ -161,13 +166,16 @@ struct HomeSummary: Equatable {
     /// be kept, when that is later than the first of these days.
     static func saved(_ minutes: Int?, since: Date?, now: Date, calendar: Calendar) -> String? {
         guard let minutes, minutes > 0 else { return nil }
-        let hours = Int((Double(minutes) / 60).rounded())
-        let time =
-            minutes < 60
-            ? L10n.text("\(minutes) 分钟", "\(minutes) min") : L10n.text("\(hours) 小时", "\(hours) hr")
+        let time = duration(minutes)
         guard let since else { return L10n.text("比打字省了约 \(time)", "about \(time) saved over typing") }
         let day = PageText.day(since, now: now, calendar: calendar)
         return L10n.text("\(day)以来比打字省了约 \(time)", "about \(time) saved over typing since \(day)")
+    }
+
+    private static func duration(_ minutes: Int) -> String {
+        let hours = Int((Double(minutes) / 60).rounded())
+        return minutes < 60
+            ? L10n.text("\(minutes) 分钟", "\(minutes) min") : L10n.text("\(hours) 小时", "\(hours) hr")
     }
 
     static func change(_ percent: Int, days: Int) -> String {
@@ -175,10 +183,19 @@ struct HomeSummary: Equatable {
         return L10n.text("比前 \(days) 天 \(change)", "\(change) vs previous \(days) days")
     }
 
-    static func countedNote(total: Int) -> String {
-        L10n.text(
-            "只数已经完成的语音输入。装上 OpenHoot 以来一共 \(PageText.words(total))。",
-            "Counts finished dictations. \(PageText.words(total)) since you installed OpenHoot.")
+    /// Everything since OpenHoot was installed, for the numbers of the last days.
+    static func lifetime(words: Int, tasks: Int, savedMinutes: Int) -> String {
+        let count = PageText.number(tasks)
+        let asked = L10n.text("\(count) 个任务", tasks == 1 ? "1 task" : "\(count) tasks")
+        let saved = duration(savedMinutes)
+        let parts = [
+            PageText.words(words), tasks > 0 ? asked : nil,
+            savedMinutes > 0 ? L10n.text("比打字省了约 \(saved)", "about \(saved) saved over typing") : nil,
+        ]
+        .compactMap(\.self)
+        return L10n.text(
+            "只数已经完成的语音输入。装上 OpenHoot 以来一共 \(parts.joined(separator: "，"))。",
+            "Counts finished dictations. Since you installed OpenHoot: \(parts.joined(separator: ", ")).")
     }
 
     static var savedNote: String {

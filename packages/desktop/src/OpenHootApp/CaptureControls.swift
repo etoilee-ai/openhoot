@@ -64,7 +64,7 @@ extension AppController {
             return
         case .start:
             // A permission prompt or a finishing dictation still belongs to the previous request.
-            guard captureAudio == nil, !(dictating && dictation.phase == .finishing) else { return }
+            guard captureAudio == nil, !(dictating && dictation.awaitsText) else { return }
         }
         guard !needsMicrophoneSettings(), !lacksSpeechModel(), !lacksAgent() else { return }
         if model.connected {
@@ -424,9 +424,17 @@ extension AppController {
     private func forward(_ frame: SampledAudioFrame, generation: Int) {
         guard generation == captureGeneration, capturing else { return }
         // The first frames, before the core confirms the source, count for "No sound detected" too.
-        if dictating { dictation.sound(level: frame.level) }
+        // Someone else can be speaking on a recorded system track while this person stays quiet.
+        if dictating { dictation.sound(level: systemDictationAudio?.isRecording == true ? 1 : frame.level) }
         guard model.core.source == .microphone else { return }
-        if dictating, dictationRecording?.id == dictation.id { dictationRecording?.audio.append(frame.bytes) }
+        if dictating, dictationRecording?.id == dictation.id {
+            // Switched off while speaking, it is off for this dictation too.
+            if AppPreferences.keepsRecordings() {
+                dictationRecording?.audio.append(frame.bytes)
+            } else {
+                dictationRecording = nil
+            }
+        }
         if let systemDictationAudio {
             systemDictationAudio.microphone(frame)
         } else {

@@ -167,7 +167,8 @@ private struct HistoryBrowser: View {
     let state: MainWindowState
     let focused: FocusState<Bool>.Binding
     let searching: Bool
-    @State private var chosen: String?
+    /// The newest entry on arrival. It stays open when a newer one arrives.
+    @State private var first: String?
     @State private var recording: HistoryRecording?
     @State private var player = RecordingPlayer()
     @State private var deleting: OpenHootHistory.Entry?
@@ -175,6 +176,8 @@ private struct HistoryBrowser: View {
     @State private var centred = Centred()
     @State private var now = Date()
     @ReduceMotion private var reduceMotion
+
+    private var chosen: String? { state.recordChosen ?? first }
 
     private struct Centred: Equatable {
         var query = OpenHootHistory.Query()
@@ -203,7 +206,7 @@ private struct HistoryBrowser: View {
         }
         .onChange(of: state.recordFocus, initial: true) { _, id in
             guard let id else { return }
-            chosen = id
+            state.recordChosen = id
             centred.times += 1
             state.recordFocus = nil
         }
@@ -212,9 +215,10 @@ private struct HistoryBrowser: View {
             now = Date()
             if !visible { player.stop() }
         }
-        // The microphone would hear it.
-        .onChange(of: model.capturing || model.dictating) { _, listening in
-            if listening { player.stop() }
+        .onChange(of: model.capturing, initial: true) { _, on in player.microphoneOn = on }
+        // The text is listed before its recording is written.
+        .onChange(of: records.history.recorded) { _, id in
+            if let entry = listing.entry(chosen), entry.id == id, recording == nil { open(entry) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
             now = Date()
@@ -243,7 +247,7 @@ private struct HistoryBrowser: View {
     private func list(_ entry: OpenHootHistory.Entry, _ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             OpenHootHistoryList(days: listing.days, chosen: entry.id, words: query.words, now: now) {
-                chosen = $0.id
+                state.recordChosen = $0.id
                 focused.wrappedValue = true
             }
         }
@@ -304,8 +308,7 @@ private struct HistoryBrowser: View {
     private func open(_ entry: OpenHootHistory.Entry?) {
         player.close()
         recording = nil
-        // The first entry stays open when a newer one arrives.
-        if chosen == nil { chosen = entry?.id }
+        if chosen == nil { first = entry?.id }
         guard let entry, entry.kind == .input, let recordings = records.recordings,
             let url = recordings.url(for: entry.id)
         else { return }
@@ -315,7 +318,7 @@ private struct HistoryBrowser: View {
 
     private func move(_ step: Int, from entry: OpenHootHistory.Entry, _ proxy: ScrollViewProxy) -> KeyPress.Result {
         guard let next = listing.neighbour(of: entry.id, by: step) else { return .handled }
-        chosen = next.id
+        state.recordChosen = next.id
         // Upwards, the row above it comes into view as well, or the day's name would cover it.
         let target = step < 0 ? listing.neighbour(of: next.id, by: -1) ?? next : next
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { proxy.scrollTo(target.id) }
@@ -323,7 +326,7 @@ private struct HistoryBrowser: View {
     }
 
     private func delete(_ entry: OpenHootHistory.Entry) {
-        if listing.entry(chosen)?.id == entry.id { chosen = listing.successor(of: entry.id) }
+        if listing.entry(chosen)?.id == entry.id { state.recordChosen = listing.successor(of: entry.id) }
         records.delete(entry.id)
     }
 }

@@ -145,18 +145,20 @@ package final class DictationDictionary {
 
     private struct Replacement {
         let heard: String
-        let word: String
+        /// Nil keeps what stands there: a listed word that is already right.
+        let word: String?
         let options: String.CompareOptions
     }
 
-    /// The text with every heard form replaced. Longer forms win, and a replacement is never
-    /// itself corrected again.
+    /// The text with every heard form replaced. Longer forms win, a replacement is never itself
+    /// corrected again, and neither is a listed word that contains a heard form.
     package func correct(_ text: String) -> String {
         guard !text.isEmpty, !replacements.isEmpty else { return text }
         var result = ""
         var start = text.startIndex
+        var copied = start
         while start < text.endIndex {
-            var match: (range: Range<String.Index>, word: String)?
+            var match: (range: Range<String.Index>, word: String?)?
             for item in replacements {
                 guard let range = Self.find(item.heard, in: text, from: start, options: item.options) else { continue }
                 // Replacements are ordered longest first, so an equal start keeps the longer form.
@@ -164,11 +166,13 @@ package final class DictationDictionary {
                 match = (range, item.word)
             }
             guard let match else { break }
-            Self.append(text[start..<match.range.lowerBound], to: &result)
-            Self.append(match.word[...], to: &result)
             start = match.range.upperBound
+            guard let word = match.word else { continue }
+            Self.append(text[copied..<match.range.lowerBound], to: &result)
+            Self.append(word[...], to: &result)
+            copied = start
         }
-        Self.append(text[start...], to: &result)
+        Self.append(text[copied...], to: &result)
         return result
     }
 
@@ -210,11 +214,14 @@ package final class DictationDictionary {
         var list: [Replacement] = []
         for word in words {
             list += word.heardAs.map { Replacement(heard: $0, word: word.word, options: .caseInsensitive) }
-            if word.fixesCase {
-                list.append(Replacement(heard: word.word, word: word.word, options: .caseInsensitive))
-            }
+            list.append(
+                Replacement(
+                    heard: word.word, word: word.fixesCase ? word.word : nil, options: .caseInsensitive))
         }
-        return list.sorted { $0.heard.count > $1.heard.count }
+        // Of two equally long ones, a word that is only kept comes last.
+        return list.map { (item: $0, length: $0.heard.count) }
+            .sorted { ($0.length, $0.item.word == nil ? 0 : 1) > ($1.length, $1.item.word == nil ? 0 : 1) }
+            .map(\.item)
     }
 
     /// A whole-word match, except beside Chinese, Japanese and Korean, which put no spaces between words.
@@ -222,7 +229,12 @@ package final class DictationDictionary {
         _ word: String, in text: String, from start: String.Index, options: String.CompareOptions
     ) -> Range<String.Index>? {
         var start = start
-        while start < text.endIndex, let range = text.range(of: word, options: options, range: start..<text.endIndex) {
+        // Searching a Swift string takes about ten times as long, which a long text would show.
+        let searched = text as NSString
+        while start < text.endIndex,
+            let range = Range(
+                searched.range(of: word, options: options, range: NSRange(start..<text.endIndex, in: text)), in: text)
+        {
             let before = range.lowerBound == text.startIndex ? nil : text[text.index(before: range.lowerBound)]
             let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
             if !joins(before, word.first) && !joins(word.last, after) { return range }

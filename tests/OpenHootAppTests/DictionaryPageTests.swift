@@ -373,6 +373,37 @@ final class DictionaryPageTests: XCTestCase {
         XCTAssertEqual(editor.dictionary.words.first { $0.id == "OKR" }?.word, "OKRs")
     }
 
+    /// Another page can be opened without the field losing the keyboard first.
+    func testLeavingThePageSavesARenamedRow() async throws {
+        let editor = editor()
+        let page = page(editor)
+        defer { page.close() }
+        editor.rename("OKR")
+        try await waitForLayout(in: page.host) { page.window.firstResponder is NSTextView }
+        editor.name = "OKRs"
+        page.window.contentView = NSView()
+        page.close()
+        let saved = { editor.dictionary.words.first { $0.id == "OKR" }?.word }
+        for _ in 0..<50 where saved() != "OKRs" { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(saved(), "OKRs")
+        XCTAssertNil(editor.renaming)
+    }
+
+    func testOnlyAWordInSightCanBeDeletedOrRenamed() {
+        let editor = editor()
+        editor.query = "OKR"
+        editor.move(1)
+        XCTAssertEqual(editor.chosen, "OKR")
+        editor.rename("OKR")
+        editor.name = "Goals"
+        editor.heardName = ""
+        editor.saveName()
+        XCTAssertTrue(editor.rows.isEmpty)
+        XCTAssertNil(editor.chosen, "The search no longer shows it")
+        editor.query = ""
+        XCTAssertEqual(editor.chosen, "OKR")
+    }
+
     /// A single-line field keeps the line breaks of pasted text, and is empty once they became words.
     func testPastingAListIntoTheField() async throws {
         let editor = DictionaryEditor(DictationDictionary())
@@ -398,6 +429,8 @@ final class DictionaryPageTests: XCTestCase {
         let history = OpenHootInputHistory(items: [
             .init(id: "1", text: "Ask 林悦 about OpenHoot", at: Date().timeIntervalSince1970 * 1_000),
             .init(id: "2", text: "openhoot and OpenHoot", at: Date().timeIntervalSince1970 * 1_000),
+            // Voice Assistant wrote this one.
+            .init(id: "3", text: "OpenHoot", at: Date().timeIntervalSince1970 * 1_000, assistant: true),
         ])
         let records = DictationStores(history: history, dictionary: .init())
         _ = records.dictionary.add("OpenHoot\n林悦\nOKR")

@@ -45,10 +45,10 @@ struct DictionaryTable: View {
             .focusable().focusEffectDisabled().focused(focus, equals: .list)
             .onKeyPress(.upArrow) { act { editor.move(-1) } }
             .onKeyPress(.downArrow) { act { editor.move(1) } }
-            .onKeyPress(.return) { act { editor.selection.map(editor.rename) } }
+            .onKeyPress(.return) { act { editor.chosen.map(editor.rename) } }
             // The ⌫ key sends U+007F, which `.delete` does not match.
             .onKeyPress(keys: [.delete, KeyEquivalent("\u{7F}")], phases: .down) { _ in
-                act { editor.selection.map(editor.remove) }
+                act { editor.chosen.map(editor.remove) }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L10n.text("词语", "Words"))
@@ -191,7 +191,8 @@ private struct DictionaryRow: View {
     }
 }
 
-/// Both parts of a word, edited in its row. Return or leaving them saves; Esc does not.
+/// Both parts of a word, edited in its row. Return or leaving them saves, also for another page; Esc
+/// does not.
 private struct DictionaryRenameFields: View {
     private enum Field { case word, heardAs }
     @Bindable var editor: DictionaryEditor
@@ -216,6 +217,8 @@ private struct DictionaryRenameFields: View {
             editor.cancelName()
             done()
         }
+        // Nothing is left to save after Return, Esc or a deletion.
+        .onDisappear { editor.saveName() }
     }
 
     private func edit(_ label: String, text: Binding<String>, field: Field) -> some View {

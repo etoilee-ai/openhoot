@@ -59,6 +59,8 @@ package final class OpenHootInputHistory {
     package static let keptFor: TimeInterval = 30 * 24 * 60 * 60
 
     package private(set) var items: [Item]
+    /// The dictation whose recording was saved last. Its text is listed a moment earlier.
+    package private(set) var recorded: String?
     @ObservationIgnored private let save: (Data) -> Void
 
     /// Older items are dropped at once, from the list and from the saved file.
@@ -90,6 +92,8 @@ package final class OpenHootInputHistory {
                 assistant: assistant))
         persist()
     }
+
+    package func recordingSaved(_ id: String) { recorded = id }
 
     /// Apply a verified correction or its undo only to the original, still-present delivery.
     package func revise(id: String, from expected: String, to text: String) {

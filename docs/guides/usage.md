@@ -93,7 +93,7 @@ Home and Insights count the dictations OpenHoot delivered: words, speaking time,
 
 ### Dictionary
 
-Add names and terms under **Dictionary** to correct their spelling in finished dictations. OpenHoot replaces words on this Mac after recognition and polish, just before it inserts the text. The dictionary does not change what the speech model hears. Use **Heard as** for a word that comes out as something else. Without it, OpenHoot only corrects names with a capital inside, such as OpenHoot, and counts the others. OpenHoot leaves detected password fields alone.
+Add names and terms under **Dictionary** to correct their spelling in finished dictations. OpenHoot replaces words on this Mac after recognition and polish, just before it inserts the text. The dictionary does not change what the speech model hears. Use **Heard as** for a word that comes out as something else. Without it, OpenHoot only corrects names with a capital inside, such as OpenHoot, and counts the others. A listed word that is already right stays as it is, even if it contains something you entered under **Heard as**. OpenHoot leaves detected password fields alone.
 
 The dictionary stays on this Mac. With [proofreading](#proofreading) on, a draft sent to Codex contains words the dictionary has already corrected, never the dictionary itself.
 
@@ -103,7 +103,7 @@ The dictionary stays on this Mac. With [proofreading](#proofreading) on, a draft
 
 ### Recordings
 
-**Settings → Capture → Keep recordings** is off by default. While it is on, OpenHoot keeps the microphone's sound of each delivered dictation for seven days so you can play it in History. OpenHoot keeps no recording of a private dictation, one that includes system audio or one longer than 30 minutes. If you turn the setting off, existing recordings are deleted when their seven days end. To delete one sooner, delete its dictation in History. Recordings are left out of Time Machine backups.
+**Settings → Capture → Keep recordings** is off by default. While it is on, OpenHoot keeps the microphone's sound of each delivered dictation for seven days so you can play it in History. OpenHoot keeps no recording of a private dictation, one that includes system audio or one longer than 30 minutes. If you turn the setting off while dictating, that dictation keeps no recording. Existing recordings are deleted when their seven days end. To delete one sooner, delete its dictation in History. Recordings are left out of Time Machine backups.
 
 ### Optional usage sharing
 

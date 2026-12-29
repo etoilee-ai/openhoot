@@ -30,6 +30,8 @@ struct DictationRecordingsTests {
         #expect(abs(Double(file.length) / file.processingFormat.sampleRate - 1) < 0.2)
         let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
         #expect(mode?.intValue == 0o600)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: recordings.directory.path)
+        #expect(kept == ["\(id).m4a"], "Nothing half-written is left")
         recordings.expire(at: Date().addingTimeInterval(6 * 24 * 60 * 60))
         #expect(recordings.url(for: id) != nil)
         recordings.expire(at: Date().addingTimeInterval(8 * 24 * 60 * 60))

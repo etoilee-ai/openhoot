@@ -78,6 +78,21 @@ struct RecordingPlayerTests {
         #expect(player.position == 0)
     }
 
+    @Test func nothingPlaysWhileTheMicrophoneIsOn() throws {
+        let (url, recordings) = try recording([0], samples: 480_000)
+        defer { delete(recordings) }
+        let player = RecordingPlayer()
+        #expect(player.open(url))
+        player.microphoneOn = true
+        player.toggle()
+        #expect(!player.playing)
+        player.microphoneOn = false
+        player.toggle()
+        guard player.playing else { return }
+        player.microphoneOn = true
+        #expect(!player.playing && player.position == 0, "It would hear the recording")
+    }
+
     @Test func theEndGoesBackToTheStart() async throws {
         let (url, recordings) = try recording([0], samples: 1_600)
         defer { delete(recordings) }
