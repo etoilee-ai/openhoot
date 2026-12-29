@@ -16,12 +16,12 @@ import XCTest
 @MainActor
 private final class PreparedExecutor: TaskExecuting {
     let result: ExecutionResult
-    var onRun: (() -> Void)?
+    var onRun: (() async -> Void)?
     init(_ result: ExecutionResult) { self.result = result }
     func run(
         _ task: TaskRecord, transcript: String, mayDefer: Bool, progress: @escaping (TaskProgress) -> Void
     ) async -> ExecutionResult {
-        onRun?()
+        await onRun?()
         return result
     }
     func cancel(_ id: String) {}
@@ -232,9 +232,60 @@ final class TaskFailureTests: XCTestCase {
         XCTAssertEqual(blocked.actionReceipts, [receipt])
         XCTAssertEqual(blocked.failure, .blocked)
 
-        let exit = ExecutionResult(status: .failed, text: "", failure: TaskFailure(.protocol, .executorExitedEarly))
+        var exit = ExecutionResult(status: .failed, text: "", failure: TaskFailure(.protocol, .executorExitedEarly))
+        exit.applyActionReceipts([receipt])
         let interrupted = try await execute(exit, quitDuringRun: true, log: RecordingLog())
         XCTAssertEqual(interrupted.status, "running")
+        let history = WireMapping.history(interrupted)
+        XCTAssertEqual(history.summaryProblem?.code, "task.interrupted")
+        XCTAssertEqual(history.actionReceipts, [receipt])
+    }
+
+    @MainActor
+    func testInterruptedReceiptsAreSavedOnlyForTheOwningRevision() async throws {
+        let receipt = ConnectorActionReceipt(connector: .official("computer-use"), id: UUID(), state: .succeeded)
+        enum Scenario { case noResult, amended, stoppedByShutdown }
+        for scenario in [Scenario.noResult, .amended, .stoppedByShutdown] {
+            let amend = scenario == .amended
+            let ledger = TaskLedger()
+            let repository = LocalTaskRepository(home: home, store: SQLiteStore(home: home))
+            ledger.onTask = { task in
+                do { try repository.save(task) } catch { XCTFail(error.localizedDescription) }
+            }
+            var result = ExecutionResult(status: .failed, text: "", failure: TaskFailure(.running, .executorNoResult))
+            if scenario == .stoppedByShutdown { result = ExecutionResult(status: .cancelled, text: "") }
+            result.applyActionReceipts([receipt])
+            let executor = PreparedExecutor(result)
+            let workflow = ExecutionWorkflow(
+                maxConcurrent: 1, ledger: ledger, executor: executor,
+                repository: repository, diagnostics: RuntimeDiagnostics(), context: { _ in "" },
+                publish: { _ in }, settled: {}, completed: { _ in })
+            func update(_ action: String, id: String? = nil) -> TaskUpdate {
+                TaskUpdate(
+                    action: action, id: id, key: "fixture", origin: "user", kind: "code",
+                    title: "Fixture", dispatchText: "Fixture", instruction: action, quote: action, repo: nil)
+            }
+            let effects = try ledger.apply(update("create"))
+            let id = try XCTUnwrap(ledger.tasks.first?.id)
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            executor.onRun = {
+                for await _ in gate {}
+            }
+            workflow.handle(effects)
+            try await until { workflow.runningJobs == 1 }
+            if amend { _ = try ledger.apply(update("amend", id: id)) }
+            workflow.beginShutdown()
+            release.finish()
+            if scenario == .stoppedByShutdown {
+                await workflow.shutdown()
+            } else {
+                try await until { workflow.pendingCount == 0 }
+            }
+            let saved = try XCTUnwrap(repository.loadTasks().first { $0.id == id })
+            XCTAssertEqual(saved.revision, amend ? 2 : 1)
+            XCTAssertEqual(saved.status, "running")
+            XCTAssertEqual(WireMapping.history(saved).actionReceipts, amend ? nil : [receipt])
+        }
     }
 
     private struct WorkflowCase {

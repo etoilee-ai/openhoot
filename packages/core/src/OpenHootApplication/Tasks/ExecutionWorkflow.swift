@@ -183,6 +183,11 @@ final class ExecutionWorkflow {
             runningJobs -= 1
             // A presentation amendment owns the original local outcome even if it advanced several
             // revisions. Ordinary amendments and cancellations still discard superseded results.
+            guard let current = ledger.task(id), owns(current, from: task) else {
+                diagnostics.finished(
+                    task, state: status == "cancelled" || phase == .closed ? "cancelled" : "superseded")
+                return
+            }
             let awaitingPresentation = presentationSources[id] == task.revision
             // An executor that disappears as the core quits leaves its task interrupted.
             // Keep reported failures, including completed turns with unconfirmed actions.
@@ -190,9 +195,11 @@ final class ExecutionWorkflow {
                 phase == .quitting && status == "failed"
                 && (failure == nil || failure == TaskFailure(.protocol, .executorExitedEarly)
                     || failure == TaskFailure(.running, .executorNoResult))
-            guard status != "cancelled", !interrupted, let current = ledger.task(id), owns(current, from: task) else {
-                diagnostics.finished(
-                    task, state: status == "cancelled" || interrupted || phase == .closed ? "cancelled" : "superseded")
+            if interrupted || phase == .closed || status == "cancelled" {
+                if phase != .active, let receipts = result.actionReceipts {
+                    ledger.recordActionReceipts(receipts, for: id, revision: current.revision)
+                }
+                diagnostics.finished(task, state: "cancelled")
                 return
             }
             // Publishing the report and the ledger result must share the same revision fence.
@@ -263,7 +270,7 @@ final class ExecutionWorkflow {
     /// Whether a run started at `task`'s revision still owns the task. Only then is what it reports
     /// kept or learned.
     private func owns(_ current: TaskRecord, from task: TaskRecord) -> Bool {
-        phase != .closed && current.status == "running"
+        current.status == "running"
             && (current.revision == task.revision
                 || (presentationSources[task.id] == task.revision && current.allowsLocalConnectors))
     }
