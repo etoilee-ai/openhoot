@@ -1,14 +1,10 @@
 import Foundation
 import OpenHootContracts
 
-/// The tasks listed under 任务 in the sidebar and the one the tasks page opens (owner 2026-12-03).
+/// The tasks the tasks page lists and the one the tasks page opens (owner 2026-12-03).
 package enum TaskList {
-    /// The sidebar shows this many tasks at first, and 更多 shows this many more each time
+    /// What the page lists, newest first, never moved up by status. Cancelled tasks are left out
     /// (owner 2026-12-04).
-    package static let page = 10
-
-    /// What the sidebar lists, newest first, without grouping by day or by status. Cancelled tasks
-    /// are left out (owner 2026-12-04).
     package static func listed(_ tasks: [TaskSnapshot]) -> [TaskSnapshot] {
         tasks.filter { $0.status != .cancelled }.sorted(by: newerFirst)
     }

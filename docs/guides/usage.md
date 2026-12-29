@@ -18,11 +18,11 @@ Use **Back** to revisit a step. Quitting before you finish saves your place. Aft
 
 To try real dictation, wait for the speech model to finish installing. Click inside a new TextEdit document, tap right ⌥ Option, say “Bring the notes at three,” then tap again. Check the inserted text.
 
-The interface follows the system language by default. The dictation language is a separate setting. After setup, click the Dock icon or choose **Window → Open main window**. OpenHoot does not keep a status icon in the system menu bar. Closing the window leaves OpenHoot running. Choose **Quit OpenHoot** to exit.
+The interface follows the system language by default. To change it, click the globe in the navigation bar. The dictation language is a separate setting. After setup, click the Dock icon or choose **Window → Open main window**. OpenHoot does not keep a status icon in the system menu bar. Closing the window leaves OpenHoot running. Choose **Quit OpenHoot** to exit.
 
 On first launch, OpenHoot registers to open when you log in to your Mac. If setup is unfinished, the setup window comes to the front at login. After setup, only the island appears and the main window stays closed. To turn this off, go to **Settings → General → Launch OpenHoot at login**. If macOS asks for approval, allow OpenHoot in **System Settings → General → Login Items**. Updates keep your existing choice.
 
-To change the icon in the Dock and the sidebar, choose one under **Settings → App icon**. **Background** switches the four alternatives between light and dark. The default icon is always dark. The Dock shows your choice while OpenHoot is running, and the default icon returns after you quit. Finder always shows the default icon.
+To change the icon in the Dock and the navigation bar, choose one under **Settings → App icon**. **Background** switches the four alternatives between light and dark. The default icon is always dark. The Dock shows your choice while OpenHoot is running, and the default icon returns after you quit. Finder always shows the default icon.
 
 ## Permissions
 

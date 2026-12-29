@@ -11,9 +11,6 @@ import SwiftUI
 package enum MainSection: String, CaseIterable, Identifiable {
     case home, records, tasks, settings
 
-    /// Visible sections above the separate Settings button.
-    package static let sidebar: [MainSection] = [.home, .records, .tasks]
-
     package var id: Self { self }
     package var title: String {
         switch self {
@@ -23,19 +20,11 @@ package enum MainSection: String, CaseIterable, Identifiable {
         case .settings: L10n.text("设置", "Settings")
         }
     }
-    package var symbol: String {
-        switch self {
-        case .home: "house"
-        case .records: "waveform"
-        case .tasks: "checkmark.circle"
-        case .settings: "gearshape"
-        }
-    }
 }
 
-/// Settings and local model selection.
+/// Settings, and the AI models rows that unfold in place on it.
 package enum SettingsPage {
-    case main, subscription, transcription, intentDetection, taskExecution
+    case main, subscription, transcription, intentDetection, taskExecution, updates
 
     @MainActor package static func microphoneRecoveryAction(
         for reason: AudioInputError?, show: @escaping @MainActor (SettingsPage) -> Void
@@ -43,19 +32,9 @@ package enum SettingsPage {
         guard reason == .silent else { return nil }
         return .init(label: AppText("麦克风设置", "Microphone Settings")) { show(.main) }
     }
-
-    var title: String {
-        switch self {
-        case .main: L10n.text("设置", "Settings")
-        case .transcription: TranscriptionModelSettings.title
-        case .subscription: SubscriptionSettingsView.title
-        case .intentDetection: IntentModelSettingsView.title
-        case .taskExecution: TaskModelSettingsView.title
-        }
-    }
 }
 
-/// What the tasks page shows on the right.
+/// The task the tasks page shows in full.
 package enum TaskFocus: Hashable, Sendable {
     case task(String)
 }
@@ -63,26 +42,26 @@ package enum TaskFocus: Hashable, Sendable {
 /// Navigation belongs to the retained window, not to a transient page or the core connection.
 @MainActor @Observable
 package final class MainWindowState {
-    /// The window opens on Home, where capture starts (owner 2026-12-02). Another page folds the
-    /// task list (owner 2026-12-04).
+    /// The window opens on Home, where capture starts (owner 2026-12-02).
     package var selection: MainSection = .home {
-        didSet { if selection != .tasks { foldTasks() } }
+        didSet {
+            if selection != .settings { revealSettings = nil }
+        }
     }
-    package var settingsPage = SettingsPage.main
-    var revealUpdates = false
+    /// The AI models rows unfolded on Settings.
+    var openSettings: Set<SettingsPage> = []
+    /// The row a notice or a menu asked for; cleared once it is in view.
+    var revealSettings: SettingsPage?
     /// The first-run steps replace the window's content until they are finished.
     package var onboarding = false
     package var visible = false
-    /// While capturing, the transcript reads as the page instead of in the fixed-height listening
-    /// block. Each capture starts in the block.
+    /// While capturing, the transcript reads as a page that stays where it is scrolled, instead of
+    /// following the newest words. Each capture starts by following.
     package var liveTranscriptOpen = false
     /// Restore the last open task when possible. Otherwise use `TaskList.focus`.
     package var taskFocus: TaskFocus?
-    /// The tasks listed under 任务 in the sidebar: folded until 任务 is clicked, and again once
-    /// another page is chosen or the window closes (owner 2026-12-04).
-    package var taskListOpen = false
-    /// How many tasks the open list shows: a page, and another page for each 更多.
-    package var taskListShown = TaskList.page
+    /// The record chosen in History; without it, the newest shows.
+    package var historyFocus: String?
     package var expandedTasks: Set<String> = []
     package var expandedSteps: Set<String> = []
     /// The sentence a "view in record" link last revealed; cleared after it has been shown.
@@ -105,40 +84,32 @@ package final class MainWindowState {
         setupCompletionPending = false
     }
 
+    func showSettings(_ page: SettingsPage) {
+        selection = .settings
+        switch page {
+        case .main: openSettings = []
+        case .updates: break
+        default: openSettings.insert(page)
+        }
+        revealSettings = page
+    }
+
     package func reveal(_ source: SentenceRef) {
         selection = .home
         liveTranscriptOpen = true
         highlightedSource = source
     }
 
-    /// Opens a task on the tasks page with the list shown, as History's "View task" does.
+    /// Opens a task on the tasks page, as History's "View task" does.
     package func revealTask(_ id: String) {
         selection = .tasks
-        taskListOpen = true
         taskFocus = .task(id)
-    }
-
-    /// 任务 in the sidebar: from another page it opens the tasks page with the list shown; on the
-    /// tasks page it shows or hides the list and the page stays.
-    package func openTasks() {
-        if selection == .tasks {
-            if taskListOpen { foldTasks() } else { taskListOpen = true }
-        } else {
-            selection = .tasks
-            taskListOpen = true
-        }
-    }
-
-    /// 收起 under the list, or 任务 on the tasks page: the list folds, and opens again at one page.
-    package func foldTasks() {
-        taskListOpen = false
-        taskListShown = TaskList.page
     }
 }
 
 /// Pure screen geometry, also exercised with synthetic multi-display arrangements in offline tests.
 package enum MainWindowPlacement {
-    /// Below this the sidebar's tasks and the page titles no longer fit.
+    /// Below this the navigation bar and the shortcut cards no longer fit.
     package static let minimum = CGSize(width: 800, height: 560)
 
     package static func allowed(_ size: CGSize) -> CGSize {
@@ -319,7 +290,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         // Activation is asynchronous; only requested reveals override other apps' ordering.
         if forceFront { window.orderFrontRegardless() }
-        // With keyboard navigation enabled, AppKit focuses the first sidebar button on open.
+        // With keyboard navigation enabled, AppKit focuses the first navigation button on open.
         if opening { window.makeFirstResponder(nil) }
         state.visible = true
     }
@@ -338,13 +309,11 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     package func showUpdates() {
-        state.revealUpdates = true
-        showSettings(.main)
+        showSettings(.updates)
     }
 
     package func showSettings(_ page: SettingsPage) {
-        state.selection = .settings
-        state.settingsPage = page
+        state.showSettings(page)
         show()
     }
 
@@ -404,8 +373,6 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         workspaceReady = nil
     }
     package func windowWillClose(_ notification: Notification) {
-        // The window opens again with the task list folded.
-        state.foldTasks()
         windowHidden()
         details.markStale()
     }
@@ -465,7 +432,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
-        window.backgroundColor = NSColor(MainTheme.side)
+        window.backgroundColor = NSColor(MainTheme.panel)
         window.delegate = self
         window.identifier = NSUserInterfaceItemIdentifier("openhoot-main-window")
         window.isReleasedWhenClosed = false

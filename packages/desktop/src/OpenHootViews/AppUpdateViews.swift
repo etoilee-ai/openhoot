@@ -61,44 +61,34 @@ struct AppUpdateRow: View {
     }
 }
 
+/// Under the navigation bar once a version is downloaded: restart now, or later. Later leaves a dot
+/// beside Settings.
 struct AppUpdateCard: View {
     let updates: AppUpdates
-    @State private var hovering = false
 
     var body: some View {
         if updates.showCard, let version = updates.readyVersion {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .top, spacing: 4) {
-                    Text(L10n.text("新版本已准备好", "A new version is ready"))
-                        .font(.system(size: 13, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    let later = L10n.text("稍后再说", "Later")
-                    Button {
-                        updates.dismiss()
-                    } label: {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                            .frame(width: 20, height: 20).contentShape(Rectangle())
-                            .background(hovering ? MainTheme.active : .clear, in: Circle())
-                    }
-                    .buttonStyle(.plain).foregroundStyle(hovering ? MainTheme.text : MainTheme.muted)
-                    .onHover { hovering = $0 }.accessibilityLabel(later).help(later)
-                    .accessibilityIdentifier("update-later")
-                }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(L10n.text("新版本已准备好", "A new version is ready"))
+                    .font(.system(size: 16, weight: .semibold))
                 Text(L10n.text("重启 OpenHoot 后用上 \(version)。", "Restart OpenHoot to use \(version)."))
-                    .font(.system(size: 12)).foregroundStyle(MainTheme.muted)
-                    .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-                Button {
-                    updates.restart()
-                } label: {
-                    Text(L10n.text("重启以完成更新", "Restart to Update")).frame(maxWidth: .infinity)
+                    .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                    .lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                HStack(spacing: 18) {
+                    Button(L10n.text("重启以完成更新", "Restart to Update")) { updates.restart() }
+                        .buttonStyle(MainButtonStyle(primary: true, large: true)).fixedSize()
+                        .accessibilityIdentifier("update-restart-card")
+                    Button(L10n.text("稍后再说", "Later")) { updates.dismiss() }
+                        .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(MainTheme.muted).fixedSize()
+                        .accessibilityIdentifier("update-later")
                 }
-                .buttonStyle(MainButtonStyle(primary: true))
-                .accessibilityIdentifier("update-restart-card")
+                .padding(.top, 18)
             }
-            .padding(12).background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(MainTheme.line))
-            .padding(.bottom, 8)
+            .padding(20).frame(width: 304, alignment: .leading)
+            .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(MainTheme.line))
+            .shadow(color: .black.opacity(0.12), radius: 16, y: 10)
         }
     }
 }

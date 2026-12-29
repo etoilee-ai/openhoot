@@ -3,9 +3,9 @@ import OpenHootPresentation
 import SwiftUI
 
 /// Home's 「完成设置」 (docs/design/desktop/onboarding.md, owner 2026-12-06): the speech model and
-/// the permissions as nodes from top to bottom. The optional AI subscription is offered in Voice
-/// Assistant's own line instead. Home shows the
-/// completion message until the first acknowledgement.
+/// the permissions, one line each under the page's title. The optional AI subscription is offered on
+/// Voice Assistant's own card instead. Home shows the completion message until the first
+/// acknowledgement.
 struct HomeSetupCard: View {
     let setup: HomeSetup
     /// How a voice task starts, for the line once everything is set up.
@@ -15,81 +15,60 @@ struct HomeSetupCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header.padding(.bottom, 16)
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(setup.items.enumerated()), id: \.offset) { index, item in
-                    row(
-                        item, last: index == setup.items.count - 1,
-                        primary: index == setup.items.firstIndex { $0.action != nil })
-                }
+            ForEach(Array(setup.items.enumerated()), id: \.offset) { index, item in
+                row(item, primary: index == setup.items.firstIndex { $0.action != nil })
             }
+            if setup.complete { completion }
         }
-        .padding(EdgeInsets(top: 18, leading: 22, bottom: 22, trailing: 22))
-        .background(MainTheme.stage, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("完成设置", "Finish setting up"))
     }
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+    private var completion: some View {
+        HStack(spacing: 20) {
             Text(
-                setup.complete
-                    ? L10n.text("都设置好了", "All set") : L10n.text("完成设置", "Finish setting up")
+                setup.assistantNeeds == nil
+                    ? L10n.text("\(gesture)，说一件要做的事。", "\(gesture) and say what to do.")
+                    : HomeSetup.dictationHint
             )
-            .font(.system(size: 20, weight: .semibold)).tracking(-0.3)
-            Text(
-                setup.complete
-                    ? setup.assistantNeeds == nil
-                        ? L10n.text("\(gesture)，说一件要做的事。", "\(gesture) and say what to do.")
-                        : HomeSetup.dictationHint
-                    : L10n.text("还差 \(setup.remaining) 项", "\(setup.remaining) left")
-            )
-            .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-            Spacer(minLength: 8)
-            if setup.complete {
-                Button(L10n.text("知道了", "Got it"), action: dismiss)
-                    .buttonStyle(MainButtonStyle()).accessibilityIdentifier("home.setup.dismiss")
-            }
+            .font(.system(size: 14)).foregroundStyle(MainTheme.muted)
+            Spacer(minLength: 0)
+            Button(L10n.text("知道了", "Got it"), action: dismiss)
+                .buttonStyle(MainButtonStyle(primary: true, large: true))
+                .accessibilityIdentifier("home.setup.dismiss")
         }
-        .frame(minHeight: 30)
+        .padding(.top, 20)
     }
 
-    /// A node and its words; the line under a node leads to the next one, black once it is done.
     /// Only the first item that can be acted on has the filled button.
-    private func row(_ item: HomeSetup.Item, last: Bool, primary: Bool) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 0) {
-                SetupNode(mark: item.mark)
-                if !last {
-                    Capsule().fill(item.done ? MainTheme.text : MainTheme.strongLine)
-                        .frame(width: 2).frame(maxHeight: .infinity).padding(.vertical, 5)
-                }
+    private func row(_ item: HomeSetup.Item, primary: Bool) -> some View {
+        HStack(spacing: 18) {
+            SetupNode(mark: item.mark)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.system(size: 16, weight: .semibold)).frame(minHeight: 22)
+                Text(item.status).font(.system(size: 14)).lineSpacing(3)
+                    .foregroundStyle(item.mark == .problem ? MainTheme.danger : MainTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(width: 22)
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.title).font(.system(size: 14, weight: .semibold))
-                        .frame(minHeight: 22)
-                    Text(item.status).font(.system(size: 13)).lineSpacing(3)
-                        .foregroundStyle(item.mark == .problem ? MainTheme.danger : MainTheme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if let action = item.action, let title = item.actionTitle {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let action = item.action, let title = item.actionTitle {
+                HStack(spacing: 10) {
                     if action == .startModel {
                         Button(L10n.text("选择模型", "Choose model")) { act(.chooseModel) }
-                            .buttonStyle(MainButtonStyle()).fixedSize()
+                            .buttonStyle(MainButtonStyle(large: true)).fixedSize()
                             .accessibilityIdentifier("home.setup.chooseModel")
                     }
-                    Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: primary))
+                    Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: primary, large: true))
                         .fixedSize()
                         .accessibilityLabel("\(item.title) · \(title)")
                         .accessibilityIdentifier(action.identifier)
                 }
             }
-            .padding(.bottom, last ? 0 : 18)
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 14).frame(minHeight: 88)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
+        }
         .accessibilityElement(children: .contain)
     }
 }

@@ -9,6 +9,7 @@ package struct SettingsControlRow<Control: View>: View {
     /// The description reports a problem rather than what the setting does.
     let warning: Bool
     let control: Control
+    @Environment(\.settingsPlain) private var plain
 
     package init(
         _ title: String, description: String?, warning: Bool = false,
@@ -23,15 +24,16 @@ package struct SettingsControlRow<Control: View>: View {
     package var body: some View {
         HStack(spacing: 20) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 14, weight: .semibold))
+                Text(title).font(.system(size: plain ? 15 : 14, weight: .semibold))
                 if let description {
-                    Text(description).font(.system(size: 12.5))
+                    Text(description).font(.system(size: plain ? 13 : 12.5))
                         .foregroundStyle(warning ? MainTheme.danger : MainTheme.muted)
                         .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             control
-        }.padding(.horizontal, 20).padding(.vertical, 16).frame(minHeight: 72)
+        }.padding(.horizontal, plain ? 0 : 20).padding(.vertical, plain ? 14 : 16)
+            .frame(minHeight: plain ? 70 : 72)
     }
 }
 

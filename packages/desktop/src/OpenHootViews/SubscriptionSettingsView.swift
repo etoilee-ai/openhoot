@@ -47,7 +47,6 @@ struct SubscriptionSettingsView: View {
             }
             .mainCard()
         }
-        .padding(.top, 10)
     }
 
     @ViewBuilder private func offer(_ row: AgentSubscription) -> some View {

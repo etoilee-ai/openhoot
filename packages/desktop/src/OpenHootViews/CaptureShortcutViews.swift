@@ -80,27 +80,16 @@ package struct CaptureShortcutButton: View {
                     hotkey.beginRecording(for: use)
                 }
             } label: {
-                Text(
-                    recordingHere
-                        ? L10n.text("请按快捷键…", "Press a shortcut…")
-                        : use.keys(hotkey)?.joined(separator: " ") ?? L10n.text("未设置", "Not set")
-                )
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(
-                    recordingHere
-                        ? MainTheme.accent
-                        : use.keys(hotkey) == nil ? MainTheme.muted : MainTheme.text
-                )
-                .padding(.horizontal, 12).frame(minWidth: 120).frame(height: 30)
-                .background(
-                    recordingHere ? MainTheme.accentSoft : .clear,
-                    in: RoundedRectangle(cornerRadius: 8)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(
-                        recordingHere ? MainTheme.accent : MainTheme.strongLine)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 8))
+                HStack(spacing: 8) {
+                    if recordingHere {
+                        ShortcutCap(text: L10n.text("请按快捷键…", "Press a shortcut…"), look: .recording)
+                    } else if let keys = use.keys(hotkey) {
+                        ForEach(keys.indices, id: \.self) { ShortcutCap(text: keys[$0]) }
+                    } else {
+                        ShortcutCap(text: L10n.text("未设置", "Not set"), look: .empty)
+                    }
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(CaptureShortcutText.help(for: hotkey.shortcuts[use]))

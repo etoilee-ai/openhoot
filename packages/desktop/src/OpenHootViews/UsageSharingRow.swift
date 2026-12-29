@@ -19,6 +19,8 @@ struct UsageSharingRow: View {
             .font(.system(size: 12.5))
     }
 
+    @Environment(\.settingsPlain) private var plain
+
     var body: some View {
         let title = L10n.text("帮助改进 OpenHoot", "Help improve OpenHoot")
         let description = Self.explanation
@@ -29,7 +31,7 @@ struct UsageSharingRow: View {
                     .accessibilityIdentifier("usage.sharing")
                     .accessibilityHint(description)
             }
-            Self.privacyLink.padding(.horizontal, 20).padding(.bottom, 16)
+            Self.privacyLink.padding(.horizontal, plain ? 0 : 20).padding(.bottom, 16)
         }
     }
 }

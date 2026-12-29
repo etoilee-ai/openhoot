@@ -2,7 +2,7 @@ import OpenHootDesktop
 import OpenHootInterface
 import SwiftUI
 
-/// Chooses the icon the Dock and the sidebar show: the tile's color, then one icon of five.
+/// Chooses the icon the Dock and the main window show: the tile's color, then one icon of five.
 struct AppIconSettings: View {
     @AppStorage(AppPreferences.appIconKey) private var saved: String?
     /// The tile shown while the default icon, which has none, is chosen.
@@ -33,7 +33,7 @@ struct AppIconSettings: View {
                     .frame(maxWidth: .infinity)
                 }
             }
-            .padding(.horizontal, 20).padding(.top, 24).padding(.bottom, 20)
+            .padding(.top, 24).padding(.bottom, 20)
         }
     }
 
@@ -99,8 +99,8 @@ struct AppIconButton: View {
     }
 }
 
-/// The owl at the top of the sidebar: the chosen icon's, without its tile or the Preview badge.
-struct SidebarBrandMark: View {
+/// The owl in the navigation bar: the chosen icon's, without its tile or the Preview badge.
+struct BrandMark: View {
     @AppStorage(AppPreferences.appIconKey) private var saved: String?
     private static let original: NSImage =
         DesktopRuntime.brandMarkURL.flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage
@@ -108,6 +108,6 @@ struct SidebarBrandMark: View {
     var body: some View {
         Image(nsImage: AppIcons.mark(for: AppIconChoice(saved: saved)) ?? Self.original)
             .resizable().interpolation(.high).scaledToFit()
-            .frame(width: 28, height: 28).accessibilityHidden(true)
+            .frame(width: 26, height: 26).accessibilityHidden(true)
     }
 }

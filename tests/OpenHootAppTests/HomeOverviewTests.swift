@@ -12,9 +12,10 @@ import Testing
 /// only.
 @Suite @MainActor
 struct HomeOverviewTests {
-    @Test func idleWaveStaysVisibleOnTheLightStage() throws {
-        let size = CGSize(width: 750, height: 330)
-        let view = MainTheme.stage.overlay { CaptureParticles.stageGlow }.overlay {
+    @Test(arguments: [1.0, 2.0])
+    func idleWaveStaysVisibleAtTheMinimumWindowSize(_ scale: Double) throws {
+        let size = CGSize(width: MainWindowPlacement.minimum.width, height: 136)
+        let view = MainTheme.panel.overlay { CaptureParticles.stageGlow(height: size.height) }.overlay {
             Canvas { graphics, bounds in
                 var frame = CaptureParticleFrame()
                 frame.stage = CGRect(origin: .zero, size: bounds)
@@ -22,18 +23,28 @@ struct HomeOverviewTests {
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        let host = NSHostingView(rootView: view)
-        host.frame.size = size
-        host.layoutSubtreeIfNeeded()
-        let bitmap = try renderPreview("home-idle-wave", in: host)
-        // Sample the wave away from the title and the Start button, at any display scale.
-        let mid = bitmap.pixelsHigh / 2
-        let columns = Array(stride(from: 0, to: bitmap.pixelsWide, by: 4))
+        // Render into sRGB once instead of converting a separate NSColor for every sample.
+        let width = Int(size.width * scale)
+        let height = Int(size.height * scale)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try #require(
+                CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.scaleBy(x: scale, y: scale)
+            ImageRenderer(content: view).render(rasterizationScale: scale) { _, draw in draw(context) }
+        }
+        // Sample the same middle half of the wave at both display scales.
+        let quarter = height / 4
+        let columns = Array(stride(from: 0, to: width, by: 4))
         let visible = columns.filter { x in
-            (mid - 32..<mid + 32).contains { y in
-                guard let dot = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-                return dot.redComponent < 0.68 && dot.blueComponent - dot.redComponent > 0.12
+            (quarter..<(3 * quarter)).contains { y in
+                let offset = (y * width + x) * 4
+                let red = Double(pixels[offset]) / 255
+                let blue = Double(pixels[offset + 2]) / 255
+                return red < 0.68 && blue - red > 0.12
             }
         }
         #expect(visible.count > columns.count / 6)
@@ -117,7 +128,6 @@ struct HomeOverviewTests {
         let state = MainWindowState()
         #expect(state.selection == .home)
         #expect(MainSection.allCases == [.home, .records, .tasks, .settings])
-        #expect(MainSection.sidebar == [.home, .records, .tasks])
         state.reveal(SentenceRef(meetingID: "m1", n: 1))
         #expect(state.selection == .home && state.liveTranscriptOpen)
     }
