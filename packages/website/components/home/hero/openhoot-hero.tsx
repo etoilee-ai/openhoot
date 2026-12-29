@@ -18,7 +18,14 @@ import { AssistantStory, DictationStory } from "./product-story";
 import { Proofreading } from "./proofreading";
 import { VideoEditor, type EditPhase, type VideoPlayback } from "./video-editor";
 import { OpenHootIcon } from "../../site/openhoot-icon";
-import { AppleGlyph, SiteFoot, SiteNav, useSiteLang, type Lang } from "../../site/site-shell";
+import {
+  AppleGlyph,
+  referringProduct,
+  SiteFoot,
+  SiteNav,
+  useSiteLang,
+  type Lang,
+} from "../../site/site-shell";
 
 /**
  * The public hero: copy, the primary button and a Mac desktop that plays by itself.
@@ -340,7 +347,6 @@ export function OpenHootHero({
   assistant?: boolean;
 }) {
   const [lang, chooseLang] = useSiteLang();
-  const [skipIntro, setSkipIntro] = useState(assistant);
   const [intro, setIntro] = useState<Intro>(assistant ? "done" : "boot");
   const [scrolled, setScrolled] = useState(false);
 
@@ -427,21 +433,12 @@ export function OpenHootHero({
         )}
         <SiteNav
           lang={lang}
-          onLang={(next) => {
-            if (next !== lang) setSkipIntro(true);
-            chooseLang(next);
-          }}
+          onLang={chooseLang}
           scrolled={scrolled}
           current={assistant ? "/assistant" : "/"}
         />
 
-        <ProductDemo
-          key={lang}
-          lang={lang}
-          assistant={assistant}
-          skipIntro={skipIntro}
-          setIntro={setIntro}
-        />
+        <ProductDemo key={lang} lang={lang} assistant={assistant} setIntro={setIntro} />
         {/* Out of the desktop: what it reaches, where your voice goes, and the way in */}
         <After assistant={assistant} />
       </div>
@@ -449,16 +446,13 @@ export function OpenHootHero({
   );
 }
 
-// Reset just the animation on a language switch. Focus and the selected polish example stay put.
 function ProductDemo({
   lang,
   assistant,
-  skipIntro,
   setIntro,
 }: {
   lang: Lang;
   assistant: boolean;
-  skipIntro: boolean;
   setIntro: (next: Intro) => void;
 }) {
   const deskRef = useRef<HTMLDivElement>(null);
@@ -932,7 +926,9 @@ function ProductDemo({
       // true for the one pass that follows the opening, where the capsule is carried over
       let opened = false;
       // 1. One key on a dark page. It is pressed, a capsule pops out of it, and the screen opens from the capsule.
-      if (skipIntro || window.scrollY > 40) {
+      const previous = referringProduct();
+      const switchedLanguage = previous?.product === "/" && previous.lang !== lang;
+      if (assistant || switchedLanguage || window.scrollY > 40) {
         setIntro("done");
       } else {
         try {
@@ -984,7 +980,7 @@ function ProductDemo({
       cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onKey);
     };
-  }, [assistant, apps, lang, script, skipIntro, stillFrame, setIntro]);
+  }, [assistant, apps, lang, script, stillFrame, setIntro]);
 
   // The trailing lights: a spring chain behind the pointer, each one also circling on its own.
   useEffect(() => {

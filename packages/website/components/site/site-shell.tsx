@@ -78,12 +78,15 @@ export const NAV_COPY: Record<Lang, NavCopy> = {
   },
 };
 
-function preferredSiteLang(): Lang {
-  // A visitor may have landed on a translated product URL without using the picker.
+export function referringProduct() {
   if (document.referrer.startsWith(location.origin + "/")) {
-    const previous = productRoute(new URL(document.referrer).pathname);
-    if (previous) return previous.lang;
+    return productRoute(new URL(document.referrer).pathname);
   }
+}
+
+function preferredSiteLang(): Lang {
+  const previous = referringProduct();
+  if (previous) return previous.lang;
   try {
     const saved = window.localStorage.getItem("vh-lang");
     if (saved === "en" || saved === "zh" || saved === "ja") return saved;
@@ -98,15 +101,17 @@ function preferredSiteLang(): Lang {
 /** Each product URL keeps its own language before and after hydration. */
 export function useSiteLang(): [Lang, (next: Lang) => void] {
   const routeLang = productRoute(usePathname())?.lang;
-  const [lang, setLang] = useState<Lang>(routeLang ?? "en");
+  const [sharedLang, setSharedLang] = useState<Lang>("en");
+  const lang = routeLang ?? sharedLang;
   useLayoutEffect(() => {
-    if (!routeLang) setLang(preferredSiteLang());
+    if (!routeLang) setSharedLang(preferredSiteLang());
   }, [routeLang]);
   useLayoutEffect(() => {
     document.documentElement.lang = languageTags[lang];
   }, [lang]);
   const choose = (next: Lang) => {
-    setLang(next);
+    // A product link navigates. Keep the previous document intact for Back.
+    if (!routeLang) setSharedLang(next);
     try {
       window.localStorage.setItem("vh-lang", next);
     } catch {
