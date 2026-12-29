@@ -10,34 +10,16 @@ struct OnboardingLanguagePicker: View {
     private var selected: DictationLanguage { models.onboardingLanguage ?? models.dictation.language }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 28) {
             Text(L10n.text("选择听写语言", "Choose your dictation language"))
                 .font(.system(size: 32, weight: .bold)).foregroundStyle(MainTheme.text)
                 .lineLimit(1).minimumScaleFactor(0.72)
-            Text(L10n.text("选择你最常说的语言，之后可以在设置中更改。", "You can change your dictation language later in Settings."))
-                .font(.system(size: 14)).foregroundStyle(MainTheme.muted)
-                .lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
             VStack(spacing: 10) {
                 option(.english, symbol: "Aa")
                 option(.chinese, symbol: "文")
                 if models.dictation.language == .model { option(.model, symbol: "…") }
             }
-            .padding(.top, 28)
-            Text(downloadNote)
-                .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-                .lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.top, 16)
         }
-    }
-
-    private var downloadNote: String {
-        if selected != models.dictation.language {
-            return L10n.text(
-                "点击「下一步」后，将切换到\(selected.title)模型。",
-                "Click Next to switch to the \(selected.title) model.")
-        }
-        return L10n.text(
-            "OpenHoot 会在后台下载所需模型，无需等待。",
-            "You can continue while the models download in the background.")
     }
 
     private func option(_ language: DictationLanguage, symbol: String) -> some View {
