@@ -179,7 +179,7 @@ struct DictationModelTests {
         }
     }
 
-    @Test(arguments: [DictationReviewStatus.astraUnchanged, .lunaReleased, .filtered, .astraInvalid])
+    @Test(arguments: [DictationReviewStatus.astraUnchanged, .lunaReleased, .filtered])
     func reviewWithoutSuggestionsClosesImmediatelyAndSilently(_ result: DictationReviewStatus) throws {
         var spoken: [String] = []
         let model = DictationModel(announce: { spoken.append($0) })
@@ -216,6 +216,26 @@ struct DictationModelTests {
                 #expect(!model.visible)
             }
         }
+    }
+
+    @Test func unusableAudioSuggestionsLeaveTheLocalDraftSilently() throws {
+        var announcements = [String]()
+        let model = DictationModel(announce: { announcements.append($0) })
+        let id = try insertedDraft(model)
+        model.reviewStatus(.checking, id: id)
+        model.reviewStatus(.astraInvalid, id: id)
+        #expect(!model.visible && model.spoken == nil)
+        #expect(announcements == [L10n.text("校对中", "Checking")])
+
+        model.begin()
+        model.finishing(subscriptionPolish: true)
+        let draft = DictationTranscript(text: "sample", ended: true, id: model.id)
+        _ = try #require(model.takeTextForInsertion(draft))
+        model.waitForReview(id: model.id)
+        #expect(model.visible && model.caption?.text(in: .english) == "Checking")
+        model.reviewStatus(.checking, id: model.id)
+        model.reviewStatus(.astraInvalid, id: model.id)
+        #expect(model.visible && model.phase == .reviewFailed)
     }
 
     @Test func reviewFailuresNeverMaskPasteWarningsOrTheNextRecording() throws {
@@ -425,14 +445,23 @@ struct DictationModelTests {
         #expect(!model.visible && model.caption == nil)
     }
 
-    @Test func localFinishStaysHiddenUntilCheckingEvenAfterAPreviousReview() {
+    @Test func subscriptionPolishTakesPrecedenceWhenReviewIsAlsoEnabled() {
         let model = DictationModel()
         model.begin()
-        model.finishing(reviewing: true)
+        model.finishing(subscriptionPolish: true, reviewing: true)
+        #expect(model.visible && model.caption?.text(in: .chinese) == "润色中")
+        model.waitForPolish(id: model.id)
+        #expect(model.visible && model.caption?.text(in: .english) == "Polishing")
+    }
+
+    @Test func localFinishStaysHiddenUntilCheckingEvenAfterSubscriptionDictation() {
+        let model = DictationModel()
+        model.begin()
+        model.finishing(subscriptionPolish: true)
         #expect(model.visible && model.caption != nil)
         model.hide()
         model.begin()
-        model.finishing()
+        model.finishing(subscriptionPolish: false)
         #expect(model.phase == .finishing && !model.visible)
         #expect(model.caption == nil && model.spoken == nil)
         let draft = DictationTranscript(text: "sample", ended: true, id: model.id)
@@ -461,7 +490,7 @@ struct DictationModelTests {
         var announcements = [String]()
         let model = DictationModel(announce: { announcements.append($0) })
         model.begin()
-        model.finishing()
+        model.finishing(subscriptionPolish: false)
         model.show(.polishFailed)
         model.show(.polishFailed)
         #expect(model.visible && model.phase == .polishFailed)
@@ -475,8 +504,10 @@ struct DictationModelTests {
         let model = DictationModel()
         model.begin()
         #expect(model.caption == nil, "Listening shows a waveform alone")
-        model.finishing()
-        #expect(model.caption == nil && !model.visible)
+        model.finishing(subscriptionPolish: true)
+        #expect(model.caption?.text(in: .chinese) == "润色中")
+        #expect(model.caption?.text(in: .english) == "Polishing")
+        #expect(model.spoken == model.caption?.text)
         model.show(.copied)
         #expect(model.caption?.text(in: .chinese) == "已复制到剪贴板")
         #expect(model.caption?.text(in: .english) == "Copied to clipboard")

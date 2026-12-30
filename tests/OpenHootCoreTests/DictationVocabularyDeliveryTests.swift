@@ -15,7 +15,7 @@ final class DictationVocabularyDeliveryTests: XCTestCase {
         let stream = TestStream()
         stream.finalTokens = [["text": "请打开Luna的设置。", "is_final": true]]
         stream.reviewRisk = .init(score: 0.9, suspects: [])
-        let core = try CoreEngine(config: config, dictationFactory: { _, _ in (stream, nil) })
+        let core = try CoreEngine(config: config, dictationFactory: { _, _, _ in (stream, nil) })
         let owner = UUID()
         let other = UUID()
         let received = Mutex([DictationTranscript]())
@@ -60,6 +60,69 @@ final class DictationVocabularyDeliveryTests: XCTestCase {
         await core.shutdown()
     }
 
+    func testRawPrefixesAndFinalVocabularyStayWithOneOwnerWithoutScoringOrPolish() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
+        let stream = TestStream()
+        stream.finalTokens = [["text": "请打开Luna的设置。", "is_final": true]]
+        let core = try CoreEngine(
+            config: config,
+            dictationFactory: { _, _, rawOnly in
+                XCTAssertTrue(rawOnly)
+                return (
+                    stream,
+                    { _ in
+                        XCTFail("Unexpected local polish")
+                        return nil
+                    }
+                )
+            })
+        let owner = UUID()
+        let other = UUID()
+        let received = Mutex([DictationTranscript]())
+        core.subscribe(id: owner) { message in
+            if case .dictation(let value) = message { received.withLock { $0.append(value) } }
+        }
+        core.subscribe(id: other) { message in
+            if case .dictation = message { XCTFail("Raw dictation escaped its owner") }
+        }
+        for id in ["first", "disconnect"] {
+            stream.started = false
+            stream.onReviewPrefix = nil
+            core.send(id: owner, command: .dictationStart(id: id, rawOnly: true, earlyReview: true))
+            try await until { stream.started }
+            let sendPrefix = try XCTUnwrap(stream.onReviewPrefix)
+            sendPrefix("请打开Luna", 320_000)
+            let stop = AppMessage.dictationStop(id: id, vocabulary: ["Luna"], savedVocabulary: ["BlueDock"])
+            core.send(id: other, command: stop)
+            core.send(id: owner, command: .dictationStop(id: "stale", vocabulary: ["Stale"]))
+            XCTAssertEqual(core.active?.capturing, true)
+            if id == "first" {
+                core.send(id: owner, command: stop)
+            } else {
+                core.disconnect(id: owner)
+            }
+            sendPrefix("Late", 400_000)
+            try await until { core.finishing.isEmpty }
+            let events = received.withLock { $0.filter { $0.id == id } }
+            XCTAssertEqual(events.compactMap(\.reviewPrefix), [.init(text: "请打开 Luna", endSample: 320_000)])
+            XCTAssertFalse(events.contains { $0.polishing || $0.reviewRisk != nil || $0.reviewTranscript != nil })
+            let finals = events.filter(\.ended)
+            if id == "first" {
+                XCTAssertEqual(stream.vocabularyAtStop.last, ["Luna"])
+                XCTAssertEqual(stream.savedVocabularyAtStop.last, ["BlueDock"])
+                XCTAssertEqual(finals.map(\.text), ["请打开 Luna 的设置。"])
+                XCTAssertEqual(finals.first?.rawOnly, true)
+            } else {
+                XCTAssertTrue(finals.isEmpty)
+            }
+        }
+        XCTAssertEqual(stream.wordReviewPreparations, 0)
+        XCTAssertTrue(stream.scoredDrafts.isEmpty)
+        await core.shutdown()
+    }
+
     func testOnlyTheOwnerReceivesDraftsAndFinalTextAfterSupplyingVocabulary() async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -69,7 +132,7 @@ final class DictationVocabularyDeliveryTests: XCTestCase {
         // Vocabulary arrives with stop. Produce the words only when the stream drains.
         stream.finalTokens = [["text": "Open BlueDock.", "is_final": true]]
         let core = try CoreEngine(
-            config: config, dictationFactory: { _, _ in (stream, { _ in "Please open BlueDock." }) })
+            config: config, dictationFactory: { _, _, _ in (stream, { _ in "Please open BlueDock." }) })
         let owner = UUID()
         let received = Mutex([DictationTranscript]())
         let observed = Mutex([DictationTranscript]())

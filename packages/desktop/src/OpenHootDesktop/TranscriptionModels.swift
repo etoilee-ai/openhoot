@@ -10,6 +10,12 @@ package final class TranscriptionModels {
 
     @ObservationIgnored package var onUsage: UsageListener?
     package var onSelectionChanged: (() -> Void)?
+    @ObservationIgnored package var onPolishChange: (@MainActor () -> Void)?
+    package private(set) var polishProviders: [PolishProvider: String] = [:]
+    private var preferredPolishProvider: PolishProvider?
+    // The helper retains its local fallback. The desktop alone chooses a connected subscription.
+    private static let polishRoutesKey = "openhoot.polishRoutes"
+    private var polishRoutes: [String: String] = [:]
     @ObservationIgnored private var lastKnownGPUAcceleration = true
     private var selection: SpeechModelLibrary.Selection? {
         didSet {
@@ -228,7 +234,7 @@ package final class TranscriptionModels {
 
     package var selectionCheckID: SelectionCheck {
         let speech = speechToCheck
-        let polish = polishPickerModel
+        let polish = localPolishModel
         return SelectionCheck(
             language: dictation.language, speech: speech?.id, polish: polish?.id, busy: busyID,
             hasSpeech: speech.map(isInstalled) == true, hasPolish: polish.map(isInstalled) == true,
@@ -245,7 +251,7 @@ package final class TranscriptionModels {
         reloadInventory()
         defer { if !Task.isCancelled { recheckChangedSources() } }
         // An absent optional polish model is a download choice, not a verification failure.
-        let polish = polishPickerModel.flatMap { isInstalled($0) ? $0 : nil }
+        let polish = localPolishModel.flatMap { isInstalled($0) ? $0 : nil }
         for model in [speechToCheck, polish].compactMap({ $0 }) {
             guard !Task.isCancelled, canCheckSelection else { return }
             do {
@@ -426,7 +432,110 @@ package final class TranscriptionModels {
         return (ranked + LocalSpeechModel.polishCatalog.filter { !ranked.contains($0) }).filter(isAvailable)
     }
 
+    /// A missing desktop override selects Automatic for new and existing installations,
+    /// retaining any previously installed or pinned model as the local fallback.
+    package var polishMode: PolishChoice {
+        guard dictationSettingsError == nil, dictation.polish != .off else { return .off }
+        switch polishRoutes[dictation.language.rawValue] {
+        case "local": return dictation.polish
+        case PolishProvider.codex.rawValue: return .codex
+        case PolishProvider.claude.rawValue: return .claude
+        default: return .recommended
+        }
+    }
+
+    /// Show the effective route while disconnected without rewriting the user's choice.
+    package var polishPriority: PolishPriority? {
+        guard polishMode != .off else { return nil }
+        return polishProvider == nil ? .speed : .quality
+    }
+
+    private var speedModel: LocalSpeechModel? {
+        if let localPolishModel, isUsable(localPolishModel) { return localPolishModel }
+        return DictationSettings.rankedPolish(for: recommendationLanguage).first(where: isUsable)
+    }
+
+    package var canChooseSpeed: Bool {
+        dictationSettingsError == nil && speedModel != nil
+    }
+
+    package var canChooseQuality: Bool {
+        dictationSettingsError == nil && !polishProviders.isEmpty
+    }
+
+    /// Pinning local polish is also meaningful during a temporary disconnect.
+    /// Returning to quality preserves a chosen local model for offline fallback.
+    package func choosePolishPriority(_ priority: PolishPriority) {
+        guard busyID == nil, dictationSettingsError == nil else { return }
+        switch priority {
+        case .speed:
+            guard let model = speedModel, polishMode != .local(model.id) else { return }
+            setPolishMode(.local(model.id))
+        case .quality:
+            guard canChooseQuality, polishProvider == nil else { return }
+            var choice = PolishChoice.recommended
+            if let saved = polishRoutes[qualityProviderKey], let provider = PolishProvider(rawValue: saved),
+                polishProviders[provider] != nil
+            {
+                choice = provider == .codex ? .codex : .claude
+            }
+            setDictation(route: choice) {
+                if $0.polish == .off { $0.polish = .recommended }
+            }
+        }
+    }
+
+    private var qualityProviderKey: String { dictation.language.rawValue + ".quality" }
+
+    package var polishProvider: PolishProvider? {
+        switch polishMode {
+        case .recommended:
+            if let preferredPolishProvider, polishProviders[preferredPolishProvider] != nil {
+                return preferredPolishProvider
+            }
+            return PolishProvider.allCases.first { polishProviders[$0] != nil }
+        case .codex: return polishProviders[.codex] == nil ? nil : .codex
+        case .claude: return polishProviders[.claude] == nil ? nil : .claude
+        case .local, .off: return nil
+        }
+    }
+
+    package func setPolishProviders(_ available: [PolishProvider: String], preferred: PolishProvider?) {
+        let previous = polishProvider
+        polishProviders = available
+        preferredPolishProvider = preferred
+        if previous != polishProvider { onPolishChange?() }
+    }
+
+    private func savePolishRoute(_ choice: PolishChoice) {
+        let route: String? =
+            switch choice {
+            case .local: "local"
+            case .codex: PolishProvider.codex.rawValue
+            case .claude: PolishProvider.claude.rawValue
+            case .recommended, .off: nil
+            }
+        // Keep an explicit subscription across a local interlude, never an automatic choice.
+        let language = dictation.language.rawValue
+        if route != "local" {
+            polishRoutes[qualityProviderKey] = nil
+        } else if let previous = polishRoutes[language], PolishProvider(rawValue: previous) != nil {
+            polishRoutes[qualityProviderKey] = previous
+        }
+        polishRoutes[language] = route
+        setupDefaults?.set(polishRoutes, forKey: Self.polishRoutesKey)
+    }
+
     package var polishPickerModel: LocalSpeechModel? {
+        polishProvider == nil ? localPolishModel : nil
+    }
+
+    package var hasLocalPolishFallback: Bool {
+        localPolishModel.map(isUsable) == true
+    }
+
+    /// Keep the local choice available for Speed and offline dictation.
+    private var localPolishModel: LocalSpeechModel? {
         guard dictationSettingsToRecover == nil else { return nil }
         switch dictation.polish {
         case .local(let id): return LocalSpeechModel.polishCatalog.first { $0.id == id }
@@ -437,8 +546,21 @@ package final class TranscriptionModels {
         }
     }
 
+    package func polishProviderName(_ provider: PolishProvider) -> String? {
+        guard let name = polishProviders[provider] else { return nil }
+        if provider == .codex, AppPreferences.astraPolishRequested(), supportsAstraReview,
+            AppPreferences.mayExtractVisibleBody()
+        {
+            return AstraWordReviewExchange.audioModelTitle
+        }
+        return name
+    }
+
     package var polishName: String {
-        switch dictation.polish {
+        if let provider = polishProvider, let title = polishProviderName(provider) {
+            return polishMode == .recommended ? L10n.text("自动 · \(title)", "Auto · \(title)") : title
+        }
+        return switch dictation.polish {
         case .off, .codex, .claude: L10n.text("关闭", "Off")
         case .recommended where dictation.language == .model && selectedLanguage == "auto":
             L10n.text("按语言自动选择", "Auto by language")
@@ -457,7 +579,8 @@ package final class TranscriptionModels {
     }
 
     package var isCustomSelection: Bool {
-        dictation.language == .model || savedDictationModel != nil || dictation.polish != .recommended
+        dictation.language == .model || savedDictationModel != nil || polishMode != .recommended
+            || (polishProvider == nil && dictation.polish != .recommended)
     }
 
     /// Picking a language always starts a new automatic pair, even on a return
@@ -506,7 +629,10 @@ package final class TranscriptionModels {
         do {
             let (settings, selected) = try library.selectAutomaticModels(for: language)
             let changed = settings != dictation || selected != selection
+            let oldMode = polishMode
             dictation = settings
+            savePolishRoute(.recommended)
+            if oldMode != polishMode { onPolishChange?() }
             settingsReadError = nil
             selection = selected
             failure = nil
@@ -532,19 +658,25 @@ package final class TranscriptionModels {
 
     /// Re-selecting the current mode also withdraws an unfinished request to pin a polish model.
     package func setPolishMode(_ mode: PolishChoice) {
-        setDictation(selectingPolish: true) { $0.polish = mode }
+        setDictation(route: mode) {
+            switch mode {
+            case .codex, .claude:
+                if $0.polish == .off { $0.polish = .recommended }
+            case .recommended, .off, .local: $0.polish = mode
+            }
+        }
     }
 
-    package func setDictation(selectingPolish: Bool = false, _ edit: (inout DictationSettings) -> Void) {
+    package func setDictation(route: PolishChoice? = nil, _ edit: (inout DictationSettings) -> Void) {
         do {
             let previousLanguage = dictation.language
             let previousError = error
-            let changed = try updateDictation(edit)
+            let changed = try updateDictation(route: route, edit)
             // A polish-only edit never replaces a speech request, even while another
             // recognizer keeps dictation ready. Preserve its visible retry action too.
             func superseded(_ id: String) -> Bool {
                 dictation.language != previousLanguage
-                    || ((changed || selectingPolish) && LocalSpeechModel.polishCatalog.contains { $0.id == id })
+                    || ((changed || route != nil) && LocalSpeechModel.polishCatalog.contains { $0.id == id })
             }
             if let failure {
                 let stillRecommended = failure.action == .setup && !changed && dictation.polish == .recommended
@@ -562,12 +694,15 @@ package final class TranscriptionModels {
     }
 
     @discardableResult
-    private func updateDictation(_ edit: (inout DictationSettings) -> Void) throws -> Bool {
+    private func updateDictation(route: PolishChoice? = nil, _ edit: (inout DictationSettings) -> Void) throws -> Bool {
+        let oldMode = polishMode
         var next = dictation
         edit(&next)
         try library.saveDictation(next)
         let changed = next.language != dictation.language || next.polish != dictation.polish
         dictation = next
+        if let route { savePolishRoute(route) }
+        if oldMode != polishMode { onPolishChange?() }
         error = nil
         if changed { onSelectionChanged?() }
         return changed
@@ -655,8 +790,14 @@ package final class TranscriptionModels {
         guard let first = setupModel else { return nil }
         if first.polish != nil { return first.bytes }
         let speechBytes = needsDownload(first) ? first.bytes : 0
-        guard let polish = polishPickerModel, needsDownload(polish) else { return speechBytes }
+        guard let polish = localPolishModel, needsDownload(polish) else { return speechBytes }
         return speechBytes + polish.bytes
+    }
+
+    package var subscriptionPolishDescription: String {
+        L10n.text(
+            "优先使用 AI 订阅润色，超时保留原文。",
+            "Polish with your AI subscription when available. Keep the original text on timeout.")
     }
 
     package var dictationStatus: String {
@@ -678,6 +819,7 @@ package final class TranscriptionModels {
         if dictation.polish == .off {
             return L10n.text("语音输入已就绪，润色已关闭", "Dictation ready. Polish is off.")
         }
+        if polishProvider != nil { return subscriptionPolishDescription }
         if dictation.language == .model, selectedLanguage == "auto", dictation.polish == .recommended {
             return L10n.text("语音输入已就绪，按检测到的语言使用可用的润色模型", "Dictation ready. Polish depends on the detected language.")
         }
@@ -693,11 +835,20 @@ package final class TranscriptionModels {
     package func prepareForLaunch(onboarding: Bool, defaults: UserDefaults = .standard) {
         guard setupDefaults == nil else { return }
         setupDefaults = defaults
+        polishRoutes = defaults.dictionary(forKey: Self.polishRoutesKey) as? [String: String] ?? [:]
         // A launch argument masks reads but leaves writes pointed at the shared preferences.
         // Keep the request writable for this launch so completion can clear its resume marker.
         let arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         usesTemporaryDownload = arguments[Self.setupDownloadKey] != nil
         guard dictationSettingsToRecover == nil else { return }
+        if dictation.legacyExternalPolish {
+            do {
+                try updateDictation(route: .recommended) { $0.polish = .recommended }
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+        }
         let first = onboarding && !defaults.bool(forKey: Self.setupRequestedKey)
         let resume = library.resumingDownload()
         // A switch can stop between publishing the shared marker and finalizing the
@@ -831,7 +982,7 @@ package final class TranscriptionModels {
     package var setupModel: LocalSpeechModel? {
         guard !needsModelReselection, dictationSettingsToRecover == nil else { return nil }
         if captureNotice(forDictation: true) == nil {
-            guard let polish = polishPickerModel, needsDownload(polish) else { return nil }
+            guard let polish = localPolishModel, needsDownload(polish) else { return nil }
             return polish
         }
         // A failed manual choice has its own retry action in Advanced. The
@@ -1027,7 +1178,7 @@ package final class TranscriptionModels {
         }
         let language = dictation.language.adapted(to: model)
         if model.polish != nil {
-            try updateDictation {
+            try updateDictation(route: .local(model.id)) {
                 $0.language = language
                 $0.polish = .local(model.id)
             }

@@ -765,6 +765,9 @@ final class OnboardingViewTests: XCTestCase {
         let state = MainWindowState(defaults: defaults)
         let hotkey = HotkeyMonitor(defaults: defaults)
         let tally = OpenHootInputTally(defaults: defaults)
+        let root = FileManager.default.temporaryDirectory.appending(path: suite)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let models = TranscriptionModels(library: SpeechModelLibrary(home: root, hubCache: root.appending(path: "hub")))
         var requests: [HomeSetup.Action] = []
         let missing = HomeSetup(
             model: .missing, taskModelReady: false,
@@ -777,7 +780,7 @@ final class OnboardingViewTests: XCTestCase {
         func home(_ setup: HomeSetup?) -> some View {
             HomeOverview(
                 hotkey: hotkey, tally: tally, openHootTasks: 0, setup: setup, state: state,
-                act: { requests.append($0) }
+                act: { requests.append($0) }, polish: PolishPriorityPicker(models: models, captureBusy: false)
             )
             .padding(24).frame(width: 730, height: 600, alignment: .top)
             .background(MainTheme.panel).environment(\.colorScheme, .light)

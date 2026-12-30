@@ -53,6 +53,13 @@ package enum AppPreferences {
         supportsVisibleContext(in: bundle) && defaults.bool(forKey: "openhoot.parallelProofreading")
     }
 
+    /// The local Preview can compare a single audio draft with the previous parallel draft.
+    /// This choice never authorizes sending a recording by itself.
+    package static func astraPolishRequested(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
+        parallelProofreadingRequested(in: defaults, bundle: bundle)
+            && defaults.bool(forKey: "openhoot.astraPolish")
+    }
+
     package static func mayExtractVisibleBody(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
         supportsVisibleContext(in: bundle) && mayReviewWithLuna(in: defaults)
     }
@@ -60,6 +67,12 @@ package enum AppPreferences {
     /// A local Preview trial. Never enable window sharing for ordinary launches.
     package static func mayReadFrontWindow(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
         mayExtractVisibleBody(in: defaults, bundle: bundle) && defaults.bool(forKey: "openhoot.windowOCR")
+    }
+
+    /// Separate, launch-scoped permission to use window text and saved spellings
+    /// in the first draft, even if the editor has no accessible text field.
+    package static func polishWithWindow(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
+        mayReadFrontWindow(in: defaults, bundle: bundle) && defaults.bool(forKey: "openhoot.polishWithWindow")
     }
 
     package static func autoReplaceAstra(in defaults: UserDefaults = .standard) -> Bool {

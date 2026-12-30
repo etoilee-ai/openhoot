@@ -140,6 +140,15 @@ package struct DictationSettings: Codable, Equatable, Sendable {
     package var prompts: [String: PolishPrompt] = [:]
     package init() {}
 
+    /// The old external choices were stored but treated as Off by the helper.
+    /// The desktop can distinguish them from an intentional opt-out on upgrade.
+    package var legacyExternalPolish: Bool {
+        switch choices[language.rawValue] {
+        case .codex, .claude: true
+        default: false
+        }
+    }
+
     package var polish: PolishChoice {
         get {
             // Preserve old preferences on disk. External polish choices always yield the raw transcript.

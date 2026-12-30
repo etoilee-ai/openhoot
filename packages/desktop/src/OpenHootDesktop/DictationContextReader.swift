@@ -139,6 +139,15 @@ package enum DictationContextReader {
         }
     }
 
+    /// An unavailable editor must never broaden the original paste target. Bind
+    /// the window before OCR, then check this same ID before the first text turn.
+    @MainActor static func unknownWindow(_ origin: CaptureOrigin) -> Target? {
+        guard AppPreferences.polishWithWindow(), WindowPictures.allowed, let pid = origin.pid, active(pid),
+            let layout = currentWindow(for: pid, unknownFocus: true)
+        else { return nil }
+        return Target(origin: origin, layout: layout)
+    }
+
     /// The owner can let Vision finish a frame taken during speech, but must not
     /// begin another read once the person releases the shortcut.
     @MainActor final class WindowFrame {

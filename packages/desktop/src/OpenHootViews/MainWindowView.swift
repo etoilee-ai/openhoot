@@ -356,7 +356,8 @@ package struct MainWindowView: View {
                     HomeOverview(
                         hotkey: hotkey, tally: openHootInputTally,
                         openHootTasks: OpenHootHistory.entries(model.allTasks).count,
-                        setup: homeSetup, state: state, act: setupAction, tight: tight
+                        setup: homeSetup, state: state, act: setupAction,
+                        polish: PolishPriorityPicker(models: speechModels, captureBusy: captureActive), tight: tight
                     )
                 }
                 .transition(.opacity)

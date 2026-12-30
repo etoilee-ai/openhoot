@@ -27,6 +27,8 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
     package var polishing = false
     /// The original transcript was returned because the chosen polisher could not finish.
     package var polishFailed = false
+    /// Positive acknowledgement for an explicitly requested, complete first pass.
+    package var rawOnly = false
     /// Unpolished first-pass words before spacing changes. Only sent to the
     /// requesting app on a scored final event for local first-pass validation.
     package var reviewTranscript: String?
@@ -50,7 +52,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
 
     private enum Key: String, CodingKey {
         case text, unconfirmed, ended, failed, polishing, polishFailed, recognitionMS, polishMS, id
-        case reviewTranscript, reviewRisk, reviewPrefix
+        case reviewTranscript, reviewRisk, rawOnly, reviewPrefix
     }
 
     package init(from decoder: Decoder) throws {
@@ -66,12 +68,18 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         polishMS = try box.decodeIfPresent(Int.self, forKey: .polishMS)
         failed = try box.decodeIfPresent(Bool.self, forKey: .failed) ?? false
         id = try box.decodeIfPresent(String.self, forKey: .id)
+        if canConfirmRaw { rawOnly = try box.decodeIfPresent(Bool.self, forKey: .rawOnly) ?? false }
         if canCarryPrefix { reviewPrefix = try box.decodeIfPresent(ReviewPrefix.self, forKey: .reviewPrefix) }
     }
 
     private var canCarryPrefix: Bool {
         !ended && !failed && !polishing && !polishFailed && id?.isEmpty == false
             && text.isEmpty && unconfirmed.isEmpty && reviewRisk == nil && reviewTranscript == nil
+    }
+
+    private var canConfirmRaw: Bool {
+        ended && !failed && !polishing && !polishFailed && !text.isEmpty && unconfirmed.isEmpty
+            && id?.isEmpty == false && reviewTranscript == nil && reviewRisk == nil && polishMS == nil
     }
 
     package func encode(to encoder: Encoder) throws {
@@ -82,6 +90,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         if polishing { try box.encode(true, forKey: .polishing) }
         if polishFailed { try box.encode(true, forKey: .polishFailed) }
         if failed { try box.encode(true, forKey: .failed) }
+        if rawOnly && canConfirmRaw { try box.encode(true, forKey: .rawOnly) }
         if canCarryPrefix { try box.encodeIfPresent(reviewPrefix, forKey: .reviewPrefix) }
         if ended && !failed {
             try box.encodeIfPresent(reviewTranscript, forKey: .reviewTranscript)

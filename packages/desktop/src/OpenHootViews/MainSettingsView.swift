@@ -67,6 +67,8 @@ struct MainSettingsView<Details: View>: View {
                         .accessibilityHint(liveTextDescription)
                 }
                 SettingsDivider()
+                PolishPrioritySetting(models: speechModels, captureBusy: captureBusy)
+                SettingsDivider()
                 ProofreadingSetting(
                     enabled: Binding(get: { proofreading }, set: { AppPreferences.setProofreading($0) }),
                     connected: model.codexConnected,

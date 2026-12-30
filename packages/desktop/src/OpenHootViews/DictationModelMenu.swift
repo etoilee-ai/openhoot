@@ -21,6 +21,7 @@ extension TranscriptionModels {
 
     var dictationSummary: String {
         if dictationSettingsToRecover != nil { return dictationStatus }
+        if polishProvider != nil { return "\(dictation.language.title) · \(polishName)" }
         return "\(dictation.language.title) · \(selectionModeText)"
     }
 }
@@ -77,19 +78,39 @@ struct DictationModelMenu: View {
         let groups = LocalModelGroup.grouping(ranked)
         let recommended = groups.first { $0.preferred.supports(language) }
         let rest = groups.filter { $0.id != recommended?.id }
-        Section(L10n.text("推荐", "Recommended")) {
-            if let recommended { family(recommended) }
-        }
-        Menu(L10n.text("显示更多", "Show more")) {
-            let name = AppPreferences.language().locale.localizedString(forLanguageCode: language) ?? language
-            group(rest.filter { $0.preferred.supports(language) }, title: L10n.text("支持\(name)", "Supports \(name)"))
-            group(rest.filter { !$0.preferred.supports(language) }, title: otherLanguages)
-            if kind == .polish {
-                Section(L10n.text("润色方式", "Polish mode")) {
-                    option(.recommended, title: L10n.text("按语言自动选择", "Auto by language"))
-                    option(.off, title: L10n.text("关闭润色", "Turn off polish"))
+        if kind == .polish {
+            option(.recommended, title: L10n.text("自动 · 优先使用 AI 订阅", "Automatic · Prefer AI subscription"))
+            let providers = PolishProvider.allCases.filter { models.polishProviders[$0] != nil }
+            if !providers.isEmpty {
+                Section(L10n.text("AI 订阅", "AI subscription")) {
+                    ForEach(providers, id: \.self) { provider in
+                        if let name = models.polishProviderName(provider) {
+                            option(provider == .codex ? .codex : .claude, title: "\(name) · \(provider.title)")
+                        }
+                    }
                 }
             }
+            group(groups.filter { $0.preferred.supports(language) }, title: L10n.text("本地模型", "Local models"))
+        } else {
+            Section(L10n.text("推荐", "Recommended")) {
+                if let recommended { family(recommended) }
+            }
+        }
+        let other = rest.filter { !$0.preferred.supports(language) }
+        if kind == .transcription || !other.isEmpty {
+            Menu(L10n.text("显示更多", "Show more")) {
+                if kind == .transcription {
+                    let name = AppPreferences.language().locale.localizedString(forLanguageCode: language) ?? language
+                    group(
+                        rest.filter { $0.preferred.supports(language) },
+                        title: L10n.text("支持\(name)", "Supports \(name)"))
+                }
+                group(other, title: otherLanguages)
+            }
+        }
+        if kind == .polish {
+            Divider()
+            option(.off, title: L10n.text("关闭润色", "Turn off polish"))
         }
     }
 
@@ -128,7 +149,12 @@ struct DictationModelMenu: View {
                 Label("\(title) · \(action) (\(size))", systemImage: "arrow.down.circle")
             }
         } else {
-            Toggle(isOn: Binding(get: { models.isInUse(model) }, set: { _ in models.use(model) })) {
+            Toggle(
+                isOn: Binding(
+                    get: {
+                        kind == .polish ? models.polishMode == .local(model.id) : models.isInUse(model)
+                    }, set: { _ in models.use(model) })
+            ) {
                 Label(L10n.text("\(title) · 已安装 (\(size))", "\(title) · Installed (\(size))"), systemImage: "cpu")
             }
         }
@@ -138,7 +164,7 @@ struct DictationModelMenu: View {
         Toggle(
             title,
             isOn: Binding(
-                get: { models.dictation.polish == value },
+                get: { models.polishMode == value },
                 set: { _ in
                     models.setPolishMode(value)
                 }))

@@ -25,6 +25,9 @@ final class CaptureRun {
     var transcriptEnded = false
     /// Password-field dictation is never saved or polished.
     var sensitive = false
+    var rawOnly = false
+    var earlyReview = false
+    var allowsContextVocabulary: Bool { astraReview || earlyReview }
     var allowsLocalSavedVocabulary = false
     /// Once supplied to the decoder, private spellings may appear in either transcript.
     var usedDictationVocabulary = false

@@ -93,6 +93,7 @@ import XCTest
         defer { session.invalidateAndCancel() }
         let models = TranscriptionModels(library: library, session: session)
         models.prepareForLaunch(onboarding: false, defaults: defaults)
+        models.setPolishProviders([.codex: "Astra"], preferred: .codex)
         let intent = IntentModels(home: home)
         intent.fetchCatalog = { _, _ in [.init(id: "default", name: "Default")] }
         let main = MainWindowView(

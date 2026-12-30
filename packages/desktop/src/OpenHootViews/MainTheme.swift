@@ -122,23 +122,28 @@ package struct MainSegmentedControl<Value: Hashable & Sendable>: View {
     package typealias Option = (value: Value, title: String)
     package let options: [Option]
     package let selection: Value
+    private let disabledOptions: Set<Value>
     package let select: @MainActor (Value) -> Void
     @Namespace private var thumb
     @ReduceMotion private var reduceMotion
 
     package init(
-        options: [Option], selection: Value,
+        options: [Option], selection: Value, disabledOptions: Set<Value> = [],
         select: @escaping @MainActor (Value) -> Void
     ) {
         self.options = options
         self.selection = selection
+        self.disabledOptions = disabledOptions
         self.select = select
     }
 
     // SwiftUI can request a ForEach row on its display-link queue while measuring the toolbar.
     var segmentContent: @Sendable (Option) -> MainSegmentButton {
-        { [selection, thumb, select] option in
-            MainSegmentButton(title: option.title, selected: option.value == selection, thumb: thumb) {
+        { [selection, thumb, select, disabledOptions] option in
+            MainSegmentButton(
+                title: option.title, selected: option.value == selection,
+                disabled: disabledOptions.contains(option.value), thumb: thumb
+            ) {
                 select(option.value)
             }
         }
@@ -160,6 +165,7 @@ package struct MainSegmentedControl<Value: Hashable & Sendable>: View {
 struct MainSegmentButton: View {
     let title: String
     let selected: Bool
+    let disabled: Bool
     let thumb: Namespace.ID
     let action: @MainActor () -> Void
 
@@ -180,6 +186,7 @@ struct MainSegmentButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -14,23 +14,26 @@ struct DictationBarLayoutTests {
 
     private func render(
         _ words: String, enabled: Bool, legacyEnabled: Bool = false, preview: String? = nil,
-        result: DictationModel.Phase? = nil, review: DictationReviewStatus? = nil,
+        result: DictationModel.Phase? = nil, review: DictationReviewStatus? = nil, subscriptionPolish: Bool? = nil,
         reduceMotion: Bool = true
     ) throws -> NSBitmapImageRep {
         let model = DictationModel()
         model.begin()
         model.heard(DictationTranscript(text: words, id: model.id))
-        if let review {
-            model.finishing(reviewing: true)
+        if result == .verifyingReview || review != nil {
+            model.finishing(subscriptionPolish: subscriptionPolish ?? false)
             let draft = DictationTranscript(text: words, ended: true, id: model.id)
             _ = try #require(model.takeTextForInsertion(draft))
             model.waitForReview(id: model.id)
-            model.reviewStatus(.checking, id: model.id)
-            if review != .checking { model.reviewStatus(review, id: model.id) }
-            #expect(model.caption != nil)
+            if let review {
+                model.reviewStatus(.checking, id: model.id)
+                if review != .checking { model.reviewStatus(review, id: model.id) }
+                #expect(model.caption != nil)
+            }
             #expect(model.liveCaption == nil)
-        } else if result == .finishing {
-            model.finishing()
+        } else if let subscriptionPolish {
+            model.finishing(subscriptionPolish: subscriptionPolish)
+            if subscriptionPolish { #expect(model.caption?.text(in: .chinese) == "润色中") }
         } else if let result {
             model.show(result)
         }
@@ -154,7 +157,7 @@ struct DictationBarLayoutTests {
 
     @Test(arguments: [true, false])
     func localFinishWithoutReviewDrawsNoCapsule(_ reduceMotion: Bool) throws {
-        let bitmap = try render("draft", enabled: true, result: .finishing, reduceMotion: reduceMotion)
+        let bitmap = try render("draft", enabled: true, subscriptionPolish: false, reduceMotion: reduceMotion)
         let y = bitmap.pixelsHigh / 2
         #expect(!(0..<bitmap.pixelsWide).contains { isDark(bitmap, x: $0, y: y) })
     }
@@ -177,7 +180,7 @@ struct DictationBarLayoutTests {
             return frame
         }
 
-        model.finishing(reviewing: true)
+        model.finishing(subscriptionPolish: false, reviewing: true)
         let release = try checkingFrame(.finishing, "capsule-speed-release")
         _ = try #require(model.takeTextForInsertion(draft))
         model.waitForReview(id: model.id)
@@ -186,6 +189,22 @@ struct DictationBarLayoutTests {
         let reviewing = try checkingFrame(.reviewing, "capsule-speed-reviewing")
         #expect(release == verifying)
         #expect(verifying == reviewing)
+    }
+
+    @Test(arguments: [true, false])
+    func subscriptionPolishAndBothReviewStagesHaveLabels(_ reduceMotion: Bool) throws {
+        let polishing = try render(
+            "draft", enabled: false, preview: reduceMotion ? nil : "capsule-polishing",
+            subscriptionPolish: true, reduceMotion: reduceMotion)
+        let verifying = try render(
+            "draft", enabled: false, result: .verifyingReview, subscriptionPolish: true, reduceMotion: reduceMotion)
+        let checking = try render("draft", enabled: false, review: .checking, reduceMotion: reduceMotion)
+        // At least twelve points right of centre, only text can light up the capsule.
+        for bitmap in [polishing, verifying, checking] {
+            #expect(brightestInk(bitmap, in: 178..<194) > 0.8)
+        }
+        let frame = try bounds(verifying)
+        #expect(try bounds(checking) == frame)
     }
 
     @Test func overflowShowsTheRevisedTail() throws {

@@ -190,6 +190,9 @@ struct AgentConnectDialog: View {
             )
             .font(.system(size: 13)).foregroundStyle(MainTheme.muted).lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            Text(OnboardingText.polishNote)
+                .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             if id == .codex, AppPreferences.proofreadingEnabled() {
                 Text(OnboardingText.proofreadingNote)
                     .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
@@ -415,6 +418,13 @@ struct SubscriptionSheet: View {
 
 /// Agent capabilities disclosed on Home and in Settings.
 enum OnboardingText {
+    static var polishNote: String {
+        L10n.text(
+            "自动润色会将转写发给已连接的 AI 订阅，关闭校对也会发送。可在语音输入设置中改用本机润色。",
+            "Automatic polish sends transcripts to a connected AI subscription even with proofreading off. Choose a local model in dictation settings for offline polish."
+        )
+    }
+
     static var proofreadingNote: String {
         if AppPreferences.parallelProofreadingRequested() {
             return L10n.text(
@@ -438,7 +448,7 @@ enum OnboardingText {
         L10n.text(
             "语音助手使用 Claude Code 或 Codex 订阅额度，可联网、读写文件和运行命令，无需逐次确认。",
             "Voice Assistant uses Claude Code or Codex credits. It can go online, read and edit files and run commands without asking each time."
-        ) + "\n" + proofreadingNote
+        ) + "\n" + polishNote + "\n" + proofreadingNote
     }
 }
 

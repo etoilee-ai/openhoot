@@ -25,7 +25,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     let dictation = DictationModel(announce: CopyFeedback.announce)
     let corrections = DictationReviewController()
     let astraReview = AstraDictationReview()
+    var lunaDictation: LunaDictation?
+    let polishCatalog = SubscriptionPolishCatalog()
     private(set) lazy var dictationArchive = PreviewDictationArchive(home: openHootHome)
+    // The insertion still belongs to the original editor if review is revoked mid-recording.
+    var lunaDestination: (id: String, check: @MainActor () async -> Bool)?
     private(set) lazy var contextDiagnostics = ContextDiagnostics(home: openHootHome)
     private(set) lazy var proofreadingDictionary = ProofreadingDictionary(home: openHootHome)
     var pendingDictionaryLearning = [String: DictionaryLearning]()
@@ -272,8 +276,15 @@ final class AppController: NSObject, NSApplicationDelegate {
             self?.updateSpokenReplyConnection()
             self?.client.send(.dictationModelsChanged)
         }
+        polishCatalog.changed = { [weak self] available, preferred in
+            self?.speechModels.setPolishProviders(available, preferred: preferred)
+        }
+        speechModels.onPolishChange = { [weak self] in
+            self?.checkPolishAuthorization()
+        }
         intentModels.onChange = { [weak self] in
             self?.client.send(.intentModelChanged)
+            self?.refreshPolishProviders()
         }
         intentModels.fetchCatalog = client.intentModels
         connectors.onBindings = { [weak self] in self?.coreProcess?.updateConnectors($0) }
@@ -337,7 +348,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if !AppPreferences.mayExtractVisibleBody() { self.cancelDictionaryLearning() }
-                if self.astraCaptureID != nil,
+                if self.lunaDictation != nil {
+                    self.checkPolishAuthorization()
+                } else if self.astraCaptureID != nil,
                     !AppPreferences.proofreadingEnabled()
                         || (self.astraReview.usingParallelReview
                             && !AppPreferences.parallelProofreadingRequested())
@@ -361,6 +374,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.client.send(.systemWoke)
+                self?.refreshPolishProviders(force: true)
             }
         }
         hotkey.hasCapture = { [weak self] in self?.captureAudio != nil }

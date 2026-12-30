@@ -1,15 +1,15 @@
 # Using OpenHoot on macOS
 
-OpenHoot turns speech into text on your Mac. Transcription and optional polish work offline. [Proofreading](#proofreading) uses Codex. Voice Assistant uses a local agent. Install [model files](#speech-models) once and keep them on a local disk.
+OpenHoot turns speech into text on your Mac. Transcription runs locally. [Polish](#polish) prefers a connected subscription and can also run offline. [Proofreading](#proofreading) uses Codex. Voice Assistant uses a local agent. Install [model files](#speech-models) once and keep them on a local disk.
 
 ## First launch
 
-[Install OpenHoot](release-install.md) and open it. OpenHoot preselects **Chinese** if Chinese is your Mac’s first language and **English** otherwise. It checks installed models and the local cache, then starts downloading missing recommendations from Hugging Face while you choose. The speech model installs first, followed by optional polish. You can follow progress in the top bar and continue setup without waiting.
+[Install OpenHoot](release-install.md) and open it. OpenHoot preselects **Chinese** if Chinese is your Mac’s first language and **English** otherwise. It checks installed models and the local cache, then starts downloading missing recommendations from Hugging Face while you choose. The speech model installs first. Setup then downloads the recommended local polish model for **Speed** in the background, even if you have a subscription. You can follow progress in the top bar and continue setup without waiting.
 
 1. On **Choose your dictation language**, select **English** or **Chinese**. Your choice takes effect when you click **Next**. If you changed languages, OpenHoot switches to the new recommendations and reuses matching files. The interface follows the system language by default. You can change it separately in the top bar.
 2. On **Try Dictation**, choose **Allow microphone** or press right ⌥ Option, then accept the macOS prompt. The shortcut lights up blue on the keyboard when you press it. Then choose **Open Accessibility settings** and turn on OpenHoot. Return to OpenHoot and choose **Continue**.
 3. On **Voice Assistant**, choose **Open screen recording settings** and turn on OpenHoot under **Screen & System Audio Recording**. If OpenHoot shows **Reopen to apply**, choose it. OpenHoot returns to step 3 and checks access again. Choose **Continue** once all three permissions are active.
-4. On **Connect your AI subscription**, choose Claude or ChatGPT to connect, or choose **Set up later** to defer only the subscription. [Cloud proofreading](#proofreading) is on by default. Without a Codex connection, dictation stays on your Mac.
+4. On **Connect your AI subscription**, choose Claude or ChatGPT to connect, or choose **Set up later** to defer only the subscription. Automatic [polish](#polish) can send your transcript to a connected provider. [Cloud proofreading](#proofreading) is on by default and requires Codex.
 
 On the two permission screens, each click or shortcut requests one permission. The button changes to **Continue** once all permissions required so far are active. OpenHoot skips prompts for permissions you already granted.
 
@@ -79,7 +79,7 @@ When you dictate into another app, OpenHoot puts the finished text on this Mac�
 
 Some apps draw their own text boxes and can receive a paste even when macOS cannot identify the field. In browsers, OpenHoot sends **⌘V** only when it can verify that the focused field is editable. Otherwise, you can paste the text yourself. Inside OpenHoot, dictation can insert text directly without changing the clipboard.
 
-**Avoid dictating passwords or other secrets.** OpenHoot can paste into password fields. It never reads their contents to check a paste. Detected secure input skips polish, proofreading, History, statistics and audio retention. An unidentified field also skips polish, History and statistics. The optional [Preview replay trial](#local-data) can retain its audio. The clipboard copy stays on this Mac, where other apps and clipboard managers may read it.
+**Avoid dictating passwords or other secrets.** OpenHoot can paste into password fields. It never reads their contents to check a paste. Detected secure input skips polish, proofreading, History, statistics and audio retention. An unidentified field also skips History and statistics, but [local Preview trials](#dictionary) can enable polish and [audio retention](#local-data). The clipboard copy stays on this Mac, where other apps and clipboard managers may read it.
 
 - **Copied to clipboard** means you can paste the words yourself. Check the field first, then press **⌘V** if the words are missing.
 - **Check whether the text was pasted** means the clipboard changed during delivery. OpenHoot keeps the newer copy. Check the editor before trying again. OpenHoot asks VoiceOver to announce this warning once without moving focus or reading your dictation aloud.
@@ -106,21 +106,27 @@ Under **Settings → AI models → Dictation → Advanced…**, change **Dictati
 
 **Upgrading?** If your installation already received the one-time proofreading default, this update keeps your choice. Otherwise, OpenHoot turns proofreading on once, even if you previously turned it off. You can turn it off before dictating. Later launches and reconnects keep your choice. Preview and stable have separate preferences.
 
-The switch keeps your choice even while Codex is disconnected. Turn it off to stop proofreading and visible context requests. Dictation and optional [polish](#polish) then run on your Mac.
+The switch keeps your choice even while Codex is disconnected. Turning it off stops proofreading and visible context requests. **Subscription polish can still send the transcript.** To keep dictation offline, also choose a local model or turn off [polish](#polish).
 
 Proofreading requires Apple silicon, GPU acceleration and a Codex sign-in with access to GPT-6.3 Astra audio input. Choose Parakeet Unified English 0.6B for English or Qwen3-ASR 1.7B or 0.6B for Chinese, English or automatic language detection. All three use the Q4_K_M variant. Choose English explicitly with Qwen to use its English confidence threshold.
 
-**Text check.** OpenHoot sends the paste command first. Codex then asks Luna to check every eligible dictation, even when recognition is confident or OpenHoot cannot confirm the paste. Luna compares the first transcript and inserted draft without audio. The first transcript can contain words removed by local polish. Luna can select relevant spellings and recommend audio review for a person, project, product, place or other specific name, even when both texts agree. If this check fails, only a draft flagged locally for high error risk or a suspect English term can go to Astra.
+**With text-based subscription polish**, the fast model cleans up the transcript and decides whether to use audio review in the same request. The **Polishing** capsule appears when recording stops and stays visible until insertion. If review is pending after insertion, the label changes to **Checking**. Codex uses Luna. Claude uses Haiku and receives only the dictated text. If Haiku requests review and Codex proofreading is available, the recording and polished draft go to OpenAI through Codex. With Codex polish, Luna can also receive [dictionary spellings and visible context](#dictionary). Luna checks the original recognition for possible names even when they look correct or it has already fixed the spelling.
+
+**With local polish or polish off**, OpenHoot sends the paste command first. Codex then asks Luna to check every eligible dictation, even when recognition is confident or OpenHoot cannot confirm the paste. Luna compares the first transcript and inserted draft without audio. The first transcript can contain words removed by local polish. Luna can select relevant spellings and recommend audio review for a person, project, product, place or other specific name, even when both texts agree. If this check fails, only a draft flagged locally for high error risk or a suspect English term can go to Astra.
 
 **Audio review.** By default, a clear decision ends the check without sending the recording. On referral, Astra receives the full microphone recording, the draft and any selected spellings. The bottom capsule shows **Checking** during post-insertion review. Astra returns suggested edits and can quote nearby words to distinguish repeated phrases. OpenHoot skips changes it cannot locate uniquely. A separate background request can identify [names to save](#dictionary) in Preview. You can use the text and **Undo** without waiting for it.
 
 Detected password fields, secure input, system audio and incomplete recognition are excluded. OpenHoot can prepare sessions while you speak. Each request can use credits. Long recordings can take more time or exceed a provider limit. No screenshot or custom local polish instructions go to the models. The separate audio check sends no surrounding lines from the screen. Only dictate content you are willing to share. Cancellation cannot recall sent data or guarantee a refund.
 
-**Parallel proofreading in local Preview.** The default check runs sequentially. With `-openhoot.parallelProofreading YES`, Astra can check stable sections of an ordinary microphone recording while you speak. After the paste command, Luna checks the whole draft while Astra checks the remaining audio. If Luna clears the draft, OpenHoot discards the audio suggestions. Audio can reach OpenAI even if Luna clears the draft or you cancel. Some audio may be sent again if the transcript changes.
+**Local Preview experiments.** Proofreading runs sequentially by default. In ordinary fields, `-openhoot.parallelProofreading YES` lets OpenHoot send stable sections to Astra while you speak. With local polish or polish off, Luna checks the complete draft after the paste command while Astra checks the remaining audio. Audio can reach OpenAI even if Luna clears the draft or you cancel. Some audio may be sent again if the transcript changes.
 
-When proofreading is available, the capsule shows **Checking** from release through insertion and review. Local dictation without review finishes silently.
+For the single-pass **Quality** trial, add `-openhoot.astraPolish YES` alongside parallel proofreading. With Codex, proofreading and a verified ordinary microphone field, Astra polishes and corrects the dictation in one pass. While you speak, Astra can receive stable sections of the recording with their transcripts, available [visible text and spellings](#dictionary) and a short excerpt of the preceding transcript. Stopping sends the remainder, or the whole recording if no section was ready. The app waits up to 3.65 seconds from release for these results, including the time spent finishing recognition. OpenHoot combines the completed sections with the original transcript for any failed or unfinished sections and inserts the result once. If no section is ready, you get the original transcript. Finishing recognition and pasting can take longer. There is no second review or replacement strip.
 
-The **Checking** capsule closes immediately when Luna ends the check early, Astra suggests no changes or OpenHoot filters out all suggestions. The draft stays as written and may still contain mistakes. You decide when to send it. An unusable suggestion leaves the draft in place without an alert. Connection or account failures can still show **Review incomplete**. Suggestions open beside the editor and the capsule closes. You can start a new recording while a check is running. Review feedback stays off the island.
+**Speed** shows **Checking** from release through insertion and review when proofreading is available. Local dictation without review finishes silently. Turning off proofreading prevents audio submission and keeps subscription polish text-only.
+
+With Codex text polish in the parallel trial, Luna and Astra work on each section at the same time. Luna can correct names using [visible text and dictionary spellings](#dictionary). You get one complete draft. If Luna clears a section, OpenHoot discards that section’s Astra suggestions immediately. If Luna requests review, OpenHoot only applies changes it can locate in the inserted text. The [whole-window OCR trial](#dictionary) can supply context without delaying Astra in ordinary fields. Turning off **Enable proofreading** stops future audio checks.
+
+The **Checking** capsule closes immediately when Luna ends the check early, Astra suggests no changes or OpenHoot filters out all suggestions. The draft stays as written and may still contain mistakes. You decide when to send it. In **Speed**, an unusable suggestion leaves the draft in place without an alert. Connection or account failures can still show **Review incomplete**. Suggestions open beside the editor and the capsule closes. You can start a new recording while a check is running. Review feedback stays off the island.
 
 OpenHoot applies corrections automatically by default. A green outline briefly marks the original words. If the editor cannot locate a word reliably, the strip shades that original word instead. After about half a second, OpenHoot applies the changes together. The new words briefly turn green and the strip shows each original word next to its replacement. Click **Undo** within five seconds to restore the inserted draft, including any polish. Scroll across a long strip to see all the changes.
 
@@ -134,7 +140,7 @@ If OpenHoot can identify an ordinary field but cannot verify a replacement, **Co
 
 #### Proofreading without readback
 
-Some editors accept a paste but cannot reliably report what appeared. With proofreading on, Codex can review the recording and OpenHoot’s draft even if the editor ignored the paste. OpenHoot skips detected password fields, but an unidentified field could be a password field. **Avoid dictating secrets.** By default, an unidentified field gets a text check after the paste command if the original window is active and input monitoring works. Only the [whole-window OCR trial](#dictionary) can add screen text there. These fields skip local polish. History, usage statistics and automatic learning stay off.
+Some editors accept a paste but cannot reliably report what appeared. With proofreading on, Codex can review the recording and OpenHoot’s draft even if the editor ignored the paste. OpenHoot skips detected password fields, but an unidentified field could be a password field. **Avoid dictating secrets.** By default, an unidentified field gets a text check after the paste command if the original window is active and input monitoring works. Only the [whole-window OCR trial](#dictionary) can add screen text or enable polish there. History, usage statistics and automatic learning stay off.
 
 OpenHoot only selects text in these editors when it needs to apply or undo a correction. It selects backward from the cursor by the length of the draft and copies the selection for comparison on your Mac. **Clipboard managers may see this selection.** OpenHoot pastes the revision only if the original text matches exactly. **Undo** requires the same check against the revision. Neither model receives the clipboard selection.
 
@@ -146,13 +152,13 @@ Open **Dictionary** in the top navigation bar. Search by spelling or alias, or c
 
 The most frequently used words appear first. For equal counts, newer entries come first. Click **Heard in 30 days** or **Added** to change the order. A dash marks an unknown date on older entries. **Heard in 30 days** counts the local dictation records containing that spelling, including records from before the word was added. Repeating the word in one dictation counts once. The bars reflect the largest count in the current results. Counts follow corrections, undo and history expiration. Private dictations and recordings kept for replay do not contribute.
 
-For an ordinary field, Luna receives every enabled manual spelling, including unrelated words. Only add terms you are comfortable sharing. Aliases stay local. Astra can receive up to 20 spellings, with priority for enabled names matching the draft. The models can still mistake an ordinary word for a name. Saved terms can also help local recognition. Adding a term alone does not trigger audio review.
+With Codex polish and proofreading, Luna can receive up to 20 saved spellings. OpenHoot starts with matches, then fills remaining places with manual entries followed by learned entries. With local polish or polish off, the separate Luna check for an ordinary field receives every enabled manual spelling, including unrelated words. Only add terms you are comfortable sharing. Aliases stay local. Astra can receive up to 20 spellings. In the separate check, enabled names matching the draft take priority. The models can still mistake an ordinary word for a name. Saved terms can also help [local recognition](#dictionary). Adding a term alone does not trigger audio review.
 
 Use **All**, **Manual** and **Auto** to filter the list. A sparkle marks an automatically added name. Editing an entry preserves its source. Manual entries take priority when pronunciations overlap. Existing entries without a source are treated as manual. Disabling or removing a term excludes it from dictionary suggestions and automatic additions. It does not redact that spelling from your dictation or visible text.
 
 **Visible context in local Preview.** With eligible Codex proofreading, Preview can send visible text to OpenAI **without redaction**. This includes timestamps, @mentions, links and potentially sensitive details such as private messages, passwords, API keys and verification codes. Turn off **Enable proofreading** before dictating if the window may contain information you do not want to share.
 
-In an ordinary field, a separate Luna request can send visible lines while you speak to find nearby names, even if you cancel later. Extraction can use credits even when local recognition is confident. Turning off proofreading stops further context requests. It cannot recall text already sent.
+In an ordinary field, sequential Codex polish can include visible lines in the polish request after release. With local polish, polish off or parallel Codex proofreading, a separate Luna request can send these lines while you speak, even if you cancel later. Extraction can use credits even when local recognition is confident. Turning off proofreading stops further context requests. It cannot recall text already sent.
 
 By default, OpenHoot uses Accessibility to read the column above the verified input field. It excludes the draft, detected password fields, sidebars and the top 60 points of the window. If the read completes with no text and Screen Recording is already authorized, OpenHoot can run OCR locally on the same region. Images stay on this Mac. OpenHoot skips blank and duplicate lines and sends at most 48 lines and 16 KiB of context, starting nearest the field.
 
@@ -160,7 +166,7 @@ If the editor moves or Accessibility stops responding, OpenHoot can retry the de
 
 **Whole-window OCR trial.** Launching Preview with `-openhoot.windowOCR YES` and Luna proofreading enabled makes OpenHoot try local OCR first on the entire frontmost window. This can send the title, sidebars, previews of other chats and existing drafts to Luna. The text has a 64 KiB limit and no line limit. OpenHoot processes the image in memory and never saves or uploads it. In ordinary fields it can fall back to the default Accessibility scan.
 
-If Accessibility cannot identify the field, the trial sends recognized text to Luna only after the paste command and destination checks. It requires Screen Recording access and the same front window. Only names selected from that window can accompany the audio check. Detected password fields, secure input and system audio remain excluded.
+If Accessibility cannot identify the field, the OCR trial alone sends recognized text only after the paste command and destination checks. With `-openhoot.polishWithWindow YES` and Codex polish, Luna can instead receive the transcript, available window text and up to 20 saved spellings **before insertion**. This requires Screen Recording access and the same front window. It uses one draft without early sections. Only a referral sends audio, polished text and selected spellings to Astra. Detected password fields, secure input and system audio remain excluded.
 
 In ordinary fields, if Luna finishes while you are speaking, nearby names have first priority in the local recognizer. The local recognizer never waits for context extraction at release. Late results can still help Astra check the draft.
 
@@ -168,7 +174,7 @@ In ordinary fields, if Luna finishes while you are speaking, nearby names have f
 
 The supported Q4_K_M models are Qwen3-ASR 1.7B in Chinese, automatic and English modes, Qwen3-ASR 0.6B in English, Parakeet Unified English 0.6B and Whisper Small English. Whisper uses only saved entries. In Chinese and automatic modes, Qwen3-ASR 0.6B uses only verified nearby names.
 
-**Automatic additions in local Preview.** With visible context enabled in the usual proofreading flow, OpenHoot can ask Luna to identify names specific to you or your work. This runs in the background after OpenHoot verifies a replacement or Astra finds no changes. If the first Luna check clears the draft without audio review, the dictionary stays unchanged.
+**Automatic additions in local Preview.** With visible context enabled in the usual proofreading flow, OpenHoot can ask Luna to identify names specific to you or your work. This runs in the background after OpenHoot verifies a replacement or Astra finds no changes. If the first Luna check clears the draft without audio review, the dictionary stays unchanged. In the single-pass **Quality** trial, a fully polished draft can also trigger learning after insertion. Only names extracted from visible text are eligible on this route.
 
 The extra request can use credits. OpenHoot sends OpenAI **the full final dictation**, selected spellings from visible text that appear in the dictation and any new wording you accepted. It includes no audio, screenshot, surrounding lines or separate copy of the earlier draft. If there are no eligible spellings or replacements, OpenHoot skips the request.
 
@@ -190,9 +196,9 @@ OpenHoot starts a new paragraph after a pause longer than three seconds or a cha
 
 In **Settings → AI models → Dictation**, choose **Chinese** or **English** under **Dictation language**. New installations start in Chinese when Chinese is the first macOS language, and in English otherwise. Upgrading preserves manual selections.
 
-Choosing Chinese or English resets both model choices for that language to **Automatic selection**. OpenHoot prefers compatible speech and polish models already on your Mac. If files are missing, it shows the download size.
+Choosing Chinese or English resets both model choices for that language to **Automatic selection**. Speech recognition stays local. When you start recording, automatic polish prefers an available subscription. If none is available, it uses **Speed** with a compatible local model. If files are missing, it shows the download size.
 
-**Models selected** means OpenHoot has chosen a pair. Wait for speech verification to finish before dictating. Once dictation is ready, you can start speaking even if the optional polish model is still installing. Until polish is ready, OpenHoot keeps the original transcript.
+**Models selected** means OpenHoot has chosen a pair. Wait for speech verification to finish before dictating. Once dictation is ready, you can start speaking even if a local polish model is still installing. If neither subscription nor local polish is available, OpenHoot keeps the original transcript.
 
 | Language | Recommended speech model | Recommended local polish |
 | --- | --- | --- |
@@ -231,7 +237,29 @@ On Apple silicon, you can change **GPU acceleration** under **Advanced…** to u
 
 ## Polish
 
-OpenHoot can clean up punctuation and repetition locally. In **Settings → AI models → Dictation → Advanced…**, open **Polish model** to change the model. Choose **Show more → Turn off polish** to keep your original words. For models that support custom instructions, click **Edit instructions**. If no compatible model is available, local cleanup fails or an older setting points to an external tool, OpenHoot keeps the transcript.
+Choose a mode in the **Dictation** card on **Home** or under **Settings → Capture → Polish mode**. Changing one updates the other. Wait until recording and model downloads finish to switch.
+
+- **Speed** uses an installed local model to prepare the first draft. With proofreading enabled, Luna can check the text after insertion. Choosing **Speed** keeps local polish selected even after a subscription reconnects.
+- **Quality** uses a connected AI subscription to tidy sentences and paragraphs. This is the default when a supported subscription is available. It never starts a local polish model for that recording, even if the connection drops.
+
+Both modes leave **Enable proofreading** unchanged. If polish is off, choosing either mode turns polish back on. To install a local polish model, choose a specific provider or turn off polish, open **Settings → AI models → Dictation → Advanced… → Polish model**.
+
+- **Automatic · Prefer AI subscription** is the default. At the start of each recording, OpenHoot checks your preferred provider, then other supported subscriptions. If none is available, it uses **Speed**. For text polish, Codex uses the newest compatible Luna version available to your account. Claude Code uses its current Haiku model.
+- Under **AI subscription**, choose a specific provider to keep using its fast model. If that provider is unavailable when you start recording, OpenHoot uses **Speed**.
+- Under **Local models**, choose a model to clean up dictation on this Mac. For supported models, **Edit instructions** changes local cleanup.
+- **Turn off polish** keeps the original recognition as the first draft.
+
+**Upgrading?** Existing users with polish enabled start in automatic mode, even if they previously picked a local model. You can still use the previous local model in **Speed**. An existing **Off** choice stays off. OpenHoot remembers subsequent choices. Selecting a dictation language again resets the model choices for that language.
+
+For ordinary microphone input, text-based subscription polish sends the full transcript to OpenAI or Anthropic before insertion. This can use subscription quota even if [proofreading](#proofreading) is off. With proofreading off, polish sends no audio, visible context or separate dictionary list. Choose local polish or turn it off **and** disable proofreading to keep dictation offline.
+
+The model can remove hesitations and abandoned phrases, follow spoken self-corrections and tidy punctuation, numbers and spacing. Luna can start a paragraph when the topic changes and format clearly enumerated points as a numbered list.
+
+**Slow replies.** The timer starts when you stop recording and includes final speech recognition. Text polish gets 1.8 seconds for short drafts and up to 5.5 seconds for longer ones. The [Preview audio trial](#proofreading) has one 3.65-second budget for all sections.
+
+If the request fails, times out or returns an invalid reply, OpenHoot uses the original transcript. For a segmented audio draft, it keeps the sections Astra finished and uses the original wording for the rest. A valid empty result can leave the field untouched.
+
+A late subscription draft never replaces your text. In parallel Preview mode, Luna can still decide for up to 1.8 more seconds whether to use an audio check that already started. Only a suggestion matching the inserted text can be applied. If Luna does not answer, the draft stays as written.
 
 ## Local data
 

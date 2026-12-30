@@ -364,22 +364,40 @@ extension AppController {
                     eligible && microphoneInput && AppPreferences.mayExtractVisibleBody()
                     && AppPreferences.parallelProofreadingRequested()
                 let localRiskOnly = eligible && privacy == .unknown && origin.pid != nil
-                let useAstra = eligible && !sensitive
+                let windowDraft =
+                    localRiskOnly && AppPreferences.polishWithWindow()
+                    && speechModels.polishProvider == .codex
+                if let route = SubscriptionPolishRoute(
+                    provider: speechModels.polishProvider, ordinaryMicrophone: microphoneInput || windowDraft,
+                    audioReview: eligible, parallel: parallel,
+                    audioPolish: microphoneInput && AppPreferences.astraPolishRequested())
+                {
+                    lunaDictation = LunaDictation.subscription(
+                        route: route, origin: origin, dictionary: proofreadingDictionary, windowDraft: windowDraft,
+                        connected: { [weak self] in self?.canPolish(route) == true })
+                }
+                let useAstra = lunaDictation == nil && eligible && !sensitive
+                if let lunaDictation {
+                    lunaDestination = (self.dictation.id, lunaDictation.current)
+                }
                 if microphoneInput, speechModels.supportsSavedVocabulary {
                     localVocabularyTarget = (self.dictation.id, origin)
                 }
-                if useAstra || localRiskOnly {
+                if useAstra || localRiskOnly || lunaDictation != nil {
                     astraCaptureID = self.dictation.id
                     reviewDraftPID = origin.pid
-                    astraReview.begin(
-                        id: self.dictation.id, deferPreparation: localRiskOnly, origin: origin,
-                        parallel: parallel)
+                    if lunaDictation == nil && (useAstra || localRiskOnly) {
+                        astraReview.begin(
+                            id: self.dictation.id, deferPreparation: localRiskOnly, origin: origin,
+                            parallel: parallel)
+                    }
                 }
                 client.send(
                     .dictationStart(
                         id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio,
                         astraReview: useAstra, localRiskOnly: localRiskOnly,
-                        earlyReview: useAstra && parallel)
+                        rawOnly: lunaDictation != nil && !sensitive,
+                        earlyReview: (useAstra && parallel) || lunaDictation?.acceptsStablePrefixes == true)
                 )
                 if systemAudio {
                     let audio = SystemDictationAudio(
@@ -443,7 +461,11 @@ extension AppController {
         } else {
             if dictating { dictationArchive.append(frame.bytes, id: dictation.id) }
             if dictating, astraCaptureID == dictation.id {
-                astraReview.append(frame.bytes, id: dictation.id)
+                if let lunaDictation {
+                    lunaDictation.append(frame.bytes)
+                } else {
+                    astraReview.append(frame.bytes, id: dictation.id)
+                }
             }
             client.sendAudio(frame.bytes)
         }
@@ -478,6 +500,7 @@ extension AppController {
 
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
+        let releasedAt = ContinuousClock.now
         hotkey.captureEnded()
         if discard || !tellCore {
             dictationArchive.cancel()
@@ -496,7 +519,7 @@ extension AppController {
             if dictation.phase == .listening {
                 let reviewing =
                     astraCaptureID == dictation.id && model.codexConnected && AppPreferences.proofreadingEnabled()
-                dictation.finishing(reviewing: reviewing)
+                dictation.finishing(subscriptionPolish: lunaDictation != nil, reviewing: reviewing)
             }
             if dictation.phase == .finishing { awaitDictationEnd() }
         }
@@ -516,7 +539,22 @@ extension AppController {
         if tellCore {
             model.requestedCaptureStop()
             if !discard, dictating, astraCaptureID == dictation.id {
-                if privateDictationID != dictation.id, AppPreferences.mayExtractVisibleBody() {
+                if let lunaDictation {
+                    if lunaDictation.deliversVocabulary {
+                        let id = dictation.id
+                        lunaDictation.seal(releasedAt: releasedAt, includeSaved: localTarget?.id == id) {
+                            [weak self, weak lunaDictation] terms, saved in
+                            guard let self else { return }
+                            let authorized =
+                                lunaDictation != nil && self.lunaDictation === lunaDictation
+                                && self.astraCaptureID == id && AppPreferences.mayExtractVisibleBody()
+                            self.finishVocabulary(
+                                id: id, context: authorized ? terms : [], saved: authorized ? saved : [])
+                        }
+                        return
+                    }
+                    lunaDictation.seal(releasedAt: releasedAt)
+                } else if privateDictationID != dictation.id, AppPreferences.mayExtractVisibleBody() {
                     let id = dictation.id
                     astraReview.seal(
                         id: id, dictionary: proofreadingDictionary, includeSaved: localTarget?.id == id

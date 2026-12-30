@@ -130,15 +130,15 @@ struct OnboardingModelPicker: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text(L10n.text("离线语音输入", "Offline dictation")).font(.headline)
+                    Text(L10n.text("语音输入模型", "Dictation models")).font(.headline)
                     Spacer()
                     Button(L10n.text("完成", "Done")) { dismiss() }.buttonStyle(MainButtonStyle())
                 }
                 if models.dictationSettingsToRecover == nil {
                     Text(
                         L10n.text(
-                            "OpenHoot 会从 Hugging Face 下载推荐的语音模型和可选的润色模型。你可以取消下载，改选其他模型。",
-                            "OpenHoot downloads the recommended speech and optional polish models from Hugging Face. You can cancel the download to choose different models."
+                            "语音识别在本机完成。自动润色会将转写发给已连接的 AI 订阅，超时保留原文。未连接时使用从 Hugging Face 下载的本机模型。",
+                            "Speech recognition runs on this Mac. Automatic polish sends transcripts to your connected AI subscription and keeps the original text on timeout. Offline polish uses a local model from Hugging Face."
                         )
                     ).foregroundStyle(MainTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }

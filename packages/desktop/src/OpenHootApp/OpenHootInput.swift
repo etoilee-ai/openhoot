@@ -110,6 +110,7 @@ extension AppController {
         }
         sounds.play(.inputStart)
         dictationRecognitionTimeout = speechModels.dictation.liveTextSpeed == .finalOnly ? .seconds(120) : .seconds(15)
+        lunaDestination = nil
         dictation.begin()
         dictationAttempt = nil
         privateDictationID = nil
@@ -173,6 +174,9 @@ extension AppController {
         guard let id = astraCaptureID else { return }
         astraCaptureID = nil
         reviewDraftPID = nil
+        if lunaDictation != nil, localVocabularyTarget?.id == id { localVocabularyTarget = nil }
+        lunaDictation?.cancel()
+        lunaDictation = nil
         astraReview.cancel(id: id)
         corrections.dismiss(newRecording: newRecording)
     }
@@ -180,10 +184,17 @@ extension AppController {
     func dictationHeard(_ value: DictationTranscript) {
         // Only the dictation the capsule shows: never one cancelled before, nor in a spoken task.
         guard dictation.owns(value) else { return }
+        if dictation.waitingForPolish {
+            return
+        }
         if let prefix = value.reviewPrefix {
             guard value.id == dictation.id, astraCaptureID == dictation.id, dictation.phase == .listening,
                 privateDictationID == nil, model.codexConnected, AppPreferences.mayExtractVisibleBody()
             else { return }
+            if let lunaDictation {
+                lunaDictation.stagePrefix(prefix)
+                return
+            }
             astraReview.stagePrefix(prefix, id: dictation.id, dictionary: proofreadingDictionary) { [weak self] in
                 self?.model.codexConnected == true && self?.astraCaptureID == value.id
                     && AppPreferences.parallelProofreadingRequested()
@@ -210,11 +221,48 @@ extension AppController {
         } else {
             dictationArchive.finish(id: dictation.id)
         }
-        deliverDraft(value, sensitive: sensitive, cloud: cloud)
+        let destination = lunaDestination?.id == value.id ? lunaDestination?.check : nil
+        lunaDestination = nil
+        let windowDraft = sensitive && lunaDictation?.windowDraft == true && dictation.canReviewDeferredDraft(value)
+        if let destination, !sensitive || windowDraft, !value.failed, !value.text.isEmpty {
+            let id = dictation.id
+            let trial = lunaDictation
+            dictation.waitForPolish(id: id)
+            dictationDeadline = Task { [weak self] in
+                let draft = await trial?.polish(value)
+                guard !Task.isCancelled, let self, self.dictation.owns(value), self.dictation.id == id else { return }
+                var polished = value
+                let current = await destination()
+                guard !Task.isCancelled, self.dictation.owns(value), self.dictation.id == id else { return }
+                let authorized = trial.map { self.lunaDictation === $0 && self.canPolish($0.route) } == true
+                if authorized, let draft, !draft.failed {
+                    polished.text = draft.text
+                } else {
+                    // A planned deadline inserts the first pass quietly. Report genuine service failures.
+                    polished.polishFailed = trial?.audioDeadlineReached != true
+                    InputDiagnostics.record("subscriptionPolish", "fallback=original")
+                }
+                let review =
+                    authorized && current
+                    && draft.map {
+                        trial?.prepareReview(of: $0, inserting: polished.text) == true
+                    } == true
+                self.dictationDeadline = nil
+                self.dictation.heard(polished)
+                self.deliverDraft(
+                    polished, sensitive: sensitive, cloud: review,
+                    decision: review, copyOnly: !current, stillCurrent: destination,
+                    audioDraft: authorized && current && draft?.failed == false && trial?.route.audioPolish == true)
+            }
+            return
+        }
+        deliverDraft(value, sensitive: sensitive, cloud: cloud, stillCurrent: destination)
     }
 
     private func deliverDraft(
-        _ value: DictationTranscript, sensitive: Bool, cloud: Bool
+        _ value: DictationTranscript, sensitive: Bool, cloud: Bool,
+        decision: Bool? = nil, copyOnly: Bool = false, stillCurrent: (@MainActor () async -> Bool)? = nil,
+        audioDraft: Bool = false
     ) {
         removeEscapeMonitor()
         let attempt = dictationAttempt
@@ -229,11 +277,12 @@ extension AppController {
         }
         // Unknown fields can have a deferred capture. Detected secure fields never have one.
         let deferredReview =
-            astraCaptureID == value.id && sensitive
+            decision == nil && lunaDictation == nil && astraCaptureID == value.id && sensitive
             && dictation.canReviewDeferredDraft(value)
             && AppPreferences.proofreadingEnabled()
         let review =
-            dictation.canReview(
+            decision
+            ?? dictation.canReview(
                 value, enabled: cloud, sensitive: sensitive,
                 hasLunaDraft: astraReview.hasLunaDraft(id: dictation.id))
         guard let text = dictation.takeTextForInsertion(value) else {
@@ -245,7 +294,7 @@ extension AppController {
         let id = dictation.id
         let spoken = dictation.speakingTime()
         dictationAttempt = nil
-        if cloud, AppPreferences.mayExtractVisibleBody() {
+        if decision == nil, cloud, AppPreferences.mayExtractVisibleBody() {
             let decision: String
             if review {
                 decision = value.reviewRisk?.shouldReview == true ? "withFallback" : "needsReferral"
@@ -256,17 +305,27 @@ extension AppController {
             }
             InputDiagnostics.record("context", "localCheck=\(decision)")
         }
-        let trace = astraCaptureID == id ? astraReview.contextTrace : nil
+        let trace = astraCaptureID == id ? (lunaDictation?.contextTrace ?? astraReview.contextTrace) : nil
         trace?.draftReady(text, polishMS: value.polishMS, polishFailed: value.polishFailed)
+        let learning = audioDraft && !sensitive ? lunaDictation?.draftLearning : nil
         if !review && !deferredReview { cancelAstraReview() }
         let ownDraftPID = reviewDraftPID
         Task { [weak self] in
-            let (outcome, editor) = await TextInsertion.insert(
-                text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
+            let (outcome, editor): (TextInsertion.Outcome, DictationEditor?)
+            if copyOnly {
+                outcome = TextInsertion.copy(text, concealed: true)
+                editor = nil
+            } else {
+                (outcome, editor) = await TextInsertion.insert(
+                    text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID, stillCurrent: stillCurrent)
+            }
             if !sensitive, !outcome.concealed {
                 switch outcome {
                 case .inserted, .pasteSent:
                     finish(.inserted)
+                    if let learning, self?.dictation.id == id {
+                        self?.keepDictionaryTerms(learning, draft: text, id: id)
+                    }
                 case .unconfirmedPaste: finish(.unconfirmed)
                 case .copied: finish(.copied)
                 case .copyFailed: finish(.copyFailed)
@@ -277,7 +336,7 @@ extension AppController {
                 self?.dictation.id == id, AppPreferences.mayExtractVisibleBody()
             {
                 trace.status(
-                    review ? (editor == nil ? "noEditor" : "verifying") : "notReviewed")
+                    review ? (editor == nil ? "noEditor" : "verifying") : (audioDraft ? "audioDraft" : "notReviewed"))
                 self?.contextDiagnostics.delivered(trace)
             }
             self?.dictationTyped(
@@ -327,7 +386,7 @@ extension AppController {
         // A newly concealed paste must drop all ordinary context. An originally unknown field
         // may have its own one-use window snapshot, gated by keyboard verification below.
         if privateDelivery && !sensitive { astraReview.discardContext() }
-        let trace = astraReview.contextTrace
+        let trace = lunaDictation?.contextTrace ?? astraReview.contextTrace
         let learning: DictionaryLearning? =
             privateDelivery || !AppPreferences.mayExtractVisibleBody()
             ? nil
@@ -341,6 +400,16 @@ extension AppController {
                 guard let self, self.astraCaptureID == id, self.dictation.id == id, !Task.isCancelled else {
                     return .init(failure: .unavailable)
                 }
+                if let trial = self.lunaDictation {
+                    guard !privateDelivery || (sensitive && trial.windowDraft && editor.usesKeyboardVerification)
+                    else { return .init(failure: .unavailable) }
+                    return await trial.review(
+                        text: text, learning: learning,
+                        permitted: { [weak self] in
+                            self?.model.codexConnected == true && self?.astraCaptureID == id
+                                && (editor.reviewOwnDraft?() ?? true)
+                        })
+                }
                 return await self.astraReview.finish(
                     id: id, text: text, risk: final.reviewRisk,
                     transcript: sensitive ? final.text : final.reviewTranscript,
@@ -353,6 +422,8 @@ extension AppController {
                 guard let self, self.astraCaptureID == id else { return }
                 self.astraCaptureID = nil
                 self.reviewDraftPID = nil
+                self.lunaDictation?.cancel()
+                self.lunaDictation = nil
                 self.astraReview.cancel(id: id)
             },
             autoReplace: { [weak self] in

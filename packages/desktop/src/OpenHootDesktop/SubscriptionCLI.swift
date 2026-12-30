@@ -8,6 +8,7 @@ import Synchronization
 /// Never retain a CLI process, login, conversation or prompt in the cache.
 final class SubscriptionCLI: Sendable {
     static let codex = SubscriptionCLI(publisher: .codex)
+    static let claude = SubscriptionCLI(publisher: .claude)
 
     private struct Entry {
         let url: URL
