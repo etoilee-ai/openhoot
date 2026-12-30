@@ -272,6 +272,29 @@ struct ParallelReviewTests {
         #expect(result.edits.map(\.replacement) == ["Miss", "Second"])
     }
 
+    @Test(arguments: [true, false])
+    func aScreenFragmentCannotOverrideOrEstablishDictionaryEvidence(_ saved: Bool) async throws {
+        let log = Recorder()
+        let dictionary = ProofreadingDictionary()
+        if saved { try dictionary.save(.init(term: "Ann", enabled: true)) }
+        let context = TemporaryDictionary(
+            enabled: { true }, extractDuringRecording: false, read: { .init(window: ["Joanne"], permitted: { true }) })
+        let review = log.start(context: context)
+        log.selected = ["Ann"]
+        log.suggestions = [.init(original: "Anne", replacement: "Ann")]
+        log.makeResult = { _ in .init(edits: [.init(original: "Anne", replacement: "Anna")]) }
+        let text = "Ask Anne."
+        review.append(Data([1, 2]), id: "test")
+        await context.work?.value
+        review.seal(id: "test")
+        await context.verification?.value
+        review.stageDraft(text, id: "test")
+        let result = await review.finish(
+            id: "test", text: text, risk: .init(score: 0.01, suspects: []), transcript: nil, dictionary: dictionary)
+        #expect(log.checks == [["Joanne"]])
+        #expect(result.edits.map(\.replacement) == [saved ? "Ann" : "Anna"])
+    }
+
     @Test func removedSpellingCannotOverruleConflictingAudio() async throws {
         let log = Recorder()
         let dictionary = ProofreadingDictionary()

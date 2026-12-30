@@ -486,7 +486,9 @@ package final class AstraDictationReview {
             // Re-evaluate evidence after both awaits. A removed spelling or a fragment
             // of a longer screen name cannot overrule a conflicting audio correction.
             let evidence = matches.spellings.filter { term in
-                !nearby.contains(term) || lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
+                let saved = dictionary?.entries.contains { $0.enabled && $0.term.utf8.elementsEqual(term.utf8) } == true
+                if saved, dictionary?.loadError == nil { return true }
+                return nearby.contains(term) && lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
             }
             result = merged(heard, textual, in: text, names: Set(evidence.map { Data($0.utf8) }))
         }
@@ -634,16 +636,28 @@ package final class AstraDictationReview {
     }
 
     package nonisolated static func isWholeSpan(_ range: Range<String.Index>, in draft: String) -> Bool {
-        func word(_ c: Character?) -> Bool {
-            // Accented and non-Latin words still need boundaries. Han text
-            // routinely touches a name on either side without a space.
-            guard let c, c.unicodeScalars.first?.properties.isIdeographic != true else { return false }
-            return c.isLetter || c.isNumber || c == "_"
+        // A name can touch Han text or a Japanese or Korean particle.
+        // Keep word boundaries inside each script, including accented words.
+        enum Word { case alphabetic, hiragana, katakana, hangul }
+        func word(_ c: Character?) -> Word? {
+            guard let c, c.isLetter || c.isNumber || c == "_", let scalar = c.unicodeScalars.first,
+                !scalar.properties.isIdeographic
+            else { return nil }
+            switch scalar.value {
+            case 0x3040...0x309f: return .hiragana
+            case 0x30a0...0x30ff, 0x31f0...0x31ff, 0xff66...0xff9f: return .katakana
+            case 0x1100...0x11ff, 0x3130...0x318f, 0xac00...0xd7af: return .hangul
+            default: return .alphabetic
+            }
+        }
+        func joins(_ edge: Character?, _ neighbor: Character?) -> Bool {
+            guard let kind = word(edge) else { return false }
+            return kind == word(neighbor)
         }
         let value = draft[range]
         return value.first?.isWhitespace == false && value.last?.isWhitespace == false
-            && !(word(value.first) && word(draft[..<range.lowerBound].last))
-            && !(word(value.last) && word(draft[range.upperBound...].first))
+            && !joins(value.first, draft[..<range.lowerBound].last)
+            && !joins(value.last, draft[range.upperBound...].first)
     }
 
     /// Corrections need a unique anchor. A name may recur when learning, but
