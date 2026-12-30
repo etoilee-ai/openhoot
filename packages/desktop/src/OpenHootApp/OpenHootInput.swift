@@ -309,19 +309,25 @@ extension AppController {
     func loadOpenHootInsights() -> OpenHootInsights {
         let file = OpenHootInputHistoryFile(home: openHootHome, name: "insights")
         var days: [String: OpenHootInsights.Day]?
-        var writable = true
+        var setAsideError: Error?
         do {
             if let data = try file.read() { days = try OpenHootInsights.decode(data) }
         } catch {
-            do { try file.setAside() } catch { writable = false }
+            do { try file.setAside() } catch { setAsideError = error }
         }
         var told = false
-        let save: (Data) -> Void = { [weak self] data in
-            if writable, (try? file.write(data)) != nil { return }
-            guard !told else { return }
-            told = true
-            self?.model.inform(
-                AppText("统计没能保存到这台 Mac", "Couldn't save Insights on this Mac"))
+        let save: (Data) throws -> Void = { [weak self] data in
+            do {
+                if let setAsideError { throw setAsideError }
+                try file.write(data)
+            } catch {
+                if !told {
+                    told = true
+                    self?.model.inform(
+                        AppText("统计没能保存到这台 Mac", "Couldn't save Insights on this Mac"))
+                }
+                throw error
+            }
         }
         return days.map { OpenHootInsights(days: $0, save: save) }
             ?? OpenHootInsights(history: openHootInputHistory.items, save: save)

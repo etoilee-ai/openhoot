@@ -82,6 +82,23 @@ struct OpenHootInsightsTests {
         #expect(try OpenHootInsights.decode(#require(writes.last)) == ["2026-11-30": totals, "2026-12-01": totals])
     }
 
+    @Test func idleCleanupRetriesAFailedWriteUntilItSucceeds() throws {
+        let old = OpenHootInsights.Day(dictations: 1, words: 2, apps: ["a": 2])
+        var attempts = 0
+        var saved = Data()
+        let insights = OpenHootInsights(days: ["2026-11-30": old], calendar: calendar, now: date(30)) { data in
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileWriteOutOfSpace) }
+            saved = data
+        }
+        #expect(attempts == 1)
+        #expect(insights.days["2026-11-30"]?.apps.isEmpty == true)
+        insights.expireApps(at: date(30, 10))
+        #expect(try OpenHootInsights.decode(saved) == insights.days)
+        insights.expireApps(at: date(30, 11))
+        #expect(attempts == 2)
+    }
+
     @Test func firstUseWithEmptyHistoryStillCompletesTheImport() throws {
         var saved = Data()
         _ = OpenHootInsights(history: []) { saved = $0 }

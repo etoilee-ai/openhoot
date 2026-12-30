@@ -29,11 +29,12 @@ package final class OpenHootInsights {
 
     package private(set) var days: [String: Day]
     @ObservationIgnored private let calendar: Calendar
-    @ObservationIgnored private let save: (Data) -> Void
+    @ObservationIgnored private let save: (Data) throws -> Void
+    @ObservationIgnored private var needsSave = false
 
     package init(
         days: [String: Day] = [:], calendar: Calendar = OpenHootInsights.calendar, now: Date = Date(),
-        save: @escaping (Data) -> Void = { _ in }
+        save: @escaping (Data) throws -> Void = { _ in }
     ) {
         self.days = days
         self.calendar = calendar
@@ -45,7 +46,7 @@ package final class OpenHootInsights {
     /// were never recorded, so neither is guessed.
     package convenience init(
         history: [OpenHootInputHistory.Item], calendar: Calendar = OpenHootInsights.calendar,
-        save: @escaping (Data) -> Void = { _ in }
+        save: @escaping (Data) throws -> Void = { _ in }
     ) {
         var days: [String: Day] = [:]
         for item in history {
@@ -80,7 +81,7 @@ package final class OpenHootInsights {
 
     /// Keep the same calendar days as the app ranking, even if dictation has stopped.
     package func expireApps(at now: Date = Date()) {
-        if removeExpiredApps(at: now) { persist() }
+        if removeExpiredApps(at: now) || needsSave { persist() }
     }
 
     @discardableResult
@@ -119,8 +120,13 @@ package final class OpenHootInsights {
     }
 
     private func persist() {
-        guard let data = try? JSONEncoder().encode(Saved(days: days)) else { return }
-        save(data)
+        do {
+            try save(JSONEncoder().encode(Saved(days: days)))
+            needsSave = false
+        } catch {
+            // The next hourly cleanup must retry even if no further identifiers expire.
+            needsSave = true
+        }
     }
 
     package func overview(_ range: InsightsOverview.Range, columns: Int, now: Date = Date()) -> InsightsOverview {
