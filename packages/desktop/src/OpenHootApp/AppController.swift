@@ -85,6 +85,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     private(set) var coreProcess: CoreProcess?
     /// The selected microphone source for capture, practice and replies.
     var microphone = AudioInputCoordinator(nil)
+    var meetingAudio: MeetingAudio?
+    lazy var meetings = MeetingWindows(files: MeetingFiles(home: openHootHome), input: self) { [weak self] in
+        self?.mainWindow.showMeetings()
+    }
     var captureAudio: CaptureAudioSession?
     var practiceAudio: CaptureAudioSession?
     var systemDictationAudio: SystemDictationAudio?
@@ -313,7 +317,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
         mainWindow = MainWindowController(
             model: model, meter: meter, hotkey: hotkey, port: corePort,
-            recordActions: recordActions, speechModels: speechModels, intentModels: intentModels,
+            recordActions: recordActions, meetings: meetings, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
             usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
             toggleCapture: { [weak self] in self?.toggleCapture() },
@@ -486,8 +490,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        AppRelaunch.handleSettingsQuit()
-        return .terminateNow
+        let result = meetings.prepareToQuit { saved in
+            if saved { AppRelaunch.handleSettingsQuit() }
+            sender.reply(toApplicationShouldTerminate: saved)
+        }
+        if result == .terminateNow { AppRelaunch.handleSettingsQuit() }
+        return result
     }
 
     func applicationWillTerminate(_ notification: Notification) {

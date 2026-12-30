@@ -92,6 +92,7 @@ package enum CoreAssembly {
             engine.makeReplyTranscription = { try localSpeech.replyTranscription() }
             engine.openReplyJudge = { try intentModels.replyJudge() }
         }
+        engine.makeMeetingStream = { try localSpeech.meeting() }
         engine.prepareDictationModels = { localSpeech.prepareDictation() }
         if prewarmDictation { engine.prepareDictationModels() }
         return (engine, connectors)

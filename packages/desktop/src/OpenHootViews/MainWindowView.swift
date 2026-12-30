@@ -14,6 +14,7 @@ package struct MainWindowView: View {
     package let inputDevices: AudioInputDevices
     package let hotkey: HotkeyMonitor
     package let recordActions: RecordActions
+    let meetings: MeetingWindows
     package let speechModels: TranscriptionModels
     package let intentModels: IntentModels
     package let agents: InstalledAgents
@@ -111,11 +112,12 @@ package struct MainWindowView: View {
                 if recording || HomeOverview.showsStart(homeSetup) { captureButton }
             }
             .padding(.horizontal, side)
-            header.padding(.horizontal, side)
+            if state.selection != .meetings { header.padding(.horizontal, side) }
             switch state.selection {
             case .home: home
             case .records: records.padding(.top, 18)
             case .tasks: tasks.padding(.top, 18)
+            case .meetings: MeetingHub(windows: meetings)
             case .settings:
                 ScrollViewReader { proxy in
                     settings.task(id: state.revealSettings) {

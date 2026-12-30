@@ -281,6 +281,13 @@ package final class MicrophoneSource: AudioSource, @unchecked Sendable {
         guard recovery.accepts(generation), chunk.segmentStart == sampleBoundary.start, let onFrame
         else { return }
         meter?.record(chunk.bytes, level: chunk.level)
+        if sampleBoundary.isMeeting {
+            // The two-track aligner does the framing. Forward short buffers too so a
+            // Stop between 100 ms boundaries still drains the last spoken syllable.
+            onFrame(SampledAudioFrame(bytes: chunk.bytes, sampledAt: chunk.sampledAt, level: chunk.level))
+            _ = recovery.delivered(chunk.bytes, generation: generation, allowSilence: true)
+            return
+        }
         for frame in framer.append(chunk) {
             onFrame(frame)
             switch recovery.delivered(frame.bytes, generation: generation) {

@@ -68,12 +68,12 @@ package struct MicrophoneRecovery {
         return true
     }
 
-    /// Called with complete 100 ms PCM16 frames. Even one nonzero sample is signal, including
-    /// room tone too faint to move the waveform.
-    package mutating func delivered(_ frame: Data, generation: Int) -> SilenceAction {
+    /// Count silent 100 ms frames for short captures. A meeting can be muted for minutes,
+    /// but a missing callback still needs the no-progress watchdog.
+    package mutating func delivered(_ frame: Data, generation: Int, allowSilence: Bool = false) -> SilenceAction {
         guard accepts(generation) else { return .none }
         deliveredFrames += 1
-        if frame.contains(where: { $0 != 0 }) {
+        if allowSilence || frame.contains(where: { $0 != 0 }) {
             silentFrames = 0
             retriedSilence = false
             signalFrames += 1

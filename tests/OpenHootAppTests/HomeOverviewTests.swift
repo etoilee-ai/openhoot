@@ -127,7 +127,7 @@ struct HomeOverviewTests {
     @Test func theWindowOpensOnHomeWhereTheCaptureUnderWayShows() {
         let state = MainWindowState()
         #expect(state.selection == .home)
-        #expect(MainSection.allCases == [.home, .records, .tasks, .settings])
+        #expect(MainSection.allCases == [.home, .records, .tasks, .meetings, .settings])
         state.reveal(SentenceRef(meetingID: "m1", n: 1))
         #expect(state.selection == .home && state.liveTranscriptOpen)
     }

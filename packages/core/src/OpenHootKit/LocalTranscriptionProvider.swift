@@ -161,15 +161,15 @@ package actor LocalTranscriptionProvider {
         }
     }
 
-    package func startDictation(
-        model: LocalSpeechModel, useMetal: Bool, speed: LiveTextSpeed, systemAudio: Bool, fallback: Fallback? = nil,
+    package func startTracks(
+        model: LocalSpeechModel, useMetal: Bool, capture: TrackCapture, fallback: Fallback? = nil,
         scoreWords: Bool = false
     ) async throws -> (id: UUID, model: LocalSpeechModel) {
         let ready = try await verified(.init(model, useGPU: useMetal), fallback: fallback)
         let actual = ready.configuration.model
         let id = try open(ready) { recognizer in
             try DictationTrackTranscriber(
-                model: actual, recognizer: recognizer, speed: speed, systemAudio: systemAudio,
+                model: actual, recognizer: recognizer, capture: capture,
                 scoreWords: scoreWords && useMetal)
         }
         return (id, actual)

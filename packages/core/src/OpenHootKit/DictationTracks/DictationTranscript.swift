@@ -16,8 +16,14 @@ struct DictationTurn: Sendable {
         return ((endSeconds * rate).rounded() + Double(Self.maximumGapSamples)) / rate
     }
 
-    fileprivate mutating func extend(with piece: Self) -> Bool {
+    fileprivate mutating func extend(with piece: Self, meeting: Bool) -> Bool {
         guard source == piece.source, piece.startSeconds <= joinThrough else { return false }
+        // Keep a monologue from holding back the whole meeting as one editable draft.
+        if meeting, endSeconds - startSeconds >= 20,
+            (text.endsDictationSentence && piece.startSeconds - endSeconds >= 0.6) || endSeconds - startSeconds >= 30
+        {
+            return false
+        }
         if piece.text.first?.isPunctuation != true {
             text += AudioStreamTranscriber.separator(after: text, before: piece.text)
         }
@@ -30,13 +36,16 @@ struct DictationTurn: Sendable {
 /// Consumes echo-filtered pieces in chronological order. Only returned turns may enter the polish queue.
 struct DictationTurnAssembler {
     private var open: DictationTurn?
+    private let meeting: Bool
+
+    init(meeting: Bool = false) { self.meeting = meeting }
 
     /// The watermark is the earliest time a still-unseen piece could start.
     /// Passing infinity drains the open turn, including on a copy used for a live preview.
     mutating func append(_ pieces: [DictationTurn], settledThrough watermark: Double) -> [DictationTurn] {
         var settled: [DictationTurn] = []
         for piece in pieces {
-            if open?.extend(with: piece) != true {
+            if open?.extend(with: piece, meeting: meeting) != true {
                 if let open { settled.append(open) }
                 open = piece
             }

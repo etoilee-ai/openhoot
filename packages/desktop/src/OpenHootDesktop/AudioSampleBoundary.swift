@@ -13,8 +13,9 @@ package struct SampledAudioFrame: Sendable {
 /// Shared by the logical capture and its native callbacks, including callbacks from a replaced tap.
 package final class AudioSampleBoundary: Sendable {
     private let cutoff = Mutex<CMTime>(.zero)
+    let isMeeting: Bool
 
-    package init() {}
+    package init(isMeeting: Bool = false) { self.isMeeting = isMeeting }
 
     package static var now: CMTime { CMClock.hostTimeClock.time }
     var start: CMTime { cutoff.withLock { $0 } }

@@ -1,0 +1,328 @@
+import AppKit
+import Observation
+import OpenHootDesktop
+import OpenHootInterface
+import OpenHootPresentation
+import SwiftUI
+
+/// The Note owns its own delegate and lives independently of the selected main page.
+@MainActor @Observable
+package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValidation {
+    enum QuitDecision { case retry, cancel, discard }
+
+    private let files: MeetingFiles
+    private unowned let input: any MeetingInput
+    private let showHub: () -> Void
+    private let present: @MainActor (NSWindow) -> Void
+    private let defaults: UserDefaults?
+    private let frameKey = "openhoot.meetings.noteFrame"
+    private(set) var noteWindow: NSWindow?
+    private(set) var pill: NSPanel?
+    private(set) var editor: MeetingSessionModel?
+    // Reviewing a saved row uses the same window. Keep the recording's hosting view so that
+    // returning also restores the reader's scroll position and any open search.
+    private var background: (session: MeetingSessionModel, content: NSView)?
+    package var session: MeetingSessionModel? { background?.session ?? editor }
+    @ObservationIgnored private var afterDrain: ((Bool) -> Void)?
+    @ObservationIgnored var confirmQuit: @MainActor () -> QuitDecision = MeetingWindows.confirmSaveFailure
+    private(set) var history: [MeetingNote] = []
+    private(set) var readError = false
+    private var loaded = false
+
+    package init(
+        files: MeetingFiles, input: any MeetingInput, defaults: UserDefaults? = .standard,
+        present: @escaping @MainActor (NSWindow) -> Void = MeetingWindows.showWindow, showHub: @escaping () -> Void
+    ) {
+        self.files = files
+        self.input = input
+        self.defaults = defaults
+        self.present = present
+        self.showHub = showHub
+        super.init()
+    }
+
+    package static func showWindow(_ window: NSWindow) {
+        if window is NSPanel {
+            window.orderFrontRegardless()
+        } else {
+            NSApp.activate()
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func load() {
+        guard !loaded else { return }
+        do {
+            let result = try files.load(MeetingNote.self)
+            history = result.notes.sorted { $0.startedAt > $1.startedAt }
+            readError = result.unreadable
+            loaded = true
+        } catch { readError = true }
+    }
+
+    func start() {
+        if let session, background != nil || session.isLive || session.phase == .blocked {
+            reopen()
+        } else {
+            open(MeetingNote(), recording: true)
+        }
+    }
+
+    func review(_ note: MeetingNote) {
+        if note.id == editor?.note.id {
+            showEditor()
+        } else if note.id == session?.note.id {
+            reopen()
+        } else {
+            open(note, recording: false)
+        }
+    }
+
+    private func open(_ note: MeetingNote, recording: Bool) {
+        guard editor?.flush() != false else { return showEditor() }
+        if let editor, editor.isLive, let content = noteWindow?.contentView {
+            background = (editor, content)
+        }
+        let editor = MeetingSessionModel(note: note, input: input) { [weak self, files] value in
+            try files.save(value)
+            guard let self else { return }
+            if let index = history.firstIndex(where: { $0.id == value.id }) {
+                history[index] = value
+            } else {
+                history.insert(value, at: 0)
+            }
+        }
+        editor.onFinish = { [weak self] in
+            guard let self else { return }
+            hidePill()
+            if background?.session.flush() != false { background = nil }
+            if let reply = afterDrain {
+                afterDrain = nil
+                reply(canQuit())
+            }
+        }
+        self.editor = editor
+        let window = noteWindow ?? makeWindow()
+        noteWindow = window
+        let host = NSHostingView(rootView: AnyView(MeetingNoteView(session: editor) { [weak self] in self?.back() }))
+        host.sizingOptions = []
+        window.contentView = host
+        showEditor()
+        if recording { editor.begin() }
+    }
+
+    package func menuItem() -> NSMenuItem {
+        let item = NSMenuItem(
+            title: L10n.text("打开会议笔记", "Open meeting note"), action: #selector(reopen), keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    package func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { session != nil }
+
+    @objc private func reopen() {
+        if let background, editor?.flush() != false {
+            editor = background.session
+            noteWindow?.contentView = background.content
+            self.background = nil
+        }
+        showEditor()
+    }
+
+    package func prepareToQuit(_ reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        guard afterDrain == nil else { return .terminateLater }
+        if let session, session.isLive {
+            session.stop()
+            // Stop can finish synchronously. AppKit only expects a reply after terminateLater.
+            if session.isLive {
+                afterDrain = reply
+                return .terminateLater
+            }
+        }
+        return canQuit() ? .terminateNow : .terminateCancel
+    }
+
+    private func canQuit() -> Bool {
+        while true {
+            let editorSaved = editor?.flush() != false
+            let backgroundSaved = background?.session.flush() != false
+            if editorSaved && backgroundSaved { return true }
+            switch confirmQuit() {
+            case .retry: continue
+            case .discard: return true
+            case .cancel:
+                if editorSaved { reopen() } else { showEditor() }
+                return false
+            }
+        }
+    }
+
+    private static func confirmSaveFailure() -> QuitDecision {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("无法保存会议笔记", "Couldn’t save meeting notes")
+        alert.informativeText = L10n.text(
+            "请检查磁盘空间和权限后重试。若放弃更改并退出，所有未保存的修改和转写内容都会丢失。",
+            "Check disk space and permissions, then retry. If you quit now, you’ll lose unsaved edits and transcripts.")
+        alert.addButton(withTitle: L10n.text("重试保存", "Retry Save"))
+        alert.addButton(withTitle: L10n.text("取消", "Cancel")).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: L10n.text("放弃更改并退出", "Discard Changes and Quit")).hasDestructiveAction = true
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .retry
+        case .alertThirdButtonReturn: return .discard
+        default: return .cancel
+        }
+    }
+
+    private func showEditor() {
+        guard let window = noteWindow else { return }
+        if background == nil { hidePill() } else { showPill() }
+        // The main workspace forces Aqua. The detached editor follows the Mac.
+        if let defaults {
+            let dark = defaults.string(forKey: "AppleInterfaceStyle") == "Dark"
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        }
+        if let screen = window.screen ?? NSScreen.main, !window.styleMask.contains(.fullScreen) {
+            let frame = Self.placement(saved: window.frame, in: screen.visibleFrame)
+            if window.frame != frame { window.setFrame(frame, display: false) }
+        }
+        present(window)
+    }
+
+    private func back() {
+        editor?.flush()
+        noteWindow?.orderOut(nil)
+        showPill()
+        showHub()
+    }
+
+    static func placement(saved: NSRect?, in screen: NSRect) -> NSRect {
+        let width = min(screen.width, max(360, saved?.width ?? 518))
+        let height = min(screen.height, max(440, saved?.height ?? min(1080, screen.height - 24)))
+        let x = saved?.minX ?? screen.maxX - width - 12
+        let y = saved?.maxY ?? screen.maxY - 12
+        return NSRect(
+            x: max(screen.minX, min(x, screen.maxX - width)),
+            y: min(screen.maxY, max(y, screen.minY + height)) - height,
+            width: width, height: height)
+    }
+
+    private func makeWindow() -> NSWindow {
+        let saved = defaults?.string(forKey: frameKey).map(NSRectFromString)
+        let screen = NSScreen.screens.first { saved?.intersects($0.visibleFrame) == true } ?? NSScreen.main
+        let frame = Self.placement(
+            saved: saved, in: screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1040, height: 768))
+        let window = NSWindow(
+            contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.identifier = .init("openhoot-meeting-note")
+        window.title = L10n.text("会议笔记", "Meeting note")
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.tabbingMode = .disallowed
+        window.isRestorable = false
+        window.isExcludedFromWindowsMenu = true
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 360, height: 440)
+        window.delegate = self
+        window.setFrame(frame, display: false)
+        positionButtons(window)
+        return window
+    }
+
+    private func positionButtons(_ window: NSWindow) {
+        for (index, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+            guard let button = window.standardWindowButton(kind), let parent = button.superview else { continue }
+            button.setFrameOrigin(
+                NSPoint(x: 17 + 20 * CGFloat(index), y: parent.bounds.height - 27 - button.frame.height / 2))
+        }
+    }
+
+    package func windowDidMove(_ notification: Notification) { rememberFrame() }
+    package func windowDidResize(_ notification: Notification) {
+        guard let window = noteWindow else { return }
+        positionButtons(window)
+        rememberFrame()
+    }
+
+    private func rememberFrame() {
+        guard let window = noteWindow, !window.styleMask.contains(.fullScreen), !window.isMiniaturized else { return }
+        defaults?.set(NSStringFromRect(window.frame), forKey: frameKey)
+    }
+
+    package func windowDidBecomeKey(_ notification: Notification) {
+        noteWindow?.level = .floating
+        if background == nil { hidePill() }
+    }
+
+    package func windowDidResignKey(_ notification: Notification) {
+        noteWindow?.level = .normal
+        showPill()
+    }
+
+    package func windowDidMiniaturize(_ notification: Notification) { showPill() }
+
+    package func windowWillClose(_ notification: Notification) {
+        editor?.flush()
+        showPill()
+    }
+
+    private func hidePill() {
+        pill?.orderOut(nil)
+        pill = nil
+    }
+
+    private func showPill() {
+        guard pill == nil, let session, session.isLive, let noteWindow else { return }
+        let bounds = (noteWindow.screen ?? NSScreen.main)?.visibleFrame ?? noteWindow.frame
+        let panel = NSPanel(
+            contentRect: NSRect(x: bounds.maxX - 186, y: bounds.minY + 18, width: 168, height: 42),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
+        panel.isExcludedFromWindowsMenu = true
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.isMovableByWindowBackground = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.contentView = NSHostingView(
+            rootView: AnyView(MeetingPill(session: session) { [weak self] in self?.reopen() }))
+        pill = panel
+        present(panel)
+    }
+}
+
+private struct MeetingPill: View {
+    let session: MeetingSessionModel
+    let reopen: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: reopen) {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform").foregroundStyle(.mint)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(session.elapsed(at: context.date)).monospacedDigit()
+                    }
+                    Image(systemName: "arrow.up.right.square")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("meeting-reopen")
+            .help(L10n.text("打开会议笔记", "Open meeting note"))
+            Divider().frame(height: 20)
+            Button(action: session.stop) {
+                Image(systemName: "stop.fill").foregroundStyle(.red).frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .help(L10n.text("停止录音", "Stop recording")).disabled(session.phase == .stopping)
+            .accessibilityIdentifier("meeting-pill-stop")
+        }
+        .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+        .padding(.horizontal, 4).background(.black.opacity(0.88), in: Capsule())
+    }
+}

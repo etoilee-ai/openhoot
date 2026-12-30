@@ -23,10 +23,13 @@ extension CoreEngine {
             }
         }
         switch command {
+        case .meetingStart(let meetingID): startMeeting(owner: id, id: meetingID)
+        case .meetingAudio(let meetingID, let pcm): meetingAudio(owner: id, id: meetingID, pcm: pcm)
+        case .meetingStop(let meetingID): stopMeeting(owner: id, id: meetingID)
         case .reviewSpeechStart(let reviewID, let capturing, let card):
             guard let reply = clients[id] else { return }
             // Even an older client must never route dictation or a new task into a reply.
-            guard !capturing, active?.capturing != true,
+            guard !capturing, active?.capturing != true, meeting == nil,
                 speechReview == nil || speechReview?.owner == id,
                 let transcribe = try? makeReviewTranscriber?()
             else {
@@ -175,7 +178,7 @@ extension CoreEngine {
         astraReview: Bool = false, localRiskOnly: Bool = false
     ) {
         // A stopped capture finishes on its own. Only one still recording blocks a new one.
-        guard active?.capturing != true, pendingStart == nil else { return }
+        guard meeting == nil, active?.capturing != true, pendingStart == nil else { return }
         pendingScreen = nil
         pendingHold = false
         let request = UUID()

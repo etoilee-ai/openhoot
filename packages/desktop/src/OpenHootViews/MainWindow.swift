@@ -9,7 +9,7 @@ import OpenHootPresentation
 import SwiftUI
 
 package enum MainSection: String, CaseIterable, Identifiable {
-    case home, records, tasks, settings
+    case home, records, tasks, meetings, settings
 
     package var id: Self { self }
     package var title: String {
@@ -17,6 +17,7 @@ package enum MainSection: String, CaseIterable, Identifiable {
         case .home: L10n.text("首页", "Home")
         case .records: L10n.text("语音记录", "History")
         case .tasks: L10n.text("任务", "Tasks")
+        case .meetings: L10n.text("会议", "Meetings")
         case .settings: L10n.text("设置", "Settings")
         }
     }
@@ -229,6 +230,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     /// Drag the running copy of OpenHoot into a privacy list in System Settings.
     private let dragGuide = PermissionDragGuide()
     private let recordActions: RecordActions
+    private let meetings: MeetingWindows
     private let intentModels: IntentModels
     private let agents = InstalledAgents()
     private let speechModels: TranscriptionModels
@@ -246,7 +248,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
 
     package init(
         model: ActivityOverlayModel, meter: LevelMeter, hotkey: HotkeyMonitor, port: Int,
-        recordActions: RecordActions,
+        recordActions: RecordActions, meetings: MeetingWindows,
         speechModels: TranscriptionModels, intentModels: IntentModels,
         openHootInputTally: OpenHootInputTally, openHootInputHistory: OpenHootInputHistory,
         usageSharing: UsageSharing, updates: AppUpdates, launchAtLogin: LaunchAtLoginModel,
@@ -257,6 +259,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         self.meter = meter
         self.hotkey = hotkey
         self.recordActions = recordActions
+        self.meetings = meetings
         self.speechModels = speechModels
         self.intentModels = intentModels
         self.openHootInputTally = openHootInputTally
@@ -297,6 +300,11 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
 
     /// On screen, not minimised.
     package var visible: Bool { state.visible && window?.isVisible == true && window?.isMiniaturized == false }
+
+    package func showMeetings() {
+        state.selection = .meetings
+        show()
+    }
 
     package func showHome() {
         state.selection = .home
@@ -442,7 +450,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
             rootView: MainWindowView(
                 model: model, state: state, details: details, inputDevices: inputDevices,
                 hotkey: hotkey,
-                recordActions: recordActions, speechModels: speechModels,
+                recordActions: recordActions, meetings: meetings, speechModels: speechModels,
                 intentModels: intentModels, agents: agents, meter: meter,
                 toggleCapture: toggleCapture,
                 openDebug: openDebug, onboarding: onboardingFlow, permissions: permissions,

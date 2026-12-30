@@ -8,7 +8,8 @@ struct DictationSpeechActivity {
 
     init() throws { detector = try SpeechDetector() }
 
-    mutating func append(_ samples: [Float], through end: Int, finishing: Bool) throws {
+    @discardableResult
+    mutating func append(_ samples: [Float], through end: Int, finishing: Bool) throws -> [Float] {
         var probabilities = samples.isEmpty ? [] : try detector.feed(samples)
         if finishing { probabilities += try detector.finish() }
         for probability in probabilities {
@@ -20,6 +21,7 @@ struct DictationSpeechActivity {
                 ranges.append(start..<analyzed)
             }
         }
+        return probabilities
     }
 
     func within(_ chunk: DictationChunk) -> [Range<Int>] {
@@ -37,17 +39,23 @@ struct DictationSpeechActivity {
 extension DictationChunk {
     /// An untimed recognizer produces one string per decode. Give it separate audio on either
     /// side of a paragraph break or a reply so the strings can be put back in speaking order.
-    func spokenPieces(_ speech: [Range<Int>], otherTrack: [Range<Int>]) -> [(chunk: Self, speech: Range<Int>)] {
+    func spokenPieces(
+        _ speech: [Range<Int>], otherTrack: [Range<Int>],
+        endsPlayback: (Range<Int>, Range<Int>) -> Bool = { _, _ in false }
+    ) -> [(chunk: Self, speech: Range<Int>)] {
         guard var spoken = speech.first else { return [] }
         var pieces: [(chunk: Self, speech: Range<Int>)] = []
         var begin = 0
+        let interruption = AudioClip.sampleRate * 160 / 1_000
+        func absolute(_ range: Range<Int>) -> Range<Int> {
+            (start + range.lowerBound)..<(start + range.upperBound)
+        }
         for next in speech.dropFirst() {
-            let gap = (start + spoken.upperBound)..<(start + next.lowerBound)
+            let gap = absolute(spoken.upperBound..<next.lowerBound)
             let split =
                 gap.count > DictationTurn.maximumGapSamples
-                || otherTrack.contains {
-                    $0.clamped(to: gap).count >= AudioClip.sampleRate * 160 / 1_000
-                }
+                || otherTrack.contains { $0.clamped(to: gap).count >= interruption }
+                || (gap.count >= interruption && endsPlayback(absolute(spoken), absolute(next)))
             // Keep the shared two seconds together on both sides of a hard cut.
             let cut = max(freshStart, min(end - trailingOverlap, gap.lowerBound + gap.count / 2))
             if split && gap.contains(cut) && cut > start + begin {

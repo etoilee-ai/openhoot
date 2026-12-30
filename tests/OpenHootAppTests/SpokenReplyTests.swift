@@ -122,6 +122,31 @@ final class SpokenReplyTests: XCTestCase {
     }
 
     @MainActor
+    func testMeetingDiscardsAPendingDecisionAndReleasesTheMicrophone() async throws {
+        let mic = TestMicrophone()
+        let input = AudioInputCoordinator(mic)
+        let listener = SpokenReplyListener(microphone: input)
+        var clip: UUID?
+        listener.send = { if case .reviewSpeechClip(let id, _) = $0 { clip = id } }
+        listener.onDecision = { _, _, _ in XCTFail("Starting a meeting must not submit a reply") }
+        listener.connected = true
+        listener.input = .idle
+        listener.begin(.confirmation(UUID()), context: confirmation)
+        try await emitReply(mic)
+        let previous = try XCTUnwrap(clip)
+        listener.result("Maybe", session: previous)
+        XCTAssertEqual(listener.state, .judging("Maybe"))
+        listener.suspendForMeeting()
+        XCTAssertEqual(listener.input, .unavailable)
+        let meeting = try XCTUnwrap(input.meeting())
+        listener.decided("Maybe", .answer, session: previous)
+        meeting.stop()
+        listener.input = .idle
+        XCTAssertEqual(listener.state, .ended)
+        XCTAssertFalse(mic.started)
+    }
+
+    @MainActor
     func testEveryNewCardWaitsForAnIndependentCaptureToEnd() async throws {
         let mic = TestMicrophone()
         let listener = SpokenReplyListener(microphone: AudioInputCoordinator(mic))

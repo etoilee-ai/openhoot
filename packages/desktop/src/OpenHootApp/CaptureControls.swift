@@ -45,7 +45,7 @@ extension AppController {
     }
 
     func toggleCapture(origin: CaptureOrigin? = nil) {
-        guard !mainWindow.showsOnboarding else { return }
+        guard !mainWindow.showsOnboarding, meetings.session?.isLive != true else { return }
         if capturing && dictating { return finishDictation() }
         clearCaptureProblem()
         refreshProblem()
@@ -120,7 +120,7 @@ extension AppController {
 
     /// Do not acquire a second microphone for a recording owned by another connection.
     func updateIdleReplyInput() {
-        guard captureAudio == nil, !mainWindow.showsOnboarding else { return }
+        guard captureAudio == nil, !mainWindow.showsOnboarding, meetings.session?.isLive != true else { return }
         spokenReply.input = microphone.isPhysicalMicrophone && !model.core.isCapturing ? .idle : .unavailable
     }
 
