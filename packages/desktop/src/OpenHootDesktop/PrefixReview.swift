@@ -13,11 +13,23 @@ final class PrefixReview {
         let checkpoint: Checkpoint
         let task: Task<Result, Never>
         let stop: @MainActor () -> Void
-        var failed = false
+        var result: Result?
+        var failed: Bool { result?.failure != nil }
     }
 
+    /// Assigned only once the recording and inserted text confirm the same boundaries.
+    private struct Mapping {
+        let raw: String
+        let draft: String
+        let bounds: [Range<String.Index>]
+        let cut: String.Index
+        var tail: Result?
+    }
+    private var mapping: Mapping?
     private var blocks = [Block]()
     private var sealed = false
+    private var deadline: ContinuousClock.Instant?
+    private var withinBudget: Bool { deadline.map { ContinuousClock.now < $0 } ?? true }
     private(set) var cancelled = false
     private(set) var preparing: Task<Void, Never>?
     private var busy = false
@@ -55,16 +67,18 @@ final class PrefixReview {
                 }
                 let hints = dictionary?.concurrentMatches(raw: text, draft: text, nearby: names) ?? .init()
                 let result = await session.request(pcm, text, hints)
-                if result.failure != nil, let self, !self.blocks.isEmpty {
-                    self.blocks[self.blocks.count - 1].failed = true
+                let checked = AstraDictationReview.validated(result, in: text)
+                if let self, !self.cancelled, !Task.isCancelled, self.withinBudget {
+                    self.blocks[self.blocks.count - 1].result = checked
                 }
-                return AstraDictationReview.validated(result, in: text)
+                return checked
             }
             self.blocks.append(Block(checkpoint: next, task: task, stop: session.cancel))
         }
     }
 
-    func seal() {
+    func seal(deadline: ContinuousClock.Instant? = nil) {
+        self.deadline = deadline
         sealed = true
         preparing?.cancel()
     }
@@ -77,6 +91,7 @@ final class PrefixReview {
             block.stop()
         }
         blocks.removeAll()
+        mapping = nil
     }
 
     /// Match raw audio boundaries to the actual insertion. Ignore punctuation and spacing
@@ -174,6 +189,7 @@ final class PrefixReview {
             $0.prefixCount = queued.count
             $0.tailMS = (audio.count - offset) / 32
         }
+        mapping = Mapping(raw: raw, draft: draft, bounds: queued.map { $0.1 }, cut: cut)
         // Start the tail immediately. A final in-flight prefix must not delay its upload.
         let tail: Result
         if offset == audio.count {
@@ -189,6 +205,21 @@ final class PrefixReview {
         guard !cancelled, !Task.isCancelled else { return .init(failure: .unavailable) }
         guard !queued.isEmpty, tail.failure == nil else { return tail }
 
+        if withinBudget { mapping?.tail = tail }
+        for (task, _) in queued {
+            let result = await task.value
+            guard !cancelled, !Task.isCancelled else { return .init(failure: .unavailable) }
+            guard result.failure == nil else { return result }
+        }
+        return available
+    }
+
+    /// A slow or failed request must not invalidate other, already verified audio sections.
+    /// The caller still needs Luna's decision before using any of these changes.
+    var available: Result {
+        guard !cancelled, let mapping else { return .init(edits: []) }
+        let raw = mapping.raw
+        let draft = mapping.draft
         var count = 0
         var edits = [Result.Edit]()
         func collect(_ result: Result, within bounds: Range<String.Index>, firstPass: Bool) {
@@ -201,13 +232,12 @@ final class PrefixReview {
                 edits.append(edit)
             }
         }
-        for (task, span) in queued {
-            let result = await task.value
-            guard !cancelled, !Task.isCancelled else { return .init(failure: .unavailable) }
-            guard result.failure == nil else { return result }
-            collect(result, within: span, firstPass: true)
+        for (block, span) in zip(blocks, mapping.bounds) {
+            if let result = block.result { collect(result, within: span, firstPass: true) }
         }
-        collect(tail, within: cut..<draft.endIndex, firstPass: false)
+        if let tail = mapping.tail {
+            collect(tail, within: mapping.cut..<draft.endIndex, firstPass: false)
+        }
         return AstraDictationReview.validated(.init(edits: edits, returnedCount: count), in: draft)
     }
 }

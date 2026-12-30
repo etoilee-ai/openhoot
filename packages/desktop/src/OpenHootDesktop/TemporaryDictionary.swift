@@ -110,7 +110,8 @@ package final class DictionaryLearning {
     }
 }
 
-/// One recording owns a snapshot. Extraction can start once the first audio frame arrives.
+/// One recording owns a snapshot. The first audio frame can prewarm a context-only session
+/// while the local read is pending. Only a verified snapshot can start a turn.
 @MainActor
 final class TemporaryDictionary {
     struct Reading {
@@ -130,6 +131,10 @@ final class TemporaryDictionary {
     }
     private let enabled: @MainActor () -> Bool
     typealias Extract = @MainActor ([String]) async -> [String]?
+    private enum ExtractionState { case idle, preparing, submitted }
+    private var extractionState = ExtractionState.idle
+    private let prepareExtraction: @MainActor () -> Void
+    private let cancelExtraction: @MainActor () -> Void
     private let extract: Extract?
     private let frame: DictationContextReader.WindowFrame?
     private var recording = false
@@ -146,12 +151,16 @@ final class TemporaryDictionary {
 
     convenience init(
         origin: CaptureOrigin, trace: ContextTrace? = nil, windowOnly: Bool = false,
+        extractDuringRecording: Bool = true,
         enabled: @escaping @MainActor () -> Bool
     ) {
         let start = DispatchTime.now().uptimeNanoseconds
         let frame = AppPreferences.mayReadFrontWindow() ? DictationContextReader.WindowFrame() : nil
+        let timing = trace?.timing
+        let reviewer = LunaContextReviewer { timing?.reviewer("context", $0) }
         self.init(
-            enabled: enabled, trace: trace, frame: frame, extract: { await LunaContextReviewer().extract(lines: $0) },
+            enabled: enabled, trace: trace, frame: frame, extractDuringRecording: extractDuringRecording && !windowOnly,
+            prepareExtraction: reviewer.prepare, cancelExtraction: reviewer.cancel, extract: reviewer.extract,
             verifyEditor: { await origin.permitsSavedSpellings() },
             read: {
                 guard
@@ -178,29 +187,37 @@ final class TemporaryDictionary {
 
     init(
         enabled: @escaping @MainActor () -> Bool, trace: ContextTrace? = nil,
-        frame: DictationContextReader.WindowFrame? = nil, extract: Extract? = nil,
+        frame: DictationContextReader.WindowFrame? = nil, extractDuringRecording: Bool = true,
+        prepareExtraction: @escaping @MainActor () -> Void = {},
+        cancelExtraction: @escaping @MainActor () -> Void = {}, extract: Extract? = nil,
         verifyEditor: (@MainActor () async -> Bool)? = nil,
         read: @escaping @MainActor () async -> Reading?
     ) {
         self.trace = trace
         self.frame = frame
         self.verifyEditor = verifyEditor
-        self.extract = extract
+        self.prepareExtraction = prepareExtraction
+        self.cancelExtraction = cancelExtraction
+        self.extract = extractDuringRecording ? extract : nil
         self.enabled = enabled
         guard enabled() else { return }
+        if !extractDuringRecording { trace?.entry.extraction = "disabled" }
         work = Task { [weak self] in
             guard !Task.isCancelled, enabled(), let reading = await read(), !reading.lines.isEmpty,
                 !Task.isCancelled, enabled()
             else {
                 self?.phase = .unavailable
+                self?.stopExtraction()
                 return
             }
             guard await reading.isCurrent(), !Task.isCancelled, enabled(), reading.frontmost() else {
                 self?.phase = .focusChanged
+                self?.stopExtraction()
                 return
             }
             guard let self else { return }
             self.reading = reading
+            trace?.timing.mark("readReady")
             phase = .ready
             if sealed {
                 verified = frame?.captured == true
@@ -220,18 +237,35 @@ final class TemporaryDictionary {
     func recordingStarted() {
         guard !recording, !sealed else { return }
         recording = true
+        guard extract != nil, enabled(), work != nil, phase == .reading || phase == .ready,
+            reading?.frontmost() != false
+        else { return }
+        extractionState = .preparing
+        prepareExtraction()
         startIfReady()
     }
 
+    private func stopExtraction() {
+        guard extractionState != .idle else { return }
+        extractionState = .idle
+        extraction?.cancel()
+        cancelExtraction()
+    }
+
     private func startIfReady() {
-        guard recording, !sealed, extraction == nil, let extract, let reading else { return }
+        guard extractionState == .preparing, !sealed, extraction == nil, let extract, let reading else { return }
         extraction = Task { [weak self, enabled] in
             guard !Task.isCancelled, enabled(), reading.frontmost(), await reading.isCurrent(),
                 !Task.isCancelled, self?.sealed == false, enabled(), reading.frontmost()
-            else { return }
+            else {
+                self?.stopExtraction()
+                return
+            }
             let start = DispatchTime.now().uptimeNanoseconds
+            self?.extractionState = .submitted
             self?.trace?.entry.extraction = "pending"
             let names = await extract(reading.lines)
+            self?.extractionState = .idle
             guard !Task.isCancelled, enabled(), reading.frontmost(), let self else { return }
             extracted = names
             let ms = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
@@ -267,6 +301,9 @@ final class TemporaryDictionary {
         }
         sealed = true
         frame?.sealed = true
+        // The extraction task can still be waiting for its focus check. An already
+        // submitted turn can finish for proofreading, but never change this first pass.
+        if extractionState == .preparing { stopExtraction() }
         let early = extracted ?? []
         if let deliver, hasSaved || !early.isEmpty {
             onVerified = deliver
@@ -361,7 +398,7 @@ final class TemporaryDictionary {
         frame?.sealed = true
         deliverVocabulary(nil)
         if trace?.entry.extraction == "pending" { trace?.entry.extraction = "cancelled" }
-        extraction?.cancel()
+        stopExtraction()
         extraction = nil
         extracted = nil
         work?.cancel()

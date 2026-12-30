@@ -13,6 +13,9 @@ package final class AstraDictationReview {
         let request: Request
         let cancel: @MainActor () -> Void
         var luna: QuickCheck?
+        var waitUntil: @MainActor (ContinuousClock.Instant) async throws -> Void = {
+            try await Task.sleep(until: $0, clock: .continuous)
+        }
     }
 
     /// A revoked check stays revoked even if the preference changes back mid-recording.
@@ -41,7 +44,9 @@ package final class AstraDictationReview {
     }
 
     private let enabled: @MainActor () -> Bool
-    private let prepare: @MainActor (ContextTiming?) -> Session
+    private let prepare: @MainActor (ContextTiming?, Bool) -> Session
+    private let parallelBudget: Duration
+    private var deadline: ContinuousClock.Instant?
     private let preparePrefix: @MainActor () -> Session
     private(set) var prefixes: PrefixReview?
     package var usingParallelReview: Bool { prefixes != nil }
@@ -57,12 +62,13 @@ package final class AstraDictationReview {
     package var contextTrace: ContextTrace? { temporary?.trace }
 
     package init() {
+        parallelBudget = .seconds(3)
         enabled = { AppPreferences.proofreadingEnabled() }
         preparePrefix = { Self.audioSession(timing: nil) }
-        prepare = { timing in
+        prepare = { timing, parallel in
             var session = Self.audioSession(timing: timing)
             if AppPreferences.mayReviewWithLuna() {
-                let luna = LunaWordReviewer { timing?.reviewer("luna", $0) }
+                let luna = LunaWordReviewer(correcting: parallel) { timing?.reviewer("luna", $0) }
                 luna.prepare()
                 session.luna = QuickCheck(
                     request: luna.decide, cancel: luna.cancel,
@@ -85,11 +91,13 @@ package final class AstraDictationReview {
 
     init(
         enabled: @escaping @MainActor () -> Bool, preparePrefix: (@MainActor () -> Session)? = nil,
+        parallelBudget: Duration = .seconds(3),
         prepare: @escaping @MainActor () -> Session
     ) {
         self.preparePrefix = preparePrefix ?? prepare
         self.enabled = enabled
-        self.prepare = { _ in prepare() }
+        self.parallelBudget = parallelBudget
+        self.prepare = { _, _ in prepare() }
     }
 
     package func begin(id: String, deferPreparation: Bool = false, origin: CaptureOrigin? = nil, parallel: Bool = false)
@@ -104,7 +112,11 @@ package final class AstraDictationReview {
             }
             guard AppPreferences.mayExtractVisibleBody() else { return nil }
             let trace = UserDefaults.standard.bool(forKey: "openhoot.contextTermDiagnostics") ? ContextTrace() : nil
-            return TemporaryDictionary(origin: origin, trace: trace) { [enabled] in
+            return TemporaryDictionary(
+                origin: origin, trace: trace,
+                extractDuringRecording: !parallel
+                    || !UserDefaults.standard.bool(forKey: "openhoot.combinedProofreading")
+            ) { [enabled] in
                 enabled() && AppPreferences.mayExtractVisibleBody()
             }
         }
@@ -145,7 +157,7 @@ package final class AstraDictationReview {
         guard !pcm.isEmpty else { return }
         // Preparation has no access to audio or text. Never reuse a thread across recordings.
         if session == nil, !deferPreparation {
-            session = prepare(temporary?.trace?.timing)
+            session = prepare(temporary?.trace?.timing, usingParallelReview)
             if session?.luna?.active == true { temporary?.recordingStarted() }
         }
         audio.append(pcm)
@@ -161,7 +173,11 @@ package final class AstraDictationReview {
         }
         temporary?.trace?.timing.mark("stop")
         sealed = true
-        prefixes?.seal()
+        if let prefixes {
+            let limit = ContinuousClock.now + parallelBudget
+            deadline = limit
+            prefixes.seal(deadline: limit)
+        }
         guard let temporary, let dictionary, let deliver, enabled(), session?.luna?.active == true else {
             self.temporary?.seal()
             deliver?([], [])
@@ -179,9 +195,23 @@ package final class AstraDictationReview {
         }
     }
 
+    /// A newly concealed delivery may still use the ordinary, post-paste gate.
+    /// A prewarmed parallel proofreader can never become that gate.
     package func discardContext() {
+        guard usingParallelReview else { return clearContext() }
+        guard pending == nil else { return cancel() }
+        let restoreGate = session?.luna?.active == true
+        cancelLuna()
+        if restoreGate {
+            session?.cancel()
+            session = enabled() ? prepare(nil, false) : nil
+        }
+    }
+
+    private func clearContext() {
         prefixes?.cancel()
         prefixes = nil
+        deadline = nil
         temporary?.cancel()
         temporary = nil
     }
@@ -201,7 +231,7 @@ package final class AstraDictationReview {
     }
 
     package func cancelLuna() {
-        discardContext()
+        clearContext()
         session?.luna?.cancel()
         session?.luna = nil
     }
@@ -246,7 +276,7 @@ package final class AstraDictationReview {
                 return .init(failure: .invalid)
             }
             raw = text
-            session = prepare(nil)
+            session = prepare(nil, false)
         } else if !allowAudioFallback {
             // The owner received this recording's first pass before local polish.
             // No transcript is repeated in a below-threshold final packet.
@@ -266,13 +296,14 @@ package final class AstraDictationReview {
         rawDraft = nil
         let allowed: @MainActor () -> Bool = { [enabled] in enabled() && permitted() }
         guard prefixes?.cancelled != true else { return .init(failure: .unavailable) }
-        let work = Task { [audio, deferPreparation, temporary, prefixes] in
+        let work = Task { [audio, deferPreparation, temporary, prefixes, deadline] in
             guard allowed(), !Task.isCancelled else { return Result(failure: .unavailable) }
             return await Self.review(
                 audio: audio, text: text, raw: raw, temporary: deferPreparation ? nil : temporary,
                 deferredWindow: deferPreparation ? temporary : nil,
                 dictionary: deferPreparation ? nil : dictionary, learning: deferPreparation ? nil : learning,
-                session: session, allowAudioFallback: allowAudioFallback, prefixes: prefixes, enabled: allowed)
+                session: session, allowAudioFallback: allowAudioFallback, prefixes: prefixes, deadline: deadline,
+                enabled: allowed)
         }
         pending = work
         audio = Data()
@@ -287,7 +318,7 @@ package final class AstraDictationReview {
         return result
     }
 
-    static func validated(_ result: Result, in text: String) -> Result {
+    nonisolated static func validated(_ result: Result, in text: String) -> Result {
         guard result.failure == nil, !result.edits.isEmpty else { return result }
         let edits = result.edits.filter { edit in
             guard edit.original != edit.replacement, let span = edit.range(in: text) else { return false }
@@ -303,7 +334,8 @@ package final class AstraDictationReview {
         audio: Data, text: String, raw: String, context: [String]? = nil, temporary: TemporaryDictionary? = nil,
         deferredWindow: TemporaryDictionary? = nil,
         dictionary: ProofreadingDictionary? = nil, learning: DictionaryLearning? = nil, session: Session,
-        allowAudioFallback: Bool, prefixes: PrefixReview? = nil, enabled: @escaping @MainActor () -> Bool
+        allowAudioFallback: Bool, prefixes: PrefixReview? = nil, deadline: ContinuousClock.Instant? = nil,
+        enabled: @escaping @MainActor () -> Bool
     ) async -> Result {
         guard enabled(), !Task.isCancelled else { return Result(failure: .unavailable) }
         // The manual list is independent of screen availability and local pronunciation.
@@ -314,8 +346,8 @@ package final class AstraDictationReview {
         var nearby = [String]()
         var selectedManual = [String]()
         var released = false
-        var speculative: Task<Result, Never>?
-        defer { speculative?.cancel() }
+        var concurrent: Result?
+        var textual = Result(edits: [])
         if let luna = session.luna, luna.active {
             if let deferredWindow {
                 lines = await deferredWindow.verifiedLines()
@@ -337,42 +369,74 @@ package final class AstraDictationReview {
                 $0.lunaBodyLines = body.count
                 $0.lunaHints = names
             }
-            if let prefixes {
-                trace?.entry.parallel = true
-                speculative = Task {
-                    guard !Task.isCancelled, enabled(), luna.active else { return Result(failure: .unavailable) }
-                    let start = DispatchTime.now().uptimeNanoseconds
-                    let result = await prefixes.complete(
-                        audio: audio, raw: raw, draft: text,
-                        session: session, trace: trace
-                    ) { remainingRaw, remainingDraft in
-                        let hints =
-                            dictionary?.concurrentMatches(raw: remainingRaw, draft: remainingDraft, nearby: names)
-                            ?? .init()
-                        recordHints(hints, nearby: names, trace: trace)
-                        return hints
-                    }
-                    guard !Task.isCancelled, enabled(), luna.active else { return Result(failure: .unavailable) }
-                    trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-                    return result
-                }
-            }
             let started = DispatchTime.now().uptimeNanoseconds
-            let decision = await luna.request(raw, text, body, spellings)
-            guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
-            trace?.entry.lunaMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            let decision: LunaReviewDecision?
+            if let prefixes, let deadline {
+                trace?.entry.parallel = true
+                // Check again inside each task. Focus or permission can change
+                // between collecting the snapshot and scheduling either request.
+                let snapshot = lines
+                let stillCurrent: @MainActor () -> Bool = {
+                    snapshot.isEmpty || temporary == nil || temporary?.lines() == snapshot
+                }
+                let responses = await runParallel(
+                    until: deadline, waitUntil: session.waitUntil, allowAudioFallback: allowAudioFallback,
+                    check: {
+                        guard enabled(), luna.active, stillCurrent() else { return nil }
+                        let result = await luna.request(raw, text, body, spellings)
+                        guard !Task.isCancelled else { return nil }
+                        trace?.entry.lunaMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                        return result
+                    },
+                    listen: {
+                        guard enabled(), luna.active, stillCurrent() else { return Result(failure: .unavailable) }
+                        let result = await prefixes.complete(
+                            audio: audio, raw: raw, draft: text, session: session, trace: trace
+                        ) { remainingRaw, remainingDraft in
+                            let hints =
+                                dictionary?.concurrentMatches(raw: remainingRaw, draft: remainingDraft, nearby: names)
+                                ?? .init()
+                            recordHints(hints, nearby: names, trace: trace)
+                            return hints
+                        }
+                        guard !Task.isCancelled else { return Result(failure: .unavailable) }
+                        trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                        return result
+                    })
+                guard enabled(), !Task.isCancelled, luna.active, !prefixes.cancelled, stillCurrent() else {
+                    return .init(failure: .unavailable)
+                }
+                guard let responses else {
+                    trace?.entry.lunaDecision = "timeout"
+                    return .init(failure: .timeout)
+                }
+                decision = responses.decision
+                concurrent = responses.audio
+                if decision?.review != false {
+                    if concurrent == nil { concurrent = .init(failure: .timeout) }
+                    if concurrent?.failure != nil {
+                        let ready = prefixes.available
+                        if !ready.edits.isEmpty { concurrent = ready }
+                    }
+                }
+                if let decision { textual = validated(.init(edits: decision.edits), in: text) }
+            } else {
+                decision = await luna.request(raw, text, body, spellings)
+                guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
+                trace?.entry.lunaMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            }
             if luna.active, let decision {
                 trace?.entry.lunaDecision = decision.review ? "refer" : "release"
                 if hasContext {
                     let route = decision.review ? "refer" : "release"
                     InputDiagnostics.record("context", "jointResult=\(route) terms=\(decision.terms.count)")
                 }
-                if !decision.review && decision.terms.isEmpty {
+                if !decision.review && decision.terms.isEmpty && textual.edits.isEmpty {
                     trace?.compare(raw: raw, draft: text)
                     return .lunaRelease
                 }
                 released = !decision.review
-                selectedManual = decision.terms.filter { term in
+                selectedManual = (decision.terms + textual.edits.map(\.replacement)).filter { term in
                     manual.contains { $0.utf8.elementsEqual(term.utf8) }
                 }
                 // A dictionary match alone must never be treated as a new screen term.
@@ -384,7 +448,7 @@ package final class AstraDictationReview {
                 if hasContext { InputDiagnostics.record("context", "quickUnavailable") }
                 if !allowAudioFallback { return .init(failure: .unavailable) }
             }
-        } else if !allowAudioFallback {
+        } else if !allowAudioFallback || prefixes != nil {
             return .init(failure: .unavailable)
         }
         guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
@@ -400,7 +464,7 @@ package final class AstraDictationReview {
             temporary.cancel()
         }
         // Luna's terms guide this one review only, including public names and common terminology.
-        if released { return .lunaRelease }
+        if released && textual.edits.isEmpty { return .lunaRelease }
         // Recheck exclusions after the network wait, before sending hints.
         let matches: ProofreadingDictionary.Matches
         if let deferredWindow {
@@ -422,17 +486,24 @@ package final class AstraDictationReview {
                     raw: raw, draft: text, nearby: nearby, selectedManual: selectedManual) ?? .init()
         }
         let result: Result
-        if let speculative {
-            result = await withTaskCancellationHandler {
-                await speculative.value
-            } onCancel: {
-                speculative.cancel()
-            }
+        if released {
+            result = textual
         } else {
-            recordHints(matches, nearby: nearby, trace: trace)
-            let started = DispatchTime.now().uptimeNanoseconds
-            result = validated(await session.request(audio, text, matches), in: text)
-            trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            let heard: Result
+            if let concurrent {
+                heard = concurrent
+            } else {
+                recordHints(matches, nearby: nearby, trace: trace)
+                let started = DispatchTime.now().uptimeNanoseconds
+                heard = validated(await session.request(audio, text, matches), in: text)
+                trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            }
+            // Re-evaluate evidence after both awaits. A removed spelling or a fragment
+            // of a longer screen name cannot overrule a conflicting audio correction.
+            let evidence = matches.spellings.filter { term in
+                !nearby.contains(term) || lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
+            }
+            result = merged(heard, textual, in: text, names: Set(evidence.map { Data($0.utf8) }))
         }
         guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
         trace?.update {
@@ -449,6 +520,84 @@ package final class AstraDictationReview {
             "proposed=\(result.returnedCount ?? 0) valid=\(result.edits.count) anchored=\(result.edits.filter { $0.anchor != nil }.count)"
         )
         return result
+    }
+
+    private enum Event: Sendable {
+        case checked(LunaReviewDecision?)
+        case heard(Result)
+        case expired
+    }
+
+    /// A cancelled transport may keep running. Never join it on the insertion path.
+    /// An explicit failed check can use local risk. A missing decision at expiry cannot.
+    private static func runParallel(
+        until deadline: ContinuousClock.Instant,
+        waitUntil: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void,
+        allowAudioFallback: Bool,
+        check: @escaping @MainActor () async -> LunaReviewDecision?,
+        listen: @escaping @MainActor () async -> Result
+    ) async -> (decision: LunaReviewDecision?, audio: Result?)? {
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+        let (events, channel) = AsyncStream<Event>.makeStream()
+        let audio = Task {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            let result = await listen()
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            channel.yield(.heard(result))
+        }
+        let quick = Task {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            let result = await check()
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            channel.yield(.checked(result))
+        }
+        let timer = Task {
+            do { try await waitUntil(deadline) } catch { return }
+            channel.yield(.expired)
+        }
+        defer {
+            channel.finish()
+            audio.cancel()
+            quick.cancel()
+            timer.cancel()
+        }
+        var decision: LunaReviewDecision?
+        var checked = false
+        var heard: Result?
+        for await event in events {
+            guard !Task.isCancelled else { return nil }
+            switch event {
+            case .checked(let value):
+                decision = value
+                checked = true
+                if !(value?.review ?? allowAudioFallback) { return (value, nil) }
+            case .heard(let result):
+                heard = result
+            case .expired:
+                guard let decision else { return nil }
+                return (decision, nil)
+            }
+            if checked, let heard { return (decision, heard) }
+        }
+        return nil
+    }
+
+    /// Resolve edits against the same insertion. An exact, verified spelling outranks
+    /// a conflicting sound-alike. Elsewhere prefer the audio and keep disjoint text fixes.
+    private static func merged(_ heard: Result, _ textual: Result, in draft: String, names: Set<Data>) -> Result {
+        guard !textual.edits.isEmpty else { return heard }
+        guard !heard.edits.isEmpty else { return textual }
+        let known = textual.edits.filter { names.contains(Data($0.replacement.utf8)) }
+        var chosen = [(range: Range<String.Index>, edit: Result.Edit)]()
+        for edit in known + heard.edits + textual.edits {
+            guard let range = edit.range(in: draft), !chosen.contains(where: { $0.range.overlaps(range) }) else {
+                continue
+            }
+            chosen.append((range, edit))
+        }
+        let edits = chosen.sorted { $0.range.lowerBound < $1.range.lowerBound }.map { $0.edit }
+        let returned = (heard.returnedCount ?? 0) + (textual.returnedCount ?? 0)
+        return validated(.init(edits: edits, returnedCount: returned), in: draft)
     }
 
     static func recordHints(_ matches: ProofreadingDictionary.Matches, nearby: [String], trace: ContextTrace?) {

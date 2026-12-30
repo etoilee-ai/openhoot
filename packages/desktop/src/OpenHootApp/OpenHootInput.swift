@@ -328,6 +328,7 @@ extension AppController {
         // may have its own one-use window snapshot, gated by keyboard verification below.
         if privateDelivery && !sensitive { astraReview.discardContext() }
         let trace = astraReview.contextTrace
+        let parallel = astraReview.usingParallelReview
         let learning: DictionaryLearning? =
             privateDelivery || !AppPreferences.mayExtractVisibleBody()
             ? nil
@@ -359,7 +360,7 @@ extension AppController {
                 self?.astraCaptureID == id && self?.dictation.id == id && AppPreferences.autoReplaceAstra()
             },
             status: { [weak self] status in
-                self?.dictation.reviewStatus(status, id: id)
+                self?.dictation.reviewStatus(status, id: id, parallel: parallel)
                 trace?.status(status.rawValue)
                 if privateDelivery {
                     InputDiagnostics.traceReview(status.rawValue)

@@ -59,7 +59,12 @@ struct ContextDiagnosticsTests {
         let hidden = ["SavedOnly", "HiddenExact"]
         for word in hidden + ["Boreal"] { try dictionary.save(.init(term: word, enabled: true)) }
         let context = TemporaryDictionary(
-            enabled: { true }, trace: trace, extract: { _ in names },
+            enabled: { true }, trace: trace,
+            prepareExtraction: { trace.timing.reviewer("context", "prepare") },
+            extract: { _ in
+                trace.timing.reviewer("context", "turn")
+                return names
+            },
             read: {
                 .init(lines: ["BodyMarker Boreal Arvo Kite"], frontmost: { true }, isCurrent: { true })
             })
@@ -108,6 +113,10 @@ struct ContextDiagnosticsTests {
         let row = try #require(records.first)
         let times = try #require(row["sinceStopMS"] as? [String: Int])
         #expect(times["stop"] == 0)
+        let readReady = try #require(times["readReady"])
+        #expect(try #require(times["context.prepare"]) <= readReady)
+        #expect(try #require(times["context.turn"]) >= readReady)
+        #expect(try #require(times["context.turn"]) <= 0)
         #expect(try #require(times["luna.thread"]) <= 0)
         #expect(try #require(times["delivery"]) >= 0)
         #expect(try #require(times["astra.turn"]) <= #require(times["applied"]))
@@ -137,6 +146,49 @@ struct ContextDiagnosticsTests {
         for marker in hidden + ["BodyMarker", "RawMarker", "DraftMarker", "EditorMarker", "Aero", "KiteDeck"] {
             #expect(!contents.contains(marker))
         }
+    }
+
+    @Test func disablingIndependentExtractionKeepsTheVerifiedBodyForTheQuickCheck() async throws {
+        let trace = ContextTrace()
+        let body = ["BlueDock notes"]
+        let dictionary = ProofreadingDictionary()
+        try dictionary.save(.init(term: "SavedOnly", enabled: true))
+        let context = TemporaryDictionary(
+            enabled: { true }, trace: trace, extractDuringRecording: false,
+            prepareExtraction: { Issue.record("Unexpected context preparation") },
+            cancelExtraction: { Issue.record("No context session should exist") },
+            extract: { _ in
+                Issue.record("Unexpected independent extraction")
+                return []
+            },
+            read: { .init(lines: body, frontmost: { true }, isCurrent: { true }) })
+        context.recordingStarted()
+        await context.work?.value
+        #expect(context.extraction == nil)
+        var delivered = [[String]]()
+        context.sealVocabulary(dictionary: dictionary, includeSaved: true) { nearby, saved in
+            #expect(nearby.isEmpty)
+            delivered.append(saved)
+        }
+        await context.verification?.value
+        #expect(delivered == [["SavedOnly"]])
+        #expect(context.candidates == nil)
+        let result = await AstraDictationReview.review(
+            audio: Data([0, 0]), text: "Draft", raw: "Raw", temporary: context, dictionary: dictionary,
+            session: .init(
+                request: { _, _, _ in
+                    Issue.record("Unexpected audio review")
+                    return .init(edits: [])
+                }, cancel: {},
+                luna: .init(
+                    request: { _, _, lines, spellings in
+                        #expect(lines == body && spellings == ["SavedOnly"])
+                        return .init(review: false, terms: [])
+                    }, cancel: {}, enabled: { true })),
+            allowAudioFallback: false, enabled: { true })
+        #expect(result.releasedByLuna)
+        #expect(trace.entry.extraction == "disabled" && trace.entry.lunaBodyLines == 1)
+        context.cancel()
     }
 
     @Test func unavailableReadingAndLunaReleaseLeaveNoAudioOrScreenHints() async throws {

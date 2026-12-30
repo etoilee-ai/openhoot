@@ -218,6 +218,16 @@ struct DictationModelTests {
         }
     }
 
+    @Test func parallelDeadlineClosesTheCheckSilently() throws {
+        var spoken: [String] = []
+        let model = DictationModel(announce: { spoken.append($0) })
+        let id = try insertedDraft(model)
+        model.reviewStatus(.checking, id: id)
+        model.reviewStatus(.astraTimedOut, id: id, parallel: true)
+        #expect(model.phase == .hidden && !model.visible)
+        #expect(spoken == [L10n.text("校对中", "Checking")])
+    }
+
     @Test func reviewFailuresNeverMaskPasteWarningsOrTheNextRecording() throws {
         let model = DictationModel()
         for status: DictationReviewStatus in [

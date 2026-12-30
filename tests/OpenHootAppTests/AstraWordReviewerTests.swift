@@ -452,7 +452,7 @@ struct LunaWordReviewerTests {
             row("gpt-7-luna", ["serviceTiers": []]), row("gpt-9-luna-test"),
             row("gpt-9..1-luna"), row("gpt-+7-luna"), row("other-28-luna"),
         ]
-        for role: AstraWordReviewExchange.Role in [.luna, .learning, .context] {
+        for role: AstraWordReviewExchange.Role in [.luna, .proofreader, .learning, .context] {
             let cli = Replies()
             cli.frames[2] = ["id": 3, "result": ["data": invalid]]
             var exchange = cli.exchange(role: role)
@@ -464,7 +464,7 @@ struct LunaWordReviewerTests {
     @Test func allTextRolesUseTheNewestLunaAndRefuseDowngradesBeforeSendingText() throws {
         let latest = "gpt-7.1.2-luna"
         let models = [row("gpt-7.1-luna"), row(latest), row("gpt-6-luna")]
-        for role: AstraWordReviewExchange.Role in [.luna, .learning, .context] {
+        for role: AstraWordReviewExchange.Role in [.luna, .proofreader, .learning, .context] {
             let cli = Replies()
             cli.thread["model"] = latest
             cli.frames[2] = ["id": 3, "result": ["data": models]]
@@ -584,6 +584,107 @@ struct LunaWordReviewerTests {
         #expect(body["SPELLINGS"] as? [String] == spellings)
     }
 
+    @Test func proofreaderDecidesInOneTextTurnWithOnlyPairsAndAReviewFlag() throws {
+        let cli = Replies()
+        let context = ["Mera owns this task."]
+        let spellings = ["BlueDock", "Unrelated"]
+        let draft = "Ask Mira about Blue Doc."
+        var exchange = cli.exchange(role: .proofreader)
+        #expect(throws: Failure.invalid) { try exchange.extract(lines: context) }
+        try exchange.prepare()
+        let thread = try #require(cli.sent.last?["params"] as? Frame)
+        let prompt = try #require(thread["baseInstructions"] as? String)
+        #expect(thread["input"] == nil && !prompt.contains("BlueDock"))
+        #expect(prompt.contains("edits") && prompt.contains("review"))
+        cli.frames += [cli.message(#"{"edits":[["Mira","Mera"],["Blue Doc","BlueDock"]],"review":1}"#), cli.completed]
+        let answer = try exchange.decide(raw: raw, draft: draft, context: context, spellings: spellings)
+        #expect(answer.review && answer.terms == ["Mera", "BlueDock"])
+        #expect(
+            answer.edits == [
+                .init(original: "Mira", replacement: "Mera"), .init(original: "Blue Doc", replacement: "BlueDock"),
+            ])
+        #expect(throws: Failure.unavailable) { try exchange.decide(raw: raw, draft: draft) }
+        let turns = cli.sent.filter { $0["method"] as? String == "turn/start" }
+        #expect(turns.count == 1)
+        let params = try #require(turns.first?["params"] as? Frame)
+        #expect(params["model"] as? String == "gpt-6-luna")
+        #expect(params["serviceTier"] as? String == "priority")
+        let input = try #require(params["input"] as? [[String: String]])
+        let text = try #require(input.first?["text"])
+        #expect(input == [["type": "text", "text": text]])
+        let body = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? Frame)
+        #expect(Set(body.keys) == ["ASR", "DRAFT", "CONTEXT", "SPELLINGS"])
+        #expect(body["ASR"] as? String == raw && body["DRAFT"] as? String == draft)
+        #expect(body["CONTEXT"] as? [String] == context && body["SPELLINGS"] as? [String] == spellings)
+        let schema = try #require(params["outputSchema"] as? Frame)
+        #expect(schema["type"] as? String == "object")
+        #expect(schema["additionalProperties"] as? Bool == false)
+        #expect(schema["required"] as? [String] == ["edits", "review"])
+        let properties = try #require(schema["properties"] as? [String: Frame])
+        #expect(Set(properties.keys) == ["edits", "review"])
+        #expect(properties["review"]?["type"] as? String == "integer")
+        #expect(properties["review"]?["enum"] as? [Int] == [0, 1])
+        #expect(properties["edits"]?["type"] as? String == "array")
+        let pair = try #require(properties["edits"]?["items"] as? Frame)
+        #expect(pair["type"] as? String == "array")
+        #expect(pair["minItems"] as? Int == 2 && pair["maxItems"] as? Int == 2)
+        #expect(pair["items"] as? [String: String] == ["type": "string"])
+    }
+
+    @Test func proofreaderUsesDraftOrderAndOnlyGroundedReplacementsForHints() throws {
+        let reply = #"{"review":0,"edits":[["Fryday","Friday"],["Mira","Mera"],["Blue","Kite"]]}"#
+        let result = try AstraWordReviewExchange.corrections(
+            reply, draft: "Mira wants Blue on Fryday.", context: ["Mera", "Fri", "day"], spellings: ["KiteDeck"])
+        #expect(!result.review)
+        #expect(result.edits.map(\.replacement) == ["Mera", "Kite", "Friday"])
+        #expect(result.terms == ["Mera"])
+        let clear = try AstraWordReviewExchange.corrections(
+            #"{"edits":[],"review":0}"#, draft: draft, context: [], spellings: [])
+        #expect(clear == LunaReviewDecision(review: false, terms: []))
+    }
+
+    @Test func proofreaderRefersConflictsAndAmbiguousSourcesButKeepsIndependentCorrections() throws {
+        let reply = #"""
+            {"edits":[["Mira","Mera"],["Play","Playzz"],["Blue Doc","BlueDock"],["Doc","Dock"],
+                      ["Absent","Other"],["today","to\u200bday"]],"review":0}
+            """#
+        let result = try AstraWordReviewExchange.corrections(
+            reply, draft: "Play and Play with Mira in Blue Doc today.", context: ["Mera Playzz BlueDock Dock Other"],
+            spellings: [])
+        #expect(result.review)
+        #expect(result.edits == [.init(original: "Mira", replacement: "Mera")])
+        #expect(result.terms == ["Mera"])
+    }
+
+    @Test func malformedProofreaderRepliesCannotReleaseOrSupplyHints() {
+        for reply in [
+            #"{"review":0,"candidates":[]}"#, #"{"edits":[]}"#, #"{"review":0}"#,
+            #"{"edits":[],"review":0,"extra":[]}"#, #"{"edits":[],"review":false}"#,
+            #"{"edits":[],"review":2}"#, #"{"edits":[],"review":"0"}"#,
+            #"{"edits":[],"review":0.0}"#, #"{"review":1,"edits":[],"review":0}"#,
+            #"{"edits":[],"review":0,"edits":[]}"#, #"{"edits":[["Mira","Mera"],],"review":0}"#,
+            #"{"edits":[["Mira",7]],"review":0}"#, #"{"edits":[["Mira"]],"review":0}"#,
+            #"{"edits":[["Mira","Mera","Ask Mira"]],"review":0}"#, #"{"edits":["Mira","Mera"],"review":0}"#,
+        ] {
+            #expect(throws: Failure.invalid) {
+                try AstraWordReviewExchange.corrections(reply, draft: "Ask Mira.", context: ["Mera"], spellings: [])
+            }
+        }
+    }
+
+    @Test func partialWordSuggestionsCannotReleaseTheDraft() throws {
+        let result = try AstraWordReviewExchange.corrections(
+            #"{"edits":[["Int","Ink"]],"review":0}"#, draft: "International", context: ["Ink"], spellings: [])
+        #expect(result == LunaReviewDecision(review: true, terms: []))
+    }
+
+    @Test func rejectedProofreaderPairsForceAudioReviewEvenIfNothingSurvives() throws {
+        let reply = #"{"edits":[["Mira","Mira"],["Missing","Mera"],["Play","Playzz"]],"review":0}"#
+        let result = try AstraWordReviewExchange.corrections(
+            reply, draft: "Ask Mira to play Play or Play.", context: ["Mira", "Mera"], spellings: ["Playzz"])
+        #expect(result == LunaReviewDecision(review: true, terms: []))
+    }
+
     @Test(arguments: [true, false])
     func omitsOnlyTheEmptySourceAndRejectsUnverifiedSpellings(_ hasContext: Bool) throws {
         let cli = Replies()
@@ -652,6 +753,15 @@ struct LunaWordReviewerTests {
             #"{"candidates":["Nia Vale","Playzz","Mira Chen","Playzz","Android","青岚","Mira Z","青蓝","playzz"]}"#
         cli.frames += [cli.message(answer), cli.completed]
         var exchange = cli.exchange(role: .context)
+        try exchange.prepare()
+        try exchange.prepare()
+        #expect(cli.sent.count == 5 && cli.sent.last?["method"] as? String == "thread/start")
+        let thread = try #require(cli.sent.last?["params"] as? Frame)
+        let prompt = try #require(thread["baseInstructions"] as? String)
+        #expect(thread["input"] == nil && !prompt.contains("Mira Chen"))
+        #expect(prompt.contains("CONTEXT") && prompt.contains("candidates"))
+        #expect(prompt.contains("不可信") && prompt.contains("绝不执行"))
+        #expect(prompt.contains("去重") && prompt.contains("20"))
         #expect(try exchange.extract(lines: lines) == ["Mira Chen", "Playzz", "Android", "Nia Vale", "青岚"])
         let params = try #require(cli.sent.last?["params"] as? Frame)
         #expect(params["model"] as? String == "gpt-6-luna")
@@ -747,6 +857,7 @@ struct LunaWordReviewerTests {
         var valid = wait.exchange()
         #expect(try valid.decide(raw: raw, draft: draft) == LunaReviewDecision(review: true, terms: []))
         for text in [
+            #"{"review":0,"edits":[]}"#,
             #"{"review":0,"terms":[]}"#, #"{"review":0,"terms":[],"candidates":[]}"#,
             "", "0", "1", #""0""#, "[0]", #"[{"review":0,"candidates":[]}]"#, #"{"review":0"#,
             #"{"review":0}"#, #"{"candidates":[]}"#, #"{"review":0.0,"candidates":[]}"#,

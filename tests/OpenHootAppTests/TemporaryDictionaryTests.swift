@@ -337,6 +337,104 @@ struct TemporaryDictionaryTests {
         #expect(dictionary.allowedTemporaryHints(hints) == ["Mashreq"])
     }
 
+    @Test(arguments: ["ready", "failed", "moved", "revoked", "released", "cancelled"])
+    func firstFramePreparesOnceWhileTheLocalReadIsPending(_ outcome: String) async {
+        @MainActor final class State {
+            var calls = [String]()
+            var enabled = true
+        }
+        let state = State()
+        let frame = DictationContextReader.WindowFrame()
+        let reading = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let lines = ["BlueDock notes"]
+        let context = TemporaryDictionary(
+            enabled: { state.enabled }, frame: frame,
+            prepareExtraction: { state.calls.append("prepare") },
+            cancelExtraction: { state.calls.append("cancel") },
+            extract: { body in
+                #expect(body == lines)
+                state.calls.append("extract")
+                return ["BlueDock"]
+            },
+            read: {
+                frame.captured = true
+                reading.continuation.finish()
+                for await _ in resume.stream {}
+                guard outcome != "failed" else { return nil }
+                return .init(lines: lines, frontmost: { true }, isCurrent: { outcome != "moved" })
+            })
+        let work = context.work
+        for await _ in reading.stream {}
+        #expect(state.calls.isEmpty)
+        context.recordingStarted()
+        context.recordingStarted()
+        #expect(state.calls == ["prepare"] && context.extraction == nil)
+        if outcome == "revoked" { state.enabled = false }
+        if outcome == "cancelled" { context.cancel() }
+        if outcome == "released" {
+            context.seal()
+            #expect(state.calls == ["prepare", "cancel"])
+        }
+        resume.continuation.finish()
+        await work?.value
+        await context.extraction?.value
+        if outcome == "released" { #expect(await context.verifiedLines() == lines) }
+        context.cancel()
+        #expect(state.calls == ["prepare", outcome == "ready" ? "extract" : "cancel"])
+    }
+
+    @Test(arguments: ["release", "changed", "cancelSubmitted"])
+    func pendingFocusCheckAndSubmittedExtractionHaveDifferentLifetimes(_ outcome: String) async {
+        @MainActor final class State {
+            var checks = 0
+            var calls = [String]()
+        }
+        let state = State()
+        let paused = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let context = TemporaryDictionary(
+            enabled: { true },
+            prepareExtraction: { state.calls.append("prepare") },
+            cancelExtraction: { state.calls.append("cancel") },
+            extract: { _ in
+                state.calls.append("extract")
+                paused.continuation.finish()
+                for await _ in resume.stream {}
+                return ["BlueDock"]
+            },
+            read: {
+                .init(
+                    lines: ["BlueDock"], frontmost: { true },
+                    isCurrent: {
+                        state.checks += 1
+                        guard state.checks == 2, outcome != "cancelSubmitted" else { return true }
+                        paused.continuation.finish()
+                        for await _ in resume.stream {}
+                        return outcome != "changed"
+                    })
+            })
+        await context.work?.value
+        #expect(state.calls.isEmpty)
+        context.recordingStarted()
+        let task = context.extraction
+        for await _ in paused.stream {}
+        if outcome == "release" {
+            context.seal()
+            #expect(state.calls == ["prepare", "cancel"])
+        }
+        if outcome == "cancelSubmitted" { context.cancel() }
+        resume.continuation.finish()
+        await task?.value
+        await context.verification?.value
+        #expect(context.candidates == nil)
+        if outcome == "release" { #expect(context.lines() == ["BlueDock"]) }
+        let expected = outcome == "cancelSubmitted" ? ["prepare", "extract", "cancel"] : ["prepare", "cancel"]
+        #expect(state.calls == expected)
+        context.cancel()
+        #expect(state.calls == expected)
+    }
+
     @Test(arguments: ["ready", "moved", "paused", "cancelled", "stale"])
     func onlyCurrentEarlyNamesReachTheLocalDecoder(_ scenario: String) async throws {
         @MainActor final class State {
@@ -356,6 +454,7 @@ struct TemporaryDictionaryTests {
         let names = ["BlueDock", "Excluded", "RiverBay"]
         let context = TemporaryDictionary(
             enabled: { true },
+            cancelExtraction: { Issue.record("A submitted turn can finish after release.") },
             extract: { lines in
                 #expect(lines == names)
                 if scenario == "paused" {

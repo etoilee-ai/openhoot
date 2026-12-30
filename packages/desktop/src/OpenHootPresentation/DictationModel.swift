@@ -192,7 +192,7 @@ package final class DictationModel {
 
     /// Follow the controller's actual decision. The same ID also receives later strip
     /// actions, which must never reopen a capsule or interrupt another recording.
-    package func reviewStatus(_ status: DictationReviewStatus, id: String) {
+    package func reviewStatus(_ status: DictationReviewStatus, id: String, parallel: Bool = false) {
         guard self.id == id, kind == .input, !practice else { return }
         if phase == .verifyingReview {
             guard status == .checking else { return hide() }
@@ -203,6 +203,9 @@ package final class DictationModel {
         guard phase == .reviewing else { return }
         switch status {
         case .checking: break
+        case .astraTimedOut where parallel:
+            // A bounded check expiring is expected. Keep the diagnostic, not a second capsule.
+            hide()
         case .failed, .astraFailed, .astraUnavailable, .astraTimedOut, .astraDisconnected,
             .astraRateLimited, .astraRerouted, .astraNotSignedIn, .astraUnsupported, .astraClient:
             show(.reviewFailed)
