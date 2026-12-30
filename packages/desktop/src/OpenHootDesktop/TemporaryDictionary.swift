@@ -9,7 +9,7 @@ package final class DictionaryLearning {
     private struct Evidence {
         let original: String
         let context: [String]
-        let hints: [String]
+        let privateNames: [String]
         let edits: [DictationTranscript.AstraReview.Edit]
     }
 
@@ -35,9 +35,11 @@ package final class DictionaryLearning {
         self.classify = classify
     }
 
-    func stage(original: String, context: [String], hints: [String], edits: [DictationTranscript.AstraReview.Edit]) {
-        guard enabled(), !hints.isEmpty || !edits.isEmpty else { return }
-        staged = Evidence(original: original, context: context, hints: hints, edits: edits)
+    func stage(
+        original: String, context: [String], privateNames: [String], edits: [DictationTranscript.AstraReview.Edit]
+    ) {
+        guard enabled(), !privateNames.isEmpty || !edits.isEmpty else { return }
+        staged = Evidence(original: original, context: context, privateNames: privateNames, edits: edits)
     }
 
     /// Save collected names that survived editing before asking Luna about other
@@ -60,7 +62,7 @@ package final class DictionaryLearning {
             func visible(_ name: String) -> Bool {
                 evidence.context.contains { contains(name, in: $0) }
             }
-            let direct = dictionary.allowedTemporaryHints(evidence.hints).filter {
+            let direct = dictionary.allowedTemporaryHints(evidence.privateNames).filter {
                 AstraWordReviewExchange.validSpelling($0) && contains($0, in: draft) && visible($0)
             }
             if !direct.isEmpty {
@@ -76,8 +78,10 @@ package final class DictionaryLearning {
             // Re-learning a spelling marks it as reused by a later delivery and
             // would prevent this delivery from undoing the first write.
             var seen = Set(direct.map(ProofreadingDictionary.normalized))
+            // Screen spellings have already been classified. A broader correction
+            // or a later classifier must not promote a rejected screen phrase.
             let corrections = dictionary.allowedTemporaryHints(evidence.edits.map(\.replacement)).filter {
-                !seen.contains(ProofreadingDictionary.normalized($0))
+                !visible($0) && !seen.contains(ProofreadingDictionary.normalized($0))
                     && contains($0, in: draft) && !contains($0, in: evidence.original)
             }
             guard !corrections.isEmpty else { return }
@@ -88,7 +92,7 @@ package final class DictionaryLearning {
                 return
             }
             let names = result.filter { name in
-                AstraWordReviewExchange.validSpelling(name) && contains(name, in: draft)
+                AstraWordReviewExchange.validSpelling(name) && !visible(name) && contains(name, in: draft)
                     && !contains(name, in: evidence.original) && corrections.contains { contains(name, in: $0) }
                     && seen.insert(ProofreadingDictionary.normalized(name)).inserted
             }

@@ -22,7 +22,7 @@ struct TemporaryDictionaryTests {
         learning.stage(
             original: "Alex Sample 为 Flow 和 Mera 做了 KiteDeck，跳过另一项修改。",
             context: ["Alex Sample", "Mera", "Bridge", "Kite", "Visible but unrelated"],
-            hints: ["Alex Sample", "Mera", "Kite", "KiteDeck", "Bridge"],
+            privateNames: ["Alex Sample", "Mera", "Kite", "KiteDeck", "Bridge"],
             edits: [.init(original: "Flow", replacement: "Flowww"), .init(original: "另一项", replacement: "Bridge")])
         #expect(dictionary.entries.isEmpty)
         learning.keep(final, in: dictionary)
@@ -47,7 +47,7 @@ struct TemporaryDictionaryTests {
         }
         learning.stage(
             original: "凯特 和 云端，ValeLab、青蓝、米拉。",
-            context: [], hints: [],
+            context: [], privateNames: [],
             edits: [
                 .init(original: "凯特", replacement: "Kite Desk"), .init(original: "云端", replacement: "CloudPier"),
                 .init(original: "青蓝", replacement: "青岚"), .init(original: "米拉", replacement: "MiraForge"),
@@ -73,7 +73,7 @@ struct TemporaryDictionaryTests {
         }
         let dictionary = ProofreadingDictionary()
         let text = "青岚负责，给 Mira Chen 看。KiteDeck、Flyer、MeraLab、Mera、Mera 和别的项目。"
-        learning.stage(original: text, context: names, hints: names, edits: [])
+        learning.stage(original: text, context: names, privateNames: names, edits: [])
         learning.keep(text, in: dictionary)
         await learning.work?.value
         #expect(dictionary.entries.map(\.term) == ["青岚", "Mira Chen", "Mera"])
@@ -95,7 +95,7 @@ struct TemporaryDictionaryTests {
         learning.stage(
             original: "林晓、Mira Chen、BlueDesk、CloudPier、Other。",
             context: ["@Lin Xiao 和 @Mira Chen", "BlueDesk、CloudPier、Unused"],
-            hints: ["Lin Xiao", "Mira Chen", "Lin Xiao", "BlueDesk", "CloudPier", "Other", "Unused"],
+            privateNames: ["Lin Xiao", "Mira Chen", "Lin Xiao", "BlueDesk", "CloudPier", "Other", "Unused"],
             edits: [.init(original: "林晓", replacement: "Lin Xiao")])
         learning.keep("Lin Xiao、Mira Chen、BlueDesk、CloudPier、Other。", in: dictionary)
         await learning.work?.value
@@ -103,6 +103,24 @@ struct TemporaryDictionaryTests {
         learning.undo(in: dictionary)
         #expect(dictionary.entries.map(\.term) == ["CloudPier"])
         #expect(dictionary.entries.first?.enabled == false)
+    }
+
+    @Test func aCombinedCorrectionCannotReintroduceUnmarkedScreenText() async {
+        let dictionary = ProofreadingDictionary()
+        let learning = DictionaryLearning { _, hints, corrections in
+            #expect(hints.isEmpty && corrections == ["Mera 的节日设计模板和 SkyDock"])
+            #expect(dictionary.entries.map(\.term) == ["Mera"])
+            return ["Mera", "节日设计模板", "SkyDock"]
+        }
+        learning.stage(
+            original: "米拉的节日涉及模板和思凯。",
+            context: ["@Mera 发布了节日设计模板"], privateNames: ["Mera"],
+            edits: [.init(original: "米拉的节日涉及模板和思凯", replacement: "Mera 的节日设计模板和 SkyDock")])
+        learning.keep("Mera 的节日设计模板和 SkyDock。", in: dictionary)
+        await learning.work?.value
+        #expect(dictionary.entries.map(\.term) == ["SkyDock", "Mera"])
+        learning.undo(in: dictionary)
+        #expect(dictionary.entries.isEmpty)
     }
 
     @Test(arguments: ["undo", "failed", "completed"])
@@ -118,7 +136,7 @@ struct TemporaryDictionaryTests {
         }
         learning.stage(
             original: "米拉、米拉和维洛倒出。",
-            context: ["@Mira"], hints: ["Mira"],
+            context: ["@Mira"], privateNames: ["Mira"],
             edits: [
                 .init(original: "米拉", replacement: "Mira"),
                 .init(original: "米拉和维洛", replacement: "MIRA、Willow"),
@@ -157,7 +175,8 @@ struct TemporaryDictionaryTests {
                 // Even a request that returns an answer after cancellation cannot write to disk.
                 return ["Mera"]
             })
-        learning.stage(original: "Mira", context: [], hints: [], edits: [.init(original: "Mira", replacement: "Mera")])
+        learning.stage(
+            original: "Mira", context: [], privateNames: [], edits: [.init(original: "Mira", replacement: "Mera")])
         learning.keep("Mera", in: dictionary) {
             state.finished = true
             started.continuation.finish()
@@ -172,7 +191,7 @@ struct TemporaryDictionaryTests {
         case "disconnect": learning.cancel()
         default:
             let next = DictionaryLearning { _, _, _ in ["Omar"] }
-            next.stage(original: "Omar", context: ["Omar"], hints: ["Omar"], edits: [])
+            next.stage(original: "Omar", context: ["Omar"], privateNames: ["Omar"], edits: [])
             next.keep("Omar", in: dictionary)
             await next.work?.value
             #expect(dictionary.entries.map(\.term) == ["Omar"])
@@ -193,7 +212,7 @@ struct TemporaryDictionaryTests {
                 return []
             }
             learning.stage(
-                original: "Mira", context: ["Mera"], hints: ["Mera"],
+                original: "Mira", context: ["Mera"], privateNames: ["Mera"],
                 edits: [.init(original: "Mira", replacement: "Mera")])
             learning.keep(undo ? "Mera" : "Mira", in: dictionary)
             if undo { learning.undo(in: dictionary) }
@@ -580,6 +599,47 @@ struct TemporaryDictionaryTests {
         #expect(state.calls.count == 1)
     }
 
+    @Test(arguments: [false, true])
+    func earlySpellingsCanGuideCorrectionsWithoutBeingLearned(_ refer: Bool) async {
+        let terms = ["Mera", "Android", "节日设计模板"]
+        let text = "Mera 更新了 Android 的节日设计模板。"
+        let original = refer ? "米拉更新了 Android 的节日涉及模板。" : text
+        let context = TemporaryDictionary(
+            enabled: { true }, extract: { _ in terms },
+            read: { .init(lines: terms, frontmost: { true }, isCurrent: { true }) })
+        await context.work?.value
+        context.recordingStarted()
+        await context.extraction?.value
+        context.seal()
+        await context.verification?.value
+        let dictionary = ProofreadingDictionary()
+        let learning = DictionaryLearning { _, _, _ in
+            Issue.record("The screen already supplied every correction, including the generic label.")
+            return nil
+        }
+        let session = AstraDictationReview.Session(
+            request: { _, _, hints in
+                #expect(refer && hints.spellings == terms)
+                return .init(edits: [
+                    .init(original: "米拉", replacement: "Mera"),
+                    .init(original: "节日涉及模板", replacement: "节日设计模板"),
+                ])
+            }, cancel: {},
+            luna: .init(
+                request: { _, _, lines, spellings in
+                    #expect(lines.isEmpty && spellings == terms)
+                    return .init(review: refer, terms: terms, privateNames: ["Mera"])
+                }, cancel: {}, enabled: { true }))
+        let result = await AstraDictationReview.review(
+            audio: Data([0, 0]), text: original, raw: original, temporary: context, dictionary: dictionary,
+            learning: learning, session: session, allowAudioFallback: false, enabled: { true })
+        #expect(result.releasedByLuna == !refer)
+        #expect(result.edits.count == (refer ? 2 : 0))
+        learning.keep(text, in: dictionary)
+        await learning.work?.value
+        #expect(dictionary.entries.map(\.term) == ["Mera"])
+    }
+
     @Test func onlyExplicitIdeographSpaceBoundariesCanBeJoined() {
         let reply = DictationTranscript.AstraReview(edits: [.init(original: " 7 点", replacement: "栖点")])
         #expect(AstraDictationReview.validated(reply, in: "给 7 点加一个按钮。").edits.count == 1)
@@ -634,7 +694,8 @@ struct TemporaryDictionaryTests {
             luna: .init(
                 request: { _, _, context, spellings in
                     #expect(context == body && spellings.isEmpty)
-                    return .init(review: true, terms: names + ["KiteDeck", "CloudPier"])
+                    let candidates = names + ["KiteDeck", "CloudPier"]
+                    return .init(review: true, terms: candidates, privateNames: candidates)
                 }, cancel: {}, enabled: { true }))
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: draft, raw: draft, context: body, dictionary: dictionary,
@@ -670,7 +731,7 @@ struct TemporaryDictionaryTests {
                 request: { raw, text, body, spellings in
                     #expect(raw == text && text == draft && spellings.isEmpty)
                     #expect(body == input)
-                    return .init(review: true, terms: names)
+                    return .init(review: true, terms: names, privateNames: names)
                 }, cancel: {}, enabled: { true }))
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: draft, raw: draft, context: input, dictionary: dictionary,
@@ -714,7 +775,7 @@ struct TemporaryDictionaryTests {
                     #expect(!checked && first == final && spellings.isEmpty)
                     #expect(lines == ["宋青岚", "请沈知远明天确认。"])
                     checked = true
-                    return .init(review: true, terms: names)
+                    return .init(review: true, terms: names, privateNames: names)
                 }, cancel: {}, enabled: { true }))
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: text, raw: text, context: capture.lines(),

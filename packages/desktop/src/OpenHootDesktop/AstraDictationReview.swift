@@ -331,6 +331,7 @@ package final class AstraDictationReview {
         var lines = temporary?.lines() ?? context ?? []
         let hasContext = temporary != nil || context != nil || deferredWindow != nil
         var nearby = [String]()
+        var privateNames = [String]()
         var selectedManual = [String]()
         var released = false
         var concurrent: Result?
@@ -418,6 +419,7 @@ package final class AstraDictationReview {
                     InputDiagnostics.record("context", "jointResult=\(route) terms=\(decision.terms.count)")
                 }
                 released = !decision.review
+                privateNames = decision.privateNames
                 selectedManual = (decision.terms + textual.edits.map(\.replacement)).filter { term in
                     manual.contains { $0.utf8.elementsEqual(term.utf8) }
                 }
@@ -439,6 +441,7 @@ package final class AstraDictationReview {
             trace?.entry.lunaSelected = nearby.filter { term in
                 lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
             }
+            trace?.entry.lunaPrivateNames = trace?.entry.lunaSelected.filter(privateNames.contains)
             trace?.compare(raw: raw, draft: text)
             nearby = (nearby + (temporary.candidates ?? [])).filter { term in
                 lines.contains { $0.range(of: term, options: .literal) != nil }
@@ -447,7 +450,9 @@ package final class AstraDictationReview {
         }
         // A correctly transcribed mention can be retained even without an edit or audio referral.
         if released && textual.edits.isEmpty {
-            if dictionary != nil { learning?.stage(original: text, context: lines, hints: nearby, edits: []) }
+            if dictionary != nil {
+                learning?.stage(original: text, context: lines, privateNames: privateNames, edits: [])
+            }
             return .lunaRelease
         }
         // Recheck exclusions after the network wait, before sending hints.
@@ -500,7 +505,7 @@ package final class AstraDictationReview {
         // Hold evidence for this insertion. The editor starts the background text
         // check only if the original or a verified replacement was actually retained.
         // The audio hint budget does not limit the names that can be learned.
-        learning.stage(original: text, context: lines, hints: nearby, edits: result.edits)
+        learning.stage(original: text, context: lines, privateNames: privateNames, edits: result.edits)
         InputDiagnostics.record(
             "review",
             "proposed=\(result.returnedCount ?? 0) valid=\(result.edits.count) anchored=\(result.edits.filter { $0.anchor != nil }.count)"
