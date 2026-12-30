@@ -205,14 +205,13 @@ extension AppController {
         }
         // Keep the capsule visible until the paste shortcut and clipboard check finish.
         let id = dictation.id
-        let spoken = dictation.speakingTime()
+        let stoppedAt = dictation.stoppedAt ?? Date()
+        let spoken = dictation.speakingTime(at: stoppedAt)
         dictationAttempt = nil
         if !review && !privateReview { cancelAstraReview() }
         let ownDraftPID = reviewDraftPID
-        // The paste goes to the app in front now.
-        let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         Task { [weak self] in
-            let (outcome, editor) = await TextInsertion.insert(
+            let (outcome, editor, bundleID) = await TextInsertion.insert(
                 text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
             if !sensitive, !outcome.concealed {
                 switch outcome {
@@ -224,19 +223,19 @@ extension AppController {
                 }
             }
             self?.dictationTyped(
-                text, outcome, spoken: spoken, app: app, id: id, sensitive: sensitive, editor: editor, final: value)
+                text, outcome, spoken: spoken, stoppedAt: stoppedAt, app: bundleID, id: id,
+                sensitive: sensitive, editor: editor, final: value)
         }
     }
 
     private func dictationTyped(
-        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, app: String?, id: String,
-        sensitive: Bool,
-        editor: DictationEditor?, final: DictationTranscript
+        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, stoppedAt: Date,
+        app: String?, id: String, sensitive: Bool, editor: DictationEditor?, final: DictationTranscript
     ) {
         if privateDictationID == id { privateDictationID = nil }
         if outcome.countsAsDelivery, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
-            openHootInsights.record(text, spoken: spoken, app: outcome == .copied ? nil : app)
+            openHootInsights.record(text, spoken: spoken, app: app, at: stoppedAt)
         }
         // Private dictations stay out of OpenHoot History.
         if !outcome.concealed, !sensitive { openHootInputHistory.record(text, id: id) }
@@ -348,10 +347,12 @@ extension AppController {
             self?.model.inform(
                 AppText("语音记录没能保存到这台 Mac", "Couldn't save History on this Mac"))
         }
-        openHootInputExpiry = Task { [weak history] in
+        openHootInputExpiry = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60 * 60))
-                history?.expire()
+                guard !Task.isCancelled, let self else { return }
+                self.openHootInputHistory.expire()
+                self.openHootInsights.expireApps()
             }
         }
         return history

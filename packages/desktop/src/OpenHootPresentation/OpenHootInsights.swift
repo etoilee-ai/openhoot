@@ -32,12 +32,13 @@ package final class OpenHootInsights {
     @ObservationIgnored private let save: (Data) -> Void
 
     package init(
-        days: [String: Day] = [:], calendar: Calendar = OpenHootInsights.calendar,
+        days: [String: Day] = [:], calendar: Calendar = OpenHootInsights.calendar, now: Date = Date(),
         save: @escaping (Data) -> Void = { _ in }
     ) {
         self.days = days
         self.calendar = calendar
         self.save = save
+        expireApps(at: now)
     }
 
     /// The first run starts from the dictations History still keeps. Their speaking time and app
@@ -53,7 +54,8 @@ package final class OpenHootInsights {
                 in: calendar, to: &days)
         }
         self.init(days: days, calendar: calendar, save: save)
-        if !days.isEmpty { persist() }
+        // Mark the import complete even if History is empty. Later entries can include task output.
+        persist()
     }
 
     /// Follows the Mac's time zone, always in the Gregorian calendar.
@@ -72,11 +74,25 @@ package final class OpenHootInsights {
         let words = OpenHootInputTally.count(text)
         guard words > 0 else { return }
         Self.add(words, at: at, in: calendar, to: &days, spoken: max(0, spoken), app: app)
-        if let oldest = calendar.date(byAdding: .day, value: -Self.appDays, to: at) {
-            let cutoff = Self.key(oldest, in: calendar)
-            for (key, day) in days where key < cutoff && !day.apps.isEmpty { days[key]?.apps = [:] }
-        }
+        removeExpiredApps(at: at)
         persist()
+    }
+
+    /// Keep the same calendar days as the app ranking, even if dictation has stopped.
+    package func expireApps(at now: Date = Date()) {
+        if removeExpiredApps(at: now) { persist() }
+    }
+
+    @discardableResult
+    private func removeExpiredApps(at now: Date) -> Bool {
+        guard let oldest = calendar.date(byAdding: .day, value: 1 - Self.appDays, to: now) else { return false }
+        let cutoff = Self.key(oldest, in: calendar)
+        var changed = false
+        for (key, day) in days where key < cutoff && !day.apps.isEmpty {
+            days[key]?.apps = [:]
+            changed = true
+        }
+        return changed
     }
 
     private static func add(
@@ -154,7 +170,8 @@ package struct InsightsOverview: Equatable, Sendable {
     package static let leastSeconds = 120.0
 
     package private(set) var dictations = 0
-    package private(set) var seconds = 0.0
+    /// Unknown when all the dictations in the range came from History.
+    package private(set) var seconds: TimeInterval?
     /// Words a minute while speaking, and minutes saved over typing them.
     package private(set) var pace: Int?
     package private(set) var savedMinutes: Int?
@@ -181,6 +198,7 @@ package struct InsightsOverview: Equatable, Sendable {
 
         var words = 0
         var timedWords = 0
+        var seconds = 0.0
         for back in 0..<range.rawValue {
             guard let day = day(back) else { continue }
             dictations += day.dictations
@@ -189,6 +207,7 @@ package struct InsightsOverview: Equatable, Sendable {
             seconds += day.seconds
         }
         partlyTimed = timedWords < words
+        self.seconds = partlyTimed && timedWords == 0 ? nil : seconds
         if seconds >= Self.leastSeconds {
             pace = Int((Double(timedWords) / (seconds / 60)).rounded())
             savedMinutes = max(
@@ -200,11 +219,12 @@ package struct InsightsOverview: Equatable, Sendable {
             let hours = day(back)?.hours ?? [:]
             if day(back) != nil { activeDays += 1 }
             for (slot, span) in Self.slots.enumerated() {
+                let count = hours.reduce(0) { span.contains($1.key) ? $0 + $1.value : $0 }
+                // A time zone change can move the clock behind an existing entry.
                 grid.append(
                     Cell(
-                        day: date(back), slot: slot,
-                        words: hours.reduce(0) { span.contains($1.key) ? $0 + $1.value : $0 },
-                        isLater: back == 0 && span.lowerBound > hour))
+                        day: date(back), slot: slot, words: count,
+                        isLater: count == 0 && back == 0 && span.lowerBound > hour))
             }
         }
         let ranked = grid.map(\.words).filter { $0 > 0 }.sorted()

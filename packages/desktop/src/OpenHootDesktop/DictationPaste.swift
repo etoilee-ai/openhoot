@@ -33,19 +33,19 @@ enum DictationPaste {
 
     /// A browser can dispatch paste to page scripts when no editor has focus.
     /// Native and Electron apps can instead own editors invisible to Accessibility.
-    static func destination(_ check: PasteVerification, sensitive: Bool) async -> Destination {
+    static func destination(_ check: PasteVerification, sensitive: Bool) async -> (Destination, NSRunningApplication?) {
         for _ in 0..<2 {
-            guard let app = NSWorkspace.shared.frontmostApplication else { return .manualCopy }
+            guard let app = NSWorkspace.shared.frontmostApplication else { break }
             let pid = app.processIdentifier
             let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
             let browser = handlesWebLinks(bundle?.object(forInfoDictionaryKey: "CFBundleURLTypes"))
             let result = await check.inspect(pid, browser: browser, sensitive: sensitive)
             // A switch during the lookup needs a fresh decision for the new app.
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
-            if result == .editor && IsSecureEventInputEnabled() { return .privatePaste }
-            return result
+            if result == .editor && IsSecureEventInputEnabled() { return (.privatePaste, nil) }
+            return (result, result == .editor && !sensitive ? app : nil)
         }
-        return .manualCopy
+        return (.manualCopy, nil)
     }
 
     static func handlesWebLinks(_ types: Any?) -> Bool {
@@ -69,14 +69,17 @@ enum DictationPaste {
     static func send(
         _ text: String, board: NSPasteboard, sensitive: Bool, review: PasteVerification? = nil,
         beforePost: @MainActor () -> Void = {}
-    ) async -> TextInsertion.Outcome {
+    ) async -> (outcome: TextInsertion.Outcome, bundleID: String?) {
         let check = review ?? PasteVerification()
         let change = PasteChange()
         defer { change.stop() }
-        return await send(
+        var editor: NSRunningApplication?
+        var bundleID: String?
+        let outcome = await send(
             text, board: board, sensitive: sensitive,
             current: {
-                let result = await destination(check, sensitive: sensitive)
+                let (result, app) = await destination(check, sensitive: sensitive)
+                editor = app
                 if result == .editor, !sensitive, let pid = await review?.needsChangeSignal(for: text) {
                     change.start(pid)
                 }
@@ -84,7 +87,14 @@ enum DictationPaste {
             },
             post: PasteShortcut.send, confirmed: { await check.confirmed(text, valueChanged: change.received) },
             confirmForReview: review != nil,
-            beforePost: beforePost)
+            beforePost: {
+                beforePost()
+                // Focus can change during review setup or as soon as the shortcut is posted.
+                if let editor, PasteVerification.frontmost(editor.processIdentifier) {
+                    bundleID = editor.bundleIdentifier
+                }
+            })
+        return (outcome, outcome == .pasteSent(concealed: false) ? bundleID : nil)
     }
 
     /// Observe only the paste chord and its existing delivery wait. No field value

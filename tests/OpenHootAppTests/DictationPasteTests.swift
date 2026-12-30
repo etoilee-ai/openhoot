@@ -129,6 +129,7 @@ struct DictationPasteTests {
         second.setString("two", forType: .string)
         #expect(board.writeObjects([first, second]))
         var foreground: pid_t = 11
+        var target: pid_t?
         var delays: [Duration] = []
         var recipients: [pid_t] = []
         var postedCopy: Int?
@@ -137,6 +138,7 @@ struct DictationPasteTests {
             current: { foreground == 22 ? .editor : .manualCopy },
             post: {
                 recipients.append(foreground)
+                foreground = 33
                 postedCopy = board.changeCount
                 #expect(delays == [.milliseconds(60)])
                 return true
@@ -147,11 +149,13 @@ struct DictationPasteTests {
                 return accepted
             },
             wait: { delay in
-                foreground = 22
+                if delays.isEmpty { foreground = 22 }
                 delays.append(delay)
                 #expect(board.types?.contains(TextPasteboard.concealedType) == true)
                 #expect(board.types?.contains(TextPasteboard.transientType) == true)
-            })
+            }, beforePost: { target = foreground })
+        #expect(target == 22)
+        #expect(foreground == 33)
         #expect(delays == [.milliseconds(60), .milliseconds(60)])
         #expect(recipients == [22])
         #expect(result == .pasteSent(concealed: false))

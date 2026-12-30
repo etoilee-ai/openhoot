@@ -35,7 +35,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private(set) lazy var openHootInputHistory = loadOpenHootInputHistory()
     /// The counts behind Insights, kept beside them.
     private(set) lazy var openHootInsights = loadOpenHootInsights()
-    /// Drops dictations past 30 days while OpenHoot runs.
+    /// Expires old dictations and Insights app identifiers while OpenHoot runs.
     var openHootInputExpiry: Task<Void, Never>?
     private var dictationBar: DictationBarController?
     /// Whether a capture is on, spoken task or dictation; only a spoken task reaches the island.

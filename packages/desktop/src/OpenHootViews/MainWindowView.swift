@@ -138,7 +138,7 @@ package struct MainWindowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // Home and Settings already refresh their permission controls on activation.
-            if state.selection == .records || state.selection == .tasks {
+            if state.selection != .home && state.selection != .settings {
                 permissions.refresh(checkForReopen: false)
             }
         }

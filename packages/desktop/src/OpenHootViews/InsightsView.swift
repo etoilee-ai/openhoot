@@ -108,7 +108,8 @@ struct InsightsView: View {
         return text
     }
 
-    static func time(_ seconds: Double) -> [(String, String)] {
+    static func time(_ seconds: TimeInterval?) -> [(String, String)] {
+        guard let seconds else { return [("–", "")] }
         if seconds > 0, seconds < 60 { return [("<1", L10n.text("分钟", "min"))] }
         return HomeStats.saved(Int((seconds / 60).rounded()))
     }
@@ -247,12 +248,11 @@ struct InsightsShareBar: View {
     static let inks = [
         MainTheme.text, MainTheme.muted, InsightsGrid.inks[2], MainTheme.strongLine, MainTheme.line,
     ]
-    private static let gap: CGFloat = 3
     private static let least: CGFloat = 8
 
     var body: some View {
         GeometryReader { geometry in
-            HStack(spacing: Self.gap) {
+            HStack(spacing: Self.gap(shares.count, in: geometry.size.width)) {
                 ForEach(Array(Self.widths(shares, in: geometry.size.width).enumerated()), id: \.offset) {
                     place, width in
                     RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Self.inks[place]).frame(width: width)
@@ -262,12 +262,24 @@ struct InsightsShareBar: View {
         .frame(height: 28).accessibilityHidden(true)
     }
 
-    /// Each part by its share, a small one still visible; the first gives up what that takes.
+    /// Even when compressed, a gap takes no more room than a part.
+    private static func gap(_ count: Int, in width: CGFloat) -> CGFloat {
+        min(3, max(0, width) / CGFloat(max(1, 2 * count - 1)))
+    }
+
+    /// Reserve space for the smallest parts first, then split the remaining width proportionally.
     static func widths(_ shares: [Double], in width: CGFloat) -> [CGFloat] {
         guard !shares.isEmpty else { return [] }
-        let room = max(0, width - gap * CGFloat(shares.count - 1))
-        var widths = shares.map { max(least, room * CGFloat($0)) }
-        widths[0] = max(least, widths[0] - (widths.reduce(0, +) - room))
+        var room = max(0, width - gap(shares.count, in: width) * CGFloat(shares.count - 1))
+        let minimum = min(least, room / CGFloat(shares.count))
+        var widths = Array(repeating: minimum, count: shares.count)
+        var remaining = shares.reduce(0, +)
+        for index in shares.indices.sorted(by: { shares[$0] < shares[$1] }) {
+            guard remaining > 0 else { break }
+            widths[index] = max(minimum, room * CGFloat(shares[index] / remaining))
+            room -= widths[index]
+            remaining -= shares[index]
+        }
         return widths
     }
 }

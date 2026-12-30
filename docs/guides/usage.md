@@ -90,7 +90,9 @@ Home keeps your cumulative word count and estimated time saved on this Mac.
 
 **Insights** shows your speaking pace, dictations, speaking time and estimated time saved over the last 7 or 30 days. Below, each column is a day and darker squares mark times when you said more. **Where your words went** shows the share of words each app received in the last 30 days. With more than five apps, it shows the top four and combines the rest.
 
-Insights counts dictations only, not Voice Assistant requests or private dictation. The numbers stay on this Mac. On first use, it counts the dictations still in **History**. Their speaking time and app were not recorded, so they only add to the dictation count and the daily squares.
+Insights counts new dictations and excludes private dictation and Voice Assistant requests. The numbers stay on this Mac.
+
+On first use, Insights counts the text entries still in **History**. Older entries can include text inserted by Voice Assistant because History didn't record the source. These entries add to the count and daily squares. They have no recorded speaking time or app, so they don't affect pace, speaking time, time saved or app shares.
 
 ### Optional usage sharing
 
@@ -213,7 +215,7 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 | Path | Contents |
 | --- | --- |
 | `openhoot-input/history.json` | Recent dictation text, subject to a 30-day retention period. |
-| `openhoot-input/insights.json` | Daily dictation counts for Insights: words, speaking time, hours and app identifiers. It contains no text. App identifiers are removed after 30 days. |
+| `openhoot-input/insights.json` | Insights keeps daily word counts, speaking time and hourly counts without text. It removes app identifiers outside the last 30 calendar days at launch, hourly while running and when recording a dictation. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |
 | `context/captures/` | Voice Assistant source transcripts for follow-ups. Earlier versions may also have left dictation files here. |
 | `tasks/` | Task workspaces and results, including older versions. |

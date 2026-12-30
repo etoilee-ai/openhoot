@@ -66,15 +66,43 @@ struct OpenHootInsightsTests {
         #expect(insights.days["2026-12-30"]?.apps == ["a": 2])
     }
 
+    @Test func appIdentifiersExpireOnLoadAndWhileIdleWithoutChangingTotals() throws {
+        let old = OpenHootInsights.Day(
+            dictations: 1, words: 2, timedWords: 2, seconds: 3, hours: [9: 2], apps: ["a": 2])
+        var totals = old
+        totals.apps = [:]
+        var writes: [Data] = []
+        let insights = OpenHootInsights(
+            days: ["2026-11-30": old, "2026-12-01": old], calendar: calendar, now: date(30)
+        ) { writes.append($0) }
+        #expect(try OpenHootInsights.decode(#require(writes.last)) == ["2026-11-30": totals, "2026-12-01": old])
+        insights.expireApps(at: date(30, 23))
+        #expect(writes.count == 1)
+        insights.expireApps(at: date(31, 0))
+        #expect(try OpenHootInsights.decode(#require(writes.last)) == ["2026-11-30": totals, "2026-12-01": totals])
+    }
+
+    @Test func firstUseWithEmptyHistoryStillCompletesTheImport() throws {
+        var saved = Data()
+        _ = OpenHootInsights(history: []) { saved = $0 }
+        #expect(try OpenHootInsights.decode(saved).isEmpty)
+    }
+
     @Test func historyAddsCountsWithoutInventingTimeOrApps() {
         let item = OpenHootInputHistory.Item(
             id: "x", text: "Hello world", at: date(29).timeIntervalSince1970 * 1000)
-        let week = OpenHootInsights(history: [item], calendar: calendar)
-            .overview(.week, columns: 3, now: date(30))
+        let insights = OpenHootInsights(history: [item], calendar: calendar)
+        let week = insights.overview(.week, columns: 3, now: date(30))
         #expect(week.dictations == 1)
         #expect(week.partlyTimed)
+        #expect(week.seconds == nil)
         #expect(week.pace == nil)
         #expect(week.savedMinutes == nil)
         #expect(week.apps.isEmpty)
+
+        insights.record("Hello", spoken: 3, app: nil, at: date(30, 12))
+        let mixed = insights.overview(.week, columns: 3, now: date(30, 11))
+        #expect(mixed.seconds == 3)
+        #expect(mixed.grid.allSatisfy { !$0.isLater || $0.words == 0 })
     }
 }

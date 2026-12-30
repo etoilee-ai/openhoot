@@ -146,6 +146,18 @@ struct HomeOverviewTests {
         #expect(HomeStats.saved(125).map(\.0) == ["2", "5"])
     }
 
+    @Test func smallAppSharesKeepTheLargerSharesInProportion() {
+        let shares = [0.500, 0.490, 0.004, 0.003, 0.003]
+        let widths = InsightsShareBar.widths(shares, in: 712)
+        #expect(widths[0] > widths[1])
+        #expect(abs(widths[0] / widths[1] - 50.0 / 49.0) < 0.001)
+        #expect(widths.suffix(3) == [8, 8, 8])
+        #expect(abs(widths.reduce(0, +) - 700) < 0.001)
+
+        let narrow = InsightsShareBar.widths(shares, in: 32)
+        #expect(narrow.allSatisfy { abs($0 - 4) < 0.001 })
+    }
+
     @Test func theLineUnderTheTitleLeavesOutWhatIsStillZero() {
         #expect(HomeSummary.text(openHootTasks: 0, savedMinutes: 0).isEmpty)
         #expect(
