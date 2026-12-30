@@ -326,6 +326,96 @@ struct ParallelReviewTests {
         #expect(result.edits.map(\.replacement) == names + ["Velorr", "导出"])
     }
 
+    @Test(arguments: ["unchanged", "corrected", "audio"])
+    func onlyMentionedWindowNamesAreLearnedWithoutAnotherRequest(_ route: String) async throws {
+        let log = Recorder()
+        let body = ["Mera and BlueDock", "OtherName"]
+        let context = TemporaryDictionary(
+            enabled: { true }, extractDuringRecording: false, read: { .init(window: body, permitted: { true }) })
+        let review = log.start(context: context)
+        let final = "Mera，看看 BlueDock。"
+        let draft = route == "unchanged" ? final : "米拉，看看 BlueDock。"
+        let reply =
+            route == "corrected"
+            ? #"{"edits":[["米拉","Mera"]],"candidates":["Mera","BlueDock","OtherName"],"review":0}"#
+            : #"{"edits":[],"candidates":["Mera","BlueDock","OtherName"],"review":0}"#
+        let decision = try AstraWordReviewExchange.corrections(reply, draft: draft, context: body, spellings: [])
+        log.quick = route == "audio"
+        log.selected = decision.terms
+        log.suggestions = decision.edits
+        log.makeResult = { _ in .init(edits: [.init(original: "米拉", replacement: "Mera")]) }
+        let dictionary = ProofreadingDictionary()
+        let learning = DictionaryLearning { _, _, _ in
+            Issue.record("A mentioned window name needs no further classification")
+            return nil
+        }
+        review.append(Data([1, 2]), id: "test")
+        await context.work?.value
+        review.seal(id: "test")
+        await context.verification?.value
+        review.stageDraft(draft, id: "test")
+        let result = await review.finish(
+            id: "test", text: draft, risk: .init(score: 0.01, suspects: []), transcript: nil,
+            dictionary: dictionary, learning: learning)
+        #expect(result.releasedByLuna == (route == "unchanged"))
+        #expect(result.edits.map(\.replacement) == (route == "unchanged" ? [] : ["Mera"]))
+        #expect(dictionary.entries.isEmpty)
+        learning.keep(final, in: dictionary)
+        await learning.work?.value
+        #expect(dictionary.entries.map(\.term) == ["Mera", "BlueDock"])
+        #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
+        learning.undo(in: dictionary)
+        #expect(dictionary.entries.isEmpty)
+    }
+
+    @Test func aForegroundChangeDoesNotDiscardTheRecordingOrCancelEitherReviewer() async throws {
+        let log = Recorder()
+        let body = ["Mivo Nerr and Talo Zenn"]
+        var reads = 0
+        let context = TemporaryDictionary(
+            enabled: { true }, trace: log.trace, extractDuringRecording: false, verifyEditor: { log.current },
+            read: {
+                reads += 1
+                log.current = false
+                return .init(window: body, permitted: { log.enabled })
+            })
+        let review = log.start(context: context)
+        review.append(Data([1, 2]), id: "test")
+        await context.work?.value
+        let dictionary = ProofreadingDictionary()
+        try dictionary.save(.init(term: "Example", enabled: true))
+        var delivered = [[String]]()
+        review.seal(id: "test", dictionary: dictionary, includeSaved: true) { delivered.append($0 + $1) }
+        await context.verification?.value
+        #expect(delivered == [[]])
+        #expect(await context.verifiedLines() == body)
+        log.current = true
+        log.waitLuna = { log.current = false }
+        log.suggestions = [.init(original: "米沃宁", replacement: "Mivo Nerr")]
+        log.selected = ["Mivo Nerr"]
+        let text = "米沃宁发了新消息。"
+        review.stageDraft(text, id: "test")
+        let result = await review.finish(
+            id: "test", text: text, risk: .init(score: 0.01, suspects: []), transcript: nil, dictionary: dictionary)
+        #expect(reads == 1 && log.checks == [body] && log.calls == [text])
+        #expect(result.edits.map(\.replacement) == ["Mivo Nerr"])
+        #expect(context.lines().isEmpty)
+    }
+
+    @Test func capturedWindowCannotOutliveCancellationOrAccess() async {
+        let log = Recorder()
+        let context = TemporaryDictionary(
+            enabled: { true }, read: { .init(window: ["Example"], permitted: { log.enabled }) })
+        await context.work?.value
+        context.seal()
+        #expect(context.lines() == ["Example"])
+        log.enabled = false
+        #expect(context.lines().isEmpty && context.candidates == nil)
+        context.cancel()
+        log.enabled = true
+        #expect(await context.verifiedLines().isEmpty)
+    }
+
     @Test func verifiedSpellingsWinConflictsWhileOtherTextFixesComplementAudio() async throws {
         let log = Recorder()
         let dictionary = ProofreadingDictionary()
@@ -358,7 +448,7 @@ struct ParallelReviewTests {
         }
         let learning = DictionaryLearning(classify: { draft, _, kept in
             #expect(draft == "Open BlueDeck for IvyBridge and then close it.")
-            #expect(kept == ["BlueDeck", "IvyBridge", "close"])
+            #expect(kept == ["BlueDeck", "close"])
             return ["IvyBridge"]
         })
         review.append(Data([1, 2]), id: "test")

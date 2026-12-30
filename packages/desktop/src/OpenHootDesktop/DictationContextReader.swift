@@ -21,21 +21,18 @@ package enum DictationContextReader {
         let origin: CaptureOrigin
         let layout: Layout
 
-        @MainActor package func frontmost() -> Bool {
-            guard DictationContextReader.active(layout.pid) else { return false }
-            guard layout.windowID != nil else { return true }
-            return AppPreferences.mayReadFrontWindow() && WindowPictures.allowed
-                && currentWindow(for: layout.pid, unknownFocus: layout.unknownFocus) == layout
-        }
+        @MainActor func columnActive() -> Bool { DictationContextReader.active(layout.pid) }
 
-        /// The caller starts this check at release, while ASR is finishing. Never wait
-        /// for a window to become available again or redirect to another editor.
-        @MainActor package func isCurrent() async -> Bool {
-            if layout.windowID != nil {
-                return await probeWindow(origin, unknownFocus: layout.unknownFocus).failure(for: layout) == nil
-            }
-            return await DictationContextReader.probe(origin).failure(for: layout) == nil
+        @MainActor func verifyColumn() async -> Bool {
+            await DictationContextReader.probe(origin).failure(for: layout) == nil
         }
+    }
+
+    // A captured image belongs to this recording. Changes to the foreground
+    // cannot change its contents, but access can still be revoked.
+    @MainActor static func windowAccessAllowed() -> Bool {
+        AppPreferences.mayReadFrontWindow() && WindowPictures.allowed && AXIsProcessTrusted()
+            && !IsSecureEventInputEnabled()
     }
 
     // Keep only an immutable reference for equality checks. Never perform AX queries
@@ -117,7 +114,7 @@ package enum DictationContextReader {
         case cancelled, inactive, secureInput, focusUnverified, windowChanged, geometryChanged, axUnavailable,
             unsafeRegion
         case partial, noLines, captureFailed, recognitionFailed, permissionDenied
-        case systemAlert, windowUnavailable
+        case windowUnavailable
 
         var canRetry: Bool { self == .geometryChanged || self == .axUnavailable }
     }
@@ -158,9 +155,7 @@ package enum DictationContextReader {
                 return nil
             }
             let result = await readWindow(
-                origin: origin, original: layout, frame: frame, trace: trace,
-                measure: { await probeWindow(origin, unknownFocus: windowOnly) },
-                retry: { try await Task.sleep(for: .milliseconds(120)) },
+                target: Target(origin: origin, layout: layout), frame: frame, trace: trace,
                 capture: { try await recognize($0, frame: frame, timing: trace?.timing) })
             switch result {
             case .success(let snapshot): return snapshot
@@ -180,35 +175,8 @@ package enum DictationContextReader {
             recognize: { try await recognize($0) })
     }
 
-    /// A system dialog can take keyboard focus during local OCR. It is never a capture target.
-    /// A different application, even one with a similar name, ends the read.
-    static func windowActivityFailure(
-        pid: pid_t, frontPID: pid_t?, bundleID: @autoclosure () -> String?, executable: @autoclosure () -> String?
-    ) -> Failure? {
-        if frontPID == pid { return nil }
-        if bundleID() == "com.apple.UserNotificationCenter",
-            executable()
-                == "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter"
-        {
-            return .systemAlert
-        }
-        return .inactive
-    }
-
-    @MainActor private static func windowActivityFailure(_ pid: pid_t) -> Failure? {
-        guard !Task.isCancelled else { return .cancelled }
-        guard !IsSecureEventInputEnabled() else { return .secureInput }
-        guard AXIsProcessTrusted() else { return .permissionDenied }
-        guard pid > 0, pid != getpid() else { return .inactive }
-        let front = NSWorkspace.shared.frontmostApplication
-        return windowActivityFailure(
-            pid: pid, frontPID: front?.processIdentifier, bundleID: front?.bundleIdentifier,
-            executable: front?.executableURL?.path)
-    }
-
     @MainActor private static func probeWindow(_ origin: CaptureOrigin, unknownFocus: Bool) async -> Probe {
         guard let pid = origin.pid else { return .rejected(.inactive) }
-        if let failure = windowActivityFailure(pid) { return .rejected(failure) }
         let field = await origin.field.value
         guard field.pid == pid else { return .rejected(.focusUnverified) }
         if unknownFocus {
@@ -221,78 +189,39 @@ package enum DictationContextReader {
             }
         }
         guard AppPreferences.mayReadFrontWindow(), WindowPictures.allowed else { return .rejected(.permissionDenied) }
-        if let failure = windowActivityFailure(pid) { return .rejected(failure) }
+        guard active(pid) else { return .rejected(.inactive) }
         guard let layout = currentWindow(for: pid, unknownFocus: unknownFocus) else {
             return .rejected(.windowUnavailable)
         }
         return .found(layout)
     }
 
-    /// A single missing AX reply after OCR used to discard the entire recording's context.
-    /// Never reuse an unverified frame. Retry only while speaking, in the same window and editor.
+    /// ScreenCaptureKit verifies the pinned target immediately before taking the
+    /// image. Vision can finish processing that image after focus moves or speech ends.
     @MainActor static func readWindow(
-        origin: CaptureOrigin, original: Layout, frame: WindowFrame?, trace: ContextTrace?,
-        measure: () async -> Probe, retry: () async throws -> Void, capture: (Target) async throws -> [String]?
+        target: Target, frame: WindowFrame?, trace: ContextTrace?,
+        capture: (Target) async throws -> [String]?
     ) async -> Result<Snapshot, Failure> {
-        var recoveringAlert = false
-        for attempt in 1...2 {
-            var stage = "before"
-            do {
-                if attempt > 1 { try await retry() }
-                guard !Task.isCancelled, frame?.sealed != true else { throw Failure.cancelled }
-                trace?.entry.windowAttempts = attempt
-                var probe = await measure()
-                // Only the OS alert may delay a retry (at most 20 × 120 ms during speech).
-                // These probes check ownership only until the original app is frontmost again.
-                if recoveringAlert {
-                    stage = "resume"
-                    for _ in 1..<20 {
-                        // AX and the window list can lag the foreground transition by one tick.
-                        guard case .rejected(let reason) = probe,
-                            reason == .systemAlert || reason == .windowUnavailable || reason == .axUnavailable
-                        else { break }
-                        try await retry()
-                        guard !Task.isCancelled, frame?.sealed != true else { throw Failure.cancelled }
-                        probe = await measure()
-                    }
-                }
-                let layout: Layout
-                switch probe {
-                case .found(let current): layout = current
-                case .rejected(let failure): throw failure
-                }
-                guard original.windowID != nil, original.sameWindow(as: layout) else { throw Failure.windowChanged }
-                guard !Task.isCancelled, frame?.sealed != true else { throw Failure.cancelled }
-                let target = Target(origin: origin, layout: layout)
-                stage = "capture"
-                let lines = try await capture(target) ?? []
-                trace?.entry.recognizedLines = lines.count
-                stage = "after"
-                guard !Task.isCancelled else { throw Failure.cancelled }
-                if let failure = await measure().failure(for: layout) { throw failure }
-                guard !Task.isCancelled else { throw Failure.cancelled }
-                guard !lines.isEmpty else { throw Failure.noLines }
-                trace?.entry.scanEnd = Source.windowOCR.rawValue
-                return .success(Snapshot(lines: lines, source: .windowOCR, target: target))
-            } catch {
-                let failure: Failure =
-                    (Task.isCancelled || error is CancellationError)
-                    ? .cancelled : (error as? Failure ?? .captureFailed)
-                let reason = stage + "." + failure.rawValue
-                trace?.update {
-                    $0.scanEnd = failure.rawValue
-                    $0.windowFailure = reason
-                }
-                InputDiagnostics.record("context", "windowAttempt=\(attempt) failed=\(reason)")
-                guard attempt == 1, !Task.isCancelled, frame?.sealed != true,
-                    failure.canRetry || failure == .noLines || failure == .captureFailed
-                        || failure == .recognitionFailed || failure == .systemAlert || failure == .windowUnavailable
-                else { return .failure(failure) }
-                recoveringAlert = failure == .systemAlert
-                frame?.captured = false
+        do {
+            guard !Task.isCancelled, frame?.sealed != true else { throw Failure.cancelled }
+            trace?.entry.windowAttempts = 1
+            let lines = try await capture(target) ?? []
+            try Task.checkCancellation()
+            trace?.entry.recognizedLines = lines.count
+            guard !lines.isEmpty else { throw Failure.noLines }
+            trace?.entry.scanEnd = Source.windowOCR.rawValue
+            return .success(Snapshot(lines: lines, source: .windowOCR, target: target))
+        } catch {
+            let failure: Failure =
+                (Task.isCancelled || error is CancellationError)
+                ? .cancelled : (error as? Failure ?? .captureFailed)
+            trace?.update {
+                $0.scanEnd = failure.rawValue
+                $0.windowFailure = "capture." + failure.rawValue
             }
+            InputDiagnostics.record("context", "windowCapture failed=\(failure.rawValue)")
+            return .failure(failure)
         }
-        return .failure(.cancelled)
     }
 
     /// A renderer may resize its composer or time out on a frame query while AX

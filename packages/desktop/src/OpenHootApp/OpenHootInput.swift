@@ -349,12 +349,14 @@ extension AppController {
                 guard let self, self.astraCaptureID == id, self.dictation.id == id, !Task.isCancelled else {
                     return .init(failure: .unavailable)
                 }
+                // The controller validated the paste. It checks the exact draft again
+                // before editing. The intervening model turns need no live editor.
                 return await self.astraReview.finish(
                     id: id, text: text, risk: final.reviewRisk,
                     transcript: sensitive ? final.text : final.reviewTranscript,
                     dictionary: privateDelivery ? nil : self.proofreadingDictionary, learning: learning,
                     permitted: { [weak self] in
-                        self?.model.codexConnected == true && (editor.reviewOwnDraft?() ?? true)
+                        self?.model.codexConnected == true
                     })
             },
             cancelAstra: { [weak self] in

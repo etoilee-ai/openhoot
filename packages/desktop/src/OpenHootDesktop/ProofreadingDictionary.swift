@@ -213,7 +213,7 @@ package final class ProofreadingDictionary {
         matches(raw: raw, draft: draft).spellings
     }
 
-    private nonisolated static func normalized(_ spelling: String) -> String {
+    nonisolated static func normalized(_ spelling: String) -> String {
         spelling.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: nil)
             .filter { $0.isLetter || $0.isNumber }
     }

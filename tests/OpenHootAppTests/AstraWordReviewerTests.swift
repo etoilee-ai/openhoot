@@ -701,7 +701,7 @@ struct LunaWordReviewerTests {
         #expect(body["SPELLINGS"] as? [String] == spellings)
     }
 
-    @Test func proofreaderDecidesInOneTextTurnWithOnlyPairsAndAReviewFlag() throws {
+    @Test func proofreaderReturnsNamesAndCorrectionsInOneTurn() throws {
         let cli = Replies()
         let context = ["Mera owns this task."]
         let spellings = ["BlueDock", "Unrelated"]
@@ -712,8 +712,12 @@ struct LunaWordReviewerTests {
         let thread = try #require(cli.sent.last?["params"] as? Frame)
         let prompt = try #require(thread["baseInstructions"] as? String)
         #expect(thread["input"] == nil && !prompt.contains("BlueDock"))
-        #expect(prompt.contains("edits") && prompt.contains("review"))
-        cli.frames += [cli.message(#"{"edits":[["Mira","Mera"],["Blue Doc","BlueDock"]],"review":1}"#), cli.completed]
+        #expect(prompt.contains("edits") && prompt.contains("review") && prompt.contains("candidates"))
+        cli.frames += [
+            cli.message(
+                #"{"edits":[["Mira","Mera"],["Blue Doc","BlueDock"]],"candidates":["Mera","BlueDock"],"review":1}"#),
+            cli.completed,
+        ]
         let answer = try exchange.decide(raw: raw, draft: draft, context: context, spellings: spellings)
         #expect(answer.review && answer.terms == ["Mera", "BlueDock"])
         #expect(
@@ -736,9 +740,10 @@ struct LunaWordReviewerTests {
         let schema = try #require(params["outputSchema"] as? Frame)
         #expect(schema["type"] as? String == "object")
         #expect(schema["additionalProperties"] as? Bool == false)
-        #expect(schema["required"] as? [String] == ["edits", "review"])
+        #expect(schema["required"] as? [String] == ["edits", "candidates", "review"])
         let properties = try #require(schema["properties"] as? [String: Frame])
-        #expect(Set(properties.keys) == ["edits", "review"])
+        #expect(Set(properties.keys) == ["edits", "candidates", "review"])
+        #expect(properties["candidates"]?["type"] as? String == "array")
         #expect(properties["review"]?["type"] as? String == "integer")
         #expect(properties["review"]?["enum"] as? [Int] == [0, 1])
         #expect(properties["edits"]?["type"] as? String == "array")
@@ -746,6 +751,19 @@ struct LunaWordReviewerTests {
         #expect(pair["type"] as? String == "array")
         #expect(pair["minItems"] as? Int == 2 && pair["maxItems"] as? Int == 2)
         #expect(pair["items"] as? [String: String] == ["type": "string"])
+    }
+
+    @Test func unchangedMentionsCanBeReturnedAlongsideEditsInEitherOrder() throws {
+        let lines = [#"@Mera and Team [A] at "Nook"."#]
+        for reply in [
+            #"{"candidates":["Mera","Team [A]","\"Nook\"","Absent"],"review":0,"edits":[["nite","night"]]}"#,
+            #"{"review":0,"edits":[["nite","night"]],"candidates":["Mera","Team [A]","\"Nook\"","Absent"]}"#,
+        ] {
+            let result = try AstraWordReviewExchange.corrections(
+                reply, draft: "Mera and Team [A] at \"Nook\" last nite.", context: lines, spellings: [])
+            #expect(!result.review && result.terms == ["Mera", "Team [A]", "\"Nook\""])
+            #expect(result.edits.map(\.replacement) == ["night"])
+        }
     }
 
     @Test func proofreaderUsesDraftOrderAndOnlyGroundedReplacementsForHints() throws {
@@ -776,6 +794,8 @@ struct LunaWordReviewerTests {
     @Test func malformedProofreaderRepliesCannotReleaseOrSupplyHints() {
         for reply in [
             #"{"review":0,"candidates":[]}"#, #"{"edits":[]}"#, #"{"review":0}"#,
+            #"{"candidates":[],"edits":[],"candidates":[],"review":0}"#,
+            #"{"edits":[],"candidates":[7],"review":0}"#,
             #"{"edits":[],"review":0,"extra":[]}"#, #"{"edits":[],"review":false}"#,
             #"{"edits":[],"review":2}"#, #"{"edits":[],"review":"0"}"#,
             #"{"edits":[],"review":0.0}"#, #"{"review":1,"edits":[],"review":0}"#,

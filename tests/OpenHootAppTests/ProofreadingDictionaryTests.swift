@@ -176,7 +176,7 @@ struct ProofreadingDictionaryTests {
         #expect(dictionary.matches(raw: request, draft: request).hasManual)
     }
 
-    @Test func oneUtteranceCanUseAllThreeSourcesAndOnlyLearnConfirmedPrivateNames() async throws {
+    @Test func oneUtteranceCanUseAllThreeSourcesAndLearnRetainedScreenNames() async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.save(.init(term: "星湾", alias: "青兰", enabled: true))
         try dictionary.learn(["Mashreq"])
@@ -185,16 +185,18 @@ struct ProofreadingDictionaryTests {
         #expect(hits.hasManual)
         #expect(hits.spellings == ["星湾", "Mashreq", "云舟", "Android"])
         #expect(hits.nearby == ["云舟", "Android"])
-        let learning = DictionaryLearning(classify: { _, hints, corrections in
-            #expect(hints == ["云舟", "Android"])
-            #expect(corrections.isEmpty)
-            return ["云舟"]
+        let learning = DictionaryLearning(classify: { _, _, _ in
+            Issue.record("Both names were already collected and retained.")
+            return nil
         })
         learning.stage(original: text, context: hits.nearby, hints: hits.nearby, edits: [])
         try dictionary.remove(try #require(dictionary.entries.first(where: { $0.term == "Mashreq" })).id)
         learning.keep((hits.spellings + ["OtherName"]).joined(separator: "、"), in: dictionary)
         await learning.work?.value
-        #expect(dictionary.entries.map(\.term) == ["云舟", "星湾"])
+        #expect(dictionary.entries.map(\.term) == ["云舟", "Android", "星湾"])
+        #expect(dictionary.entries.map(\.source) == [.automatic, .automatic, .manual])
+        learning.undo(in: dictionary)
+        #expect(dictionary.entries.map(\.term) == ["星湾"])
     }
 
     @Test func exactMatchesShareTheAudioBudgetAndCannotBeInventedFromAliasesOrSubstrings() throws {
@@ -209,7 +211,7 @@ struct ProofreadingDictionaryTests {
         #expect(hits.nearby == (1...18).map { "Project\($0)" })
     }
 
-    @Test func learningDoesNotIncludeCandidatesBeyondTheRequestLimit() throws {
+    @Test func audioRequestBudgetDoesNotCapLearningFromRetainedScreenNames() async throws {
         let dictionary = ProofreadingDictionary()
         for index in 1...7 {
             try dictionary.save(.init(term: "Spelling\(index)", alias: "item\(index)", enabled: true))
@@ -220,6 +222,15 @@ struct ProofreadingDictionaryTests {
         #expect(hits.spellings.count == 20)
         #expect(hits.nearby == Array(names.prefix(13)))
         #expect(hits.spellings == (1...7).map { "Spelling\($0)" } + hits.nearby)
+        let draft = names.joined(separator: "、")
+        let learning = DictionaryLearning { _, _, _ in
+            Issue.record("Retained names need no additional request.")
+            return nil
+        }
+        learning.stage(original: draft, context: names, hints: names, edits: [])
+        learning.keep(draft, in: dictionary)
+        await learning.work?.value
+        #expect(dictionary.entries.filter { $0.source == .automatic }.map(\.term) == names)
     }
 
     @Test func lunaNamesDoNotRequireATranscriptMatchOrDelayQuickRelease() throws {

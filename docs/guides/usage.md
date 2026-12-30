@@ -135,7 +135,7 @@ The **Checking** capsule closes immediately when Luna ends the check early, Astr
 
 OpenHoot applies corrections automatically by default. A green outline briefly marks the original words. If the editor cannot locate a word reliably, the strip shades that original word instead. After about half a second, OpenHoot applies the changes together. The new words briefly turn green and the strip shows each original word next to its replacement. Click **Undo** within five seconds to restore the inserted draft, including any polish. Scroll across a long strip to see all the changes.
 
-Typing, clicking elsewhere, scrolling outside the strip, switching apps or starting a new recording cancels a pending automatic change. The app checks the destination and draft again before editing. Continuing to type after a change closes the strip and its **Undo** button. OpenHoot never sends the message.
+Typing, clicking elsewhere, scrolling outside the strip or starting a new recording cancels a pending automatic change. An app or space activation alone does not cancel a check in progress. Switching apps closes a visible strip. The app checks the destination and draft again before editing. Continuing to type after a change closes the strip and its **Undo** button. OpenHoot never sends the message.
 
 When keyboard verification is required, OpenHoot skips post-insertion review if it can’t monitor input. In other editors, unavailable input monitoring leaves manual confirmation available. OpenHoot also asks for confirmation if you previously chose manual review or the editor cannot undo the change. Hover over a suggestion to emphasize its word. Click **×** to keep that word. Click **Replace** or press **Tab** when the button displays that key to apply the remaining suggestions together. Only a manual strip showing the Tab hint reserves that key.
 
@@ -169,9 +169,9 @@ By default, OpenHoot uses Accessibility to read the column above the verified in
 
 If the editor moves or Accessibility stops responding, OpenHoot can retry the default scan once during recording. It must verify the same field and window, and the new region must fit inside the original region.
 
-**Whole-window OCR trial.** Launching Preview with `-openhoot.windowOCR YES` and Luna proofreading enabled makes OpenHoot try local OCR first on the entire frontmost window. This can send the title, sidebars, previews of other chats and existing drafts to Luna. The text has a 64 KiB limit and no line limit. OpenHoot processes the image in memory and never saves or uploads it. In ordinary fields it can fall back to the default Accessibility scan.
+**Whole-window OCR trial.** Launching Preview with `-openhoot.windowOCR YES` and Luna proofreading enabled makes OpenHoot try local OCR first on the entire frontmost window. This can send the title, sidebars, previews of other chats and existing drafts to Luna. The text has a 64 KiB limit and no line limit. OpenHoot processes one image in memory and never saves or uploads it. If another app becomes active after capture, the original text can still go to Luna for that dictation. OpenHoot does not capture the new window. In ordinary fields it can fall back to the default Accessibility scan.
 
-If Accessibility cannot identify the field, the trial sends recognized text to Luna only after the paste command and destination checks. It requires Screen Recording access and the same front window. Only names selected from that window can accompany the audio check. Detected password fields, secure input and system audio remain excluded.
+If Accessibility cannot identify the field, the trial sends recognized text to Luna only after the paste command and destination checks. It requires Screen Recording access and confirmation of the original paste destination. Only names selected from that window can accompany the audio check. Detected password fields, secure input and system audio remain excluded.
 
 In ordinary fields, if Luna finishes while you are speaking, nearby names have first priority in the local recognizer. The local recognizer never waits for context extraction at release. Late results can still help Astra check the draft.
 
@@ -179,11 +179,9 @@ In ordinary fields, if Luna finishes while you are speaking, nearby names have f
 
 The supported Q4_K_M models are Qwen3-ASR 1.7B in Chinese, automatic and English modes, Qwen3-ASR 0.6B in English, Parakeet Unified English 0.6B and Whisper Small English. Whisper uses only saved entries. In Chinese and automatic modes, Qwen3-ASR 0.6B uses only verified nearby names.
 
-**Automatic additions in local Preview.** With visible context enabled in the usual proofreading flow, OpenHoot can ask Luna to identify names specific to you or your work. This runs in the background after a verified replacement by Luna or Astra, or when Astra finds no changes.
+**Automatic additions in local Preview.** With visible context enabled, OpenHoot automatically saves names it picked up on screen that also appear in the final dictation. This works for names you got right the first time and names corrected during proofreading. A name that appears only on screen stays out of the dictionary. These additions do not require a second AI request.
 
-The extra request can use credits. OpenHoot sends OpenAI **the full final dictation**, selected spellings from visible text that appear in the dictation and any new wording you accepted. It includes no audio, screenshot, surrounding lines or separate copy of the earlier draft. If there are no eligible spellings or replacements, OpenHoot skips the request.
-
-Luna looks for contacts, projects and internal names you’re likely to use again. This includes contributors and reviewers you mention in team updates, even when you are reporting someone else’s work. It is asked to skip public brands, platforms, common technical terms and ordinary word fixes. OpenHoot saves a name locally only if it appears intact in the final text and matches verified visible text or a new spelling in an applied correction. For example, in “We shipped KiteDeck on Google Play,” Luna can suggest your team’s product *KiteDeck* and skip the public platform *Google Play*.
+For other corrections, Luna can look for personal names, projects and internal terms in the background. This extra request can use credits. OpenHoot sends OpenAI **the full final dictation** and the remaining new wording you accepted. The request includes no audio, screenshot, surrounding lines or separate copy of the earlier draft.
 
 Typing or switching apps after a replacement closes the strip and lets learning finish. If you use the strip’s **Undo** within five seconds and OpenHoot restores the draft, it cancels pending learning or removes only new entries from that correction that you haven’t edited or reused. A failed check or copied revision adds nothing. If the background request fails, your text stays as written.
 

@@ -14,8 +14,9 @@ struct TemporaryDictionaryTests {
         let final = "Alex Sample 为 Flowww 和 Mera 做了 KiteDeck，跳过另一项修改。"
         let learning = DictionaryLearning { text, hints, corrections in
             #expect(text == final)
-            #expect(hints == ["Alex Sample", "Mera"])
+            #expect(hints.isEmpty)
             #expect(corrections == ["Flowww"])
+            #expect(dictionary.entries.map(\.term) == ["Alex Sample", "Mera"])
             return ["Flowww", "Kite", "Alex Sample", "Mera", "Bridge", "Flowww", "KiteDeck"]
         }
         learning.stage(
@@ -66,7 +67,10 @@ struct TemporaryDictionaryTests {
 
     @Test func learnsWholeRetainedNamesOnceIncludingPreviouslyCorrectAndRepeatedNames() async {
         let names = ["青岚", "Mira Chen", "Kite", "Fly", "Mera", "Pip"]
-        let learning = DictionaryLearning { _, _, _ in names }
+        let learning = DictionaryLearning { _, _, _ in
+            Issue.record("A collected name in the final text does not require classification.")
+            return nil
+        }
         let dictionary = ProofreadingDictionary()
         let text = "青岚负责，给 Mira Chen 看。KiteDeck、Flyer、MeraLab、Mera、Mera 和别的项目。"
         learning.stage(original: text, context: names, hints: names, edits: [])
@@ -76,6 +80,62 @@ struct TemporaryDictionaryTests {
         learning.keep("Kite、Fly 和 Pip", in: dictionary)
         #expect(dictionary.entries.map(\.term) == ["青岚", "Mira Chen", "Mera"])
         #expect(!AstraDictationReview.matchesWholeSpan("Mera", in: "Mera、Mera"))
+    }
+
+    @Test func directlyLearnsOnlyRetainedVisibleNamesAndRespectsExclusions() async throws {
+        let dictionary = ProofreadingDictionary()
+        let removed = ProofreadingDictionary.Entry(term: "BlueDesk", enabled: true)
+        try dictionary.save(removed)
+        try dictionary.remove(removed.id)
+        try dictionary.save(.init(term: "CloudPier", enabled: false))
+        let learning = DictionaryLearning { _, _, _ in
+            Issue.record("A retained correction already collected on screen needs no second decision.")
+            return nil
+        }
+        learning.stage(
+            original: "林晓、Mira Chen、BlueDesk、CloudPier、Other。",
+            context: ["@Lin Xiao 和 @Mira Chen", "BlueDesk、CloudPier、Unused"],
+            hints: ["Lin Xiao", "Mira Chen", "Lin Xiao", "BlueDesk", "CloudPier", "Other", "Unused"],
+            edits: [.init(original: "林晓", replacement: "Lin Xiao")])
+        learning.keep("Lin Xiao、Mira Chen、BlueDesk、CloudPier、Other。", in: dictionary)
+        await learning.work?.value
+        #expect(dictionary.entries.map(\.term) == ["Lin Xiao", "Mira Chen", "CloudPier"])
+        learning.undo(in: dictionary)
+        #expect(dictionary.entries.map(\.term) == ["CloudPier"])
+        #expect(dictionary.entries.first?.enabled == false)
+    }
+
+    @Test(arguments: ["undo", "failed", "completed"])
+    func directAndClassifiedNamesShareOneUndo(_ outcome: String) async {
+        let dictionary = ProofreadingDictionary()
+        let started = AsyncStream<Void>.makeStream()
+        let gate = AsyncStream<Void>.makeStream()
+        let learning = DictionaryLearning { _, hints, corrections in
+            #expect(hints.isEmpty && corrections == ["MIRA、Willow", "导出"])
+            started.continuation.yield()
+            for await _ in gate.stream { break }
+            return outcome == "failed" ? nil : ["Mira", "MIRA", "Willow"]
+        }
+        learning.stage(
+            original: "米拉、米拉和维洛倒出。",
+            context: ["@Mira"], hints: ["Mira"],
+            edits: [
+                .init(original: "米拉", replacement: "Mira"),
+                .init(original: "米拉和维洛", replacement: "MIRA、Willow"),
+                .init(original: "倒出", replacement: "导出"),
+            ])
+        learning.keep("Mira、MIRA、Willow导出。", in: dictionary) { started.continuation.finish() }
+        let pending = learning.work
+        for await _ in started.stream { break }
+        #expect(dictionary.entries.map(\.term) == ["Mira"])
+        if outcome == "undo" { learning.undo(in: dictionary) }
+        gate.continuation.finish()
+        await pending?.value
+        if outcome != "undo" {
+            #expect(dictionary.entries.map(\.term) == (outcome == "failed" ? ["Mira"] : ["Willow", "Mira"]))
+            learning.undo(in: dictionary)
+        }
+        #expect(dictionary.entries.isEmpty)
     }
 
     @Test(arguments: ["undo", "revoke", "disconnect", "continue"])
@@ -557,9 +617,9 @@ struct TemporaryDictionaryTests {
         let body = ["linwei 16:23", "Mera Dev 研发群请联系 @Helper，另有 KiteDeck 和 CloudPier。"]
         let names = ["linwei", "Mera Dev"]
         let draft = "请跟林伟说一下，Mera 的第一位开发群，KiteDeck 和 CloudPier。"
-        let learning = DictionaryLearning { _, hints, corrections in
-            #expect(hints == names && corrections == names)
-            return names + ["KiteDeck", "CloudPier"]
+        let learning = DictionaryLearning { _, _, _ in
+            Issue.record("Both adopted corrections came from collected names.")
+            return nil
         }
         let session = AstraDictationReview.Session(
             request: { _, text, hints in
@@ -596,7 +656,7 @@ struct TemporaryDictionaryTests {
         ]
         let draft = "看一下《Flow Mira Bridge》这三个项目的进展。"
         let learning = DictionaryLearning { _, hints, corrections in
-            #expect(hints == names && corrections == [names.joined(separator: "、")])
+            #expect(hints.isEmpty && corrections == [names.joined(separator: "、")])
             return names
         }
         let session = AstraDictationReview.Session(
@@ -634,9 +694,9 @@ struct TemporaryDictionaryTests {
         capture.seal()
         await capture.verification?.value
         let dictionary = ProofreadingDictionary()
-        let learning = DictionaryLearning { _, hints, corrections in
-            #expect(hints == names && corrections == names)
-            return names
+        let learning = DictionaryLearning { _, _, _ in
+            Issue.record("Both names already have screen evidence.")
+            return nil
         }
         #expect(capture.lines() == ["宋青岚", "请沈知远明天确认。"])
         var checked = false

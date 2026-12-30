@@ -360,23 +360,22 @@ package final class AstraDictationReview {
             let decision: LunaReviewDecision?
             if let prefixes {
                 trace?.entry.parallel = true
-                // Check again inside each task. Focus or permission can change
-                // between collecting the snapshot and scheduling either request.
-                let snapshot = lines
-                let stillCurrent: @MainActor () -> Bool = {
-                    snapshot.isEmpty || temporary == nil || temporary?.lines() == snapshot
-                }
+                // Both requests use the same recording. A focus notification
+                // during a model turn must not invalidate the response.
+                let usesSnapshot = temporary != nil && !lines.isEmpty
                 let responses = await runParallel(
                     allowAudioFallback: allowAudioFallback,
                     check: {
-                        guard enabled(), luna.active, stillCurrent() else { return nil }
+                        guard enabled(), luna.active, !usesSnapshot || temporary?.current == true else { return nil }
                         let result = await luna.request(raw, text, body, spellings)
                         guard !Task.isCancelled else { return nil }
                         trace?.entry.lunaMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
                         return result
                     },
                     listen: {
-                        guard enabled(), luna.active, stillCurrent() else { return Result(failure: .unavailable) }
+                        guard enabled(), luna.active, names.isEmpty || temporary?.current == true else {
+                            return Result(failure: .unavailable)
+                        }
                         let result = await prefixes.complete(
                             audio: audio, raw: raw, draft: text, session: session, trace: trace
                         ) { remainingRaw, remainingDraft in
@@ -393,7 +392,7 @@ package final class AstraDictationReview {
                         }
                         return result
                     })
-                guard let responses, enabled(), !Task.isCancelled, luna.active, !prefixes.cancelled, stillCurrent()
+                guard let responses, enabled(), !Task.isCancelled, luna.active, !prefixes.cancelled
                 else {
                     return .init(failure: .unavailable)
                 }
@@ -418,10 +417,6 @@ package final class AstraDictationReview {
                     let route = decision.review ? "refer" : "release"
                     InputDiagnostics.record("context", "jointResult=\(route) terms=\(decision.terms.count)")
                 }
-                if !decision.review && decision.terms.isEmpty && textual.edits.isEmpty {
-                    trace?.compare(raw: raw, draft: text)
-                    return .lunaRelease
-                }
                 released = !decision.review
                 selectedManual = (decision.terms + textual.edits.map(\.replacement)).filter { term in
                     manual.contains { $0.utf8.elementsEqual(term.utf8) }
@@ -440,7 +435,7 @@ package final class AstraDictationReview {
         }
         guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
         if let temporary {
-            lines = session.luna?.active == true ? temporary.lines() : []
+            if session.luna?.active != true || !temporary.current { lines = [] }
             trace?.entry.lunaSelected = nearby.filter { term in
                 lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
             }
@@ -450,12 +445,15 @@ package final class AstraDictationReview {
             }
             temporary.cancel()
         }
-        // Luna's terms guide this one review only, including public names and common terminology.
-        if released && textual.edits.isEmpty { return .lunaRelease }
+        // A correctly transcribed mention can be retained even without an edit or audio referral.
+        if released && textual.edits.isEmpty {
+            if dictionary != nil { learning?.stage(original: text, context: lines, hints: nearby, edits: []) }
+            return .lunaRelease
+        }
         // Recheck exclusions after the network wait, before sending hints.
         let matches: ProofreadingDictionary.Matches
         if let deferredWindow {
-            // Only Luna's selections that still belong to the same window can accompany the audio.
+            // Verify Luna's selections against the captured text, never the next window.
             // Drop the snapshot before waiting for Astra. These names never become learning evidence.
             lines = nearby.isEmpty ? [] : await deferredWindow.verifiedLines()
             guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
@@ -501,7 +499,8 @@ package final class AstraDictationReview {
         else { return result }
         // Hold evidence for this insertion. The editor starts the background text
         // check only if the original or a verified replacement was actually retained.
-        learning.stage(original: text, context: lines, hints: matches.nearby, edits: result.edits)
+        // The audio hint budget does not limit the names that can be learned.
+        learning.stage(original: text, context: lines, hints: nearby, edits: result.edits)
         InputDiagnostics.record(
             "review",
             "proposed=\(result.returnedCount ?? 0) valid=\(result.edits.count) anchored=\(result.edits.filter { $0.anchor != nil }.count)"

@@ -180,6 +180,9 @@ struct AstraWordReviewExchange {
         结合读音和语义核对每个名字、项目、产品、缩写、数字和否定，留意同音普通词、拼音姓名、跨语言音译和重复字母。\
         句子通顺也可能认错人或产品。证据充分时直接改成对应的准确写法，保留大小写和空格。不能仅因屏幕出现某词就套用它。\
         不改语气、标点和措辞，不补充信息。只输出 JSON，edits 为互不重叠的 [DRAFT 中唯一的原文片段,改正片段] 列表。\
+        candidates 单独列出口述涉及的、来自 CONTEXT 或 SPELLINGS 的人名、昵称、团队、项目、产品和专有术语，\
+        包括写对的、纠正的和仍需回听确认的。短称呼和单个名字也要列出，无需判断人物关系。逐个复制完整原名，保留大小写和空格，\
+        去掉 @ 和称谓。不列普通词、数量、整句或仅出现在屏幕上的无关名字。无候选时返回空数组。\
         仍有疑似错词、漏词、歧义或需听音确认的重要细节时 review 为 1，确定无误或文字已能全部纠正时为 0。无修改时 edits 为空数组。
         """
 
@@ -472,53 +475,86 @@ struct AstraWordReviewExchange {
         if role == .proofreader {
             return try Self.corrections(reply, draft: draft, context: context, spellings: spellings)
         }
-        let (review, names): (Bool, [String]) = try Self.decision(reply, key: "candidates")
+        let (review, names, _) = try Self.decision(reply, correcting: false)
         return LunaReviewDecision(
-            review: review, terms: Self.groundedNames(names, context: context, spellings: spellings))
+            review: review, terms: Self.groundedNames(names ?? [], context: context, spellings: spellings))
     }
 
     static func corrections(
         _ reply: String, draft: String, context: [String], spellings: [String]
     ) throws -> LunaReviewDecision {
-        let (review, pairs): (Bool, [[String]]) = try decision(reply, key: "edits")
+        let (review, names, pairs) = try decision(reply, correcting: true)
         guard pairs.allSatisfy({ $0.count == 2 }) else { throw Review.Failure.invalid }
         let proposals = try parse(reply, transcript: draft)
         let edits = AstraDictationReview.validated(proposals, in: draft).edits
-        let terms = groundedNames(edits.map(\.replacement), context: context, spellings: spellings)
+        // Older reviewers returned only edits. Current turns also name unchanged mentions.
+        let terms = groundedNames(names ?? edits.map(\.replacement), context: context, spellings: spellings)
         return .init(review: review || edits.count != pairs.count, terms: terms, edits: edits)
     }
 
-    /// Reject duplicate keys and ambiguous release tokens before parsing the only array.
-    private static func decision<Item: Decodable>(_ reply: String, key: String) throws -> (Bool, [Item]) {
+    /// Keep duplicate keys and ambiguous release tokens out of the routing decision.
+    private static func decision(_ reply: String, correcting: Bool) throws -> (Bool, [String]?, [[String]]) {
         guard reply.utf8.count <= replyLimit else { throw Review.Failure.invalid }
         let scanner = Scanner(string: reply)
         scanner.charactersToBeSkipped = CharacterSet(charactersIn: " \t\r\n")
         scanner.caseSensitive = true
         func take(_ token: String) -> Bool { scanner.scanString(token) != nil }
+
+        // Locate just this array, respecting escaped quotes and brackets inside names.
+        func array<T: Decodable>() throws -> [T] {
+            guard take(":"), take("[") else { throw Review.Failure.invalid }
+            let start = reply.index(before: scanner.currentIndex)
+            var depth = 1
+            var quoted = false
+            var escaped = false
+            for index in reply[scanner.currentIndex...].indices {
+                let c = reply[index]
+                if escaped {
+                    escaped = false
+                    continue
+                }
+                if quoted && c == "\\" {
+                    escaped = true
+                    continue
+                }
+                if c == "\"" {
+                    quoted.toggle()
+                    continue
+                }
+                if quoted { continue }
+                if c == "[" { depth += 1 }
+                if c != "]" { continue }
+                depth -= 1
+                if depth != 0 { continue }
+                guard reply[start..<index].last(where: { !$0.isWhitespace }) != ",",
+                    let result = try? JSONDecoder().decode([T].self, from: Data(reply[start...index].utf8))
+                else { throw Review.Failure.invalid }
+                scanner.currentIndex = reply.index(after: index)
+                return result
+            }
+            throw Review.Failure.invalid
+        }
+
         var review: Bool?
-        var terms: [Item]?
-        for separator in ["{", ","] {
-            guard take(separator) else { throw Review.Failure.invalid }
-            if take(#""review""#) {
-                guard review == nil, take(":"), let value = scanner.scanString("0") ?? scanner.scanString("1")
+        var names: [String]?
+        var edits: [[String]]?
+        guard take("{") else { throw Review.Failure.invalid }
+        repeat {
+            if review == nil, take(#""review""#) {
+                guard take(":"), let value = scanner.scanString("0") ?? scanner.scanString("1")
                 else { throw Review.Failure.invalid }
                 review = value == "1"
+            } else if names == nil, take(#""candidates""#) {
+                names = try array()
+            } else if correcting, edits == nil, take(#""edits""#) {
+                edits = try array()
             } else {
-                // Only one array can occur. Its final bracket follows every escaped
-                // quote or bracket in a term. Reject trailing commas explicitly.
-                guard terms == nil, take("\"\(key)\""), take(":"), take("["),
-                    let end = reply.lastIndex(of: "]"), scanner.currentIndex <= end,
-                    reply[..<end].last(where: { !$0.isWhitespace }) != ","
-                else { throw Review.Failure.invalid }
-                let start = reply.index(before: scanner.currentIndex)
-                guard let names = try? JSONDecoder().decode([Item].self, from: Data(reply[start...end].utf8))
-                else { throw Review.Failure.invalid }
-                terms = names
-                scanner.currentIndex = reply.index(after: end)
+                throw Review.Failure.invalid
             }
-        }
-        guard take("}"), scanner.isAtEnd, let review, let terms else { throw Review.Failure.invalid }
-        return (review, terms)
+        } while take(",")
+        guard take("}"), scanner.isAtEnd, let review, correcting ? edits != nil : names != nil
+        else { throw Review.Failure.invalid }
+        return (review, names, edits ?? [])
     }
 
     private static func groundedNames(_ names: [String], context: [String], spellings: [String]) -> [String] {
@@ -582,9 +618,10 @@ struct AstraWordReviewExchange {
                     "type": "object",
                     "properties": [
                         "edits": ["type": "array", "items": pair] as Frame,
+                        "candidates": ["type": "array", "items": ["type": "string"]] as Frame,
                         "review": ["type": "integer", "enum": [0, 1]] as Frame,
                     ],
-                    "required": ["edits", "review"], "additionalProperties": false,
+                    "required": ["edits", "candidates", "review"], "additionalProperties": false,
                 ] as Frame
         }
         if role == .context {

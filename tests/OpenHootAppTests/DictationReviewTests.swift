@@ -219,8 +219,7 @@ struct DictationReviewTests {
     }
 
     @Test(arguments: [
-        "unchanged", "released", "failed", "filtered", "cancelled", "noContext", "noHints", "noPrivateNames",
-        "classificationFailure",
+        "unchanged", "released", "failed", "filtered", "cancelled", "noContext", "noHints", "disabled",
     ])
     func learnsOnlyConfirmedVisibleNamesInAnUnchangedDraft(_ outcome: String) async throws {
         let draft = "请向青岚演示 Mera、Pip 和 KiteDeck。"
@@ -232,13 +231,12 @@ struct DictationReviewTests {
         var calls = [String]()
         var finished = false
         var released = false
-        let learning = DictionaryLearning(classify: { text, hints, corrections in
-            calls.append("classify")
-            #expect(text == draft && corrections.isEmpty)
-            #expect(hints == ["青岚", "Mera"])
-            if outcome == "classificationFailure" { return nil }
-            return outcome == "noPrivateNames" ? [] : ["青岚", "Mera", "Pip", "Kite", "OtherProject"]
-        })
+        let learning = DictionaryLearning(
+            enabled: { outcome != "disabled" },
+            classify: { _, _, _ in
+                Issue.record("A retained screen name needs no second classification.")
+                return nil
+            })
         let session = AstraDictationReview.Session(
             request: { _, _, hints in
                 calls.append("audio")
@@ -270,12 +268,9 @@ struct DictationReviewTests {
             didChange: { _, _ in Issue.record("Unexpected change to an unchanged draft") })
         try await scene.wait { finished && released }
         await learning.work?.value
-        var expectedCalls = outcome == "released" ? ["text"] : ["text", "audio"]
-        if ["unchanged", "noPrivateNames", "classificationFailure"].contains(outcome) {
-            expectedCalls.append("classify")
-        }
+        let expectedCalls = outcome == "released" ? ["text"] : ["text", "audio"]
         #expect(calls == expectedCalls)
-        let expected = outcome == "unchanged" ? ["青岚", "Mera"] : []
+        let expected = ["unchanged", "released"].contains(outcome) ? ["青岚", "Mera"] : []
         #expect(dictionary.entries.map(\.term) == expected)
         #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
         #expect(scene.strip == nil && scene.input.insertions == 0)
@@ -301,11 +296,13 @@ struct DictationReviewTests {
         await context.verification?.value
         let dictionary = ProofreadingDictionary()
         let scene = ReviewScene(text: draft)
+        var classified = false
         let learning = DictionaryLearning { text, hints, corrections in
+            classified = true
             #expect(scene.input.string == revised && text == revised)
-            #expect(hints == names)
-            #expect(corrections == people + [includeProject ? "RilloDock" : "部署"])
-            return names
+            #expect(dictionary.entries.map(\.term) == names)
+            #expect(hints.isEmpty && corrections == ["部署"])
+            return []
         }
         let controller = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
         defer { controller.dismiss() }
@@ -333,6 +330,7 @@ struct DictationReviewTests {
         await learning.work?.value
         #expect(trace.entry.lunaDecision == "release" && trace.entry.valid == 3 && trace.entry.status == "applied")
         #expect(trace.entry.lunaSelected == names && trace.entry.inEditor == names)
+        #expect(classified == !includeProject)
         #expect(dictionary.entries.map(\.term) == names)
         #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
         scene.strip?.buttons.first?.performClick(nil)
@@ -347,8 +345,7 @@ struct DictationReviewTests {
         let pause = PreviewPause()
         let learning = DictionaryLearning(classify: { text, hints, corrections in
             #expect(text == corrected)
-            #expect(hints == ["Lin Xiaofeng", "Android", "Google Play"])
-            #expect(corrections == ["Lin Xiaofeng", "Playzz"])
+            #expect(hints.isEmpty && corrections == ["Playzz"])
             await pause.wait()
             return ["Playzz", "Lin Xiaofeng", "Other", "Playz"]
         })
@@ -382,27 +379,29 @@ struct DictationReviewTests {
             autoReplace: { true }, didKeep: { learning.keep($0, in: dictionary) },
             didUndo: { learning.undo(in: dictionary) }, didChange: { _, _ in })
         try await scene.wait { pause.waiting && scene.strip?.buttons.count == 1 }
-        #expect(scene.input.string == corrected && dictionary.entries.isEmpty)
+        #expect(scene.input.string == corrected)
+        #expect(dictionary.entries.map(\.term) == ["Lin Xiaofeng", "Android", "Google Play"])
         pause.resume()
         await learning.work?.value
-        #expect(Set(dictionary.entries.map(\.term)) == ["Lin Xiaofeng", "Playzz"])
+        #expect(Set(dictionary.entries.map(\.term)) == ["Lin Xiaofeng", "Android", "Google Play", "Playzz"])
         #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
         scene.strip?.buttons.first?.performClick(nil)
         try await scene.wait { scene.strip == nil }
         #expect(scene.input.string == draft && dictionary.entries.isEmpty)
     }
 
-    @Test func correctionsAndLegacySpellingHintsCannotTeachPublicProductsOrCommonWords() async throws {
+    @Test(arguments: ["noPrivateNames", "classificationFailure"])
+    func legacyHintsAndOrdinaryCorrectionsCannotAddUncollectedWords(_ outcome: String) async throws {
         let draft = "安卓版的谷歌普雷页面上线，原形改好了。"
         let corrected = "Android版的Google Play页面上线，原型改好了。"
-        let hints = ["Android", "Google Play", "原型"]
+        let hints = ["Android", "Google Play"]
         let dictionary = ProofreadingDictionary()
         var checked = false
         let learning = DictionaryLearning(classify: { text, visible, corrections in
             checked = true
             #expect(text == corrected)
-            #expect(visible == hints && corrections == hints)
-            return []
+            #expect(visible.isEmpty && corrections == ["原型"])
+            return outcome == "classificationFailure" ? nil : []
         })
         let scene = ReviewScene(text: draft)
         let controller = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
@@ -431,7 +430,7 @@ struct DictationReviewTests {
             autoReplace: { true }, didKeep: { learning.keep($0, in: dictionary) }, didChange: { _, _ in })
         try await scene.wait { scene.input.string == corrected && scene.strip?.buttons.count == 1 }
         await learning.work?.value
-        #expect(checked && dictionary.entries.isEmpty)
+        #expect(checked && dictionary.entries.map(\.term) == hints)
     }
 
     @Test(arguments: ["expire", "undo", "pendingUndo", "staleUndo", "typing", "newRecording"])
@@ -441,8 +440,7 @@ struct DictationReviewTests {
         let pause = PreviewPause()
         let learning = DictionaryLearning(classify: { text, hints, corrections in
             #expect(text.contains("青岚") == (end != "expire"))
-            #expect(hints.contains("青岚") == (end != "expire"))
-            #expect(corrections.contains("青岚") == (end != "expire"))
+            #expect(hints.isEmpty && corrections == ["原型"])
             await pause.wait()
             return ["青岚", "Mera"]
         })
@@ -499,8 +497,8 @@ struct DictationReviewTests {
             scene.strip?.buttons.first?.performClick(nil)
         }
         try await scene.wait { deadline.waiting && pause.waiting }
-        #expect(dictionary.entries.isEmpty)
-        let applied = end == "expire" ? ["Mera"] : ["青岚", "Mera"]
+        let applied = end == "expire" ? ["Mashreq", "Mera"] : ["Mashreq", "青岚", "Mera"]
+        #expect(dictionary.entries.map(\.term) == applied)
         if !["pendingUndo", "typing", "newRecording"].contains(end) {
             pause.resume()
             await learning.work?.value
@@ -526,7 +524,7 @@ struct DictationReviewTests {
         #expect(dictionary.entries.map(\.term) == expected)
         #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
         if !expected.isEmpty {
-            #expect(dictionary.hints(raw: "Mass Rec", draft: "Mass Rec").isEmpty)
+            #expect(dictionary.hints(raw: "Mass Rec", draft: "Mass Rec") == ["Mashreq"])
             if end != "expire" {
                 #expect(dictionary.hints(raw: "青兰", draft: "青兰") == ["青岚"])
             }
@@ -1241,6 +1239,17 @@ struct DictationReviewTests {
         scene.strip?.buttons.last?.performClick(nil)
         try await scene.wait { scene.strip?.buttons.first?.title == "替换" }
         #expect(scene.input.string == sample)
+    }
+
+    @Test func workspaceChangesDismissOnlyVisibleStripsUnlessTheSessionOrDisplayGoesInactive() {
+        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            #expect(!DictationReviewWindow.shouldDismiss(for: name, hasPanel: false))
+            #expect(DictationReviewWindow.shouldDismiss(for: name, hasPanel: true))
+        }
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification] {
+            #expect(DictationReviewWindow.shouldDismiss(for: name, hasPanel: false))
+            #expect(DictationReviewWindow.shouldDismiss(for: name, hasPanel: true))
+        }
     }
 
     @Test func frameAvoidsTheEditorAtScreenEdgesAndWindowNeverBecomesKey() {

@@ -40,8 +40,8 @@ package final class DictionaryLearning {
         staged = Evidence(original: original, context: context, hints: hints, edits: edits)
     }
 
-    /// The user may have excluded edits. Send only kept spellings and the delivered
-    /// text. Nearby lines and the uncorrected draft stay local to check the result.
+    /// Save collected names that survived editing before asking Luna about other
+    /// corrections. Both writes belong to the same delivery and share one undo.
     package func keep(
         _ draft: String, in dictionary: ProofreadingDictionary, finished: @escaping @MainActor () -> Void = {}
     ) {
@@ -60,30 +60,43 @@ package final class DictionaryLearning {
             func visible(_ name: String) -> Bool {
                 evidence.context.contains { contains(name, in: $0) }
             }
-            let hints = dictionary.allowedTemporaryHints(evidence.hints).filter {
-                contains($0, in: draft) && visible($0)
+            let direct = dictionary.allowedTemporaryHints(evidence.hints).filter {
+                AstraWordReviewExchange.validSpelling($0) && contains($0, in: draft) && visible($0)
             }
+            if !direct.isEmpty {
+                do {
+                    let added = try dictionary.learn(direct)
+                    inserted.formUnion(added)
+                    InputDiagnostics.record("dictionary", "collected=\(direct.count) added=\(added.count)")
+                } catch {
+                    InputDiagnostics.record("dictionary", "automatic-save-failed")
+                    return
+                }
+            }
+            // Re-learning a spelling marks it as reused by a later delivery and
+            // would prevent this delivery from undoing the first write.
+            var seen = Set(direct.map(ProofreadingDictionary.normalized))
             let corrections = dictionary.allowedTemporaryHints(evidence.edits.map(\.replacement)).filter {
-                contains($0, in: draft) && !contains($0, in: evidence.original)
+                !seen.contains(ProofreadingDictionary.normalized($0))
+                    && contains($0, in: draft) && !contains($0, in: evidence.original)
             }
-            guard !hints.isEmpty || !corrections.isEmpty else { return }
-            let result = await classify(draft, hints, corrections)
+            guard !corrections.isEmpty else { return }
+            let result = await classify(draft, [], corrections)
             guard !Task.isCancelled, enabled() else { return }
             guard let result else {
                 InputDiagnostics.record("dictionary", "classification-unavailable")
                 return
             }
-            var seen = Set<String>()
             let names = result.filter { name in
-                guard AstraWordReviewExchange.validSpelling(name), contains(name, in: draft), seen.insert(name).inserted
-                else { return false }
-                return visible(name)
-                    || (!contains(name, in: evidence.original) && corrections.contains { contains(name, in: $0) })
+                AstraWordReviewExchange.validSpelling(name) && contains(name, in: draft)
+                    && !contains(name, in: evidence.original) && corrections.contains { contains(name, in: $0) }
+                    && seen.insert(ProofreadingDictionary.normalized(name)).inserted
             }
             do {
-                inserted = try dictionary.learn(names)
+                let added = try dictionary.learn(names)
+                inserted.formUnion(added)
                 InputDiagnostics.record(
-                    "dictionary", "privateNames=\(result.count) retained=\(names.count) added=\(inserted.count)")
+                    "dictionary", "privateNames=\(result.count) retained=\(names.count) added=\(added.count)")
             } catch {
                 InputDiagnostics.record("dictionary", "automatic-save-failed")
             }
@@ -116,8 +129,23 @@ package final class DictionaryLearning {
 final class TemporaryDictionary {
     struct Reading {
         let lines: [String]
-        let frontmost: @MainActor () -> Bool
-        let isCurrent: @MainActor () async -> Bool
+        let mayUse: @MainActor () -> Bool
+        let verifyColumn: (@MainActor () async -> Bool)?
+
+        init(
+            lines: [String], frontmost: @escaping @MainActor () -> Bool,
+            isCurrent: @escaping @MainActor () async -> Bool
+        ) {
+            self.lines = lines
+            mayUse = frontmost
+            verifyColumn = isCurrent
+        }
+
+        init(window: [String], permitted: @escaping @MainActor () -> Bool) {
+            lines = window
+            mayUse = permitted
+            verifyColumn = nil
+        }
     }
 
     // Fixed status codes only. Never send a line, spelling, destination or recording ID to the log.
@@ -180,8 +208,11 @@ final class TemporaryDictionary {
                     $0.lineCount = snapshot.lines.count
                     $0.readMS = ms
                 }
+                if snapshot.source == .windowOCR {
+                    return Reading(window: snapshot.lines, permitted: DictationContextReader.windowAccessAllowed)
+                }
                 let target = snapshot.target
-                return Reading(lines: snapshot.lines, frontmost: target.frontmost, isCurrent: target.isCurrent)
+                return Reading(lines: snapshot.lines, frontmost: target.columnActive, isCurrent: target.verifyColumn)
             })
     }
 
@@ -210,7 +241,7 @@ final class TemporaryDictionary {
                 self?.stopExtraction()
                 return
             }
-            guard await reading.isCurrent(), !Task.isCancelled, enabled(), reading.frontmost() else {
+            guard await reading.verifyColumn?() != false, !Task.isCancelled, enabled(), reading.mayUse() else {
                 self?.phase = .focusChanged
                 self?.stopExtraction()
                 return
@@ -238,7 +269,7 @@ final class TemporaryDictionary {
         guard !recording, !sealed else { return }
         recording = true
         guard extract != nil, enabled(), work != nil, phase == .reading || phase == .ready,
-            reading?.frontmost() != false
+            reading?.mayUse() != false
         else { return }
         extractionState = .preparing
         prepareExtraction()
@@ -255,8 +286,8 @@ final class TemporaryDictionary {
     private func startIfReady() {
         guard extractionState == .preparing, !sealed, extraction == nil, let extract, let reading else { return }
         extraction = Task { [weak self, enabled] in
-            guard !Task.isCancelled, enabled(), reading.frontmost(), await reading.isCurrent(),
-                !Task.isCancelled, self?.sealed == false, enabled(), reading.frontmost()
+            guard !Task.isCancelled, enabled(), reading.mayUse(), await reading.verifyColumn?() != false,
+                !Task.isCancelled, self?.sealed == false, enabled(), reading.mayUse()
             else {
                 self?.stopExtraction()
                 return
@@ -266,7 +297,7 @@ final class TemporaryDictionary {
             self?.trace?.entry.extraction = "pending"
             let names = await extract(reading.lines)
             self?.extractionState = .idle
-            guard !Task.isCancelled, enabled(), reading.frontmost(), let self else { return }
+            guard !Task.isCancelled, enabled(), reading.mayUse(), let self else { return }
             extracted = names
             let ms = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
             trace?.update {
@@ -314,31 +345,33 @@ final class TemporaryDictionary {
         } else {
             deliver?(nil)
         }
-        // No snapshot is needed to use a saved spelling. Check the original editor
-        // without reading any new text and without waiting for Luna or OCR.
-        guard let reading else {
-            let finishingFrame = frame?.captured == true && enabled() && phase == .reading
-            if !finishingFrame { work?.cancel() }
-            guard hasSaved, enabled(), phase != .focusChanged, let verifyEditor else {
-                if !finishingFrame { cancel() }
-                return
+        // A window frame belongs to the recording. Only local decoder hints need
+        // a fresh editor check. Losing that check cannot invalidate the OCR text.
+        guard let reading, let verifyColumn = reading.verifyColumn else {
+            if let reading {
+                verified = enabled() && reading.mayUse()
+            } else if frame?.captured != true {
+                work?.cancel()
+            }
+            guard onVerified != nil, enabled(), phase != .focusChanged, let verifyEditor else {
+                return deliverVocabulary(nil)
             }
             verification = Task { [weak self] in
-                let current = await verifyEditor()
+                let allowed = await verifyEditor()
                 guard let self, !Task.isCancelled else { return }
-                deliverVocabulary(current && enabled() && phase != .focusChanged ? [] : nil)
+                deliverVocabulary(allowed && enabled() && phase != .focusChanged ? (current ? early : []) : nil)
             }
             return
         }
-        guard enabled(), reading.frontmost() else {
+        guard enabled(), reading.mayUse() else {
             phase = .focusChanged
             return cancel()
         }
         verification = Task { [weak self] in
             guard !Task.isCancelled, self?.enabled() == true else { return }
-            let current = await reading.isCurrent()
+            let current = await verifyColumn()
             guard let self, !Task.isCancelled else { return }
-            guard current, enabled(), reading.frontmost() else {
+            guard current, enabled(), reading.mayUse() else {
                 phase = .focusChanged
                 return cancel()
             }
@@ -365,21 +398,21 @@ final class TemporaryDictionary {
             !Task.isCancelled, !sealed, enabled()
         else { return nil }
         guard let reading else { return [] }
-        guard reading.frontmost(), await reading.isCurrent(), !Task.isCancelled, !sealed, enabled(),
-            reading.frontmost()
+        guard reading.mayUse(), await reading.verifyColumn?() != false, !Task.isCancelled, !sealed, enabled(),
+            reading.mayUse()
         else { return nil }
         let names = extracted ?? []
         guard includeBody else { return names }
         return names.isEmpty ? reading.lines : VisibleBody.window(names + reading.lines)
     }
 
-    private var current: Bool { verified && enabled() && reading?.frontmost() == true }
+    var current: Bool { verified && enabled() && reading?.mayUse() == true }
     var candidates: [String]? { current ? extracted : nil }
 
-    /// No wait for recognition. Revalidate the same window before using a deferred snapshot.
+    /// A deferred window uses only the frame already captured for this recording.
     func verifiedLines() async -> [String] {
         guard current, let reading else { return [] }
-        guard !Task.isCancelled, await reading.isCurrent(), current, !Task.isCancelled else {
+        guard !Task.isCancelled, await reading.verifyColumn?() != false, current, !Task.isCancelled else {
             phase = .focusChanged
             cancel()
             return []
