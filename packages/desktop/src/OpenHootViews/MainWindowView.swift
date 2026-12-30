@@ -216,7 +216,7 @@ package struct MainWindowView: View {
     /// What an AI models row unfolds.
     @ViewBuilder private func settingsDetails(_ page: SettingsPage) -> some View {
         switch page {
-        case .main, .updates: EmptyView()
+        case .main, .updates, .meetingReminders: EmptyView()
         case .transcription:
             TranscriptionModelSettings(models: speechModels)
         case .intentDetection:

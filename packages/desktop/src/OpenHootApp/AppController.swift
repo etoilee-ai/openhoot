@@ -90,6 +90,18 @@ final class AppController: NSObject, NSApplicationDelegate {
     lazy var meetings = MeetingWindows(files: MeetingFiles(home: openHootHome), input: self) { [weak self] in
         self?.mainWindow.showMeetings()
     }
+    private var callDetection: Task<Void, Never>?
+    private var sleeping = false
+    private lazy var reminders = MeetingReminderController(
+        windows: meetings,
+        available: { [weak self] in
+            guard let self else { return false }
+            return !mainWindow.showsOnboarding && coreConnected && !sleeping
+                && !capturing && captureAudio == nil && practiceAudio == nil && meetingAudio == nil
+                && !hotkey.recording && spokenReply.card == nil
+                && MeetingReminder.canShow(overlay: model, dictation: dictation)
+                && microphone.isPhysicalMicrophone && speechModels.captureNotice(forDictation: true) == nil
+        }, settings: { [weak self] in self?.mainWindow.showSettings(.meetingReminders) })
     var captureAudio: CaptureAudioSession?
     var practiceAudio: CaptureAudioSession?
     var systemDictationAudio: SystemDictationAudio?
@@ -346,6 +358,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.updateCallDetection()
                 if self.astraCaptureID != nil, !AppPreferences.proofreadingEnabled() {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {
@@ -357,11 +370,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         // Waking from sleep is a checkpoint for waiting tasks: the person is likely back at this
         // Mac, so due questions can be put.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(willSleep(_:)), name: NSWorkspace.willSleepNotification, object: nil)
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.client.send(.systemWoke)
+                self?.sleeping = false
+                self?.updateCallDetection()
             }
         }
         hotkey.hasCapture = { [weak self] in self?.captureAudio != nil }
@@ -387,6 +404,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             }
             // A pending question may listen for an answer only after shortcut practice is over.
             self?.updateIdleReplyInput()
+            self?.updateCallDetection()
         }
         client.start()
         hotkey.start()
@@ -398,6 +416,32 @@ final class AppController: NSObject, NSApplicationDelegate {
         } else if !openPendingMeeting() {
             launching = true
             launchOnIsland()
+        }
+    }
+
+    @objc private func willSleep(_ notification: Notification) {
+        sleeping = true
+        updateCallDetection()
+    }
+
+    private func updateCallDetection() {
+        let enabled = !sleeping && !mainWindow.showsOnboarding && AppPreferences.detectCalls()
+        guard enabled != (callDetection != nil) else { return }
+        guard enabled else {
+            callDetection?.cancel()
+            callDetection = nil
+            if sleeping { reminders.sleep() } else { reminders.disable() }
+            return
+        }
+        // Re-enumerate on a utility executor so device changes and coreaudiod restarts
+        // need no persistent per-process listeners. Discard in-flight results after disabling.
+        callDetection = Task(priority: .utility) { [weak self, detector = CallDetector()] in
+            while !Task.isCancelled, self != nil {
+                let owners = await detector.activeApplications()
+                guard !Task.isCancelled else { return }
+                self?.reminders.sample(owners)
+                do { try await Task.sleep(for: .milliseconds(1500), tolerance: .milliseconds(250)) } catch { return }
+            }
         }
     }
 
@@ -516,6 +560,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        callDetection?.cancel()
+        reminders.sleep()
         cancelAstraReview()
         onWillTerminate?()
         connectors.setAccount(nil)

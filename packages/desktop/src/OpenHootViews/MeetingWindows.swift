@@ -28,6 +28,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     // returning also restores the reader's scroll position and any open search.
     private var background: (session: MeetingSessionModel, content: NSView)?
     package var session: MeetingSessionModel? { background?.session ?? editor }
+    @ObservationIgnored var onRecordingStart: (() -> Void)?
     @ObservationIgnored private var afterDrain: ((Bool) -> Void)?
     @ObservationIgnored var hideNote: @MainActor (NSWindow) -> Void = { $0.orderOut(nil) }
     @ObservationIgnored var confirmQuit: @MainActor () -> QuitDecision = MeetingWindows.confirmSaveFailure
@@ -72,8 +73,12 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         } catch { readError = true }
     }
 
+    var canStartNewMeeting: Bool {
+        background == nil && session?.isLive != true && session?.phase != .blocked
+    }
+
     func start() {
-        if let session, background != nil || session.isLive || session.phase == .blocked {
+        if !canStartNewMeeting {
             reopen()
         } else {
             open(MeetingNote(), recording: true)
@@ -179,6 +184,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
             }
         }
         if note.summary?.isEmpty == false { editor.tab = .summary }
+        editor.onRecordingStart = { [weak self] in self?.onRecordingStart?() }
         editor.onFinish = { [weak self] in
             guard let self else { return }
             hidePill()

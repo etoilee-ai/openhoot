@@ -25,7 +25,7 @@ package enum MainSection: String, CaseIterable, Identifiable {
 
 /// Settings, and the AI models rows that unfold in place on it.
 package enum SettingsPage {
-    case main, subscription, transcription, intentDetection, taskExecution, updates
+    case main, subscription, transcription, intentDetection, taskExecution, updates, meetingReminders
 
     @MainActor package static func microphoneRecoveryAction(
         for reason: AudioInputError?, show: @escaping @MainActor (SettingsPage) -> Void
@@ -89,7 +89,7 @@ package final class MainWindowState {
         selection = .settings
         switch page {
         case .main: openSettings = []
-        case .updates: break
+        case .updates, .meetingReminders: break
         default: openSettings.insert(page)
         }
         revealSettings = page

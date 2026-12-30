@@ -16,7 +16,7 @@ package final class DictationBarController {
     /// Room around the capsule for its caption and its shadow.
     private static let canvas = CGSize(width: maximumWidth + 32, height: 64)
     /// Space between the bar and the Dock or the bottom of the screen.
-    private static let margin: CGFloat = 18
+    static let margin: CGFloat = 18
 
     private let model: DictationModel
     private let panel: NSPanel

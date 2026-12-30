@@ -24,6 +24,20 @@ OPENHOOT_MEETING_HARNESS=1 bash scripts/lib/swift.sh test --disable-sandbox --di
 4. Create a folder with **Add to folder**, then open it under **Folders**. Check the folder and note previews, rename the folder and remove the note from it. Delete the folder and check that the note remains under **Past notes**.
 5. Choose **… → Delete** on a saved note. Cancel once, then confirm. Close both windows to exit. Each run uses a fresh temporary directory.
 
+## Meeting detection and reminders
+
+Run the following from the repository root to exercise the reminder without starting OpenHoot or accessing any audio devices.
+
+```sh
+mkdir -p output/tmp output/clang-cache
+export TMPDIR="$PWD/output/tmp" CLANG_MODULE_CACHE_PATH="$PWD/output/clang-cache"
+OPENHOOT_VIEW_PREVIEW_DIR="$PWD/output/detection-previews" bash scripts/lib/swift.sh test --disable-sandbox --disable-automatic-resolution --filter 'MeetingDetectionTests|MeetingReminderTests'
+```
+
+Inspect `meeting-detected-en@2x.png`, `meeting-detected-zh@2x.png`, `meeting-detected-compact@2x.png` and `meeting-detected-narrow@2x.png`. These render the production card with the fallback badge and the close button visible. The tests use synthetic input owners, press **Start Meeting** through accessibility, exercise the native menu actions offscreen and check **Settings → Capture → Automatically detect any call** in a temporary preferences domain.
+
+Actual Core Audio attribution, app icons, focus and full-screen placement require a separate manual check. Browser input can include voice messages or microphone setup. The reminder cannot distinguish sites or identify individual calls in a shared audio process. Its 20-second countdown only dismisses the invitation.
+
 ## Optional real Codex check
 
 This check can spend account credits. Run it separately only if you want to send one invented kite meeting to a signed-in Codex CLI. Use the absolute path to your installed CLI. The example uses the native binary bundled with ChatGPT. For Codex.app, replace `ChatGPT.app` with `Codex.app` if it has the same layout.

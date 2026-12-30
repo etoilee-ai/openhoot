@@ -65,6 +65,7 @@ package final class MeetingSessionModel {
     package private(set) var phase: MeetingPhase = .ended
     package private(set) var level = 0.0
     package var isLive: Bool { phase == .recording || phase == .starting || phase == .stopping }
+    package var hasLiveRecording: Bool { isLive && started }
     package var title: String {
         get { note.title }
         set {
@@ -125,6 +126,7 @@ package final class MeetingSessionModel {
     private var failure: AppText?
     @ObservationIgnored private unowned let input: any MeetingInput
     @ObservationIgnored private let save: (MeetingNote) throws -> Void
+    @ObservationIgnored package var onRecordingStart: (() -> Void)?
     @ObservationIgnored package var onFinish: (() -> Void)?
     @ObservationIgnored private var autosave: Task<Void, Never>?
     @ObservationIgnored private var deadline: Task<Void, Never>?
@@ -188,6 +190,7 @@ package final class MeetingSessionModel {
         started = true
         note.startedAt = date
         phase = .recording
+        onRecordingStart?()
         dirty = true
         flush()
     }
