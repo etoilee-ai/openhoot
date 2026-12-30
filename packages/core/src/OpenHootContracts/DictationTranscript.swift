@@ -2,6 +2,19 @@ import Foundation
 
 /// What a dictation has heard, or the live draft of a tagged spoken task (`dictation` event).
 package struct DictationTranscript: Codable, Equatable, Sendable {
+    package struct ReviewPrefix: Codable, Equatable, Sendable {
+        package let text: String
+        /// Exclusive endpoint on the recording's 16 kHz microphone clock.
+        package let endSample: Int
+
+        package init(text: String, endSample: Int) {
+            self.text = text
+            self.endSample = endSample
+        }
+    }
+
+    /// An independent owner-only update. Never display or insert this as a transcript.
+    package var reviewPrefix: ReviewPrefix?
     /// Confirmed words, in order.
     package var text: String
     /// Words still being recognised after `text`; they may change.
@@ -37,7 +50,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
 
     private enum Key: String, CodingKey {
         case text, unconfirmed, ended, failed, polishing, polishFailed, recognitionMS, polishMS, id
-        case reviewTranscript, reviewRisk
+        case reviewTranscript, reviewRisk, reviewPrefix
     }
 
     package init(from decoder: Decoder) throws {
@@ -53,6 +66,12 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         polishMS = try box.decodeIfPresent(Int.self, forKey: .polishMS)
         failed = try box.decodeIfPresent(Bool.self, forKey: .failed) ?? false
         id = try box.decodeIfPresent(String.self, forKey: .id)
+        if canCarryPrefix { reviewPrefix = try box.decodeIfPresent(ReviewPrefix.self, forKey: .reviewPrefix) }
+    }
+
+    private var canCarryPrefix: Bool {
+        !ended && !failed && !polishing && !polishFailed && id?.isEmpty == false
+            && text.isEmpty && unconfirmed.isEmpty && reviewRisk == nil && reviewTranscript == nil
     }
 
     package func encode(to encoder: Encoder) throws {
@@ -63,6 +82,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         if polishing { try box.encode(true, forKey: .polishing) }
         if polishFailed { try box.encode(true, forKey: .polishFailed) }
         if failed { try box.encode(true, forKey: .failed) }
+        if canCarryPrefix { try box.encodeIfPresent(reviewPrefix, forKey: .reviewPrefix) }
         if ended && !failed {
             try box.encodeIfPresent(reviewTranscript, forKey: .reviewTranscript)
             try box.encodeIfPresent(reviewRisk, forKey: .reviewRisk)
@@ -84,10 +104,29 @@ extension DictationTranscript {
         package struct Edit: Equatable, Sendable {
             package let original: String
             package let replacement: String
+            /// An exact, unique excerpt of the inserted draft. Only the original inside it changes.
+            package let anchor: String?
 
-            package init(original: String, replacement: String) {
+            package init(original: String, replacement: String, anchor: String? = nil) {
                 self.original = original
                 self.replacement = replacement
+                self.anchor = anchor
+            }
+
+            /// Resolve against the same immutable text at parsing, validation and presentation.
+            package func range(in draft: String) -> Range<String.Index>? {
+                func unique(_ quote: String, within scope: Range<String.Index>) -> Range<String.Index>? {
+                    guard !quote.isEmpty, let span = draft.range(of: quote, options: .literal, range: scope),
+                        span == draft.range(of: quote, options: [.literal, .backwards], range: scope),
+                        span.lowerBound.samePosition(in: draft) != nil,
+                        span.upperBound.samePosition(in: draft) != nil
+                    else { return nil }
+                    return span
+                }
+                let full = draft.startIndex..<draft.endIndex
+                guard let anchor else { return unique(original, within: full) }
+                guard let excerpt = unique(anchor, within: full) else { return nil }
+                return unique(original, within: excerpt)
             }
         }
 

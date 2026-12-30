@@ -24,7 +24,7 @@ struct HistoryScrollView<Content: View>: View {
                     LazyVStack(alignment: .leading, spacing: 12, content: content)
                         .frame(width: columnWidth)
                         .padding(.leading, leading ?? side)
-                        .padding(.bottom, 32)
+                        .padding(.bottom, MainTheme.pageBottom)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background { HistoryScrollBar() }
                         .id(Self.contentID)

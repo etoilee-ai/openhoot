@@ -92,7 +92,7 @@ struct OnboardingModelProgress: View {
     let status: HomeSetup.Model
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             switch status {
             case .downloading(let percent):
                 SetupNode(mark: .busy(percent.map { Double($0) / 100 })).scaleEffect(0.7)
@@ -128,7 +128,7 @@ struct OnboardingModelPicker: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Text(L10n.text("离线语音输入", "Offline dictation")).font(.headline)
                     Spacer()

@@ -5,6 +5,10 @@ import OpenHootPageRendering
 import OpenHootPresentation
 import SwiftUI
 
+enum SettingsLayout {
+    static let modelMenuWidth: CGFloat = 272
+}
+
 struct MainSettingsView<Details: View>: View {
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @Environment(UsageSharing.self) private var usageSharing: UsageSharing?
@@ -18,6 +22,7 @@ struct MainSettingsView<Details: View>: View {
     let permissions: SystemPermissions
     let launchAtLogin: LaunchAtLoginModel
     @Binding var open: Set<SettingsPage>
+    @State private var showBuildInformation = false
     /// What an AI models row unfolds.
     @ViewBuilder let details: (SettingsPage) -> Details
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
@@ -26,7 +31,7 @@ struct MainSettingsView<Details: View>: View {
     @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 36) {
+        VStack(alignment: .leading, spacing: 32) {
             SettingsSection(L10n.text("采集", "Capture")) {
                 shortcut(.openHootInput)
                 SettingsDivider()
@@ -109,13 +114,9 @@ struct MainSettingsView<Details: View>: View {
                     AppUpdateRow(updates: updates).id(SettingsPage.updates)
                     SettingsDivider()
                 }
-                DisclosureGroup {
-                    buildInformation.padding(.top, 10)
-                } label: {
-                    Text(L10n.text("构建信息", "Build information"))
-                        .font(.system(size: 14, weight: .semibold))
+                SettingsDisclosureRow(L10n.text("构建信息", "Build information"), open: $showBuildInformation) {
+                    buildInformation
                 }
-                .padding(.vertical, 16)
                 // Only builds made on this Mac open the core's diagnostics page (owner 2026-12-04).
                 if DesktopRuntime.localBuild {
                     SettingsDivider()
@@ -233,9 +234,9 @@ struct MainSettingsView<Details: View>: View {
     }
 
     private func buildField(_ chinese: String, _ english: String, _ value: String?) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: MainTheme.controlGap) {
             Text(L10n.text(chinese, english)).foregroundStyle(MainTheme.muted)
-                .frame(width: 120, alignment: .leading)
+                .frame(width: 152, alignment: .leading)
             Text(value ?? L10n.text("不可用", "Unavailable"))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -271,29 +272,21 @@ struct ProofreadingSetting: View {
     let supported: Bool
     let captureBusy: Bool
 
-    private var hint: String {
-        if !connected {
-            return L10n.text(
-                "当前仅在本机转写。连接 ChatGPT（Codex）后可用。",
-                "Dictation stays on this Mac until you connect ChatGPT (Codex).")
-        }
-        if !supported {
-            return L10n.text(
-                "请使用麦克风和 GPU 加速。支持 Qwen3-ASR 1.7B 或 0.6B（中文、英文或自动）及 Parakeet Unified English 0.6B，均为 Q4_K_M。",
-                "Use a microphone and GPU acceleration with Q4_K_M models. Choose Qwen3-ASR 1.7B or 0.6B (Chinese, English or Auto) or Parakeet Unified English 0.6B."
-            )
-        }
-        return L10n.text(
-            "发现疑似错误时，将录音和转写发给您订阅的 AI 校对。",
-            "Send the recording and transcript to your subscribed AI service to check for likely errors.")
+    private var accessibilityHint: String {
+        if !connected { return L10n.text("连接 AI 订阅后生效", "Available after connecting a subscription") }
+        if !supported { return L10n.text("当前输入方式不支持校对", "Proofreading is unavailable for this input") }
+        return ""
     }
 
     var body: some View {
         let title = L10n.text("开启校对", "Enable proofreading")
-        SettingsControlRow(title, description: hint) {
+        let description = L10n.text(
+            "帮你纠正人名、产品名等专有名词，可能消耗 AI 订阅额度。",
+            "Corrects names of people, products and other proper nouns. May use your AI subscription quota.")
+        SettingsControlRow(title, description: description) {
             Toggle(title, isOn: $enabled)
                 .labelsHidden().toggleStyle(MainSwitchStyle())
-                .accessibilityHint(hint).accessibilityIdentifier("dictation.proofreading")
+                .accessibilityHint(accessibilityHint).accessibilityIdentifier("dictation.proofreading")
                 .disabled(!enabled && captureBusy)
         }
     }
@@ -304,7 +297,7 @@ struct ProofreadingSetting: View {
 package struct SettingsSection<Content: View>: View {
     let title: String
     @ViewBuilder let content: () -> Content
-    @State private var narrow = false
+    @State private var titleWidth: CGFloat = 208
 
     package init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
@@ -314,10 +307,10 @@ package struct SettingsSection<Content: View>: View {
     package var body: some View {
         VStack(spacing: 0) {
             MainPageRule()
-            HStack(alignment: .top, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(title).font(.system(size: 22, weight: .semibold)).tracking(-0.5)
                     .accessibilityAddTraits(.isHeader)
-                    .padding(.top, 14).frame(width: narrow ? 152 : 208, alignment: .leading)
+                    .frame(width: titleWidth, alignment: .leading)
                 VStack(spacing: 0) {
                     content()
                     SettingsDivider()
@@ -326,10 +319,10 @@ package struct SettingsSection<Content: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: Bool.self) {
-            $0.size.width < 860
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            min(224, max(168, (proxy.size.width * 0.22).rounded()))
         } action: {
-            narrow = $0
+            titleWidth = $0
         }
     }
 }
@@ -339,7 +332,7 @@ package struct SettingsDivider: View {
     @Environment(\.settingsPlain) private var plain
     package init() {}
     package var body: some View {
-        Rectangle().fill(MainTheme.line).frame(height: 1).padding(.leading, plain ? 0 : 20)
+        Rectangle().fill(MainTheme.line).frame(height: 1).padding(.horizontal, plain ? 0 : MainTheme.cardInset)
             .accessibilityHidden(true)
     }
 }
@@ -347,14 +340,14 @@ package struct SettingsDivider: View {
 /// A row that unfolds its settings under it: the whole row is the button, and its chevron turns down.
 struct SettingsDisclosureRow<Content: View>: View {
     let title: String
-    let description: String
+    let description: String?
     @Binding var open: Bool
     @ViewBuilder let content: () -> Content
     @State private var hovering = false
     @ReduceMotion private var reduceMotion
 
     init(
-        _ title: String, description: String, open: Binding<Bool>, @ViewBuilder content: @escaping () -> Content
+        _ title: String, description: String? = nil, open: Binding<Bool>, @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.description = description
@@ -363,7 +356,7 @@ struct SettingsDisclosureRow<Content: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { open.toggle() }
             } label: {
@@ -380,7 +373,7 @@ struct SettingsDisclosureRow<Content: View>: View {
             if open {
                 // Its cards keep their own margins and bordered menus.
                 content().environment(\.settingsPlain, false)
-                    .padding(.top, 2).padding(.bottom, 20)
+                    .padding(.bottom, MainTheme.cardInset)
                     .transition(.opacity)
             }
         }

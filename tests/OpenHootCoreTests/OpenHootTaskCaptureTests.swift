@@ -67,7 +67,11 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         core.subscribe(id: client) { owner.append($0) }
         core.subscribe(id: UUID()) { observer.append($0) }
         core.send(id: client, command: .openHootTaskStart(id: "task-a"))
+        core.send(id: client, command: .cancelFinishingDictation(id: "task-a"))
+        XCTAssertNotNil(core.pendingStart)
         try await until { stream.started }
+        core.send(id: client, command: .cancelFinishingDictation(id: "task-a"))
+        XCTAssertEqual(core.active?.capturing, true)
         stream.onTokens([SpeechToken(text: "Plan ", isFinal: true), SpeechToken(text: "a trie", isFinal: false)])
         stream.onTokens([SpeechToken(text: "a trip", isFinal: false)])
         let draft = try XCTUnwrap(owner.dictation.last)
@@ -806,7 +810,7 @@ final class OpenHootTaskCaptureTests: XCTestCase {
             try JSONSerialization.jsonObject(with: dictating) as? [String: String],
             ["type": "capture.start", "kind": "dictation", "id": "d1"])
         guard
-            case .dictationStart("d1", false, false, false, false) = try JSONDecoder().decode(
+            case .dictationStart("d1", false, false, false, false, false) = try JSONDecoder().decode(
                 AppMessage.self, from: dictating)
         else { return XCTFail("Decoded as another message") }
         let secret = try JSONEncoder().encode(AppMessage.dictationStart(id: "d2", sensitive: true))
@@ -814,7 +818,7 @@ final class OpenHootTaskCaptureTests: XCTestCase {
             try JSONSerialization.jsonObject(with: secret) as? NSDictionary,
             ["type": "capture.start", "kind": "dictation", "id": "d2", "sensitive": true])
         guard
-            case .dictationStart("d2", true, false, false, false) = try JSONDecoder().decode(
+            case .dictationStart("d2", true, false, false, false, false) = try JSONDecoder().decode(
                 AppMessage.self, from: secret)
         else { return XCTFail("Lost the sensitive mark") }
         let hold = try JSONEncoder().encode(AppMessage.openHootTaskHold)

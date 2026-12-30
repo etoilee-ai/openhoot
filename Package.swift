@@ -149,7 +149,7 @@ let package = Package(
         .target(
             name: "OpenHootDesktop",
             dependencies: [
-                "OpenHootModelLibrary",
+                "OpenHootModelLibrary", "OpenHootSupport",
                 "OpenHootInterface", "OpenHootContracts", "OpenHootConfiguration", "OpenHootTelemetry",
                 "OpenHootAudioTap",
                 "OpenHootConnectors",

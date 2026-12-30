@@ -263,7 +263,7 @@ private struct PermissionRow<Control: View>: View {
     @Environment(\.settingsPlain) private var plain
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
+        HStack(alignment: .center, spacing: plain ? MainTheme.cardInset : 16) {
             if !plain {
                 Image(systemName: symbol).font(.system(size: 16)).foregroundStyle(MainTheme.muted)
                     .frame(width: 36, height: 36)
@@ -280,8 +280,9 @@ private struct PermissionRow<Control: View>: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
             control().fixedSize()
         }
-        .padding(.horizontal, plain ? 0 : 20).padding(.vertical, plain ? 14 : 18)
-        .frame(minHeight: plain ? 70 : nil)
+        .padding(.horizontal, plain ? 0 : MainTheme.cardInset)
+        .padding(.vertical, plain ? MainTheme.rowInset : 18)
+        .frame(minHeight: plain ? 72 : nil)
     }
 }
 

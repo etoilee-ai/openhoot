@@ -14,19 +14,14 @@ struct DictationBarLayoutTests {
 
     private func render(
         _ words: String, enabled: Bool, legacyEnabled: Bool = false, preview: String? = nil,
-        result: DictationModel.Phase? = nil, review: DictationReviewStatus? = nil, reduceMotion: Bool = true
+        result: DictationModel.Phase? = nil, review: DictationReviewStatus? = nil,
+        reduceMotion: Bool = true
     ) throws -> NSBitmapImageRep {
-        let suite = "DictationBarLayoutTests." + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        if legacyEnabled { defaults.set(true, forKey: "openhoot.capsuleLiveText") }
-        if enabled { defaults.set(true, forKey: AppPreferences.capsuleLiveTextKey) }
         let model = DictationModel()
         model.begin()
         model.heard(DictationTranscript(text: words, id: model.id))
-        if let result { model.show(result) }
         if let review {
-            model.finishing()
+            model.finishing(reviewing: true)
             let draft = DictationTranscript(text: words, ended: true, id: model.id)
             _ = try #require(model.takeTextForInsertion(draft))
             model.waitForReview(id: model.id)
@@ -34,7 +29,24 @@ struct DictationBarLayoutTests {
             if review != .checking { model.reviewStatus(review, id: model.id) }
             #expect(model.caption != nil)
             #expect(model.liveCaption == nil)
+        } else if result == .finishing {
+            model.finishing()
+        } else if let result {
+            model.show(result)
         }
+        return try render(
+            model, enabled: enabled, legacyEnabled: legacyEnabled, preview: preview, reduceMotion: reduceMotion)
+    }
+
+    private func render(
+        _ model: DictationModel, enabled: Bool, legacyEnabled: Bool = false, preview: String? = nil,
+        reduceMotion: Bool
+    ) throws -> NSBitmapImageRep {
+        let suite = "DictationBarLayoutTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        if legacyEnabled { defaults.set(true, forKey: "openhoot.capsuleLiveText") }
+        if enabled { defaults.set(true, forKey: AppPreferences.capsuleLiveTextKey) }
         let view = DictationBarView(model: model, meter: LevelMeter())
             .defaultAppStorage(defaults)
             .environment(\.forceReduceMotion, reduceMotion)
@@ -128,23 +140,60 @@ struct DictationBarLayoutTests {
         }
     }
 
+    private func brightestInk(_ bitmap: NSBitmapImageRep, in columns: Range<Int>) -> CGFloat {
+        let scale = CGFloat(bitmap.pixelsWide) / canvas.width
+        var brightest: CGFloat = 0
+        for x in Int(CGFloat(columns.lowerBound) * scale)..<Int(CGFloat(columns.upperBound) * scale) {
+            for y in Int(23 * scale)..<Int(41 * scale) {
+                let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+                brightest = max(brightest, color?.redComponent ?? 0)
+            }
+        }
+        return brightest
+    }
+
+    @Test(arguments: [true, false])
+    func localFinishWithoutReviewDrawsNoCapsule(_ reduceMotion: Bool) throws {
+        let bitmap = try render("draft", enabled: true, result: .finishing, reduceMotion: reduceMotion)
+        let y = bitmap.pixelsHigh / 2
+        #expect(!(0..<bitmap.pixelsWide).contains { isDark(bitmap, x: $0, y: y) })
+    }
+
+    @Test(arguments: [true, false])
+    func speedModeKeepsOneCheckingCapsuleFromReleaseThroughReview(_ reduceMotion: Bool) throws {
+        let model = DictationModel()
+        model.begin()
+        let draft = DictationTranscript(text: "A long draft with some English 和中文。", ended: true, id: model.id)
+        model.heard(draft)
+
+        func checkingFrame(_ phase: DictationModel.Phase, _ preview: String) throws -> CGRect {
+            #expect(model.phase == phase)
+            #expect(model.caption?.text(in: .chinese) == "校对中")
+            #expect(model.caption?.text(in: .english) == "Checking")
+            let bitmap = try render(
+                model, enabled: true, preview: reduceMotion ? nil : preview, reduceMotion: reduceMotion)
+            let frame = try bounds(bitmap)
+            #expect(brightestInk(bitmap, in: 178..<194) > 0.8)
+            return frame
+        }
+
+        model.finishing(reviewing: true)
+        let release = try checkingFrame(.finishing, "capsule-speed-release")
+        _ = try #require(model.takeTextForInsertion(draft))
+        model.waitForReview(id: model.id)
+        let verifying = try checkingFrame(.verifyingReview, "capsule-speed-verifying")
+        model.reviewStatus(.checking, id: model.id)
+        let reviewing = try checkingFrame(.reviewing, "capsule-speed-reviewing")
+        #expect(release == verifying)
+        #expect(verifying == reviewing)
+    }
+
     @Test func overflowShowsTheRevisedTail() throws {
         let prefix = String(repeating: "今天天气很好。", count: 6)
         let old = try render(prefix + "我们去河边散步", enabled: true, preview: "capsule-live-transcript")
         // Leave more than a viewport between the prefix and the last word so its predicted
         // position can be checked without comparing font rasterization across machines.
         let edited = try render(prefix + String(repeating: "\u{2003}", count: 32) + "新书", enabled: true)
-        func brightestInk(_ bitmap: NSBitmapImageRep, in columns: Range<Int>) -> CGFloat {
-            let scale = CGFloat(bitmap.pixelsWide) / canvas.width
-            var brightest: CGFloat = 0
-            for x in Int(CGFloat(columns.lowerBound) * scale)..<Int(CGFloat(columns.upperBound) * scale) {
-                for y in Int(23 * scale)..<Int(41 * scale) {
-                    let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
-                    brightest = max(brightest, color?.redComponent ?? 0)
-                }
-            }
-            return brightest
-        }
         let faded = brightestInk(old, in: 82..<94)
         #expect(faded > 0.16 && faded < 0.65)
         #expect(brightestInk(old, in: 130..<170) > 0.8)

@@ -23,7 +23,7 @@ struct AgentModelSettingsCard<Controls: View>: View {
         VStack(spacing: 0) {
             let name = agent.map(AgentSetup.name) ?? L10n.text("不可用", "Unavailable")
             SettingsControlRow(L10n.text("使用的模型", "Active model"), description: description) {
-                MainMenuButton(title: name, systemImage: "cpu") { sourceChoices }
+                MainMenuButton(title: name, systemImage: "cpu", width: SettingsLayout.modelMenuWidth) { sourceChoices }
                     .accessibilityLabel(L10n.text("使用的模型", "Active model"))
                     .accessibilityValue(name)
                     .accessibilityIdentifier("agentModel.source")
@@ -59,7 +59,7 @@ struct AgentModelRows: View {
             L10n.text("推理强度", "Reasoning effort"),
             options: levels.map {
                 .init($0, $0 == "default" ? L10n.text("模型默认", "Model default") : $0, enabled: efforts.contains($0))
-            }, selection: Binding(get: { effort }, set: { setEffort($0) }))
+            }, selection: Binding(get: { effort }, set: { setEffort($0) }), width: SettingsLayout.modelMenuWidth)
     }
 
     var body: some View {
@@ -119,7 +119,7 @@ struct AgentModelPickerRow: View {
                         .buttonStyle(.plain).help(L10n.text("刷新模型列表", "Refresh model list"))
                         .accessibilityLabel(L10n.text("刷新模型列表", "Refresh model list"))
                 }
-                MainMenuButton(title: selectedName ?? current) { modelChoices }
+                MainMenuButton(title: selectedName ?? current, width: SettingsLayout.modelMenuWidth) { modelChoices }
                     .accessibilityLabel(L10n.text("模型", "Model"))
                     .accessibilityValue(selectedName ?? current)
                     .accessibilityIdentifier("agentModel.model")

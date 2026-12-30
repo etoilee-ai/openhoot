@@ -22,18 +22,21 @@ package struct SettingsControlRow<Control: View>: View {
     }
 
     package var body: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: MainTheme.cardInset) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: plain ? 15 : 14, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 if let description {
                     Text(description).font(.system(size: plain ? 13 : 12.5))
                         .foregroundStyle(warning ? MainTheme.danger : MainTheme.muted)
                         .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            control
-        }.padding(.horizontal, plain ? 0 : 20).padding(.vertical, plain ? 14 : 16)
-            .frame(minHeight: plain ? 70 : 72)
+            control.layoutPriority(1)
+        }
+        .padding(.horizontal, plain ? 0 : MainTheme.cardInset)
+        .padding(.vertical, MainTheme.rowInset)
+        .frame(minHeight: 72)
     }
 }
 

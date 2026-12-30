@@ -96,7 +96,8 @@ extension CoreEngine {
     /// person's own; dictation only transcribes, for the App to type.
     func startCapture(
         owner: UUID, kind: CaptureKind, clientCaptureID: String? = nil,
-        sensitive: Bool = false, systemAudio: Bool = false, astraReview: Bool = false, localRiskOnly: Bool = false
+        sensitive: Bool = false, systemAudio: Bool = false, astraReview: Bool = false, localRiskOnly: Bool = false,
+        earlyReview: Bool = false
     ) {
         guard active?.capturing != true, !closing, clients[owner] != nil else { return }
         if finishing.contains(where: { $0.detector === liveDetector }) {
@@ -110,6 +111,8 @@ extension CoreEngine {
         }
         let run = makeRun(owner: owner, kind: kind, detector: liveDetector)
         if kind == .dictation, !systemAudio, clientCaptureID != nil {
+            run.allowsLocalSavedVocabulary =
+                clientCaptureID?.isEmpty == false && !sensitive && !localRiskOnly && !astraReview
             if sensitive && localRiskOnly { run.wordRisk = .localOnly }
             if !sensitive && astraReview { run.wordRisk = .astra }
         }
@@ -172,6 +175,18 @@ extension CoreEngine {
         run.telemetry.started(captureID: run.captureID)
         wakeups.checkpoint(.captureStarted)
         run.stream = stream
+        if earlyReview, run.astraReview, !localRiskOnly, let clientCaptureID, !clientCaptureID.isEmpty {
+            stream.requestReviewPrefixes { [weak self, weak run] words, endSample in
+                guard let self, let run, run === self.active, run.phase == .on, !self.closing,
+                    endSample > 0, !run.discarded
+                else { return }
+                let prefix = DictationText.format(words)
+                guard !prefix.isEmpty else { return }
+                var update = DictationTranscript(text: "", id: clientCaptureID)
+                update.reviewPrefix = .init(text: prefix, endSample: endSample)
+                self.clients[run.owner]?(.dictation(update))
+            }
+        }
         stream.onTokens = { [weak self, weak run] tokens in
             guard let self, let run, run.phase != .off, !self.closing else { return }
             if run === self.active { self.diagnostics.tokens() }
@@ -314,7 +329,7 @@ extension CoreEngine {
                     var raw = DictationTranscript(text: DictationText.format(recognition), id: value.id)
                     raw.polishing = true
                     raw.recognitionMS = value.recognitionMS
-                    if run.astraReview {
+                    if run.astraReview || run.usedDictationVocabulary {
                         clients[run.owner]?(.dictation(raw))
                     } else {
                         broadcast(.dictation(raw))
@@ -441,7 +456,7 @@ extension CoreEngine {
     }
     private func deliverDictation(_ value: DictationTranscript, for run: CaptureRun) {
         diagnosticVersion &+= 1
-        if run.wordRisk == .localOnly {
+        if run.wordRisk == .localOnly || run.usedDictationVocabulary {
             clients[run.owner]?(.dictation(value))
         } else {
             clients.dictation(value, owner: run.owner)

@@ -20,20 +20,33 @@ struct MainNavigationBar<Capture: View>: View {
     static var controlHeight: CGFloat { 34 }
 
     var body: some View {
-        ZStack {
-            HStack(spacing: narrow ? 14 : 18) {
-                HStack(spacing: 8) {
-                    BrandMark()
-                    Text(verbatim: "OpenHoot").font(.system(size: 17, weight: .bold)).tracking(-0.3)
+        // Give both sides equal space so showing an update or starting a capture never shifts the pages.
+        let gap = narrow ? MainTheme.controlGap : MainTheme.rowInset
+        HStack(spacing: gap) {
+            HStack(spacing: 8) {
+                BrandMark()
+                Text(verbatim: "OpenHoot").font(.system(size: 17, weight: .bold)).tracking(-0.3)
+            }
+            .accessibilityElement(children: .combine)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: narrow ? MainTheme.rowInset : MainTheme.sectionGap) {
+                ForEach(MainSection.allCases) {
+                    MainNavigationItem(section: $0, model: model, state: state, updates: updates)
                 }
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 0)
+            }
+            .fixedSize()
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(L10n.text("主导航", "Main"))
+            HStack(spacing: gap) {
                 if let updates, updates.showCard {
                     let title = L10n.text("有新版本", "Update ready")
                     Button {
                         updateOpen.toggle()
                     } label: {
-                        if narrow { Image(systemName: "arrow.down.circle") } else { Text(title) }
+                        ViewThatFits(in: .horizontal) {
+                            Text(title).fixedSize()
+                            Image(systemName: "arrow.down.circle")
+                        }
                     }
                     .help(title).accessibilityLabel(title)
                     .buttonStyle(.plain).font(.system(size: 14, weight: .semibold))
@@ -42,15 +55,9 @@ struct MainNavigationBar<Capture: View>: View {
                         updateOpen ? L10n.text("已展开", "Expanded") : L10n.text("已折叠", "Collapsed"))
                 }
                 NavigationLanguageMenu(short: narrow)
-                capture()
+                capture().fixedSize()
             }
-            HStack(spacing: narrow ? 16 : 26) {
-                ForEach(MainSection.allCases) {
-                    MainNavigationItem(section: $0, model: model, state: state, updates: updates)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(L10n.text("主导航", "Main"))
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
         }
         .frame(height: Self.controlHeight)
         .padding(.top, Self.height - Self.controlHeight - 8).padding(.bottom, 8)
@@ -147,7 +154,7 @@ struct MainPageHeader<Title: View, Accessory: View>: View {
     static var size: CGFloat { 44 }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 24) {
+        HStack(alignment: .bottom, spacing: MainTheme.sectionGap) {
             title().font(.system(size: Self.size, weight: .semibold)).tightened(by: 1.5)
                 .lineLimit(1).minimumScaleFactor(0.6)
                 .accessibilityAddTraits(.isHeader)

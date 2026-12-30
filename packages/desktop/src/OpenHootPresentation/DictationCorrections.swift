@@ -55,8 +55,7 @@ package struct DictationCorrections: Sendable {
         for (index, edit) in edits.enumerated() {
             guard Self.visible(edit.original), Self.visible(edit.replacement),
                 edit.original != edit.replacement,
-                let range = original.range(of: edit.original, options: .literal),
-                original.range(of: edit.original, options: [.literal, .backwards]) == range,
+                let range = edit.range(in: original),
                 !changes.contains(where: { $0.range.overlaps(range) })
             else { return nil }
             changes.append(Change(id: index, original: edit.original, replacement: edit.replacement, range: range))

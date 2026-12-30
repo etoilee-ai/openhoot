@@ -1,0 +1,179 @@
+import OpenHootClient
+import OpenHootContracts
+import OpenHootInterface
+import SwiftUI
+import XCTest
+
+@testable import OpenHootDesktop
+@testable import OpenHootModelLibrary
+@testable import OpenHootPresentation
+@testable import OpenHootViews
+
+/// Optional offscreen snapshots of the real window. Keep all data and model lookups isolated.
+@MainActor final class MainPageLayoutTests: ModelSettingsTestCase {
+    func testPageMargins() {
+        XCTAssertEqual(MainTheme.side(in: 800), 32)
+        XCTAssertEqual(MainTheme.side(in: 1040), 48)
+        XCTAssertEqual(1400 - 2 * MainTheme.side(in: 1400), MainTheme.pageWidth)
+    }
+
+    func testStandardPages() async throws { try await pages(1040, 720, .chinese) }
+    func testCompactPages() async throws { try await pages(800, 560, .chinese) }
+    func testCompactEnglishPages() async throws { try await pages(800, 560, .english) }
+    func testWidePages() async throws { try await pages(1400, 900, .english) }
+    func testExpandedSettings() async throws { try await pages(1040, 2720, .chinese, expanded: true) }
+    func testCompactExpandedSettings() async throws { try await pages(840, 2890, .english, expanded: true) }
+
+    func testEmptyListsAndLiveCapture() async throws { try await pages(1040, 720, .chinese, empty: true) }
+
+    /// Import the existing History fixture, then add timed deliveries without changing History or the other pages.
+    private func sampleInsights(_ history: OpenHootInputHistory) throws -> OpenHootInsights {
+        let insights = OpenHootInsights(history: history.items)
+        guard !history.items.isEmpty else { return insights }
+        let calendar = OpenHootInsights.calendar
+        let now = Date()
+        // The sixth app is outside this week, so the month also exercises the grouped app row.
+        let samples = [
+            ("com.apple.Notes", 186, [0, 1, 2, 3, 5, 9, 12, 20]),
+            ("com.apple.Safari", 123, [1, 3, 4, 8, 13, 18, 24]),
+            ("com.apple.mail", 84, [2, 5, 10, 12, 17]),
+            ("com.apple.TextEdit", 52, [1, 4, 9, 21]),
+            ("com.apple.iChat", 32, [3, 11, 27]),
+            ("com.apple.reminders", 28, [9, 14, 28]),
+        ]
+        for (app, words, days) in samples {
+            for daysAgo in days {
+                let date = try XCTUnwrap(calendar.date(byAdding: .day, value: -daysAgo, to: now))
+                let hour = 7 + (words + daysAgo) % 15
+                let time = try XCTUnwrap(calendar.date(bySettingHour: hour, minute: 0, second: 0, of: date))
+                insights.record(
+                    String(repeating: "字", count: words), spoken: Double(words) / 3,
+                    app: app, at: daysAgo == 0 ? now : time)
+            }
+        }
+        return insights
+    }
+
+    private func pages(
+        _ width: Int, _ height: Int, _ language: AppLanguage, expanded: Bool = false, empty: Bool = false
+    ) async throws {
+        guard ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil else { return }
+        let domain = UserDefaults.argumentDomain
+        let previous = UserDefaults.standard.volatileDomain(forName: domain)
+        var arguments = previous
+        arguments[AppPreferences.languageKey] = language.rawValue
+        UserDefaults.standard.setVolatileDomain(arguments, forName: domain)
+        defer { UserDefaults.standard.setVolatileDomain(previous, forName: domain) }
+        let dictionary = ProofreadingDictionary()
+        if !empty {
+            for (i, name) in [
+                "青岚", "Helio", "流星", "Polaris", "木棉", "OpenHoot", "北极星", "Autumn", "云朵", "Harbor", "Studio", "竹影",
+            ].enumerated() {
+                try dictionary.save(.init(term: name, enabled: true, source: i % 3 == 0 ? .manual : .automatic))
+            }
+        }
+        let suite = "main-layout-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let home = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: home)
+        }
+        let model = DictionaryModel(dictionary: dictionary)
+        defaults.set(language.rawValue, forKey: AppPreferences.languageKey)
+        defaults.set(12571, forKey: AppPreferences.openHootInputWordsKey)
+        defaults.set(3740, forKey: AppPreferences.openHootInputSecondsKey)
+        defaults.set(true, forKey: AppPreferences.homeSetupDismissedKey)
+        let state = MainWindowState(defaults: defaults)
+        state.selection = expanded ? .settings : .home
+        if expanded { state.openSettings = [.subscription, .transcription, .intentDetection, .taskExecution] }
+        let overlay = ActivityOverlayModel(
+            geometry: .init(
+                hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
+                centerX: 720, topY: 900, screenWidth: 1440))
+        let history = OpenHootInputHistory()
+        let names = dictionary.entries.prefix(15).map(\.term)
+        for index in 1...5 {
+            let words = names.enumerated().filter { $0.offset % 6 >= index }.map(\.element)
+            if !words.isEmpty { history.record(words.joined(separator: " "), id: "sample-\(index)") }
+        }
+        if !empty {
+            for (index, title) in ["整理周报", "回顾项目进度", "汇总本周反馈", "检查新版本的交互"].enumerated() {
+                overlay.apply(
+                    .task(
+                        TaskSnapshot(
+                            id: "task-\(index)", seq: index + 1, origin: .user, kind: .note, title: title,
+                            dispatchText: "请帮我完成这项任务。", status: .done,
+                            startedAt: Date().timeIntervalSince1970 * 1000 - Double(300000 * (4 - index)), revision: 1))
+                )
+            }
+        }
+        overlay.captureShortcut = AppText("右 ⌥ Option", "Right ⌥ Option")
+        overlay.setConnected(true)
+        overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .ready)])))
+        let code = language == .chinese ? "zh" : "en"
+        let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache"), systemLanguages: [code])
+        let recognizer = try XCTUnwrap(DictationLanguage.rankedASR(for: code).first)
+        let local = try XCTUnwrap(DictationSettings.rankedPolish(for: code).first)
+        for item in [recognizer, local] { try makeInventory(item, in: library.directory(for: item)) }
+        try library.save(.init(model: recognizer))
+        let session = ModelDownloadFixture.session([])
+        defer { session.invalidateAndCancel() }
+        let models = TranscriptionModels(library: library, session: session)
+        models.prepareForLaunch(onboarding: false, defaults: defaults)
+        let intent = IntentModels(home: home)
+        intent.fetchCatalog = { _, _ in [.init(id: "default", name: "Default")] }
+        let meetings = MeetingFixture(home: home, openHub: false)
+        defer { XCTAssertTrue(meetings.sent.isEmpty) }
+        let main = MainWindowView(
+            model: overlay, state: state, details: CaptureDetailStore(port: 0, resolvePort: { nil }),
+            inputDevices: AudioInputDevices(), hotkey: HotkeyMonitor(defaults: defaults),
+            recordActions: RecordActions(), meetings: meetings.windows,
+            speechModels: models,
+            intentModels: intent, agents: InstalledAgents(home: home, application: { _ in nil }),
+            meter: LevelMeter(), toggleCapture: {}, openDebug: {}, onboarding: OnboardingFlow(),
+            permissions: SystemPermissions(
+                openURL: { _ in false }, screenRecordingInNewLaunch: { nil }, requestMicrophone: { false },
+                readStatuses: { Dictionary(uniqueKeysWithValues: PermissionKind.allCases.map { ($0, .granted) }) }),
+            send: { _ in XCTFail("No helper messages when viewing sample pages.") }, finishOnboarding: {},
+            openHootInputTally: OpenHootInputTally(defaults: defaults),
+            openHootInputHistory: history, dictionaryModel: model,
+            openHootInsights: try sampleInsights(history))
+        let size = CGSize(width: width, height: height)
+        let host = NSHostingView(
+            rootView: main.frame(width: size.width, height: size.height)
+                .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true)
+                .environment(\.forceReduceMotion, true))
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.appearance = NSAppearance(named: .aqua)
+        func snapshot(_ name: String) async throws {
+            try await Task.sleep(for: .milliseconds(75))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.size, size)
+            try renderPreview(name, in: host)
+        }
+        let sections: [MainSection] =
+            expanded ? [.settings] : empty ? [.insights, .records, .tasks, .dictionary] : MainSection.allCases
+        for section in sections {
+            state.selection = section
+            let suffix = expanded ? "-expanded" : empty ? "-empty" : ""
+            let name = "page-\(section.rawValue)-\(width)-\(language.rawValue)\(suffix)"
+            try await snapshot(name)
+            if section == .insights, !empty {
+                state.insightsRange = .month
+                try await snapshot(name + "-month")
+                state.insightsRange = .week
+            }
+        }
+        if empty {
+            state.selection = .home
+            overlay.capturing = true
+            try await snapshot("page-recording")
+            overlay.apply(.transcript(Transcript(text: "帮我整理一下今天的项目进展。", speaker: nil, final: false, at: 0)))
+            try await snapshot("page-live")
+        }
+    }
+}

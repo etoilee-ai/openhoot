@@ -88,6 +88,18 @@ final class LocalSpeechStream: TranscriptionStream {
 
     private(set) var recognitionTime: Duration?
     private var scoreWords = false
+    private var onReviewPrefix: ((String, Int) -> Void)?
+    private var dictationVocabulary: (context: [String], saved: [String]) = ([], [])
+
+    var acceptsLocalSavedVocabulary: Bool {
+        useMetal && tracks != nil && !systemAudio && model.supportsSavedVocabulary
+    }
+
+    func setDictationVocabulary(_ terms: [String], savedVocabulary: [String]) {
+        guard !closed, useMetal, tracks != nil, !systemAudio else { return }
+        dictationVocabulary = (terms, savedVocabulary)
+    }
+
     private var reviewWindows: [LocalRecognitionRisk]?
 
     func wordReviewRisk(for text: String) -> DictationRisk? {
@@ -97,6 +109,10 @@ final class LocalSpeechStream: TranscriptionStream {
 
     func requestWordRisk() {
         scoreWords = !systemAudio && useMetal && model.supportsAstraReview
+    }
+
+    func requestReviewPrefixes(_ receive: @escaping (String, Int) -> Void) {
+        onReviewPrefix = receive
     }
 
     private var model: LocalSpeechModel
@@ -140,7 +156,7 @@ final class LocalSpeechStream: TranscriptionStream {
                 if let tracks {
                     (id, model) = try await provider.startTracks(
                         model: model, useMetal: useMetal, capture: tracks,
-                        fallback: fallback, scoreWords: scoreWords)
+                        fallback: fallback, scoreWords: scoreWords, earlyReview: onReviewPrefix != nil)
                 } else {
                     id = try await provider.start(model: model, useMetal: useMetal, minimumPauseMS: minimumPauseMS)
                 }
@@ -149,13 +165,19 @@ final class LocalSpeechStream: TranscriptionStream {
                 onReady()
                 for await pcm in packets.stream {
                     try Task.checkCancellation()
-                    let events = try await timed { try await self.provider.push(pcm, to: id) }
+                    let batch = try await timed { try await self.provider.pushWithReview(pcm, to: id) }
                     bufferedBytes -= pcm.count
-                    if !Task.isCancelled { deliver(events) }
+                    if !Task.isCancelled {
+                        if !closed, let prefix = batch.prefix { onReviewPrefix?(prefix.text, prefix.endSample) }
+                        deliver(batch.events)
+                    }
                 }
                 try Task.checkCancellation()
                 let tail = try await timed {
-                    let result = try await self.provider.finishWithReview(id)
+                    // A stop can arrive before model verification selects the actual fallback.
+                    let result = try await self.provider.finishWithReview(
+                        id, vocabulary: self.model.supportsAstraReview ? self.dictationVocabulary.context : [],
+                        savedVocabulary: self.acceptsLocalSavedVocabulary ? self.dictationVocabulary.saved : [])
                     self.reviewWindows = result.windows
                     return result.events
                 }
@@ -167,7 +189,7 @@ final class LocalSpeechStream: TranscriptionStream {
         }
     }
 
-    private func timed(_ work: @MainActor () async throws -> [LiveSegmentEvent]) async rethrows -> [LiveSegmentEvent] {
+    private func timed<T>(_ work: @MainActor () async throws -> T) async rethrows -> T {
         let start = ContinuousClock.now
         defer { recognitionTime = (recognitionTime ?? .zero) + (ContinuousClock.now - start) }
         return try await work()
@@ -186,6 +208,7 @@ final class LocalSpeechStream: TranscriptionStream {
     }
 
     func stop() async -> CaptureProblem? {
+        defer { dictationVocabulary = ([], []) }
         closed = true
         packets.continuation.finish()
         await worker?.value
@@ -193,6 +216,7 @@ final class LocalSpeechStream: TranscriptionStream {
     }
 
     func close() {
+        dictationVocabulary = ([], [])
         closed = true
         packets.continuation.finish()
         worker?.cancel()

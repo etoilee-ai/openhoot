@@ -56,10 +56,11 @@ extension CoreEngine {
             review.clip(pcm)
         case .reviewSpeechStop(let reviewID):
             if speechReview?.id == reviewID, speechReview?.owner == id { stopSpeechReview() }
-        case .dictationStart(let captureID, let sensitive, let systemAudio, let astraReview, let localRiskOnly):
+        case .dictationStart(
+            let captureID, let sensitive, let systemAudio, let astraReview, let localRiskOnly, let earlyReview):
             queueCapture(
                 owner: id, kind: .dictation, captureID: captureID, sensitive: sensitive, systemAudio: systemAudio,
-                astraReview: astraReview, localRiskOnly: localRiskOnly)
+                astraReview: astraReview, localRiskOnly: localRiskOnly, earlyReview: earlyReview)
         case .openHootTaskStart(let captureID):
             queueCapture(owner: id, kind: .openHootTask, captureID: captureID)
         case .openHootTaskScreen(let screen, let image):
@@ -81,14 +82,12 @@ extension CoreEngine {
         case .captureStop:
             pendingStart = nil
             stopCapture(reason: "user")
+        case .dictationStop(let captureID, let vocabulary, let savedVocabulary):
+            stopDictation(
+                owner: id, captureID: captureID, discard: false, vocabulary: vocabulary,
+                savedVocabulary: savedVocabulary)
         case .cancelFinishingDictation(let dictationID):
-            if let run = finishing.first(where: {
-                $0.owner == id && $0.kind == .dictation && $0.clientCaptureID == dictationID
-            }) {
-                run.discarded = true
-                run.polishing?.cancel()
-                run.stream?.close()
-            }
+            stopDictation(owner: id, captureID: dictationID, discard: true)
         case .dictationDiscard:
             pendingStart = nil
             if let run = active, run.capturing {
@@ -175,22 +174,59 @@ extension CoreEngine {
         }
     }
 
+    private func stopDictation(
+        owner: UUID, captureID: String, discard: Bool, vocabulary: [String] = [], savedVocabulary: [String] = []
+    ) {
+        guard !captureID.isEmpty else { return }
+        // A discard can arrive before the vocabulary stop or while the recognizer is finishing.
+        if discard,
+            let run = finishing.first(where: {
+                $0.owner == owner && $0.kind == .dictation && $0.clientCaptureID == captureID
+            })
+        {
+            run.discarded = true
+            run.polishing?.cancel()
+            run.stream?.close()
+            return
+        }
+        if pendingStart?.client == owner, pendingStart?.dictationID == captureID {
+            pendingStart = nil
+            return
+        }
+        guard let run = active, run.capturing, run.kind == .dictation, run.owner == owner,
+            run.clientCaptureID == captureID
+        else { return }
+        if discard {
+            run.discarded = true
+        } else if !run.discarded, let stream = run.stream,
+            run.astraReview || (run.allowsLocalSavedVocabulary && stream.acceptsLocalSavedVocabulary)
+        {
+            let hints = AppMessage.dictationVocabulary(vocabulary, savedVocabulary: savedVocabulary)
+            let context = run.astraReview ? hints.vocabulary : []
+            if !context.isEmpty || !hints.savedVocabulary.isEmpty {
+                run.usedDictationVocabulary = true
+                stream.setDictationVocabulary(context, savedVocabulary: hints.savedVocabulary)
+            }
+        }
+        stopCapture(reason: "user")
+    }
+
     private func queueCapture(
         owner: UUID, kind: CaptureKind, captureID: String?, sensitive: Bool = false, systemAudio: Bool = false,
-        astraReview: Bool = false, localRiskOnly: Bool = false
+        astraReview: Bool = false, localRiskOnly: Bool = false, earlyReview: Bool = false
     ) {
         // A stopped capture finishes on its own. Only one still recording blocks a new one.
         guard meeting == nil, active?.capturing != true, pendingStart == nil else { return }
         pendingScreen = nil
         pendingHold = false
         let request = UUID()
-        pendingStart = (request, owner)
+        pendingStart = (request, owner, kind == .dictation ? captureID : nil)
         Task {
             guard pendingStart?.request == request else { return }
             pendingStart = nil
             startCapture(
                 owner: owner, kind: kind, clientCaptureID: captureID, sensitive: sensitive, systemAudio: systemAudio,
-                astraReview: astraReview, localRiskOnly: localRiskOnly)
+                astraReview: astraReview, localRiskOnly: localRiskOnly, earlyReview: earlyReview)
         }
     }
 

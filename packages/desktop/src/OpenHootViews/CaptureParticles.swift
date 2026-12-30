@@ -167,7 +167,7 @@ package enum CaptureParticleRenderer {
             let x = Double(index % columns) / Double(columns - 1) - 0.5
             z = Double(index / columns) / Double(rows - 1)
             perspective = 0.3 + z * z * 1.5
-            baseline = 0.3 + z * z * 0.72
+            baseline = 0.20 + z * z * 0.76
             fieldOffset = x * perspective * 1.35
             waveX = x * 10 + z * 5
             waveZ = z * 8 + x * 3

@@ -25,6 +25,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     let dictation = DictationModel(announce: CopyFeedback.announce)
     let corrections = DictationReviewController()
     let astraReview = AstraDictationReview()
+    /// Shared across captures. Nil once termination starts so late notifications cannot rewarm the workers.
+    private var reviewResidentsEnabled: Bool? = false
+    private(set) lazy var dictationArchive = PreviewDictationArchive(home: openHootHome)
+    private(set) lazy var contextDiagnostics = ContextDiagnostics(home: openHootHome)
+    private(set) lazy var proofreadingDictionary = ProofreadingDictionary(home: openHootHome)
+    var pendingDictionaryLearning = [String: DictionaryLearning]()
     var astraCaptureID: String?
     var reviewDraftPID: pid_t?
     /// Home's dictation numbers, counted on this Mac.
@@ -58,7 +64,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     var privateDictationID: String?
     /// A double press keeps the first press's destination when dictation becomes a spoken task.
     var captureOrigin: CaptureOrigin?
-    /// Esc during dictation; it sees other apps' keys only with the Accessibility permission.
+    var localVocabularyTarget: (id: String, origin: CaptureOrigin)?
+    /// A spoken task can observe Escape in other apps with Accessibility permission.
     var escapeMonitor: Any?
     let hotkey = HotkeyMonitor()
     let connectorActions = ConnectorActionQueue()
@@ -299,7 +306,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             self?.updateSpokenReplyConnection()
             self?.client.send(.dictationModelsChanged)
         }
-        intentModels.onChange = { [weak self] in self?.client.send(.intentModelChanged) }
+        intentModels.onChange = { [weak self] in
+            self?.client.send(.intentModelChanged)
+        }
         intentModels.fetchCatalog = client.intentModels
         connectors.onBindings = { [weak self] in self?.coreProcess?.updateConnectors($0) }
         if let computerUse = connectors.computerUse {
@@ -347,6 +356,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             model: model, meter: meter, hotkey: hotkey, port: corePort,
             recordActions: recordActions, meetings: meetings, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
+            proofreadingDictionary: self.proofreadingDictionary,
             openHootInsights: openHootInsights,
             usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
             toggleCapture: { [weak self] in self?.toggleCapture() },
@@ -362,11 +372,21 @@ final class AppController: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.updateCallDetection()
-                if self.astraCaptureID != nil, !AppPreferences.proofreadingEnabled() {
+                if !AppPreferences.mayExtractVisibleBody() { self.cancelDictionaryLearning() }
+                if self.astraCaptureID != nil,
+                    !AppPreferences.proofreadingEnabled()
+                        || (self.astraReview.usingParallelReview
+                            && !AppPreferences.parallelProofreadingRequested())
+                {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {
-                    self.astraReview.cancelLuna()
+                    if self.astraReview.usingParallelReview {
+                        self.cancelAstraReview()
+                    } else {
+                        self.astraReview.cancelLuna()
+                    }
                 }
+                self.refreshReviewResidents()
                 guard self.menuLanguage != AppPreferences.language() else { return }
                 self.installApplicationMenu()
             }
@@ -538,6 +558,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         return previous?.appSessionID
     }
 
+    func refreshReviewResidents() {
+        guard let previous = reviewResidentsEnabled else { return }
+        let enabled =
+            model.codexConnected && AppPreferences.parallelProofreadingRequested()
+            && AppPreferences.mayReviewWithLuna()
+        guard previous != enabled else { return }
+        reviewResidentsEnabled = enabled
+        WordReviewResidents.configure(enabled: enabled)
+    }
+
     private func captureShortcutChanged() {
         model.captureShortcut = hotkey.problem(for: .openHootTask) == nil ? hotkey.openHootTaskGesture : nil
     }
@@ -566,7 +596,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         callDetection?.cancel()
         reminders.sleep()
+        reviewResidentsEnabled = nil
         cancelAstraReview()
+        cancelDictionaryLearning()
+        WordReviewResidents.shutdown()
         onWillTerminate?()
         connectors.setAccount(nil)
         connectorActions.dismiss()

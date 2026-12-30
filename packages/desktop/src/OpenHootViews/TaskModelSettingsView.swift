@@ -24,7 +24,7 @@ struct TaskModelSettingsView: View {
     var body: some View {
         let snapshot = overlay.currentExecutors
         let session = overlay.executorSessionID
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: MainTheme.controlGap) {
             if let snapshot, let model = snapshot.preferredTaskModel {
                 TaskModelPicker(
                     agent: snapshot.preferred, hasExplicitPreference: snapshot.hasExplicitPreference != false,
@@ -60,7 +60,7 @@ private struct TaskModelPicker: View {
     @State private var catalogRequest: UUID?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: MainTheme.controlGap) {
             AgentModelSettingsCard(
                 agent: agent, hasExplicitPreference: hasExplicitPreference,
                 description: L10n.text("下次执行任务时生效", "Applies to the next task run"),

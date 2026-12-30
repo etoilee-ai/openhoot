@@ -117,7 +117,7 @@ struct OnboardingView: View {
     private var header: some View {
         VStack(spacing: 0) {
             GeometryReader { proxy in
-                HStack(spacing: 10) {
+                HStack(spacing: MainTheme.controlGap) {
                     if flow.step > 1 {
                         Button {
                             flow.back()
@@ -132,7 +132,7 @@ struct OnboardingView: View {
                     OnboardingModelProgress(status: speechModels.badgeStatus)
                     LanguageMenu()
                 }
-                .padding(.leading, 98).padding(.trailing, 16)
+                .padding(.leading, 96).padding(.trailing, 24)
                 .frame(height: proxy.size.height)
                 .overlay {
                     stepBar(compact: proxy.size.width < 1050)
@@ -149,7 +149,7 @@ struct OnboardingView: View {
     }
 
     private func stepBar(compact: Bool) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: MainTheme.controlGap) {
             if compact {
                 Text("\(flow.step) / \(steps.count)").monospacedDigit()
             } else {
@@ -177,11 +177,13 @@ struct OnboardingView: View {
         GeometryReader { proxy in
             let size = proxy.size
             let left = (size.width * 0.53).rounded()
-            let margin = min(66, max(32, (left - 400) / 2))
-            let inset = min(60, max(28, (size.height - 430) / 4))
+            let margin: CGFloat = size.width < 1000 ? 32 : MainTheme.pageInset
+            let demoInset: CGFloat = size.width < 1000 ? 16 : 32
+            // Leave room for the two-line subscription title at the minimum window height.
+            let extraTop = min(72, max(0, (size.height - 500) / 2))
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Spacer(minLength: 0).frame(maxHeight: size.height * 0.10)
+                    Spacer(minLength: 0).frame(maxHeight: extraTop)
                     if flow.isLanguageStep {
                         OnboardingLanguagePicker(models: speechModels)
                     } else if flow.practice != nil {
@@ -189,7 +191,7 @@ struct OnboardingView: View {
                     } else {
                         subscriptionWords
                     }
-                    Spacer(minLength: 20)
+                    Spacer(minLength: MainTheme.sectionGap)
                     if flow.isLanguageStep, languageSaveFailed {
                         Text(L10n.text("无法保存听写语言，请重试。", "Couldn’t save your dictation language. Try again."))
                             .font(.system(size: 13)).foregroundStyle(MainTheme.danger)
@@ -209,14 +211,17 @@ struct OnboardingView: View {
                                 .font(.system(size: 13)).foregroundStyle(MainTheme.danger)
                                 .fixedSize(horizontal: false, vertical: true)
                             }
-                        }.padding(.bottom, 28)
+                        }.padding(.bottom, MainTheme.sectionGap)
                     }
                     sharingChoice
                     primaryButton
-                    laterButton
+                    // Reserve the final step’s secondary action so the primary button stays put.
+                    VStack(spacing: 0) { laterButton }
+                        .frame(height: 24).padding(.top, MainTheme.controlGap)
                 }
-                .frame(maxWidth: 470, maxHeight: 740, alignment: .leading)
-                .padding(.horizontal, margin).padding(.vertical, inset)
+                .frame(maxWidth: 480, maxHeight: 740, alignment: .leading)
+                .padding(.horizontal, margin)
+                .padding(.top, MainTheme.sectionGap).padding(.bottom, 16)
                 .frame(width: left, height: size.height)
                 let right = CGSize(width: size.width - left, height: size.height)
                 Group {
@@ -226,9 +231,9 @@ struct OnboardingView: View {
                         )
                         .padding(.horizontal, 32)
                     } else if let practice = flow.practice {
-                        illustration(practice, in: right)
+                        illustration(practice, in: right, inset: demoInset)
                     } else {
-                        subscriptionList.frame(maxWidth: 540).padding(.horizontal, right.width < 430 ? 16 : 30)
+                        subscriptionList.frame(maxWidth: 544).padding(.horizontal, demoInset)
                     }
                 }
                 .frame(width: right.width, height: right.height)
@@ -329,12 +334,13 @@ struct OnboardingView: View {
             Button(L10n.text("稍后设置", "Set up later"), action: setUpLater)
                 .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
                 .frame(maxWidth: .infinity).frame(height: 24).contentShape(Rectangle())
-                .padding(.top, 10)
                 .accessibilityIdentifier("onboarding.later")
         }
     }
 
-    @ViewBuilder private func illustration(_ practice: OnboardingFlow.Practice, in size: CGSize) -> some View {
+    @ViewBuilder private func illustration(_ practice: OnboardingFlow.Practice, in size: CGSize, inset: CGFloat)
+        -> some View
+    {
         if practice == .openHootInput {
             ShortcutKeyboard(binding: binding, pressed: keyHighlighted)
         } else if flow.listening {
@@ -348,7 +354,7 @@ struct OnboardingView: View {
                 )
                 .accessibilityHidden(true)
         } else {
-            let width = min(size.width - 44, 544)
+            let width = min(size.width - 2 * inset, 544)
             let height = OnboardingDemo.height(.openHootTask, in: CGSize(width: width, height: size.height - 56))
             OnboardingDemo(
                 kind: .openHootTask, key: demoKey, doubleTap: binding.isDoubleTap,
@@ -376,7 +382,7 @@ struct OnboardingView: View {
             Text(practiceTitle)
                 .font(.system(size: 32, weight: .bold)).foregroundStyle(MainTheme.text)
                 .lineLimit(1).minimumScaleFactor(0.8)
-            practiceKey.padding(.top, 17)
+            practiceKey.padding(.top, 16)
             if let hint {
                 Text(hint)
                     .font(.system(size: 14)).foregroundStyle(MainTheme.muted)
@@ -468,8 +474,8 @@ struct OnboardingView: View {
                 .font(.system(size: 32, weight: .bold)).foregroundStyle(MainTheme.text)
                 .fixedSize(horizontal: false, vertical: true)
             Text(offline + "\n" + OnboardingText.subscriptionNote)
-                .font(.system(size: 14)).foregroundStyle(MainTheme.muted).lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
+                .font(.system(size: 14)).foregroundStyle(MainTheme.muted).lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 16)
                 .accessibilityIdentifier("onboarding.subscriptionNote")
         }
     }
@@ -481,7 +487,7 @@ struct OnboardingView: View {
 
     @ViewBuilder private var sharingChoice: some View {
         if subscriptionReady, let usageSharing, usageSharing.available {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Toggle(
                     L10n.text("共享使用情况，帮助改进 OpenHoot", "Share usage to help improve OpenHoot"),
                     isOn: Binding(
@@ -503,21 +509,20 @@ struct OnboardingView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(L10n.text("共享哪些数据", "What gets shared"))
                 .popover(isPresented: $showingSharingDetails) {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: MainTheme.controlGap) {
                         Text(UsageSharingRow.explanation).fixedSize(horizontal: false, vertical: true)
                         UsageSharingRow.privacyLink
                     }
                     .frame(width: 292).padding(16)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 14)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16)
         }
     }
 
     private var subscriptionList: some View {
         VStack(alignment: .leading, spacing: 12) {
             EnvironmentHeading(title: L10n.text("AI 订阅", "AI subscription"))
-                .padding(.horizontal, 20)
             SubscriptionList(rows: rows, selected: chosen, pick: { flow.picked = $0 })
         }
     }

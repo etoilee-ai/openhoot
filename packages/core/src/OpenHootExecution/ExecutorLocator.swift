@@ -1,5 +1,6 @@
 import Foundation
 import OpenHootPorts
+import OpenHootSupport
 
 /// How a task starts one executor: an absolute command, the PATH its child process sees and the
 /// proxy it gets.

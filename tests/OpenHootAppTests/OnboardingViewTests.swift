@@ -121,6 +121,22 @@ final class OnboardingViewTests: XCTestCase {
         try await visitSteps(size: Self.minimum)
     }
 
+    func testMinimumChineseLanguage() async throws {
+        try await visitSteps(size: Self.minimum, language: .chinese, only: .language)
+    }
+
+    func testMinimumChineseDictation() async throws {
+        try await visitSteps(size: Self.minimum, language: .chinese, only: .openHootInput)
+    }
+
+    func testMinimumChineseVoiceAssistant() async throws {
+        try await visitSteps(size: Self.minimum, language: .chinese, only: .openHootTask)
+    }
+
+    func testMinimumChineseDeferredSetup() async throws {
+        try await visitSteps(size: Self.minimum, language: .chinese, only: .setup)
+    }
+
     func testLanguageStepSwitchesAnActiveDownloadOnlyOnNext() async throws {
         let suite = "openhoot.language.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -741,8 +757,10 @@ final class OnboardingViewTests: XCTestCase {
                 return
             }
             if only == .openHootTask {
+                // The minimum-size fixture connects the helper during setup.
+                let expectedChecks = size == Self.wide ? 1 : 0
                 try await waitForLayout(in: host) {
-                    accessibilityNode("onboarding.later", in: host) != nil && checks == 1
+                    accessibilityNode("onboarding.later", in: host) != nil && checks == expectedChecks
                 }
                 XCTAssertTrue(flow.isLastStep)
                 XCTAssertEqual(completed, 0)

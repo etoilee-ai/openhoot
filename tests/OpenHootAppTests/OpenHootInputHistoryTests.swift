@@ -14,9 +14,16 @@ struct OpenHootInputHistoryTests {
         history.record("  明天下午三点开会 \n", id: "a", at: Date(timeIntervalSince1970: 1_000))
         history.record("明天下午三点开会", id: "a")
         history.record("   ", id: "b")
-        #expect(history.items == [.init(id: "a", text: "明天下午三点开会", at: 1_000_000)])
+        #expect(history.items == [.init(id: "a", text: "明天下午三点开会", at: 1_000_000, countsAsDictation: true)])
         #expect(saved.count == 1)
         #expect(try OpenHootInputHistory.decode(saved[0]) == history.items)
+    }
+
+    @Test func readsLegacyEntriesWithoutAttributingASource() throws {
+        let json = #"{"version":1,"items":[{"id":"a","text":"Test","at":1000000}]}"#
+        let items = try OpenHootInputHistory.decode(Data(json.utf8))
+        #expect(items == [.init(id: "a", text: "Test", at: 1_000_000)])
+        #expect(OpenHootInsights(history: items).days.values.first?.words == 1)
     }
 
     @Test func openHootInputsAreKeptForThirtyDays() throws {

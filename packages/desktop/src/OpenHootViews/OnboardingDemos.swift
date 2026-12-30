@@ -42,7 +42,7 @@ package struct OnboardingDemo: View {
     }
 
     /// Between the screen and the switcher under it, and the switcher's own height.
-    private static let switcherGap: CGFloat = 14
+    private static let switcherGap: CGFloat = 16
     private static let switcherHeight: CGFloat = 32
 
     package var body: some View {

@@ -92,44 +92,53 @@ struct DictationBarView: View {
     private static let muted = Color.white.opacity(0.55)
 
     var body: some View {
-        let caption = showsLiveText ? model.liveCaption : nil
-        TimelineView(.periodic(from: .now, by: 0.5)) { context in
-            content(at: context.date, caption: caption)
-                .padding(.horizontal, 14)
-                .frame(
-                    minWidth: DictationBarController.size.width,
-                    maxWidth: DictationBarController.maximumWidth,
-                    minHeight: DictationBarController.size.height,
-                    maxHeight: DictationBarController.size.height
-                )
-                .background(Self.background, in: Capsule(style: .circular))
-                .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.13)))
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-                .fixedSize()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.phase)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: caption)
-        .environment(\.colorScheme, .dark)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.spoken ?? "")
-        .accessibilityValue(caption ?? "")
+        if model.visible { capsule }
     }
 
-    @ViewBuilder private func content(at now: Date, caption: String?) -> some View {
+    private var capsule: some View {
+        let caption = showsLiveText ? model.liveCaption : nil
+        // Switch directly from the waveform to the labelled progress view.
+        let animate =
+            !reduceMotion && model.phase != .finishing && model.phase != .verifyingReview && model.phase != .reviewing
+        return content(caption: caption)
+            .padding(.horizontal, 14)
+            .frame(
+                minWidth: DictationBarController.size.width,
+                maxWidth: DictationBarController.maximumWidth,
+                minHeight: DictationBarController.size.height,
+                maxHeight: DictationBarController.size.height
+            )
+            .background(Self.background, in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.13)))
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            .fixedSize()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(animate ? .easeOut(duration: 0.18) : nil, value: model.phase)
+            .animation(animate ? .easeOut(duration: 0.2) : nil, value: caption)
+            .environment(\.colorScheme, .dark)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(model.spoken ?? "")
+            .accessibilityValue(caption ?? "")
+    }
+
+    @ViewBuilder private func content(caption: String?) -> some View {
         switch model.phase {
         case .listening:
             HStack(spacing: 10) {
-                Waveform(
-                    meter: meter, active: true, weak: model.quiet(at: now),
-                    listening: model.kind != .input)
+                TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                    Waveform(
+                        meter: meter, active: true, weak: model.quiet(at: context.date),
+                        listening: model.kind != .input)
+                }
                 if let caption {
                     CapsuleTranscript(text: caption)
                         .transition(.asymmetric(insertion: .opacity, removal: .identity))
                 }
             }
-        case .finishing, .verifyingReview: ProgressView().controlSize(.small)
-        case .reviewing:
+        case .finishing where model.kind == .task || model.practice:
+            ProgressView().controlSize(.small)
+        // Keep the same progress view through recognition, insertion and review.
+        case .finishing, .verifyingReview, .reviewing:
             status {
                 if reduceMotion {
                     icon("text.magnifyingglass", .white)
@@ -148,10 +157,12 @@ struct DictationBarView: View {
     private func status<Symbol: View>(@ViewBuilder _ symbol: () -> Symbol) -> some View {
         HStack(spacing: 6) {
             symbol()
-            Text(model.caption?.text ?? "")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(1)
+            if let caption = model.caption {
+                Text(caption.text)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
         }
     }
 

@@ -45,6 +45,28 @@ package enum AppPreferences {
         proofreadingEnabled(in: defaults) && defaults.bool(forKey: lunaDictationReviewKey)
     }
 
+    /// DesktopLaunch verifies the packaged environment and bundle identity before capture.
+    /// Preview includes visible context in Luna proofreading on every launch.
+    package static func supportsVisibleContext(in bundle: Bundle = .main) -> Bool {
+        bundle.object(forInfoDictionaryKey: "OpenHootEnvironment") as? String == "preview"
+    }
+
+    /// Explicit local Preview opt-in. The normal release keeps the text gate before audio.
+    package static func parallelProofreadingRequested(in defaults: UserDefaults = .standard, bundle: Bundle = .main)
+        -> Bool
+    {
+        supportsVisibleContext(in: bundle) && defaults.bool(forKey: "openhoot.parallelProofreading")
+    }
+
+    package static func mayExtractVisibleBody(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
+        supportsVisibleContext(in: bundle) && mayReviewWithLuna(in: defaults)
+    }
+
+    /// A local Preview trial. Never enable window sharing for ordinary launches.
+    package static func mayReadFrontWindow(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
+        mayExtractVisibleBody(in: defaults, bundle: bundle) && defaults.bool(forKey: "openhoot.windowOCR")
+    }
+
     package static func autoReplaceAstra(in defaults: UserDefaults = .standard) -> Bool {
         proofreadingEnabled(in: defaults)
             && (defaults.object(forKey: autoReplaceAstraKey) as? Bool ?? true)

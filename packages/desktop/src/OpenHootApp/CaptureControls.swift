@@ -194,7 +194,7 @@ extension AppController {
         Task { [weak self] in
             guard let outcome = await TextInsertion.deliverTask(text, to: target), let self else { return }
             // Private copies, including unverified destinations, stay out of History.
-            if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID) }
+            if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID, countsAsDictation: false) }
             if self.typingOpenHootTaskInput == wakeID { self.typingOpenHootTaskInput = nil }
             let hasCapsule = turning && self.turnsFor(wakeID)
             switch outcome {
@@ -239,8 +239,21 @@ extension AppController {
         }
     }
 
-    /// Esc while a spoken task listens or its request is handled: nothing is
-    /// dispatched or typed, and the capsule just leaves, as for dictation.
+    private func monitorCancellation(for purpose: ShortcutPurpose) {
+        guard let key = purpose.cancelKey else { return removeEscapeMonitor() }
+        guard escapeMonitor == nil else { return }
+        escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == key else { return }
+            MainActor.assumeIsolated { self?.cancelOpenHootTask() }
+        }
+    }
+
+    func removeEscapeMonitor() {
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
+    }
+
+    /// Escape discards a spoken task before dispatch or insertion.
     func cancelOpenHootTask() {
         guard dictation.kind == .task, !dictation.practice, typingOpenHootTaskInput == nil,
             dictation.phase == .listening || dictation.phase == .finishing
@@ -329,31 +342,44 @@ extension AppController {
                 captureStateChanged(true)
             }
             // A second press during authorization can turn this capture into a spoken task.
+            monitorCancellation(for: dictating ? .openHootInput : .openHootTask)
             if dictating {
                 // A later focus change must never relax the original field's privacy.
                 let privacy = await origin.privacy
                 let sensitive = privacy.requiresPrivateDictation
                 guard generation == captureGeneration, dictating else { return }
                 privateDictationID = sensitive ? self.dictation.id : nil
+                dictationArchive.begin(
+                    id: self.dictation.id, privacy: privacy, microphone: microphone.isPhysicalMicrophone,
+                    systemAudio: systemAudio, practice: self.dictation.practice)
                 dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
                 let supported =
                     model.codexConnected && microphone.isPhysicalMicrophone
                     && speechModels.supportsAstraReview
                 let eligible = AppPreferences.mayReviewWithAstra(
                     sensitive: privacy == .sensitive, systemAudio: systemAudio, supported: supported)
-                reviewDraftPID = eligible ? origin.pid : nil
-                // Unknown fields get local confidence only. Defer review until a flagged draft
-                // is pasted to the original app, without enabling History or polish.
+                // Resolve both choices once. A later sign-in cannot opt a capture into sharing.
+                let microphoneInput = !sensitive && !systemAudio && microphone.isPhysicalMicrophone
+                let parallel =
+                    eligible && microphoneInput && AppPreferences.mayExtractVisibleBody()
+                    && AppPreferences.parallelProofreadingRequested()
+                let localRiskOnly = eligible && privacy == .unknown && origin.pid != nil
                 let useAstra = eligible && !sensitive
-                let localRiskOnly = privacy == .unknown && reviewDraftPID != nil
+                if microphoneInput, speechModels.supportsSavedVocabulary {
+                    localVocabularyTarget = (self.dictation.id, origin)
+                }
                 if useAstra || localRiskOnly {
                     astraCaptureID = self.dictation.id
-                    astraReview.begin(id: self.dictation.id, deferPreparation: localRiskOnly)
+                    reviewDraftPID = origin.pid
+                    astraReview.begin(
+                        id: self.dictation.id, deferPreparation: localRiskOnly, origin: origin,
+                        parallel: parallel)
                 }
                 client.send(
                     .dictationStart(
-                        id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio, astraReview: useAstra,
-                        localRiskOnly: localRiskOnly)
+                        id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio,
+                        astraReview: useAstra, localRiskOnly: localRiskOnly,
+                        earlyReview: useAstra && parallel)
                 )
                 if systemAudio {
                     let audio = SystemDictationAudio(
@@ -373,8 +399,6 @@ extension AppController {
                 client.send(.openHootTaskStart(id: self.dictation.id))
                 if holdOnTaskStart == true { client.send(.openHootTaskHold) }
                 holdOnTaskStart = nil
-                // Esc cancels it, as it cancels dictation.
-                installEscapeMonitor()
                 sendTaskScreen(generation: generation, origin: origin)
             }
             do throws(AudioSourceError) {
@@ -417,7 +441,10 @@ extension AppController {
         if let systemDictationAudio {
             systemDictationAudio.microphone(frame)
         } else {
-            if dictating, astraCaptureID == dictation.id { astraReview.append(frame.bytes, id: dictation.id) }
+            if dictating { dictationArchive.append(frame.bytes, id: dictation.id) }
+            if dictating, astraCaptureID == dictation.id {
+                astraReview.append(frame.bytes, id: dictation.id)
+            }
             client.sendAudio(frame.bytes)
         }
     }
@@ -452,7 +479,10 @@ extension AppController {
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
         hotkey.captureEnded()
-        if discard || !tellCore { cancelAstraReview() }
+        if discard || !tellCore {
+            dictationArchive.cancel()
+            cancelAstraReview()
+        }
         if tellCore, !discard, let systemDictationAudio, !systemDictationAudio.isRecording {
             abandonCapture(
                 tellCore: true,
@@ -463,7 +493,11 @@ extension AppController {
             return
         }
         if dictating, capturing {
-            if dictation.phase == .listening { dictation.finishing() }
+            if dictation.phase == .listening {
+                let reviewing =
+                    astraCaptureID == dictation.id && model.codexConnected && AppPreferences.proofreadingEnabled()
+                dictation.finishing(reviewing: reviewing)
+            }
             if dictation.phase == .finishing { awaitDictationEnd() }
         }
         stopSystemDictationAudio(deliverTail: tellCore && !discard)
@@ -476,15 +510,47 @@ extension AppController {
         captureAudio?.stop()
         captureAudio = nil
         captureOrigin = nil
+        let localTarget = localVocabularyTarget
+        localVocabularyTarget = nil
         updateIdleReplyInput()
         if tellCore {
-            if !discard, dictating, astraCaptureID == dictation.id { astraReview.seal(id: dictation.id) }
             model.requestedCaptureStop()
+            if !discard, dictating, astraCaptureID == dictation.id {
+                if privateDictationID != dictation.id, AppPreferences.mayExtractVisibleBody() {
+                    let id = dictation.id
+                    astraReview.seal(
+                        id: id, dictionary: proofreadingDictionary, includeSaved: localTarget?.id == id
+                    ) { [weak self] terms, saved in
+                        self?.finishVocabulary(id: id, context: terms, saved: saved)
+                    }
+                    return
+                } else {
+                    astraReview.seal(id: dictation.id)
+                }
+            }
+            if !discard, dictating, let localTarget, localTarget.id == dictation.id,
+                privateDictationID != dictation.id, proofreadingDictionary.hasEnabledTerms
+            {
+                let id = localTarget.id
+                proofreadingDictionary.localSpellings(at: localTarget.origin) { [weak self] saved in
+                    self?.finishVocabulary(id: id, context: [], saved: saved)
+                }
+                return
+            }
             client.send(discard ? .dictationDiscard : .captureStop)
         }
     }
 
+    private func finishVocabulary(id: String, context: [String], saved: [String]) {
+        // A late focus callback still owes the helper its scoped stop. Keep the
+        // spellings out of that message if the user already cancelled or moved on.
+        let current = dictation.id == id && dictation.phase == .finishing
+        if current, astraCaptureID == id { astraReview.contextTrace?.firstPass(context) }
+        client.send(.dictationStop(id: id, vocabulary: current ? context : [], savedVocabulary: current ? saved : []))
+    }
+
     private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
+        dictationArchive.cancel()
         cancelAstraReview()
         if dictating {
             dictationAttempt?.finish(.captureFailed)

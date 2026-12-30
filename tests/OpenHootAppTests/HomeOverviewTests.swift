@@ -128,6 +128,9 @@ struct HomeOverviewTests {
         tally.record("帮我查一下上周的活跃用户", spoken: 4)
         tally.record("", spoken: 30)
         #expect(tally.words == 12 && tally.seconds == 4, "Nothing typed adds nothing")
+        tally.adjustWords(by: -2)
+        #expect(OpenHootInputTally(defaults: defaults).words == 10 && tally.seconds == 4)
+        tally.adjustWords(by: 2)
         let reopened = OpenHootInputTally(defaults: defaults)
         #expect(reopened.words == 12 && reopened.seconds == 4)
         let stored = defaults.dictionaryRepresentation().values.compactMap { $0 as? String }
@@ -146,16 +149,14 @@ struct HomeOverviewTests {
         #expect(HomeStats.saved(125).map(\.0) == ["2", "5"])
     }
 
-    @Test func smallAppSharesKeepTheLargerSharesInProportion() {
-        let shares = [0.500, 0.490, 0.004, 0.003, 0.003]
-        let widths = InsightsShareBar.widths(shares, in: 712)
-        #expect(widths[0] > widths[1])
-        #expect(abs(widths[0] / widths[1] - 50.0 / 49.0) < 0.001)
-        #expect(widths.suffix(3) == [8, 8, 8])
-        #expect(abs(widths.reduce(0, +) - 700) < 0.001)
-
-        let narrow = InsightsShareBar.widths(shares, in: 32)
-        #expect(narrow.allSatisfy { abs($0 - 4) < 0.001 })
+    @Test func insightsDisplaysShortAndUnknownDurationsSeparately() {
+        #expect(InsightsView.time(nil).map(\.0) == ["–"])
+        #expect(InsightsView.time(0).map(\.0) == ["0"])
+        #expect(InsightsView.time(0.2).map(\.0) == ["<1"])
+        #expect(InsightsView.time(43).map(\.0) == ["43"])
+        #expect(InsightsView.time(98.93).map(\.0) == ["1", "39"])
+        #expect(InsightsView.time(119.9).map(\.0) == ["2"])
+        #expect(InsightsView.time(2 * 3600 + 23 * 60).map(\.0) == ["2", "23"])
     }
 
     @Test func theLineUnderTheTitleLeavesOutWhatIsStillZero() {
@@ -188,7 +189,7 @@ struct HomeOverviewTests {
     @Test func theWindowOpensOnHomeWhereTheCaptureUnderWayShows() {
         let state = MainWindowState()
         #expect(state.selection == .home)
-        #expect(MainSection.allCases == [.home, .insights, .records, .tasks, .meetings, .settings])
+        #expect(MainSection.allCases == [.home, .insights, .records, .tasks, .dictionary, .meetings, .settings])
         state.reveal(SentenceRef(meetingID: "m1", n: 1))
         #expect(state.selection == .home && state.liveTranscriptOpen)
     }
@@ -209,6 +210,22 @@ struct HomeOverviewTests {
         #expect(ShortcutPurpose.openHootInput.keys(hotkey) == [title])
         let task = ShortcutPurpose.openHootTask.keys(hotkey)
         #expect(task?.count == 2 && task?.last == title)
+    }
+
+    @Test func compactDictationHintFollowsTheShortcutWithoutChangingSettings() {
+        let purpose = ShortcutPurpose.openHootInput
+        let stored = defaults()
+        let standard = HotkeyMonitor(defaults: stored)
+        #expect(purpose.description(standard, recordingHere: false).text == CaptureShortcutText.dictationHint)
+        #expect(
+            purpose.description(standard, recordingHere: false, compact: true).text
+                == L10n.text("短按或按住说话", "Tap or hold to dictate"))
+        let fn = CaptureShortcut.modifierTap(keyCode: FunctionKey.code)
+        CaptureShortcuts(openHootInput: fn.doubleTap, openHootTask: fn).save(in: stored)
+        let custom = HotkeyMonitor(defaults: stored)
+        #expect(
+            purpose.description(custom, recordingHere: false, compact: true).text
+                == L10n.text("双击开始说话", "Double-tap to dictate"))
     }
 
     @Test func bindingFnKeepsTheDescriptionOfEachOpenHootMode() throws {

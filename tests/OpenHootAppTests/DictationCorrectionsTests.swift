@@ -4,6 +4,22 @@ import OpenHootPresentation
 import Testing
 
 struct DictationCorrectionsTests {
+    @Test func exactContextMarksJustTheRepeatedWordEvenAfterAnEmojiAndAnotherEdit() throws {
+        let source = "📱 甲在 Google Play 上找 Play Android。"
+        var batch = try #require(
+            DictationCorrections(
+                original: source,
+                edits: [
+                    .init(original: "甲", replacement: "Alex"),
+                    .init(original: "Play", replacement: "Playzz", anchor: "找 Play Android"),
+                ]))
+        #expect(batch.revised == "📱 Alex在 Google Play 上找 Playzz Android。")
+        #expect(batch.wordRanges(applied: false)[1] == (source as NSString).range(of: "Play", options: .backwards))
+        #expect(batch.wordRanges(applied: true)[1] == (batch.revised as NSString).range(of: "Playzz"))
+        batch.exclude(1)
+        #expect(batch.revised == "📱 Alex在 Google Play 上找 Play Android。")
+    }
+
     @Test func highlightRangesRespectUTF16ExcludedWordsAndUnsortedProposals() throws {
         let source = "👩🏽‍💻 让 A 与芝士、Future Map 一起工作"
         var batch = try #require(

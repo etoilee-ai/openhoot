@@ -18,7 +18,7 @@ final class DictationCorrectionStrip: NSView {
     enum Content {
         case review(DictationCorrections, copy: Bool)
         case preview(DictationCorrections)
-        case applied(DictationCorrections)
+        case applied(DictationCorrections, confirmed: Bool = true)
         case notice(String)
     }
     private enum PairStyle { case review, preview, applied }
@@ -56,8 +56,8 @@ final class DictationCorrectionStrip: NSView {
         case .preview(let batch):
             setAccessibilityLabel(local("即将替换", "Upcoming replacements"))
             layout(batch, style: .preview, action: nil, maxWidth: maxWidth, offset: scrollOffset)
-        case .applied(let batch):
-            setAccessibilityLabel(local("已替换", "Replaced"))
+        case .applied(let batch, let confirmed):
+            setAccessibilityLabel(confirmed ? local("已替换", "Replaced") : local("撤销修改", "Undo changes"))
             let undo = makeButton(local("撤销", "Undo"), id: "undo") { clicked(.undo) }
             layout(batch, style: .applied, action: undo, maxWidth: maxWidth, offset: scrollOffset)
         case .notice(let message):

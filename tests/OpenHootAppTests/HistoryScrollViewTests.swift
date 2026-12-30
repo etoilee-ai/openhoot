@@ -61,7 +61,7 @@ struct HistoryScrollViewTests {
             try await Task.sleep(for: .milliseconds(20))
         } while clock.now < deadline
 
-        #expect(widths == [800 - 2 * MainTheme.pageInset])
+        #expect(widths == [800 - 2 * MainTheme.side(in: 800)])
         #expect(!sentenceFrame.isNull && host.bounds.contains(sentenceFrame))
     }
 }

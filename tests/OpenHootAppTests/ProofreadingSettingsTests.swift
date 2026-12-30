@@ -151,6 +151,20 @@ final class ProofreadingSettingsTests: XCTestCase {
             return (node.accessibilityChildren?() ?? []).flatMap { controls(in: $0 as AnyObject) }
         }
         XCTAssertEqual(controls(in: host), [.checkBox])
+        func visibleLabels(_ node: AnyObject) -> [String] {
+            if node.accessibilityRole?() == .staticText, let value: String = node.accessibilityValue?() {
+                return [value]
+            }
+            return (node.accessibilityChildren?() ?? []).flatMap { visibleLabels($0 as AnyObject) }
+        }
+        XCTAssertEqual(
+            visibleLabels(host),
+            [
+                L10n.text("开启校对", "Enable proofreading"),
+                L10n.text(
+                    "帮你纠正人名、产品名等专有名词，可能消耗 AI 订阅额度。",
+                    "Corrects names of people, products and other proper nouns. May use your AI subscription quota."),
+            ])
         try renderPreview(preview, in: host)
         XCTAssertEqual(toggle.accessibilityPerformPress?(), true)
         try await waitForLayout(in: host) { !enabled }

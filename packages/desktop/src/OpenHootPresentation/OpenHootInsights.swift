@@ -24,7 +24,7 @@ package final class OpenHootInsights {
         var days: [String: Day]
     }
 
-    /// Where your words went looks back this far, whatever the range.
+    /// Retain app identifiers only as long as the largest selectable range.
     package nonisolated static let appDays = 30
 
     package private(set) var days: [String: Day]
@@ -49,7 +49,7 @@ package final class OpenHootInsights {
         save: @escaping (Data) throws -> Void = { _ in }
     ) {
         var days: [String: Day] = [:]
-        for item in history {
+        for item in history where item.countsAsDictation != false {
             Self.add(
                 OpenHootInputTally.count(item.text), at: Date(timeIntervalSince1970: item.at / 1000),
                 in: calendar, to: &days)
@@ -70,12 +70,35 @@ package final class OpenHootInsights {
         try JSONDecoder().decode(Saved.self, from: data).days
     }
 
+    /// Held only for the active correction and its Undo. Neither text nor a history ID is persisted.
+    package struct Delivery {
+        fileprivate let day: String
+        fileprivate let hour: Int
+        fileprivate let timed: Bool
+        fileprivate let app: String?
+    }
+
     /// A delivered dictation: how much was said, for how long, and the app that received it.
-    package func record(_ text: String, spoken: TimeInterval, app: String?, at: Date = Date()) {
+    @discardableResult
+    package func record(_ text: String, spoken: TimeInterval, app: String?, at: Date = Date()) -> Delivery? {
         let words = OpenHootInputTally.count(text)
-        guard words > 0 else { return }
-        Self.add(words, at: at, in: calendar, to: &days, spoken: max(0, spoken), app: app)
+        guard words > 0 else { return nil }
+        Self.add(words, at: at, in: calendar, to: &days, spoken: spoken, app: app)
         removeExpiredApps(at: at)
+        persist()
+        return Delivery(
+            day: Self.key(at, in: calendar), hour: calendar.component(.hour, from: at),
+            timed: spoken.isFinite && spoken > 0, app: app)
+    }
+
+    /// A verified edit changes the original word counts, never elapsed time or the number of dictations.
+    package func revise(_ delivery: Delivery, by delta: Int) {
+        guard delta != 0, var day = days[delivery.day], let words = day.hours[delivery.hour] else { return }
+        day.words += delta
+        day.hours[delivery.hour] = words + delta
+        if delivery.timed { day.timedWords += delta }
+        if let app = delivery.app, let count = day.apps[app] { day.apps[app] = count + delta }
+        days[delivery.day] = day
         persist()
     }
 
@@ -105,7 +128,7 @@ package final class OpenHootInsights {
         day.dictations += 1
         day.words += words
         day.hours[calendar.component(.hour, from: at), default: 0] += words
-        if let spoken {
+        if let spoken, spoken.isFinite, spoken > 0 {
             day.timedWords += words
             day.seconds += spoken
         }
@@ -158,7 +181,7 @@ package struct InsightsOverview: Equatable, Sendable {
     package struct App: Equatable, Sendable {
         package let bundleID: String
         package let words: Int
-        /// Of all words typed in an app in `OpenHootInsights.appDays`.
+        /// Of words with a known destination within the selected range.
         package let share: Double
     }
 
@@ -172,17 +195,15 @@ package struct InsightsOverview: Equatable, Sendable {
 
     /// The night, then three hours each.
     package static let slots: [Swift.Range<Int>] = [0..<6, 6..<9, 9..<12, 12..<15, 15..<18, 18..<21, 21..<24]
-    /// Under this much speech, a pace says little.
-    package static let leastSeconds = 120.0
-
+    package private(set) var words = 0
+    package private(set) var timedWords = 0
     package private(set) var dictations = 0
     /// Unknown when all the dictations in the range came from History.
     package private(set) var seconds: TimeInterval?
-    /// Words a minute while speaking, and minutes saved over typing them.
+    /// Only words recorded with a duration belong in these two calculations.
     package private(set) var pace: Int?
-    package private(set) var savedMinutes: Int?
-    /// Some of the range's words have no speaking time.
-    package private(set) var partlyTimed = false
+    package private(set) var savedSeconds: TimeInterval?
+    package var partlyTimed: Bool { timedWords < words }
     /// Oldest day first, each day's `slots` in order.
     package private(set) var grid: [Cell] = []
     package private(set) var activeDays = 0
@@ -202,22 +223,24 @@ package struct InsightsOverview: Equatable, Sendable {
         func date(_ back: Int) -> Date { calendar.date(byAdding: .day, value: -back, to: today) ?? today }
         func day(_ back: Int) -> OpenHootInsights.Day? { days[OpenHootInsights.key(date(back), in: calendar)] }
 
-        var words = 0
-        var timedWords = 0
+        var byApp: [String: Int] = [:]
         var seconds = 0.0
         for back in 0..<range.rawValue {
             guard let day = day(back) else { continue }
             dictations += day.dictations
             words += day.words
-            timedWords += day.timedWords
-            seconds += day.seconds
+            if day.timedWords > 0, day.seconds.isFinite, day.seconds > 0 {
+                timedWords += day.timedWords
+                seconds += day.seconds
+            }
+            byApp.merge(day.apps, uniquingKeysWith: +)
         }
-        partlyTimed = timedWords < words
-        self.seconds = partlyTimed && timedWords == 0 ? nil : seconds
-        if seconds >= Self.leastSeconds {
-            pace = Int((Double(timedWords) / (seconds / 60)).rounded())
-            savedMinutes = max(
-                0, Int((Double(timedWords) / OpenHootInputTally.typingPerMinute - seconds / 60).rounded()))
+        if seconds > 0 {
+            self.seconds = seconds
+            pace = Int(exactly: (Double(timedWords) * 60 / seconds).rounded())
+            savedSeconds = max(0, Double(timedWords) * 60 / OpenHootInputTally.typingPerMinute - seconds)
+        } else if dictations == 0 {
+            self.seconds = 0
         }
 
         let hour = calendar.component(.hour, from: now)
@@ -260,10 +283,7 @@ package struct InsightsOverview: Equatable, Sendable {
             previous = date
         }
 
-        var byApp: [String: Int] = [:]
-        for back in 0..<OpenHootInsights.appDays {
-            byApp.merge(day(back)?.apps ?? [:], uniquingKeysWith: +)
-        }
+        byApp = byApp.filter { $0.value > 0 }
         let typed = byApp.values.reduce(0, +)
         let ranking = byApp.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map {
             App(bundleID: $0.key, words: $0.value, share: Double($0.value) / Double(typed))
