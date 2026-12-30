@@ -125,12 +125,16 @@ package struct ExecutorStatus: Sendable, Equatable {
 
 package struct ExecutorReport: Sendable, Equatable {
     package var preferred: ExecutorID
+    package var hasExplicitPreference: Bool
     package var executors: [ExecutorStatus]
     /// The saved choices could not be read or written; tasks report the same problem.
     package var storageError: ExecutorText?
 
-    package init(preferred: ExecutorID, executors: [ExecutorStatus], storageError: ExecutorText?) {
+    package init(
+        preferred: ExecutorID, executors: [ExecutorStatus], storageError: ExecutorText?, hasExplicitPreference: Bool
+    ) {
         self.preferred = preferred
+        self.hasExplicitPreference = hasExplicitPreference
         self.executors = executors
         self.storageError = storageError
     }

@@ -68,6 +68,16 @@ Voice Assistant can type a response directly into the field where you first pres
 
 Computer Use gives the agent access to the Mac for the current task. With permission, OpenHoot can include a picture of the active window. Review any action that OpenHoot asks you to confirm. These confirmations cover the connector’s specified actions and do not restrict commands the agent runs independently.
 
+## Meetings
+
+In **Meetings**, get everyone’s permission before choosing **Start Meeting**. Edit the title or write in **My thoughts**. **Transcript** labels your microphone **You** and mixed system audio **Them**.
+
+**Before you record**, check the agent named in Meetings. After you stop, OpenHoot can send the final transcript and **My thoughts** to the selected Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
+
+After the final words are saved, the agent fills a blank title. Meetings longer than five minutes also get a summary automatically. For five minutes or less, choose **Generate summary**. Without a connected agent, the note keeps its usual title and any saved summary.
+
+Opening a past note never starts generation. Choose **Generate summary** or **Regenerate** to use your current agent and fill a missing title. Edit the summary directly or choose **Copy Summary** for just its text. OpenHoot asks before replacing edits and keeps your previous summary if generation fails.
+
 ## Dictation
 
 Place the cursor in an editable field, start dictation, speak and finish. Press **Esc** to discard the current dictation before insertion starts. With automatic polish you can cancel while you wait for polishing. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
@@ -205,6 +215,7 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 | --- | --- |
 | `openhoot-input/history.json` | Recent dictation text, subject to a 30-day retention period. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |
+| `meeting-notes/` | Meeting titles, transcripts, thoughts and summaries, one local file per note. |
 | `context/captures/` | Voice Assistant source transcripts for follow-ups. Earlier versions may also have left dictation files here. |
 | `tasks/` | Task workspaces and results, including older versions. |
 | `models/transcription/` and `models/polish/` | Installed speech and polish files. |

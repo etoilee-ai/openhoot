@@ -8,7 +8,6 @@ struct MeetingHub: View {
     @State private var searching = false
     @FocusState private var inSearch: Bool
     @State private var selected: UUID?
-    @State private var hovered: UUID?
     @Environment(\.colorScheme) private var scheme
     private var colors: MeetingNoteColors { .init(scheme: scheme) }
     private var live: Bool { windows.session?.isLive == true }
@@ -20,13 +19,15 @@ struct MeetingHub: View {
             if live && note.id == windows.session?.note.id { return false }
             return term.isEmpty || note.displayTitle.localizedCaseInsensitiveContains(term)
                 || note.thoughts.localizedCaseInsensitiveContains(term)
+                || note.summary?.localizedCaseInsensitiveContains(term) == true
                 || note.turns.contains { $0.text.localizedCaseInsensitiveContains(term) }
         }
-        let preview = notes.first { $0.id == (hovered ?? selected) } ?? notes.first
+        let preview = notes.first { $0.id == selected } ?? notes.first
         GeometryReader { proxy in
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                    MeetingSharing(summaries: windows.summaries, colors: colors)
                     if searching { searchField }
                     Text(L10n.text("过往笔记", "Past notes"))
                         .font(.system(size: 14, weight: .semibold))
@@ -55,7 +56,7 @@ struct MeetingHub: View {
                 .padding(.horizontal, proxy.size.width < 910 ? 28 : 40).padding(.top, 40)
                 if let preview {
                     colors.line.frame(width: 1)
-                    overview(preview).frame(width: min(340, max(240, proxy.size.width * 0.25)))
+                    overview(windows.current(preview)).frame(width: min(340, max(240, proxy.size.width * 0.25)))
                         .frame(maxHeight: .infinity, alignment: .topLeading)
                         .background(colors.color(0xfaf9f7, 0x262524))
                 }
@@ -148,7 +149,8 @@ struct MeetingHub: View {
             .contentShape(Rectangle())
         }
         .onHover { over in
-            if over { hovered = note.id } else if hovered == note.id { hovered = nil }
+            // Keep this preview selected as the pointer moves to its actions.
+            if over { selected = note.id }
         }
         .accessibilityIdentifier("meeting-row-\(note.id)")
     }
@@ -165,7 +167,7 @@ struct MeetingHub: View {
     }
 
     private func overview(_ note: MeetingNote) -> some View {
-        let summary = note.summary
+        let summary = note.summary ?? ""
         let time = note.startedAt.formatted(.dateTime.hour().minute().locale(locale))
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
@@ -191,9 +193,16 @@ struct MeetingHub: View {
                     }
                     Text(L10n.text("概览", "OVERVIEW")).font(.system(size: 12, weight: .semibold))
                         .tracking(1).foregroundStyle(colors.muted).padding(.bottom, 20)
-                    Text(summary.isEmpty ? L10n.text("没有摘录", "No excerpts") : summary)
-                        .lineSpacing(9).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
+                    MeetingSummaryActions(note: note, summaries: windows.summaries, colors: colors) { confirmed in
+                        windows.generate(note, replaceEdits: confirmed)
+                    }
+                    if !summary.isEmpty {
+                        Text(summary).lineSpacing(7).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true).padding(.top, 18)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
             }
         }.padding(.horizontal, 24).padding(.top, 42).id(note.id)
     }

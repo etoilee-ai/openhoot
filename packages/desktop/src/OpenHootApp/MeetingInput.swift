@@ -6,6 +6,11 @@ import OpenHootPresentation
 import OpenHootViews
 
 extension AppController: MeetingInput {
+    var meetingAgent: ExecutorsSnapshot.ID? {
+        guard coreProcess != nil, model.core.supportsMeetingGeneration == true else { return nil }
+        return model.currentExecutors?.meetingAgent
+    }
+
     func reserveMeeting() -> AppText? {
         guard coreConnected, model.core.supportsMeeting == true else {
             return AppText("请等待本地转写服务就绪，或重新打开 OpenHoot。", "Wait for the local service or reopen OpenHoot.")

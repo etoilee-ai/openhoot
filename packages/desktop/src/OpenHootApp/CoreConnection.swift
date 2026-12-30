@@ -11,6 +11,10 @@ extension AppController {
     // MARK: Core connection
 
     func received(_ message: CoreMessage) {
+        if case .meetingGenerated(let result) = message {
+            meetings.summaries.receive(result)
+            return
+        }
         if case .meeting(let update) = message {
             meetings.session?.receive(update)
             return
@@ -112,6 +116,7 @@ extension AppController {
         coreConnected = connected
         updateSpokenReplyConnection()
         if !connected {
+            meetings.summaries.cancelAll()
             meetings.session?.disconnected()
             cancelAstraReview()
             taskInputTargets = TaskInputTargets()

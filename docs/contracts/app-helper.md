@@ -12,7 +12,7 @@ The Mac app and the bundled helper ship together. [Contract.swift](../../package
 
 ## Dictation
 
-Text frames carry JSON messages with a `type` field. Audio frames carry binary samples. The helper limits incoming messages to 1 MiB. Audio alone cannot start capture. The helper accepts only `dictation` and `task` for the required `kind` in `capture.start`. It ignores missing or unknown kinds and retired hotword, meeting summary and meeting deletion commands. Subscription sends no dictionary or meeting records.
+Text frames carry JSON messages with a `type` field. Audio frames carry binary samples. The helper limits incoming messages to 1 MiB. Audio alone cannot start capture. The helper accepts only `dictation` and `task` for the required `kind` in `capture.start`. It ignores missing or unknown kinds and retired hotword, `meeting.summary.retry` and meeting deletion commands. Subscription sends no dictionary or meeting records.
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
@@ -45,6 +45,12 @@ When helper state advertises `supportsMeeting: true`, the app can send `meeting.
 - `meeting.update` carries a [meeting](../../packages/core/src/OpenHootContracts/Meeting.swift) value with `id`, `turns`, `ended` and optional `problem`. Append confirmed turns and replace all drafts on each update. The last update has `ended: true`. Turn times use milliseconds on the shared sample clock. The sources identify devices, so system playback can contain several speakers.
 
 Only the owner receives updates. The app stores notes locally. Meeting audio and text stay out of dictation, proofreading, tasks, diagnostics and subscription snapshots.
+
+Only the app-hosted helper advertises `supportsMeetingGeneration: true`. Both ends require `hasExplicitPreference: true` in the executor snapshot and a saved, verified sign-in for the selected agent. A restored sign-in remains eligible until a new check starts. Setup discovery alone cannot enable generation.
+
+- After recording and transcription finish, `meeting.generate` carries a `request` with a fresh UUID `id`, the chosen `agent`, final `transcript`, `thoughts` and Boolean `title` and `summary` flags. The text limit is 96 KiB combined in UTF-8. The helper accepts up to two concurrent requests with a 90-second deadline. It sends text over a private pipe to the selected CLI, which may use a cloud model.
+- Only the requesting connection receives `meeting.generated`. The `meeting` field contains the request `id` and the requested fields as strings. An ID alone signals failure or cancellation. The app keeps the previous note.
+- Only the owner can send `meeting.cancel` with that `id`. Disconnect, helper shutdown, loss of agent readiness or a new recording also cancels pending work. No request runs automatically on reconnect.
 
 <a name="openhoot-tasks-and-agents"></a>
 <a name="voice-tasks-and-agents"></a>

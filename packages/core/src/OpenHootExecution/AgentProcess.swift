@@ -24,6 +24,8 @@ package final class AgentProcess {
     package var onLine: (String) -> Void = { _ in }
     package var onSend: ([String: Any]) -> Void = { _ in }
     package var onExit: () -> Void = {}
+    /// Optional total stdout budget for a single, bounded exchange, including unterminated lines.
+    var maximumOutputBytes: Int?
     /// True once the time limit stopped the process.
     package private(set) var timedOut = false
     package var running: Bool { process.isRunning }
@@ -102,7 +104,8 @@ package final class AgentProcess {
         outputChannel = channel
         channel.setLimit(lowWater: 1)
         let (chunks, input) = AsyncThrowingStream<Data, Error>.makeStream()
-        channel.read(offset: 0, length: Int.max, queue: queue) { @Sendable done, bytes, error in
+        let limit = maximumOutputBytes ?? Int.max
+        channel.read(offset: 0, length: limit, queue: queue) { @Sendable done, bytes, error in
             if let bytes, !bytes.isEmpty { input.yield(Data(bytes)) }
             if error != 0 {
                 input.finish(throwing: POSIXError(.init(rawValue: error) ?? .EIO))
@@ -112,8 +115,14 @@ package final class AgentProcess {
         }
         reader = Task { [weak self] in
             var line = Data()
+            var remaining = limit
             do {
                 for try await chunk in chunks {
+                    remaining -= chunk.count
+                    guard remaining > 0 else {
+                        self?.stop()
+                        break
+                    }
                     var rest = chunk[...]
                     while let end = rest.firstIndex(where: { $0 == 10 || $0 == 13 }) {
                         line.append(rest[..<end])

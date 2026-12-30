@@ -86,6 +86,7 @@ package enum CoreAssembly {
             }, openHootTasksEnabled: openHootTasksEnabled, executorSetup: setup, followUpTasks: 10)
         if openHootTasksEnabled {
             engine.prepareIntentModel = intentModels.selectionChanged
+            engine.generateMeeting = intentModels.generateMeeting
             engine.listIntentModels = intentModels.availableModels
             engine.intentModelCatalogUpdate = intentModels.catalogUpdate
             engine.makeReviewTranscriber = { try localSpeech.reviewTranscriber() }

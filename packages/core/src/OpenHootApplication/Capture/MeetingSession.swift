@@ -45,6 +45,7 @@ extension CoreEngine {
             return
         }
         stopSpeechReview(unavailable: true)
+        cancelMeetingGenerations()
         meeting = session
         session.stream.onTokens = { [weak self, weak session] tokens in
             guard let self, let session, meeting === session else { return }

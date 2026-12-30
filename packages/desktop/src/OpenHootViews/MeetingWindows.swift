@@ -10,6 +10,7 @@ import SwiftUI
 package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValidation {
     enum QuitDecision { case retry, cancel, discard }
 
+    package let summaries: MeetingSummaries
     private let files: MeetingFiles
     private unowned let input: any MeetingInput
     private let showHub: () -> Void
@@ -33,6 +34,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         files: MeetingFiles, input: any MeetingInput, defaults: UserDefaults? = .standard,
         present: @escaping @MainActor (NSWindow) -> Void = MeetingWindows.showWindow, showHub: @escaping () -> Void
     ) {
+        self.summaries = MeetingSummaries(input: input)
         self.files = files
         self.input = input
         self.defaults = defaults
@@ -79,12 +81,25 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         }
     }
 
-    private func open(_ note: MeetingNote, recording: Bool) {
-        guard editor?.flush() != false else { return showEditor() }
-        if let editor, editor.isLive, let content = noteWindow?.contentView {
-            background = (editor, content)
-        }
-        let editor = MeetingSessionModel(note: note, input: input) { [weak self, files] value in
+    private func openSession(_ id: UUID) -> MeetingSessionModel? {
+        if let editor, editor.note.id == id { return editor }
+        // The background editor can still own the only copy of a failed final save.
+        if let background, background.session.note.id == id { return background.session }
+        return summaries.pending(id)
+    }
+
+    func current(_ note: MeetingNote) -> MeetingNote {
+        openSession(note.id)?.note ?? note
+    }
+
+    func generate(_ note: MeetingNote, replaceEdits: Bool) {
+        summaries.generate(model(for: note), replaceEdits: replaceEdits)
+    }
+
+    private func model(for saved: MeetingNote) -> MeetingSessionModel {
+        if let session = openSession(saved.id) { return session }
+        let note = history.first(where: { $0.id == saved.id }) ?? saved
+        let editor = MeetingSessionModel(note: note, input: input, summaries: summaries) { [weak self, files] value in
             try files.save(value)
             guard let self else { return }
             if let index = history.firstIndex(where: { $0.id == value.id }) {
@@ -102,6 +117,15 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
                 reply(canQuit())
             }
         }
+        return editor
+    }
+
+    private func open(_ note: MeetingNote, recording: Bool) {
+        guard editor?.flush() != false else { return showEditor() }
+        if let editor, editor.isLive, let content = noteWindow?.contentView {
+            background = (editor, content)
+        }
+        let editor = model(for: note)
         self.editor = editor
         let window = noteWindow ?? makeWindow()
         noteWindow = window
@@ -132,6 +156,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
 
     package func prepareToQuit(_ reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         guard afterDrain == nil else { return .terminateLater }
+        summaries.cancelAll()
         if let session, session.isLive {
             session.stop()
             // Stop can finish synchronously. AppKit only expects a reply after terminateLater.

@@ -8,7 +8,7 @@ export TMPDIR="$PWD/output/tmp" CLANG_MODULE_CACHE_PATH="$PWD/output/clang-cache
 OPENHOOT_VIEW_PREVIEW_DIR="$PWD/output/meetings" bash scripts/lib/swift.sh test --disable-sandbox --disable-automatic-resolution --filter MeetingWindowTests
 ```
 
-Compare `output/meetings/hub.png` and `note.png` at 1×. Also inspect `hub-small.png`, `note-dark.png`, `note-small.png` and `pill.png`. Offscreen windows have inactive traffic lights.
+Compare `output/meetings/hub.png` and `note.png` at 1×. Also inspect `hub-small.png`, `note-dark.png`, `note-small.png` and `pill.png`. Review `summary-live.png`, `summary-unavailable.png`, `summary-ready.png`, `summary-working.png`, `summary-done.png`, `overview-retry.png` and `overview-done.png` for generation with simulated replies. Offscreen windows have inactive traffic lights.
 
 To interact with the real Meetings views in a foreground test process, run this separately in a graphical login session.
 
@@ -19,3 +19,18 @@ OPENHOOT_MEETING_HARNESS=1 bash scripts/lib/swift.sh test --disable-sandbox --di
 1. Click **Start Meeting** or press ⌘N. Move and resize the separate Note. Edit the title and **My thoughts**. Check **Transcript**, ⌘F and **Summary**.
 2. Click Back, minimize or close the Note. The timer continues. Return from the pill or hub and confirm that the same note and tab remain. Scroll up while new lines arrive.
 3. Click **Stop recording**, reopen the saved row and check the edits. Close both windows to exit. Each run uses a fresh temporary directory.
+
+## Optional real Codex check
+
+This check can spend account credits. Run it separately only if you want to send one invented kite meeting to a signed-in Codex CLI. Use the absolute path to your installed CLI. The example uses the native binary bundled with ChatGPT. For Codex.app, replace `ChatGPT.app` with `Codex.app` if it has the same layout.
+
+```sh
+mkdir -p output/tmp output/clang-cache
+OPENHOOT_MEETING_SMOKE_ALLOW_PAID=1 \
+OPENHOOT_MEETING_SMOKE_CODEX="/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex" \
+TMPDIR="$PWD/output/tmp" CLANG_MODULE_CACHE_PATH="$PWD/output/clang-cache" \
+bash scripts/lib/swift.sh test --disable-sandbox --disable-automatic-resolution \
+  --filter MeetingAgentTests/testRealCodexOptIn
+```
+
+Expect one passed test and zero skips. The test uses a temporary OpenHoot home and the CLI’s existing sign-in. It checks that one combined response has a title and that the summary mentions Friday. It exercises the production inference adapter without opening a window, recording audio or reading your saved notes. If the CLI cannot confirm sign-in and an isolated ephemeral thread, generation stops before sending the text.

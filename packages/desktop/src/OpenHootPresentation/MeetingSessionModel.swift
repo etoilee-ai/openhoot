@@ -22,6 +22,8 @@ package struct MeetingNote: Codable, Identifiable, Equatable, Sendable {
     package var duration: TimeInterval = 0
     package var turns: [MeetingTurn] = []
     package var interrupted = false
+    package var summary: String?
+    package var summaryEdited: Bool?
 
     package init() {}
 
@@ -36,22 +38,6 @@ package struct MeetingNote: Codable, Identifiable, Equatable, Sendable {
         turns.map { "\($0.source.label): \($0.text)" }.joined(separator: "\n\n")
     }
 
-    /// Pick distinct passages, favouring decisions and plans, then quote them in spoken order.
-    package var summary: String {
-        let cues = ["决定", "计划", "负责", "跟进", "截止", "decided", "agreed", "will ", "follow up", "next step"]
-        var seen = Set<String>()
-        var excerpts: [(index: Int, score: Int, text: String)] = []
-        for turn in turns where turn.isFinal {
-            let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, seen.insert(text.lowercased()).inserted else { continue }
-            let priority = cues.contains(where: text.localizedCaseInsensitiveContains)
-            excerpts.append((excerpts.count, min(text.count, 80) + (priority ? 100 : 0), text))
-        }
-        let selected = excerpts.sorted { $0.score > $1.score }.prefix(4).sorted { $0.index < $1.index }
-        let passages =
-            selected.isEmpty ? [thoughts.trimmingCharacters(in: .whitespacesAndNewlines)] : selected.map(\.text)
-        return passages.map { $0.count > 180 ? String($0.prefix(180)) + "…" : $0 }.joined(separator: "\n\n")
-    }
 }
 
 package enum MeetingTab: CaseIterable { case thoughts, transcript, summary }
@@ -61,6 +47,7 @@ package enum MeetingPhase { case starting, recording, stopping, ended, blocked }
 /// through the untagged dictation channel.
 @MainActor
 package protocol MeetingInput: AnyObject {
+    var meetingAgent: ExecutorsSnapshot.ID? { get }
     func reserveMeeting() -> AppText?
     func sendMeeting(_ message: AppMessage)
     func openMeetingAudio(_ session: MeetingSessionModel)
@@ -70,6 +57,8 @@ package protocol MeetingInput: AnyObject {
 
 @MainActor @Observable
 package final class MeetingSessionModel {
+    package let summaries: MeetingSummaries
+    private(set) var titleRevision = 0
     package private(set) var note: MeetingNote
     package var tab: MeetingTab = .transcript
     package private(set) var phase: MeetingPhase = .ended
@@ -78,6 +67,7 @@ package final class MeetingSessionModel {
     package var title: String {
         get { note.title }
         set {
+            titleRevision += 1
             note.title = newValue
             scheduleSave()
         }
@@ -89,6 +79,38 @@ package final class MeetingSessionModel {
             scheduleSave()
         }
     }
+    package var summary: String {
+        get { note.summary ?? "" }
+        set {
+            guard !isLive, summaries.pending(note.id) == nil, newValue != summary else { return }
+            note.summary = newValue
+            note.summaryEdited = true
+            scheduleSave()
+        }
+    }
+
+    // Merge into the current note, never the snapshot passed to the agent. Publish
+    // generated changes only after saving so even a hidden editor can fail safely.
+    func apply(_ result: MeetingGenerationResult, titleRevision: Int) -> Bool {
+        var updated = note
+        if let title = result.title, self.titleRevision == titleRevision { updated.title = title }
+        if let summary = result.summary {
+            updated.summary = summary
+            updated.summaryEdited = nil
+        }
+        do {
+            try save(updated)
+            autosave?.cancel()
+            note = updated
+            dirty = false
+            saveFailed = false
+            return true
+        } catch {
+            saveFailed = dirty
+            return false
+        }
+    }
+
     package var problem: String? {
         if saveFailed {
             return L10n.text("无法保存笔记。请检查本机存储空间和权限。", "Cannot save the note. Check disk space and permissions.")
@@ -107,8 +129,13 @@ package final class MeetingSessionModel {
     private var request: UUID?
     private var audioOpen = false
     private var started = false
+    private var stoppedRecording = false
 
-    package init(note: MeetingNote, input: any MeetingInput, save: @escaping (MeetingNote) throws -> Void) {
+    package init(
+        note: MeetingNote, input: any MeetingInput, summaries: MeetingSummaries? = nil,
+        save: @escaping (MeetingNote) throws -> Void
+    ) {
+        self.summaries = summaries ?? MeetingSummaries(input: input)
         self.note = note
         self.input = input
         self.save = save
@@ -121,6 +148,7 @@ package final class MeetingSessionModel {
             phase = .blocked
             return
         }
+        summaries.beginRecording()
         phase = .starting
         let id = UUID()
         request = id
@@ -152,10 +180,10 @@ package final class MeetingSessionModel {
         if update.ended { finish(update.problem?.appText) }
     }
 
-    package func audioReady() {
+    package func audioReady(at date: Date = Date()) {
         guard phase == .starting else { return }
         started = true
-        note.startedAt = Date()
+        note.startedAt = date
         phase = .recording
         dirty = true
         flush()
@@ -179,6 +207,7 @@ package final class MeetingSessionModel {
     package func stop() {
         guard let request, phase != .stopping else { return }
         checkpointTime()
+        stoppedRecording = phase == .recording
         phase = .stopping
         // A synchronous tail callback must still be tagged and accepted before meeting.stop.
         if audioOpen {
@@ -211,7 +240,8 @@ package final class MeetingSessionModel {
         note.interrupted = failure != nil && started
         if started || !note.turns.isEmpty { dirty = true }
         input.releaseMeeting()
-        flush()
+        let saved = flush()
+        summaries.endRecording(self, successful: saved && stoppedRecording && failure == nil)
         onFinish?()
     }
 

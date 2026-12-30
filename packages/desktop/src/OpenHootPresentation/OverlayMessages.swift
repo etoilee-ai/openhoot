@@ -149,7 +149,7 @@ extension ActivityOverlayModel {
         // Dictation has its own bar at the bottom of the screen and never reaches the island.
         case .page, .taskSessionOpened, .reviewSpeechResult,
             .reviewSpeechDecision, .reviewSpeechPartial,
-            .dictation, .meeting:
+            .dictation, .meeting, .meetingGenerated:
             break
         case .executors(let snapshot):
             let now = Date()

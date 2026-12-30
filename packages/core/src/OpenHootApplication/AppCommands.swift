@@ -26,6 +26,8 @@ extension CoreEngine {
         case .meetingStart(let meetingID): startMeeting(owner: id, id: meetingID)
         case .meetingAudio(let meetingID, let pcm): meetingAudio(owner: id, id: meetingID, pcm: pcm)
         case .meetingStop(let meetingID): stopMeeting(owner: id, id: meetingID)
+        case .meetingGenerate(let request): startMeetingGeneration(owner: id, request: request)
+        case .meetingCancel(let request): cancelMeetingGeneration(owner: id, id: request)
         case .reviewSpeechStart(let reviewID, let capturing, let card):
             guard let reply = clients[id] else { return }
             // Even an older client must never route dictation or a new task into a reply.

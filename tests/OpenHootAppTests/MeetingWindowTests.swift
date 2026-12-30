@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import OpenHootContracts
 import OpenHootDesktop
 import OpenHootInterface
@@ -88,6 +89,286 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertNotNil(restored.windows.noteWindow)
     }
 
+    func testGenerationPlanUsesOnlyFinalSpeechOrThoughtsAndStrictFiveMinuteBoundary() throws {
+        var note = MeetingNote()
+        note.turns = [
+            .init(source: .system, startMS: 0, endMS: 8, text: " ... "),
+            .init(source: .microphone, startMS: 8, endMS: 9, text: "Private draft", isFinal: false),
+        ]
+        XCTAssertNil(note.generationRequest(agent: .codex, automatic: true))
+        note.thoughts = "订好场地"
+        for duration in [1, 299.9, 300, 300.01] {
+            note.duration = duration
+            let request = try XCTUnwrap(note.generationRequest(agent: .codex, automatic: true))
+            XCTAssertTrue(request.title)
+            XCTAssertEqual(request.summary, duration > 300)
+            XCTAssertFalse(request.transcript.contains("Private draft"))
+            XCTAssertEqual(request.thoughts, note.thoughts)
+        }
+        note.title = "My title"
+        XCTAssertFalse(try XCTUnwrap(note.generationRequest(agent: .claude, automatic: true)).title)
+        note.duration = 300
+        XCTAssertNil(note.generationRequest(agent: .claude, automatic: true))
+        XCTAssertTrue(try XCTUnwrap(note.generationRequest(agent: .claude, automatic: false)).summary)
+        note.thoughts = String(repeating: "庭", count: 40_000)
+        XCTAssertNil(note.generationRequest(agent: .codex, automatic: false))
+    }
+
+    func testTitleWaitsForSavedTailAndCannotUndoRenameEvenIfCleared() throws {
+        let run = try MeetingFixture()
+        run.agent.id = .codex
+        run.windows.start()
+        let session = try XCTUnwrap(run.windows.session)
+        session.thoughts = "Plan the workshop"
+        run.hear("Unfinished", final: false)
+        session.summaries.generate(session)
+        session.stop()
+        run.hear("Open Saturday.", final: true)
+        session.summaries.generate(session)
+        XCTAssertTrue(run.requests.isEmpty)
+        run.end()
+        run.end()
+        let request = try XCTUnwrap(run.requests.first)
+        XCTAssertEqual(run.requests.count, 1)
+        XCTAssertEqual(run.savedWhenSent?.turns, session.note.turns)
+        XCTAssertEqual(request.transcript, session.note.transcript)
+        XCTAssertTrue(request.title)
+        XCTAssertFalse(request.summary)
+        session.title = "Handwritten"
+        session.title = ""
+        session.summaries.receive(.init(id: request.id, title: "Saturday workshop"))
+        XCTAssertEqual(session.title, "")
+        XCTAssertEqual(session.note.displayTitle, "Open Saturday.")
+        XCTAssertNil(session.note.summary)
+    }
+
+    func testConfigureLaterThenGenerateSwitchAndReopenWithoutStartingAnotherRequest() throws {
+        let run = try samples()
+        run.windows.start()
+        let session = try XCTUnwrap(run.windows.session)
+        run.hear("Open Saturday.", final: true)
+        session.stop()
+        run.end()
+        let old = session.note
+        let other = try XCTUnwrap(run.windows.history.last)
+        run.windows.review(other)
+        run.agent.id = .claude
+        run.windows.review(old)
+        let first = try XCTUnwrap(run.windows.editor)
+        let summaries = first.summaries
+        XCTAssertTrue(run.requests.isEmpty)
+        first.thoughts = "Move the gate"
+        summaries.generate(first)
+        summaries.generate(first)
+        let request = try XCTUnwrap(run.requests.first)
+        XCTAssertEqual(run.requests.count, 1)
+        XCTAssertEqual(request.agent, .claude)
+        XCTAssertEqual(request.thoughts, first.thoughts)
+        XCTAssertTrue(request.title && request.summary)
+        run.windows.noteWindow?.close()
+        run.windows.review(other)
+        run.windows.review(old)
+        XCTAssertTrue(run.windows.editor === first)
+        first.title = "My workshop"
+        run.windows.review(other)
+        summaries.receive(.init(id: request.id, title: "Saturday", summary: "The workshop opens on Saturday."))
+        summaries.receive(.init(id: request.id, title: "Stale", summary: "Stale"))
+        XCTAssertEqual(run.windows.editor?.note, other)
+        run.windows.review(old)
+        let result = try XCTUnwrap(run.windows.editor?.note)
+        XCTAssertEqual(result.title, "My workshop")
+        XCTAssertEqual(result.thoughts, "Move the gate")
+        XCTAssertEqual(result.turns, old.turns)
+        XCTAssertEqual(result.summary, "The workshop opens on Saturday.")
+        let reloaded = try MeetingFixture(home: run.home)
+        XCTAssertEqual(reloaded.windows.history.first, result)
+        XCTAssertTrue(reloaded.requests.isEmpty)
+    }
+
+    func testEditedSummarySurvivesFailureAndStaleReplies() throws {
+        let run = try samples()
+        let note = try XCTUnwrap(run.windows.history.first)
+        run.agent.id = .codex
+        run.windows.review(note)
+        let editor = try XCTUnwrap(run.windows.editor)
+        let summaries = editor.summaries
+        editor.summary = "Personal correction"
+        summaries.generate(editor)
+        XCTAssertTrue(run.requests.isEmpty, "Replacing edits needs confirmation")
+        summaries.generate(editor, replaceEdits: true)
+        let first = try XCTUnwrap(run.requests.first)
+        XCTAssertFalse(first.title)
+        editor.summary = "Read-only while generating"
+        summaries.receive(.init(id: first.id))
+        XCTAssertEqual(editor.summary, "Personal correction")
+        XCTAssertEqual(summaries.failures[note.id], .summary)
+        XCTAssertEqual(try MeetingFixture(home: run.home).windows.history.first?.summaryEdited, true)
+        summaries.generate(editor, replaceEdits: true)
+        let second = try XCTUnwrap(run.requests.last)
+        XCTAssertNotEqual(first.id, second.id)
+        summaries.receive(.init(id: first.id, summary: "Late"))
+        editor.thoughts = "The date changed"
+        summaries.receive(.init(id: second.id, summary: "Out of date"))
+        XCTAssertEqual(editor.summary, "Personal correction")
+        summaries.generate(editor, replaceEdits: true)
+        let third = try XCTUnwrap(run.requests.last)
+        summaries.receive(.init(id: third.id, summary: "Updated"))
+        XCTAssertNil(summaries.failures[note.id])
+        XCTAssertEqual(editor.summary, "Updated")
+        XCTAssertEqual(editor.title, note.title)
+        XCTAssertEqual(try MeetingFixture(home: run.home).windows.history.first, editor.note)
+    }
+
+    func testNoAutomaticSharingOnQuitInterruptionOrProviderChange() throws {
+        let run = try MeetingFixture()
+        run.agent.id = .codex
+        run.windows.start()
+        run.hear("Interrupted", final: true)
+        run.windows.session?.disconnected()
+        run.windows.start()
+        run.hear("Provider changed", final: true)
+        run.agent.id = .claude
+        run.windows.session?.stop()
+        run.end()
+        run.windows.start()
+        run.hear("Quit", final: true)
+        run.endOnStop = true
+        XCTAssertEqual(run.windows.prepareToQuit { _ in XCTFail() }, .terminateNow)
+        XCTAssertTrue(run.requests.isEmpty)
+    }
+
+    func testLongMeetingStoppedFromBackgroundCombinesWorkAndKeepsVisibleNote() throws {
+        let run = try samples()
+        let old = try XCTUnwrap(run.windows.history.first)
+        run.agent.id = .codex
+        run.startDate = Date().addingTimeInterval(-301)
+        run.windows.start()
+        let live = try XCTUnwrap(run.windows.session)
+        run.windows.review(old)
+        let editor = try XCTUnwrap(run.windows.editor)
+        editor.title = "Personal title"
+        live.stop()
+        run.hear("Meet by the gate.", final: true)
+        run.end()
+        let request = try XCTUnwrap(run.requests.first)
+        XCTAssertTrue(request.title && request.summary)
+        XCTAssertEqual(run.requests.count, 1)
+        XCTAssertTrue(run.windows.editor === editor)
+        editor.summaries.generate(editor)
+        let manual = try XCTUnwrap(run.requests.last)
+        XCTAssertEqual(run.requests.count, 2)
+        XCTAssertFalse(manual.title)
+        run.windows.summaries.receive(.init(id: manual.id, summary: "Private plan"))
+        run.windows.summaries.receive(.init(id: request.id, title: "Gate", summary: "Meet at the gate."))
+        XCTAssertEqual(editor.summary, "Private plan")
+        XCTAssertEqual(editor.title, "Personal title")
+        XCTAssertEqual(run.windows.history.first?.summary, "Meet at the gate.")
+        XCTAssertEqual(run.windows.history.first?.title, "Gate")
+        let restored = try MeetingFixture(home: run.home)
+        XCTAssertEqual(restored.windows.history, run.windows.history)
+    }
+
+    func testSaveFailureBlocksDispatchAndCannotReplaceAnEditedSummary() throws {
+        let run = try MeetingFixture()
+        run.agent.id = .codex
+        try Data().write(to: run.home)
+        run.windows.start()
+        let editor = try XCTUnwrap(run.windows.editor)
+        editor.thoughts = "Buy a shovel"
+        editor.stop()
+        run.end()
+        XCTAssertTrue(run.requests.isEmpty)
+        XCTAssertNotNil(editor.problem)
+        let blocker = run.home.appendingPathExtension("blocker")
+        try FileManager.default.moveItem(at: run.home, to: blocker)
+        editor.summary = "Keep these words"
+        editor.summaries.generate(editor, replaceEdits: true)
+        let request = try XCTUnwrap(run.requests.first)
+        let backup = run.home.appendingPathExtension("backup")
+        try FileManager.default.moveItem(at: run.home, to: backup)
+        try FileManager.default.moveItem(at: blocker, to: run.home)
+        editor.title = "Keep this title too"
+        editor.summaries.receive(.init(id: request.id, title: "Tools", summary: "Discard this"))
+        XCTAssertFalse(editor.flush())
+        XCTAssertEqual(editor.title, "Keep this title too")
+        XCTAssertEqual(editor.summary, "Keep these words")
+        XCTAssertEqual(try MeetingFiles(home: backup).load(MeetingNote.self).notes.first?.summary, editor.summary)
+    }
+
+    func testStartingRecordingCancelsPendingWorkAndNeverDispatchesAnEmptyNote() throws {
+        let run = try samples()
+        run.agent.id = .codex
+        let note = try XCTUnwrap(run.windows.history.first)
+        run.windows.generate(note, replaceEdits: false)
+        let request = try XCTUnwrap(run.requests.first)
+        run.windows.start()
+        XCTAssertEqual(run.cancelled, [request.id])
+        run.windows.summaries.receive(.init(id: request.id, summary: "Late"))
+        run.windows.session?.stop()
+        run.end()
+        XCTAssertEqual(run.requests.count, 1)
+        XCTAssertTrue(run.windows.history.contains(note))
+    }
+
+    func testPreviewUsesUnsavedFinalTurnAfterBackgroundSaveError() throws {
+        let run = try samples()
+        run.agent.id = .codex
+        let old = try XCTUnwrap(run.windows.history.first)
+        run.windows.start()
+        let live = try XCTUnwrap(run.windows.session)
+        run.hear("Before the break.", final: true)
+        run.windows.review(old)
+        let checkpoint = try XCTUnwrap(run.windows.history.first)
+        let backup = run.home.appendingPathExtension("backup")
+        try FileManager.default.moveItem(at: run.home, to: backup)
+        try Data().write(to: run.home)
+        live.stop()
+        run.hear("After the break.", final: true)
+        run.end()
+        XCTAssertTrue(run.requests.isEmpty)
+        run.windows.generate(checkpoint, replaceEdits: false)
+        XCTAssertTrue(run.requests.isEmpty)
+        try FileManager.default.moveItem(at: run.home, to: run.home.appendingPathExtension("blocker"))
+        try FileManager.default.moveItem(at: backup, to: run.home)
+        run.windows.generate(checkpoint, replaceEdits: false)
+        let request = try XCTUnwrap(run.requests.first)
+        XCTAssertEqual(request.transcript, live.note.transcript)
+        run.windows.summaries.receive(.init(id: request.id, title: "Break", summary: "No action needed."))
+        run.windows.review(checkpoint)
+        XCTAssertEqual(run.windows.editor?.summary, "No action needed.")
+        XCTAssertEqual(run.windows.history.first, live.note)
+    }
+
+    func testShortTitleFailureStillOffersManualSummaryAndReusesFallback() async throws {
+        let run = try MeetingFixture()
+        run.agent.id = .codex
+        run.windows.start()
+        let session = try XCTUnwrap(run.windows.session)
+        let host = try XCTUnwrap(run.windows.noteWindow?.contentView)
+        session.tab = .summary
+        run.hear("Discuss the workshop.", final: true)
+        session.stop()
+        run.end()
+        let title = try XCTUnwrap(run.requests.first)
+        session.summaries.receive(.init(id: title.id))
+        XCTAssertEqual(session.note.displayTitle, "Discuss the workshop.")
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-generate", in: host) != nil
+        }
+        try run.press("meeting-generate", in: XCTUnwrap(run.windows.noteWindow))
+        let combined = try XCTUnwrap(run.requests.last)
+        XCTAssertTrue(combined.title && combined.summary)
+        session.summaries.receive(.init(id: combined.id, title: "Workshop", summary: "Workshop plans remain open."))
+        run.agent.id = nil
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-summary-unavailable", in: host) != nil
+                && accessibilityNode("meeting-copy-summary", in: host) != nil
+        }
+        XCTAssertEqual(session.title, "Workshop")
+        XCTAssertEqual(session.summary, "Workshop plans remain open.")
+        XCTAssertEqual(run.requests.count, 2)
+    }
+
     private func samples() throws -> MeetingFixture {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         for (days, title, quote) in [
@@ -105,6 +386,97 @@ final class MeetingWindowTests: XCTestCase {
             try MeetingFiles(home: home).save(note)
         }
         return try MeetingFixture(home: home)
+    }
+
+    func testSummaryUIFromUnavailableToReadyAndRetryInOverview() async throws {
+        let run = try samples()
+        let note = try XCTUnwrap(run.windows.history.first)
+        run.windows.review(note)
+        let window = try XCTUnwrap(run.windows.noteWindow)
+        window.setContentSize(NSSize(width: 360, height: 440))
+        let host = try XCTUnwrap(window.contentView)
+        let frame = try XCTUnwrap(host.superview)
+        let hub = try XCTUnwrap(run.main.contentView)
+        func shows(_ id: String, in view: NSView) async throws {
+            try await waitForLayout(in: view, timeout: .milliseconds(300)) { accessibilityNode(id, in: view) != nil }
+        }
+        func preview(_ name: String, _ view: NSView) throws {
+            if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+                view.layoutSubtreeIfNeeded()
+                try renderPreview(name, in: view)
+            }
+        }
+        try run.press("meeting-tab-summary", in: window)
+        try await shows("meeting-summary-unavailable", in: host)
+        XCTAssertNil(accessibilityNode("meeting-generate", in: host))
+        try preview("summary-unavailable", frame)
+        run.agent.id = .codex
+        try await shows("meeting-generate", in: host)
+        XCTAssertTrue(run.requests.isEmpty)
+        try preview("summary-ready", frame)
+        try run.press("meeting-generate", in: window)
+        try await shows("meeting-summary-progress", in: host)
+        let first = try XCTUnwrap(run.requests.first)
+        let summaries = run.windows.summaries
+        summaries.receive(.init(id: first.id))
+        // Offscreen AppKit scroll views expose their visible controls via hit testing.
+        let point = run.main.convertPoint(toScreen: NSPoint(x: hub.bounds.width - 225, y: hub.bounds.height - 240))
+        func retryButton() -> AnyObject? { hub.accessibilityHitTest(point) as AnyObject? }
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            retryButton()?.accessibilityIdentifier?() == "meeting-retry-summary"
+        }
+        try preview("overview-retry", hub)
+        XCTAssertEqual(retryButton()?.accessibilityPerformPress?(), true)
+        let second = try XCTUnwrap(run.requests.last)
+        XCTAssertNotEqual(first.id, second.id)
+        let body = "The path will fit a wheelbarrow.\n\nNext step\nMeasure the opening by the gate."
+        summaries.receive(.init(id: second.id, summary: body))
+        try await shows("meeting-copy-summary", in: host)
+        XCTAssertEqual(run.windows.editor?.summary, body)
+        try preview("summary-done", frame)
+        try preview("overview-done", hub)
+        try run.press("meeting-regenerate", in: window)
+        try await shows("meeting-summary-progress", in: host)
+        try preview("summary-working", frame)
+        XCTAssertEqual(run.windows.editor?.summary, body)
+        summaries.cancelAll()
+        XCTAssertEqual(run.cancelled, [run.requests.last?.id].compactMap { $0 })
+        XCTAssertEqual(run.windows.editor?.summary, body)
+    }
+
+    func testLiveSummaryHasNoActionsUntilDrained() async throws {
+        let run = try samples()
+        run.agent.id = .codex
+        run.windows.start()
+        let window = try XCTUnwrap(run.windows.noteWindow)
+        window.setContentSize(NSSize(width: 360, height: 440))
+        let host = try XCTUnwrap(window.contentView)
+        let frame = try XCTUnwrap(host.superview)
+        let hub = try XCTUnwrap(run.main.contentView)
+        try run.press("meeting-tab-summary", in: window)
+        let session = try XCTUnwrap(run.windows.session)
+        session.thoughts = "A short thought"
+        try await waitForLayout(in: host) { accessibilityNode("meeting-after-stop", in: host) != nil }
+        XCTAssertNotNil(accessibilityNode("meeting-sharing", in: host))
+        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+            frame.layoutSubtreeIfNeeded()
+            try renderPreview("summary-live", in: frame)
+        }
+        try run.press("meeting-stop", in: window)
+        for view in [host, hub] {
+            view.layoutSubtreeIfNeeded()
+            XCTAssertNil(accessibilityNode("meeting-generate", in: view))
+        }
+        XCTAssertTrue(run.requests.isEmpty)
+        run.end()
+        let request = try XCTUnwrap(run.requests.first)
+        XCTAssertTrue(request.transcript.isEmpty)
+        XCTAssertEqual(request.thoughts, session.thoughts)
+        XCTAssertFalse(request.summary)
+        session.summaries.receive(.init(id: request.id, title: "Workshop"))
+        try await waitForLayout(in: host) { accessibilityNode("meeting-generate", in: host) != nil }
+        XCTAssertEqual(session.title, "Workshop")
+        XCTAssertNil(session.note.summary)
     }
 
     func testRendersHubAndRealNoteWindow() async throws {
@@ -219,6 +591,7 @@ final class MeetingWindowTests: XCTestCase {
 
     func testBlockerRetryAndStopDuringHandshake() throws {
         let run = try MeetingFixture()
+        run.agent.id = .codex
         run.blocked = "Install the local speech model."
         try run.press("meeting-start", in: run.main)
         let window = try XCTUnwrap(run.windows.noteWindow)
@@ -239,11 +612,12 @@ final class MeetingWindowTests: XCTestCase {
         session.receive(MeetingUpdate(id: try XCTUnwrap(run.request)))
         run.end()
         XCTAssertEqual(run.sent, ["start", "stop"])
+        XCTAssertTrue(run.requests.isEmpty)
         XCTAssertEqual(session.phase, .ended)
         XCTAssertEqual(run.windows.history.first?.interrupted, false)
     }
 
-    func testAutosaveAndDisconnectKeepEditsAndOnlyLocalExcerpts() async throws {
+    func testAutosaveAndDisconnectKeepEditsWithoutQuotingSpeechAsASummary() async throws {
         let run = try MeetingFixture()
         try run.press("meeting-start", in: run.main)
         let session = try XCTUnwrap(run.windows.session)
@@ -252,7 +626,7 @@ final class MeetingWindowTests: XCTestCase {
         run.hear("We agreed to meet on Tuesday.", final: true, source: .system)
         run.hear("We agreed to meet on Tuesday.", final: true)
         run.hear("Tentative", final: false)
-        XCTAssertEqual(session.note.summary, "We agreed to meet on Tuesday.")
+        XCTAssertNil(session.note.summary)
         let files = MeetingFiles(home: run.home)
         try await Task.sleep(for: .milliseconds(380))
         let saved = try XCTUnwrap(files.load(MeetingNote.self).notes.first)
@@ -412,7 +786,8 @@ final class MeetingWindowTests: XCTestCase {
         run.end()
         XCTAssertEqual(reply, true)
         XCTAssertEqual(run.stops, 1)
-        XCTAssertEqual(run.windows.history.first?.summary, "See you on Friday.")
+        XCTAssertNil(run.windows.history.first?.summary)
+        XCTAssertEqual(run.windows.history.first?.turns.last?.text, "See you on Friday.")
     }
 
     func testQuitStopsBeforeFailedSaveAndCancellationKeepsFinalTurn() throws {
@@ -503,6 +878,12 @@ final class MeetingWindowTests: XCTestCase {
 /// are substituted in automated tests. Foreground mode is opt-in and confined to this test target.
 @MainActor
 private final class MeetingFixture: MeetingInput {
+    @Observable final class Agent { var id: ExecutorsSnapshot.ID? }
+    let agent = Agent()
+    var meetingAgent: ExecutorsSnapshot.ID? { agent.id }
+    var requests: [MeetingGenerationRequest] = []
+    var cancelled: [UUID] = []
+    var savedWhenSent: MeetingNote?
     let home: URL
     let main: NSWindow
     var hubReturns = 0
@@ -513,6 +894,7 @@ private final class MeetingFixture: MeetingInput {
     var blocked: AppText?
     var acknowledge = true
     var endOnStop = false
+    var startDate: Date?
     let foreground: Bool
     var request: UUID?
     private let hosts = NSHashTable<NSView>.weakObjects()
@@ -559,6 +941,11 @@ private final class MeetingFixture: MeetingInput {
     func reserveMeeting() -> AppText? { blocked }
     func sendMeeting(_ message: AppMessage) {
         switch message {
+        case .meetingGenerate(let request):
+            requests.append(request)
+            savedWhenSent = try? MeetingFiles(home: home).load(MeetingNote.self).notes.first
+        case .meetingCancel(let id):
+            cancelled.append(id)
         case .meetingStart(let id):
             sent.append("start")
             request = id
@@ -580,7 +967,7 @@ private final class MeetingFixture: MeetingInput {
     }
 
     func openMeetingAudio(_ session: MeetingSessionModel) {
-        session.audioReady()
+        session.audioReady(at: startDate ?? Date())
         session.audio(Data([1, 0, 0, 0]), level: 0.35)
     }
 

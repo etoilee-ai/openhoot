@@ -24,7 +24,7 @@ private struct MeetingExport: Transferable {
     let note: MeetingNote
 
     var text: String {
-        [note.title, note.thoughts, note.transcript]
+        [note.title, note.summary ?? "", note.thoughts, note.transcript]
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
     }
 
@@ -86,7 +86,7 @@ struct MeetingNoteView: View {
                             .padding(.horizontal, 12)
                             .background(colors.soft, in: RoundedRectangle(cornerRadius: 8))
                         MeetingTranscript(session: session, colors: colors, query: finding ? query : "", short: short)
-                    case .summary: summary
+                    case .summary: MeetingSummary(session: session, colors: colors)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -116,8 +116,8 @@ struct MeetingNoteView: View {
                 Divider()
                 Button(L10n.text("复制我的笔记", "Copy My Thoughts")) { copied = CopyFeedback.copy(session.thoughts) }
                     .disabled(session.thoughts.isEmpty)
-                Button(L10n.text("复制摘要", "Copy Summary")) { copied = CopyFeedback.copy(session.note.summary) }
-                    .disabled(session.thoughts.isEmpty && !session.note.turns.contains(where: \.isFinal))
+                Button(L10n.text("复制摘要", "Copy Summary")) { copied = CopyFeedback.copy(session.summary) }
+                    .disabled(session.summary.isEmpty)
             } label: {
                 Image(systemName: "ellipsis").frame(width: 32, height: 32).contentShape(Rectangle())
             }
@@ -140,7 +140,7 @@ struct MeetingNoteView: View {
                 .accessibilityLabel(L10n.text("复制整篇笔记", "Copy entire note"))
             }
             .background(colors.line, in: RoundedRectangle(cornerRadius: 8))
-            .disabled(!hasTranscript && session.thoughts.isEmpty && session.title.isEmpty)
+            .disabled(!hasTranscript && session.thoughts.isEmpty && session.title.isEmpty && session.summary.isEmpty)
         }
         .font(.system(size: 14, weight: .semibold))
         // Leave the native window controls and the title bar drag area intact.
@@ -181,7 +181,11 @@ struct MeetingNoteView: View {
                     MeetingWaveform(session: session)
                         .foregroundStyle(colors.color(0x00b980, 0x54e7ae))
                 } else if tab == .summary {
-                    Image(systemName: "sparkle").font(.system(size: 10, weight: .bold))
+                    if session.summaries.pending(session.note.id) != nil && !selected {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "sparkle").font(.system(size: 10, weight: .bold))
+                    }
                 }
                 Text(title).lineLimit(1)
             }
@@ -202,22 +206,6 @@ struct MeetingNoteView: View {
             }
             .padding(.leading, -5).padding(.bottom, 12).accessibilityLabel(title)
             .accessibilityIdentifier("meeting-thoughts")
-    }
-
-    private var summary: some View {
-        let excerpts = session.note.summary
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(L10n.text("本地摘录", "Selected excerpts")).fontWeight(.semibold)
-                if excerpts.isEmpty {
-                    Text(L10n.text("有转写或笔记后，这里会显示摘录。", "Excerpts will appear as you speak or take notes."))
-                        .foregroundStyle(colors.muted)
-                } else {
-                    Text(excerpts).lineSpacing(6).textSelection(.enabled)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16)
-        }
     }
 
     private var findButton: some View {
@@ -280,6 +268,7 @@ struct MeetingNoteView: View {
 
     @ViewBuilder private func footer(short: Bool) -> some View {
         if session.isLive {
+            MeetingSharing(summaries: session.summaries, colors: colors)
             Button(action: session.stop) {
                 HStack(spacing: 8) {
                     Image(systemName: "stop.fill").foregroundStyle(colors.color(0xff766c, 0xb32626))

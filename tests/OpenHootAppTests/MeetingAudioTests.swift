@@ -416,6 +416,7 @@ private final class OverflowMeeting: MeetingInput, SystemAudioSource {
     }
 
     func stopWithStatus() -> PendingAudioFrames.Tail { screen.stopWithStatus() }
+    var meetingAgent: ExecutorsSnapshot.ID? { nil }
     func reserveMeeting() -> AppText? { nil }
     func releaseMeeting() {}
     func openMeetingAudio(_ session: MeetingSessionModel) {
