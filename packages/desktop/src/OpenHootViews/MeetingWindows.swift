@@ -11,6 +11,9 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     enum QuitDecision { case retry, cancel, discard }
 
     package let summaries: MeetingSummaries
+    let folders: MeetingFolders
+    var list = MeetingListState()
+    private var detachedList: MeetingListState?
     private let files: MeetingFiles
     private unowned let input: any MeetingInput
     private let showHub: () -> Void
@@ -20,12 +23,16 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     private(set) var noteWindow: NSWindow?
     private(set) var pill: NSPanel?
     private(set) var editor: MeetingSessionModel?
-    // Reviewing a saved row uses the same window. Keep the recording's hosting view so that
+    private(set) var inline: MeetingSessionModel?
+    // Detaching a saved note reuses the same window. Keep the recording's hosting view so that
     // returning also restores the reader's scroll position and any open search.
     private var background: (session: MeetingSessionModel, content: NSView)?
     package var session: MeetingSessionModel? { background?.session ?? editor }
     @ObservationIgnored private var afterDrain: ((Bool) -> Void)?
+    @ObservationIgnored var hideNote: @MainActor (NSWindow) -> Void = { $0.orderOut(nil) }
     @ObservationIgnored var confirmQuit: @MainActor () -> QuitDecision = MeetingWindows.confirmSaveFailure
+    @ObservationIgnored var confirmDeletion: @MainActor (MeetingNote) -> Bool = MeetingWindows.confirmDelete
+    @ObservationIgnored var reportDeletionFailure: @MainActor () -> Void = MeetingWindows.deletionFailed
     private(set) var history: [MeetingNote] = []
     private(set) var readError = false
     private var loaded = false
@@ -35,6 +42,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         present: @escaping @MainActor (NSWindow) -> Void = MeetingWindows.showWindow, showHub: @escaping () -> Void
     ) {
         self.summaries = MeetingSummaries(input: input)
+        folders = MeetingFolders(files: files)
         self.files = files
         self.input = input
         self.defaults = defaults
@@ -59,6 +67,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
             let result = try files.load(MeetingNote.self)
             history = result.notes.sorted { $0.startedAt > $1.startedAt }
             readError = result.unreadable
+            folders.load(validNoteIDs: readError ? nil : Set(history.map(\.id)))
             loaded = true
         } catch { readError = true }
     }
@@ -71,7 +80,59 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         }
     }
 
+    // A closed note can be refreshed. Never rebase an editor or a pending summary on another writer's changes.
+    private func refreshSavedNote(_ id: UUID) -> Bool {
+        guard let index = history.firstIndex(where: { $0.id == id }),
+            let current = try? files.load(MeetingNote.self, id: id)
+        else { return false }
+        if current != history[index] {
+            guard openSession(id) == nil else { return false }
+            history[index] = current
+        }
+        return true
+    }
+
+    // One session moves between the main page and Note. A different live Note can stay open.
+    @discardableResult
+    func openInline(_ note: MeetingNote) -> Bool {
+        guard refreshSavedNote(note.id) else { return false }
+        if inline?.note.id == note.id { return true }
+        // Retry must stay with the independent recording window, which receives audio callbacks.
+        if let open = openSession(note.id), open.phase != .ended {
+            if open.phase == .blocked { review(note) }
+            return false
+        }
+        guard inline?.flush() != false else { return false }
+        let next = model(for: note)
+        if next === editor { releaseEditor() }
+        if next === background?.session { background = nil }
+        if next.note.summary?.isEmpty == false { next.tab = .summary }
+        inline = next
+        return true
+    }
+
+    @discardableResult
+    package func openLink(_ url: URL) -> Bool {
+        guard let id = MeetingLink.noteID(from: url) else { return false }
+        load()
+        guard let note = history.first(where: { $0.id == id }),
+            (openSession(id)?.phase ?? .ended) == .ended, openInline(note)
+        else { return false }
+        showHub()
+        return true
+    }
+
+    func closeInline() {
+        if inline?.flush() != false { inline = nil }
+    }
+
+    func detach() {
+        if let inline { review(inline.note) }
+    }
+
     func review(_ note: MeetingNote) {
+        guard !summaries.deleted.contains(note.id) else { return }
+        if history.contains(where: { $0.id == note.id }), !refreshSavedNote(note.id) { return }
         if note.id == editor?.note.id {
             showEditor()
         } else if note.id == session?.note.id {
@@ -82,6 +143,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     private func openSession(_ id: UUID) -> MeetingSessionModel? {
+        if let inline, inline.note.id == id { return inline }
         if let editor, editor.note.id == id { return editor }
         // The background editor can still own the only copy of a failed final save.
         if let background, background.session.note.id == id { return background.session }
@@ -93,14 +155,22 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     func generate(_ note: MeetingNote, replaceEdits: Bool) {
+        // A confirmation to replace a summary only applies to the version the user reviewed.
+        guard let stored = history.first(where: { $0.id == note.id }),
+            (try? files.load(MeetingNote.self, id: note.id)) == stored
+        else { return }
         summaries.generate(model(for: note), replaceEdits: replaceEdits)
     }
 
     private func model(for saved: MeetingNote) -> MeetingSessionModel {
         if let session = openSession(saved.id) { return session }
-        let note = history.first(where: { $0.id == saved.id }) ?? saved
-        let editor = MeetingSessionModel(note: note, input: input, summaries: summaries) { [weak self, files] value in
-            try files.save(value)
+        // Each editor must compare against its own last successful write, even after history refreshes.
+        var stored = history.first(where: { $0.id == saved.id })
+        let note = stored ?? saved
+        let editor = MeetingSessionModel(note: note, input: input, summaries: summaries, hasSavedCopy: stored != nil) {
+            [weak self, files] value in
+            try files.save(value, replacing: stored)
+            stored = value
             guard let self else { return }
             if let index = history.firstIndex(where: { $0.id == value.id }) {
                 history[index] = value
@@ -108,6 +178,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
                 history.insert(value, at: 0)
             }
         }
+        if note.summary?.isEmpty == false { editor.tab = .summary }
         editor.onFinish = { [weak self] in
             guard let self else { return }
             hidePill()
@@ -121,19 +192,79 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     private func open(_ note: MeetingNote, recording: Bool) {
-        guard editor?.flush() != false else { return showEditor() }
+        guard editor?.flush() != false else {
+            // Opening history must not reveal a different note whose final save is still failing.
+            if recording { showEditor() }
+            return
+        }
         if let editor, editor.isLive, let content = noteWindow?.contentView {
             background = (editor, content)
         }
         let editor = model(for: note)
+        detachedList = recording ? nil : list
+        if editor === inline { inline = nil }
         self.editor = editor
         let window = noteWindow ?? makeWindow()
         noteWindow = window
-        let host = NSHostingView(rootView: AnyView(MeetingNoteView(session: editor) { [weak self] in self?.back() }))
+        let view = MeetingNoteView(
+            session: editor, folders: folders,
+            delete: { [weak self] note in self?.requestDelete(note) },
+            back: { [weak self] in self?.back() })
+        let host = NSHostingView(rootView: AnyView(view))
         host.sizingOptions = []
         window.contentView = host
         showEditor()
         if recording { editor.begin() }
+    }
+
+    private func releaseEditor() {
+        // The detached Note may be shared. Hide it while it still contains the outgoing note.
+        if let noteWindow { hideNote(noteWindow) }
+        editor = background?.session
+        noteWindow?.contentView = background?.content
+        background = nil
+        detachedList = nil
+        showPill()
+    }
+
+    @discardableResult
+    func requestDelete(_ note: MeetingNote) -> Bool {
+        let id = note.id
+        guard let stored = history.first(where: { $0.id == id }), openSession(id)?.isLive != true,
+            confirmDeletion(current(stored)), openSession(id)?.isLive != true
+        else { return false }
+        // Keep all pending edits and generation alive until the file is actually gone.
+        do { try files.delete(stored) } catch {
+            reportDeletionFailure()
+            return false
+        }
+        openSession(id)?.discardEdits()
+        summaries.discard(id)
+        history.removeAll { $0.id == id }
+        folders.forgetNote(id)
+        if inline?.note.id == id { inline = nil }
+        if background?.session.note.id == id { background = nil }
+        if editor?.note.id == id { releaseEditor() }
+        return true
+    }
+
+    private static func confirmDelete(_ note: MeetingNote) -> Bool {
+        let alert = NSAlert()
+        let title = String(note.displayTitle.prefix(100))
+        alert.messageText = L10n.text("删除「\(title)」？", "Delete “\(title)”?")
+        alert.informativeText = L10n.text(
+            "这会永久删除这台 Mac 上的笔记、转写和摘要，无法撤销。",
+            "This permanently deletes the note, transcript and summary on this Mac. You can’t undo this.")
+        alert.addButton(withTitle: L10n.text("取消", "Cancel")).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: L10n.text("删除", "Delete")).hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func deletionFailed() {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("无法删除笔记", "Couldn’t delete the note")
+        alert.informativeText = L10n.text("请检查笔记文件和访问权限。", "Check the note file and its permissions.")
+        alert.runModal()
     }
 
     package func menuItem() -> NSMenuItem {
@@ -150,6 +281,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
             editor = background.session
             noteWindow?.contentView = background.content
             self.background = nil
+            detachedList = nil
         }
         showEditor()
     }
@@ -172,12 +304,13 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         while true {
             let editorSaved = editor?.flush() != false
             let backgroundSaved = background?.session.flush() != false
-            if editorSaved && backgroundSaved { return true }
+            let inlineSaved = inline?.flush() != false
+            if editorSaved && backgroundSaved && inlineSaved { return true }
             switch confirmQuit() {
             case .retry: continue
             case .discard: return true
             case .cancel:
-                if editorSaved { reopen() } else { showEditor() }
+                if !inlineSaved { showHub() } else if editorSaved { reopen() } else { showEditor() }
                 return false
             }
         }
@@ -215,7 +348,9 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     private func back() {
-        editor?.flush()
+        guard editor?.flush() != false else { return }
+        closeInline()
+        if let detachedList, inline == nil { list = detachedList }
         noteWindow?.orderOut(nil)
         showPill()
         showHub()

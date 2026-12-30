@@ -78,18 +78,359 @@ final class MeetingWindowTests: XCTestCase {
         let row = try XCTUnwrap(content.accessibilityHitTest(point) as AnyObject?)
         XCTAssertEqual(row.accessibilityIdentifier?(), "meeting-row-\(session.note.id)")
         XCTAssertEqual(row.accessibilityPerformPress?(), true)
-        let reopened = try XCTUnwrap(restored.windows.session?.note)
+        let reopened = try XCTUnwrap(restored.windows.inline?.note)
         XCTAssertEqual(reopened, session.note)
         let you = L10n.text("你", "You")
         let them = L10n.text("对方", "Them")
         XCTAssertEqual(reopened.turns.map(\.source.label), [you, them])
         XCTAssertEqual(reopened.transcript, "\(you): A wide path fits.\n\n\(them): Use gravel.")
-        XCTAssertEqual(restored.windows.session?.phase, .ended)
+        XCTAssertEqual(restored.windows.inline?.phase, .ended)
         XCTAssertEqual(restored.starts, 0)
-        XCTAssertNotNil(restored.windows.noteWindow)
+        XCTAssertNil(restored.windows.noteWindow)
     }
 
-    func testGenerationPlanUsesOnlyFinalSpeechOrThoughtsAndStrictFiveMinuteBoundary() throws {
+    func testSavedRowOpensInsideMainAndBackReturnsToHub() async throws {
+        let run = try samples()
+        let main = run.main
+        let hub = try XCTUnwrap(main.contentView)
+        let note = try XCTUnwrap(run.windows.history.first)
+        let point = main.convertPoint(toScreen: NSPoint(x: 170, y: hub.bounds.height - 224))
+        let row = try XCTUnwrap(hub.accessibilityHitTest(point) as AnyObject?)
+        XCTAssertEqual(row.accessibilityIdentifier?(), "meeting-row-\(note.id)")
+        XCTAssertEqual(row.accessibilityPerformPress?(), true)
+        XCTAssertNil(run.windows.noteWindow)
+        XCTAssertTrue(run.presented.isEmpty)
+        try await waitForLayout(in: hub, timeout: .milliseconds(200)) {
+            accessibilityNode("meeting-back", in: hub) != nil
+        }
+        XCTAssertEqual(run.hit(300, 108)?.accessibilityRole?(), .textField)
+        for id in [
+            "meeting-more", "meeting-share", "meeting-copy-link", "meeting-previous",
+            "meeting-next", "meeting-detach", "meeting-folder-chip-\(note.id)",
+        ] {
+            XCTAssertNotNil(accessibilityNode(id, in: hub), id)
+        }
+        try run.press("meeting-back", in: main)
+        try await waitForLayout(in: hub, timeout: .milliseconds(200)) {
+            accessibilityNode("meeting-folders", in: hub) != nil
+        }
+        XCTAssertEqual(run.starts, 0)
+        XCTAssertTrue(run.requests.isEmpty)
+    }
+
+    func testNavigationAndDetachKeepEditsTabAndGeneration() async throws {
+        let run = try samples()
+        let main = run.main
+        let hub = try XCTUnwrap(main.contentView)
+        let windows = run.windows
+        let first = try XCTUnwrap(windows.history.first)
+        let last = try XCTUnwrap(windows.history.last)
+        windows.openInline(first)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-next", in: hub) != nil
+        }
+        XCTAssertEqual(accessibilityNode("meeting-previous", in: hub)?.isAccessibilityEnabled?(), false)
+        windows.inline?.thoughts = "Measure the gate"
+        try run.press("meeting-next", in: main)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-next", in: hub)?.isAccessibilityEnabled?() == false
+        }
+        XCTAssertEqual(windows.inline?.note.id, last.id)
+        try run.press("meeting-previous", in: main)
+        let editor = try XCTUnwrap(windows.inline)
+        XCTAssertEqual(editor.thoughts, "Measure the gate")
+        run.agent.id = .codex
+        editor.tab = .summary
+        windows.generate(first, replaceEdits: false)
+        let request = try XCTUnwrap(run.requests.first)
+        editor.title = "New title"
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-summary-progress", in: hub) != nil
+        }
+        try run.press("meeting-detach", in: main)
+        let detached = try XCTUnwrap(windows.noteWindow)
+        XCTAssertNil(windows.inline)
+        XCTAssertTrue(windows.editor === editor)
+        XCTAssertEqual(editor.tab, .summary)
+        XCTAssertEqual(editor.title, "New title")
+        windows.summaries.receive(.init(id: request.id, summary: "Measure before Friday."))
+        XCTAssertEqual(editor.summary, "Measure before Friday.")
+        try run.press("meeting-back", in: detached)
+        XCTAssertEqual(run.hubReturns, 1)
+        windows.openInline(first)
+        XCTAssertTrue(windows.inline === editor)
+        windows.detach()
+        XCTAssertTrue(windows.noteWindow === detached)
+        XCTAssertEqual(run.requests.count, 1)
+        XCTAssertEqual(run.starts, 0)
+        let saved = try XCTUnwrap(MeetingFixture(home: run.home).windows.history.first)
+        XCTAssertEqual(saved, editor.note)
+    }
+
+    func testFolderBrowserUsesAllNotesAndKeepsTheListOnBack() async throws {
+        let run = try samples()
+        let hub = try XCTUnwrap(run.main.contentView)
+        let first = try XCTUnwrap(run.windows.history.first)
+        let id = try run.windows.folders.create("Community", assigning: first.id)
+        try run.press("meeting-folders", in: run.main)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            run.hit(520, 201)?.accessibilityIdentifier?() == "meeting-folder-create"
+        }
+        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+            try renderPreview("folders", in: hub)
+        }
+        XCTAssertEqual(run.hit(120, 201)?.accessibilityIdentifier?(), "meeting-folder-open-\(id)")
+        XCTAssertEqual(run.hit(120, 201)?.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-folder-back", in: hub) != nil
+        }
+        XCTAssertEqual(run.hit(120, 322)?.accessibilityIdentifier?(), "meeting-row-\(first.id)")
+        XCTAssertEqual(run.hit(120, 322)?.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-previous", in: hub) != nil
+        }
+        XCTAssertEqual(accessibilityNode("meeting-previous", in: hub)?.isAccessibilityEnabled?(), false)
+        XCTAssertEqual(accessibilityNode("meeting-next", in: hub)?.isAccessibilityEnabled?(), true)
+        try run.press("meeting-next", in: run.main)
+        XCTAssertEqual(run.windows.inline?.note.id, run.windows.history.last?.id)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-next", in: hub)?.isAccessibilityEnabled?() == false
+        }
+        try run.press("meeting-back", in: run.main)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-folder-back", in: hub) != nil
+        }
+        XCTAssertNil(run.windows.inline)
+        XCTAssertNil(run.windows.noteWindow)
+    }
+
+    func testSavedSummaryOpensInlineAndDetachedBackRestoresTheFolder() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let files = MeetingFiles(home: home)
+        var note = MeetingNote()
+        note.title = "Planning the community garden"
+        note.thoughts = "Ask about Saturday."
+        note.summary = """
+            The garden will open on Saturday. Volunteers will meet at the north gate at nine.
+
+            Planting schedule
+
+            • Mark out the beds and leave room for a wheelbarrow.
+            • Plant basil after the last frost.
+
+            Next steps
+
+            • Measure the gate and bring the seed trays.
+            • Confirm the watering schedule with the team.
+            """
+        try files.save(note)
+        var earlier = MeetingNote()
+        earlier.startedAt = note.startedAt.addingTimeInterval(-86_400)
+        earlier.title = "Earlier workshop"
+        try files.save(earlier)
+        let run = try MeetingFixture(home: home)
+        let windows = run.windows
+        let id = try windows.folders.create("Garden", assigning: note.id)
+        windows.list = MeetingListState(browsingFolders: true, folderID: id)
+        let main = run.main
+        let hub = try XCTUnwrap(main.contentView)
+        func preview(_ name: String, _ view: NSView) throws {
+            if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+                view.layoutSubtreeIfNeeded()
+                try renderPreview(name, in: view)
+            }
+        }
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            run.hit(120, 322)?.accessibilityIdentifier?() == "meeting-row-\(note.id)"
+        }
+        try preview("folder-open", hub)
+        XCTAssertEqual(run.hit(120, 322)?.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-read-time", in: hub) != nil
+        }
+        let editor = try XCTUnwrap(windows.inline)
+        XCTAssertEqual(editor.tab, .summary)
+        XCTAssertEqual(accessibilityNode("meeting-next", in: hub)?.isAccessibilityEnabled?(), true)
+        XCTAssertNil(windows.noteWindow)
+        try preview("inline", hub)
+        main.setContentSize(NSSize(width: 800, height: 484))
+        try preview("inline-small", hub)
+        main.setContentSize(NSSize(width: 1126, height: 760))
+        editor.thoughts = "Check the weather"
+        try run.press("meeting-detach", in: main)
+        let detached = try XCTUnwrap(windows.noteWindow)
+        XCTAssertTrue(windows.editor === editor)
+        XCTAssertNil(windows.inline)
+        let frame = try XCTUnwrap(detached.contentView?.superview)
+        detached.setContentSize(NSSize(width: 768, height: 1415))
+        try preview("detached", frame)
+        detached.appearance = NSAppearance(named: .darkAqua)
+        detached.setContentSize(NSSize(width: 518, height: 740))
+        try preview("detached-dark", frame)
+        windows.list = MeetingListState()
+        try run.press("meeting-back", in: detached)
+        try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-folder-back", in: hub) != nil
+        }
+        XCTAssertEqual(windows.list.folderID, id)
+        XCTAssertEqual(windows.list.selected, note.id)
+        XCTAssertNil(windows.inline)
+        XCTAssertEqual(try files.load(MeetingNote.self, id: note.id).thoughts, editor.thoughts)
+        try preview("folder-return", hub)
+        XCTAssertTrue(run.requests.isEmpty)
+    }
+
+    func testRowMenuCancelThenDeleteDoesNotOpenEditor() async throws {
+        let run = try samples()
+        let windows = run.windows
+        let note = try XCTUnwrap(windows.history.first)
+        XCTAssertEqual(run.hit(615, 226)?.accessibilityIdentifier?(), "meeting-row-\(note.id)")
+        XCTAssertEqual(run.hit(715, 226)?.accessibilityIdentifier?(), "meeting-folder-chip-\(note.id)")
+        XCTAssertEqual(run.hit(778, 226)?.accessibilityIdentifier?(), "meeting-actions-\(note.id)")
+        // Exercise the actual popover content without presenting a system window.
+        var dismissed = false
+        let menu = MeetingRowMenu(windows: windows, note: note) { dismissed = true }
+            .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: menu)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        try await waitForLayout(in: host, timeout: .milliseconds(250)) {
+            accessibilityNode("meeting-delete", in: host) != nil
+        }
+        XCTAssertNotNil(accessibilityNode("meeting-row-link", in: host))
+        XCTAssertNotNil(accessibilityNode("meeting-row-share", in: host))
+        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+            try renderPreview("row-menu", in: host)
+        }
+        windows.confirmDeletion = { _ in false }
+        try run.press("meeting-delete", in: window)
+        XCTAssertTrue(dismissed)
+        XCTAssertEqual(windows.history.count, 2)
+        windows.confirmDeletion = { $0.id == note.id }
+        try run.press("meeting-delete", in: window)
+        XCTAssertEqual(windows.history.count, 1)
+        XCTAssertNil(windows.inline)
+        XCTAssertNil(windows.noteWindow)
+    }
+
+    func testActiveSearchLimitsArrowsAndSurvivesBack() async throws {
+        let run = try samples()
+        let windows = run.windows
+        let first = try XCTUnwrap(windows.history.first)
+        windows.list = MeetingListState(searching: true, query: "wheelbarrow")
+        windows.openInline(first)
+        let host = try XCTUnwrap(run.main.contentView)
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-next", in: host) != nil
+        }
+        XCTAssertEqual(accessibilityNode("meeting-next", in: host)?.isAccessibilityEnabled?(), false)
+        XCTAssertEqual(accessibilityNode("meeting-previous", in: host)?.isAccessibilityEnabled?(), false)
+        try run.press("meeting-back", in: run.main)
+        XCTAssertEqual(windows.list.query, "wheelbarrow")
+        XCTAssertTrue(windows.list.searching)
+        XCTAssertNil(windows.inline)
+    }
+
+    func testBlockedNoteStaysWithTheRecordingOwnerUntilRetry() throws {
+        let run = try MeetingFixture()
+        run.blocked = "Unavailable"
+        run.windows.start()
+        let editor = try XCTUnwrap(run.windows.editor)
+        editor.thoughts = "Pending"
+        XCTAssertTrue(editor.flush())
+        XCTAssertFalse(run.windows.openLink(MeetingLink.url(for: editor.note.id)))
+        run.windows.openInline(editor.note)
+        XCTAssertNil(run.windows.inline)
+        XCTAssertTrue(run.windows.session === editor)
+        run.blocked = nil
+        editor.retry()
+        XCTAssertEqual(editor.phase, .recording)
+        editor.stop()
+        run.end()
+    }
+
+    func testLinkNeverOpensANowMissingOrCorruptFile() throws {
+        let run = try samples()
+        let note = try XCTUnwrap(run.windows.history.first)
+        let file = run.home.appending(path: "meeting-notes/\(note.id).json")
+        try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("backup"))
+        let link = MeetingLink.url(for: note.id)
+        XCTAssertFalse(run.windows.openLink(link))
+        try Data("broken".utf8).write(to: file)
+        XCTAssertFalse(run.windows.openLink(link))
+        XCTAssertNil(run.windows.inline)
+        XCTAssertEqual(run.hubReturns, 0)
+    }
+
+    func testOnlySavedNotesOfferLocalLinksAndFiling() async throws {
+        let run = try MeetingFixture()
+        run.acknowledge = false
+        run.windows.start()
+        let editor = try XCTUnwrap(run.windows.editor)
+        let host = try XCTUnwrap(run.windows.noteWindow?.contentView)
+        editor.stop()
+        run.end()
+        XCTAssertEqual(editor.phase, .ended)
+        XCTAssertTrue(run.windows.history.isEmpty)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertNil(accessibilityNode("meeting-copy-link", in: host))
+        XCTAssertNil(accessibilityNode("meeting-folder-chip-\(editor.note.id)", in: host))
+        editor.thoughts = "Draft the schedule."
+        XCTAssertTrue(editor.flush())
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
+            accessibilityNode("meeting-copy-link", in: host) != nil
+        }
+        XCTAssertNotNil(accessibilityNode("meeting-folder-chip-\(editor.note.id)", in: host))
+        XCTAssertTrue(run.requests.isEmpty)
+    }
+
+    func testOneMinuteAutomaticSummaryOpensWithoutRegenerating() throws {
+        let run = try MeetingFixture()
+        run.agent.id = .codex
+        run.startDate = Date().addingTimeInterval(-61.36)
+        run.windows.start()
+        let session = try XCTUnwrap(run.windows.editor)
+        run.hear("Open Saturday.", final: true)
+        session.stop()
+        run.end()
+        let request = try XCTUnwrap(run.requests.first)
+        XCTAssertTrue(request.title && request.summary)
+        session.summaries.receive(.init(id: request.id, title: "Weekend", summary: "Open on Saturday."))
+        run.windows.openInline(session.note)
+        XCTAssertTrue(run.windows.inline === session)
+        XCTAssertEqual(session.tab, .summary)
+        XCTAssertEqual(run.requests.count, 1)
+    }
+
+    func testInlineNavigationAndQuitCannotLoseAFailedEdit() throws {
+        let run = try samples()
+        let first = try XCTUnwrap(run.windows.history.first)
+        let last = try XCTUnwrap(run.windows.history.last)
+        run.windows.openInline(first)
+        let editor = try XCTUnwrap(run.windows.inline)
+        editor.thoughts = "Still here"
+        let directory = run.home.appending(path: "meeting-notes")
+        let backup = run.home.appending(path: "backup")
+        try FileManager.default.moveItem(at: directory, to: backup)
+        try Data().write(to: directory)
+        run.windows.openInline(last)
+        run.windows.closeInline()
+        XCTAssertTrue(run.windows.inline === editor)
+        XCTAssertNotNil(editor.problem)
+        XCTAssertEqual(run.windows.prepareToQuit { _ in XCTFail() }, .terminateCancel)
+        XCTAssertEqual(editor.thoughts, "Still here")
+        try FileManager.default.moveItem(at: directory, to: run.home.appending(path: "blocked"))
+        try FileManager.default.moveItem(at: backup, to: directory)
+        XCTAssertEqual(run.windows.prepareToQuit { _ in XCTFail() }, .terminateNow)
+        let restored = try MeetingFixture(home: run.home)
+        XCTAssertEqual(restored.windows.history.first?.thoughts, editor.thoughts)
+    }
+
+    func testGenerationPlanUsesOnlyFinalSpeechOrThoughtsAndInclusiveOneMinuteBoundary() throws {
         var note = MeetingNote()
         note.turns = [
             .init(source: .system, startMS: 0, endMS: 8, text: " ... "),
@@ -97,17 +438,17 @@ final class MeetingWindowTests: XCTestCase {
         ]
         XCTAssertNil(note.generationRequest(agent: .codex, automatic: true))
         note.thoughts = "订好场地"
-        for duration in [1, 299.9, 300, 300.01] {
+        for duration in [1, 59.9, 59.999, 60, 60.1, 61.36, 300.01] {
             note.duration = duration
             let request = try XCTUnwrap(note.generationRequest(agent: .codex, automatic: true))
             XCTAssertTrue(request.title)
-            XCTAssertEqual(request.summary, duration > 300)
+            XCTAssertEqual(request.summary, duration >= 60)
             XCTAssertFalse(request.transcript.contains("Private draft"))
             XCTAssertEqual(request.thoughts, note.thoughts)
         }
         note.title = "My title"
         XCTAssertFalse(try XCTUnwrap(note.generationRequest(agent: .claude, automatic: true)).title)
-        note.duration = 300
+        note.duration = 59.999
         XCTAssertNil(note.generationRequest(agent: .claude, automatic: true))
         XCTAssertTrue(try XCTUnwrap(note.generationRequest(agent: .claude, automatic: false)).summary)
         note.thoughts = String(repeating: "庭", count: 40_000)
@@ -628,7 +969,10 @@ final class MeetingWindowTests: XCTestCase {
         run.hear("Tentative", final: false)
         XCTAssertNil(session.note.summary)
         let files = MeetingFiles(home: run.home)
-        try await Task.sleep(for: .milliseconds(380))
+        let deadline = ContinuousClock.now + .milliseconds(800)
+        while run.windows.history.first?.thoughts != session.thoughts, .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         let saved = try XCTUnwrap(files.load(MeetingNote.self).notes.first)
         XCTAssertTrue(saved.interrupted)
         XCTAssertEqual(saved.title, "Workshop")
@@ -774,6 +1118,89 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(run.stops, 1)
     }
 
+    func testLeavingDetachedHistoryKeepsTheRecordingHiddenUntilPillReopen() throws {
+        try checkDetachedHistoryRelease(failedFinalSave: false)
+    }
+
+    func testLeavingDetachedHistoryKeepsFailedFinalSaveHiddenUntilMenuReopen() throws {
+        try checkDetachedHistoryRelease(failedFinalSave: true)
+    }
+
+    private func checkDetachedHistoryRelease(failedFinalSave: Bool) throws {
+        enum Action: CaseIterable { case link, row, delete }
+        for action in Action.allCases {
+            let run = try samples()
+            defer { try? FileManager.default.removeItem(at: run.home) }
+            let windows = run.windows
+            let saved = try XCTUnwrap(windows.history.first)
+            windows.start()
+            let recording = try XCTUnwrap(windows.session)
+            let window = try XCTUnwrap(windows.noteWindow)
+            let original = try XCTUnwrap(window.contentView)
+            windows.review(saved)
+            let detached = try XCTUnwrap(window.contentView)
+            XCTAssertFalse(detached === original)
+            let path = run.home.appending(path: "meeting-notes/\(recording.note.id).json")
+            let checkpoint = try Data(contentsOf: path)
+            if failedFinalSave {
+                try Data().write(to: path)
+                recording.stop()
+                run.hear("Private final turn.", final: true)
+                run.end()
+                XCTAssertNotNil(recording.problem)
+            }
+            var hidden = false
+            windows.hideNote = { [weak windows] note in
+                XCTAssertTrue(note.contentView === detached, "\(action)")
+                XCTAssertEqual(windows?.editor?.note.id, saved.id, "\(action)")
+                note.orderOut(nil)
+                hidden = true
+            }
+            let presentations = run.presented.count
+            switch action {
+            case .link:
+                XCTAssertTrue(windows.openLink(MeetingLink.url(for: saved.id)))
+            case .row:
+                windows.openInline(saved)
+            case .delete:
+                windows.confirmDeletion = { _ in true }
+                windows.reportDeletionFailure = { XCTFail("Unexpected deletion failure") }
+                XCTAssertTrue(windows.requestDelete(saved))
+            }
+            XCTAssertTrue(hidden, "\(action)")
+            XCTAssertEqual(run.presented.count, presentations)
+            XCTAssertEqual(windows.inline?.note.id, action == .delete ? nil : saved.id)
+            XCTAssertTrue(windows.session === recording)
+            if failedFinalSave {
+                XCTAssertNil(windows.pill)
+                XCTAssertEqual(recording.note.turns.last?.text, "Private final turn.")
+                // Reopening history while the save still fails must not present the private transcript.
+                if action != .delete {
+                    windows.detach()
+                    XCTAssertEqual(run.presented.count, presentations)
+                    XCTAssertEqual(windows.inline?.note.id, saved.id)
+                }
+                try checkpoint.write(to: path)
+                let menu = NSMenu()
+                menu.addItem(windows.menuItem())
+                menu.performActionForItem(at: 0)
+                XCTAssertTrue(recording.flush())
+            } else {
+                XCTAssertEqual(run.stops, 0)
+                run.hear("Still recording.", final: true)
+                try run.press("meeting-reopen", in: XCTUnwrap(windows.pill))
+                XCTAssertEqual(recording.note.turns.last?.text, "Still recording.")
+                recording.stop()
+                run.end()
+            }
+            XCTAssertEqual(run.presented.count, presentations + 1)
+            XCTAssertTrue(run.presented.last === window)
+            XCTAssertTrue(window.contentView === original)
+            XCTAssertEqual(run.starts, 1)
+            XCTAssertEqual(run.stops, 1)
+        }
+    }
+
     func testAppQuitWaitsForFinalTurnAndCannotDrainTwice() throws {
         let run = try MeetingFixture()
         try run.press("meeting-start", in: run.main)
@@ -847,6 +1274,7 @@ final class MeetingWindowTests: XCTestCase {
             XCTAssertNotNil(visible.problem)
             XCTAssertNotNil(live.problem)
             try? FileManager.default.moveItem(at: home, to: home.appendingPathExtension("blocker"))
+            try? FileManager.default.moveItem(at: home.appendingPathExtension("backup"), to: home)
             return .retry
         }
         var replies: [Bool] = []
@@ -877,7 +1305,7 @@ final class MeetingWindowTests: XCTestCase {
 /// A real SwiftUI destination and AppKit windows. Only the devices, helper and window ordering
 /// are substituted in automated tests. Foreground mode is opt-in and confined to this test target.
 @MainActor
-private final class MeetingFixture: MeetingInput {
+final class MeetingFixture: MeetingInput {
     @Observable final class Agent { var id: ExecutorsSnapshot.ID? }
     let agent = Agent()
     var meetingAgent: ExecutorsSnapshot.ID? { agent.id }
@@ -929,6 +1357,13 @@ private final class MeetingFixture: MeetingInput {
         host.sizingOptions = []
         main.contentView = host
         host.layoutSubtreeIfNeeded()
+    }
+
+    // Offscreen scroll views expose visible buttons via hit testing, not always as AX children.
+    func hit(_ x: CGFloat, _ y: CGFloat) -> AnyObject? {
+        guard let host = main.contentView else { return nil }
+        let point = main.convertPoint(toScreen: NSPoint(x: x, y: host.bounds.height - y))
+        return host.accessibilityHitTest(point) as AnyObject?
     }
 
     func press(_ id: String, in window: NSWindow, file: StaticString = #filePath, line: UInt = #line) throws {

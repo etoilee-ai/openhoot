@@ -128,6 +128,8 @@ for DEPENDENCY in output/swift/checkouts/*; do
 done
 plutil -replace OpenHootEnvironment -string "$BUILD_ENVIRONMENT" "$PLIST"
 plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$PLIST"
+# Route meeting links to the build that owns the local note library.
+plutil -replace CFBundleURLTypes.0.CFBundleURLSchemes.0 -string "${BUNDLE_ID#ai.adastralab.}" "$PLIST"
 plutil -replace CFBundleName -string "$APP_NAME" "$PLIST"
 plutil -replace CFBundleDisplayName -string "$APP_NAME" "$PLIST"
 # No network signing/notarization in this build. Explicit identities fail visibly if unavailable.

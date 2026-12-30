@@ -20,7 +20,7 @@ struct MeetingNoteColors {
 }
 
 /// Format the transcript only on an explicit copy or share, never on each draft update.
-private struct MeetingExport: Transferable {
+struct MeetingExport: Transferable {
     let note: MeetingNote
 
     var text: String {
@@ -33,8 +33,17 @@ private struct MeetingExport: Transferable {
     }
 }
 
+struct MeetingNoteNavigation {
+    let previous: (() -> Void)?
+    let next: (() -> Void)?
+    let detach: () -> Void
+}
+
 struct MeetingNoteView: View {
     @Bindable var session: MeetingSessionModel
+    let folders: MeetingFolders
+    var navigation: MeetingNoteNavigation? = nil
+    let delete: (MeetingNote) -> Void
     let back: () -> Void
     @AppStorage(AppPreferences.languageKey) private var language = AppPreferences.systemLanguage()
     @Environment(\.colorScheme) private var scheme
@@ -43,10 +52,15 @@ struct MeetingNoteView: View {
     @State private var query = ""
     @State private var finding = false
     @State private var copied = false
+    @State private var copiedLink = false
     @State private var copiedTranscript = false
 
     private var colors: MeetingNoteColors { MeetingNoteColors(scheme: scheme) }
     private var hasTranscript: Bool { !session.note.turns.isEmpty }
+    private var canExport: Bool {
+        hasTranscript || !session.thoughts.isEmpty || !session.title.isEmpty || !session.summary.isEmpty
+    }
+    private var showFind: Bool { session.tab != .transcript && (session.tab != .summary || session.summary.isEmpty) }
     private var notice: String? {
         if let problem = session.problem { return problem }
         if session.phase == .ended && session.note.interrupted {
@@ -60,44 +74,57 @@ struct MeetingNoteView: View {
             let short = proxy.size.height < 620
             let narrow = proxy.size.width < 430
             let inset: CGFloat = narrow ? 18 : 32
+            let inline = navigation != nil
             VStack(alignment: .leading, spacing: 0) {
                 titleBar
-                heading(short: short).padding(.horizontal, inset)
-                HStack(spacing: narrow ? 14 : 24) {
-                    tab(.thoughts, L10n.text("我的笔记", "My thoughts"))
-                    tab(.transcript, L10n.text("转写", "Transcript"))
-                    tab(.summary, L10n.text("摘要", "Summary"))
-                }
-                .font(.system(size: narrow ? 13 : 14, weight: .semibold))
-                .frame(height: short ? 34 : 44)
-                .padding(.horizontal, inset).padding(.top, short ? 4 : 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(alignment: .bottom) { colors.line.frame(height: 1) }
-
+                    .padding(.horizontal, inline ? (narrow ? 16 : 40) : 0)
+                    .padding(.top, inline && !short ? 17 : 0)
                 VStack(alignment: .leading, spacing: 0) {
-                    if let notice {
-                        Text(notice).font(.system(size: 13)).foregroundStyle(colors.color(0x9e4a00, 0xffb570))
-                            .textSelection(.enabled).lineLimit(4).help(notice).padding(.bottom, 10)
+                    heading(short: short).padding(.horizontal, inset)
+                    HStack(spacing: narrow ? 14 : 24) {
+                        tab(.thoughts, L10n.text("我的笔记", "My thoughts"))
+                        tab(.transcript, L10n.text("转写", "Transcript"))
+                        tab(.summary, L10n.text("摘要", "Summary"))
                     }
-                    switch session.tab {
-                    case .thoughts: thoughts
-                    case .transcript:
-                        transcriptTools.frame(height: short ? 38 : 48)
-                            .padding(.horizontal, 12)
-                            .background(colors.soft, in: RoundedRectangle(cornerRadius: 8))
-                        MeetingTranscript(session: session, colors: colors, query: finding ? query : "", short: short)
-                    case .summary: MeetingSummary(session: session, colors: colors)
+                    .font(.system(size: narrow ? 13 : 14, weight: .semibold))
+                    .frame(height: short ? 34 : 44)
+                    .padding(.horizontal, inset).padding(.top, short ? 4 : inline ? 18 : 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(alignment: .bottom) {
+                        colors.line.frame(height: 1)
+                            .padding(.horizontal, inline ? -max(0, (proxy.size.width - 784) / 2 - 12) : 0)
                     }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let notice {
+                            Text(notice).font(.system(size: 13)).foregroundStyle(colors.color(0x9e4a00, 0xffb570))
+                                .textSelection(.enabled).lineLimit(4).help(notice).padding(.bottom, 10)
+                        }
+                        switch session.tab {
+                        case .thoughts: thoughts
+                        case .transcript:
+                            transcriptTools.frame(height: short ? 38 : 48)
+                                .padding(.horizontal, 12)
+                                .background(colors.soft, in: RoundedRectangle(cornerRadius: 8))
+                            MeetingTranscript(
+                                session: session, colors: colors, query: finding ? query : "", short: short)
+                        case .summary: MeetingSummary(session: session, colors: colors)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, inset).padding(.top, short ? 10 : 24)
+                    footer(short: short).padding(.horizontal, inset)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, inset).padding(.top, short ? 10 : 24)
-                footer(short: short).padding(.horizontal, inset)
+                .frame(maxWidth: inline ? 784 : .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, inline ? 20 : 0)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .buttonStyle(.plain).font(.system(size: 14))
         .foregroundStyle(colors.ink).background(colors.paper)
-        .environment(\.locale, language.locale).ignoresSafeArea()
+        .environment(\.locale, language.locale)
+        .ignoresSafeArea(edges: navigation == nil ? .all : [])
     }
 
     private var titleBar: some View {
@@ -110,41 +137,90 @@ struct MeetingNoteView: View {
             }
             .help(label).accessibilityLabel(label).accessibilityIdentifier("meeting-back")
             Spacer(minLength: 0)
-            if session.tab != .transcript { findButton }
+            if showFind && session.phase != .ended { findButton }
             Menu {
                 Button(L10n.text("重命名", "Rename")) { renaming = true }
+                if session.phase == .ended && showFind {
+                    Button(L10n.text("搜索转写", "Find in transcript"), action: find)
+                        .keyboardShortcut("f").disabled(!hasTranscript)
+                }
                 Divider()
+                Button(L10n.text("复制整篇笔记", "Copy entire note")) { copied = CopyFeedback.copy(export.text) }
+                    .disabled(!canExport)
                 Button(L10n.text("复制我的笔记", "Copy My Thoughts")) { copied = CopyFeedback.copy(session.thoughts) }
                     .disabled(session.thoughts.isEmpty)
                 Button(L10n.text("复制摘要", "Copy Summary")) { copied = CopyFeedback.copy(session.summary) }
                     .disabled(session.summary.isEmpty)
+                if session.phase == .ended && session.hasSavedCopy {
+                    Divider()
+                    Button(role: .destructive) {
+                        delete(session.note)
+                    } label: {
+                        Label(L10n.text("删除", "Delete"), systemImage: "trash")
+                    }
+                }
             } label: {
-                Image(systemName: "ellipsis").frame(width: 32, height: 32).contentShape(Rectangle())
+                Image(systemName: "ellipsis").frame(width: 28, height: 32).contentShape(Rectangle())
             }
             .menuStyle(.button).menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel(L10n.text("更多操作", "More actions"))
+            .accessibilityLabel(L10n.text("更多操作", "More actions")).accessibilityIdentifier("meeting-more")
             HStack(spacing: 0) {
                 ShareLink(item: export, preview: SharePreview(Text(session.note.displayTitle))) {
                     Text(L10n.text("分享", "Share")).padding(.horizontal, 12)
                         .frame(height: 32).contentShape(Rectangle())
                 }
+                .accessibilityIdentifier("meeting-share")
+                .disabled(!canExport)
                 colors.paper.frame(width: 2, height: 32)
-                Button {
-                    copied = CopyFeedback.copy(export.text)
-                } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .frame(width: 36, height: 32).contentShape(Rectangle())
+                if session.phase == .ended && session.hasSavedCopy {
+                    let local = L10n.text("复制本机笔记链接（仅限这台 Mac）", "Copy local note link (this Mac only)")
+                    Button {
+                        copiedLink = CopyFeedback.copy(MeetingLink.url(for: session.note.id).absoluteString)
+                    } label: {
+                        Image(systemName: copiedLink ? "checkmark" : "link")
+                            .frame(width: 36, height: 32).contentShape(Rectangle())
+                    }
+                    .copyConfirmation($copiedLink).help(local).accessibilityLabel(local)
+                    .accessibilityIdentifier("meeting-copy-link")
+                } else {
+                    Button {
+                        copied = CopyFeedback.copy(export.text)
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .frame(width: 36, height: 32).contentShape(Rectangle())
+                    }
+                    .disabled(!canExport)
+                    .help(L10n.text("复制整篇笔记", "Copy entire note"))
+                    .accessibilityLabel(L10n.text("复制整篇笔记", "Copy entire note"))
                 }
-                .copyConfirmation($copied)
-                .help(L10n.text("复制整篇笔记", "Copy entire note"))
-                .accessibilityLabel(L10n.text("复制整篇笔记", "Copy entire note"))
             }
+            .copyConfirmation($copied)
             .background(colors.line, in: RoundedRectangle(cornerRadius: 8))
-            .disabled(!hasTranscript && session.thoughts.isEmpty && session.title.isEmpty && session.summary.isEmpty)
+            if let navigation {
+                actionButton(
+                    "chevron.left", L10n.text("上一篇笔记", "Previous note"), "meeting-previous", navigation.previous)
+                actionButton("chevron.right", L10n.text("下一篇笔记", "Next note"), "meeting-next", navigation.next)
+                actionButton(
+                    "macwindow.on.rectangle", L10n.text("在独立窗口打开笔记", "Open note in window"),
+                    "meeting-detach", navigation.detach)
+            }
         }
         .font(.system(size: 14, weight: .semibold))
-        // Leave the native window controls and the title bar drag area intact.
-        .padding(.leading, 84).padding(.trailing, 12).frame(height: 54)
+        .buttonStyle(MeetingHoverStyle(fill: colors.ink.opacity(0.07)))
+        // Only the detached window needs space for native controls.
+        .padding(.leading, navigation == nil ? 84 : 0)
+        .padding(.trailing, navigation == nil ? 12 : 0).frame(height: 54)
+    }
+
+    private func actionButton(_ icon: String, _ label: String, _ id: String, _ action: (() -> Void)?) -> some View {
+        Button {
+            action?()
+        } label: {
+            Image(systemName: icon).font(.system(size: icon == "macwindow.on.rectangle" ? 14 : 11, weight: .medium))
+                .frame(width: 32, height: 32).contentShape(Rectangle())
+        }
+        .disabled(action == nil).opacity(action == nil ? 0.3 : 1)
+        .help(label).accessibilityLabel(label).accessibilityIdentifier(id)
     }
 
     private func heading(short: Bool) -> some View {
@@ -152,7 +228,8 @@ struct MeetingNoteView: View {
         let date = day.formatted(.dateTime.year().month().day().locale(language.locale))
         let title = session.phase == .ended ? session.note.displayTitle : L10n.text("新笔记", "New note")
         return VStack(alignment: .leading, spacing: short ? 4 : 11) {
-            TextField("", text: $session.title)
+            TextField("", text: $session.title, axis: .vertical)
+                .lineLimit(1...2)
                 .textFieldStyle(.plain).focused($renaming).onSubmit { renaming = false }
                 .background(alignment: .leading) {
                     if session.title.isEmpty {
@@ -161,14 +238,20 @@ struct MeetingNoteView: View {
                     }
                 }
                 .font(.custom("Baskerville", fixedSize: short ? 28 : 35))
-                .tracking(-1).frame(height: short ? 36 : 46)
+                .tracking(-1).fixedSize(horizontal: false, vertical: true).frame(minHeight: short ? 36 : 46)
+                .help(session.note.displayTitle)
                 .accessibilityLabel(L10n.text("笔记标题", "Note title")).accessibilityIdentifier("meeting-title")
-            Text(Calendar.current.isDateInToday(day) ? L10n.text("今天", "Today") : date)
-                .font(.system(size: 12)).foregroundStyle(colors.ink.opacity(0.8))
-                .padding(.horizontal, 9).frame(height: short ? 22 : 26)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(colors.line))
+            HStack(spacing: 8) {
+                Text(Calendar.current.isDateInToday(day) ? L10n.text("今天", "Today") : date)
+                    .font(.system(size: 12)).foregroundStyle(colors.ink.opacity(0.8))
+                    .padding(.horizontal, 9).frame(height: short ? 22 : 26)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(colors.line)).fixedSize()
+                if session.hasSavedCopy && (session.phase == .ended || session.phase == .recording) {
+                    MeetingFolderChip(folders: folders, noteID: session.note.id, compact: false)
+                }
+            }
         }
-        .padding(.top, short ? 2 : 18)
+        .padding(.top, short ? 2 : navigation == nil ? 18 : 0)
     }
 
     private func tab(_ tab: MeetingTab, _ title: String) -> some View {
@@ -208,13 +291,15 @@ struct MeetingNoteView: View {
             .accessibilityIdentifier("meeting-thoughts")
     }
 
+    private func find() {
+        session.tab = .transcript
+        finding = true
+        searchFocused = true
+    }
+
     private var findButton: some View {
         let label = L10n.text("搜索转写", "Find in transcript")
-        return Button {
-            session.tab = .transcript
-            finding = true
-            searchFocused = true
-        } label: {
+        return Button(action: find) {
             Image(systemName: "magnifyingglass").frame(width: 32, height: 32).contentShape(Rectangle())
         }
         .help(label).accessibilityLabel(label)
@@ -307,5 +392,16 @@ private struct MeetingWaveform: View {
             Capsule().frame(width: 2, height: 3 + 4 * level)
         }
         .frame(width: 11, height: 14).accessibilityHidden(true)
+    }
+}
+
+struct MeetingHoverStyle: ButtonStyle {
+    let fill: Color
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(hovered || configuration.isPressed ? fill : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .onHover { hovered = $0 }
     }
 }

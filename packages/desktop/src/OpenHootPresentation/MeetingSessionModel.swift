@@ -60,6 +60,7 @@ package final class MeetingSessionModel {
     package let summaries: MeetingSummaries
     private(set) var titleRevision = 0
     package private(set) var note: MeetingNote
+    package private(set) var hasSavedCopy: Bool
     package var tab: MeetingTab = .transcript
     package private(set) var phase: MeetingPhase = .ended
     package private(set) var level = 0.0
@@ -100,6 +101,7 @@ package final class MeetingSessionModel {
         }
         do {
             try save(updated)
+            hasSavedCopy = true
             autosave?.cancel()
             note = updated
             dirty = false
@@ -133,16 +135,17 @@ package final class MeetingSessionModel {
 
     package init(
         note: MeetingNote, input: any MeetingInput, summaries: MeetingSummaries? = nil,
-        save: @escaping (MeetingNote) throws -> Void
+        hasSavedCopy: Bool = false, save: @escaping (MeetingNote) throws -> Void
     ) {
         self.summaries = summaries ?? MeetingSummaries(input: input)
         self.note = note
+        self.hasSavedCopy = hasSavedCopy
         self.input = input
         self.save = save
     }
 
     package func begin() {
-        guard !isLive else { return }
+        guard !isLive, !summaries.deleted.contains(note.id) else { return }
         failure = input.reserveMeeting()
         guard failure == nil else {
             phase = .blocked
@@ -254,7 +257,13 @@ package final class MeetingSessionModel {
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
+    package func discardEdits() {
+        autosave?.cancel()
+        dirty = false
+    }
+
     private func scheduleSave() {
+        guard !summaries.deleted.contains(note.id) else { return }
         dirty = true
         autosave?.cancel()
         autosave = Task { [weak self] in
@@ -268,11 +277,12 @@ package final class MeetingSessionModel {
     package func flush() -> Bool {
         autosave?.cancel()
         checkpointTime()
-        guard dirty else { return true }
+        guard dirty, !summaries.deleted.contains(note.id) else { return true }
         var copy = note
         if isLive { copy.interrupted = started }
         do {
             try save(copy)
+            hasSavedCopy = true
             dirty = false
             saveFailed = false
         } catch { saveFailed = true }

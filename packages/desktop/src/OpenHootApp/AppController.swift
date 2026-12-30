@@ -86,6 +86,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// The selected microphone source for capture, practice and replies.
     var microphone = AudioInputCoordinator(nil)
     var meetingAudio: MeetingAudio?
+    private var pendingMeetingLink: URL?
     lazy var meetings = MeetingWindows(files: MeetingFiles(home: openHootHome), input: self) { [weak self] in
         self?.mainWindow.showMeetings()
     }
@@ -137,6 +138,19 @@ final class AppController: NSObject, NSApplicationDelegate {
         ProcessInfo.processInfo.environment["OPENHOOT_HOME"].map {
             URL(fileURLWithPath: $0)
         } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".openhoot")
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.count == 1, let url = urls.first, MeetingLink.noteID(from: url) != nil else { return }
+        // Launch Services can deliver the URL before the workspace has been created.
+        pendingMeetingLink = url
+        if openPendingMeeting() { endLaunch(ready: false) }
+    }
+
+    private func openPendingMeeting() -> Bool {
+        guard let url = pendingMeetingLink, let mainWindow, !mainWindow.showsOnboarding else { return false }
+        pendingMeetingLink = nil
+        return meetings.openLink(url)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -367,7 +381,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         speechModels.prepareForLaunch(onboarding: onboarding)
         // Decide the window's content before anything else can draw it.
         mainWindow.start(onboarding: onboarding) { [weak self] in
-            if onboarding { self?.installApplicationMenu() }
+            if onboarding {
+                self?.installApplicationMenu()
+                _ = self?.openPendingMeeting()
+            }
             // A pending question may listen for an answer only after shortcut practice is over.
             self?.updateIdleReplyInput()
         }
@@ -378,7 +395,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         panel.show()
         if onboarding {
             mainWindow.show(forceFront: true)
-        } else {
+        } else if !openPendingMeeting() {
             launching = true
             launchOnIsland()
         }

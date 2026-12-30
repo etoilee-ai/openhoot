@@ -74,9 +74,25 @@ In **Meetings**, get everyone’s permission before choosing **Start Meeting**. 
 
 **Before you record**, check the agent named in Meetings. After you stop, OpenHoot can send the final transcript and **My thoughts** to the selected Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
 
-After the final words are saved, the agent fills a blank title. Meetings longer than five minutes also get a summary automatically. For five minutes or less, choose **Generate summary**. Without a connected agent, the note keeps its usual title and any saved summary.
+After the final words are saved, the agent fills a blank title. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. Without a connected agent, the note keeps its usual title and any saved summary.
 
 Opening a past note never starts generation. Choose **Generate summary** or **Regenerate** to use your current agent and fill a missing title. Edit the summary directly or choose **Copy Summary** for just its text. OpenHoot asks before replacing edits and keeps your previous summary if generation fails.
+
+### Review a saved note
+
+**Start Meeting** opens a separate Note window. Under **Past notes**, hover over a saved note to preview it. Click the row to edit it in the main window. If the note has a summary, it opens on **Summary**. Use the magnifying glass to find text in the summary. The reading time is an estimate.
+
+The arrows move through all saved notes, newest first, even when you opened the note from a folder. When you search for notes, the arrows stay within the results. Choose **Open note in window** to move the editor to its own window. **Back to Meetings** returns to your list.
+
+**Share** opens the macOS share menu with the note text, including the transcript. To copy the text instead, choose **… → Copy entire note**. The link button copies a local link that opens the saved note in the same OpenHoot build channel on this Mac. The link contains only a note ID. Copying it uploads nothing and gives other people no access to the note.
+
+### Organize or delete notes
+
+Click **Add to folder** or the folder name on a row or beside the date. Search for a folder or choose **Create new folder** to create one and file the note. You can check several folders. Click a checkmarked folder to remove the note from it.
+
+Under **Folders**, choose **Create folder** to make an empty folder, or open a folder to browse its notes. Right-click a note and choose **Remove from folder** to unfile it. Use the folder’s **…** menu to rename it or choose **Delete folder**. Confirming folder deletion keeps every note.
+
+To permanently delete a saved note, choose **… → Delete** on the row or in the editor, then confirm. This removes the note, transcript and summary from this Mac. It cannot recall text you already shared or sent to an agent. Wait until recording and transcription have finished before deleting a meeting.
 
 ## Dictation
 
@@ -215,7 +231,7 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 | --- | --- |
 | `openhoot-input/history.json` | Recent dictation text, subject to a 30-day retention period. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |
-| `meeting-notes/` | Meeting titles, transcripts, thoughts and summaries, one local file per note. |
+| `meeting-notes/` | One local file per note with its title, transcript, thoughts and summary. The separate `folders.v1` file stores private folder names and note IDs. |
 | `context/captures/` | Voice Assistant source transcripts for follow-ups. Earlier versions may also have left dictation files here. |
 | `tasks/` | Task workspaces and results, including older versions. |
 | `models/transcription/` and `models/polish/` | Installed speech and polish files. |

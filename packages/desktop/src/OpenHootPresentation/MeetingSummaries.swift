@@ -22,7 +22,7 @@ extension MeetingNote {
 
     package func generationRequest(agent: ExecutorsSnapshot.ID, automatic: Bool) -> MeetingGenerationRequest? {
         let needsTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let needsSummary = !automatic || duration > 300
+        let needsSummary = !automatic || duration >= 60
         guard needsTitle || needsSummary, hasSourceText, fitsGenerationLimit else { return nil }
         let text = turns.lazy.filter(\.isFinal).map { "\($0.source.label): \($0.text)" }.joined(separator: "\n\n")
         let request = MeetingGenerationRequest(
@@ -45,6 +45,8 @@ package final class MeetingSummaries {
     }
 
     @ObservationIgnored private weak var input: (any MeetingInput)?
+    // A detached view can outlive deletion. All editors share this lifetime guard.
+    package private(set) var deleted: Set<UUID> = []
     private var jobs: [UUID: Pending] = [:]
     package private(set) var failures: [UUID: Failure] = [:]
     package private(set) var recording = false
@@ -56,6 +58,15 @@ package final class MeetingSummaries {
 
     package func pending(_ noteID: UUID) -> MeetingSessionModel? { jobs[noteID]?.session }
     package func generatingSummary(_ noteID: UUID) -> Bool { jobs[noteID]?.request.summary == true }
+
+    package func discard(_ id: UUID) {
+        deleted.insert(id)
+        failures[id] = nil
+        if let job = jobs.removeValue(forKey: id) {
+            job.deadline.cancel()
+            input?.sendMeeting(.meetingCancel(id: job.request.id))
+        }
+    }
 
     func beginRecording() {
         cancelAll()
@@ -72,7 +83,7 @@ package final class MeetingSummaries {
 
     package func generate(_ session: MeetingSessionModel, automatic: Bool = false, replaceEdits: Bool = false) {
         let note = session.note
-        guard !recording, session.phase == .ended, jobs[note.id] == nil, !busy,
+        guard !deleted.contains(note.id), !recording, session.phase == .ended, jobs[note.id] == nil, !busy,
             note.summaryEdited != true || replaceEdits, let agent,
             let request = note.generationRequest(agent: agent, automatic: automatic)
         else { return }

@@ -246,8 +246,12 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String, channel: String?) th
         bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String == identity.name
             && bundle.object(forInfoDictionaryKey: "CFBundleName") as? String == identity.name,
         "App name does not match the build environment")
+    // Only local meeting links are supported. Never register the retired sign-in callback.
+    let links = baseInfo["CFBundleURLTypes"] as? [[String: Any]]
+    let scheme = String(identity.id.dropFirst("ai.adastralab.".count))
     try require(
-        bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") == nil, "Retired sign-in callback is still registered")
+        links?.count == 1 && links?.first?["CFBundleURLName"] as? String == "ai.adastralab.openhoot.meeting"
+            && links?.first?["CFBundleURLSchemes"] as? [String] == [scheme], "Unexpected URL registration")
     let iconVariant = buildEnvironment == "production" ? "Stable" : "Preview"
     let icon = root.appendingPathComponent("assets/brand/AppIcon-\(iconVariant).icns")
     try require(

@@ -5,10 +5,12 @@ From the repository root on macOS, use the existing offline SwiftPM cache. Both 
 ```sh
 mkdir -p output/tmp output/clang-cache
 export TMPDIR="$PWD/output/tmp" CLANG_MODULE_CACHE_PATH="$PWD/output/clang-cache"
-OPENHOOT_VIEW_PREVIEW_DIR="$PWD/output/meetings" bash scripts/lib/swift.sh test --disable-sandbox --disable-automatic-resolution --filter MeetingWindowTests
+OPENHOOT_VIEW_PREVIEW_DIR="$PWD/output/meeting-folders" bash scripts/lib/swift.sh test --disable-sandbox --disable-automatic-resolution --filter 'MeetingWindowTests|MeetingFolder|MeetingLibrary|MeetingDeletion'
 ```
 
-Compare `output/meetings/hub.png` and `note.png` at 1×. Also inspect `hub-small.png`, `note-dark.png`, `note-small.png` and `pill.png`. Review `summary-live.png`, `summary-unavailable.png`, `summary-ready.png`, `summary-working.png`, `summary-done.png`, `overview-retry.png` and `overview-done.png` for generation with simulated replies. Offscreen windows have inactive traffic lights.
+Compare `output/meeting-folders/hub.png` and `note.png` at 1×. Also inspect `hub-small.png`, `note-dark.png`, `note-small.png` and `pill.png`. Review `summary-live.png`, `summary-unavailable.png`, `summary-ready.png`, `summary-working.png`, `summary-done.png`, `overview-retry.png` and `overview-done.png` for generation with simulated replies. Offscreen windows have inactive traffic lights.
+
+Compare `folders.png`, `folder-open.png`, `inline.png`, `detached.png` and `folder-return.png` in order. Check `inline-small.png` and `detached-dark.png` for layout changes. The tests render the contents of the native popovers separately in `folder-picker.png` and `row-menu.png`. They substitute the delete decision and do not invoke the share sheet or system URL handler.
 
 To interact with the real Meetings views in a foreground test process, run this separately in a graphical login session.
 
@@ -18,7 +20,9 @@ OPENHOOT_MEETING_HARNESS=1 bash scripts/lib/swift.sh test --disable-sandbox --di
 
 1. Click **Start Meeting** or press ⌘N. Move and resize the separate Note. Edit the title and **My thoughts**. Check **Transcript**, ⌘F and **Summary**.
 2. Click Back, minimize or close the Note. The timer continues. Return from the pill or hub and confirm that the same note and tab remain. Scroll up while new lines arrive.
-3. Click **Stop recording**, reopen the saved row and check the edits. Close both windows to exit. Each run uses a fresh temporary directory.
+3. Click **Stop recording**. Open the saved row in the main window and check the edits. Choose **Open note in window** and verify that the same edits and tab remain. Go back and confirm that the list is still visible.
+4. Create a folder with **Add to folder**, then open it under **Folders**. Check the folder and note previews, rename the folder and remove the note from it. Delete the folder and check that the note remains under **Past notes**.
+5. Choose **… → Delete** on a saved note. Cancel once, then confirm. Close both windows to exit. Each run uses a fresh temporary directory.
 
 ## Optional real Codex check
 
