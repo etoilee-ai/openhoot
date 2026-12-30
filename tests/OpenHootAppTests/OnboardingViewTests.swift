@@ -93,6 +93,10 @@ final class OnboardingViewTests: XCTestCase {
         try await visitSteps(size: Self.wide, only: .setup)
     }
 
+    func testWideSharingChoiceSurvivesBack() async throws {
+        try await visitSteps(size: Self.wide, only: .setup, revisitSubscription: true)
+    }
+
     func testChineseLanguage() async throws {
         try await visitSteps(size: Self.wide, language: .chinese, only: .language)
     }
@@ -107,6 +111,10 @@ final class OnboardingViewTests: XCTestCase {
 
     func testChineseDeferredSetup() async throws {
         try await visitSteps(size: Self.wide, language: .chinese, only: .setup)
+    }
+
+    func testChineseSharingChoiceSurvivesBack() async throws {
+        try await visitSteps(size: Self.wide, language: .chinese, only: .setup, revisitSubscription: true)
     }
 
     func testMinimumWindowStepsAndDeferredSetup() async throws {
@@ -482,7 +490,7 @@ final class OnboardingViewTests: XCTestCase {
     // Visit every step at minimum size. At full size, check each localized page and its transition separately.
     private func visitSteps(
         size: CGSize, language: AppLanguage = .english, only: OnboardingFlow.Step? = nil,
-        practiceKey: CaptureShortcut? = nil
+        practiceKey: CaptureShortcut? = nil, revisitSubscription: Bool = false
     ) async throws {
         let previews = ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil
         let suffix = language == .english ? "" : "-zh-Hans"
@@ -507,6 +515,9 @@ final class OnboardingViewTests: XCTestCase {
             readings.enabled.withLock { $0 = PermissionKind.allCases }
         }
         let permissions = readings.makePermissions()
+        // A normal visit to the final page already has the grants from both practice steps.
+        // checkSubscription exercises a relaunch with the first permission snapshot still pending.
+        if start == .setup { await permissions.refresh().value }
         let model = ActivityOverlayModel(
             geometry: NotchGeometry(
                 hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
@@ -664,7 +675,7 @@ final class OnboardingViewTests: XCTestCase {
             XCTAssertNil(models.busyID)
             XCTAssertEqual(models.setupStatus, .missing)
             XCTAssertEqual(completed, 0)
-            if previews {
+            if previews, !revisitSubscription {
                 try renderPreview("setup-\(Int(size.width))-\(step.rawValue)" + suffix, in: host)
             }
             if step == .setup {
@@ -682,17 +693,19 @@ final class OnboardingViewTests: XCTestCase {
                     XCTAssertEqual((value as? NSNumber)?.boolValue, true)
                     XCTAssertEqual(toggle.accessibilityPerformPress?(), true)
                     try await waitForLayout(in: host) { flow.sharingChoice == false }
-                    let back = try XCTUnwrap(accessibilityNode("onboarding.back", in: host))
-                    XCTAssertEqual(back.accessibilityPerformPress?(), true)
-                    try await waitForLayout(in: host) { accessibilityNode("usage.sharing", in: host) == nil }
-                    XCTAssertFalse(sharing.enabled)
-                    let next = try XCTUnwrap(accessibilityNode("onboarding.next", in: host))
-                    XCTAssertEqual(next.accessibilityPerformPress?(), true)
-                    try await waitForLayout(in: host) { accessibilityNode("usage.sharing", in: host) != nil }
-                    XCTAssertEqual(flow.sharingChoice, false)
-                    let restored = try XCTUnwrap(accessibilityNode("usage.sharing", in: host))
-                    let restoredValue: Any? = restored.accessibilityValue?()
-                    XCTAssertEqual((restoredValue as? NSNumber)?.boolValue, false)
+                    if revisitSubscription {
+                        let back = try XCTUnwrap(accessibilityNode("onboarding.back", in: host))
+                        XCTAssertEqual(back.accessibilityPerformPress?(), true)
+                        try await waitForLayout(in: host) { accessibilityNode("usage.sharing", in: host) == nil }
+                        XCTAssertFalse(sharing.enabled)
+                        let next = try XCTUnwrap(accessibilityNode("onboarding.next", in: host))
+                        XCTAssertEqual(next.accessibilityPerformPress?(), true)
+                        try await waitForLayout(in: host) { accessibilityNode("usage.sharing", in: host) != nil }
+                        XCTAssertEqual(flow.sharingChoice, false)
+                        let restored = try XCTUnwrap(accessibilityNode("usage.sharing", in: host))
+                        let restoredValue: Any? = restored.accessibilityValue?()
+                        XCTAssertEqual((restoredValue as? NSNumber)?.boolValue, false)
+                    }
                 } else {
                     // Don't check the previous snapshot or interrupt a sign-in on reconnect.
                     flow.picked = .claude
