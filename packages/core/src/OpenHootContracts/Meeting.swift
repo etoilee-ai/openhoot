@@ -23,7 +23,8 @@ package struct MeetingTurn: Codable, Equatable, Sendable {
     }
 }
 
-/// Sent only to the owner. Append new finals and replace the entire draft suffix, including when empty.
+/// Only the owner receives updates. Live updates replace all drafts, even with an empty list.
+/// An empty terminal update preserves drafts on interruption and discards them on success.
 package struct MeetingUpdate: Codable, Equatable, Sendable {
     package let id: UUID
     package let turns: [MeetingTurn]

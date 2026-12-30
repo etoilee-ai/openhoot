@@ -8,7 +8,7 @@ import XCTest
 @MainActor
 final class MeetingDeletionTests: XCTestCase {
     private func sample() throws -> (MeetingFixture, MeetingNote, MeetingNote) {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let home = try meetingHome()
         var first = MeetingNote()
         first.title = "Kitchen garden"
         first.thoughts = "Plant basil"
@@ -18,15 +18,14 @@ final class MeetingDeletionTests: XCTestCase {
         let files = MeetingFiles(home: home)
         try files.save(first)
         try files.save(second)
-        let run = try MeetingFixture(home: home)
+        let run = MeetingFixture(home: home)
         run.windows.confirmDeletion = { _ in true }
         return (run, first, second)
     }
 
     func testOtherOwnerCannotResurrectDeletedRecordOnAutosaveOrQuit() async throws {
         let (owner, note, other) = try sample()
-        defer { try? FileManager.default.removeItem(at: owner.home) }
-        let second = try MeetingFixture(home: owner.home)
+        let second = MeetingFixture(home: owner.home)
         let windows = second.windows
         windows.openInline(note)
         let editor = try XCTUnwrap(windows.inline)
@@ -51,8 +50,7 @@ final class MeetingDeletionTests: XCTestCase {
 
     func testDeleteRejectsSameIDReplacementDuringConfirmationAndRetainsDraft() throws {
         let (owner, note, _) = try sample()
-        defer { try? FileManager.default.removeItem(at: owner.home) }
-        let second = try MeetingFixture(home: owner.home)
+        let second = MeetingFixture(home: owner.home)
         owner.windows.openInline(note)
         let editor = try XCTUnwrap(owner.windows.inline)
         editor.thoughts = "Local draft"
@@ -108,7 +106,7 @@ final class MeetingDeletionTests: XCTestCase {
         XCTAssertEqual(run.requests.count, 2)
         XCTAssertEqual(windows.editor?.summary, "Other result")
         XCTAssertEqual(windows.prepareToQuit { _ in XCTFail() }, .terminateNow)
-        let restored = try MeetingFixture(home: run.home)
+        let restored = MeetingFixture(home: run.home)
         XCTAssertEqual(restored.windows.history.map(\.id), [other.id])
         XCTAssertEqual(restored.windows.folders.items.first?.noteIDs, [])
     }
@@ -137,7 +135,7 @@ final class MeetingDeletionTests: XCTestCase {
         XCTAssertTrue(run.cancelled.isEmpty)
         try FileManager.default.moveItem(at: backup, to: directory)
         XCTAssertTrue(editor.flush())
-        let restored = try MeetingFixture(home: run.home)
+        let restored = MeetingFixture(home: run.home)
         XCTAssertEqual(restored.windows.history.first { $0.id == note.id }?.title, "Pending")
         XCTAssertTrue(windows.requestDelete(note))
         XCTAssertNil(windows.editor)

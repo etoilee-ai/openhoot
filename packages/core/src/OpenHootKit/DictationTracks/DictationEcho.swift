@@ -102,8 +102,9 @@ struct DictationEcho {
         guard let onset = previewMic[start..<end].firstIndex(where: { $0 != 0 }),
             onset > 0, end - onset >= Self.previewRate / 4
         else { return false }
-        let mic = Array(previewMic[onset..<end])
         let reference = previewSystem[max(0, onset - Self.previewDelay)..<end]
+        guard vDSP.sumOfSquares(reference) > Float(end - onset) * 1e-6 else { return false }
+        let mic = Array(previewMic[onset..<end])
         let energy = vDSP.sumOfSquares(mic)
         guard energy > Float(mic.count) * 1e-6 else { return false }
         var residual = mic

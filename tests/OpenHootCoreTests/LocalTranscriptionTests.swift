@@ -994,6 +994,32 @@ final class LocalTranscriptionTests: XCTestCase {
         XCTAssertEqual(sources, [.system, .microphone])
     }
 
+    func testMeetingCoalescedPacketsReplaceOnlyDraftsIncludingAnEmptyReplacement() throws {
+        func paragraph(_ text: String, final: Bool = false) -> LiveSegmentEvent {
+            .dictationParagraph(samples: 0..<1600, source: .system, text: text, isFinal: final)
+        }
+        let batches: [[LiveSegmentEvent]] = [
+            [paragraph("A", final: true), paragraph("old")],
+            [paragraph("B", final: true), paragraph("new"), paragraph("more")],
+            [], [.partial(startSample: 0, text: "")], [paragraph("last")],
+        ]
+        func push(_ count: Int, meeting: Bool = true) throws -> [String] {
+            var index = 0
+            let events = try LocalTranscriptionProvider.push(
+                Data(count: count * 32_000 * 4), channels: 2, meeting: meeting
+            ) { samples in
+                XCTAssertEqual(samples.count, 64_000)
+                defer { index += 1 }
+                return batches[index]
+            }
+            return events.map { LocalSpeechStream.token($0).text }
+        }
+        XCTAssertEqual(try push(3), ["A", "B", "new", "more"])
+        XCTAssertEqual(try push(4), ["A", "B", ""])
+        XCTAssertEqual(try push(5), ["A", "B", "last"])
+        XCTAssertEqual(try push(5, meeting: false), ["A", "old", "B", "new", "more", "", "last"])
+    }
+
     @MainActor
     func testMeetingStreamsSpeechThroughBothDetectorsAndDrainsTheTail() async throws {
         final class Weights: TranscriptionWeights {

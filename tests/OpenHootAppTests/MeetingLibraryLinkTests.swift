@@ -9,13 +9,12 @@ import XCTest
 final class MeetingLibraryLinkTests: XCTestCase {
     @MainActor
     func testLinkAndRowReadCurrentRecordAndOldEditorCannotBorrowItsVersion() throws {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try meetingHome()
         let files = MeetingFiles(home: home)
         let note = MeetingNote()
         try files.save(note)
-        let reader = try MeetingFixture(home: home)
-        let writer = try MeetingFixture(home: home)
+        let reader = MeetingFixture(home: home)
+        let writer = MeetingFixture(home: home)
         let windows = reader.windows
         windows.openInline(note)
         let stale = try XCTUnwrap(windows.inline)
@@ -47,13 +46,12 @@ final class MeetingLibraryLinkTests: XCTestCase {
 
     @MainActor
     func testLinkConflictKeepsDirtyEditorAndCannotOverwriteExternalEdits() throws {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try meetingHome()
         let files = MeetingFiles(home: home)
         let note = MeetingNote()
         try files.save(note)
-        let first = try MeetingFixture(home: home)
-        let second = try MeetingFixture(home: home)
+        let first = MeetingFixture(home: home)
+        let second = MeetingFixture(home: home)
         first.windows.openInline(note)
         second.windows.openInline(note)
         let local = try XCTUnwrap(first.windows.inline)
@@ -73,14 +71,13 @@ final class MeetingLibraryLinkTests: XCTestCase {
 
     @MainActor
     func testLinksOnlyRevealExistingSavedNotesWithoutStartingWork() throws {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try meetingHome()
         let files = MeetingFiles(home: home)
         var note = MeetingNote()
         note.duration = 61.36
         note.thoughts = "Check the herb garden."
         try files.save(note)
-        let run = try MeetingFixture(home: home)
+        let run = MeetingFixture(home: home)
         run.agent.id = .codex
         let windows = run.windows
         XCTAssertFalse(windows.openLink(MeetingLink.url(for: UUID())))
@@ -97,11 +94,10 @@ final class MeetingLibraryLinkTests: XCTestCase {
 
     @MainActor
     func testLinksCannotRevealOrDisturbARecordingOrItsFinalDrain() throws {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try meetingHome()
         let saved = MeetingNote()
         try MeetingFiles(home: home).save(saved)
-        let run = try MeetingFixture(home: home)
+        let run = MeetingFixture(home: home)
         let windows = run.windows
         windows.start()
         let live = try XCTUnwrap(windows.session)

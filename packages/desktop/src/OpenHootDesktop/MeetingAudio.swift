@@ -69,7 +69,8 @@ package final class MeetingAudio {
                         }
                     },
                     onFailure: { [weak self] error in
-                        DispatchQueue.main.async { self?.fail(error) }
+                        guard let self, pending.withLock({ $0.record(.init(error: error)) }) else { return }
+                        DispatchQueue.main.async { self.fail(error) }
                     })
             } catch {
                 if !Task.isCancelled { fail(AudioSourceError(error)) }
@@ -124,17 +125,15 @@ package final class MeetingAudio {
     }
 
     private func fail(_ error: AudioSourceError) {
-        guard microphone != nil else { return }
-        _ = close(deliverTail: true)
-        failure(error)
+        close(deliverTail: true, problem: error)
     }
 
     package func stop(deliverTail: Bool) {
-        if let error = close(deliverTail: deliverTail) { failure(error) }
+        close(deliverTail: deliverTail, problem: nil)
     }
 
-    private func close(deliverTail: Bool) -> AudioSourceError? {
-        guard let session = microphone else { return nil }
+    private func close(deliverTail: Bool, problem: AudioSourceError?) {
+        guard let session = microphone else { return }
         microphone = nil
         opening?.cancel()
         timeout?.cancel()
@@ -143,7 +142,7 @@ package final class MeetingAudio {
         let early = earlySystem.take()
         let playback = system.stopWithStatus()
         defer { tracks = nil }
-        guard deliverTail else { return nil }
+        guard deliverTail else { return }
         // Stop may precede the first main-queue callback. Keep the brief recording
         // without switching back to the recording state.
         if tracks == nil, let first = mic.frames.first { tracks = DictationAudioTracks(startedAt: first.sampledAt) }
@@ -151,7 +150,7 @@ package final class MeetingAudio {
         let microphoneError = enqueue(mic.frames, from: .microphone)
         let systemError = enqueue(early + playback.frames, from: .system)
         tracks?.drain(finishing: true).forEach(output)
-        if mic.overflowed || playback.overflowed { return PendingAudioFrames.overflow }
-        return microphoneError ?? systemError
+        let first = [mic.failure, playback.failure].compactMap { $0 }.min { $0.time < $1.time }
+        if let error = first?.error ?? problem ?? microphoneError ?? systemError { failure(error) }
     }
 }

@@ -196,10 +196,15 @@ package struct MainWindowView: View {
         return setup
     }
 
+    static func captureBusy(_ model: ActivityOverlayModel, meetings: MeetingWindows) -> Bool {
+        model.capturing || model.core.capture != .off || meetings.summaries.recording
+    }
+
     private var settings: some View {
         ScrollView {
             MainSettingsView(
-                model: model, inputDevices: inputDevices, hotkey: hotkey,
+                model: model, captureBusy: Self.captureBusy(model, meetings: meetings), inputDevices: inputDevices,
+                hotkey: hotkey,
                 speechModels: speechModels, intentModels: intentModels, openDebug: openDebug,
                 permissions: permissions, launchAtLogin: launchAtLogin,
                 open: Binding(get: { state.openSettings }, set: { state.openSettings = $0 }),

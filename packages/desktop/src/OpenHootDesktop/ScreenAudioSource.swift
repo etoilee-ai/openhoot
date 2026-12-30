@@ -6,27 +6,43 @@ import ScreenCaptureKit
 /// Meetings cap the backlog at ten seconds per track.
 struct PendingAudioFrames {
     enum Action { case notify, none, overflow }
-    typealias Tail = (frames: [SampledAudioFrame], overflowed: Bool)
+    struct Failure: Sendable {
+        let error: AudioSourceError
+        let time = ContinuousClock.now
+    }
+    typealias Tail = (frames: [SampledAudioFrame], failure: Failure?)
     static let overflow = AudioSourceError(
         message: AppText("录音处理速度跟不上，已停止录音。", "Recording stopped because audio processing fell behind."))
     private var frames: [SampledAudioFrame] = []
     private let limit: Int
     private var bytes = 0
-    private var overflowed = false
-    private(set) var closed = false
+    private var failure: Failure?
+    private enum State { case open, overflowed, finalized }
+    private var state = State.open
+    var closed: Bool { state != .open }
 
     init(forMeeting: Bool) { limit = forMeeting ? 100 * Wire.frameBytes : .max }
 
     mutating func append(_ frame: SampledAudioFrame) -> Action {
         guard !closed else { return .none }
         guard frame.bytes.count <= limit - bytes else {
-            closed = true
-            overflowed = true
-            return .overflow
+            state = .overflowed
+            return record(Failure(error: Self.overflow)) ? .overflow : .none
         }
         bytes += frame.bytes.count
         frames.append(frame)
         return frames.count == 1 ? .notify : .none
+    }
+
+    // A delegate failure can predate a queued sample's error. Only the first record needs a notification.
+    mutating func record(_ problem: Failure) -> Bool {
+        guard state != .finalized else { return false }
+        if let failure {
+            if problem.time < failure.time { self.failure = problem }
+            return false
+        }
+        failure = problem
+        return true
     }
 
     mutating func take() -> [SampledAudioFrame] {
@@ -37,8 +53,8 @@ struct PendingAudioFrames {
 
     // A normal drain may run before Stop while the failure callback is still queued.
     mutating func close() -> Tail {
-        closed = true
-        return (take(), overflowed)
+        state = .finalized
+        return (take(), failure)
     }
 }
 
@@ -120,7 +136,7 @@ final class ScreenAudioSource: SystemAudioSource {
 
     func stopWithStatus() -> PendingAudioFrames.Tail {
         // Serialize with the output queue so the last callback precedes the stop on the wire.
-        let remaining = sink?.close() ?? ([], false)
+        let remaining = sink?.close() ?? ([], nil)
         sink = nil
         if let stream {
             self.stream = nil
@@ -155,22 +171,30 @@ final class ScreenAudioSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
                 let chunk = try CaptureSessionMicrophone.convert(buffer, clock: CMClock.hostTimeClock, using: converter)
             else { return }
             append(SampledAudioFrame(bytes: chunk.bytes, sampledAt: chunk.sampledAt, level: chunk.level))
-        } catch { report(error) }
+        } catch {
+            record(.init(error: Self.problem(error, forMeeting: forMeeting)))
+        }
     }
 
     func append(_ frame: SampledAudioFrame) {
         switch pending.append(frame) {
         case .notify: DispatchQueue.main.async { self.ready(self) }
         case .none: break
-        case .overflow: report(PendingAudioFrames.overflow)
+        case .overflow: DispatchQueue.main.async { self.failure(self, PendingAudioFrames.overflow) }
         }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) { report(error) }
 
-    private func report(_ error: any Error) {
-        let problem = Self.problem(error, forMeeting: forMeeting)
-        DispatchQueue.main.async { self.failure(self, problem) }
+    func report(_ error: any Error) {
+        // SCStreamDelegate can call from outside the sample queue. Order it before close().
+        let problem = PendingAudioFrames.Failure(error: Self.problem(error, forMeeting: forMeeting))
+        queue.async { self.record(problem) }
+    }
+
+    private func record(_ problem: PendingAudioFrames.Failure) {
+        guard pending.record(problem) else { return }
+        DispatchQueue.main.async { self.failure(self, problem.error) }
     }
 
     static func problem(_ error: any Error, forMeeting: Bool) -> AudioSourceError {

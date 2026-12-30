@@ -42,6 +42,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     }
 
     let channelCount: Int
+    let meeting: Bool
     private let model: LocalSpeechModel
     private let recognizer: any LocalRecognizer
     private let detector: SpeechDetector
@@ -68,6 +69,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
         let systemAudio = capture.systemAudio
         let speed = capture.speed
         let meeting = capture == .meeting
+        self.meeting = meeting
         if meeting { canceller = try MeetingEchoCanceller() }
         assembler = DictationTurnAssembler(meeting: meeting)
         echo = DictationEcho(meeting: meeting)
@@ -82,7 +84,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
             Track(
                 chunks: DictationChunker(
                     source: source, cadence: cadence,
-                    meetingFrameSamples: capture == .meeting ? detector.frameSamples : nil),
+                    meetingFrameSamples: meeting ? detector.frameSamples : nil),
                 activity: cadence != nil || systemAudio ? try DictationSpeechActivity() : nil,
                 transcript: DictationTranscriptTrack(source: source))
         }

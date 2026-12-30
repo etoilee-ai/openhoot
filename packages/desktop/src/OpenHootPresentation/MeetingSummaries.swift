@@ -1,30 +1,31 @@
 import Foundation
 import Observation
 import OpenHootContracts
+import OpenHootInterface
 
 extension MeetingNote {
-    package var hasSourceText: Bool {
-        thoughts.rangeOfCharacter(from: .alphanumerics) != nil
-            || turns.contains { $0.isFinal && $0.text.rangeOfCharacter(from: .alphanumerics) != nil }
-    }
-
-    // Count the labels and separators without building a prompt on every editor keystroke.
-    package var fitsGenerationLimit: Bool {
+    // Count labels and separators without building a prompt on every editor keystroke.
+    package var generationProblem: String? {
+        var hasText = thoughts.rangeOfCharacter(from: .alphanumerics) != nil
         var remaining = MeetingGenerationRequest.maximumBytes - thoughts.utf8.count
         var separator = 0
         for turn in turns where turn.isFinal {
             remaining -= separator + turn.source.label.utf8.count + 2 + turn.text.utf8.count
-            if remaining < 0 { return false }
+            if remaining < 0 { break }
+            if !hasText { hasText = turn.text.rangeOfCharacter(from: .alphanumerics) != nil }
             separator = 2
         }
-        return remaining >= 0
+        if remaining < 0 {
+            return L10n.text("笔记过长，无法生成摘要。", "This note is too long to summarize.")
+        }
+        return hasText ? nil : L10n.text("没有最终转写。可以先写下你的想法。", "No final transcript. Add text in My thoughts first.")
     }
 
     package func generationRequest(agent: ExecutorsSnapshot.ID, automatic: Bool) -> MeetingGenerationRequest? {
         let needsTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let needsSummary = !automatic || duration >= 60
-        guard needsTitle || needsSummary, hasSourceText, fitsGenerationLimit else { return nil }
-        let text = turns.lazy.filter(\.isFinal).map { "\($0.source.label): \($0.text)" }.joined(separator: "\n\n")
+        guard needsTitle || needsSummary, generationProblem == nil else { return nil }
+        let text = turns.lazy.filter(\.isFinal).map(\.labeledText).joined(separator: "\n\n")
         let request = MeetingGenerationRequest(
             id: UUID(), agent: agent, transcript: text, thoughts: thoughts, title: needsTitle, summary: needsSummary)
         return request.isValid ? request : nil
@@ -68,7 +69,7 @@ package final class MeetingSummaries {
         }
     }
 
-    func beginRecording() {
+    func beginRecording(disclosing agent: ExecutorsSnapshot.ID?) {
         cancelAll()
         recording = true
         automaticAgent = agent
@@ -87,8 +88,9 @@ package final class MeetingSummaries {
             note.summaryEdited != true || replaceEdits, let agent,
             let request = note.generationRequest(agent: agent, automatic: automatic)
         else { return }
-        guard session.flush() else {
-            failures[note.id] = .summary
+        // Automatic generation immediately follows a successful final save.
+        guard automatic || session.prepareForGeneration() else {
+            failures[note.id] = session.savedCopyChanged ? nil : .summary
             return
         }
         let deadline = Task { [weak self] in

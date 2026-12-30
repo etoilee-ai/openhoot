@@ -13,6 +13,10 @@ extension MeetingSource {
     }
 }
 
+extension MeetingTurn {
+    var labeledText: String { "\(source.label): \(text)" }
+}
+
 /// Keep the on-disk schema independent of window and capture state.
 package struct MeetingNote: Codable, Identifiable, Equatable, Sendable {
     package var id = UUID()
@@ -35,9 +39,8 @@ package struct MeetingNote: Codable, Identifiable, Equatable, Sendable {
     }
 
     package var transcript: String {
-        turns.map { "\($0.source.label): \($0.text)" }.joined(separator: "\n\n")
+        turns.map(\.labeledText).joined(separator: "\n\n")
     }
-
 }
 
 package enum MeetingTab: CaseIterable { case thoughts, transcript, summary }
@@ -59,6 +62,7 @@ package protocol MeetingInput: AnyObject {
 package final class MeetingSessionModel {
     package let summaries: MeetingSummaries
     private(set) var titleRevision = 0
+    package let noteID: UUID
     package private(set) var note: MeetingNote
     package private(set) var hasSavedCopy: Bool
     package var tab: MeetingTab = .transcript
@@ -118,19 +122,26 @@ package final class MeetingSessionModel {
         if saveFailed {
             return L10n.text("无法保存笔记。请检查本机存储空间和权限。", "Cannot save the note. Check disk space and permissions.")
         }
+        if savedCopyChanged {
+            return L10n.text(
+                "笔记已更改或无法读取，未发送文字。请重新打开笔记。", "The note changed or can’t be read. No text was sent. Reopen the note.")
+        }
         return failure?.text
     }
 
+    package private(set) var savedCopyChanged = false
     private var dirty = false
     private var saveFailed = false
     private var failure: AppText?
     @ObservationIgnored private unowned let input: any MeetingInput
+    @ObservationIgnored package var validateSavedCopy: () -> Bool = { false }
     @ObservationIgnored private let save: (MeetingNote) throws -> Void
     @ObservationIgnored package var onRecordingStart: (() -> Void)?
     @ObservationIgnored package var onFinish: (() -> Void)?
     @ObservationIgnored private var autosave: Task<Void, Never>?
     @ObservationIgnored private var deadline: Task<Void, Never>?
     private var request: UUID?
+    private var disclosedAgent: ExecutorsSnapshot.ID?
     private var audioOpen = false
     private var started = false
     private var stoppedRecording = false
@@ -140,20 +151,22 @@ package final class MeetingSessionModel {
         hasSavedCopy: Bool = false, save: @escaping (MeetingNote) throws -> Void
     ) {
         self.summaries = summaries ?? MeetingSummaries(input: input)
+        noteID = note.id
         self.note = note
         self.hasSavedCopy = hasSavedCopy
         self.input = input
         self.save = save
     }
 
-    package func begin() {
+    package func begin(disclosing agent: ExecutorsSnapshot.ID?) {
         guard !isLive, !summaries.deleted.contains(note.id) else { return }
+        disclosedAgent = agent == summaries.agent ? agent : nil
         failure = input.reserveMeeting()
         guard failure == nil else {
             phase = .blocked
             return
         }
-        summaries.beginRecording()
+        summaries.beginRecording(disclosing: disclosedAgent)
         phase = .starting
         let id = UUID()
         request = id
@@ -167,7 +180,7 @@ package final class MeetingSessionModel {
 
     package func retry() {
         guard phase == .blocked else { return }
-        begin()
+        begin(disclosing: disclosedAgent)
     }
 
     package func receive(_ update: MeetingUpdate) {
@@ -276,6 +289,14 @@ package final class MeetingSessionModel {
         }
     }
 
+    // Dirty notes check the editor's version under the file lock in save().
+    // A clean editor can still be stale when a replacement confirmation arrives.
+    func prepareForGeneration() -> Bool {
+        if dirty { return flush() }
+        savedCopyChanged = !validateSavedCopy()
+        return !savedCopyChanged
+    }
+
     @discardableResult
     package func flush() -> Bool {
         autosave?.cancel()
@@ -285,6 +306,7 @@ package final class MeetingSessionModel {
         if isLive { copy.interrupted = started }
         do {
             try save(copy)
+            savedCopyChanged = false
             hasSavedCopy = true
             dirty = false
             saveFailed = false

@@ -6,13 +6,14 @@ import SwiftUI
 
 struct AgentModelSettingsCard<Controls: View>: View {
     let agent: ExecutorsSnapshot.ID?
+    var hasExplicitPreference = true
     let description: String
     let select: (ExecutorsSnapshot.ID) -> Void
     @ViewBuilder let controls: Controls
 
     var sourceChoices: some View {
         ForEach(ExecutorsSnapshot.ID.allCases, id: \.self) { id in
-            Toggle(isOn: Binding(get: { agent == id }, set: { if $0 { select(id) } })) {
+            Toggle(isOn: Binding(get: { hasExplicitPreference && agent == id }, set: { if $0 { select(id) } })) {
                 Label(AgentSetup.name(id), systemImage: "cpu").labelStyle(.titleAndIcon)
             }
         }

@@ -1,4 +1,5 @@
 import AppKit
+import OpenHootContracts
 import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
@@ -10,6 +11,7 @@ struct MeetingReminderCard: View {
     let offer: MeetingReminder.Offer
     let icon: NSImage?
     let language: AppLanguage
+    let agent: ExecutorsSnapshot.ID?
     let action: (Action) -> Void
     let focusChanged: (Bool) -> Void
     @AccessibilityFocusState private var accessibilityFocus: Action?
@@ -25,10 +27,23 @@ struct MeetingReminderCard: View {
             let stacked = width < 320
             let compact = width < 380
             let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                status.contentShape(Rectangle()).onTapGesture { action(.focus) }
-                controls(compact: compact && !stacked)
-                    .frame(width: compact && !stacked ? 134 : min(172, width - 28), height: 42)
+            VStack(spacing: 9) {
+                layout {
+                    status.contentShape(Rectangle()).onTapGesture { action(.focus) }
+                    controls(compact: compact && !stacked)
+                        .frame(width: compact && !stacked ? 134 : min(172, width - 28), height: 42)
+                }
+                if let agent {
+                    let name = AgentSetup.name(agent)
+                    Text(
+                        text(
+                            "停止后，\(name) 可能将会议文字发往云端生成标题或摘要。",
+                            "After you stop, \(name) may send meeting text to the cloud.")
+                    )
+                    .font(.system(size: 11)).foregroundStyle(Color(white: 0.78))
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("meeting-reminder-sharing")
+                }
             }
             .padding(.leading, compact ? 12 : 16)
             .padding(.trailing, compact ? 10 : 14)

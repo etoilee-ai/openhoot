@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import OpenHootContracts
 import OpenHootDesktop
 import OpenHootInterface
 import OpenHootPresentation
@@ -35,7 +36,9 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     @ObservationIgnored var confirmDeletion: @MainActor (MeetingNote) -> Bool = MeetingWindows.confirmDelete
     @ObservationIgnored var reportDeletionFailure: @MainActor () -> Void = MeetingWindows.deletionFailed
     private(set) var history: [MeetingNote] = []
-    private(set) var readError = false
+    private var unreadable = false
+    private(set) var actionFailed = false
+    var readError: Bool { unreadable || actionFailed }
     private var loaded = false
 
     package init(
@@ -67,21 +70,24 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         do {
             let result = try files.load(MeetingNote.self)
             history = result.notes.sorted { $0.startedAt > $1.startedAt }
-            readError = result.unreadable
+            unreadable = result.unreadable
             folders.load(validNoteIDs: readError ? nil : Set(history.map(\.id)))
             loaded = true
-        } catch { readError = true }
+        } catch { unreadable = true }
     }
 
     var canStartNewMeeting: Bool {
         background == nil && session?.isLive != true && session?.phase != .blocked
     }
 
-    func start() {
+    func start() { start(disclosing: summaries.agent) }
+
+    func start(disclosing agent: ExecutorsSnapshot.ID?) {
         if !canStartNewMeeting {
             reopen()
         } else {
-            open(MeetingNote(), recording: true)
+            load()
+            open(MeetingNote(), recording: true, disclosedAgent: agent)
         }
     }
 
@@ -89,11 +95,18 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     private func refreshSavedNote(_ id: UUID) -> Bool {
         guard let index = history.firstIndex(where: { $0.id == id }),
             let current = try? files.load(MeetingNote.self, id: id)
-        else { return false }
+        else {
+            actionFailed = true
+            return false
+        }
         if current != history[index] {
-            guard openSession(id) == nil else { return false }
+            guard openSession(id) == nil else {
+                actionFailed = true
+                return false
+            }
             history[index] = current
         }
+        actionFailed = false
         return true
     }
 
@@ -148,10 +161,10 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     private func openSession(_ id: UUID) -> MeetingSessionModel? {
-        if let inline, inline.note.id == id { return inline }
-        if let editor, editor.note.id == id { return editor }
+        if let inline, inline.noteID == id { return inline }
+        if let editor, editor.noteID == id { return editor }
         // The background editor can still own the only copy of a failed final save.
-        if let background, background.session.note.id == id { return background.session }
+        if let background, background.session.noteID == id { return background.session }
         return summaries.pending(id)
     }
 
@@ -161,10 +174,14 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
 
     func generate(_ note: MeetingNote, replaceEdits: Bool) {
         // A confirmation to replace a summary only applies to the version the user reviewed.
-        guard let stored = history.first(where: { $0.id == note.id }),
-            (try? files.load(MeetingNote.self, id: note.id)) == stored
-        else { return }
-        summaries.generate(model(for: note), replaceEdits: replaceEdits)
+        guard !summaries.deleted.contains(note.id) else { return }
+        let session = model(for: note)
+        guard !replaceEdits || session.note == note else {
+            actionFailed = true
+            return
+        }
+        summaries.generate(session, replaceEdits: replaceEdits)
+        actionFailed = session.savedCopyChanged
     }
 
     private func model(for saved: MeetingNote) -> MeetingSessionModel {
@@ -183,6 +200,10 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
                 history.insert(value, at: 0)
             }
         }
+        editor.validateSavedCopy = { [files] in
+            guard let stored else { return false }
+            return (try? files.load(MeetingNote.self, id: stored.id)) == stored
+        }
         if note.summary?.isEmpty == false { editor.tab = .summary }
         editor.onRecordingStart = { [weak self] in self?.onRecordingStart?() }
         editor.onFinish = { [weak self] in
@@ -197,7 +218,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         return editor
     }
 
-    private func open(_ note: MeetingNote, recording: Bool) {
+    private func open(_ note: MeetingNote, recording: Bool, disclosedAgent: ExecutorsSnapshot.ID? = nil) {
         guard editor?.flush() != false else {
             // Opening history must not reveal a different note whose final save is still failing.
             if recording { showEditor() }
@@ -220,7 +241,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         host.sizingOptions = []
         window.contentView = host
         showEditor()
-        if recording { editor.begin() }
+        if recording { editor.begin(disclosing: disclosedAgent) }
     }
 
     private func releaseEditor() {

@@ -100,7 +100,10 @@ final class MeetingFolderTests: XCTestCase {
         let folders = reopened()
         let id = try folders.create("Garden planning")
         var opened: UUID?
-        let view = MeetingFolderBrowser(folders: folders, notes: [], query: "Garden", selected: nil, select: { _ in }) {
+        let view = MeetingFolderBrowser(
+            folders: folders, notes: [], matches: folders.matching("Garden"), query: "Garden", selected: nil,
+            select: { _ in }
+        ) {
             opened = $0
         }
         .environment(\.accessibilityEnabled, true)

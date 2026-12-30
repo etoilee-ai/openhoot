@@ -12,7 +12,7 @@ import XCTest
 @MainActor
 final class MeetingWindowTests: XCTestCase {
     func testHubButtonCreatesIndependentWindowAndOnlyStopDrains() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         let main = run.main
         let original = main.contentView
         let frame = main.frame
@@ -71,7 +71,7 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(session.phase, .ended)
         XCTAssertTrue(run.presented.last === window)
         window.close()
-        let restored = try MeetingFixture(home: run.home)
+        let restored = MeetingFixture(home: run.home)
         XCTAssertEqual(restored.windows.history.count, 1)
         let content = try XCTUnwrap(restored.main.contentView)
         let point = restored.main.convertPoint(toScreen: NSPoint(x: 170, y: content.bounds.height - 224))
@@ -205,7 +205,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testSavedSummaryOpensInlineAndDetachedBackRestoresTheFolder() async throws {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let home = try meetingHome()
         let files = MeetingFiles(home: home)
         var note = MeetingNote()
         note.title = "Planning the community garden"
@@ -228,18 +228,12 @@ final class MeetingWindowTests: XCTestCase {
         earlier.startedAt = note.startedAt.addingTimeInterval(-86_400)
         earlier.title = "Earlier workshop"
         try files.save(earlier)
-        let run = try MeetingFixture(home: home)
+        let run = MeetingFixture(home: home)
         let windows = run.windows
         let id = try windows.folders.create("Garden", assigning: note.id)
         windows.list = MeetingListState(browsingFolders: true, folderID: id)
         let main = run.main
         let hub = try XCTUnwrap(main.contentView)
-        func preview(_ name: String, _ view: NSView) throws {
-            if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
-                view.layoutSubtreeIfNeeded()
-                try renderPreview(name, in: view)
-            }
-        }
         try await waitForLayout(in: hub, timeout: .milliseconds(300)) {
             run.hit(120, 322)?.accessibilityIdentifier?() == "meeting-row-\(note.id)"
         }
@@ -336,7 +330,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testBlockedNoteStaysWithTheRecordingOwnerUntilRetry() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.blocked = "Unavailable"
         run.windows.start()
         let editor = try XCTUnwrap(run.windows.editor)
@@ -360,6 +354,8 @@ final class MeetingWindowTests: XCTestCase {
         try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("backup"))
         let link = MeetingLink.url(for: note.id)
         XCTAssertFalse(run.windows.openLink(link))
+        XCTAssertTrue(run.windows.readError)
+        XCTAssertEqual(run.windows.history.first, note)
         try Data("broken".utf8).write(to: file)
         XCTAssertFalse(run.windows.openLink(link))
         XCTAssertNil(run.windows.inline)
@@ -367,7 +363,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testOnlySavedNotesOfferLocalLinksAndFiling() async throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.acknowledge = false
         run.windows.start()
         let editor = try XCTUnwrap(run.windows.editor)
@@ -389,7 +385,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testOneMinuteAutomaticSummaryOpensWithoutRegenerating() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.agent.id = .codex
         run.startDate = Date().addingTimeInterval(-61.36)
         run.windows.start()
@@ -426,7 +422,7 @@ final class MeetingWindowTests: XCTestCase {
         try FileManager.default.moveItem(at: directory, to: run.home.appending(path: "blocked"))
         try FileManager.default.moveItem(at: backup, to: directory)
         XCTAssertEqual(run.windows.prepareToQuit { _ in XCTFail() }, .terminateNow)
-        let restored = try MeetingFixture(home: run.home)
+        let restored = MeetingFixture(home: run.home)
         XCTAssertEqual(restored.windows.history.first?.thoughts, editor.thoughts)
     }
 
@@ -456,7 +452,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testTitleWaitsForSavedTailAndCannotUndoRenameEvenIfCleared() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.agent.id = .codex
         run.windows.start()
         let session = try XCTUnwrap(run.windows.session)
@@ -521,7 +517,7 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(result.thoughts, "Move the gate")
         XCTAssertEqual(result.turns, old.turns)
         XCTAssertEqual(result.summary, "The workshop opens on Saturday.")
-        let reloaded = try MeetingFixture(home: run.home)
+        let reloaded = MeetingFixture(home: run.home)
         XCTAssertEqual(reloaded.windows.history.first, result)
         XCTAssertTrue(reloaded.requests.isEmpty)
     }
@@ -543,7 +539,7 @@ final class MeetingWindowTests: XCTestCase {
         summaries.receive(.init(id: first.id))
         XCTAssertEqual(editor.summary, "Personal correction")
         XCTAssertEqual(summaries.failures[note.id], .summary)
-        XCTAssertEqual(try MeetingFixture(home: run.home).windows.history.first?.summaryEdited, true)
+        XCTAssertEqual(MeetingFixture(home: run.home).windows.history.first?.summaryEdited, true)
         summaries.generate(editor, replaceEdits: true)
         let second = try XCTUnwrap(run.requests.last)
         XCTAssertNotEqual(first.id, second.id)
@@ -557,20 +553,34 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertNil(summaries.failures[note.id])
         XCTAssertEqual(editor.summary, "Updated")
         XCTAssertEqual(editor.title, note.title)
-        XCTAssertEqual(try MeetingFixture(home: run.home).windows.history.first, editor.note)
+        XCTAssertEqual(MeetingFixture(home: run.home).windows.history.first, editor.note)
     }
 
     func testNoAutomaticSharingOnQuitInterruptionOrProviderChange() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.agent.id = .codex
         run.windows.start()
-        run.hear("Interrupted", final: true)
+        run.hear("Disconnected", final: true)
         run.windows.session?.disconnected()
         run.windows.start()
+        run.hear("Interrupted", final: true)
+        run.hear("Latest draft", final: false)
+        let interrupted = try XCTUnwrap(run.windows.session)
+        interrupted.stop()
+        interrupted.receive(
+            MeetingUpdate(
+                id: try XCTUnwrap(run.request), ended: true,
+                problem: CoreProblem("speech.final_timeout", text: "Timed out")))
+        XCTAssertTrue(interrupted.note.interrupted)
+        XCTAssertEqual(interrupted.note.turns.map(\.text), ["Interrupted", "Latest draft"])
+        XCTAssertEqual(interrupted.note.turns.last?.isFinal, false)
+        run.windows.start()
         run.hear("Provider changed", final: true)
+        run.hear("Not confirmed", final: false)
         run.agent.id = .claude
         run.windows.session?.stop()
         run.end()
+        XCTAssertEqual(run.windows.session?.note.turns.map(\.text), ["Provider changed"])
         run.windows.start()
         run.hear("Quit", final: true)
         run.endOnStop = true
@@ -605,12 +615,12 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(editor.title, "Personal title")
         XCTAssertEqual(run.windows.history.first?.summary, "Meet at the gate.")
         XCTAssertEqual(run.windows.history.first?.title, "Gate")
-        let restored = try MeetingFixture(home: run.home)
+        let restored = MeetingFixture(home: run.home)
         XCTAssertEqual(restored.windows.history, run.windows.history)
     }
 
     func testSaveFailureBlocksDispatchAndCannotReplaceAnEditedSummary() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.agent.id = .codex
         try Data().write(to: run.home)
         run.windows.start()
@@ -681,7 +691,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testShortTitleFailureStillOffersManualSummaryAndReusesFallback() async throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.agent.id = .codex
         run.windows.start()
         let session = try XCTUnwrap(run.windows.session)
@@ -710,8 +720,14 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(run.requests.count, 2)
     }
 
+    private func preview(_ name: String, _ view: NSView) throws {
+        guard ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil else { return }
+        view.layoutSubtreeIfNeeded()
+        try renderPreview(name, in: view)
+    }
+
     private func samples() throws -> MeetingFixture {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let home = try meetingHome()
         for (days, title, quote) in [
             (
                 1, "Garden layout and spring planting",
@@ -726,7 +742,7 @@ final class MeetingWindowTests: XCTestCase {
             note.duration = 5
             try MeetingFiles(home: home).save(note)
         }
-        return try MeetingFixture(home: home)
+        return MeetingFixture(home: home)
     }
 
     func testSummaryUIFromUnavailableToReadyAndRetryInOverview() async throws {
@@ -740,12 +756,6 @@ final class MeetingWindowTests: XCTestCase {
         let hub = try XCTUnwrap(run.main.contentView)
         func shows(_ id: String, in view: NSView) async throws {
             try await waitForLayout(in: view, timeout: .milliseconds(300)) { accessibilityNode(id, in: view) != nil }
-        }
-        func preview(_ name: String, _ view: NSView) throws {
-            if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
-                view.layoutSubtreeIfNeeded()
-                try renderPreview(name, in: view)
-            }
         }
         try run.press("meeting-tab-summary", in: window)
         try await shows("meeting-summary-unavailable", in: host)
@@ -862,7 +872,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testHubCommandNAndNoteFindAreWindowScoped() async throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         func command(_ key: String, code: UInt16, in window: NSWindow) throws -> Bool {
             let event = try XCTUnwrap(
                 NSEvent.keyEvent(
@@ -903,7 +913,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testBackgroundPillStopsOnceAndClosingMainDoesNotAffectNote() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         try run.press("meeting-start", in: run.main)
         let window = try XCTUnwrap(run.windows.noteWindow)
         let session = try XCTUnwrap(run.windows.session)
@@ -931,7 +941,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testBlockerRetryAndStopDuringHandshake() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.agent.id = .codex
         run.blocked = "Install the local speech model."
         try run.press("meeting-start", in: run.main)
@@ -959,7 +969,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testAutosaveAndDisconnectKeepEditsWithoutQuotingSpeechAsASummary() async throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         try run.press("meeting-start", in: run.main)
         let session = try XCTUnwrap(run.windows.session)
         session.title = "Workshop"
@@ -978,6 +988,7 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(saved.title, "Workshop")
         XCTAssertEqual(saved.thoughts, "Buy more pots.")
         session.disconnected()
+        XCTAssertEqual(session.note.turns.last?.text, "Tentative")
         XCTAssertEqual(session.phase, .ended)
         XCTAssertNotNil(session.problem)
         let last = session.note
@@ -1000,7 +1011,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testOpeningHistoryNeverWritesUntilEditedAndClearingTheLastTextPersists() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         var note = MeetingNote()
         note.title = "Temporary title"
         var writes: [MeetingNote] = []
@@ -1040,59 +1051,6 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(MeetingNote.self, from: original), first)
     }
 
-    /// Manual only. Drive the same SwiftUI buttons, AppKit delegate and timer with invented turns.
-    func testInteractiveMeeting() async throws {
-        try XCTSkipUnless(
-            ProcessInfo.processInfo.environment["OPENHOOT_MEETING_HARNESS"] == "1",
-            "The interactive window check requires a manual foreground run.")
-        let run = try MeetingFixture(foreground: true)
-        let application = NSApplication.shared
-        application.setActivationPolicy(.regular)
-        if !application.isRunning { application.finishLaunching() }
-        let menu = NSMenu()
-        let actions = NSMenu(title: "Meetings")
-        let parent = NSMenuItem()
-        parent.submenu = actions
-        menu.addItem(parent)
-        for (title, action, key) in MainWindowController.editingCommands {
-            actions.addItem(withTitle: title, action: action, keyEquivalent: key)
-        }
-        actions.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        actions.addItem(run.windows.menuItem())
-        application.mainMenu = menu
-        run.main.title = "Meetings · Synthetic input"
-        run.main.center()
-        MeetingWindows.showWindow(run.main)
-        let phrases = [
-            "The garden opens on Saturday.",
-            "We should mark the north entrance on the map and leave room for bikes by the gate.",
-            "I'll update the map this afternoon.",
-            "花园北门还需要一块指示牌。",
-        ]
-        var tick = 0
-        var next = ContinuousClock.now
-        while run.main.isVisible || run.windows.noteWindow?.isVisible == true || run.windows.session?.isLive == true {
-            while let event = application.nextEvent(
-                matching: .any, until: .distantPast, inMode: .default, dequeue: true)
-            {
-                application.sendEvent(event)
-            }
-            application.updateWindows()
-            if run.windows.session?.phase == .recording, .now >= next {
-                let index = (tick / 2) % phrases.count
-                let phrase = phrases[index]
-                let draft = tick.isMultiple(of: 2)
-                run.hear(
-                    draft ? String(phrase.prefix(12)) : phrase, final: !draft,
-                    source: index.isMultiple(of: 2) ? .microphone : .system)
-                tick += 1
-                next = .now + .seconds(1)
-            }
-            try await Task.sleep(for: .milliseconds(16))
-        }
-        XCTAssertEqual(run.starts, run.stops)
-    }
-
     func testPastNoteUsesSameWindowWhileLiveRecordingStaysOnPill() throws {
         let run = try samples()
         try run.press("meeting-start", in: run.main)
@@ -1130,7 +1088,6 @@ final class MeetingWindowTests: XCTestCase {
         enum Action: CaseIterable { case link, row, delete }
         for action in Action.allCases {
             let run = try samples()
-            defer { try? FileManager.default.removeItem(at: run.home) }
             let windows = run.windows
             let saved = try XCTUnwrap(windows.history.first)
             windows.start()
@@ -1202,7 +1159,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testAppQuitWaitsForFinalTurnAndCannotDrainTwice() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         try run.press("meeting-start", in: run.main)
         let window = try XCTUnwrap(run.windows.noteWindow)
         try run.press("meeting-stop", in: window)
@@ -1218,7 +1175,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testQuitStopsBeforeFailedSaveAndCancellationKeepsFinalTurn() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         try Data().write(to: run.home)
         run.windows.start()
         let session = try XCTUnwrap(run.windows.session)
@@ -1247,7 +1204,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testQuitWithSynchronousFinishReturnsDirectly() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.endOnStop = true
         run.windows.start()
         XCTAssertEqual(run.windows.prepareToQuit { _ in XCTFail("Unexpected deferred reply") }, .terminateNow)
@@ -1256,7 +1213,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testQuitRetriesBothEditorAndBackgroundNoteAfterDrain() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.windows.start()
         let live = try XCTUnwrap(run.windows.session)
         run.windows.review(MeetingNote())
@@ -1290,7 +1247,7 @@ final class MeetingWindowTests: XCTestCase {
     }
 
     func testQuitWithUnsavedIdleEditorRequiresExplicitDiscard() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         try Data().write(to: run.home)
         run.windows.review(MeetingNote())
         run.windows.session?.title = "Still in memory"
@@ -1302,8 +1259,17 @@ final class MeetingWindowTests: XCTestCase {
     }
 }
 
-/// A real SwiftUI destination and AppKit windows. Only the devices, helper and window ordering
-/// are substituted in automated tests. Foreground mode is opt-in and confined to this test target.
+extension XCTestCase {
+    // Keep the home and its displaced .backup and .blocker siblings in one test-owned directory.
+    func meetingHome() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        return root.appending(path: "home")
+    }
+}
+
+/// Offscreen SwiftUI and AppKit windows with simulated devices and helper replies.
 @MainActor
 final class MeetingFixture: MeetingInput {
     @Observable final class Agent { var id: ExecutorsSnapshot.ID? }
@@ -1323,34 +1289,28 @@ final class MeetingFixture: MeetingInput {
     var acknowledge = true
     var endOnStop = false
     var startDate: Date?
-    let foreground: Bool
     var request: UUID?
     private let hosts = NSHashTable<NSView>.weakObjects()
     lazy var windows = MeetingWindows(
         files: MeetingFiles(home: home), input: self, defaults: nil,
         present: { [weak self] panel in
-            if self?.foreground == true { return MeetingWindows.showWindow(panel) }
             if let host = panel.contentView as? NSHostingView<AnyView>, self?.hosts.contains(host) == false {
                 self?.hosts.add(host)
                 host.rootView = AnyView(host.rootView.environment(\.accessibilityEnabled, true))
             }
             self?.presented.append(panel)
         },
-        showHub: { [weak self] in
-            guard let self else { return }
-            hubReturns += 1
-            if foreground { main.makeKeyAndOrderFront(nil) }
-        })
+        showHub: { [weak self] in self?.hubReturns += 1 })
 
-    init(home: URL? = nil, foreground: Bool = false) throws {
-        self.home = home ?? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        self.foreground = foreground
+    init(home: URL, openHub: Bool = true) {
+        self.home = home
         _ = NSApplication.shared
         main = NSWindow(
             contentRect: NSRect(x: 20, y: 80, width: 1126, height: 760),
             styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
         main.isReleasedWhenClosed = false
         windows.confirmQuit = { .cancel }
+        guard openHub else { return }
         windows.load()
         let view = MeetingHub(windows: windows).environment(\.accessibilityEnabled, true)
         let host = NSHostingView(rootView: view)
@@ -1391,12 +1351,7 @@ final class MeetingFixture: MeetingInput {
         case .meetingStop(let id):
             XCTAssertEqual(request, id)
             sent.append("stop")
-            if foreground || endOnStop {
-                if let draft = windows.session?.note.turns.last, !draft.isFinal {
-                    hear(draft.text, final: true, source: draft.source)
-                }
-                end()
-            }
+            if endOnStop { end() }
         default: XCTFail("Unexpected non-meeting command")
         }
     }

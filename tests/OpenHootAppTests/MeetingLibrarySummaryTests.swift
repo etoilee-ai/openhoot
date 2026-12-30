@@ -8,28 +8,57 @@ import XCTest
 @MainActor
 final class MeetingLibrarySummaryTests: XCTestCase {
     func testStaleSummaryActionCannotReplaceAnotherOwnersNewEdits() throws {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try meetingHome()
         var note = MeetingNote()
         note.title = "Workshop"
         note.thoughts = "Bring seeds."
         note.summary = "Old summary"
         try MeetingFiles(home: home).save(note)
-        let first = try MeetingFixture(home: home)
-        let second = try MeetingFixture(home: home)
+        let first = MeetingFixture(home: home)
+        let second = MeetingFixture(home: home)
         first.agent.id = .codex
         second.windows.openInline(note)
         let writer = try XCTUnwrap(second.windows.inline)
         writer.summary = "New manual edits"
         XCTAssertTrue(writer.flush())
         first.windows.generate(note, replaceEdits: true)
+        XCTAssertTrue(first.windows.readError)
         XCTAssertTrue(first.requests.isEmpty)
         XCTAssertNil(first.windows.summaries.pending(note.id))
+        XCTAssertTrue(first.windows.openInline(note))
+        XCTAssertEqual(first.windows.inline?.summary, writer.summary)
+        XCTAssertNil(first.windows.inline?.problem)
+        XCTAssertNil(first.windows.summaries.failures[note.id])
+        XCTAssertFalse(first.windows.readError)
+    }
+
+    func testCleanEditorChecksDiskBeforeSendingEvenAfterConfirmation() throws {
+        let run = try MeetingFixture(home: meetingHome())
+        run.agent.id = .codex
+        run.windows.start()
+        let editor = try XCTUnwrap(run.windows.session)
+        editor.title = "Workshop"
+        editor.thoughts = "Private thoughts"
+        editor.stop()
+        run.end()
+        editor.summary = "Manual edits"
+        XCTAssertTrue(editor.flush())
+        let files = MeetingFiles(home: run.home)
+        var remote = editor.note
+        remote.thoughts = "Changed elsewhere"
+        try files.save(remote, replacing: editor.note)
+        editor.summaries.generate(editor, replaceEdits: true)
+        XCTAssertTrue(run.requests.isEmpty)
+        XCTAssertNotNil(editor.problem)
+        try files.delete(remote)
+        editor.summaries.generate(editor, replaceEdits: true)
+        XCTAssertNil(editor.summaries.pending(remote.id))
+        XCTAssertTrue(run.requests.isEmpty)
+        XCTAssertTrue(try files.load(MeetingNote.self).notes.isEmpty)
     }
 
     func testLateSummariesCannotOverwriteOrRecreateNotesChangedByAnotherOwner() throws {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try meetingHome()
         let files = MeetingFiles(home: home)
         var edited = MeetingNote()
         edited.title = "Workshop"
@@ -41,8 +70,8 @@ final class MeetingLibrarySummaryTests: XCTestCase {
         try files.save(edited)
         try files.save(deleted)
 
-        let first = try MeetingFixture(home: home)
-        let second = try MeetingFixture(home: home)
+        let first = MeetingFixture(home: home)
+        let second = MeetingFixture(home: home)
         first.agent.id = .codex
         first.windows.openInline(edited)
         let local = try XCTUnwrap(first.windows.inline)
@@ -87,7 +116,7 @@ final class MeetingLibrarySummaryTests: XCTestCase {
     }
 
     func testSavedSummaryHasReadingToolsAndSearchLeavesEditedTextIntact() async throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         var note = MeetingNote()
         note.title = "Spring workshop"
         note.thoughts = "Bring seeds."
@@ -116,12 +145,14 @@ final class MeetingLibrarySummaryTests: XCTestCase {
     }
 
     func testRefreshAndRetryKeepOriginalSummaryAndCopyAction() async throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome(), openHub: false)
         run.agent.id = .codex
         var note = MeetingNote()
         note.title = "Site visit"
         note.thoughts = "Mark both exits."
         note.summary = "Add two signs."
+        try MeetingFiles(home: run.home).save(note)
+        run.windows.load()
         run.windows.review(note)
         let window = try XCTUnwrap(run.windows.noteWindow)
         let host = try XCTUnwrap(window.contentView)

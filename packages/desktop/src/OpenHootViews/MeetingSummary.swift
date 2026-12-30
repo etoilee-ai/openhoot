@@ -56,7 +56,7 @@ struct MeetingSummary: View {
             ) { confirmed in
                 session.summaries.generate(session, replaceEdits: confirmed)
             }
-            let notice = !pending && !searching ? actions.privacyNotice : nil
+            let notice = !session.summary.isEmpty && !pending && !searching ? actions.privacyNotice : nil
             if session.summary.isEmpty {
                 actions.padding(.bottom, 14)
             } else {
@@ -191,9 +191,22 @@ struct MeetingSummaryActions: View {
     let note: MeetingNote
     let summaries: MeetingSummaries
     let colors: MeetingNoteColors
-    var compact = false
     let generate: (Bool) -> Void
+    private let inBar: Bool
+    private let problem: String?
     @State private var confirming = false
+
+    init(
+        note: MeetingNote, summaries: MeetingSummaries, colors: MeetingNoteColors,
+        compact: Bool = false, generate: @escaping (Bool) -> Void
+    ) {
+        self.note = note
+        self.summaries = summaries
+        self.colors = colors
+        self.generate = generate
+        inBar = compact && note.summary?.isEmpty == false
+        problem = summaries.agent == nil || summaries.recording ? nil : note.generationProblem
+    }
 
     static var unavailable: Text {
         Text(
@@ -212,9 +225,7 @@ struct MeetingSummaryActions: View {
     }
 
     fileprivate var privacyNotice: Text? {
-        guard let agent = summaries.agent, !summaries.recording, note.hasSourceText, note.fitsGenerationLimit else {
-            return nil
-        }
+        guard let agent = summaries.agent, !summaries.recording, problem == nil else { return nil }
         let name = AgentSetup.name(agent)
         return Text(
             L10n.text(
@@ -227,8 +238,6 @@ struct MeetingSummaryActions: View {
     fileprivate static var retryMessage: Text {
         Text(L10n.text("生成未完成，请重试。", "Generation didn’t finish. Try again."))
     }
-
-    private var inBar: Bool { compact && existing }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -246,10 +255,8 @@ struct MeetingSummaryActions: View {
                 .accessibilityElement(children: .combine).accessibilityLabel(status)
                 .accessibilityIdentifier("meeting-summary-progress")
             } else if summaries.agent != nil {
-                if !note.hasSourceText {
-                    message(Text(L10n.text("没有最终转写。可以先写下你的想法。", "No final transcript. Add text in My thoughts first.")))
-                } else if !note.fitsGenerationLimit {
-                    message(Text(L10n.text("笔记过长，无法生成摘要。", "This note is too long to summarize.")))
+                if let problem {
+                    message(Text(problem))
                 } else {
                     if !inBar && retry {
                         Self.retryMessage
@@ -273,6 +280,8 @@ struct MeetingSummaryActions: View {
                         }
                     }
                     .disabled(summaries.busy)
+                    .onChange(of: note) { confirming = false }
+                    .onChange(of: summaries.agent) { confirming = false }
                     .accessibilityIdentifier(
                         retry ? "meeting-retry-summary" : existing ? "meeting-regenerate" : "meeting-generate"
                     )

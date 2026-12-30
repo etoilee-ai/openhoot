@@ -42,7 +42,9 @@ When helper state advertises `supportsMeeting: true`, the app can send `meeting.
 
 - `meeting.audio` carries `id` and base64 `pcm` in a JSON frame. Each 16 kHz frame contains two signed little-endian 16-bit samples, microphone first and mixed system playback second.
 - `meeting.stop` carries `id`. The helper stops accepting audio and drains the local recognizer once. Disconnect cancels the stream.
-- `meeting.update` carries a [meeting](../../packages/core/src/OpenHootContracts/Meeting.swift) value with `id`, `turns`, `ended` and optional `problem`. Append confirmed turns and replace all drafts on each update. The last update has `ended: true`. Turn times use milliseconds on the shared sample clock. The sources identify devices, so system playback can contain several speakers.
+- `meeting.update` carries a [meeting](../../packages/core/src/OpenHootContracts/Meeting.swift) value with `id`, `turns`, `ended` and optional `problem`. Turn times use milliseconds on the shared sample clock. The sources identify devices, so system playback can contain several speakers.
+
+Append confirmed turns and replace all previous drafts on each live update, even when `turns` is empty. A single audio packet can yield several batches. An update includes all new confirmed turns and only the latest draft set. The last update has `ended: true`. On success the app drops any remaining drafts. If recording or transcription failed and the last update has no turns, the app keeps the latest drafts in the interrupted note. Drafts never go to the agent.
 
 Only the owner receives updates. The app stores notes locally. Meeting audio and text stay out of dictation, proofreading, tasks, diagnostics and subscription snapshots.
 

@@ -70,17 +70,21 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 ## Meetings
 
-In **Meetings**, get everyone’s permission before choosing **Start Meeting**. Edit the title or write in **My thoughts**. **Transcript** labels your microphone **You** and mixed system audio **Them**.
+Call detection is on by default after setup. OpenHoot checks which supported calling apps and browsers are using the microphone. It can mistake a voice message or a microphone test for a call. It can’t see the contents of browser tabs. To turn off reminders, clear **Settings → Capture → Automatically detect any call**.
 
-**Before you record**, check the agent named in Meetings. After you stop, OpenHoot can send the final transcript and **My thoughts** to the selected Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
+The invitation stays open for 20 seconds. Hover over it to pause the countdown, dismiss it, or open the arrow menu and choose **Snooze for 2 min**. Letting it expire leaves the call unrecorded.
 
-After the final words are saved, the agent fills a blank title. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. Without a connected agent, the note keeps its usual title and any saved summary.
+Get everyone’s permission, then choose **Start Meeting** in the reminder or in **Meetings**. In the separate Note window, edit the title or write in **My thoughts**. **Transcript** labels your microphone **You** and mixed system audio **Them**. Closing the window leaves recording running in the background. Use the floating timer to reopen the note or choose **Stop recording** there or in the note.
+
+**Before you start**, check the agent named in the reminder or in Meetings. Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
+
+The agent can fill a blank title even for a short meeting. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. If no agent was shown before recording or a different agent is selected when you stop, OpenHoot skips automatic generation. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
 
 Opening a past note never starts generation. Choose **Generate summary** or **Regenerate** to use your current agent and fill a missing title. Edit the summary directly or choose **Copy Summary** for just its text. OpenHoot asks before replacing edits and keeps your previous summary if generation fails.
 
 ### Review a saved note
 
-**Start Meeting** opens a separate Note window. Under **Past notes**, hover over a saved note to preview it. Click the row to edit it in the main window. If the note has a summary, it opens on **Summary**. Use the magnifying glass to find text in the summary. The reading time is an estimate.
+Under **Past notes**, hover over a saved note to preview it. Click the row to edit it in the main window. If the note has a summary, it opens on **Summary**. Use the magnifying glass to find text in the summary. The reading time is an estimate.
 
 The arrows move through all saved notes, newest first, even when you opened the note from a folder. When you search for notes, the arrows stay within the results. Choose **Open note in window** to move the editor to its own window. **Back to Meetings** returns to your list.
 

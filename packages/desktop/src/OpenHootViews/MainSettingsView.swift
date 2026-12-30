@@ -9,6 +9,7 @@ struct MainSettingsView<Details: View>: View {
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @Environment(UsageSharing.self) private var usageSharing: UsageSharing?
     let model: ActivityOverlayModel
+    let captureBusy: Bool
     let inputDevices: AudioInputDevices
     let hotkey: HotkeyMonitor
     let speechModels: TranscriptionModels
@@ -23,8 +24,6 @@ struct MainSettingsView<Details: View>: View {
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
     @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading = true
-
-    private var captureBusy: Bool { model.capturing || model.core.capture != .off }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 36) {

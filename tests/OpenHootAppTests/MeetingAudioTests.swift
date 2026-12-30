@@ -208,6 +208,50 @@ final class MeetingAudioTests: XCTestCase {
         XCTAssertEqual(system.stops, 1)
     }
 
+    func testConvertedMeetingChunkReachesStopBeforeEngineQueueWork() async throws {
+        let run = OverflowMeeting()
+        await run.start()
+        let boundary = try XCTUnwrap(run.mic.boundary)
+        let mic = run.mic
+        let source = MicrophoneSource()
+        let old = source.chunkHandler(boundary: boundary, generation: 1) { _ in XCTFail("Replaced tap") }
+        let current = source.chunkHandler(boundary: boundary, generation: 2) {
+            mic.emit($0.bytes, sampledAt: $0.sampledAt)
+        }
+        let chunk = MicrophonePCMConverter.Chunk(
+            bytes: bytes([11]), level: 0, sampledAt: AudioSampleBoundary.now, segmentStart: boundary.start)
+        old(chunk)
+        current(chunk)
+        run.session.stop()
+        XCTAssertEqual(run.packets, [bytes([11, 0])])
+        XCTAssertEqual(run.events, ["audio", "stop"])
+    }
+
+    func testStopOvertakesSourceFailures() async throws {
+        for systemFirst in [false, true] {
+            let run = OverflowMeeting()
+            await run.start()
+            let sink = try XCTUnwrap(run.sink)
+            let origin = AudioSampleBoundary.now
+            run.mic.emit(bytes([11]), sampledAt: origin)
+            await callbacks()
+            run.session.thoughts = "Do not send"
+            let problem = AudioSourceError(AudioInputError.disconnected)
+            sink.queue.sync {
+                sink.append(chunk([21], at: origin))
+                if systemFirst { sink.report(problem) } else { run.mic.fail(problem) }
+                run.mic.fail(AudioEngineQueue.notResponding)
+                // Overflow before the delegate's queued report can run.
+                sink.append(.init(bytes: Data(count: 100 * Wire.frameBytes), sampledAt: origin + time(1), level: 0))
+            }
+            run.session.stop()
+            await callbacks()
+            XCTAssertEqual(run.packets, [bytes([11, 21])])
+            XCTAssertEqual(run.errors, [problem])
+            XCTAssertEqual(run.saved?.interrupted, true)
+        }
+    }
+
     func testStopOvertakesMicrophoneOverflow() async throws {
         try await checkOverflow(.microphone, takeFirst: false)
         try await checkOverflow(.microphone, takeFirst: true)
@@ -243,14 +287,14 @@ final class MeetingAudioTests: XCTestCase {
         }
         let tail = screen.stopWithStatus()
         XCTAssertEqual(tail.frames.map(\.bytes), [bytes([1])])
-        XCTAssertTrue(tail.overflowed)
+        XCTAssertEqual(tail.failure?.error, PendingAudioFrames.overflow)
         var samples: [Data] = []
         let next = screen.installSink(
             onSamples: { samples += $0.map(\.bytes) }, onFailure: { _ in XCTFail() })
         next.queue.sync { next.append(chunk([2], at: .zero)) }
         await callbacks()
         XCTAssertEqual(samples, [bytes([2])])
-        XCTAssertFalse(screen.stopWithStatus().overflowed)
+        XCTAssertNil(screen.stopWithStatus().failure)
     }
 
     func testDictationScreenDrainKeepsAudioBeyondTheMeetingLimit() async {
@@ -390,20 +434,21 @@ private final class OverflowMeeting: MeetingInput, SystemAudioSource {
     var events: [String] = []
     var packets: [Data] = []
     var saved: MeetingNote?
+    var errors: [AudioSourceError] = []
     private var started: CheckedContinuation<Void, Never>?
     lazy var session = MeetingSessionModel(note: MeetingNote(), input: self) { [weak self] in self?.saved = $0 }
     private lazy var audio: MeetingAudio? = MeetingAudio(
         system: self, output: { [weak self] in self?.session.audio($0, level: 0) },
         failure: { [weak self] error in
-            XCTAssertEqual(error, PendingAudioFrames.overflow)
-            self?.events.append("overflow")
+            self?.errors.append(error)
+            self?.events.append(error == PendingAudioFrames.overflow ? "overflow" : "error")
             self?.session.audioFailed(error.message)
         })
 
     func start() async {
         await withCheckedContinuation {
             started = $0
-            session.begin()
+            session.begin(disclosing: meetingAgent)
         }
     }
 
@@ -416,7 +461,7 @@ private final class OverflowMeeting: MeetingInput, SystemAudioSource {
     }
 
     func stopWithStatus() -> PendingAudioFrames.Tail { screen.stopWithStatus() }
-    var meetingAgent: ExecutorsSnapshot.ID? { nil }
+    var meetingAgent: ExecutorsSnapshot.ID? { .codex }
     func reserveMeeting() -> AppText? { nil }
     func releaseMeeting() {}
     func openMeetingAudio(_ session: MeetingSessionModel) {
@@ -474,6 +519,6 @@ private final class SyntheticPlayback: SystemAudioSource {
 
     func stopWithStatus() -> PendingAudioFrames.Tail {
         stops += 1
-        return (tail, false)
+        return (tail, nil)
     }
 }

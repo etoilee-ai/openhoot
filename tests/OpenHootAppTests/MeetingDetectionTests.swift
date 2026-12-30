@@ -234,7 +234,7 @@ final class MeetingReminderTests: XCTestCase {
     }
 
     func testDictationOrManualStartWithdrawsAnInvitation() async throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         let overlay = ActivityOverlayModel(
             geometry: .init(
                 hasNotch: false, notchWidth: 184, rowHeight: 32,
@@ -276,12 +276,15 @@ final class MeetingReminderTests: XCTestCase {
         second.action?(.start)
         XCTAssertNil(reminder.panel)
         XCTAssertEqual(run.starts, 1)
+        XCTAssertTrue(MainWindowView.captureBusy(overlay, meetings: run.windows))
         run.windows.session?.stop()
+        XCTAssertTrue(MainWindowView.captureBusy(overlay, meetings: run.windows))
         run.end()
+        XCTAssertFalse(MainWindowView.captureBusy(overlay, meetings: run.windows))
     }
 
     func testHoverEscapeAndDisableInvalidateTheCard() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         let reminder = MeetingReminderController(
             windows: run.windows, available: { true },
             settings: { XCTFail() }, present: { _ in })
@@ -330,10 +333,11 @@ final class MeetingReminderTests: XCTestCase {
             ("meeting-detected-narrow", .english, 282),
         ] {
             let bounds = CGRect(x: 0, y: 0, width: width, height: 700)
-            let rect = MeetingReminderPanel.placement(in: bounds)
+            let agent: ExecutorsSnapshot.ID? = name == "meeting-detected-en" ? nil : .claude
+            let rect = MeetingReminderPanel.placement(in: bounds, sharing: agent != nil)
             XCTAssertTrue(bounds.contains(rect))
             let card = MeetingReminderCard(
-                offer: offer, icon: nil, language: language,
+                offer: offer, icon: nil, language: language, agent: agent,
                 action: { _ in XCTFail() }, focusChanged: { _ in }
             )
             .frame(width: rect.width, height: rect.height)
@@ -392,7 +396,7 @@ final class MeetingReminderTests: XCTestCase {
     func testRecordingBetweenPollsCancelsOtherOwnersSnoozes() throws {
         enum Start { case invitation, manual, retry }
         for start in [Start.invitation, .manual, .retry] {
-            let run = try MeetingFixture()
+            let run = try MeetingFixture(home: meetingHome())
             let reminder = try snoozedAWithOfferForB(in: run)
             if start == .manual {
                 run.windows.start()
@@ -417,7 +421,7 @@ final class MeetingReminderTests: XCTestCase {
 
     func testBlockedStartPreservesOtherOwnersSnoozes() throws {
         for blockedBeforeStart in [true, false] {
-            let run = try MeetingFixture()
+            let run = try MeetingFixture(home: meetingHome())
             let reminder = try snoozedAWithOfferForB(in: run)
             run.acknowledge = false
             if blockedBeforeStart { run.blocked = "Permission required" }
@@ -436,8 +440,25 @@ final class MeetingReminderTests: XCTestCase {
         }
     }
 
+    func testAgentChangeWhileReminderIsOpenCannotRedirectText() throws {
+        let run = try MeetingFixture(home: meetingHome())
+        run.agent.id = .codex
+        let reminder = MeetingReminderController(
+            windows: run.windows, available: { true }, settings: { XCTFail() }, present: { _ in })
+        let now = ProcessInfo.processInfo.systemUptime
+        reminder.sample(["browser"], at: now - 2)
+        reminder.sample(["browser"], at: now)
+        let panel = try XCTUnwrap(reminder.panel)
+        run.agent.id = .claude
+        panel.action?(.start)
+        run.hear("Brief call", final: true)
+        run.windows.session?.stop()
+        run.end()
+        XCTAssertTrue(run.requests.isEmpty)
+    }
+
     func testPermissionFailureAndRetryUseNormalMeetingSession() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         run.blocked = AppText(verbatim: "Permission required")
         let reminder = MeetingReminderController(
             windows: run.windows, available: { true },
@@ -458,17 +479,20 @@ final class MeetingReminderTests: XCTestCase {
         XCTAssertTrue(run.sent.isEmpty)
         XCTAssertNil(reminder.panel)
         run.blocked = nil
+        run.agent.id = .codex
         session.retry()
         XCTAssertEqual(run.starts, 1)
         XCTAssertEqual(session.phase, .recording)
+        run.hear("Brief call", final: true)
         reminder.sample([], at: now + 3)
         XCTAssertEqual(run.stops, 0)
         session.stop()
         run.end()
+        XCTAssertTrue(run.requests.isEmpty, "No agent was disclosed before Start")
     }
 
     func testMenuSettingsSnoozeAndExpiredActions() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome())
         let navigation = MainWindowState()
         let reminder = MeetingReminderController(
             windows: run.windows, available: { true },
@@ -499,7 +523,10 @@ final class MeetingReminderTests: XCTestCase {
     }
 
     func testReminderButtonStartsIndependentNoteOnlyOnce() throws {
-        let run = try MeetingFixture()
+        let run = try MeetingFixture(home: meetingHome(), openHub: false)
+        let folder = MeetingFolder(id: UUID(), name: "Workshop", noteIDs: [])
+        try MeetingFiles(home: run.home).saveFolders([folder])
+        run.agent.id = .codex
         var shown: NSPanel?
         let reminder = MeetingReminderController(
             windows: run.windows, available: { true },
@@ -517,7 +544,16 @@ final class MeetingReminderTests: XCTestCase {
         XCTAssertFalse(panel.isKeyWindow)
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
         XCTAssertTrue(run.sent.isEmpty)
+        let host = try XCTUnwrap(panel.contentView)
+        host.layoutSubtreeIfNeeded()
+        let value: String? = accessibilityNode("meeting-reminder-sharing", in: host)?.accessibilityValue?()
+        let notice = try XCTUnwrap(value)
+        XCTAssertTrue(notice.contains("Codex"))
+        XCTAssertTrue(notice.contains(L10n.text("云端", "cloud")))
         try run.press("meeting-reminder-start", in: panel)
+        XCTAssertEqual(run.windows.folders.items, [folder])
+        XCTAssertNoThrow(try run.windows.folders.create("Design"))
+        run.hear("Brief call", final: true)
         XCTAssertNil(reminder.panel)
         XCTAssertEqual(run.starts, 1)
         XCTAssertEqual(run.windows.session?.phase, .recording)
@@ -530,5 +566,8 @@ final class MeetingReminderTests: XCTestCase {
         XCTAssertEqual(run.starts, 1)
         run.windows.session?.stop()
         run.end()
+        XCTAssertEqual(run.requests.first?.agent, .codex)
+        XCTAssertEqual(run.requests.first?.title, true)
+        XCTAssertEqual(run.requests.first?.summary, false)
     }
 }

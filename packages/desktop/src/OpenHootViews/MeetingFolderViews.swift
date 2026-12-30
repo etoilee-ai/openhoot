@@ -149,6 +149,7 @@ struct MeetingFolderPicker: View {
 struct MeetingFolderBrowser: View {
     let folders: MeetingFolders
     let notes: [MeetingNote]
+    let matches: [MeetingFolder]
     let query: String
     let selected: UUID?
     let select: (UUID) -> Void
@@ -158,7 +159,6 @@ struct MeetingFolderBrowser: View {
     private var colors: MeetingNoteColors { .init(scheme: scheme) }
 
     var body: some View {
-        let matches = folders.matching(query)
         let current = matches.first { $0.id == selected } ?? matches.first
         let visible = Set(notes.map(\.id))
         GeometryReader { proxy in

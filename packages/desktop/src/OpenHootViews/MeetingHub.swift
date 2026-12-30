@@ -32,22 +32,28 @@ struct MeetingHub: View {
 
     var body: some View {
         let term = list.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recording = live ? windows.session?.note.id : nil
+        let recording = live ? windows.session?.noteID : nil
         let saved = windows.history.filter { $0.id != recording }
         let membership = folder?.noteIDs
-        let notes = saved.filter { note in
-            membership?.contains(note.id) != false && list.matches(note, term: term)
-        }
+        let notes =
+            grid
+            ? []
+            : saved.filter { note in
+                membership?.contains(note.id) != false && list.matches(note, term: term)
+            }
         Group {
             if let session = windows.inline {
                 // Folder browsing preserves the return destination. Only a note search limits the arrows.
                 let order = term.isEmpty || grid ? saved : notes
                 MeetingNoteView(
                     session: session, folders: windows.folders,
-                    navigation: navigation(for: session.note.id, in: order),
+                    navigation: navigation(for: session.noteID, in: order),
                     delete: { windows.requestDelete($0) }, back: windows.closeInline
                 )
-                .id(session.note.id)
+                .id(session.noteID)
+                .safeAreaInset(edge: .top) {
+                    if windows.actionFailed { readProblem }
+                }
             } else {
                 library(saved: saved, notes: notes, term: term)
             }
@@ -66,10 +72,17 @@ struct MeetingHub: View {
         return MeetingNoteNavigation(previous: step(-1), next: step(1), detach: windows.detach)
     }
 
+    private var readProblem: some View {
+        Text(
+            L10n.text("笔记已更改或无法读取。请检查文件和访问权限。", "A note changed or can’t be read. Check the file and its permissions.")
+        )
+        .foregroundStyle(colors.muted).padding(.top, 16)
+    }
+
     private func library(saved: [MeetingNote], notes: [MeetingNote], term: String) -> some View {
         let selected = notes.first { $0.id == list.selected }
         let preview = list.browsingFolders ? (grid ? nil : selected) : selected ?? notes.first
-        let matches = windows.folders.matching(list.query)
+        let matches = grid ? windows.folders.matching(term) : []
         let info = grid ? matches.first { $0.id == list.highlightedFolder } ?? matches.first : folder
         return GeometryReader { proxy in
             let sidebar = proxy.size.width >= 720 && (preview != nil || info != nil)
@@ -87,13 +100,10 @@ struct MeetingHub: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(alignment: .bottom) { colors.line.frame(height: 1) }
                     .padding(.top, list.searching ? 10 : 28)
-                    if windows.readError {
-                        Text(L10n.text("部分会议笔记无法读取。", "Some notes could not be read."))
-                            .foregroundStyle(colors.muted).padding(.top, 16)
-                    }
+                    if windows.readError { readProblem }
                     if grid {
                         MeetingFolderBrowser(
-                            folders: windows.folders, notes: saved, query: list.query,
+                            folders: windows.folders, notes: saved, matches: matches, query: list.query,
                             selected: list.highlightedFolder, select: { windows.list.highlightedFolder = $0 }
                         ) { id in
                             windows.list = MeetingListState(browsingFolders: true, folderID: id, highlightedFolder: id)

@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import OpenHootContracts
 import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
@@ -37,7 +38,7 @@ package final class MeetingReminderController {
         guard state.offer?.id != panel?.offer.id else { return }
         hide()
         guard let offer = state.offer else { return }
-        let panel = MeetingReminderPanel(offer: offer)
+        let panel = MeetingReminderPanel(offer: offer, agent: windows.summaries.agent)
         self.panel = panel
         panel.action = { [weak self] in self?.perform($0, id: offer.id) }
         panel.onPause = { [weak self] in self?.pause($0, id: offer.id) }
@@ -119,9 +120,10 @@ package final class MeetingReminderController {
         } else {
             state.dismiss(id: id)
         }
+        let disclosedAgent = panel?.agent
         hide()
         switch action {
-        case .start: windows.start()
+        case .start: windows.start(disclosing: disclosedAgent)
         case .settings: settings()
         default: break
         }
@@ -142,8 +144,11 @@ final class MeetingReminderPanel: NSPanel {
     private var trackingMenu: NSMenu?
     private let icon: NSImage?
 
-    init(offer: MeetingReminder.Offer) {
+    let agent: ExecutorsSnapshot.ID?
+
+    init(offer: MeetingReminder.Offer, agent: ExecutorsSnapshot.ID?) {
         self.offer = offer
+        self.agent = agent
         icon = NSRunningApplication.runningApplications(withBundleIdentifier: offer.owner).first?.icon
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isReleasedWhenClosed = false
@@ -162,7 +167,7 @@ final class MeetingReminderPanel: NSPanel {
 
     private var card: MeetingReminderCard {
         MeetingReminderCard(
-            offer: offer, icon: icon, language: AppPreferences.language(),
+            offer: offer, icon: icon, language: AppPreferences.language(), agent: agent,
             action: { [weak self] in self?.action?($0) },
             focusChanged: { [weak self] focused in
                 self?.accessibleFocus = focused
@@ -170,9 +175,9 @@ final class MeetingReminderPanel: NSPanel {
             })
     }
 
-    static func placement(in area: CGRect) -> CGRect {
+    static func placement(in area: CGRect, sharing: Bool = false) -> CGRect {
         let width = min(432, area.width)
-        let height: CGFloat = width < 336 ? 136 : 96
+        let height: CGFloat = (width < 336 ? 136 : 96) + (sharing ? (width < 396 ? 32 : 18) : 0)
         let bottom = area.minY + DictationBarController.margin + DictationBarController.size.height + 6
         return CGRect(x: area.midX - width / 2, y: min(bottom, area.maxY - height), width: width, height: height)
     }
@@ -204,7 +209,7 @@ final class MeetingReminderPanel: NSPanel {
 
     @objc private func reposition(_ notification: Notification? = nil) {
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        if let screen { setFrame(Self.placement(in: screen.visibleFrame), display: false) }
+        if let screen { setFrame(Self.placement(in: screen.visibleFrame, sharing: agent != nil), display: false) }
     }
 
     func dismiss() {
