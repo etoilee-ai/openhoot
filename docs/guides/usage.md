@@ -71,6 +71,36 @@ Voice Assistant can type a response directly into the field where you first pres
 
 Computer Use gives the agent access to the Mac for the current task. With permission, OpenHoot can include a picture of the active window. Review any action that OpenHoot asks you to confirm. These confirmations cover the connector’s specified actions and do not restrict commands the agent runs independently.
 
+## Meetings
+
+Call detection is on by default after setup. OpenHoot checks which supported calling apps and browsers are using the microphone. It can mistake a voice message or a microphone test for a call. It can’t see the contents of browser tabs. To turn off reminders, clear **Settings → Capture → Automatically detect any call**.
+
+The invitation stays open for 20 seconds. Hover over it to pause the countdown, dismiss it, or open the arrow menu and choose **Snooze for 2 min**. Letting it expire leaves the call unrecorded.
+
+Get everyone’s permission, then choose **Start Meeting** in the reminder or in **Meetings**. In the separate Note window, edit the title or write in **My thoughts**. **Transcript** labels your microphone **You** and mixed system audio **Them**. Closing the window leaves recording running in the background. Use the floating timer to reopen the note or choose **Stop recording** there or in the note.
+
+**Before you start**, check the agent named in the reminder or in Meetings. Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
+
+The agent can fill a blank title even for a short meeting. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. If no agent was shown before recording or a different agent is selected when you stop, OpenHoot skips automatic generation. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
+
+Opening a past note never starts generation. Choose **Generate summary** or **Regenerate** to use your current agent and fill a missing title. Edit the summary directly or choose **Copy Summary** for just its text. OpenHoot asks before replacing edits and keeps your previous summary if generation fails.
+
+### Review a saved note
+
+Under **Past notes**, hover over a saved note to preview it. Click the row to edit it in the main window. If the note has a summary, it opens on **Summary**. Use the magnifying glass to find text in the summary. The reading time is an estimate.
+
+The arrows move through all saved notes, newest first, even when you opened the note from a folder. When you search for notes, the arrows stay within the results. Choose **Open note in window** to move the editor to its own window. **Back to Meetings** returns to your list.
+
+**Share** opens the macOS share menu with the note text, including the transcript. To copy the text instead, choose **… → Copy entire note**. The link button copies a local link that opens the saved note in the same OpenHoot build channel on this Mac. The link contains only a note ID. Copying it uploads nothing and gives other people no access to the note.
+
+### Organize or delete notes
+
+Click **Add to folder** or the folder name on a row or beside the date. Search for a folder or choose **Create new folder** to create one and file the note. You can check several folders. Click a checkmarked folder to remove the note from it.
+
+Under **Folders**, choose **Create folder** to make an empty folder, or open a folder to browse its notes. Right-click a note and choose **Remove from folder** to unfile it. Use the folder’s **…** menu to rename it or choose **Delete folder**. Confirming folder deletion keeps every note.
+
+To permanently delete a saved note, choose **… → Delete** on the row or in the editor, then confirm. This removes the note, transcript and summary from this Mac. It cannot recall text you already shared or sent to an agent. Wait until recording and transcription have finished before deleting a meeting.
+
 ## Dictation
 
 Place the cursor in an editable field, start dictation, speak and finish. Your editor handles **Esc** during dictation and while you wait for the text to appear. **Keep the cursor in the intended field until the words appear.** If you switch apps, conversations or fields, the text can land in the new location.
@@ -256,6 +286,7 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 | `openhoot-input/replay-audio/*.wav` | Optional Preview microphone recordings, separate from History. |
 | `openhoot-input/insights.json` | Insights keeps daily word counts, speaking time and hourly counts without text. It removes app identifiers outside the last 30 calendar days at launch, hourly while running and when recording a dictation. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |
+| `meeting-notes/` | One local file per note with its title, transcript, thoughts and summary. The separate `folders.v1` file stores private folder names and note IDs. |
 | `context/captures/` | Voice Assistant source transcripts for follow-ups. Earlier versions may also have left dictation files here. |
 | `tasks/` | Task workspaces and results, including older versions. |
 | `models/transcription/` and `models/polish/` | Installed speech and polish files. |

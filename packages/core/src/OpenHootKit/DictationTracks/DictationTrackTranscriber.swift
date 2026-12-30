@@ -13,6 +13,25 @@ package struct LocalRecognitionRisk: Sendable {
     package let positions: [Position]
 }
 
+package enum TrackCapture: Equatable, Sendable {
+    case dictation(speed: LiveTextSpeed, systemAudio: Bool)
+    case meeting
+
+    package var systemAudio: Bool {
+        switch self {
+        case .dictation(_, let systemAudio): systemAudio
+        case .meeting: true
+        }
+    }
+
+    var speed: LiveTextSpeed {
+        switch self {
+        case .dictation(let speed, _): speed
+        case .meeting: .standard
+        }
+    }
+}
+
 /// Both inputs share a capture clock and a recognizer. Each track chooses its own audio cuts.
 final class DictationTrackTranscriber: LocalTranscriptionSession {
     private struct Track {
@@ -23,6 +42,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     }
 
     let channelCount: Int
+    let meeting: Bool
     private let model: LocalSpeechModel
     private let recognizer: any LocalRecognizer
     private let detector: SpeechDetector
@@ -31,21 +51,30 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     private var samplesReceived = 0
     private var tracks: [Track]
     private var pending: [DictationTurn] = []
-    private var assembler = DictationTurnAssembler()
+    private var canceller: MeetingEchoCanceller?
+    private var assembler: DictationTurnAssembler
     private var recentSystem: [DictationTurn] = []
-    private var echo = DictationEcho()
+    private var echo: DictationEcho
     private var deferredTurns: [DictationTurn] = []
     private var incomplete = false
     private var finalVocabulary: [String] = []
     private(set) var reviewWindows: [LocalRecognitionRisk]?
 
     init(
-        model: LocalSpeechModel, recognizer: any LocalRecognizer, speed: LiveTextSpeed, systemAudio: Bool,
+        model: LocalSpeechModel, recognizer: any LocalRecognizer, capture: TrackCapture,
         scoreWords: Bool = false, earlyReview: Bool = false
     ) throws {
         self.model = model
         self.recognizer = recognizer
-        detector = try SpeechDetector()
+        let detector = try SpeechDetector()
+        self.detector = detector
+        let systemAudio = capture.systemAudio
+        let speed = capture.speed
+        let meeting = capture == .meeting
+        self.meeting = meeting
+        if meeting { canceller = try MeetingEchoCanceller() }
+        assembler = DictationTurnAssembler(meeting: meeting)
+        echo = DictationEcho(meeting: meeting)
         let sources: [DictationSource] = systemAudio ? [.microphone, .system] : [.microphone]
         channelCount = sources.count
         if scoreWords, !systemAudio, model.supportsAstraReview { reviewWindows = [] }
@@ -56,7 +85,9 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
         let cadence = baseline.scaled(by: speed, choices: [])
         tracks = try sources.map { source in
             Track(
-                chunks: DictationChunker(source: source, cadence: cadence),
+                chunks: DictationChunker(
+                    source: source, cadence: cadence,
+                    meetingFrameSamples: meeting ? detector.frameSamples : nil),
                 activity: cadence != nil || systemAudio ? try DictationSpeechActivity() : nil,
                 transcript: DictationTranscriptTrack(source: source))
         }
@@ -81,6 +112,8 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
                 microphone.append(samples[offset])
                 system.append(samples[offset + 1])
             }
+            // Preserve raw acoustic evidence for the turn-level checks, even when a
+            // partial cancellation changes the mic envelope seen by the detector.
             echo.append(microphone: microphone, system: system)
             channels = [microphone, system]
         } else {
@@ -109,14 +142,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     }
 
     private func process(_ channels: [[Float]], finishing: Bool) throws -> [LiveSegmentEvent] {
-        let chunks = try tracks.indices.map { i in
-            let windows = tracks[i].chunks.append(channels[i], finishing: finishing)
-            if tracks[i].activity != nil {
-                let input = tracks[i].chunks.forRecognition(channels[i])
-                try tracks[i].activity?.append(input, through: samplesReceived, finishing: finishing)
-            }
-            return windows
-        }
+        let chunks = try windows(channels, finishing: finishing)
         var draftsChanged = false
         for i in tracks.indices {
             if try transcribe(i, chunks: chunks[i], finishing: finishing) { draftsChanged = true }
@@ -126,12 +152,48 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
         return publish(finishing: finishing, draftsChanged: draftsChanged)
     }
 
+    private func windows(_ channels: [[Float]], finishing: Bool) throws -> [[DictationChunk]] {
+        if channelCount == 2,
+            var blocks = canceller?.append(
+                microphone: channels[0], system: channels[1], finishing: finishing)
+        {
+            // Advance gain and both detectors in lockstep even for coalesced packets.
+            // The detector itself may still have a tail after a whole number of blocks.
+            if finishing && blocks.isEmpty { blocks.append(([], [])) }
+            var chunks = Array(repeating: [DictationChunk](), count: channelCount)
+            for block in blocks {
+                let channels = [block.mic, block.system]
+                let probabilities = try tracks.indices.map { i in
+                    let input = tracks[i].chunks.meetingInput(channels[i])
+                    return try tracks[i].activity!.append(input, through: samplesReceived, finishing: finishing)
+                }
+                for i in tracks.indices {
+                    chunks[i] += tracks[i].chunks.appendMeeting(
+                        channels[i], probabilities: probabilities[i], otherTrack: probabilities[1 - i],
+                        finishing: finishing)
+                }
+            }
+            return chunks
+        }
+        return try tracks.indices.map { i in
+            let windows = tracks[i].chunks.append(channels[i], finishing: finishing)
+            if tracks[i].activity != nil {
+                let input = tracks[i].chunks.forRecognition(channels[i])
+                try tracks[i].activity?.append(input, through: samplesReceived, finishing: finishing)
+            }
+            return windows
+        }
+    }
+
     private func transcribe(_ index: Int, chunks: [DictationChunk], finishing: Bool) throws -> Bool {
         let otherTrack = channelCount == 2 ? tracks[1 - index].activity?.ranges ?? [] : []
+        func endsPlayback(_ preceding: Range<Int>, _ next: Range<Int>) -> Bool {
+            index == 0 && echo.endsPlayback(preceding, before: next)
+        }
         for chunk in chunks {
             try Task.checkCancellation()
             let speech = DictationChunk.hasSignal(chunk.samples) ? try detector.speechRanges(in: chunk.samples) : []
-            let pieces = chunk.spokenPieces(speech, otherTrack: otherTrack)
+            let pieces = chunk.spokenPieces(speech, otherTrack: otherTrack, endsPlayback: endsPlayback)
             pending += try recognize(pieces, track: &tracks[index].transcript, draft: false)
         }
         let lastSpeech = tracks[index].activity?.lastSpeech ?? 0
@@ -143,7 +205,8 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
             let speech = tracks[index].activity?.within(preview) ?? []
             var provisional = tracks[index].transcript
             let draft = try recognize(
-                preview.spokenPieces(speech, otherTrack: otherTrack), track: &provisional, draft: true)
+                preview.spokenPieces(speech, otherTrack: otherTrack, endsPlayback: endsPlayback),
+                track: &provisional, draft: true)
             let decodeMs = start.duration(to: .now) / .milliseconds(1)
             let active = tracks.filter { ($0.activity?.lastSpeech ?? 0) > $0.chunks.freshStart }.count
             tracks[index].chunks.previewed(
@@ -266,7 +329,9 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
         if !finishing && showsLiveText && (draftsChanged || count > 0 || !published.isEmpty) {
             let provisional = (pending + tracks.flatMap(\.draft)).sorted(by: Self.chronological)
             let playback = recentSystem + provisional.filter { $0.source == .system }
-            let visible = provisional.filter { $0.source != .microphone || !echo.isPlayback($0, system: playback) }
+            let visible = provisional.filter {
+                $0.source != .microphone || !echo.isPreviewPlayback($0, system: playback)
+            }
             var preview = assembler
             drafts = preview.append(visible, settledThrough: .infinity)
         }

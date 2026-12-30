@@ -108,17 +108,28 @@ package struct ExecutorsSnapshot: Codable, Equatable, Sendable {
     }
 
     package var preferred: ID
+    /// Older helpers and a deferred setup do not establish a choice for meeting text.
+    package var hasExplicitPreference: Bool?
     package var executors: [Executor]
     package var preferredTaskModel: ExecutorTaskModel? { executors.first { $0.id == preferred }?.taskModel }
     package var storageError: String?
     /// The coded form of `storageError` when the core wrote it.
     package var storageProblem: CoreProblem?
 
+    package var meetingAgent: ID? {
+        guard hasExplicitPreference == true, storageError == nil, storageProblem == nil,
+            let agent = executors.first(where: { $0.id == preferred }),
+            agent.saved, agent.verifiedAt != nil, agent.state == .ready || agent.state == .unchecked
+        else { return nil }
+        return preferred
+    }
+
     package init(
         preferred: ID, executors: [Executor], storageError: String? = nil,
-        storageProblem: CoreProblem? = nil
+        storageProblem: CoreProblem? = nil, hasExplicitPreference: Bool? = nil
     ) {
         self.preferred = preferred
+        self.hasExplicitPreference = hasExplicitPreference
         self.executors = executors
         self.storageError = storageError
         self.storageProblem = storageProblem

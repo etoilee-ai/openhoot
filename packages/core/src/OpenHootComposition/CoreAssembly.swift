@@ -86,12 +86,14 @@ package enum CoreAssembly {
             }, openHootTasksEnabled: openHootTasksEnabled, executorSetup: setup, followUpTasks: 10)
         if openHootTasksEnabled {
             engine.prepareIntentModel = intentModels.selectionChanged
+            engine.generateMeeting = intentModels.generateMeeting
             engine.listIntentModels = intentModels.availableModels
             engine.intentModelCatalogUpdate = intentModels.catalogUpdate
             engine.makeReviewTranscriber = { try localSpeech.reviewTranscriber() }
             engine.makeReplyTranscription = { try localSpeech.replyTranscription() }
             engine.openReplyJudge = { try intentModels.replyJudge() }
         }
+        engine.makeMeetingStream = { try localSpeech.meeting() }
         engine.prepareDictationModels = { localSpeech.prepareDictation() }
         if prewarmDictation { engine.prepareDictationModels() }
         return (engine, connectors)

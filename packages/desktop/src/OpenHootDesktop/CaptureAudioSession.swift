@@ -21,6 +21,11 @@ import Foundation
 
     package func capture() -> CaptureAudioSession { acquire(.capture) }
 
+    func meeting() -> CaptureAudioSession? {
+        guard source != nil, owner == nil else { return nil }
+        return acquire(.capture)
+    }
+
     package func practice() -> CaptureAudioSession? {
         guard source != nil, owner?.use != .capture else { return nil }
         return acquire(.practice)
@@ -91,6 +96,22 @@ import Foundation
     package func suspendFrames() {
         forwardFrom = nil
         failure = nil
+    }
+
+    /// A meeting owns its reservation through Stop, without the dictation-to-task handoff.
+    /// Let it drain queued samples before releasing the source, without waiting on AVAudioEngine.
+    func listenToMeeting(
+        onFrame: @escaping @Sendable (SampledAudioFrame) -> Void,
+        onFailure: @escaping @Sendable (AudioSourceError) -> Void
+    ) throws(AudioSourceError) {
+        guard isCurrent else { throw AudioSourceError(AudioInputError.unavailable) }
+        let boundary = AudioSampleBoundary(isMeeting: true)
+        let start = boundary.advance()
+        try input.start(
+            id, boundary: boundary, meter: LevelMeter(),
+            onFrame: { frame in
+                if frame.sampledAt >= start { onFrame(frame) }
+            }, onFailure: onFailure)
     }
 
     package func listen(

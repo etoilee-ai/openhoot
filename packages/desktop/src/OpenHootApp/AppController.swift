@@ -94,6 +94,23 @@ final class AppController: NSObject, NSApplicationDelegate {
     private(set) var coreProcess: CoreProcess?
     /// The selected microphone source for capture, practice and replies.
     var microphone = AudioInputCoordinator(nil)
+    var meetingAudio: MeetingAudio?
+    private var pendingMeetingLink: URL?
+    lazy var meetings = MeetingWindows(files: MeetingFiles(home: openHootHome), input: self) { [weak self] in
+        self?.mainWindow.showMeetings()
+    }
+    private var callDetection: Task<Void, Never>?
+    private var sleeping = false
+    private lazy var reminders = MeetingReminderController(
+        windows: meetings,
+        available: { [weak self] in
+            guard let self else { return false }
+            return !mainWindow.showsOnboarding && coreConnected && !sleeping
+                && !capturing && captureAudio == nil && practiceAudio == nil && meetingAudio == nil
+                && !hotkey.recording && spokenReply.card == nil
+                && MeetingReminder.canShow(overlay: model, dictation: dictation)
+                && microphone.isPhysicalMicrophone && speechModels.captureNotice(forDictation: true) == nil
+        }, settings: { [weak self] in self?.mainWindow.showSettings(.meetingReminders) })
     var captureAudio: CaptureAudioSession?
     var practiceAudio: CaptureAudioSession?
     var systemDictationAudio: SystemDictationAudio?
@@ -142,6 +159,19 @@ final class AppController: NSObject, NSApplicationDelegate {
         ProcessInfo.processInfo.environment["OPENHOOT_HOME"].map {
             URL(fileURLWithPath: $0)
         } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".openhoot")
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.count == 1, let url = urls.first, MeetingLink.noteID(from: url) != nil else { return }
+        // Launch Services can deliver the URL before the workspace has been created.
+        pendingMeetingLink = url
+        if openPendingMeeting() { endLaunch(ready: false) }
+    }
+
+    private func openPendingMeeting() -> Bool {
+        guard let url = pendingMeetingLink, let mainWindow, !mainWindow.showsOnboarding else { return false }
+        pendingMeetingLink = nil
+        return meetings.openLink(url)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -324,7 +354,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
         mainWindow = MainWindowController(
             model: model, meter: meter, hotkey: hotkey, port: corePort,
-            recordActions: recordActions, speechModels: speechModels, intentModels: intentModels,
+            recordActions: recordActions, meetings: meetings, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
             proofreadingDictionary: self.proofreadingDictionary,
             openHootInsights: openHootInsights,
@@ -341,6 +371,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.updateCallDetection()
                 if !AppPreferences.mayExtractVisibleBody() { self.cancelDictionaryLearning() }
                 if self.astraCaptureID != nil,
                     !AppPreferences.proofreadingEnabled()
@@ -362,11 +393,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         // Waking from sleep is a checkpoint for waiting tasks: the person is likely back at this
         // Mac, so due questions can be put.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(willSleep(_:)), name: NSWorkspace.willSleepNotification, object: nil)
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.client.send(.systemWoke)
+                self?.sleeping = false
+                self?.updateCallDetection()
             }
         }
         hotkey.hasCapture = { [weak self] in self?.captureAudio != nil }
@@ -386,9 +421,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         speechModels.prepareForLaunch(onboarding: onboarding)
         // Decide the window's content before anything else can draw it.
         mainWindow.start(onboarding: onboarding) { [weak self] in
-            if onboarding { self?.installApplicationMenu() }
+            if onboarding {
+                self?.installApplicationMenu()
+                _ = self?.openPendingMeeting()
+            }
             // A pending question may listen for an answer only after shortcut practice is over.
             self?.updateIdleReplyInput()
+            self?.updateCallDetection()
         }
         client.start()
         hotkey.start()
@@ -397,9 +436,35 @@ final class AppController: NSObject, NSApplicationDelegate {
         panel.show()
         if onboarding {
             mainWindow.show(forceFront: true)
-        } else {
+        } else if !openPendingMeeting() {
             launching = true
             launchOnIsland()
+        }
+    }
+
+    @objc private func willSleep(_ notification: Notification) {
+        sleeping = true
+        updateCallDetection()
+    }
+
+    private func updateCallDetection() {
+        let enabled = !sleeping && !mainWindow.showsOnboarding && AppPreferences.detectCalls()
+        guard enabled != (callDetection != nil) else { return }
+        guard enabled else {
+            callDetection?.cancel()
+            callDetection = nil
+            if sleeping { reminders.sleep() } else { reminders.disable() }
+            return
+        }
+        // Re-enumerate on a utility executor so device changes and coreaudiod restarts
+        // need no persistent per-process listeners. Discard in-flight results after disabling.
+        callDetection = Task(priority: .utility) { [weak self, detector = CallDetector()] in
+            while !Task.isCancelled, self != nil {
+                let owners = await detector.activeApplications()
+                guard !Task.isCancelled else { return }
+                self?.reminders.sample(owners)
+                do { try await Task.sleep(for: .milliseconds(1500), tolerance: .milliseconds(250)) } catch { return }
+            }
         }
     }
 
@@ -519,11 +584,18 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        AppRelaunch.handleSettingsQuit()
-        return .terminateNow
+        let result = meetings.prepareToQuit { saved in
+            if saved { AppRelaunch.handleSettingsQuit() }
+            sender.reply(toApplicationShouldTerminate: saved)
+        }
+        if result == .terminateNow { AppRelaunch.handleSettingsQuit() }
+        return result
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        callDetection?.cancel()
+        reminders.sleep()
         reviewResidentsEnabled = nil
         cancelAstraReview()
         cancelDictionaryLearning()

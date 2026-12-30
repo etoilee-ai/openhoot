@@ -8,6 +8,19 @@
     <string>OpenHoot</string>
     <key>CFBundleIdentifier</key>
     <string>ai.adastralab.openhoot</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>ai.adastralab.openhoot.meeting</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>openhoot</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleName</key>
     <string>OpenHoot</string>
     <key>CFBundleDisplayName</key>

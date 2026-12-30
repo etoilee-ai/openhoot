@@ -90,7 +90,9 @@ extension AppController {
     }
 
     private func beginDictation(origin: CaptureOrigin?) {
-        guard !mainWindow.showsOnboarding, !capturing, captureAudio == nil else { return }
+        guard !mainWindow.showsOnboarding, !capturing, captureAudio == nil, meetings.session?.isLive != true else {
+            return
+        }
         guard model.captureControl != .stopAttached else { return }
         // The previous text is still coming (the core may be polishing it): a new bar now would
         // drop it.

@@ -161,15 +161,15 @@ package actor LocalTranscriptionProvider {
         }
     }
 
-    package func startDictation(
-        model: LocalSpeechModel, useMetal: Bool, speed: LiveTextSpeed, systemAudio: Bool, fallback: Fallback? = nil,
+    package func startTracks(
+        model: LocalSpeechModel, useMetal: Bool, capture: TrackCapture, fallback: Fallback? = nil,
         scoreWords: Bool = false, earlyReview: Bool = false
     ) async throws -> (id: UUID, model: LocalSpeechModel) {
         let ready = try await verified(.init(model, useGPU: useMetal), fallback: fallback)
         let actual = ready.configuration.model
         let id = try open(ready) { recognizer in
             try DictationTrackTranscriber(
-                model: actual, recognizer: recognizer, speed: speed, systemAudio: systemAudio,
+                model: actual, recognizer: recognizer, capture: capture,
                 scoreWords: scoreWords && useMetal, earlyReview: earlyReview && useMetal)
         }
         return (id, actual)
@@ -196,9 +196,17 @@ package actor LocalTranscriptionProvider {
 
     package func push(_ pcm: Data, to id: UUID) throws -> [LiveSegmentEvent] {
         guard let session = sessions[id]?.transcriber else { throw OpenHootKitError.ended }
+        return try Self.push(
+            pcm, channels: session.channelCount, meeting: (session as? DictationTrackTranscriber)?.meeting == true,
+            append: session.append)
+    }
+
+    static func push(
+        _ pcm: Data, channels: Int, meeting: Bool, append: ([Float]) throws -> [LiveSegmentEvent]
+    ) throws -> [LiveSegmentEvent] {
         // A socket client can coalesce packets. Keep the VAD and native decoder inputs bounded.
         var events: [LiveSegmentEvent] = []
-        let frameBytes = 2 * session.channelCount
+        let frameBytes = 2 * channels
         guard pcm.count.isMultiple(of: frameBytes) else {
             throw OpenHootKitError.inferenceFailed("The audio packet contains an incomplete PCM frame.")
         }
@@ -206,7 +214,15 @@ package actor LocalTranscriptionProvider {
         for start in stride(from: pcm.startIndex, to: pcm.endIndex, by: chunkBytes) {
             try Task.checkCancellation()
             let bytes = pcm[start..<min(start + chunkBytes, pcm.endIndex)]
-            events += try session.append(AudioClip.samples(from: bytes))
+            let batch = try append(AudioClip.samples(from: bytes))
+            // No events means no change. Even an empty partial explicitly replaces the last draft.
+            if meeting, !batch.isEmpty {
+                while let last = events.last {
+                    if case .dictationParagraph(_, _, _, true) = last { break }
+                    events.removeLast()
+                }
+            }
+            events += batch
         }
         return events
     }

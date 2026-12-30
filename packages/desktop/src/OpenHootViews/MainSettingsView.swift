@@ -13,6 +13,7 @@ struct MainSettingsView<Details: View>: View {
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @Environment(UsageSharing.self) private var usageSharing: UsageSharing?
     let model: ActivityOverlayModel
+    let captureBusy: Bool
     let inputDevices: AudioInputDevices
     let hotkey: HotkeyMonitor
     let speechModels: TranscriptionModels
@@ -28,8 +29,6 @@ struct MainSettingsView<Details: View>: View {
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
     @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading = true
-
-    private var captureBusy: Bool { model.capturing || model.core.capture != .off }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 32) {
@@ -72,6 +71,8 @@ struct MainSettingsView<Details: View>: View {
                     connected: model.codexConnected,
                     supported: speechModels.supportsAstraReview && !dictationSystemAudio,
                     captureBusy: captureBusy)
+                SettingsDivider()
+                MeetingDetectionSetting().id(SettingsPage.meetingReminders)
             }
             .id(SettingsPage.main)
             SettingsSection(L10n.text("AI 模型", "AI models")) {
@@ -246,6 +247,22 @@ struct MainSettingsView<Details: View>: View {
         @ViewBuilder control: () -> Control
     ) -> some View {
         SettingsControlRow(title, description: description, warning: warning, control: control)
+    }
+}
+
+struct MeetingDetectionSetting: View {
+    @AppStorage(AppPreferences.detectCallsKey) private var enabled = true
+
+    var body: some View {
+        let title = L10n.text("自动检测通话", "Automatically detect any call")
+        let hint = L10n.text(
+            "会议应用或浏览器使用麦克风时提醒我。只有选择“开始会议”才会录音。",
+            "Show a reminder when a calling app or browser uses the microphone. Choose Start Meeting to record.")
+        SettingsControlRow(title, description: hint) {
+            Toggle(title, isOn: $enabled)
+                .labelsHidden().toggleStyle(MainSwitchStyle())
+                .accessibilityHint(hint).accessibilityIdentifier("meeting-detection")
+        }
     }
 }
 

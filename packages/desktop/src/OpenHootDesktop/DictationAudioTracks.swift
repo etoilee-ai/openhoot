@@ -15,7 +15,13 @@ struct DictationAudioTracks {
     init(startedAt: CMTime) { origin = startedAt }
 
     mutating func append(_ data: Data, from source: Source, at time: CMTime) throws -> [Data] {
-        guard !data.isEmpty, time.isNumeric, data.count.isMultiple(of: 2) else { return [] }
+        try enqueue(data, from: source, at: time)
+        return drain(finishing: false)
+    }
+
+    /// A meeting queues both tails before deciding which samples are missing.
+    mutating func enqueue(_ data: Data, from source: Source, at time: CMTime) throws {
+        guard !data.isEmpty, time.isNumeric, data.count.isMultiple(of: 2) else { return }
         let channel = source.rawValue
         var start = Int(CMTimeConvertScale(time - origin, timescale: 16_000, method: .roundHalfAwayFromZero).value)
         // Converted buffers are continuous even when the callback timestamp jitters by a few milliseconds.
@@ -27,7 +33,7 @@ struct DictationAudioTracks {
                 message: AppText("录音设备时钟已中断，请重新开始语音输入", "The recording clock was interrupted. Start dictation again."))
         }
         let count = data.count / 2
-        guard start + count > position else { return [] }
+        guard start + count > position else { return }
         if missing > 0 { samples[channel].append(contentsOf: repeatElement(0, count: missing)) }
         data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             for i in max(0, -missing)..<count {
@@ -35,7 +41,6 @@ struct DictationAudioTracks {
             }
         }
         next[channel] = start + count
-        return drain(finishing: false)
     }
 
     mutating func drain(finishing: Bool) -> [Data] {

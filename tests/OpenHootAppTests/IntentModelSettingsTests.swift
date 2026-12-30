@@ -298,6 +298,20 @@ final class IntentModelSettingsTests: XCTestCase {
         return overlay
     }
 
+    func testDeferredTaskAgentCanExplicitlySelectCodex() throws {
+        _ = NSApplication.shared
+        var choices: [ExecutorsSnapshot.ID] = []
+        func select(_ id: ExecutorsSnapshot.ID) { choices.append(id) }
+        let card = AgentModelSettingsCard(
+            agent: .codex, hasExplicitPreference: false, description: "", select: select
+        ) { EmptyView() }
+        let menu = NSHostingMenu(rootView: card.sourceChoices)
+        menu.update()
+        XCTAssertTrue(choices.isEmpty)
+        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == "Codex" }))
+        XCTAssertEqual(choices, [.codex])
+    }
+
     func testTaskSettingsShowTheExecutingAgentsModelAndCanRestoreItsDefault() async throws {
         var snapshot = ExecutorsSnapshot(
             preferred: .codex,

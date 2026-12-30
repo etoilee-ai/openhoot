@@ -284,10 +284,12 @@ final class DictionaryViewTests: XCTestCase {
             let words = names.enumerated().filter { $0.offset % 6 >= index }.map(\.element)
             if !words.isEmpty { history.record(words.joined(separator: " "), id: "sample-\(index)") }
         }
+        let meetings = MeetingFixture(home: home, openHub: false)
+        defer { XCTAssertTrue(meetings.sent.isEmpty) }
         let main = MainWindowView(
             model: overlay, state: state, details: CaptureDetailStore(port: 0, resolvePort: { nil }),
             inputDevices: AudioInputDevices(), hotkey: HotkeyMonitor(defaults: defaults),
-            recordActions: RecordActions(),
+            recordActions: RecordActions(), meetings: meetings.windows,
             speechModels: TranscriptionModels(
                 library: SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache"))),
             intentModels: IntentModels(home: home), agents: InstalledAgents(home: home, application: { _ in nil }),

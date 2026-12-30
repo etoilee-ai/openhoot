@@ -53,7 +53,8 @@ package final class ExecutorSetup: ExecutorSetting {
             return status
         }
         return ExecutorReport(
-            preferred: savedSettings?.preferred ?? .codex, executors: executors, storageError: storageError)
+            preferred: savedSettings?.preferred ?? .codex, executors: executors, storageError: storageError,
+            hasExplicitPreference: savedSettings?.preferred != nil)
     }
 
     // MARK: Commands

@@ -58,6 +58,7 @@ extension AppController {
             title: L10n.text("打开主界面", "Open main window"), action: #selector(showMainWindow), keyEquivalent: "")
         openWindow.target = self
         menu.items.last?.submenu?.addItem(openWindow)
+        menu.items.last?.submenu?.addItem(meetings.menuItem())
         NSApp.windowsMenu = menu.items.last?.submenu
         NSApp.mainMenu = menu
     }
@@ -71,6 +72,7 @@ extension AppController {
             menu.addItem(item)
         }
         add(L10n.text("打开主界面", "Open main window"), #selector(showMainWindow))
+        if meetings.session?.isLive == true { menu.addItem(meetings.menuItem()) }
         menu.addItem(.separator())
         let active = capturing || model.core.isCapturing
         add(

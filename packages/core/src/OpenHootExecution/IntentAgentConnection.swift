@@ -30,6 +30,8 @@ final class IntentAgentConnection {
     private let timeout: Double
     private let scheduleDeadline: AgentDeadlineScheduler
     private let cwd: URL
+    private let checkMeetingSelection: (() throws -> Void)?
+    private var isMeeting: Bool { checkMeetingSelection != nil }
     private var nextID = 0
     private var pending: [String: CheckedContinuation<Data, Error>] = [:]
     private var startup: Task<Void, Error>?
@@ -58,13 +60,14 @@ final class IntentAgentConnection {
 
     init(
         kind: Kind, process: AgentProcess, timeout: Double, cwd: URL,
-        scheduleDeadline: @escaping AgentDeadlineScheduler
+        scheduleDeadline: @escaping AgentDeadlineScheduler, checkMeetingSelection: (() throws -> Void)? = nil
     ) {
         self.kind = kind
         self.process = process
         self.timeout = timeout
         self.scheduleDeadline = scheduleDeadline
         self.cwd = cwd
+        self.checkMeetingSelection = checkMeetingSelection
     }
 
     func start(
@@ -76,6 +79,7 @@ final class IntentAgentConnection {
         switch kind.agent {
         case .codex:
             command.append("app-server")
+            if isMeeting { command += MeetingInference.codexArguments(cwd) }
         case .claude:
             environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
             environment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
@@ -85,8 +89,10 @@ final class IntentAgentConnection {
             command += [
                 "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
-                "--no-chrome", "--setting-sources", "user", "--permission-mode", "dontAsk", "--max-turns", "1",
+                "--no-chrome",
             ]
+            command += isMeeting ? ["--restricted"] : ["--setting-sources", "user"]
+            command += ["--permission-mode", "dontAsk", "--max-turns", "1"]
             var settings = ["disableAllHooks": true]
             if case .claude(let options, let system) = kind {
                 if options.model != "default" { command += ["--model", options.model] }
@@ -98,7 +104,8 @@ final class IntentAgentConnection {
             command += ["--settings", try jsonText(settings)]
         }
         process.onLine = { [weak self] line in self?.receive(line) }
-        let lifetime: Double? = if case .catalog = kind { timeout } else { nil }
+        if isMeeting { process.maximumOutputBytes = 4 * 1024 * 1024 }
+        let lifetime: Double? = if case .catalog = kind { timeout } else { isMeeting ? timeout : nil }
         try process.start(command, launch: launch, cwd: cwd, environment: environment, seconds: lifetime)
         finished = Task {
             // Drain stdout first: a CLI can exit immediately after writing its final reply.
@@ -115,9 +122,18 @@ final class IntentAgentConnection {
             do {
                 switch kind.agent {
                 case .codex:
-                    _ = try await rpc(
-                        "initialize", ["clientInfo": ["name": "openhoot", "title": "OpenHoot", "version": "1"]])
+                    var params: [String: Any] = [
+                        "clientInfo": ["name": "openhoot", "title": "OpenHoot", "version": "1"]
+                    ]
+                    if isMeeting { params["capabilities"] = ["experimentalApi": true] }
+                    _ = try await rpc("initialize", params)
                     try await process.send(["method": "initialized", "params": [:] as [String: String]], trace: false)
+                    if isMeeting {
+                        let status = try await rpc("getAuthStatus", ["includeToken": false, "refreshToken": false])
+                        guard let method = status["authMethod"] as? String,
+                            ["chatgpt", "chatgptAuthTokens", "apikey"].contains(method)
+                        else { throw CoreFailure("Codex is not signed in.") }
+                    }
                 case .claude:
                     let response = try await exchange(
                         [
@@ -271,6 +287,7 @@ final class IntentAgentConnection {
                         options: attempt, instructions: instructions, schema: schema, messages: messages,
                         deadline: deadline)
                 } catch let rejection as CodexModelFallback.Rejection {
+                    guard !isMeeting else { throw CoreFailure("Codex refused the selected meeting model.") }
                     guard attempt.model == "default" || attempt.model == rejection.model else { throw rejection }
                     let next = try await fallback.next(after: rejection.model) {
                         try await self.codexCatalog(deadline: deadline)
@@ -284,12 +301,14 @@ final class IntentAgentConnection {
                 }
             }
         case .claude:
+            try checkMeetingSelection?()
             let result = try await exchange(
                 ["type": "user", "message": ["role": "user", "content": messages.joined(separator: "\n")]],
                 key: "result")
             guard result["subtype"] as? String == "success", result["is_error"] as? Bool == false,
                 let text = result["result"] as? String
             else {
+                if isMeeting { throw CoreFailure("Claude Code did not return a meeting response.") }
                 let detail = result["result"] as? String ?? result["subtype"] as? String ?? "Incomplete model response"
                 throw CoreFailure(String(detail.prefix(240)))
             }
@@ -310,7 +329,12 @@ final class IntentAgentConnection {
             "config": ["skills.include_instructions": false, "features.shell_tool": false],
         ]
         if options.model != "default" { thread["model"] = options.model }
+        if isMeeting { MeetingInference.isolate(&thread) }
         let opened = try await rpc("thread/start", thread, deadline: deadline)
+        if let checkMeetingSelection {
+            try MeetingInference.validate(opened)
+            try checkMeetingSelection()
+        }
         guard let id = (opened["thread"] as? [String: Any])?["id"] as? String else {
             throw CoreFailure("Codex did not start an intent session.")
         }
@@ -433,6 +457,10 @@ final class IntentAgentConnection {
         let key: String?
         switch kind.agent {
         case .codex:
+            if isMeeting && !MeetingInference.allowsCodex(frame) {
+                close()
+                return
+            }
             if let method = frame["method"] as? String {
                 if let request = frame["id"] {
                     let thread = (frame["params"] as? [String: Any])?["threadId"] as? String
@@ -484,6 +512,10 @@ final class IntentAgentConnection {
                 }
             }
         case .claude:
+            if isMeeting && !MeetingInference.allowsClaude(frame) {
+                close()
+                return
+            }
             if frame["type"] as? String == "control_response" {
                 key = (frame["response"] as? [String: Any])?["request_id"] as? String
             } else {
@@ -497,6 +529,7 @@ final class IntentAgentConnection {
         async throws -> [String: Any]
     {
         try Task.checkCancellation()
+        if isMeeting && retiring { throw CancellationError() }
         guard process.running else { throw CoreFailure("The local agent is no longer running.") }
         let timer: Task<Void, Error>?
         if let deadline {

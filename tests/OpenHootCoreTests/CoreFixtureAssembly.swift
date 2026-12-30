@@ -32,6 +32,7 @@ extension CoreEngine {
             @MainActor (TaskRecord, String, @escaping (String) -> Void) async -> (String, String)
         )? = nil,
         executor: (any TaskExecuting)? = nil,
+        executorSetup: (any ExecutorSetting)? = nil,
         streamFactory: (@MainActor () -> any TranscriptionStream)? = nil,
         detector supplied: TaskDetector? = nil,
         taskRepository: (any TaskRepository)? = nil,
@@ -68,7 +69,8 @@ extension CoreEngine {
             pageRepository: LocalPageRepository(store: store),
             runtimeInfo: runtimeInfo,
             telemetry: telemetry,
-            dictationFactory: dictationFactory, polishDictation: polishing, followUpTasks: followUpTasks)
+            dictationFactory: dictationFactory, polishDictation: polishing, executorSetup: executorSetup,
+            followUpTasks: followUpTasks)
     }
 }
 

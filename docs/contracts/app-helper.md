@@ -12,7 +12,7 @@ The Mac app and the bundled helper ship together. [Contract.swift](../../package
 
 ## Dictation
 
-Text frames carry JSON messages with a `type` field. Audio frames carry binary samples. The helper limits incoming messages to 1 MiB. Audio alone cannot start capture. The helper accepts only `dictation` and `task` for the required `kind` in `capture.start`. It ignores missing or unknown kinds and retired hotword and meeting commands. Subscription sends no dictionary or meeting records.
+Text frames carry JSON messages with a `type` field. Audio frames carry binary samples. The helper limits incoming messages to 1 MiB. Audio alone cannot start capture. The helper accepts only `dictation` and `task` for the required `kind` in `capture.start`. It ignores missing or unknown kinds and retired hotword, `meeting.summary.retry` and meeting deletion commands. Subscription sends no dictionary or meeting records.
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
@@ -50,6 +50,24 @@ The optional `localRiskOnly` flag defaults to false. It applies only to micropho
 For ordinary dictation, the helper can include optional integer milliseconds in the local `dictation` message. `recognitionMS` sums time spent processing audio and finishing the stream. It can accompany the complete raw text while polish is pending and the final text. On the final message, `polishMS` sums the durations of paragraph calls that returned an edit, including an empty edit. If all calls failed or were skipped, the field is absent. A partial failure can produce both `polishFailed` and a timing for the completed calls. Sensitive and discarded results omit both fields. A missing field means the stage was skipped or its duration is unavailable. Older messages still decode. The app can include these values in [optional usage sharing](../guides/posthog.md#dictation).
 
 A missing or invalid recognition model leaves capture off and reports a problem. Saved records are delivered separately from the active capture. The helper restores older tasks into history without scheduling them. Offline capture keeps the legacy fields `network` and `lagMs` at `good` and `0`. Older values remain decodable. Recognition errors still use the capture problem fields.
+
+## Meetings
+
+When helper state advertises `supportsMeeting: true`, the app can send `meeting.start` with a new UUID in `id`. Only that connection and ID can send audio or stop the session. The helper acknowledges the start with an empty `meeting.update` or rejects it with `ended: true` and a `problem`.
+
+- `meeting.audio` carries `id` and base64 `pcm` in a JSON frame. Each 16 kHz frame contains two signed little-endian 16-bit samples, microphone first and mixed system playback second.
+- `meeting.stop` carries `id`. The helper stops accepting audio and drains the local recognizer once. Disconnect cancels the stream.
+- `meeting.update` carries a [meeting](../../packages/core/src/OpenHootContracts/Meeting.swift) value with `id`, `turns`, `ended` and optional `problem`. Turn times use milliseconds on the shared sample clock. The sources identify devices, so system playback can contain several speakers.
+
+Append confirmed turns and replace all previous drafts on each live update, even when `turns` is empty. A single audio packet can yield several batches. An update includes all new confirmed turns and only the latest draft set. The last update has `ended: true`. On success the app drops any remaining drafts. If recording or transcription failed and the last update has no turns, the app keeps the latest drafts in the interrupted note. Drafts never go to the agent.
+
+Only the owner receives updates. The app stores notes locally. Meeting audio and text stay out of dictation, proofreading, tasks, diagnostics and subscription snapshots.
+
+Only the app-hosted helper advertises `supportsMeetingGeneration: true`. Both ends require `hasExplicitPreference: true` in the executor snapshot and a saved, verified sign-in for the selected agent. A restored sign-in remains eligible until a new check starts. Setup discovery alone cannot enable generation.
+
+- After recording and transcription finish, `meeting.generate` carries a `request` with a fresh UUID `id`, the chosen `agent`, final `transcript`, `thoughts` and Boolean `title` and `summary` flags. The text limit is 96 KiB combined in UTF-8. The helper accepts up to two concurrent requests with a 90-second deadline. It sends text over a private pipe to the selected CLI, which may use a cloud model.
+- Only the requesting connection receives `meeting.generated`. The `meeting` field contains the request `id` and the requested fields as strings. An ID alone signals failure or cancellation. The app keeps the previous note.
+- Only the owner can send `meeting.cancel` with that `id`. Disconnect, helper shutdown, loss of agent readiness or a new recording also cancels pending work. No request runs automatically on reconnect.
 
 <a name="openhoot-tasks-and-agents"></a>
 <a name="voice-tasks-and-agents"></a>

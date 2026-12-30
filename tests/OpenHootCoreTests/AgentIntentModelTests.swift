@@ -10,10 +10,11 @@ import XCTest
 
 /// One row of replies per line the helper writes to the local agent's standard input.
 enum IntentAgentFixture {
-    static func install(at cli: URL, responses: [[String]]) throws {
+    static func install(at cli: URL, responses: [[String]], setup: String = "") throws {
         var script = """
             #!/bin/sh
             set -e
+            \(setup)
             printf '%s\\n' "$@" > arguments
             read_call() { IFS= read -r line; printf '%s\\n' "$line" >> calls; }
 

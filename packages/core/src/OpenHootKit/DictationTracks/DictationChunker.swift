@@ -69,7 +69,11 @@ struct DictationChunker {
     private var nextPreview = 0
     private var lastPreviewSpeech = 0
 
-    init(source: DictationSource, cadence: StreamingPreset?) {
+    private var meeting: SpeechSegmenter?
+    private var gainTail = [Float]()
+
+    init(source: DictationSource, cadence: StreamingPreset?, meetingFrameSamples: Int? = nil) {
+        meeting = meetingFrameSamples.map(SpeechSegmenter.init(meetingFrameSamples:))
         self.cadence = cadence
         if source == .microphone { microphoneLevel = MicrophoneLevel() }
     }
@@ -107,6 +111,59 @@ struct DictationChunker {
             chunks.append(take(through: end, overlap: 0))
         }
         return chunks
+    }
+
+    /// Never amplify the raw signal used for echo detection.
+    mutating func meetingInput(_ samples: [Float]) -> [Float] {
+        guard microphoneLevel != nil else { return samples }
+        gainTail += samples
+        let count = gainTail.count / Self.frame * Self.frame
+        for offset in stride(from: 0, to: count, by: Self.frame) {
+            let frame = gainTail[offset..<(offset + Self.frame)]
+            microphoneLevel?.observe(10 * log10(max(vDSP.meanSquare(frame), 1e-12)))
+        }
+        gainTail.removeFirst(count)
+        return forRecognition(samples)
+    }
+
+    /// Both tracks' detectors advance together before either track chooses where to cut.
+    mutating func appendMeeting(
+        _ samples: [Float], probabilities: [Float], otherTrack: [Float], finishing: Bool
+    ) -> [DictationChunk] {
+        buffer.append(contentsOf: samples)
+        analyzed += samples.count
+        var chunks: [DictationChunk] = []
+        let events = meeting!.accept(probabilities, through: analyzed, otherTrack: otherTrack)
+        for case .window(let window) in events {
+            consume(window, closed: true, into: &chunks)
+        }
+        if let active = meeting?.active {
+            consume(active, closed: finishing, into: &chunks)
+        }
+        discard(before: finishing ? analyzed : meeting!.retainFrom)
+        return chunks
+    }
+
+    private mutating func consume(_ speech: Range<Int>, closed: Bool, into chunks: inout [DictationChunk]) {
+        discard(before: speech.lowerBound)
+        while speech.upperBound - freshStart >= 14 * Self.rate {
+            let end = freshStart + 14 * Self.rate
+            if let breath = breathBoundary(through: end) {
+                chunks.append(take(through: breath, overlap: 0))
+            } else {
+                chunks.append(take(through: end, overlap: closed && end == speech.upperBound ? 0 : 2 * Self.rate))
+            }
+        }
+        if closed && speech.upperBound > freshStart {
+            chunks.append(take(through: speech.upperBound, overlap: 0))
+        }
+    }
+
+    private mutating func discard(before start: Int) {
+        guard start > bufferStart else { return }
+        buffer.removeFirst(start - bufferStart)
+        bufferStart = start
+        freshStart = max(freshStart, start)
     }
 
     private mutating func observePause(_ level: Float) -> Int? {

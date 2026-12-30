@@ -14,6 +14,7 @@ package struct MainWindowView: View {
     package let inputDevices: AudioInputDevices
     package let hotkey: HotkeyMonitor
     package let recordActions: RecordActions
+    let meetings: MeetingWindows
     package let speechModels: TranscriptionModels
     package let intentModels: IntentModels
     package let agents: InstalledAgents
@@ -115,7 +116,7 @@ package struct MainWindowView: View {
                 if recording || HomeOverview.showsStart(homeSetup) { captureButton }
             }
             .padding(.horizontal, side)
-            header.padding(.horizontal, side)
+            if state.selection != .meetings { header.padding(.horizontal, side) }
             switch state.selection {
             case .home: home
             case .insights: insights.padding(.top, MainTheme.sectionGap)
@@ -124,6 +125,7 @@ package struct MainWindowView: View {
             case .dictionary:
                 DictionaryView(model: dictionaryModel, visible: state.visible, history: openHootInputHistory)
                     .padding(.horizontal, side)
+            case .meetings: MeetingHub(windows: meetings)
             case .settings:
                 ScrollViewReader { proxy in
                     settings.task(id: state.revealSettings) {
@@ -204,6 +206,10 @@ package struct MainWindowView: View {
         return setup
     }
 
+    static func captureBusy(_ model: ActivityOverlayModel, meetings: MeetingWindows) -> Bool {
+        model.capturing || model.core.capture != .off || meetings.summaries.recording
+    }
+
     private var insights: some View {
         let width = max(0, panel.width - 2 * side)
         return ScrollView {
@@ -232,7 +238,8 @@ package struct MainWindowView: View {
     private var settings: some View {
         ScrollView {
             MainSettingsView(
-                model: model, inputDevices: inputDevices, hotkey: hotkey,
+                model: model, captureBusy: Self.captureBusy(model, meetings: meetings), inputDevices: inputDevices,
+                hotkey: hotkey,
                 speechModels: speechModels, intentModels: intentModels, openDebug: openDebug,
                 permissions: permissions, launchAtLogin: launchAtLogin,
                 open: Binding(get: { state.openSettings }, set: { state.openSettings = $0 }),
@@ -249,7 +256,7 @@ package struct MainWindowView: View {
     /// What an AI models row unfolds.
     @ViewBuilder private func settingsDetails(_ page: SettingsPage) -> some View {
         switch page {
-        case .main, .updates: EmptyView()
+        case .main, .updates, .meetingReminders: EmptyView()
         case .transcription:
             TranscriptionModelSettings(models: speechModels)
         case .intentDetection:

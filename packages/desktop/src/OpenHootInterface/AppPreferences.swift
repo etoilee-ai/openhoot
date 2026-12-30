@@ -3,6 +3,11 @@ import Foundation
 package enum AppPreferences {
 
     package static let dictationSystemAudioKey = "openhoot.dictationSystemAudio"
+    package static let detectCallsKey = "openhoot.detectCalls"
+
+    package static func detectCalls(in defaults: UserDefaults = .standard) -> Bool {
+        onboardingCompleted(in: defaults) && (defaults.object(forKey: detectCallsKey) as? Bool ?? true)
+    }
     package static let microphoneKey = "openhoot.microphoneUID"
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
     /// Preferences are independent of the current Codex connection.

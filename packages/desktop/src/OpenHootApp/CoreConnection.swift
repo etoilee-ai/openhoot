@@ -11,6 +11,14 @@ extension AppController {
     // MARK: Core connection
 
     func received(_ message: CoreMessage) {
+        if case .meetingGenerated(let result) = message {
+            meetings.summaries.receive(result)
+            return
+        }
+        if case .meeting(let update) = message {
+            meetings.session?.receive(update)
+            return
+        }
         if case .reviewSpeechResult(let id, let text, let retryable) = message {
             spokenReply.result(text, session: id, retryable: retryable)
             return
@@ -112,6 +120,8 @@ extension AppController {
         coreConnected = connected
         updateSpokenReplyConnection()
         if !connected {
+            meetings.summaries.cancelAll()
+            meetings.session?.disconnected()
             dictationArchive.cancel()
             cancelAstraReview()
             cancelDictionaryLearning()

@@ -182,6 +182,13 @@ struct ReplyUtterance {
         begin(card, context: context)
     }
 
+    package func suspendForMeeting() {
+        // An ordinary input switch submits an already transcribed reply.
+        // Cancel its pending decision before giving the meeting the microphone.
+        stopListening()
+        input = .unavailable
+    }
+
     /// The person closed the microphone; the card can listen again.
     package func stopListening() {
         switch state {

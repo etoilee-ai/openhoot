@@ -3,6 +3,7 @@ import Foundation
 import OpenHootContracts
 import OpenHootInterface
 import OpenHootTelemetry
+import Synchronization
 
 /// 16 kHz mono s16le, the contract's audio format.
 package enum Wire {
@@ -139,6 +140,7 @@ package final class MicrophoneSource: AudioSource, @unchecked Sendable {
     private var deviceUID = ""
     private var inputFormat: AVAudioFormat?
     private var recovery = MicrophoneRecovery()
+    private let meetingTap = Mutex<Int?>(nil)
     private var captureGeneration = 0
     private var forcedRebuild = false
     private var hasStarted = false
@@ -234,15 +236,31 @@ package final class MicrophoneSource: AudioSource, @unchecked Sendable {
         meter = nil
     }
 
+    func chunkHandler(
+        boundary: AudioSampleBoundary, generation: Int, onFrame: (@Sendable (SampledAudioFrame) -> Void)?
+    ) -> @Sendable (MicrophonePCMConverter.Chunk) -> Void {
+        // MeetingAudio buffers converted samples under its own lock. Deliver them before
+        // queueing watchdog work so Stop never waits on an engine start, rebuild or teardown.
+        if boundary.isMeeting { meetingTap.withLock { $0 = generation } }
+        return { [weak self] chunk in
+            guard let self else { return }
+            if boundary.isMeeting {
+                meetingTap.withLock { active in
+                    guard active == generation, chunk.segmentStart == boundary.start else { return }
+                    onFrame?(SampledAudioFrame(bytes: chunk.bytes, sampledAt: chunk.sampledAt, level: chunk.level))
+                }
+            }
+            queue.async { [weak self] in self?.receive(chunk, generation: generation) }
+        }
+    }
+
     @discardableResult
     private func startEngine() throws -> AudioInputDevice {
         let selected = try AudioInputHardware.snapshot().selectedDevice(uid: deviceUID)
         let generation = recovery.replaceEngine()
         forcedRebuild = false
         framer = PCMFramer()
-        let onChunk: @Sendable (MicrophonePCMConverter.Chunk) -> Void = { [weak self] chunk in
-            self?.queue.async { [weak self] in self?.receive(chunk, generation: generation) }
-        }
+        let onChunk = chunkHandler(boundary: sampleBoundary, generation: generation, onFrame: onFrame)
         let onInputError: @Sendable () -> Void = { [weak self] in
             self?.rebuildAfterRouteChange(generation: generation, force: true)
         }
@@ -280,6 +298,10 @@ package final class MicrophoneSource: AudioSource, @unchecked Sendable {
     private func receive(_ chunk: MicrophonePCMConverter.Chunk, generation: Int) {
         guard recovery.accepts(generation), chunk.segmentStart == sampleBoundary.start, let onFrame
         else { return }
+        if sampleBoundary.isMeeting {
+            _ = recovery.delivered(chunk.bytes, generation: generation, allowSilence: true)
+            return
+        }
         meter?.record(chunk.bytes, level: chunk.level)
         for frame in framer.append(chunk) {
             onFrame(frame)
@@ -296,6 +318,7 @@ package final class MicrophoneSource: AudioSource, @unchecked Sendable {
     }
 
     private func stopEngine(reuse: Bool = false) {
+        meetingTap.withLock { $0 = nil }
         _ = recovery.replaceEngine()
         backend?.stop(reuse: reuse)
         backend = nil

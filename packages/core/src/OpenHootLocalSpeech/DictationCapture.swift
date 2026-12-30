@@ -15,8 +15,14 @@ extension LocalSpeech {
         polishWarmup.update(models.polishPreference(in: library), load: polisher.prepare)
     }
 
-    /// Snapshot all dictation choices together. Other capture modes keep their own stream and timing.
-    package func dictation(sensitive: Bool, systemAudio: Bool = false) throws -> DictationCapture {
+    /// Meeting shares model selection and fallback but always transcribes both sources live.
+    package func meeting() throws -> any TranscriptionStream {
+        try trackStream { _ in .meeting }.stream
+    }
+
+    private func trackStream(_ capture: (DictationSettings) -> TrackCapture) throws
+        -> (stream: LocalSpeechStream, models: DictationModels)
+    {
         let selection = try selected()
         let models = DictationModels(selection: selection, library: library)
         let settings = models.settings
@@ -32,8 +38,14 @@ extension LocalSpeech {
         // checks the verified model before enabling confidence collection.
         let stream = LocalSpeechStream(
             model: transcription.model, useMetal: transcription.useGPU, provider: provider,
-            dictationSpeed: settings.liveTextSpeed, systemAudio: systemAudio,
+            tracks: capture(settings),
             fallback: models.fallback)
+        return (stream, models)
+    }
+
+    package func dictation(sensitive: Bool, systemAudio: Bool = false) throws -> DictationCapture {
+        let (stream, models) = try trackStream { .dictation(speed: $0.liveTextSpeed, systemAudio: systemAudio) }
+        let settings = models.settings
         if sensitive || settings.polish == .off { return (stream, nil) }
         let operation = Result { () throws -> PolishDictation? in
             _ = try models.preferences.get()

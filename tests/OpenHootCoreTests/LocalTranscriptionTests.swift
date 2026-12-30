@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import OpenHootConfiguration
 import OpenHootContracts
 import OpenHootDomain
 import OpenHootPorts
@@ -170,15 +171,17 @@ final class LocalTranscriptionTests: XCTestCase {
         let provider = recordingProvider(loads)
         try await provider.prepare(.init(primary, useGPU: false), fallback: fallback)
         let stream = LocalSpeechStream(
-            model: primary, useMetal: false, provider: provider, dictationSpeed: .finalOnly, fallback: fallback)
+            model: primary, useMetal: false, provider: provider,
+            tracks: .dictation(speed: .finalOnly, systemAudio: false), fallback: fallback)
         stream.start()
         let failure = await stream.stop()
         XCTAssertNil(failure)
         XCTAssertEqual(stream.diagnostics["model"] as? String, alternate.id)
         XCTAssertEqual(loads.snapshot, [alternate.id])
         try installSpeechFixture(primary, bytes)
-        let repaired = try await provider.startDictation(
-            model: primary, useMetal: false, speed: .finalOnly, systemAudio: false, fallback: fallback)
+        let repaired = try await provider.startTracks(
+            model: primary, useMetal: false, capture: .dictation(speed: .finalOnly, systemAudio: false),
+            fallback: fallback)
         XCTAssertEqual(repaired.model.id, primary.id)
         XCTAssertEqual(loads.snapshot, [alternate.id, primary.id])
         await provider.cancel(repaired.id)
@@ -192,8 +195,8 @@ final class LocalTranscriptionTests: XCTestCase {
         let provider = recordingProvider(loads)
         for expected in [alternate, primary] {
             if expected.id == primary.id { try installSpeechFixture(primary, bytes) }
-            let capture = try await provider.startDictation(
-                model: primary, useMetal: true, speed: .finalOnly, systemAudio: false,
+            let capture = try await provider.startTracks(
+                model: primary, useMetal: true, capture: .dictation(speed: .finalOnly, systemAudio: false),
                 fallback: fallback, scoreWords: true)
             XCTAssertEqual(capture.model.id, expected.id)
             // No audio: an empty window list means scoring was enabled.
@@ -727,12 +730,28 @@ final class LocalTranscriptionTests: XCTestCase {
         try bytes.write(to: directory.appending(path: model.files[0].name))
         try ModelInstallation.record(model, in: directory)
         let provider = LocalTranscriptionProvider(library: library) { _, _ in Weights() }
-        let stream = LocalSpeechStream(model: model, useMetal: false, provider: provider, dictationSpeed: .finalOnly)
+        let stream = LocalSpeechStream(
+            model: model, useMetal: false, provider: provider, tracks: .dictation(speed: .finalOnly, systemAudio: false)
+        )
         var tokens: [SpeechToken] = []
         stream.onTokens = { tokens += $0 }
         stream.start()
-        // A synthetic voiced syllable train exercises the dictation speech detector before decoding.
-        let samples: [Int16] = (0..<24_000).map { i in
+        let samples = voicedSyllables()
+        stream.push(samples.withUnsafeBytes { Data($0) })
+        let failure = await stream.stop()
+        XCTAssertGreaterThan(try XCTUnwrap(stream.recognitionTime), .zero)
+        let paragraph = try XCTUnwrap(tokens.first)
+        XCTAssertTrue(paragraph.isDictationParagraph)
+        XCTAssertTrue(paragraph.text.hasPrefix("first partial last"), paragraph.text)
+        XCTAssertLessThan(try XCTUnwrap(paragraph.startMS), try XCTUnwrap(paragraph.endMS))
+        XCTAssertEqual(failure?.allowsPartialResult, true)
+        XCTAssertEqual(failure?.active.params["detail"], IncompleteLocalTranscript.message)
+        await provider.shutdown()
+    }
+
+    /// Synthetic syllables exercise the real voice detector, without a microphone or loaded speech model.
+    private func voicedSyllables() -> [Int16] {
+        (0..<24_000).map { i in
             let t = Double(i) / 16_000
             let pitch = 125 * t + 2 * sin(3 * t)
             let syllable = 0.2 + 0.8 * pow(sin(9 * t), 2)
@@ -746,15 +765,347 @@ final class LocalTranscriptionTests: XCTestCase {
             }
             return Int16(clamping: Int(4_000 * syllable * voice))
         }
-        stream.push(samples.withUnsafeBytes { Data($0) })
-        let failure = await stream.stop()
-        XCTAssertGreaterThan(try XCTUnwrap(stream.recognitionTime), .zero)
-        let paragraph = try XCTUnwrap(tokens.first)
-        XCTAssertTrue(paragraph.isDictationParagraph)
-        XCTAssertTrue(paragraph.text.hasPrefix("first partial last"), paragraph.text)
-        XCTAssertLessThan(try XCTUnwrap(paragraph.startMS), try XCTUnwrap(paragraph.endMS))
-        XCTAssertEqual(failure?.allowsPartialResult, true)
-        XCTAssertEqual(failure?.active.params["detail"], IncompleteLocalTranscript.message)
+    }
+
+    private func latePlayback(at onset: Int) -> (mic: [Float], system: [Float]) {
+        let voice = voicedSyllables().map { Float($0) / 32_768 }
+        let rate = AudioClip.sampleRate
+        var system = [Float](repeating: 0, count: onset + 9 * rate / 2)
+        var mic = system
+        for i in (rate / 2)..<system.count { system[i] = voice[(i - rate / 2) % voice.count] }
+        let paths: [(Int, Float)] = [(73, 0.16), (87, 0.1), (105, 0.067), (151, 0.045), (210, 0.025)]
+        var seed: UInt32 = 12
+        for i in onset..<mic.count {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let noise = Float(seed) / Float(UInt32.max) - 0.5
+            mic[i] = noise * sqrt(12) * 14 / 32_768
+            for (ms, gain) in paths { mic[i] += gain * system[i - ms * rate / 1_000] }
+        }
+        return (mic, system)
+    }
+
+    func testMeetingLiveEchoAfterSixAndAHalfSeconds() throws {
+        try checkMeetingLiveEcho(
+            onsetMS: 6_500, micStartMS: 6_496,
+            updates: [
+                (6_272, "面向新用户。", 7_072, "五虽然。"),
+                (7_584, "面向新用户。虽然准备时间。", 7_072, "五虽然。"),
+                (7_584, "面向新用户。虽然准备时间。", 8_384, "五虽然准备时间只有两周。"),
+                (9_600, "面向新用户。虽然准备时间只有两周，但是大家都没有放。", 10_976, "五虽然准备时间只有两周，但是大家都没有放弃，反而觉得这。"),
+            ])
+    }
+
+    func testMeetingLiveEchoAfterTenSeconds() throws {
+        try checkMeetingLiveEcho(
+            onsetMS: 10_000, micStartMS: 10_272,
+            updates: [
+                (10_016, "但是大家都没有放弃。", 10_880, "反而觉得。"),
+                (11_488, "没有放弃，反而觉得这样才更有。", 13_472, "反而觉得这样才更有意思。接下来，我们请设计团队。"),
+            ])
+    }
+
+    private func checkMeetingLiveEcho(
+        onsetMS: Int, micStartMS: Int, updates: [(Int, String, Int, String)]
+    ) throws {
+        let onset = onsetMS * 16
+        let audio = latePlayback(at: onset)
+        // Feed only the samples available at each pair of independently revised drafts.
+        var echo = DictationEcho(meeting: true)
+        var through = 0
+        for (systemEnd, systemText, micEnd, micText) in updates {
+            let end = max(systemEnd, micEnd) * 16
+            echo.append(microphone: Array(audio.mic[through..<end]), system: Array(audio.system[through..<end]))
+            through = end
+            let remote = DictationTurn(
+                source: .system, startSeconds: 0.544, endSeconds: Double(systemEnd) / 1_000, text: systemText)
+            let draft = DictationTurn(
+                source: .microphone, startSeconds: Double(micStartMS) / 1_000, endSeconds: Double(micEnd) / 1_000,
+                text: micText)
+            XCTAssertTrue(echo.isPreviewPlayback(draft, system: [remote]), "system \(systemEnd), mic \(micEnd)")
+        }
+
+        try checkMeetingLiveEchoEvents(audio, onset: onset)
+    }
+
+    // The first native detector registers backends once per process, even for CPU-only
+    // Silero. Avoid compiling Metal shaders on a fresh CI runner. Local replay needs Metal.
+    private func prepareMeetingDetector() {
+        guard ProcessInfo.processInfo.environment["OPENHOOT_TEST_SCOPE"] == "ci",
+            getenv("TRANSCRIBE_BACKENDS") == nil
+        else { return }
+        setenv("TRANSCRIBE_BACKENDS", "cpu", 0)
+        addTeardownBlock { unsetenv("TRANSCRIBE_BACKENDS") }
+    }
+
+    private func checkMeetingLiveEchoEvents(_ audio: (mic: [Float], system: [Float]), onset: Int) throws {
+        final class Recognizer: LocalRecognizer {
+            let maxChunkSamples = 16_000 * 20
+            let onset: Int
+            var decoded: [String] = []
+            init(onset: Int) { self.onset = onset }
+
+            func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel) throws -> String {
+                // The short mic draft leads the next system decode and clips the first syllable.
+                let text: String
+                switch samples.count {
+                case ..<32_000: text = "五虽然。"
+                case ..<80_000: text = "五虽然准备时间只有两周。"
+                case ..<onset: text = "这次活动主要面向新用户。"
+                case ..<(onset + 24_000): text = "这次活动主要面向新用户。虽然准备时间。"
+                default: text = "这次活动主要面向新用户。虽然准备时间只有两周。"
+                }
+                decoded.append(text)
+                return text
+            }
+        }
+        prepareMeetingDetector()
+        let recognizer = Recognizer(onset: onset)
+        let stream = try DictationTrackTranscriber(
+            model: LocalSpeechModel.catalog[0], recognizer: recognizer, capture: .meeting)
+        var events = [LiveSegmentEvent]()
+        var start = 0
+        // Let the system draft lag the first mic decode, catch up, then lag again.
+        for offset in [-3_200, 11_200, 19_200, 32_000, 52_800, 64_000] {
+            let end = onset + offset
+            var stereo = [Float]()
+            for i in start..<end {
+                stereo.append(audio.mic[i])
+                stereo.append(audio.system[i])
+            }
+            events += try stream.append(stereo)
+            start = end
+        }
+        events += try stream.finish()
+        // Suppression at publication is too late. Neither short echo window should reach ASR.
+        XCTAssertFalse(recognizer.decoded.contains("五虽然。"))
+        XCTAssertFalse(recognizer.decoded.contains("五虽然准备时间只有两周。"))
+        var drafts = [String]()
+        var finals = [String]()
+        for case .dictationParagraph(_, let source, let text, let final) in events {
+            XCTAssertEqual(source, .system, "onset \(onset), final \(final), text \(text)")
+            if final { finals.append(text) } else { drafts.append(text) }
+        }
+        XCTAssertTrue(drafts.contains("这次活动主要面向新用户。"))
+        XCTAssertTrue(drafts.contains("这次活动主要面向新用户。虽然准备时间。"))
+        XCTAssertEqual(finals, ["这次活动主要面向新用户。虽然准备时间只有两周。"])
+    }
+
+    func testMeetingLiveEchoPreservesLocalDrafts() {
+        let onset = 104_000
+        let (echo, system) = latePlayback(at: onset)
+        let remote = DictationTurn(source: .system, startSeconds: 0.544, endSeconds: 6.272, text: "这次活动主要面向新用户。")
+        let draft = DictationTurn(source: .microphone, startSeconds: 6.496, endSeconds: 8.384, text: "我想补充一句。")
+        let silence = [Float](repeating: 0, count: system.count)
+        var voice = silence
+        var interruption = echo
+        for i in onset..<voice.count {
+            // Different pitch and cadence, similar energy to the echo.
+            voice[i] = system[8_000 + (i - onset) * 5 / 4] * 0.2
+            if i >= 8_200 * 16 { interruption[i] += voice[i] }
+        }
+        func hidden(_ mic: [Float], _ playback: [Float], meeting: Bool = true) -> Bool {
+            var detector = DictationEcho(meeting: meeting)
+            let end = 8_400 * 16
+            // A packet can split a sample group. Only the recent playback should be needed.
+            let split = onset + 3
+            detector.append(microphone: Array(mic[..<split]), system: Array(playback[..<split]))
+            detector.discard(before: 6_496 * 16)
+            detector.append(microphone: Array(mic[split..<end]), system: Array(playback[split..<end]))
+            return detector.isPreviewPlayback(draft, system: playback == silence ? [] : [remote])
+        }
+        XCTAssertFalse(hidden(voice, silence))
+        XCTAssertFalse(hidden(voice, system))
+        XCTAssertFalse(hidden(interruption, system))
+        var stopped = system
+        for i in 6_480 * 16..<stopped.count { stopped[i] = 0 }
+        XCTAssertFalse(hidden(voice, stopped))
+        XCTAssertFalse(hidden(echo, system, meeting: false))
+        XCTAssertTrue(hidden(echo, system))
+    }
+
+    // Exercise live cancellation without initializing the native speech detector. Both
+    // tracks keep playing across packet boundaries, including after the reply ends.
+    func testMeetingIsolatesReplyPacketsDuringContinuousPlayback() throws {
+        var filter = try MeetingEchoCanceller()
+        var seed: UInt32 = 729
+        let system = (0..<8_000).map { _ -> Float in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return Float(Int32(bitPattern: seed)) / Float(Int32.max) * 0.2
+        }
+        let reply = 3_200..<6_400
+        for start in stride(from: 0, to: system.count, by: 1_600) {
+            let packet = start..<(start + 1_600)
+            let voice = packet.map { reply.contains($0) ? 0.08 * sin(Float($0) * 0.13) : 0 }
+            let mic = packet.map { i in
+                let direct = i >= 985 ? system[i - 985] * 0.36 : 0
+                let reflection = i >= 1_153 ? system[i - 1_153] * 0.18 : 0
+                return voice[i - start] + direct - reflection
+            }
+            let blocks = filter.append(microphone: mic, system: Array(system[packet]))
+            XCTAssertEqual(blocks.count, 1)
+            let output = try XCTUnwrap(blocks.first?.mic)
+            XCTAssertEqual(output.count, voice.count)
+            let error = zip(output, voice).map { $0 - $1 }
+            XCTAssertLessThan(error.reduce(0) { $0 + $1 * $1 } / Float(voice.count), 1e-5, "Packet at \(start)")
+        }
+    }
+
+    func testMeetingIsolatesLiveReplyInsideContinuousRoomEcho() throws {
+        final class Recognizer: LocalRecognizer {
+            let maxChunkSamples = 16_000 * 20
+            func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel) throws -> String {
+                "Speech."
+            }
+        }
+        let stream = try DictationTrackTranscriber(
+            model: LocalSpeechModel.catalog[0], recognizer: Recognizer(), capture: .meeting)
+        let voice = voicedSyllables().map { Float($0) / 32_768 }
+        let reply = 48_000..<(48_000 + voice.count)
+        let system = (0..<112_000).map { voice[($0 * 7 / 6) % voice.count] }
+        var stereo = [Float]()
+        let paths: [(Int, Float)] = [(985, 0.36), (1_153, -0.18), (1_615, 0.12), (2_543, 0.07), (3_809, -0.06)]
+        for i in system.indices {
+            var room: Float = 0
+            for (delay, gain) in paths where i > delay {
+                room += gain * (0.7 * system[i - delay] + 0.3 * system[i - delay - 1])
+            }
+            let echo = tanh(room * 6) * (0.13 + 0.035 * cos(Float(i) / 4_500))
+            let mic = echo + (reply.contains(i) ? voice[i - reply.lowerBound] : 0)
+            stereo.append(mic)
+            stereo.append(system[i])
+        }
+        var live = false
+        var final = [Range<Int>]()
+        func check(_ events: [LiveSegmentEvent], at time: Int) {
+            for case .dictationParagraph(let range, .microphone, _, let settled) in events {
+                XCTAssertGreaterThanOrEqual(range.lowerBound, reply.lowerBound - 1_600)
+                XCTAssertLessThanOrEqual(range.upperBound, reply.upperBound + 2_400)
+                if settled { final.append(range) }
+                if !settled && time < reply.upperBound { live = true }
+            }
+        }
+        for i in stride(from: 0, to: stereo.count, by: 3_200) {
+            check(try stream.append(Array(stereo[i..<(i + 3_200)])), at: i / 2 + 1_600)
+        }
+        check(try stream.finish(), at: system.count)
+        XCTAssertTrue(live)
+        XCTAssertEqual(final.count, 1)
+        XCTAssertGreaterThan(try XCTUnwrap(final.first).clamped(to: reply).count, voice.count * 4 / 5)
+    }
+
+    func testMeetingSeparatesEchoFromAnImmediateReplyBeforeDecoding() throws {
+        final class Recognizer: LocalRecognizer {
+            let maxChunkSamples = 16_000 * 20
+            var decoded: [[Float]] = []
+            func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel) throws -> String {
+                decoded.append(Array(samples))
+                return "Utterance \(decoded.count)"
+            }
+        }
+        prepareMeetingDetector()
+        let recognizer = Recognizer()
+        let stream = try DictationTrackTranscriber(
+            model: LocalSpeechModel.catalog[0], recognizer: recognizer, capture: .meeting)
+        let voice = voicedSyllables().map { Float($0) / 32768 }
+        let bleed = voice.map { $0 * 0.22 }
+        let reply = voice.map { -$0 }
+        let replyStart = 48_000  // 840 ms of silence after the delayed copy.
+        var stereo = [Float](repeating: 0, count: 2 * 80_000)
+        for i in voice.indices {
+            stereo[(8_000 + i) * 2 + 1] = voice[i]
+            stereo[(10_560 + i) * 2] = bleed[i]
+            stereo[(replyStart + i) * 2] = reply[i]
+        }
+        var events = [LiveSegmentEvent]()
+        for i in stride(from: 0, to: stereo.count, by: 3_206) {
+            events += try stream.append(Array(stereo[i..<min(i + 3_206, stereo.count)]))
+        }
+        events += try stream.finish()
+        // Check what an untimed recognizer actually heard, including live previews.
+        let replies = recognizer.decoded.filter { $0.contains(reply.prefix(1_600)) }
+        XCTAssertTrue(replies.contains { $0.contains(reply) })
+        XCTAssertFalse(replies.contains { $0.contains(bleed.suffix(1_600)) })
+        var sources = [DictationSource]()
+        for case .dictationParagraph(let samples, let source?, _, let final) in events {
+            if final { sources.append(source) }
+            if source == .microphone { XCTAssertGreaterThanOrEqual(samples.lowerBound, replyStart - 512) }
+        }
+        XCTAssertEqual(sources, [.system, .microphone])
+    }
+
+    func testMeetingCoalescedPacketsReplaceOnlyDraftsIncludingAnEmptyReplacement() throws {
+        func paragraph(_ text: String, final: Bool = false) -> LiveSegmentEvent {
+            .dictationParagraph(samples: 0..<1600, source: .system, text: text, isFinal: final)
+        }
+        let batches: [[LiveSegmentEvent]] = [
+            [paragraph("A", final: true), paragraph("old")],
+            [paragraph("B", final: true), paragraph("new"), paragraph("more")],
+            [], [.partial(startSample: 0, text: "")], [paragraph("last")],
+        ]
+        func push(_ count: Int, meeting: Bool = true) throws -> [String] {
+            var index = 0
+            let events = try LocalTranscriptionProvider.push(
+                Data(count: count * 32_000 * 4), channels: 2, meeting: meeting
+            ) { samples in
+                XCTAssertEqual(samples.count, 64_000)
+                defer { index += 1 }
+                return batches[index]
+            }
+            return events.map { LocalSpeechStream.token($0).text }
+        }
+        XCTAssertEqual(try push(3), ["A", "B", "new", "more"])
+        XCTAssertEqual(try push(4), ["A", "B", ""])
+        XCTAssertEqual(try push(5), ["A", "B", "last"])
+        XCTAssertEqual(try push(5, meeting: false), ["A", "old", "B", "new", "more", "", "last"])
+    }
+
+    @MainActor
+    func testMeetingStreamsSpeechThroughBothDetectorsAndDrainsTheTail() async throws {
+        final class Weights: TranscriptionWeights {
+            let requiresExclusiveSession = false
+            func makeRecognizer() throws -> any LocalRecognizer { Recognizer() }
+        }
+        final class Recognizer: LocalRecognizer {
+            let maxChunkSamples = 16_000 * 20
+            func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel) throws -> String {
+                "Short phrase."
+            }
+        }
+        prepareMeetingDetector()
+        let bytes = Data("synthetic weights".utf8)
+        let model = fixture(bytes)
+        try installSpeechFixture(model, bytes)
+        let provider = LocalTranscriptionProvider(library: library) { _, _ in Weights() }
+        let core = try CoreEngine(config: Configuration(environment: ["OPENHOOT_HOME": home.path]))
+        core.makeMeetingStream = {
+            LocalSpeechStream(model: model, useMetal: false, provider: provider, tracks: .meeting)
+        }
+        let log = CoreEventLog()
+        let owner = UUID()
+        let id = UUID()
+        core.connect(id: owner, send: log.append)
+        func send(_ command: AppMessage) { core.message(id: owner, data: Data(command.json.utf8)) }
+        send(.meetingStart(id: id))
+        let voice = voicedSyllables()
+        var stereo = [Int16](repeating: 0, count: 2 * 128_000)
+        for i in voice.indices {
+            stereo[(8_000 + i) * 2 + 1] = voice[i]
+            stereo[(10_560 + i) * 2] = voice[i] / 5
+            stereo[(100_000 + i) * 2] = voice[i]
+        }
+        for i in stride(from: 0, to: stereo.count, by: 3_200) {
+            send(.meetingAudio(id: id, pcm: Array(stereo[i..<(i + 3_200)]).withUnsafeBytes { Data($0) }))
+        }
+        try await until {
+            (try? log.meetingUpdates().flatMap(\.turns).contains { $0.source == .system && !$0.isFinal }) == true
+        }
+        send(.meetingStop(id: id))
+        try await until { (try? log.meetingUpdates().last?.ended) == true }
+        let events = try log.meetingUpdates()
+        XCTAssertTrue(events.allSatisfy { $0.id == id && $0.problem == nil })
+        XCTAssertEqual(events.flatMap(\.turns).filter(\.isFinal).map(\.source), [.system, .microphone])
+        XCTAssertEqual(events.filter(\.ended).count, 1)
+        await core.shutdown()
         await provider.shutdown()
     }
 

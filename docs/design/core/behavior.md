@@ -87,9 +87,15 @@ When Codex explicitly rejects a model before any output or tool activity, OpenHo
 
 The app can cancel a task or send a reply. Cancellation stops the agent process group and revokes task tools. The first nonempty transcript on a question card goes to the original task, including partial answers, questions and changes. Only built-in waiting controls and Computer Use confirmations use the intent model to select an action. If it cannot select one, the original words go to the task without authorizing a step. The standalone helper exposes neither task execution nor agent setup. [Protocol](../../contracts/app-helper.md#voice-assistant-and-agents)
 
+## Meetings
+
+The desktop saves each note locally after the last transcription update. Only a successful user stop can start automatic [title and summary generation](../../guides/usage.md#meetings). Interrupted sessions and quitting never start it. Starting another meeting cancels outstanding generation. The user can retry from a saved note.
+
+The [private request](../../contracts/app-helper.md#meetings) uses the explicit **Agent tasks** selection. It runs one text-only inference with tools disabled, outside the task ledger. A missing sign-in, unsupported CLI, oversized note or invalid response leaves the note intact. Codex must confirm an isolated ephemeral thread. Claude Code must support restricted mode. The app never switches agents to recover.
+
 ## Stored records
 
-OpenHoot leaves older hotword and meeting records untouched. The app can no longer open or delete a meeting. Deleting a task leaves the original meeting and the agent's workspace files in place.
+OpenHoot leaves legacy hotword and meeting records untouched. The Meetings window reads only its own `meeting-notes/` files. Deleting a task leaves the original meeting and the agent's workspace files in place.
 
 Dictation can combine the microphone and system audio. Completed and cancelled dictation do not create task transcript files or put the dictated words into the request journal. The app keeps its separate dictation history. Tasks created through Voice Assistant keep their source transcript for follow-ups. New transcript files use `context/captures/`. The helper keeps the existing `meetingID` key and can read earlier task transcripts under `context/meetings/` in place.
 

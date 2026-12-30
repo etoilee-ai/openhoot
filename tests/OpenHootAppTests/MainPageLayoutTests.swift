@@ -123,10 +123,12 @@ import XCTest
         models.prepareForLaunch(onboarding: false, defaults: defaults)
         let intent = IntentModels(home: home)
         intent.fetchCatalog = { _, _ in [.init(id: "default", name: "Default")] }
+        let meetings = MeetingFixture(home: home, openHub: false)
+        defer { XCTAssertTrue(meetings.sent.isEmpty) }
         let main = MainWindowView(
             model: overlay, state: state, details: CaptureDetailStore(port: 0, resolvePort: { nil }),
             inputDevices: AudioInputDevices(), hotkey: HotkeyMonitor(defaults: defaults),
-            recordActions: RecordActions(),
+            recordActions: RecordActions(), meetings: meetings.windows,
             speechModels: models,
             intentModels: intent, agents: InstalledAgents(home: home, application: { _ in nil }),
             meter: LevelMeter(), toggleCapture: {}, openDebug: {}, onboarding: OnboardingFlow(),

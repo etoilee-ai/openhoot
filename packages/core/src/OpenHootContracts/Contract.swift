@@ -8,7 +8,7 @@ import struct OpenHootConnectorContracts.RemoteConnectorCall
 package struct CoreState: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case capture, network, lagMs, error, problems, source, protocolVersion, wakeID,
-            requestHeard, supportsSystemAudioDictation
+            requestHeard, supportsSystemAudioDictation, supportsMeeting, supportsMeetingGeneration
     }
     package init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
@@ -21,6 +21,8 @@ package struct CoreState: Codable, Equatable, Sendable {
         protocolVersion = try box.decodeIfPresent(Int.self, forKey: .protocolVersion)
         wakeID = try box.decodeIfPresent(String.self, forKey: .wakeID)
         requestHeard = try box.decodeIfPresent(Bool.self, forKey: .requestHeard)
+        supportsMeeting = try box.decodeIfPresent(Bool.self, forKey: .supportsMeeting)
+        supportsMeetingGeneration = try box.decodeIfPresent(Bool.self, forKey: .supportsMeetingGeneration)
         supportsSystemAudioDictation = try box.decodeIfPresent(Bool.self, forKey: .supportsSystemAudioDictation)
     }
     package func encode(to encoder: Encoder) throws {
@@ -34,6 +36,8 @@ package struct CoreState: Codable, Equatable, Sendable {
         try box.encodeIfPresent(protocolVersion, forKey: .protocolVersion)
         try box.encodeIfPresent(wakeID, forKey: .wakeID)
         try box.encodeIfPresent(requestHeard, forKey: .requestHeard)
+        try box.encodeIfPresent(supportsMeeting, forKey: .supportsMeeting)
+        try box.encodeIfPresent(supportsMeetingGeneration, forKey: .supportsMeetingGeneration)
         try box.encodeIfPresent(supportsSystemAudioDictation, forKey: .supportsSystemAudioDictation)
     }
     package init(
@@ -70,6 +74,10 @@ package struct CoreState: Codable, Equatable, Sendable {
     package var requestHeard: Bool?
     /// The helper accepts interleaved microphone and system audio for local dictation.
     package var supportsSystemAudioDictation: Bool?
+    /// This helper accepts private, tagged meeting audio independently of dictation.
+    package var supportsMeeting: Bool?
+    /// The app-hosted helper accepts private, text-only requests for a finished note.
+    package var supportsMeetingGeneration: Bool?
 
     package enum Source: String, Codable, Sendable { case microphone, replay }
 
@@ -474,6 +482,8 @@ package enum CoreMessage: Codable, Sendable {
     /// Dictation sends its words here through the final `ended` event. A spoken task started
     /// with an id uses this event only for live drafts to its owner.
     case dictation(DictationTranscript)
+    case meeting(MeetingUpdate)
+    case meetingGenerated(MeetingGenerationResult)
     case cue(Cue, taskId: String, wakeID: String? = nil)
     case recordRemoved(id: String)
     case tasksCleared(ids: [String])
@@ -528,6 +538,12 @@ package enum CoreMessage: Codable, Sendable {
             try box.encode(id, forKey: .id)
             if !pending.isEmpty { try box.encode(pending, forKey: .pendingWakeIDs) }
             try box.encodeIfPresent(captureID, forKey: .captureID)
+        case .meeting(let value):
+            try box.encode("meeting.update", forKey: .type)
+            try box.encode(value, forKey: .meeting)
+        case .meetingGenerated(let value):
+            try box.encode("meeting.generated", forKey: .type)
+            try box.encode(value, forKey: .meeting)
         case .dictation(let value):
             try box.encode("dictation", forKey: .type)
             try box.encode(value, forKey: .dictation)
@@ -570,7 +586,7 @@ package enum CoreMessage: Codable, Sendable {
     private enum Key: String, CodingKey {
         case type, state, transcript, tasks, task, cue, taskId, ids, kind, id,
             page, executors, wakeID, owner, handoff, text, retryable, pcm,
-            succeeded, problem, dispatched, dictation, decision, option, tentative, pendingWakeIDs, captureID
+            succeeded, problem, dispatched, dictation, meeting, decision, option, tentative, pendingWakeIDs, captureID
     }
 
     package init(from decoder: Decoder) throws {
@@ -617,6 +633,10 @@ package enum CoreMessage: Codable, Sendable {
                 id: try box.decode(String.self, forKey: .id),
                 pendingWakeIDs: try box.decodeIfPresent([String].self, forKey: .pendingWakeIDs) ?? [],
                 captureID: try box.decodeIfPresent(String.self, forKey: .captureID))
+        case "meeting.update":
+            self = .meeting(try box.decode(MeetingUpdate.self, forKey: .meeting))
+        case "meeting.generated":
+            self = .meetingGenerated(try box.decode(MeetingGenerationResult.self, forKey: .meeting))
         case "dictation":
             self = .dictation(try box.decode(DictationTranscript.self, forKey: .dictation))
         case "openhoot.task.ended":
@@ -681,6 +701,11 @@ package enum AppMessage: Codable, Sendable {
     case dictationStart(
         id: String?, sensitive: Bool = false, systemAudio: Bool = false, astraReview: Bool = false,
         localRiskOnly: Bool = false, earlyReview: Bool = false)
+    case meetingStart(id: UUID)
+    case meetingAudio(id: UUID, pcm: Data)
+    case meetingStop(id: UUID)
+    case meetingGenerate(MeetingGenerationRequest)
+    case meetingCancel(id: UUID)
     case captureStop
     /// A stop scoped to one microphone dictation. The optional spellings stay in memory.
     case dictationStop(id: String, vocabulary: [String], savedVocabulary: [String] = [])
@@ -771,6 +796,14 @@ package enum AppMessage: Codable, Sendable {
                 revision: try box.decode(Int.self, forKey: .revision),
                 retry: try box.decodeIfPresent(Bool.self, forKey: .retry) ?? false,
                 requestID: try box.decodeIfPresent(UUID.self, forKey: .requestID) ?? UUID())
+        case "meeting.start": self = .meetingStart(id: try box.decode(UUID.self, forKey: .id))
+        case "meeting.audio":
+            self = .meetingAudio(
+                id: try box.decode(UUID.self, forKey: .id), pcm: try box.decode(Data.self, forKey: .pcm))
+        case "meeting.stop": self = .meetingStop(id: try box.decode(UUID.self, forKey: .id))
+        case "meeting.generate":
+            self = .meetingGenerate(try box.decode(MeetingGenerationRequest.self, forKey: .request))
+        case "meeting.cancel": self = .meetingCancel(id: try box.decode(UUID.self, forKey: .id))
         case "review.speech.start":
             self = .reviewSpeechStart(
                 id: try box.decode(UUID.self, forKey: .id),
@@ -943,6 +976,22 @@ package enum AppMessage: Codable, Sendable {
             try box.encode("capture.stop", forKey: .type)
             try box.encode(wakeID, forKey: .wakeID)
             try box.encode(true, forKey: .discard)
+        case .meetingStart(let id):
+            try box.encode("meeting.start", forKey: .type)
+            try box.encode(id, forKey: .id)
+        case .meetingAudio(let id, let pcm):
+            try box.encode("meeting.audio", forKey: .type)
+            try box.encode(id, forKey: .id)
+            try box.encode(pcm, forKey: .pcm)
+        case .meetingStop(let id):
+            try box.encode("meeting.stop", forKey: .type)
+            try box.encode(id, forKey: .id)
+        case .meetingGenerate(let request):
+            try box.encode("meeting.generate", forKey: .type)
+            try box.encode(request, forKey: .request)
+        case .meetingCancel(let id):
+            try box.encode("meeting.cancel", forKey: .type)
+            try box.encode(id, forKey: .id)
         case .reviewSpeechStart(let id, let capturing, let card):
             try box.encode("review.speech.start", forKey: .type)
             try box.encode(id, forKey: .id)

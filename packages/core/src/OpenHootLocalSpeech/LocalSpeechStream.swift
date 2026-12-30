@@ -92,11 +92,11 @@ final class LocalSpeechStream: TranscriptionStream {
     private var dictationVocabulary: (context: [String], saved: [String]) = ([], [])
 
     var acceptsLocalSavedVocabulary: Bool {
-        useMetal && dictationSpeed != nil && !systemAudio && model.supportsSavedVocabulary
+        useMetal && tracks != nil && !systemAudio && model.supportsSavedVocabulary
     }
 
     func setDictationVocabulary(_ terms: [String], savedVocabulary: [String]) {
-        guard !closed, useMetal, dictationSpeed != nil, !systemAudio else { return }
+        guard !closed, useMetal, tracks != nil, !systemAudio else { return }
         dictationVocabulary = (terms, savedVocabulary)
     }
 
@@ -117,8 +117,8 @@ final class LocalSpeechStream: TranscriptionStream {
 
     private var model: LocalSpeechModel
     private let fallback: LocalTranscriptionProvider.Fallback?
-    private let dictationSpeed: LiveTextSpeed?
-    private let systemAudio: Bool
+    private let tracks: TrackCapture?
+    private var systemAudio: Bool { tracks?.systemAudio == true }
     private let useMetal: Bool
     private let provider: LocalTranscriptionProvider
     private let packets = AsyncStream<Data>.makeStream()
@@ -131,12 +131,11 @@ final class LocalSpeechStream: TranscriptionStream {
 
     init(
         model: LocalSpeechModel, useMetal: Bool, provider: LocalTranscriptionProvider,
-        dictationSpeed: LiveTextSpeed? = nil, systemAudio: Bool = false,
+        tracks: TrackCapture? = nil,
         fallback: LocalTranscriptionProvider.Fallback? = nil
     ) {
         self.fallback = fallback
-        self.dictationSpeed = dictationSpeed
-        self.systemAudio = systemAudio
+        self.tracks = tracks
         self.model = model
         self.useMetal = useMetal
         self.provider = provider
@@ -154,9 +153,9 @@ final class LocalSpeechStream: TranscriptionStream {
             var session: UUID?
             do {
                 let id: UUID
-                if let dictationSpeed {
-                    (id, model) = try await provider.startDictation(
-                        model: model, useMetal: useMetal, speed: dictationSpeed, systemAudio: systemAudio,
+                if let tracks {
+                    (id, model) = try await provider.startTracks(
+                        model: model, useMetal: useMetal, capture: tracks,
                         fallback: fallback, scoreWords: scoreWords, earlyReview: onReviewPrefix != nil)
                 } else {
                     id = try await provider.start(model: model, useMetal: useMetal, minimumPauseMS: minimumPauseMS)
@@ -242,7 +241,7 @@ final class LocalSpeechStream: TranscriptionStream {
         guard !events.isEmpty else { return }
         let tokens = events.map(Self.token)
         if tokens.contains(where: { $0.isFinal && !$0.isEndpoint && !$0.text.isEmpty }) { hasConfirmedText = true }
-        guard dictationSpeed != nil else {
+        guard tracks != nil else {
             for token in tokens { onTokens([token]) }
             return
         }

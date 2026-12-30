@@ -47,6 +47,10 @@ package final class CoreEngine {
     package var makeReplyTranscription: (() throws -> ReviewSpeechSession.OpenTranscription?)?
     /// Classifies explicit approvals and built-in waiting controls when a model is available.
     package var openReplyJudge: (() throws -> SpokenReplyJudge)?
+    package var makeMeetingStream: (@MainActor () throws -> any TranscriptionStream)?
+    package var generateMeeting: (@MainActor (MeetingGenerationRequest) async throws -> MeetingGenerationResult)?
+    var meeting: MeetingSession?
+    var meetingGenerations: [UUID: MeetingGeneration] = [:]
     var speechReview: ReviewSpeechSession?
     package let ledger = TaskLedger()
     let clients = CoreSubscriptions()
@@ -183,7 +187,9 @@ package final class CoreEngine {
             self.wakeups.changed()
         }
         executorSetup?.onChange = { [weak self] report in
-            self?.broadcast(.executors(WireMapping.executors(report)))
+            let snapshot = WireMapping.executors(report)
+            self?.cancelMeetingGenerations(except: snapshot.meetingAgent)
+            self?.broadcast(.executors(snapshot))
         }
     }
 
@@ -204,6 +210,8 @@ package final class CoreEngine {
             wakeID: active?.detection.wakeID)
         value.problems = problems
         if active?.detection.requestHeard == true { value.requestHeard = true }
+        if makeMeetingStream != nil { value.supportsMeeting = true }
+        if generateMeeting != nil && openHootTasksEnabled { value.supportsMeetingGeneration = true }
         if dictationFactory != nil { value.supportsSystemAudioDictation = true }
         return value
     }
@@ -254,7 +262,12 @@ package final class CoreEngine {
     }
 
     package func disconnect(id: UUID) {
+        cancelMeetingGenerations(owner: id)
         if speechReview?.owner == id { stopSpeechReview() }
+        if let meeting, meeting.owner == id {
+            self.meeting = nil
+            meeting.stream.close()
+        }
         clients.disconnect(id)
         if pendingStart?.client == id { pendingStart = nil }
         if let run = active, run.capturing, run.owner == id { stopCapture(reason: "disconnect") }
@@ -264,6 +277,7 @@ package final class CoreEngine {
         guard !closing else { return }
         stopSpeechReview()
         closing = true
+        cancelMeetingGenerations()
         executions.beginShutdown()
         pendingStart = nil
         let runs = self.runs
@@ -284,6 +298,10 @@ package final class CoreEngine {
             await run.stream?.shutdown()
         }
         for run in runs { run.stream = nil }
+        if let meeting {
+            self.meeting = nil
+            await meeting.stream.shutdown()
+        }
         await shutdownModels()
         await executorSetup?.shutdown()
         await executions.shutdown()

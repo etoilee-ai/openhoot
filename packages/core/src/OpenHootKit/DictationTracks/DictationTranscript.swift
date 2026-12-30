@@ -16,8 +16,14 @@ struct DictationTurn: Sendable {
         return ((endSeconds * rate).rounded() + Double(Self.maximumGapSamples)) / rate
     }
 
-    fileprivate mutating func extend(with piece: Self) -> Bool {
+    fileprivate mutating func extend(with piece: Self, meeting: Bool) -> Bool {
         guard source == piece.source, piece.startSeconds <= joinThrough else { return false }
+        // Keep a monologue from holding back the whole meeting as one editable draft.
+        if meeting, endSeconds - startSeconds >= 20,
+            (text.endsDictationSentence && piece.startSeconds - endSeconds >= 0.6) || endSeconds - startSeconds >= 30
+        {
+            return false
+        }
         if piece.text.first?.isPunctuation != true {
             text += AudioStreamTranscriber.separator(after: text, before: piece.text)
         }
@@ -30,9 +36,12 @@ struct DictationTurn: Sendable {
 /// Consumes echo-filtered pieces in chronological order. Only returned turns may enter the polish queue.
 struct DictationTurnAssembler {
     private var open: DictationTurn?
+    private let meeting: Bool
     private var reviewedParagraphs = ""
     private var reviewEnd = 0
     private var pendingPrefix: (text: String, endSample: Int)?
+
+    init(meeting: Bool = false) { self.meeting = meeting }
 
     /// Multiple decoder windows can settle in a single push. Only the newest prefix is needed.
     mutating func takeReviewPrefix() -> (text: String, endSample: Int)? {
@@ -47,7 +56,7 @@ struct DictationTurnAssembler {
     {
         var settled: [DictationTurn] = []
         for piece in pieces {
-            if open?.extend(with: piece) != true {
+            if open?.extend(with: piece, meeting: meeting) != true {
                 if let open { settled.append(open) }
                 open = piece
             }

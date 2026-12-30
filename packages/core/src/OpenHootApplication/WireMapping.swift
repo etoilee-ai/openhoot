@@ -168,7 +168,7 @@ enum WireMapping {
                     proxy: $0.proxy?.legacyText, problemCode: $0.problem?.problem,
                     activityCode: $0.activity?.problem, proxyCode: $0.proxy, taskModel: $0.taskModel)
             }, storageError: report.storageError?.text,
-            storageProblem: report.storageError?.problem)
+            storageProblem: report.storageError?.problem, hasExplicitPreference: report.hasExplicitPreference)
     }
 
     static func executor(_ id: ExecutorsSnapshot.ID) -> ExecutorID { .init(rawValue: id.rawValue)! }
