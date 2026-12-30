@@ -41,7 +41,7 @@ Signing back in from Home preserves separate agents for intent detection and exe
 
 If the helper is already recording when setup ends, Home shows the latest capture state. **Stop** ends that recording without opening another microphone. Only the connection that started the recording can supply its audio.
 
-After **Stop**, Home holds the recording's length and says **Thinking** until the result arrives. The sphere stops following the microphone. Home, the menu and the shortcut can start another Voice Assistant request meanwhile. A pending dictation still waits for its text. Each new recording has its own **Stop** action.
+After **Stop**, Home says **Thinking** until the result arrives, with a light passing over the word. The recording's length moves out of the title and reads **Recorded 0:45**. Before any words arrive, the sphere spreads back into the field and the same light crosses it. Beside a transcript, the small sphere fades out. With Reduce Motion nothing moves. Home, the menu and the shortcut can start another Voice Assistant request meanwhile. A pending dictation still waits for its text. Each new recording has its own **Stop** action.
 
 ## Review the screens
 

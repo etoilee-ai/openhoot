@@ -209,6 +209,8 @@ extension AppController {
         dictationAttempt = nil
         if !review && !privateReview { cancelAstraReview() }
         let ownDraftPID = reviewDraftPID
+        // The paste goes to the app in front now.
+        let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         Task { [weak self] in
             let (outcome, editor) = await TextInsertion.insert(
                 text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
@@ -222,17 +224,19 @@ extension AppController {
                 }
             }
             self?.dictationTyped(
-                text, outcome, spoken: spoken, id: id, sensitive: sensitive, editor: editor, final: value)
+                text, outcome, spoken: spoken, app: app, id: id, sensitive: sensitive, editor: editor, final: value)
         }
     }
 
     private func dictationTyped(
-        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, id: String, sensitive: Bool,
+        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, app: String?, id: String,
+        sensitive: Bool,
         editor: DictationEditor?, final: DictationTranscript
     ) {
         if privateDictationID == id { privateDictationID = nil }
         if outcome.countsAsDelivery, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
+            openHootInsights.record(text, spoken: spoken, app: outcome == .copied ? nil : app)
         }
         // Private dictations stay out of OpenHoot History.
         if !outcome.concealed, !sensitive { openHootInputHistory.record(text, id: id) }
@@ -300,6 +304,28 @@ extension AppController {
                 guard !privateDelivery else { return }
                 self?.openHootInputHistory.revise(id: id, from: previous, to: revised)
             })
+    }
+
+    /// The counts behind Insights, with the same care for an unreadable file as History.
+    func loadOpenHootInsights() -> OpenHootInsights {
+        let file = OpenHootInputHistoryFile(home: openHootHome, name: "insights")
+        var days: [String: OpenHootInsights.Day]?
+        var writable = true
+        do {
+            if let data = try file.read() { days = try OpenHootInsights.decode(data) }
+        } catch {
+            do { try file.setAside() } catch { writable = false }
+        }
+        var told = false
+        let save: (Data) -> Void = { [weak self] data in
+            if writable, (try? file.write(data)) != nil { return }
+            guard !told else { return }
+            told = true
+            self?.model.inform(
+                AppText("统计没能保存到这台 Mac", "Couldn't save Insights on this Mac"))
+        }
+        return days.map { OpenHootInsights(days: $0, save: save) }
+            ?? OpenHootInsights(history: openHootInputHistory.items, save: save)
     }
 
     /// An unreadable file is set aside rather than overwritten; one that can't be set aside is

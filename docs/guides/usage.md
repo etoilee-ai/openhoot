@@ -86,6 +86,12 @@ Some apps draw their own text boxes and can receive a paste even when macOS cann
 
 Home keeps your cumulative word count and estimated time saved on this Mac.
 
+### Insights
+
+**Insights** shows your speaking pace, dictations, speaking time and estimated time saved over the last 7 or 30 days. Below, each column is a day and darker squares mark times when you said more. **Where your words went** shows the share of words each app received in the last 30 days. With more than five apps, it shows the top four and combines the rest.
+
+Insights counts dictations only, not Voice Assistant requests or private dictation. The numbers stay on this Mac. On first use, it counts the dictations still in **History**. Their speaking time and app were not recorded, so they only add to the dictation count and the daily squares.
+
 ### Optional usage sharing
 
 Preview and stable releases preselect **Share usage to help improve OpenHoot** on the last step of first-time setup. Clear the checkbox to keep sharing off. Sharing stays off until you finish setup or choose **Set up later**. You can change your choice in **Settings → General → Help improve OpenHoot**. Updates preserve your setting. Usage sharing and [proofreading](#proofreading) have separate settings. OpenHoot Dev does not offer usage sharing.
@@ -207,6 +213,7 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 | Path | Contents |
 | --- | --- |
 | `openhoot-input/history.json` | Recent dictation text, subject to a 30-day retention period. |
+| `openhoot-input/insights.json` | Daily dictation counts for Insights: words, speaking time, hours and app identifiers. It contains no text. App identifiers are removed after 30 days. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |
 | `context/captures/` | Voice Assistant source transcripts for follow-ups. Earlier versions may also have left dictation files here. |
 | `tasks/` | Task workspaces and results, including older versions. |

@@ -10,7 +10,7 @@ import OpenHootInterface
 @Observable
 package final class OpenHootInputTally {
     /// Typing speed the saved time is estimated against: words, or Chinese characters, a minute.
-    package static let typingPerMinute = 40.0
+    package nonisolated static let typingPerMinute = 40.0
 
     package private(set) var words: Int
     package private(set) var seconds: Double
