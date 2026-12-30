@@ -117,6 +117,7 @@ package enum DictationContextReader {
         case cancelled, inactive, secureInput, focusUnverified, windowChanged, geometryChanged, axUnavailable,
             unsafeRegion
         case partial, noLines, captureFailed, recognitionFailed, permissionDenied
+        case systemAlert, windowUnavailable
 
         var canRetry: Bool { self == .geometryChanged || self == .axUnavailable }
     }
@@ -179,10 +180,35 @@ package enum DictationContextReader {
             recognize: { try await recognize($0) })
     }
 
+    /// A system dialog can take keyboard focus during local OCR. It is never a capture target.
+    /// A different application, even one with a similar name, ends the read.
+    static func windowActivityFailure(
+        pid: pid_t, frontPID: pid_t?, bundleID: @autoclosure () -> String?, executable: @autoclosure () -> String?
+    ) -> Failure? {
+        if frontPID == pid { return nil }
+        if bundleID() == "com.apple.UserNotificationCenter",
+            executable()
+                == "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter"
+        {
+            return .systemAlert
+        }
+        return .inactive
+    }
+
+    @MainActor private static func windowActivityFailure(_ pid: pid_t) -> Failure? {
+        guard !Task.isCancelled else { return .cancelled }
+        guard !IsSecureEventInputEnabled() else { return .secureInput }
+        guard AXIsProcessTrusted() else { return .permissionDenied }
+        guard pid > 0, pid != getpid() else { return .inactive }
+        let front = NSWorkspace.shared.frontmostApplication
+        return windowActivityFailure(
+            pid: pid, frontPID: front?.processIdentifier, bundleID: front?.bundleIdentifier,
+            executable: front?.executableURL?.path)
+    }
+
     @MainActor private static func probeWindow(_ origin: CaptureOrigin, unknownFocus: Bool) async -> Probe {
-        guard !Task.isCancelled else { return .rejected(.cancelled) }
-        guard !IsSecureEventInputEnabled() else { return .rejected(.secureInput) }
-        guard let pid = origin.pid, active(pid) else { return .rejected(.inactive) }
+        guard let pid = origin.pid else { return .rejected(.inactive) }
+        if let failure = windowActivityFailure(pid) { return .rejected(failure) }
         let field = await origin.field.value
         guard field.pid == pid else { return .rejected(.focusUnverified) }
         if unknownFocus {
@@ -195,8 +221,9 @@ package enum DictationContextReader {
             }
         }
         guard AppPreferences.mayReadFrontWindow(), WindowPictures.allowed else { return .rejected(.permissionDenied) }
-        guard active(pid), let layout = currentWindow(for: pid, unknownFocus: unknownFocus) else {
-            return .rejected(.inactive)
+        if let failure = windowActivityFailure(pid) { return .rejected(failure) }
+        guard let layout = currentWindow(for: pid, unknownFocus: unknownFocus) else {
+            return .rejected(.windowUnavailable)
         }
         return .found(layout)
     }
@@ -207,14 +234,30 @@ package enum DictationContextReader {
         origin: CaptureOrigin, original: Layout, frame: WindowFrame?, trace: ContextTrace?,
         measure: () async -> Probe, retry: () async throws -> Void, capture: (Target) async throws -> [String]?
     ) async -> Result<Snapshot, Failure> {
+        var recoveringAlert = false
         for attempt in 1...2 {
             var stage = "before"
             do {
                 if attempt > 1 { try await retry() }
                 guard !Task.isCancelled, frame?.sealed != true else { throw Failure.cancelled }
                 trace?.entry.windowAttempts = attempt
+                var probe = await measure()
+                // Only the OS alert may delay a retry (at most 20 × 120 ms during speech).
+                // These probes check ownership only until the original app is frontmost again.
+                if recoveringAlert {
+                    stage = "resume"
+                    for _ in 1..<20 {
+                        // AX and the window list can lag the foreground transition by one tick.
+                        guard case .rejected(let reason) = probe,
+                            reason == .systemAlert || reason == .windowUnavailable || reason == .axUnavailable
+                        else { break }
+                        try await retry()
+                        guard !Task.isCancelled, frame?.sealed != true else { throw Failure.cancelled }
+                        probe = await measure()
+                    }
+                }
                 let layout: Layout
-                switch await measure() {
+                switch probe {
                 case .found(let current): layout = current
                 case .rejected(let failure): throw failure
                 }
@@ -243,8 +286,9 @@ package enum DictationContextReader {
                 InputDiagnostics.record("context", "windowAttempt=\(attempt) failed=\(reason)")
                 guard attempt == 1, !Task.isCancelled, frame?.sealed != true,
                     failure.canRetry || failure == .noLines || failure == .captureFailed
-                        || failure == .recognitionFailed
+                        || failure == .recognitionFailed || failure == .systemAlert || failure == .windowUnavailable
                 else { return .failure(failure) }
+                recoveringAlert = failure == .systemAlert
                 frame?.captured = false
             }
         }
