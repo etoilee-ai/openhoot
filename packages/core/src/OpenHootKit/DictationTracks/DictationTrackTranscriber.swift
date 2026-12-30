@@ -49,7 +49,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     private var samplesReceived = 0
     private var tracks: [Track]
     private var pending: [DictationTurn] = []
-    private let meeting: Bool
+    private var canceller: MeetingEchoCanceller?
     private var assembler: DictationTurnAssembler
     private var recentSystem: [DictationTurn] = []
     private var echo: DictationEcho
@@ -67,7 +67,8 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
         self.detector = detector
         let systemAudio = capture.systemAudio
         let speed = capture.speed
-        meeting = capture == .meeting
+        let meeting = capture == .meeting
+        if meeting { canceller = try MeetingEchoCanceller() }
         assembler = DictationTurnAssembler(meeting: meeting)
         echo = DictationEcho(meeting: meeting)
         let sources: [DictationSource] = systemAudio ? [.microphone, .system] : [.microphone]
@@ -101,6 +102,8 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
                 microphone.append(samples[offset])
                 system.append(samples[offset + 1])
             }
+            // Preserve raw acoustic evidence for the turn-level checks, even when a
+            // partial cancellation changes the mic envelope seen by the detector.
             echo.append(microphone: microphone, system: system)
             channels = [microphone, system]
         } else {
@@ -129,16 +132,27 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     }
 
     private func windows(_ channels: [[Float]], finishing: Bool) throws -> [[DictationChunk]] {
-        if meeting {
-            let probabilities = try tracks.indices.map { i in
-                let input = tracks[i].chunks.meetingInput(channels[i])
-                return try tracks[i].activity!.append(input, through: samplesReceived, finishing: finishing)
+        if channelCount == 2,
+            var blocks = canceller?.append(
+                microphone: channels[0], system: channels[1], finishing: finishing)
+        {
+            // Advance gain and both detectors in lockstep even for coalesced packets.
+            // The detector itself may still have a tail after a whole number of blocks.
+            if finishing && blocks.isEmpty { blocks.append(([], [])) }
+            var chunks = Array(repeating: [DictationChunk](), count: channelCount)
+            for block in blocks {
+                let channels = [block.mic, block.system]
+                let probabilities = try tracks.indices.map { i in
+                    let input = tracks[i].chunks.meetingInput(channels[i])
+                    return try tracks[i].activity!.append(input, through: samplesReceived, finishing: finishing)
+                }
+                for i in tracks.indices {
+                    chunks[i] += tracks[i].chunks.appendMeeting(
+                        channels[i], probabilities: probabilities[i], otherTrack: probabilities[1 - i],
+                        finishing: finishing)
+                }
             }
-            return tracks.indices.map { i in
-                tracks[i].chunks.appendMeeting(
-                    channels[i], probabilities: probabilities[i], otherTrack: probabilities[1 - i], finishing: finishing
-                )
-            }
+            return chunks
         }
         return try tracks.indices.map { i in
             let windows = tracks[i].chunks.append(channels[i], finishing: finishing)

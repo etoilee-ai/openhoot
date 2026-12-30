@@ -864,9 +864,10 @@ final class LocalTranscriptionTests: XCTestCase {
             events += try stream.append(stereo)
             start = end
         }
-        XCTAssertTrue(recognizer.decoded.contains("五虽然。"))
-        XCTAssertTrue(recognizer.decoded.contains("五虽然准备时间只有两周。"))
         events += try stream.finish()
+        // Suppression at publication is too late. Neither short echo window should reach ASR.
+        XCTAssertFalse(recognizer.decoded.contains("五虽然。"))
+        XCTAssertFalse(recognizer.decoded.contains("五虽然准备时间只有两周。"))
         var drafts = [String]()
         var finals = [String]()
         for case .dictationParagraph(_, let source, let text, let final) in events {
@@ -909,6 +910,49 @@ final class LocalTranscriptionTests: XCTestCase {
         XCTAssertFalse(hidden(voice, stopped))
         XCTAssertFalse(hidden(echo, system, meeting: false))
         XCTAssertTrue(hidden(echo, system))
+    }
+
+    func testMeetingIsolatesLiveReplyInsideContinuousRoomEcho() throws {
+        final class Recognizer: LocalRecognizer {
+            let maxChunkSamples = 16_000 * 20
+            func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel) throws -> String {
+                "Speech."
+            }
+        }
+        let stream = try DictationTrackTranscriber(
+            model: LocalSpeechModel.catalog[0], recognizer: Recognizer(), capture: .meeting)
+        let voice = voicedSyllables().map { Float($0) / 32_768 }
+        let reply = 48_000..<(48_000 + voice.count)
+        let system = (0..<112_000).map { voice[($0 * 7 / 6) % voice.count] }
+        var stereo = [Float]()
+        let paths: [(Int, Float)] = [(985, 0.36), (1_153, -0.18), (1_615, 0.12), (2_543, 0.07), (3_809, -0.06)]
+        for i in system.indices {
+            var room: Float = 0
+            for (delay, gain) in paths where i > delay {
+                room += gain * (0.7 * system[i - delay] + 0.3 * system[i - delay - 1])
+            }
+            let echo = tanh(room * 6) * (0.13 + 0.035 * cos(Float(i) / 4_500))
+            let mic = echo + (reply.contains(i) ? voice[i - reply.lowerBound] : 0)
+            stereo.append(mic)
+            stereo.append(system[i])
+        }
+        var live = false
+        var final = [Range<Int>]()
+        func check(_ events: [LiveSegmentEvent], at time: Int) {
+            for case .dictationParagraph(let range, .microphone, _, let settled) in events {
+                XCTAssertGreaterThanOrEqual(range.lowerBound, reply.lowerBound - 1_600)
+                XCTAssertLessThanOrEqual(range.upperBound, reply.upperBound + 2_400)
+                if settled { final.append(range) }
+                if !settled && time < reply.upperBound { live = true }
+            }
+        }
+        for i in stride(from: 0, to: stereo.count, by: 3_200) {
+            check(try stream.append(Array(stereo[i..<(i + 3_200)])), at: i / 2 + 1_600)
+        }
+        check(try stream.finish(), at: system.count)
+        XCTAssertTrue(live)
+        XCTAssertEqual(final.count, 1)
+        XCTAssertGreaterThan(try XCTUnwrap(final.first).clamped(to: reply).count, voice.count * 4 / 5)
     }
 
     func testMeetingSeparatesEchoFromAnImmediateReplyBeforeDecoding() throws {
