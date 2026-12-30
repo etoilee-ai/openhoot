@@ -827,6 +827,16 @@ final class LocalTranscriptionTests: XCTestCase {
         try checkMeetingLiveEchoEvents(audio, onset: onset)
     }
 
+    // The first native detector registers backends once per process, even for CPU-only
+    // Silero. Avoid compiling Metal shaders on a fresh CI runner. Local replay needs Metal.
+    private func prepareMeetingDetector() {
+        guard ProcessInfo.processInfo.environment["OPENHOOT_TEST_SCOPE"] == "ci",
+            getenv("TRANSCRIBE_BACKENDS") == nil
+        else { return }
+        setenv("TRANSCRIBE_BACKENDS", "cpu", 0)
+        addTeardownBlock { unsetenv("TRANSCRIBE_BACKENDS") }
+    }
+
     private func checkMeetingLiveEchoEvents(_ audio: (mic: [Float], system: [Float]), onset: Int) throws {
         final class Recognizer: LocalRecognizer {
             let maxChunkSamples = 16_000 * 20
@@ -848,6 +858,7 @@ final class LocalTranscriptionTests: XCTestCase {
                 return text
             }
         }
+        prepareMeetingDetector()
         let recognizer = Recognizer(onset: onset)
         let stream = try DictationTrackTranscriber(
             model: LocalSpeechModel.catalog[0], recognizer: recognizer, capture: .meeting)
@@ -912,6 +923,33 @@ final class LocalTranscriptionTests: XCTestCase {
         XCTAssertTrue(hidden(echo, system))
     }
 
+    // Exercise live cancellation without initializing the native speech detector. Both
+    // tracks keep playing across packet boundaries, including after the reply ends.
+    func testMeetingIsolatesReplyPacketsDuringContinuousPlayback() throws {
+        var filter = try MeetingEchoCanceller()
+        var seed: UInt32 = 729
+        let system = (0..<8_000).map { _ -> Float in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return Float(Int32(bitPattern: seed)) / Float(Int32.max) * 0.2
+        }
+        let reply = 3_200..<6_400
+        for start in stride(from: 0, to: system.count, by: 1_600) {
+            let packet = start..<(start + 1_600)
+            let voice = packet.map { reply.contains($0) ? 0.08 * sin(Float($0) * 0.13) : 0 }
+            let mic = packet.map { i in
+                let direct = i >= 985 ? system[i - 985] * 0.36 : 0
+                let reflection = i >= 1_153 ? system[i - 1_153] * 0.18 : 0
+                return voice[i - start] + direct - reflection
+            }
+            let blocks = filter.append(microphone: mic, system: Array(system[packet]))
+            XCTAssertEqual(blocks.count, 1)
+            let output = try XCTUnwrap(blocks.first?.mic)
+            XCTAssertEqual(output.count, voice.count)
+            let error = zip(output, voice).map { $0 - $1 }
+            XCTAssertLessThan(error.reduce(0) { $0 + $1 * $1 } / Float(voice.count), 1e-5, "Packet at \(start)")
+        }
+    }
+
     func testMeetingIsolatesLiveReplyInsideContinuousRoomEcho() throws {
         final class Recognizer: LocalRecognizer {
             let maxChunkSamples = 16_000 * 20
@@ -964,6 +1002,7 @@ final class LocalTranscriptionTests: XCTestCase {
                 return "Utterance \(decoded.count)"
             }
         }
+        prepareMeetingDetector()
         let recognizer = Recognizer()
         let stream = try DictationTrackTranscriber(
             model: LocalSpeechModel.catalog[0], recognizer: recognizer, capture: .meeting)
@@ -1032,6 +1071,7 @@ final class LocalTranscriptionTests: XCTestCase {
                 "Short phrase."
             }
         }
+        prepareMeetingDetector()
         let bytes = Data("synthetic weights".utf8)
         let model = fixture(bytes)
         try installSpeechFixture(model, bytes)

@@ -347,6 +347,64 @@ final class MeetingWindowTests: XCTestCase {
         run.end()
     }
 
+    func testClosingBlockedNoteAllowsANewCallToStartFresh() throws {
+        let run = try MeetingFixture(home: meetingHome())
+        run.blocked = "Unavailable"
+        run.windows.start()
+        let blocked = try XCTUnwrap(run.windows.session)
+        XCTAssertEqual(blocked.phase, .blocked)
+        blocked.thoughts = "Keep this draft"
+        try XCTUnwrap(run.windows.noteWindow).close()
+        XCTAssertEqual(run.windows.history, [blocked.note])
+        XCTAssertTrue(run.windows.canStartNewMeeting)
+
+        run.blocked = nil
+        let reminder = MeetingReminderController(
+            windows: run.windows, available: { true }, settings: { XCTFail() }, present: { _ in })
+        let now = ProcessInfo.processInfo.systemUptime
+        reminder.sample(["new-call"], at: now - 2)
+        reminder.sample(["new-call"], at: now)
+        try XCTUnwrap(reminder.panel?.action)(.start)
+        let fresh = try XCTUnwrap(run.windows.session)
+        XCTAssertNotEqual(fresh.note.id, blocked.note.id)
+        XCTAssertEqual(fresh.phase, .recording)
+        fresh.stop()
+        run.end()
+    }
+
+    func testLinkFindsANoteCreatedAfterHistoryLoaded() throws {
+        let run = try samples()
+        var expected = run.windows.history
+        var added = MeetingNote()
+        added.startedAt = try XCTUnwrap(expected.first).startedAt.addingTimeInterval(-3_600)
+        added.thoughts = "New from another window"
+        try MeetingFiles(home: run.home).save(added)
+        expected.insert(added, at: 1)
+
+        XCTAssertTrue(run.windows.openLink(MeetingLink.url(for: added.id)))
+        XCTAssertEqual(run.windows.inline?.note, added)
+        XCTAssertEqual(run.windows.history, expected)
+        XCTAssertEqual(run.hubReturns, 1)
+        XCTAssertTrue(run.sent.isEmpty)
+        XCTAssertTrue(run.requests.isEmpty)
+    }
+
+    func testClosedDetachedNoteRefreshesAfterExternalEdit() throws {
+        let run = try samples()
+        let note = try XCTUnwrap(run.windows.history.first)
+        XCTAssertTrue(run.windows.openInline(note))
+        run.windows.detach()
+        try XCTUnwrap(run.windows.noteWindow).close()
+        var changed = note
+        changed.title = "Updated elsewhere"
+        try MeetingFiles(home: run.home).save(changed, replacing: note)
+
+        XCTAssertTrue(run.windows.openInline(note))
+        XCTAssertEqual(run.windows.inline?.note, changed)
+        XCTAssertFalse(run.windows.readError)
+        XCTAssertTrue(run.sent.isEmpty)
+    }
+
     func testLinkNeverOpensANowMissingOrCorruptFile() throws {
         let run = try samples()
         let note = try XCTUnwrap(run.windows.history.first)
@@ -1049,6 +1107,9 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(run.starts, 0)
         let original = try Data(contentsOf: backup.appending(path: "\(first.id).json"))
         XCTAssertEqual(try JSONDecoder().decode(MeetingNote.self, from: original), first)
+        try XCTUnwrap(run.windows.noteWindow).close()
+        XCTAssertTrue(run.windows.editor === editor)
+        XCTAssertEqual(editor.title, "Unsaved change")
     }
 
     func testPastNoteUsesSameWindowWhileLiveRecordingStaysOnPill() throws {

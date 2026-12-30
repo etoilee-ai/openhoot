@@ -92,31 +92,41 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     }
 
     // A closed note can be refreshed. Never rebase an editor or a pending summary on another writer's changes.
-    private func refreshSavedNote(_ id: UUID) -> Bool {
-        guard let index = history.firstIndex(where: { $0.id == id }),
-            let current = try? files.load(MeetingNote.self, id: id)
-        else {
+    private func refreshSavedNote(_ id: UUID) -> MeetingNote? {
+        guard !summaries.deleted.contains(id), let current = try? files.load(MeetingNote.self, id: id) else {
             actionFailed = true
-            return false
+            return nil
         }
-        if current != history[index] {
+        let index = history.firstIndex { $0.id == id }
+        let cached = index.map { history[$0] }
+        if cached != current {
             guard openSession(id) == nil else {
                 actionFailed = true
-                return false
+                return nil
             }
-            history[index] = current
+            if let index {
+                history[index] = current
+            } else {
+                // A link can name a note created after the library was loaded.
+                let position = history.firstIndex { $0.startedAt < current.startedAt } ?? history.endIndex
+                history.insert(current, at: position)
+            }
         }
         actionFailed = false
-        return true
+        return current
     }
 
     // One session moves between the main page and Note. A different live Note can stay open.
     @discardableResult
     func openInline(_ note: MeetingNote) -> Bool {
-        guard refreshSavedNote(note.id) else { return false }
-        if inline?.note.id == note.id { return true }
+        openInline(id: note.id)
+    }
+
+    private func openInline(id: UUID) -> Bool {
+        guard let note = refreshSavedNote(id) else { return false }
+        if inline?.noteID == id { return true }
         // Retry must stay with the independent recording window, which receives audio callbacks.
-        if let open = openSession(note.id), open.phase != .ended {
+        if let open = openSession(id), open.phase != .ended {
             if open.phase == .blocked { review(note) }
             return false
         }
@@ -133,9 +143,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     package func openLink(_ url: URL) -> Bool {
         guard let id = MeetingLink.noteID(from: url) else { return false }
         load()
-        guard let note = history.first(where: { $0.id == id }),
-            (openSession(id)?.phase ?? .ended) == .ended, openInline(note)
-        else { return false }
+        guard (openSession(id)?.phase ?? .ended) == .ended, openInline(id: id) else { return false }
         showHub()
         return true
     }
@@ -150,7 +158,7 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
 
     func review(_ note: MeetingNote) {
         guard !summaries.deleted.contains(note.id) else { return }
-        if history.contains(where: { $0.id == note.id }), !refreshSavedNote(note.id) { return }
+        if history.contains(where: { $0.id == note.id }), refreshSavedNote(note.id) == nil { return }
         if note.id == editor?.note.id {
             showEditor()
         } else if note.id == session?.note.id {
@@ -451,8 +459,11 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     package func windowDidMiniaturize(_ notification: Notification) { showPill() }
 
     package func windowWillClose(_ notification: Notification) {
-        editor?.flush()
-        showPill()
+        if let editor, editor.flush(), !editor.isLive {
+            releaseEditor()
+        } else {
+            showPill()
+        }
     }
 
     private func hidePill() {
