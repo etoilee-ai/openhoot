@@ -303,14 +303,18 @@ final class DictionaryViewTests: XCTestCase {
             rootView: main.frame(width: size.width, height: size.height)
                 .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true)
                 .environment(\.forceReduceMotion, true))
+        host.sizingOptions = []
         let window = NSWindow(
             contentRect: .init(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
         host.appearance = NSAppearance(named: .aqua)
-        try await waitForLayout(in: host, timeout: .milliseconds(150)) {
-            accessibilityNode("dictionary.add", in: host) != nil
-                && (history.items.isEmpty || model.usage.counts.values.contains(1))
+        // The first layout can load the entire window before the usage task
+        // gets a turn. Wait for the count before traversing the accessibility tree.
+        host.layoutSubtreeIfNeeded()
+        try await waitForLayout(in: host) {
+            (history.items.isEmpty || model.usage.counts.values.contains(1))
+                && accessibilityNode("dictionary.add", in: host) != nil
         }
         let actualCounts = model.usage.counts
         let displayed = model.rows(counts: actualCounts).map { actualCounts[$0.id, default: 0] }
