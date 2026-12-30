@@ -44,8 +44,9 @@ struct HomeOverview: View {
                 )
             }
             HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
-                .padding(.top, shownSetup == nil ? 12 : 40).padding(.bottom, 20)
-            HStack(alignment: .top, spacing: tight ? 12 : 16) {
+                .padding(.top, shownSetup == nil ? MainTheme.rowInset : MainTheme.pageBottom)
+                .padding(.bottom, tight ? MainTheme.rowInset : MainTheme.sectionGap)
+            HStack(alignment: .top, spacing: MainTheme.rowInset) {
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootInput, tight: tight,
                     unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
@@ -70,7 +71,7 @@ struct HomeStats: View {
     let savedMinutes: Int
 
     var body: some View {
-        HStack(alignment: .top, spacing: 24) {
+        HStack(alignment: .top, spacing: MainTheme.rowInset) {
             cell(L10n.text("语音输入", "Dictation"), [(words.formatted(), L10n.text("字", "words"))])
             cell(
                 ShortcutPurpose.openHootTask.title,
@@ -99,7 +100,7 @@ struct HomeStats: View {
     private func cell(_ title: String, _ parts: [(String, String)], info: String? = nil)
         -> some View
     {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(title)
                 if let info {
@@ -108,7 +109,7 @@ struct HomeStats: View {
                 }
             }
             .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 ForEach(parts.indices, id: \.self) { index in
                     Text(parts[index].0).font(.system(size: 26, weight: .semibold)).tracking(-0.6)
                         .foregroundStyle(MainTheme.text).monospacedDigit()
@@ -146,35 +147,40 @@ struct HomeShortcutCard: View {
     private var keys: [String]? { use.keys(hotkey) }
     private var title: String { use.title }
     private var description: (text: String, warns: Bool) {
-        use.description(hotkey, recordingHere: recordingHere)
+        use.description(hotkey, recordingHere: recordingHere, compact: true)
     }
     private var resettable: Bool {
         !hotkey.recording
             && (hotkey.shortcuts[use] != CaptureShortcuts.standard[use] || hotkey.problem(for: use) != nil)
     }
-    private var wellInset: CGFloat { tight ? 8 : 10 }
+    private var wellInset: CGFloat { tight ? 8 : MainTheme.controlGap }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(spacing: 12) {
                 Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
                 if resettable && needs == nil {
-                    Button(L10n.text("恢复默认", "Reset"), action: { hotkey.restoreStandard(for: use) })
-                        .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-                        .fixedSize()
-                        .accessibilityLabel(L10n.text("\(title)，恢复默认", "Reset \(title)"))
+                    reset
                 }
             }
-            .frame(height: 24)
-            note.frame(minHeight: 20).padding(.top, 2)
+            .frame(height: 32)
+            note.frame(minHeight: 20).padding(.top, 4)
             // Wells stay level when one card's note runs longer.
-            Spacer(minLength: tight ? 12 : 20)
+            Spacer(minLength: tight ? MainTheme.controlGap : MainTheme.rowInset)
             well
         }
-        .padding(.top, tight ? 14 : 18).padding(.horizontal, tight ? 18 : 20).padding(.bottom, tight ? 18 : 20)
+        .padding(.top, tight ? MainTheme.controlGap : MainTheme.rowInset)
+        .padding([.horizontal, .bottom], tight ? MainTheme.rowInset : MainTheme.cardInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .mainCard()
+    }
+
+    private var reset: some View {
+        Button(L10n.text("恢复默认", "Reset"), action: { hotkey.restoreStandard(for: use) })
+            .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+            .fixedSize()
+            .accessibilityLabel(L10n.text("\(title)，恢复默认", "Reset \(title)"))
     }
 
     @ViewBuilder private var note: some View {
@@ -223,7 +229,7 @@ struct HomeShortcutCard: View {
                 .accessibilityHidden(true)
             }
         }
-        .padding(.leading, wellInset).padding(.trailing, 14)
+        .padding(.horizontal, wellInset)
         .frame(height: ShortcutCap.height + 2 * wellInset)
         .background(color, in: RoundedRectangle(cornerRadius: 12))
     }

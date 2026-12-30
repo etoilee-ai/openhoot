@@ -62,7 +62,7 @@ let allowed: [String: Set<String>] = [
     // The narrow Objective-C exception boundary is private to the microphone adapter.
     "OpenHootAudioTap": [],
     "OpenHootDesktop": [
-        "OpenHootModelLibrary",
+        "OpenHootModelLibrary", "OpenHootSupport",
         "OpenHootInterface", "OpenHootContracts", "OpenHootConfiguration", "OpenHootTelemetry", "OpenHootAudioTap",
         "OpenHootConnectors",
         "OpenHootConnectorContracts", "Sparkle",

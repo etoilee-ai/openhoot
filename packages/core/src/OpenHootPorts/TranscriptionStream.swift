@@ -19,6 +19,12 @@ package protocol TranscriptionStream: AnyObject {
     /// Time in recognition calls, excluding idle microphone time. Absent when unavailable.
     var recognitionTime: Duration? { get }
     func requestWordRisk()
+    /// Cumulative, overlap-resolved words and their exclusive 16 kHz endpoint during capture.
+    func requestReviewPrefixes(_ receive: @escaping (String, Int) -> Void)
+    /// The selected recognizer supports saved spellings without a proofreading session.
+    var acceptsLocalSavedVocabulary: Bool { get }
+    /// Only for the final, still uncommitted window of the current microphone dictation.
+    func setDictationVocabulary(_ terms: [String], savedVocabulary: [String])
     func wordReviewRisk(for text: String) -> DictationRisk?
     var onTokens: ([SpeechToken]) -> Void { get set }
     var onFailure: (CaptureProblem) -> Void { get set }
@@ -37,6 +43,9 @@ package protocol TranscriptionStream: AnyObject {
 extension TranscriptionStream {
     package var recognitionTime: Duration? { nil }
     package func requestWordRisk() {}
+    package func requestReviewPrefixes(_ receive: @escaping (String, Int) -> Void) {}
+    package var acceptsLocalSavedVocabulary: Bool { false }
+    package func setDictationVocabulary(_ terms: [String], savedVocabulary: [String]) {}
     package func wordReviewRisk(for text: String) -> DictationRisk? { nil }
     package var diagnostics: [String: Any] { [:] }
     package func requireEndpointPause(milliseconds: Int) {}

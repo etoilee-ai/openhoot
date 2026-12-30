@@ -7,7 +7,6 @@ package struct TranscriptionModelSettings: View {
     let models: TranscriptionModels
     var onboarding = false
     @State private var advanced = false
-    private let modelMenuWidth: CGFloat = 270
     @State private var query = ""
     @State private var filter = TranscriptionModels.Filter.all
     @State private var browsedVariants: [String: String] = [:]
@@ -22,7 +21,7 @@ package struct TranscriptionModelSettings: View {
     package var body: some View {
         Group {
             if let file = models.dictationSettingsToRecover {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: MainTheme.controlGap) {
                     Text(models.dictationStatus).font(.headline)
                     Text(file.path(percentEncoded: false)).textSelection(.enabled)
                     if let error = models.dictationSettingsError {
@@ -30,7 +29,7 @@ package struct TranscriptionModelSettings: View {
                     }
                     Button(L10n.text("重新读取设置", "Reload settings"), action: models.refresh)
                         .buttonStyle(MainButtonStyle())
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(20).background(card)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(MainTheme.cardInset).background(card)
             } else {
                 settings
             }
@@ -78,7 +77,7 @@ package struct TranscriptionModelSettings: View {
                             .buttonStyle(MainButtonStyle()).disabled(!models.isCustomSelection || models.busyID != nil)
                             .accessibilityIdentifier("dictation.restore")
                     }
-                }.frame(height: 54).padding(.horizontal, 20)
+                }.frame(minHeight: 56).padding(.horizontal, MainTheme.cardInset)
             }.background(card)
             if advanced {
                 modelControls
@@ -100,7 +99,8 @@ package struct TranscriptionModelSettings: View {
                 Button("\(action) · \(model.variantName) (\(Self.size(model.bytes)))") { models.retry(model) }
                     .buttonStyle(MainButtonStyle()).accessibilityIdentifier("onboarding.retryModel")
             }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 12)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, MainTheme.cardInset).padding(
+            .bottom, MainTheme.rowInset)
     }
 
     private var modelControls: some View {
@@ -112,12 +112,12 @@ package struct TranscriptionModelSettings: View {
                 label,
                 description: models.speechPickerDescription
             ) {
-                MainMenuButton(title: title, width: modelMenuWidth) { modelChoices }
+                MainMenuButton(title: title, width: SettingsLayout.modelMenuWidth) { modelChoices }
                     .help(title).accessibilityLabel(label).accessibilityIdentifier("dictation.speechModel")
                     .accessibilityValue(title).disabled(models.busyID != nil)
             }
             SettingsDivider()
-            PolishModelRow(models: models, width: modelMenuWidth)
+            PolishModelRow(models: models, width: SettingsLayout.modelMenuWidth)
             if !onboarding {
                 PolishModelSettings(models: models)
                 performanceControls
@@ -138,7 +138,7 @@ package struct TranscriptionModelSettings: View {
                         },
                         selection: Binding(
                             get: { models.selectedLanguage ?? model.language },
-                            set: { models.setLanguage($0, for: model) }), width: modelMenuWidth
+                            set: { models.setLanguage($0, for: model) }), width: SettingsLayout.modelMenuWidth
                     )
                     .disabled(models.busyID != nil)
                 }
@@ -162,7 +162,8 @@ package struct TranscriptionModelSettings: View {
                 },
                 selection: Binding(
                     get: { models.dictation.liveTextSpeed },
-                    set: { speed in models.setDictation { $0.liveTextSpeed = speed } }), width: modelMenuWidth)
+                    set: { speed in models.setDictation { $0.liveTextSpeed = speed } }),
+                width: SettingsLayout.modelMenuWidth)
         }
         SettingsDivider()
         let gpuTitle = L10n.text("GPU 加速", "GPU acceleration")
@@ -196,13 +197,13 @@ package struct TranscriptionModelSettings: View {
             modelGroup(rest.filter(hasInstallation), title: L10n.text("这台 Mac 上", "On this Mac"))
             modelGroup(rest.filter { !hasInstallation($0) }, title: L10n.text("可安装", "Available to install"))
             if matches.isEmpty {
-                VStack(spacing: 6) {
+                VStack(spacing: 8) {
                     Text(L10n.text("没有符合条件的模型", "No matching models"))
                     Button(L10n.text("显示全部模型", "Show all models")) {
                         query = ""
                         filter = .all
                     }.buttonStyle(.link)
-                }.frame(maxWidth: .infinity).padding(18)
+                }.frame(maxWidth: .infinity).padding(MainTheme.cardInset)
             }
         }.background(card)
     }
@@ -213,7 +214,7 @@ package struct TranscriptionModelSettings: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: MainTheme.controlGap) {
             Image(systemName: "magnifyingglass").foregroundStyle(MainTheme.muted)
             TextField(L10n.text("搜索模型、语言或量化版本", "Search model, language or quantization"), text: $query).textFieldStyle(
                 .plain)
@@ -238,7 +239,7 @@ package struct TranscriptionModelSettings: View {
                     .init(.all, L10n.text("全部模型", "All models")), .init(.chinese, L10n.text("支持中文", "Chinese")),
                     .init(.english, L10n.text("支持英语", "English")), .init(.installed, L10n.text("已安装", "Installed")),
                 ], selection: $filter, width: 100)
-        }.padding(.horizontal, 16).padding(.vertical, 10)
+        }.padding(.horizontal, MainTheme.cardInset).padding(.vertical, MainTheme.controlGap)
     }
 
     private func hasInstallation(_ group: LocalModelGroup) -> Bool {
@@ -246,11 +247,12 @@ package struct TranscriptionModelSettings: View {
     }
 
     private static let errorColumnWidth: CGFloat = 40
+    private static let actionColumnWidth: CGFloat = 96
 
     @ViewBuilder
     private func modelGroup(_ entries: [LocalModelGroup], title: String) -> some View {
         if !entries.isEmpty {
-            HStack(spacing: 5) {
+            HStack(spacing: 8) {
                 Text(title).frame(maxWidth: .infinity, alignment: .leading)
                 Text("EN").frame(width: Self.errorColumnWidth).help(
                     L10n.text("FLEURS 英文词错率", "FLEURS English word error rate"))
@@ -262,10 +264,10 @@ package struct TranscriptionModelSettings: View {
                             "10× 表示语音输入 30 秒音频约需 3 秒。",
                             "At 10×, transcribing 30 seconds of audio takes about 3 seconds."))
                 Text(L10n.text("大小", "Size")).frame(width: 56, alignment: .trailing)
-                Text(L10n.text("操作", "Actions")).frame(width: 89, alignment: .trailing)
+                Text(L10n.text("操作", "Actions")).frame(width: Self.actionColumnWidth, alignment: .trailing)
             }
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(MainTheme.muted)
-            .padding(.horizontal, 16).padding(.vertical, 7).background(MainTheme.side.opacity(0.6))
+            .padding(.horizontal, MainTheme.cardInset).padding(.vertical, 8).background(MainTheme.side.opacity(0.6))
             LazyVStack(spacing: 0) { ForEach(entries) { group in modelRow(group) } }
         }
     }
@@ -277,7 +279,7 @@ package struct TranscriptionModelSettings: View {
         let pinned = models.isPinned(model)
         let subtitle = TranscriptionModelText.subtitle(for: model)
         return VStack(spacing: 0) {
-            HStack(spacing: 5) {
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(model.name).font(.system(size: 13, weight: .semibold)).lineLimit(3).help(model.name)
@@ -290,7 +292,7 @@ package struct TranscriptionModelSettings: View {
                 Self.speed(model.benchmark)
                 Text(Self.size(model.bytes)).monospacedDigit().font(.caption).foregroundStyle(MainTheme.muted)
                     .frame(width: 56, alignment: .trailing)
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     if models.busyID == model.id {
                         if models.received != nil {
                             Button(L10n.text("取消", "Cancel")) { models.cancel() }.buttonStyle(MainButtonStyle())
@@ -325,18 +327,18 @@ package struct TranscriptionModelSettings: View {
                                 .accessibilityLabel(L10n.text("删除 \(model.variantName)", "Delete \(model.variantName)"))
                         }
                     }
-                }.frame(width: 89, alignment: .trailing)
+                }.frame(width: Self.actionColumnWidth, alignment: .trailing)
                     .disabled(models.busyID != nil && models.busyID != model.id)
-            }.padding(.horizontal, 16).padding(.vertical, 9)
+            }.padding(.horizontal, MainTheme.cardInset).padding(.vertical, MainTheme.controlGap)
             if models.busyID == model.id, let bytes = models.received {
-                HStack(spacing: 10) {
+                HStack(spacing: MainTheme.controlGap) {
                     ProgressView(value: Double(bytes), total: Double(model.bytes))
                     Text(
                         bytes < model.bytes
                             ? "\(Self.size(bytes)) / \(Self.size(model.bytes))" : L10n.text("正在校验…", "Verifying…")
                     )
                     .font(.caption).monospacedDigit().foregroundStyle(MainTheme.muted)
-                }.padding(.horizontal, 16).padding(.bottom, 8)
+                }.padding(.horizontal, MainTheme.cardInset).padding(.bottom, MainTheme.controlGap)
             }
             Rectangle().fill(MainTheme.line).frame(height: 1)
         }

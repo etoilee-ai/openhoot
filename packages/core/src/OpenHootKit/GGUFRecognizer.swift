@@ -11,6 +11,10 @@ protocol TranscriptionWeights: AnyObject {
 final class GGUFModel: TranscriptionWeights {
     enum StreamingMode { case windowed, qwenMetal, otherNative }
 
+    // Native warnings can print private vocabulary to stderr. Configure the process-wide
+    // logger once before any ASR or VAD model loads. Status errors still reach check().
+    private static let disableNativeLogging: Void = transcribe_log_set(nil, nil)
+
     let handle: OpaquePointer
     let streamingMode: StreamingMode
     var requiresExclusiveSession: Bool { streamingMode == .otherNative }
@@ -20,6 +24,7 @@ final class GGUFModel: TranscriptionWeights {
     }
 
     init(file: URL, backend: transcribe_backend_request) throws {
+        _ = Self.disableNativeLogging
         var params = transcribe_model_load_params()
         transcribe_model_load_params_init(&params)
         params.backend = backend
@@ -122,21 +127,29 @@ final class GGUFRecognizer: LocalRecognizer {
         try decode(samples, options: options, wordTimings: false)
     }
 
-    func recognizeDictation(_ samples: ArraySlice<Float>, options: LocalSpeechModel, offset: Int) throws
-        -> DictationRecognition
-    {
+    func recognizeDictation(
+        _ samples: ArraySlice<Float>, options: LocalSpeechModel, offset: Int, vocabulary: [String]
+    ) throws -> DictationRecognition {
         guard samples.count >= minSamplesPerDecode else { return DictationRecognition(text: "") }
-        let text = try decode(samples, options: options, wordTimings: true)
+        let text = try decode(samples, options: options, wordTimings: true, vocabulary: vocabulary)
         return DictationRecognition(text: text, words: dictationWords(offset: offset, count: samples.count))
     }
 
-    private func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel, wordTimings: Bool) throws -> String {
-        let status = withRunParams(options) { params in
+    private func decode(
+        _ samples: ArraySlice<Float>, options: LocalSpeechModel, wordTimings: Bool, vocabulary: [String] = []
+    ) throws -> String {
+        let status = withRunParams(options, vocabulary: vocabulary) { params in
             // Overlapping audio uses the model's word clock. Other consumers only need the input range.
             if isCohereV2 && !wordTimings { params.timestamps = TRANSCRIBE_TIMESTAMPS_NONE }
             return samples.withUnsafeBufferPointer {
                 transcribe_run(session, $0.baseAddress, Int32($0.count), &params)
             }
+        }
+        // Native truncation or repetition is an incomplete decode. Let the existing
+        // chunker split the audio without publishing a partial prompt.
+        let truncatedPrompt = !vocabulary.isEmpty && status == TRANSCRIBE_ERR_OUTPUT_TRUNCATED
+        if wordTimings, status == TRANSCRIBE_ERR_OUTPUT_REPETITION || truncatedPrompt {
+            throw OpenHootKitError.outputTruncated("")
         }
         if isCohereV2, status == TRANSCRIBE_ERR_OUTPUT_TRUNCATED {
             // transcribe.cpp publishes the decoded prefix even when its output cap is reached.
@@ -216,14 +229,30 @@ final class GGUFRecognizer: LocalRecognizer {
     }
 
     private func withRunParams<T>(
-        _ options: LocalSpeechModel, _ body: (inout transcribe_run_params) -> T
+        _ options: LocalSpeechModel, vocabulary: [String] = [], _ body: (inout transcribe_run_params) -> T
     ) -> T {
         var params = transcribe_run_params()
         transcribe_run_params_init(&params)
         if options.itn { params.itn = TRANSCRIBE_ITN_MODE_ON }
         return options.language.withCString { language in
             params.language = options.language == "auto" ? nil : language
-            return body(&params)
+            guard !vocabulary.isEmpty, transcribe_model_supports(model.handle, TRANSCRIBE_FEATURE_VOCABULARY)
+            else { return body(&params) }
+            // The native call borrows both the pointers and their NUL-terminated UTF-8 storage.
+            var bytes = [CChar]()
+            let offsets = vocabulary.map { term in
+                let start = bytes.count
+                bytes.append(contentsOf: term.utf8CString)
+                return start
+            }
+            return bytes.withUnsafeBufferPointer { buffer in
+                let words = offsets.map { buffer.baseAddress?.advanced(by: $0) }
+                return words.withUnsafeBufferPointer { pointers in
+                    params.vocabulary = pointers.baseAddress
+                    params.n_vocabulary = Int32(pointers.count)
+                    return body(&params)
+                }
+            }
         }
     }
 }

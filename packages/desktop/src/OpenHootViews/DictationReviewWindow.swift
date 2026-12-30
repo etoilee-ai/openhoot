@@ -181,7 +181,8 @@ final class DictationReviewWindow: DictationReviewSurface {
         if let global = NSEvent.addGlobalMonitorForEvents(
             matching: mask,
             handler: { [weak self] event in
-                if !DictationEditor.isReplacement(event), self?.shortcut.owns(event) != true { dismissed() }
+                guard !DictationEditor.isReplacement(event), self?.shortcut.owns(event) != true else { return }
+                dismissed()
             })
         {
             monitors.append(global)

@@ -2,7 +2,6 @@ import Darwin
 import Foundation
 import LightweightCodeRequirements
 import OpenHootContracts
-import Security
 import Synchronization
 
 typealias AstraWordReviewerProcess = WordReviewerProcess<DictationTranscript.AstraReview>
@@ -43,7 +42,7 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
         }
         guard start else { return }
         mark("prepare")
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
+        DispatchQueue.global(qos: role == .learning ? .utility : .userInitiated).async { [self] in
             do {
                 try exchange()
             } catch let failure as Review.Failure {
@@ -101,6 +100,7 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
             return (state.launched, state.completion)
         }
         guard let (launched, completion) = end else { return }
+        if completion != nil, case .failure(let failure) = result { mark("failure.\(failure)") }
         submitted.signal()
         if launched { DispatchQueue.global(qos: .userInitiated).async { [self] in stop() } }
         completion?.resume(returning: result)
@@ -125,6 +125,7 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
         let input = Pipe()
         let output = Pipe()
         let (binary, requirement) = try Self.cli()
+        mark("verified")
         process.executableURL = binary
         process.launchRequirement = requirement
         process.currentDirectoryURL = workspace
@@ -163,7 +164,10 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
         var exchange = AstraWordReviewExchange(
             role: role,
             send: { [self] frame in
-                var data = try JSONSerialization.data(withJSONObject: frame, options: .withoutEscapingSlashes)
+                // Keep the gate schema in candidates-then-review order on the wire.
+                let options: JSONSerialization.WritingOptions =
+                    role == .luna ? [.sortedKeys, .withoutEscapingSlashes] : .withoutEscapingSlashes
+                var data = try JSONSerialization.data(withJSONObject: frame, options: options)
                 data.append(10)
                 frameLimit = max(frameLimit, data.count + envelopeBytes)
                 guard state.withLock({ $0.finished == nil }) else { throw CancellationError() }
@@ -227,20 +231,11 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
         let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
         candidates += (paths + ["/opt/homebrew/bin", "/usr/local/bin"]).filter { $0.hasPrefix("/") }
             .map { URL(fileURLWithPath: $0).appending(path: "codex") }
-        let requirement = try LaunchCodeRequirement.allOf {
-            SigningIdentifier("codex")
-            TeamIdentifier("2DC432GLL2")
-            ValidationCategory(.developerID)
-        }
-        let rule = try OnDiskCodeRequirement(requirement)
         for candidate in candidates {
             let file = candidate.resolvingSymlinksInPath()
-            var code: SecStaticCode?
-            guard FileManager.default.isExecutableFile(atPath: file.path),
-                SecStaticCodeCreateWithPath(file as CFURL, [], &code) == errSecSuccess, let code
-            else { continue }
-            let result = SecStaticCodeCheckValidityWithOnDiskRequirement(code: code, flags: [], requirement: rule)
-            if result.signatureIsValid, result.requirementMatched { return (file, requirement) }
+            if let requirement = SubscriptionCLI.codex.verifiedRequirement(for: file) {
+                return (file, requirement)
+            }
         }
         throw Review.Failure.client
     }

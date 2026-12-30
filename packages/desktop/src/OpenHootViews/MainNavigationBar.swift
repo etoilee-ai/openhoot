@@ -21,7 +21,7 @@ struct MainNavigationBar<Capture: View>: View {
 
     var body: some View {
         ZStack {
-            HStack(spacing: 18) {
+            HStack(spacing: narrow ? MainTheme.controlGap : MainTheme.rowInset) {
                 HStack(spacing: 8) {
                     BrandMark()
                     Text(verbatim: "OpenHoot").font(.system(size: 17, weight: .bold)).tracking(-0.3)
@@ -40,7 +40,7 @@ struct MainNavigationBar<Capture: View>: View {
                 NavigationLanguageMenu(short: narrow)
                 capture()
             }
-            HStack(spacing: 26) {
+            HStack(spacing: narrow ? MainTheme.rowInset : MainTheme.sectionGap) {
                 ForEach(MainSection.allCases) {
                     MainNavigationItem(section: $0, model: model, state: state, updates: updates)
                 }
@@ -146,7 +146,7 @@ struct MainPageHeader<Title: View, Accessory: View>: View {
     static var height: CGFloat { 52 }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 24) {
+        HStack(alignment: .bottom, spacing: MainTheme.sectionGap) {
             title().font(.system(size: 44, weight: .semibold)).tracking(-1.5)
                 .lineLimit(1).minimumScaleFactor(0.6)
                 .accessibilityAddTraits(.isHeader)

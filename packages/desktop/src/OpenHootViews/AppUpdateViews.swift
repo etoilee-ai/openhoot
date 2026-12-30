@@ -3,6 +3,7 @@ import OpenHootInterface
 import SwiftUI
 
 struct AppUpdateRow: View {
+    @Environment(\.settingsPlain) private var plain
     let updates: AppUpdates
 
     private var status: String? {
@@ -55,7 +56,7 @@ struct AppUpdateRow: View {
             }
             if case .downloading(_, let progress) = updates.phase {
                 ProgressView(value: progress).progressViewStyle(.linear).tint(MainTheme.text)
-                    .padding(.horizontal, 20).padding(.bottom, 14)
+                    .padding(.horizontal, plain ? 0 : MainTheme.cardInset).padding(.bottom, MainTheme.rowInset)
             }
         }
     }
@@ -74,7 +75,7 @@ struct AppUpdateCard: View {
                 Text(L10n.text("重启 OpenHoot 后用上 \(version)。", "Restart OpenHoot to use \(version)."))
                     .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
                     .lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
-                HStack(spacing: 18) {
+                HStack(spacing: MainTheme.rowInset) {
                     Button(L10n.text("重启以完成更新", "Restart to Update")) { updates.restart() }
                         .buttonStyle(MainButtonStyle(primary: true, large: true)).fixedSize()
                         .accessibilityIdentifier("update-restart-card")
@@ -83,9 +84,9 @@ struct AppUpdateCard: View {
                         .foregroundStyle(MainTheme.muted).fixedSize()
                         .accessibilityIdentifier("update-later")
                 }
-                .padding(.top, 18)
+                .padding(.top, MainTheme.rowInset)
             }
-            .padding(20).frame(width: 304, alignment: .leading)
+            .padding(MainTheme.cardInset).frame(width: 304, alignment: .leading)
             .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(MainTheme.line))
             .shadow(color: .black.opacity(0.12), radius: 16, y: 10)

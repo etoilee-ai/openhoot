@@ -7,7 +7,7 @@ import OpenHootInterface
 @MainActor
 package final class AstraDictationReview {
     typealias Result = DictationTranscript.AstraReview
-    typealias Request = @MainActor (Data, String) async -> Result
+    typealias Request = @MainActor (Data, String, ProofreadingDictionary.Matches) async -> Result
 
     struct Session {
         let request: Request
@@ -18,14 +18,14 @@ package final class AstraDictationReview {
     /// A revoked check stays revoked even if the preference changes back mid-recording.
     @MainActor
     final class QuickCheck {
-        let request: @MainActor (String, String) async -> Bool
+        let request: @MainActor (String, String, [String], [String]) async -> LunaReviewDecision?
         private let close: @MainActor () -> Void
         private let enabled: @MainActor () -> Bool
         private var revoked = false
         var active: Bool { !revoked && enabled() }
 
         init(
-            request: @escaping @MainActor (String, String) async -> Bool,
+            request: @escaping @MainActor (String, String, [String], [String]) async -> LunaReviewDecision?,
             cancel: @escaping @MainActor () -> Void, enabled: @escaping @MainActor () -> Bool
         ) {
             self.request = request
@@ -41,7 +41,10 @@ package final class AstraDictationReview {
     }
 
     private let enabled: @MainActor () -> Bool
-    private let prepare: @MainActor () -> Session
+    private let prepare: @MainActor (ContextTiming?) -> Session
+    private let preparePrefix: @MainActor () -> Session
+    private(set) var prefixes: PrefixReview?
+    package var usingParallelReview: Bool { prefixes != nil }
     private var session: Session?
     private var id: String?
     private var audio = Data()
@@ -50,35 +53,90 @@ package final class AstraDictationReview {
     private var deferPreparation = false
     private var pending: Task<Result, Never>?
     private var generation = UUID()
+    private var temporary: TemporaryDictionary?
+    package var contextTrace: ContextTrace? { temporary?.trace }
 
-    package convenience init() {
-        self.init(
-            enabled: { AppPreferences.proofreadingEnabled() },
-            prepare: {
-                let reviewer = AstraWordReviewer()
-                reviewer.prepare()
-                var session = Session(request: reviewer.review, cancel: reviewer.cancel)
-                if AppPreferences.mayReviewWithLuna() {
-                    let luna = LunaWordReviewer()
-                    luna.prepare()
-                    session.luna = QuickCheck(
-                        request: luna.shouldRelease, cancel: luna.cancel,
-                        enabled: { AppPreferences.mayReviewWithLuna() })
-                }
-                return session
-            })
+    package init() {
+        enabled = { AppPreferences.proofreadingEnabled() }
+        preparePrefix = { Self.audioSession(timing: nil) }
+        prepare = { timing in
+            var session = Self.audioSession(timing: timing)
+            if AppPreferences.mayReviewWithLuna() {
+                let luna = LunaWordReviewer { timing?.reviewer("luna", $0) }
+                luna.prepare()
+                session.luna = QuickCheck(
+                    request: luna.decide, cancel: luna.cancel,
+                    enabled: { AppPreferences.mayReviewWithLuna() })
+            }
+            return session
+        }
     }
 
-    init(enabled: @escaping @MainActor () -> Bool, prepare: @escaping @MainActor () -> Session) {
+    static func audioSession(timing: ContextTiming?) -> Session {
+        let reviewer = AstraWordReviewer { timing?.reviewer("astra", $0) }
+        reviewer.prepare()
+        return Session(
+            request: { pcm, text, matches in
+                await reviewer.review(
+                    pcm: pcm, transcript: text, hints: matches.spellings,
+                    dictionaryMatches: matches.dictionaryMatches)
+            }, cancel: reviewer.cancel)
+    }
+
+    init(
+        enabled: @escaping @MainActor () -> Bool, preparePrefix: (@MainActor () -> Session)? = nil,
+        prepare: @escaping @MainActor () -> Session
+    ) {
+        self.preparePrefix = preparePrefix ?? prepare
         self.enabled = enabled
-        self.prepare = prepare
+        self.prepare = { _ in prepare() }
     }
 
-    package func begin(id: String, deferPreparation: Bool = false) {
+    package func begin(id: String, deferPreparation: Bool = false, origin: CaptureOrigin? = nil, parallel: Bool = false)
+    {
+        let windowOnly = deferPreparation && origin != nil && AppPreferences.mayReadFrontWindow()
+        begin(id: id, deferPreparation: deferPreparation, parallel: parallel, windowOnly: windowOnly) {
+            guard let origin else { return nil }
+            if windowOnly {
+                return TemporaryDictionary(origin: origin, trace: nil, windowOnly: true) { [enabled] in
+                    enabled() && AppPreferences.mayReadFrontWindow()
+                }
+            }
+            guard AppPreferences.mayExtractVisibleBody() else { return nil }
+            let trace = UserDefaults.standard.bool(forKey: "openhoot.contextTermDiagnostics") ? ContextTrace() : nil
+            return TemporaryDictionary(origin: origin, trace: trace) { [enabled] in
+                enabled() && AppPreferences.mayExtractVisibleBody()
+            }
+        }
+    }
+
+    func begin(
+        id: String, deferPreparation: Bool = false, parallel: Bool = false, windowOnly: Bool = false,
+        makeContext: () -> TemporaryDictionary?
+    ) {
         cancel()
         guard !id.isEmpty, enabled() else { return }
         self.id = id
         self.deferPreparation = deferPreparation
+        // A deferred capture can start local OCR, never early extraction or audio review.
+        if !deferPreparation || windowOnly { temporary = makeContext() }
+        if !deferPreparation && parallel { prefixes = PrefixReview() }
+    }
+
+    package func stagePrefix(
+        _ prefix: DictationTranscript.ReviewPrefix, id: String, dictionary: ProofreadingDictionary?,
+        permitted: @escaping @MainActor () -> Bool = { true }
+    ) {
+        guard id == self.id, !sealed, enabled(), let temporary, let luna = session?.luna, luna.active else { return }
+        prefixes?.stage(
+            prefix, audio: audio, recordingHints: temporary.recordingHints, dictionary: dictionary,
+            enabled: { [enabled] in enabled() && luna.active && permitted() }, prepare: preparePrefix)
+    }
+
+    /// A text check needs this recording's first pass, never a screen reading.
+    package func hasLunaDraft(id: String) -> Bool {
+        self.id == id && sealed && !deferPreparation && enabled() && rawDraft?.isEmpty == false
+            && session?.luna?.active == true
     }
 
     package func append(_ pcm: Data, id: String) {
@@ -86,13 +144,46 @@ package final class AstraDictationReview {
         guard !sealed, pcm.count.isMultiple(of: 2), enabled() else { return cancel() }
         guard !pcm.isEmpty else { return }
         // Preparation has no access to audio or text. Never reuse a thread across recordings.
-        if session == nil, !deferPreparation { session = prepare() }
+        if session == nil, !deferPreparation {
+            session = prepare(temporary?.trace?.timing)
+            if session?.luna?.active == true { temporary?.recordingStarted() }
+        }
         audio.append(pcm)
     }
 
-    package func seal(id: String) {
-        guard self.id == id else { return }
+    package func seal(
+        id: String, dictionary: ProofreadingDictionary? = nil, includeSaved: Bool = false,
+        deliver: (@MainActor ([String], [String]) -> Void)? = nil
+    ) {
+        guard self.id == id, !sealed else {
+            deliver?([], [])
+            return
+        }
+        temporary?.trace?.timing.mark("stop")
         sealed = true
+        prefixes?.seal()
+        guard let temporary, let dictionary, let deliver, enabled(), session?.luna?.active == true else {
+            self.temporary?.seal()
+            deliver?([], [])
+            return
+        }
+        temporary.seal(hasSaved: includeSaved && dictionary.hasEnabledTerms) { [weak self] names in
+            guard let names, let self, self.id == id, enabled(), session?.luna?.active == true else {
+                deliver([], [])
+                return
+            }
+            let words = dictionary.localVocabulary(names, includeSaved: includeSaved)
+            InputDiagnostics.record(
+                "context", "firstPassHints=\(words.context.count) saved=\(words.saved.count)")
+            deliver(words.context, words.saved)
+        }
+    }
+
+    package func discardContext() {
+        prefixes?.cancel()
+        prefixes = nil
+        temporary?.cancel()
+        temporary = nil
     }
 
     /// The first complete result anchors the raw transcript even if local polish
@@ -101,6 +192,8 @@ package final class AstraDictationReview {
         guard self.id == id, pending == nil else { return }
         guard sealed, enabled(), rawDraft == nil, !text.isEmpty else { return cancel() }
         rawDraft = text
+        temporary?.trace?.timing.mark("firstPass")
+        temporary?.trace?.entry.firstPassCharacters = text.count
     }
 
     package func cancel(id: String) {
@@ -108,6 +201,7 @@ package final class AstraDictationReview {
     }
 
     package func cancelLuna() {
+        discardContext()
         session?.luna?.cancel()
         session?.luna = nil
     }
@@ -131,33 +225,54 @@ package final class AstraDictationReview {
 
     package func finish(
         id: String, text: String, risk: DictationRisk?, transcript: String?,
+        dictionary: ProofreadingDictionary? = nil, learning: DictionaryLearning? = nil,
         permitted: @escaping @MainActor () -> Bool = { true }
     ) async -> DictationTranscript.AstraReview {
         guard id == self.id, pending == nil else { return .init(failure: .unavailable) }
         let token = generation
         defer { if generation == token { cancel() } }
         guard let risk, risk.score.isFinite, (0...1).contains(risk.score) else { return .init(failure: .unscored) }
-        guard risk.shouldReview else { return .init(edits: []) }
+        if let threshold = risk.threshold, !(threshold > 0 && threshold <= 1) { return .init(failure: .unscored) }
+        let allowAudioFallback = risk.shouldReview
         guard sealed, !audio.isEmpty, enabled(), permitted(), !Task.isCancelled else {
             return .init(failure: .unavailable)
         }
-        guard let transcript, !transcript.isEmpty, !text.isEmpty,
-            transcript.filter({ !$0.isWhitespace }).utf8.elementsEqual(
-                (rawDraft ?? text).filter { !$0.isWhitespace }.utf8)
-        else { return .init(failure: .invalid) }
-        // Private captures defer even empty sessions until this draft is eligible.
-        if deferPreparation { session = prepare() }
+        guard !text.isEmpty else { return .init(failure: .invalid) }
+        let raw: String
+        if deferPreparation {
+            // The helper supplied one unpolished draft. Compare the paste with
+            // that exact final text before preparing a session at either risk level.
+            guard rawDraft == nil, let transcript, transcript.utf8.elementsEqual(text.utf8) else {
+                return .init(failure: .invalid)
+            }
+            raw = text
+            session = prepare(nil)
+        } else if !allowAudioFallback {
+            // The owner received this recording's first pass before local polish.
+            // No transcript is repeated in a below-threshold final packet.
+            guard hasLunaDraft(id: id) else { return .init(edits: []) }
+            guard transcript == nil, let rawDraft else { return .init(failure: .invalid) }
+            raw = rawDraft
+        } else {
+            guard let transcript, !transcript.isEmpty,
+                transcript.filter({ !$0.isWhitespace }).utf8.elementsEqual(
+                    (rawDraft ?? text).filter { !$0.isWhitespace }.utf8)
+            else { return .init(failure: .invalid) }
+            raw = rawDraft ?? transcript
+        }
         guard let session else { return .init(failure: .unavailable) }
         // The gate sees the first pass and OpenHoot's final draft. Only the audio
         // reviewer receives PCM, and its edit anchors must match that draft.
-        let raw = rawDraft ?? transcript
         rawDraft = nil
         let allowed: @MainActor () -> Bool = { [enabled] in enabled() && permitted() }
-        let work = Task { [audio] in
+        guard prefixes?.cancelled != true else { return .init(failure: .unavailable) }
+        let work = Task { [audio, deferPreparation, temporary, prefixes] in
             guard allowed(), !Task.isCancelled else { return Result(failure: .unavailable) }
-            guard let luna = session.luna, luna.active else { return await session.request(audio, text) }
-            return await Self.parallelReview(
-                audio: audio, text: text, raw: raw, request: session.request, luna: luna, enabled: allowed)
+            return await Self.review(
+                audio: audio, text: text, raw: raw, temporary: deferPreparation ? nil : temporary,
+                deferredWindow: deferPreparation ? temporary : nil,
+                dictionary: deferPreparation ? nil : dictionary, learning: deferPreparation ? nil : learning,
+                session: session, allowAudioFallback: allowAudioFallback, prefixes: prefixes, enabled: allowed)
         }
         pending = work
         audio = Data()
@@ -169,60 +284,257 @@ package final class AstraDictationReview {
         guard generation == token, allowed(), !Task.isCancelled, !work.isCancelled else {
             return .init(failure: .unavailable)
         }
+        return result
+    }
+
+    static func validated(_ result: Result, in text: String) -> Result {
         guard result.failure == nil, !result.edits.isEmpty else { return result }
-        let edits = result.edits.filter {
-            $0.original != $0.replacement && Self.matchesWholeSpan($0.original, in: text)
+        let edits = result.edits.filter { edit in
+            guard edit.original != edit.replacement, let span = edit.range(in: text) else { return false }
+            return isWholeSpan(span, in: text)
+                || isExplicitSpaceSpan(span, in: text, edit: edit, edits: result.edits)
         }
         return .init(edits: edits, returnedCount: result.returnedCount)
     }
 
-    /// A wait or a failed text check never completes the review. Yield only terminal
-    /// decisions and close the stream before exposing the winner to the editor.
-    private static func parallelReview(
-        audio: Data, text: String, raw: String, request: @escaping Request,
-        luna: QuickCheck, enabled: @escaping @MainActor () -> Bool
+    /// Luna owns the final decision even if the audio result is ready first.
+    /// Without an opted-in parallel session a referral precedes any audio request.
+    static func review(
+        audio: Data, text: String, raw: String, context: [String]? = nil, temporary: TemporaryDictionary? = nil,
+        deferredWindow: TemporaryDictionary? = nil,
+        dictionary: ProofreadingDictionary? = nil, learning: DictionaryLearning? = nil, session: Session,
+        allowAudioFallback: Bool, prefixes: PrefixReview? = nil, enabled: @escaping @MainActor () -> Bool
     ) async -> Result {
-        let (results, replies) = AsyncStream<Result>.makeStream()
-        let astraTask = Task {
-            guard enabled(), !Task.isCancelled else {
-                replies.yield(.init(failure: .unavailable))
-                return
+        guard enabled(), !Task.isCancelled else { return Result(failure: .unavailable) }
+        // The manual list is independent of screen availability and local pronunciation.
+        // The editor body and the full list never go to Astra.
+        let trace = temporary?.trace
+        var lines = temporary?.lines() ?? context ?? []
+        let hasContext = temporary != nil || context != nil || deferredWindow != nil
+        var nearby = [String]()
+        var selectedManual = [String]()
+        var released = false
+        var speculative: Task<Result, Never>?
+        defer { speculative?.cancel() }
+        if let luna = session.luna, luna.active {
+            if let deferredWindow {
+                lines = await deferredWindow.verifiedLines()
+                guard enabled(), !Task.isCancelled, luna.active else { return .init(failure: .unavailable) }
             }
-            let result = await request(audio, text)
-            if !Task.isCancelled { replies.yield(result) }
+            let manual = dictionary?.manualSpellings ?? []
+            let learned = hasContext ? dictionary?.learnedHints(raw: raw, draft: text) ?? [] : []
+            let early = temporary?.candidates
+            let names = dictionary?.allowedTemporaryHints(early ?? []) ?? []
+            var seen = Set<String>()
+            let spellings = (manual + learned + names).filter { seen.insert($0).inserted }
+            if hasContext {
+                InputDiagnostics.record(
+                    "context", "jointCheck lines=\(lines.count) manual=\(manual.count) learned=\(learned.count)")
+            }
+            let body = early == nil ? lines : []
+            trace?.update {
+                $0.verifiedLines = lines.count
+                $0.lunaBodyLines = body.count
+                $0.lunaHints = names
+            }
+            if let prefixes {
+                trace?.entry.parallel = true
+                speculative = Task {
+                    guard !Task.isCancelled, enabled(), luna.active else { return Result(failure: .unavailable) }
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    let result = await prefixes.complete(
+                        audio: audio, raw: raw, draft: text,
+                        session: session, trace: trace
+                    ) { remainingRaw, remainingDraft in
+                        let hints =
+                            dictionary?.concurrentMatches(raw: remainingRaw, draft: remainingDraft, nearby: names)
+                            ?? .init()
+                        recordHints(hints, nearby: names, trace: trace)
+                        return hints
+                    }
+                    guard !Task.isCancelled, enabled(), luna.active else { return Result(failure: .unavailable) }
+                    trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                    return result
+                }
+            }
+            let started = DispatchTime.now().uptimeNanoseconds
+            let decision = await luna.request(raw, text, body, spellings)
+            guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
+            trace?.entry.lunaMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            if luna.active, let decision {
+                trace?.entry.lunaDecision = decision.review ? "refer" : "release"
+                if hasContext {
+                    let route = decision.review ? "refer" : "release"
+                    InputDiagnostics.record("context", "jointResult=\(route) terms=\(decision.terms.count)")
+                }
+                if !decision.review && decision.terms.isEmpty {
+                    trace?.compare(raw: raw, draft: text)
+                    return .lunaRelease
+                }
+                released = !decision.review
+                selectedManual = decision.terms.filter { term in
+                    manual.contains { $0.utf8.elementsEqual(term.utf8) }
+                }
+                // A dictionary match alone must never be treated as a new screen term.
+                nearby = decision.terms.filter { term in
+                    lines.contains { $0.range(of: term, options: .literal) != nil }
+                }
+            } else {
+                trace?.entry.lunaDecision = allowAudioFallback ? "failedWithFallback" : "failed"
+                if hasContext { InputDiagnostics.record("context", "quickUnavailable") }
+                if !allowAudioFallback { return .init(failure: .unavailable) }
+            }
+        } else if !allowAudioFallback {
+            return .init(failure: .unavailable)
         }
-        let lunaTask = Task {
-            guard !Task.isCancelled, enabled(), luna.active, await luna.request(raw, text),
-                !Task.isCancelled, luna.active
-            else { return }
-            replies.yield(.lunaRelease)
+        guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
+        if let temporary {
+            lines = session.luna?.active == true ? temporary.lines() : []
+            trace?.entry.lunaSelected = nearby.filter { term in
+                lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
+            }
+            trace?.compare(raw: raw, draft: text)
+            nearby = (nearby + (temporary.candidates ?? [])).filter { term in
+                lines.contains { $0.range(of: term, options: .literal) != nil }
+            }
+            temporary.cancel()
         }
-        defer {
-            replies.finish()
-            astraTask.cancel()
-            lunaTask.cancel()
+        // Luna's terms guide this one review only, including public names and common terminology.
+        if released { return .lunaRelease }
+        // Recheck exclusions after the network wait, before sending hints.
+        let matches: ProofreadingDictionary.Matches
+        if let deferredWindow {
+            // Only Luna's selections that still belong to the same window can accompany the audio.
+            // Drop the snapshot before waiting for Astra. These names never become learning evidence.
+            lines = nearby.isEmpty ? [] : await deferredWindow.verifiedLines()
+            guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
+            var seen = Set<String>()
+            let verified = nearby.filter { term in
+                AstraWordReviewExchange.validSpelling(term) && seen.insert(term).inserted
+                    && lines.contains { $0.range(of: term, options: .literal) != nil }
+            }
+            matches = .init(spellings: Array(verified.prefix(20)))
+            deferredWindow.cancel()
+            lines.removeAll()
+        } else {
+            matches =
+                dictionary?.matches(
+                    raw: raw, draft: text, nearby: nearby, selectedManual: selectedManual) ?? .init()
         }
-        for await result in results {
-            if result.releasedByLuna && !luna.active { continue }
-            return result
+        let result: Result
+        if let speculative {
+            result = await withTaskCancellationHandler {
+                await speculative.value
+            } onCancel: {
+                speculative.cancel()
+            }
+        } else {
+            recordHints(matches, nearby: nearby, trace: trace)
+            let started = DispatchTime.now().uptimeNanoseconds
+            result = validated(await session.request(audio, text, matches), in: text)
+            trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
         }
-        return .init(failure: .unavailable)
+        guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
+        trace?.update {
+            $0.proposed = result.returnedCount
+            if result.failure == nil { $0.valid = result.edits.count }
+        }
+        guard result.failure == nil, enabled(), !Task.isCancelled, let learning, dictionary != nil
+        else { return result }
+        // Hold evidence for this insertion. The editor starts the background text
+        // check only if the original or a verified replacement was actually retained.
+        learning.stage(original: text, context: lines, hints: matches.nearby, edits: result.edits)
+        InputDiagnostics.record(
+            "review",
+            "proposed=\(result.returnedCount ?? 0) valid=\(result.edits.count) anchored=\(result.edits.filter { $0.anchor != nil }.count)"
+        )
+        return result
     }
 
-    /// Require the exact quote in the verified draft. A partial Latin word
-    /// could otherwise turn a spelling correction into a different word.
-    private static func matchesWholeSpan(_ quote: String, in draft: String) -> Bool {
-        guard !quote.isEmpty, quote.first?.isWhitespace == false, quote.last?.isWhitespace == false,
-            let range = draft.range(of: quote, options: .literal),
-            range == draft.range(of: quote, options: [.literal, .backwards]),
-            range.lowerBound.samePosition(in: draft) != nil, range.upperBound.samePosition(in: draft) != nil
+    static func recordHints(_ matches: ProofreadingDictionary.Matches, nearby: [String], trace: ContextTrace?) {
+        InputDiagnostics.record(
+            "context", "audioSpellings=\(matches.spellings.count) newHints=\(matches.nearby.count)")
+        trace?.update {
+            let visible = Set($0.extracted + $0.lunaSelected).intersection(nearby)
+            $0.astraHints = matches.spellings.filter(visible.contains)
+            $0.astraTotal = matches.spellings.count
+            $0.matchedDictionaryCount = matches.dictionaryMatches.count
+            $0.matchedScreenTerms = matches.dictionaryMatches.filter(visible.contains)
+        }
+    }
+
+    // Resolve the full literal range first and pass it unchanged
+    // to DictationCorrections. Never guess a missing space or rewrite a proposal.
+    private nonisolated static func isExplicitSpaceSpan(
+        _ range: Range<String.Index>, in draft: String, edit: Result.Edit, edits: [Result.Edit]
+    ) -> Bool {
+        let source = draft[range]
+        let leading = source.first == " "
+        let trailing = source.last == " "
+        guard leading || trailing,
+            edit.replacement.first?.isWhitespace == false,
+            edit.replacement.last?.isWhitespace == false,
+            Result.Edit(original: edit.original, replacement: edit.replacement).range(in: draft) == range
         else { return false }
+
+        let lower = leading ? draft.index(after: range.lowerBound) : range.lowerBound
+        let upper = trailing ? draft.index(before: range.upperBound) : range.upperBound
+        guard lower < upper, isWholeSpan(lower..<upper, in: draft) else { return false }
+
+        // A removed space may only join two ideographic letters. Exclude
+        // compound graphemes, marks, numeric symbols and formatted text.
+        func ideograph(_ c: Character?) -> Bool {
+            guard let c, c.unicodeScalars.count == 1, let p = c.unicodeScalars.first?.properties
+            else { return false }
+            return p.isIdeographic && p.generalCategory == .otherLetter && p.numericType == nil
+        }
+        let before = draft[..<range.lowerBound].last
+        let after = draft[range.upperBound...].first
+        if leading && !(ideograph(before) && ideograph(edit.replacement.first)) { return false }
+        if trailing && !(ideograph(after) && ideograph(edit.replacement.last)) { return false }
+        // Also check the opposite, unspaced edge of a one-sided proposal.
+        func identifier(_ c: Character?) -> Bool {
+            guard let c, !ideograph(c) else { return false }
+            return c.unicodeScalars.contains { $0.properties.isXIDContinue || $0.properties.numericType != nil }
+        }
+        if identifier(before) && identifier(edit.replacement.first) { return false }
+        if identifier(after) && identifier(edit.replacement.last) { return false }
+        // No neighboring edit may invalidate these boundary observations.
+        for other in edits where other != edit {
+            guard let otherRange = other.range(in: draft),
+                otherRange.upperBound < range.lowerBound || otherRange.lowerBound > range.upperBound
+            else { return false }
+        }
+        return true
+    }
+
+    package nonisolated static func isWholeSpan(_ range: Range<String.Index>, in draft: String) -> Bool {
         func word(_ c: Character?) -> Bool {
             guard let c, c.isASCII else { return false }
             return c.isLetter || c.isNumber || c == "_"
         }
-        if word(quote.first) && word(draft[..<range.lowerBound].last) { return false }
-        if word(quote.last) && word(draft[range.upperBound...].first) { return false }
-        return true
+        let value = draft[range]
+        return value.first?.isWhitespace == false && value.last?.isWhitespace == false
+            && !(word(value.first) && word(draft[..<range.lowerBound].last))
+            && !(word(value.last) && word(draft[range.upperBound...].first))
+    }
+
+    /// Corrections need a unique anchor. A name may recur when learning, but
+    /// it must still appear intact, not just as the prefix of a longer word.
+    nonisolated static func matchesWholeSpan(_ quote: String, in draft: String, requireUnique: Bool = true) -> Bool {
+        guard !quote.isEmpty, quote.first?.isWhitespace == false, quote.last?.isWhitespace == false
+        else { return false }
+        var start = draft.startIndex
+        while let range = draft.range(of: quote, options: .literal, range: start..<draft.endIndex) {
+            if requireUnique, range != draft.range(of: quote, options: [.literal, .backwards]) { return false }
+            if range.lowerBound.samePosition(in: draft) != nil, range.upperBound.samePosition(in: draft) != nil,
+                isWholeSpan(range, in: draft)
+            {
+                return true
+            }
+            if requireUnique { return false }
+            start = range.upperBound
+        }
+        return false
     }
 }

@@ -14,6 +14,9 @@ package struct DictationEditor {
 
     package enum Result {
         case changed, stale, unsupported, uncertain
+        /// The paste shortcut was posted to an editor without readback.
+        /// An undo must separately verify the entire revised draft before writing.
+        case pasteSent
         /// The draft matches, but a reverse edit would require a verified end caret.
         case changedWithoutEndCaret
     }

@@ -1,4 +1,5 @@
 import OpenHootContracts
+import OpenHootModelLibrary
 import XCTest
 
 @testable import OpenHootKit
@@ -10,13 +11,55 @@ final class DictationTrackTests: XCTestCase {
         DictationTurn(source: source, startSeconds: start, endSeconds: end, text: text)
     }
 
+    #if arch(arm64)
+        func testSavedVocabularyIsIndependentOfAudioReview() throws {
+            let catalog = LocalSpeechModel.catalog
+            let whisper = try XCTUnwrap(catalog.first { $0.id == LocalSpeechModel.whisperSmallEnglishQ4 })
+            XCTAssertTrue(whisper.supportsSavedVocabulary)
+            XCTAssertFalse(whisper.supportsAstraReview)
+            let small = try XCTUnwrap(catalog.first { $0.id == LocalSpeechModel.qwen06Q4 })
+            XCTAssertFalse(try small.withLanguage("zh").supportsSavedVocabulary)
+            XCTAssertTrue(try small.withLanguage("en").supportsSavedVocabulary)
+            let large = try XCTUnwrap(catalog.first { $0.id == LocalSpeechModel.qwen17Q4 })
+            XCTAssertTrue(large.supportsSavedVocabulary)
+            XCTAssertTrue(try large.withLanguage("zh").supportsSavedVocabulary)
+            XCTAssertFalse(try large.withLanguage("fr").supportsSavedVocabulary)
+            let parakeet = try XCTUnwrap(catalog.first { $0.id == LocalSpeechModel.parakeetEnglishQ4 })
+            XCTAssertTrue(parakeet.supportsSavedVocabulary)
+        }
+    #endif
+
+    func testVocabularyAllowsZeroOneOrSeveralMentions() throws {
+        let terms = ["Aster", "BlueDock", "Vireo", "RiverBay"]
+        for text in ["Tomorrow", "Ask Aster", "Aster BlueDock Vireo", "Vireo and RiverBay"] {
+            try DictationTrackTranscriber.checkVocabularyDisclosure(in: text, vocabulary: terms)
+        }
+        try DictationTrackTranscriber.checkVocabularyDisclosure(in: "Aster", vocabulary: ["Aster"])
+        try DictationTrackTranscriber.checkVocabularyDisclosure(in: "Aster", vocabulary: [])
+    }
+
+    func testEntireVocabularyStopsDeliveryWithoutExposingTheWordsInTheError() {
+        for terms in [["BlueDock", "青岚"], ["BlueDock", "青岚", "Vireo", "RiverBay"]] {
+            let text = "现在 Blue Dock、" + terms.dropFirst().joined(separator: "，") + " 可以继续运行了。"
+            XCTAssertThrowsError(
+                try DictationTrackTranscriber.checkVocabularyDisclosure(in: text, vocabulary: terms)
+            ) { error in
+                XCTAssertFalse(error.localizedDescription.contains("青岚"))
+            }
+        }
+    }
+
     func testCaptureStartNegotiatesStereoOnlyWhenRequested() throws {
         let decoder = JSONDecoder()
         let legacy = Data(#"{"type":"capture.start","kind":"dictation","id":"d"}"#.utf8)
-        guard case .dictationStart("d", false, false, false, false) = try decoder.decode(AppMessage.self, from: legacy)
+        guard
+            case .dictationStart("d", false, false, false, false, false) = try decoder.decode(
+                AppMessage.self, from: legacy)
         else { return XCTFail("A legacy capture must receive mono samples") }
         let dual = try JSONEncoder().encode(AppMessage.dictationStart(id: "d", sensitive: true, systemAudio: true))
-        guard case .dictationStart("d", true, true, false, false) = try decoder.decode(AppMessage.self, from: dual)
+        guard
+            case .dictationStart("d", true, true, false, false, false) = try decoder.decode(
+                AppMessage.self, from: dual)
         else { return XCTFail("The second channel and the sensitive flag must survive the wire") }
         let mono = try JSONEncoder().encode(AppMessage.dictationStart(id: "d"))
         XCTAssertNil((try JSONSerialization.jsonObject(with: mono) as? [String: Any])?["systemAudio"])
@@ -29,7 +72,7 @@ final class DictationTrackTests: XCTestCase {
                     id: "d", sensitive: sensitive, systemAudio: systemAudio, astraReview: true)
                 let data = try JSONEncoder().encode(value)
                 guard
-                    case .dictationStart("d", _, _, let requested, false) = try JSONDecoder().decode(
+                    case .dictationStart("d", _, _, let requested, false, false) = try JSONDecoder().decode(
                         AppMessage.self, from: data)
                 else { return XCTFail("Capture start was lost") }
                 XCTAssertEqual(requested, !sensitive && !systemAudio)
@@ -47,12 +90,51 @@ final class DictationTrackTests: XCTestCase {
         }
         let old = Data(#"{"type":"capture.start","kind":"dictation","id":"d","reviewWords":true}"#.utf8)
         guard
-            case .dictationStart("d", false, false, false, false) = try JSONDecoder().decode(AppMessage.self, from: old)
+            case .dictationStart("d", false, false, false, false, false) = try JSONDecoder().decode(
+                AppMessage.self, from: old)
         else { return XCTFail("Local word review must never opt anyone into Astra.") }
         result.failed = true
         let failed = try JSONDecoder().decode(DictationTranscript.self, from: JSONEncoder().encode(result))
         XCTAssertNil(failed.reviewTranscript)
         XCTAssertNil(failed.reviewRisk)
+    }
+
+    func testEarlyReviewRequiresAnExplicitTaggedRequestAndASeparateEvent() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        for mode in ["on", "off", "sensitive", "system", "untagged", "empty", "local", "legacy"] {
+            let request = AppMessage.dictationStart(
+                id: mode == "untagged" ? nil : (mode == "empty" ? "" : "d"), sensitive: mode == "sensitive",
+                systemAudio: mode == "system", astraReview: mode != "off", localRiskOnly: mode == "local",
+                earlyReview: mode != "legacy")
+            let data = try encoder.encode(request)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(object["earlyReview"] as? Bool, mode == "on" ? true : nil, mode)
+            guard case .dictationStart(_, _, _, _, _, let early) = try decoder.decode(AppMessage.self, from: data)
+            else { return XCTFail("Lost the capture request") }
+            XCTAssertEqual(early, mode == "on", mode)
+        }
+        var message = DictationTranscript(text: "", id: "d")
+        let prefix = DictationTranscript.ReviewPrefix(text: "Ready.", endSample: 16_001)
+        message.reviewPrefix = prefix
+        func roundTrip(_ value: DictationTranscript) throws -> DictationTranscript.ReviewPrefix? {
+            let data = try encoder.encode(CoreMessage.dictation(value))
+            guard case .dictation(let decoded) = try decoder.decode(CoreMessage.self, from: data)
+            else {
+                XCTFail("Lost the dictation event")
+                return nil
+            }
+            return decoded.reviewPrefix
+        }
+        XCTAssertEqual(try roundTrip(message), prefix)
+        message.unconfirmed = "Draft"
+        XCTAssertNil(try roundTrip(message))
+        message.unconfirmed = ""
+        message.polishing = true
+        XCTAssertNil(try roundTrip(message))
+        message.polishing = false
+        message.ended = true
+        XCTAssertNil(try roundTrip(message))
     }
 
     func testLocalRiskOnlyRequiresTaggedSensitiveMicrophoneDictationOnTheWire() throws {
@@ -64,7 +146,7 @@ final class DictationTrackTests: XCTestCase {
                         localRiskOnly: true)
                     let data = try JSONEncoder().encode(message)
                     guard
-                        case .dictationStart(_, _, _, false, let local) = try JSONDecoder().decode(
+                        case .dictationStart(_, _, _, false, let local, false) = try JSONDecoder().decode(
                             AppMessage.self, from: data)
                     else { return XCTFail("Local risk cannot request Astra") }
                     XCTAssertEqual(local, id != nil && sensitive && !systemAudio)
@@ -91,6 +173,32 @@ final class DictationTrackTests: XCTestCase {
         var preview = assembler
         XCTAssertEqual(preview.append([turn(4, 5, "Two.")], settledThrough: .infinity).first?.text, "One. Two.")
         XCTAssertEqual(assembler.append([turn(4, 5, "Three.")], settledThrough: 9).first?.text, "One. Three.")
+    }
+
+    func testReviewPrefixesGrowBeforeParagraphClosureWithoutCommittingTheLivePreview() throws {
+        let rate = AudioClip.sampleRate
+        var assembler = DictationTurnAssembler()
+        XCTAssertTrue(assembler.append([turn(0, 8, "One.")], settledThrough: 8, review: true).isEmpty)
+        let first = try XCTUnwrap(assembler.takeReviewPrefix())
+        XCTAssertEqual(first.text, "One.")
+        XCTAssertEqual(first.endSample, 8 * rate)
+        XCTAssertNil(assembler.takeReviewPrefix())
+        var preview = assembler
+        _ = preview.append([turn(9, 10, "Tentative")], settledThrough: .infinity)
+        XCTAssertNil(preview.takeReviewPrefix())
+        XCTAssertTrue(assembler.append([turn(9, 15, "Two.")], settledThrough: 15, review: true).isEmpty)
+        let second = try XCTUnwrap(assembler.takeReviewPrefix())
+        XCTAssertEqual(second.text, "One. Two.")
+        XCTAssertEqual(second.endSample, 15 * rate)
+        let closed = assembler.append([], settledThrough: 19, review: true)
+        XCTAssertNil(assembler.takeReviewPrefix())
+        XCTAssertTrue(assembler.append([turn(20, 26, "Three.")], settledThrough: 26, review: true).isEmpty)
+        let third = try XCTUnwrap(assembler.takeReviewPrefix())
+        XCTAssertEqual(third.text, "One. Two.\n\nThree.")
+        XCTAssertEqual(third.endSample, 26 * rate)
+        let final = closed + assembler.append([turn(27, 28, "Four.")], settledThrough: .infinity)
+        XCTAssertEqual(final.map(\.text), ["One. Two.", "Three. Four."])
+        XCTAssertNil(assembler.takeReviewPrefix())
     }
 
     func testUntimedRecognitionKeepsAReplyAndALongPauseInsideOneWindowInSpeakingOrder() {
@@ -132,13 +240,19 @@ final class DictationTrackTests: XCTestCase {
         let first = track.accept(
             chunk(0, 0, 14, overlap: 2), recognition: .init(text: "先看这个设计风格"), speech: 0..<(14 * rate))
         XCTAssertTrue(first.isEmpty)
+        var assembler = DictationTurnAssembler()
+        XCTAssertTrue(assembler.append(first, settledThrough: 12, review: true).isEmpty)
+        XCTAssertNil(assembler.takeReviewPrefix())
         let continued = track.accept(
             chunk(12, 14, 20, overlap: 0), recognition: .init(text: "设计风格再决定。"), speech: 0..<(8 * rate))
+        XCTAssertTrue(assembler.append(continued, settledThrough: 20, review: true).isEmpty)
+        let prefix = assembler.takeReviewPrefix()
+        XCTAssertEqual(prefix?.text, "先看这个设计风格再决定。")
+        XCTAssertEqual(prefix?.endSample, 20 * rate)
         let repeated = track.accept(
             chunk(25, 25, 27, overlap: 0), recognition: .init(text: "再决定。"), speech: 0..<(2 * rate))
-        var assembler = DictationTurnAssembler()
         XCTAssertEqual(
-            assembler.append(continued + repeated, settledThrough: .infinity).map(\.text), ["先看这个设计风格再决定。", "再决定。"])
+            assembler.append(repeated, settledThrough: .infinity).map(\.text), ["先看这个设计风格再决定。", "再决定。"])
     }
 
     private func audio(milliseconds: Int, pauses: [Range<Int>] = [], dc: Float = 0) -> [Float] {

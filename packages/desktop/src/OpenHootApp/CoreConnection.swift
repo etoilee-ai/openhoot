@@ -49,8 +49,11 @@ extension AppController {
         default: break
         }
         resultWindows.receive(message)
-        if case .executors = message, astraCaptureID != nil, !model.codexConnected {
-            cancelAstraReview()
+        if case .executors = message {
+            if !model.codexConnected {
+                cancelAstraReview()
+                cancelDictionaryLearning()
+            }
         }
         followOpenHootTaskRequest(message)
         switch message {
@@ -108,7 +111,9 @@ extension AppController {
         coreConnected = connected
         updateSpokenReplyConnection()
         if !connected {
+            dictationArchive.cancel()
             cancelAstraReview()
+            cancelDictionaryLearning()
             taskInputTargets = TaskInputTargets()
             recordActions.available = false
             recordActions.dialog = nil

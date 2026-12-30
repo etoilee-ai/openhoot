@@ -19,6 +19,8 @@ package final class DictationReviewController {
     private var lastStatus: DictationReviewStatus?
     private var onStatus: ((DictationReviewStatus) -> Void)?
     private var didChange: ((String, String) -> Void)?
+    private var didKeep: ((String) -> Void)?
+    private var didUndo: (() -> Void)?
     private var anchor: CGRect?
     private var targetPID: pid_t?
     private var highlights: Task<Void, Never>?
@@ -49,6 +51,8 @@ package final class DictationReviewController {
         cancelAstra: (@MainActor () -> Void)? = nil,
         autoReplace: (@MainActor () -> Bool)? = nil,
         status: @escaping (DictationReviewStatus) -> Void = { _ in },
+        didKeep: ((String) -> Void)? = nil,
+        didUndo: (() -> Void)? = nil,
         didChange: @escaping (String, String) -> Void
     ) {
         dismiss()
@@ -57,6 +61,8 @@ package final class DictationReviewController {
         self.cancelAstra = cancelAstra
         self.onStatus = status
         self.didChange = didChange
+        self.didKeep = didKeep
+        self.didUndo = didUndo
         if autoReplace?() == true { self.autoReplace = autoReplace }
         // Arm cancellation before any asynchronous readback. Keyboard selection is
         // unsafe without monitors. Ordinary editors can still offer manual replacement.
@@ -96,7 +102,6 @@ package final class DictationReviewController {
 
     private func receive(_ result: DictationTranscript.AstraReview, original: String) {
         action = nil
-        if result.releasedByLuna { return end(.lunaReleased) }
         if let failure = result.failure {
             let reason: DictationReviewStatus =
                 switch failure {
@@ -116,7 +121,10 @@ package final class DictationReviewController {
             return end(reason)
         }
         guard !result.edits.isEmpty else {
-            return end((result.returnedCount ?? 0) > 0 ? .filtered : .astraUnchanged)
+            guard (result.returnedCount ?? 0) == 0 else { return end(.filtered) }
+            // Only a successful review can confirm an unchanged draft.
+            didKeep?(original)
+            return end(result.releasedByLuna ? .lunaReleased : .astraUnchanged)
         }
         guard let batch = DictationCorrections(original: original, edits: result.edits) else {
             return end(.astraInvalid)
@@ -229,12 +237,20 @@ package final class DictationReviewController {
                 switch result {
                 case .changed, .changedWithoutEndCaret:
                     self.didChange?(before, after)
-                    if undo { return self.end(.undone) }
+                    if undo {
+                        self.didUndo?()
+                        return self.end(.undone)
+                    }
+                    // The text is verified even when the editor cannot restore the caret for Undo.
+                    self.didKeep?(after)
                     guard result == .changed else { return self.end(.applied) }
-                    self.update(.applied)
-                    self.applied = true
-                    self.autoReplace = nil
-                    self.show(.applied(batch), for: .seconds(5))
+                    self.offerUndo(batch, confirmed: true)
+                case .pasteSent:
+                    // An opaque editor gives us no receipt. Keep the monitored Undo
+                    // opportunity, but never commit history or learning on dispatch.
+                    guard !undo, editor.usesKeyboardVerification, editor.reviewOwnDraft?() == true
+                    else { return self.end(.uncertain) }
+                    self.offerUndo(batch, confirmed: false)
                 case .unsupported:
                     if undo { return self.notice(L10n.text("请在输入框内撤销", "Undo in your editor")) }
                     self.autoReplace = nil
@@ -242,13 +258,18 @@ package final class DictationReviewController {
                     self.update(.copyOnly)
                     self.show(.review(batch, copy: true))
                 case .stale: self.end(.stale)
-                case .uncertain:
-                    self.update(.uncertain)
-                    self.notice(L10n.text("请检查输入框", "Check the text in your editor"))
+                case .uncertain: self.end(.uncertain)
                 }
             }
         default: break
         }
+    }
+
+    private func offerUndo(_ batch: DictationCorrections, confirmed: Bool) {
+        update(confirmed ? .applied : .uncertain)
+        applied = true
+        autoReplace = nil
+        show(.applied(batch, confirmed: confirmed), for: .seconds(5))
     }
 
     private func notice(_ text: String) {
@@ -304,6 +325,8 @@ package final class DictationReviewController {
         applied = false
         copyOnly = false
         didChange = nil
+        didKeep = nil
+        didUndo = nil
         surface.hide()
     }
 }

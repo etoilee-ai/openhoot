@@ -333,6 +333,10 @@ package final class TranscriptionModels {
         usableRecognizer ?? selection?.dictationRecognizer(for: dictation.language, installed: isInstalled)
     }
 
+    package var supportsSavedVocabulary: Bool {
+        gpuAccelerationEnabled && usableRecognizer?.supportsSavedVocabulary == true
+    }
+
     package var supportsAstraReview: Bool {
         gpuAccelerationEnabled && usableRecognizer?.supportsAstraReview == true
     }

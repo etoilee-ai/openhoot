@@ -32,7 +32,8 @@ struct PolishModelSettings: View {
                         }
                     }
                 }.menuStyle(.borderlessButton).fixedSize().disabled(models.busyID != nil)
-                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 20).padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, MainTheme.cardInset).padding(
+                        .bottom, MainTheme.rowInset)
             }
         }
         .sheet(item: $editingPrompt) { model in PolishPromptEditor(models: models, model: model) }

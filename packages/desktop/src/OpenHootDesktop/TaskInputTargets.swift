@@ -17,6 +17,14 @@ package struct CaptureOrigin: Sendable, Equatable {
         get async { await field.value.privacy }
     }
 
+    /// A saved vocabulary needs an ordinary editor, without any screen geometry.
+    @MainActor func permitsSavedSpellings() async -> Bool {
+        guard let pid, DictationContextReader.active(pid) else { return false }
+        let target = await field.value
+        guard target.pid == pid, await target.stillCurrent() else { return false }
+        return DictationContextReader.active(pid)
+    }
+
     @MainActor
     package static func current(
         pid: pid_t? = NSWorkspace.shared.frontmostApplication?.processIdentifier,

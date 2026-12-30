@@ -33,7 +33,7 @@ struct AppIconSettings: View {
                     .frame(maxWidth: .infinity)
                 }
             }
-            .padding(.top, 24).padding(.bottom, 20)
+            .padding(.vertical, MainTheme.cardInset)
         }
     }
 
@@ -80,7 +80,7 @@ struct AppIconButton: View {
                         RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(MainTheme.line)
                     }
                 }
-                .padding(7)
+                .padding(8)
                 .overlay {
                     RoundedRectangle(cornerRadius: 25, style: .continuous)
                         .strokeBorder(

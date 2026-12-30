@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import OpenHootContracts
 import OpenHootDesktop
 import OpenHootInterface
@@ -116,7 +115,6 @@ extension AppController {
         privateDictationID = nil
         clearCaptureProblem()
         refreshProblem()
-        installEscapeMonitor()
         startCapture(dictation: true, origin: origin)
     }
 
@@ -125,7 +123,6 @@ extension AppController {
     func finishDictation() {
         guard capturing, dictating else { return }
         sounds.play(.end)
-        dictation.finishing()
         stopCapture(tellCore: true)
     }
 
@@ -137,7 +134,7 @@ extension AppController {
         stopCapture(tellCore: false)
     }
 
-    /// Esc: nothing is typed.
+    /// Discard an interrupted shortcut or a failed handoff to a spoken task.
     private func cancelDictation() {
         guard dictation.kind == .input, dictating || dictation.phase == .finishing else { return }
         shortcutGesture.cancelPending()
@@ -150,11 +147,26 @@ extension AppController {
     }
 
     private func dismissDictation() {
+        dictationArchive.cancel()
         cancelAstraReview()
         dictationDeadline?.cancel()
         dictationDeadline = nil
         dictation.hide()
         removeEscapeMonitor()
+    }
+
+    /// Already delivered text can finish learning across subsequent dictations.
+    /// Only revocation, disconnect or termination cancels the entire set.
+    func cancelDictionaryLearning() {
+        for request in pendingDictionaryLearning.values { request.cancel() }
+        pendingDictionaryLearning.removeAll()
+    }
+
+    private func keepDictionaryTerms(_ learning: DictionaryLearning, draft: String, id: String) {
+        pendingDictionaryLearning[id] = learning
+        learning.keep(draft, in: proofreadingDictionary) { [weak self] in
+            self?.pendingDictionaryLearning[id] = nil
+        }
     }
 
     func cancelAstraReview(newRecording: Bool = false) {
@@ -168,6 +180,16 @@ extension AppController {
     func dictationHeard(_ value: DictationTranscript) {
         // Only the dictation the capsule shows: never one cancelled before, nor in a spoken task.
         guard dictation.owns(value) else { return }
+        if let prefix = value.reviewPrefix {
+            guard value.id == dictation.id, astraCaptureID == dictation.id, dictation.phase == .listening,
+                privateDictationID == nil, model.codexConnected, AppPreferences.mayExtractVisibleBody()
+            else { return }
+            astraReview.stagePrefix(prefix, id: dictation.id, dictionary: proofreadingDictionary) { [weak self] in
+                self?.model.codexConnected == true && self?.astraCaptureID == value.id
+                    && AppPreferences.parallelProofreadingRequested()
+            }
+            return
+        }
         dictation.heard(value)
         guard value.ended || value.polishing else { return }
         let sensitive = privateDictationID == value.id
@@ -183,6 +205,17 @@ extension AppController {
         }
         dictationDeadline?.cancel()
         dictationDeadline = nil
+        if value.failed || !value.unconfirmed.isEmpty {
+            dictationArchive.cancel()
+        } else {
+            dictationArchive.finish(id: dictation.id)
+        }
+        deliverDraft(value, sensitive: sensitive, cloud: cloud)
+    }
+
+    private func deliverDraft(
+        _ value: DictationTranscript, sensitive: Bool, cloud: Bool
+    ) {
         removeEscapeMonitor()
         let attempt = dictationAttempt
         func finish(_ outcome: UsageEvent.DictationOutcome) {
@@ -194,32 +227,58 @@ extension AppController {
             finish(.recognitionFailed)
             return dictation.show(.failed)
         }
-        let privateReview =
-            astraCaptureID == value.id && sensitive && dictation.flaggedInsertion(value)
+        // Unknown fields can have a deferred capture. Detected secure fields never have one.
+        let deferredReview =
+            astraCaptureID == value.id && sensitive
+            && dictation.canReviewDeferredDraft(value)
             && AppPreferences.proofreadingEnabled()
-        let review = dictation.canReview(value, enabled: cloud, sensitive: sensitive)
+        let review =
+            dictation.canReview(
+                value, enabled: cloud, sensitive: sensitive,
+                hasLunaDraft: astraReview.hasLunaDraft(id: dictation.id))
         guard let text = dictation.takeTextForInsertion(value) else {
             cancelAstraReview()
             finish(.empty)
             return dictation.hide()
         }
-        // Keep the capsule visible until the paste shortcut and clipboard check finish.
+        // The capsule remains in its current activity through the paste and clipboard check.
         let id = dictation.id
         let spoken = dictation.speakingTime()
         dictationAttempt = nil
-        if !review && !privateReview { cancelAstraReview() }
+        if cloud, AppPreferences.mayExtractVisibleBody() {
+            let decision: String
+            if review {
+                decision = value.reviewRisk?.shouldReview == true ? "withFallback" : "needsReferral"
+            } else if value.reviewRisk != nil {
+                decision = "ineligible"
+            } else {
+                decision = "unscored"
+            }
+            InputDiagnostics.record("context", "localCheck=\(decision)")
+        }
+        let trace = astraCaptureID == id ? astraReview.contextTrace : nil
+        trace?.draftReady(text, polishMS: value.polishMS, polishFailed: value.polishFailed)
+        if !review && !deferredReview { cancelAstraReview() }
         let ownDraftPID = reviewDraftPID
         Task { [weak self] in
             let (outcome, editor) = await TextInsertion.insert(
                 text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
             if !sensitive, !outcome.concealed {
                 switch outcome {
-                case .inserted, .pasteSent: finish(.inserted)
+                case .inserted, .pasteSent:
+                    finish(.inserted)
                 case .unconfirmedPaste: finish(.unconfirmed)
                 case .copied: finish(.copied)
                 case .copyFailed: finish(.copyFailed)
                 case .copiedPrivately: break
                 }
+            }
+            if let trace, !sensitive, !outcome.concealed, outcome.countsAsDelivery,
+                self?.dictation.id == id, AppPreferences.mayExtractVisibleBody()
+            {
+                trace.status(
+                    review ? (editor == nil ? "noEditor" : "verifying") : "notReviewed")
+                self?.contextDiagnostics.delivered(trace)
             }
             self?.dictationTyped(
                 text, outcome, spoken: spoken, id: id, sensitive: sensitive, editor: editor, final: value)
@@ -244,12 +303,14 @@ extension AppController {
         switch outcome {
         case .inserted, .pasteSent:
             let privateDelivery = sensitive || outcome.concealed
-            if astraCaptureID == id, let editor,
-                !privateDelivery || editor.usesKeyboardVerification
-            {
+            // A concealed paste is eligible only through our own monitored keyboard editor.
+            if astraCaptureID == id, let editor, !privateDelivery || editor.usesKeyboardVerification {
                 dictation.waitForReview(id: id)
                 return reviewInsertion(
                     text, id: id, editor: editor, final: final, sensitive: sensitive, privateDelivery: privateDelivery)
+            }
+            if !privateDelivery, astraCaptureID == id, AppPreferences.mayExtractVisibleBody() {
+                InputDiagnostics.record("context", "noEditor")
             }
             if final.polishFailed { dictation.show(.polishFailed) } else { dictation.hide() }
         case .unconfirmedPaste: dictation.show(.pasteUnconfirmed)
@@ -263,6 +324,17 @@ extension AppController {
         _ text: String, id: String, editor: DictationEditor, final: DictationTranscript,
         sensitive: Bool, privateDelivery: Bool
     ) {
+        // A newly concealed paste must drop all ordinary context. An originally unknown field
+        // may have its own one-use window snapshot, gated by keyboard verification below.
+        if privateDelivery && !sensitive { astraReview.discardContext() }
+        let trace = astraReview.contextTrace
+        let learning: DictionaryLearning? =
+            privateDelivery || !AppPreferences.mayExtractVisibleBody()
+            ? nil
+            : DictionaryLearning(enabled: { [weak self] in
+                self?.coreConnected == true && self?.model.codexConnected == true
+                    && AppPreferences.mayExtractVisibleBody()
+            })
         corrections.begin(
             id: id, original: text, editor: editor,
             astra: { [weak self] in
@@ -272,6 +344,7 @@ extension AppController {
                 return await self.astraReview.finish(
                     id: id, text: text, risk: final.reviewRisk,
                     transcript: sensitive ? final.text : final.reviewTranscript,
+                    dictionary: privateDelivery ? nil : self.proofreadingDictionary, learning: learning,
                     permitted: { [weak self] in
                         self?.model.codexConnected == true && (editor.reviewOwnDraft?() ?? true)
                     })
@@ -287,6 +360,7 @@ extension AppController {
             },
             status: { [weak self] status in
                 self?.dictation.reviewStatus(status, id: id)
+                trace?.status(status.rawValue)
                 if privateDelivery {
                     InputDiagnostics.traceReview(status.rawValue)
                     return
@@ -296,8 +370,18 @@ extension AppController {
                 else { return }
                 InputDiagnostics.record("review", "result=\(status.rawValue)")
             },
+            didKeep: { [weak self] retainedDraft in
+                guard let self, self.astraCaptureID == id, let learning else { return }
+                trace?.editorText(retainedDraft)
+                keepDictionaryTerms(learning, draft: retainedDraft, id: id)
+            },
+            didUndo: { [weak self] in
+                guard let self else { return }
+                learning?.undo(in: self.proofreadingDictionary)
+            },
             didChange: { [weak self] previous, revised in
                 guard !privateDelivery else { return }
+                trace?.editorText(revised)
                 self?.openHootInputHistory.revise(id: id, from: previous, to: revised)
             })
     }
@@ -346,6 +430,7 @@ extension AppController {
                 return
             }
             self.dictationDeadline = nil
+            self.dictationArchive.cancel()
             self.cancelAstraReview()
             self.removeEscapeMonitor()
             if self.dictation.kind == .input,
@@ -355,25 +440,5 @@ extension AppController {
                 self.dictation.show(.failed)
             }
         }
-    }
-
-    func installEscapeMonitor() {
-        guard escapeMonitor == nil else { return }
-        escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == UInt16(kVK_Escape) else { return }
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.dictation.kind == .task {
-                    self.cancelOpenHootTask()
-                } else {
-                    self.cancelDictation()
-                }
-            }
-        }
-    }
-
-    func removeEscapeMonitor() {
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        escapeMonitor = nil
     }
 }

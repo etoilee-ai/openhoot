@@ -218,6 +218,264 @@ struct DictationReviewTests {
         #expect(scene.onInput == nil)
     }
 
+    @Test(arguments: [
+        "unchanged", "released", "failed", "filtered", "cancelled", "noContext", "noHints", "noPrivateNames",
+        "classificationFailure",
+    ])
+    func learnsOnlyConfirmedVisibleNamesInAnUnchangedDraft(_ outcome: String) async throws {
+        let draft = "请向青岚演示 Mera、Pip 和 KiteDeck。"
+        let scene = ReviewScene(text: draft)
+        let controller = DictationReviewController(surface: scene, copy: { _ in false })
+        defer { controller.dismiss() }
+        let dictionary = ProofreadingDictionary()
+        let body = ["青岚的项目", "Mera", "Kite", "KiteDeck", "OtherProject"]
+        var calls = [String]()
+        var finished = false
+        var released = false
+        let learning = DictionaryLearning(classify: { text, hints, corrections in
+            calls.append("classify")
+            #expect(text == draft && corrections.isEmpty)
+            #expect(hints == ["青岚", "Mera"])
+            if outcome == "classificationFailure" { return nil }
+            return outcome == "noPrivateNames" ? [] : ["青岚", "Mera", "Pip", "Kite", "OtherProject"]
+        })
+        let session = AstraDictationReview.Session(
+            request: { _, _, hints in
+                calls.append("audio")
+                #expect(!hints.spellings.contains("Pip"))
+                #expect(hints.dictionaryMatches.isEmpty)
+                if outcome == "cancelled" { controller.dismiss(newRecording: true) }
+                if outcome == "failed" { return .init(failure: .timeout) }
+                return .init(edits: [], returnedCount: outcome == "filtered" ? 1 : 0)
+            }, cancel: {},
+            luna: .init(
+                request: { _, _, lines, _ in
+                    calls.append("text")
+                    #expect(lines == (outcome == "noContext" ? [] : body))
+                    // Pip has no screen evidence. Kite is only part of a longer word.
+                    // KiteDeck is in both texts but was not selected.
+                    if outcome == "noHints" { return .init(review: true, terms: ["Pip", "Kite", "OtherProject"]) }
+                    return .init(review: outcome != "released", terms: ["青岚", "Mera", "Pip", "Kite", "OtherProject"])
+                }, cancel: {}, enabled: { true }))
+        controller.begin(
+            id: "sample", original: draft, editor: scene.editor,
+            astra: {
+                defer { finished = true }
+                return await AstraDictationReview.review(
+                    audio: Data([0, 0]), text: draft, raw: draft, context: outcome == "noContext" ? nil : body,
+                    dictionary: dictionary, learning: learning, session: session,
+                    allowAudioFallback: false, enabled: { true })
+            }, cancelAstra: { released = true },
+            didKeep: { learning.keep($0, in: dictionary) },
+            didChange: { _, _ in Issue.record("Unexpected change to an unchanged draft") })
+        try await scene.wait { finished && released }
+        await learning.work?.value
+        var expectedCalls = outcome == "released" ? ["text"] : ["text", "audio"]
+        if ["unchanged", "noPrivateNames", "classificationFailure"].contains(outcome) {
+            expectedCalls.append("classify")
+        }
+        #expect(calls == expectedCalls)
+        let expected = outcome == "unchanged" ? ["青岚", "Mera"] : []
+        #expect(dictionary.entries.map(\.term) == expected)
+        #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
+        #expect(scene.strip == nil && scene.input.insertions == 0)
+    }
+
+    @Test func repeatedProductIsLearnedEvenWhenLunaOnlySuggestsThePersonAndPublicPlatforms() async throws {
+        let draft = "林小峰完成了 Play Android 的 Google Play 展示页面。"
+        let dictionary = ProofreadingDictionary()
+        let corrected = "Lin Xiaofeng完成了 Playzz Android 的 Google Play 展示页面。"
+        let pause = PreviewPause()
+        let learning = DictionaryLearning(classify: { text, hints, corrections in
+            #expect(text == corrected)
+            #expect(hints == ["Lin Xiaofeng", "Android", "Google Play"])
+            #expect(corrections == ["Lin Xiaofeng", "Playzz"])
+            await pause.wait()
+            return ["Playzz", "Lin Xiaofeng", "Other", "Playz"]
+        })
+        let scene = ReviewScene(text: draft)
+        let controller = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
+        defer {
+            controller.dismiss()
+            pause.resume()
+        }
+        let reply = #"{"edits":[["林小峰","Lin Xiaofeng"],["Play","Playzz","完成了 Play Android"]]}"#
+        let answer = try AstraWordReviewExchange.parse(reply, transcript: draft)
+        controller.begin(
+            id: "product", original: draft, editor: scene.editor,
+            astra: {
+                await AstraDictationReview.review(
+                    audio: Data([0, 0]), text: draft, raw: draft,
+                    context: ["Lin Xiaofeng 提到了 Android 和 Google Play。"], dictionary: dictionary, learning: learning,
+                    session: .init(
+                        request: { _, _, hints in
+                            #expect(hints.spellings == ["Lin Xiaofeng", "Android", "Google Play"])
+                            #expect(hints.dictionaryMatches.isEmpty)
+                            return answer
+                        }, cancel: {},
+                        luna: .init(
+                            request: { _, _, _, _ in
+                                .init(review: true, terms: ["Lin Xiaofeng", "Android", "Google Play"])
+                            },
+                            cancel: {}, enabled: { true })),
+                    allowAudioFallback: false, enabled: { true })
+            },
+            autoReplace: { true }, didKeep: { learning.keep($0, in: dictionary) },
+            didUndo: { learning.undo(in: dictionary) }, didChange: { _, _ in })
+        try await scene.wait { pause.waiting && scene.strip?.buttons.count == 1 }
+        #expect(scene.input.string == corrected && dictionary.entries.isEmpty)
+        pause.resume()
+        await learning.work?.value
+        #expect(Set(dictionary.entries.map(\.term)) == ["Lin Xiaofeng", "Playzz"])
+        #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
+        scene.strip?.buttons.first?.performClick(nil)
+        try await scene.wait { scene.strip == nil }
+        #expect(scene.input.string == draft && dictionary.entries.isEmpty)
+    }
+
+    @Test func correctionsAndLegacySpellingHintsCannotTeachPublicProductsOrCommonWords() async throws {
+        let draft = "安卓版的谷歌普雷页面上线，原形改好了。"
+        let corrected = "Android版的Google Play页面上线，原型改好了。"
+        let hints = ["Android", "Google Play", "原型"]
+        let dictionary = ProofreadingDictionary()
+        var checked = false
+        let learning = DictionaryLearning(classify: { text, visible, corrections in
+            checked = true
+            #expect(text == corrected)
+            #expect(visible == hints && corrections == hints)
+            return []
+        })
+        let scene = ReviewScene(text: draft)
+        let controller = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
+        defer { controller.dismiss() }
+        let reply = #"""
+            {"edits":[["安卓","Android"],["谷歌普雷","Google Play"],["原形","原型"]],
+             "terms":["Android","Google Play","原型"]}
+            """#
+        let answer = try AstraWordReviewExchange.parse(reply, transcript: draft)
+        controller.begin(
+            id: "public", original: draft, editor: scene.editor,
+            astra: {
+                await AstraDictationReview.review(
+                    audio: Data([0, 0]), text: draft, raw: draft, context: [corrected], dictionary: dictionary,
+                    learning: learning,
+                    session: .init(
+                        request: { _, _, sent in
+                            #expect(sent.spellings == hints)
+                            return answer
+                        }, cancel: {},
+                        luna: .init(
+                            request: { _, _, _, _ in .init(review: true, terms: hints) },
+                            cancel: {}, enabled: { true })),
+                    allowAudioFallback: false, enabled: { true })
+            },
+            autoReplace: { true }, didKeep: { learning.keep($0, in: dictionary) }, didChange: { _, _ in })
+        try await scene.wait { scene.input.string == corrected && scene.strip?.buttons.count == 1 }
+        await learning.work?.value
+        #expect(checked && dictionary.entries.isEmpty)
+    }
+
+    @Test(arguments: ["expire", "undo", "pendingUndo", "staleUndo", "typing", "newRecording"])
+    func learnsOnVerifiedReplacementAndRollsBackOnlyOnVerifiedUndo(_ end: String) async throws {
+        let draft = "Mass Rec 和青兰给 Mera 做个原形。"
+        let dictionary = ProofreadingDictionary()
+        let pause = PreviewPause()
+        let learning = DictionaryLearning(classify: { text, hints, corrections in
+            #expect(text.contains("青岚") == (end != "expire"))
+            #expect(hints.contains("青岚") == (end != "expire"))
+            #expect(corrections.contains("青岚") == (end != "expire"))
+            await pause.wait()
+            return ["青岚", "Mera"]
+        })
+        let context = TemporaryDictionary(
+            enabled: { true },
+            read: {
+                .init(lines: ["Mashreq", "青岚", "Mera"], frontmost: { true }, isCurrent: { true })
+            })
+        await context.work?.value
+        context.seal()
+        await context.verification?.value
+        let scene = ReviewScene(text: draft)
+        let deadline = PreviewPause()
+        let controller = DictationReviewController(
+            surface: scene, copy: { _ in false }, previewPause: {},
+            waitForExpiry: { duration in
+                if duration == .seconds(5) { return await deadline.wait() }
+                try? await Task.sleep(for: duration)
+            })
+        defer {
+            controller.dismiss()
+            deadline.resume()
+            pause.resume()
+        }
+        controller.begin(
+            id: "review", original: draft, editor: scene.editor,
+            astra: {
+                await AstraDictationReview.review(
+                    audio: Data([0, 0]), text: draft, raw: draft, context: context.lines(), dictionary: dictionary,
+                    learning: learning,
+                    session: .init(
+                        request: { _, _, _ in
+                            .init(
+                                edits: [
+                                    .init(original: "Mass Rec", replacement: "Mashreq"),
+                                    .init(original: "青兰", replacement: "青岚"),
+                                    .init(original: "原形", replacement: "原型"),
+                                ])
+                        }, cancel: {},
+                        luna: .init(
+                            request: { _, _, lines, _ in .init(review: true, terms: lines) },
+                            cancel: {}, enabled: { true })),
+                    allowAudioFallback: false, enabled: { true })
+            },
+            autoReplace: { end != "expire" },
+            didKeep: { learning.keep($0, in: dictionary) },
+            didUndo: { learning.undo(in: dictionary) }, didChange: { _, _ in })
+        if end == "expire" {
+            try await scene.wait { scene.strip?.buttons.count == 4 }
+            let skips = try #require(scene.strip).buttons.filter { $0.title == "×" }
+            try #require(skips.count == 3)
+            skips[1].performClick(nil)
+            #expect(dictionary.entries.isEmpty)
+            scene.strip?.buttons.first?.performClick(nil)
+        }
+        try await scene.wait { deadline.waiting && pause.waiting }
+        #expect(dictionary.entries.isEmpty)
+        let applied = end == "expire" ? ["Mera"] : ["青岚", "Mera"]
+        if !["pendingUndo", "typing", "newRecording"].contains(end) {
+            pause.resume()
+            await learning.work?.value
+            #expect(dictionary.entries.map(\.term) == applied)
+        }
+        #expect(scene.input.string.contains("Mashreq"))
+        switch end {
+        case "expire": deadline.resume()
+        case "staleUndo":
+            scene.input.string = scene.input.string.replacingOccurrences(of: "Mashreq", with: "Altered")
+            scene.strip?.buttons.first?.performClick(nil)
+        case "undo", "pendingUndo": scene.strip?.buttons.first?.performClick(nil)
+        case "newRecording": controller.dismiss(newRecording: true)
+        default: scene.onInput?()
+        }
+        try await scene.wait { scene.strip == nil }
+        deadline.resume()
+        pause.resume()
+        await learning.work?.value
+        try await scene.wait { deadline.finished }
+        let undone = end == "undo" || end == "pendingUndo"
+        let expected = undone ? [] : applied
+        #expect(dictionary.entries.map(\.term) == expected)
+        #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
+        if !expected.isEmpty {
+            #expect(dictionary.hints(raw: "Mass Rec", draft: "Mass Rec").isEmpty)
+            if end != "expire" {
+                #expect(dictionary.hints(raw: "青兰", draft: "青兰") == ["青岚"])
+            }
+        }
+        if undone { #expect(scene.input.string == draft) }
+        if end == "staleUndo" { #expect(scene.input.string.hasPrefix("Altered")) }
+    }
+
     @Test func acceptingReplaceOrUndoStopsTheStripDeadlineDuringVerification() async throws {
         let scene = ReviewScene(text: sample)
         let offer = PreviewPause()
@@ -336,30 +594,41 @@ struct DictationReviewTests {
         }
     }
 
-    @Test(arguments: ["release", "wait", "astraFirst", "optOut", "typing", "next", "astraFailed"])
-    func onlyOneParallelDecisionCanReachTheEditor(_ outcome: String) async throws {
+    @Test(arguments: ["release", "wait", "lunaFailed", "optOut", "typing", "next", "astraFailed"], [true, false])
+    func everyDraftWaitsForLunaAndOnlyFailuresUseRisk(_ outcome: String, _ flagged: Bool) async throws {
         let draft = "用 Runecast 记笔记。"
         let raw = "嗯，用 Runecast 记笔记。"
         let scene = ReviewScene(text: draft)
         let audio = PreviewPause()
         let quick = PreviewPause()
         let preview = PreviewPause()
+        let fallback = outcome == "lunaFailed" || outcome == "optOut"
+        let needsAudio = outcome == "wait" || outcome == "astraFailed" || (flagged && fallback)
+        var audioCalls = 0
+        var returned = false
         var closed = 0
         let driver = AstraDictationReview(
             enabled: { true },
             prepare: {
                 .init(
-                    request: { pcm, text in
+                    request: { pcm, text, _ in
+                        audioCalls += 1
+                        #expect(quick.finished)
+                        #expect(needsAudio)
                         #expect(pcm == Data([1, 2, 3, 4]) && text == draft)
                         await audio.wait()
                         if outcome == "astraFailed" { return .init(failure: .timeout) }
                         return .init(edits: [.init(original: "Runecast", replacement: "Raycast")])
                     }, cancel: { closed += 1 },
                     luna: .init(
-                        request: { first, inserted in
+                        request: { first, inserted, lines, spellings in
                             #expect(first == raw && inserted == draft)
+                            #expect(lines.isEmpty && spellings.isEmpty)
                             await quick.wait()
-                            return outcome != "wait"
+                            if outcome == "lunaFailed" { return nil }
+                            // A late release cannot override revocation. A late referral
+                            // cannot submit audio after typing or a new capture.
+                            return .init(review: outcome != "release" && outcome != "optOut", terms: [])
                         }, cancel: { closed += 1 }, enabled: { true }))
             })
         let review = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: preview.wait)
@@ -369,59 +638,68 @@ struct DictationReviewTests {
             quick.resume()
             preview.resume()
         }
-        driver.begin(id: "id")
-        driver.append(Data([1, 2, 3, 4]), id: "id")
-        driver.seal(id: "id")
-        driver.stageDraft(raw, id: "id")
+        let capsule = DictationModel()
+        capsule.begin()
+        let id = capsule.id
+        capsule.finishing(reviewing: true)
+        _ = try #require(capsule.takeTextForInsertion(scored(draft, id: id)))
+        capsule.waitForReview(id: id)
+        #expect(capsule.visible && capsule.caption?.text(in: .chinese) == "校对中")
+        driver.begin(id: id)
+        driver.append(Data([1, 2, 3, 4]), id: id)
+        driver.seal(id: id)
+        driver.stageDraft(raw, id: id)
         var statuses = [DictationReviewStatus]()
         review.begin(
-            id: "id", original: draft, editor: scene.editor,
+            id: id, original: draft, editor: scene.editor,
             astra: {
-                await driver.finish(
-                    id: "id", text: draft, risk: .init(score: 0.9, suspects: []), transcript: "嗯，用Runecast记笔记。")
-            }, cancelAstra: { driver.cancel(id: "id") }, autoReplace: { true },
-            status: { statuses.append($0) },
+                defer { returned = true }
+                return await driver.finish(
+                    id: id, text: draft, risk: .init(score: flagged ? 0.9 : 0.01, suspects: []),
+                    transcript: flagged ? "嗯，用Runecast记笔记。" : nil)
+            }, cancelAstra: { driver.cancel(id: id) }, autoReplace: { true },
+            status: {
+                statuses.append($0)
+                capsule.reviewStatus($0, id: id)
+            },
             didChange: { _, _ in Issue.record("No edit was authorized in this test") })
         #expect(!audio.waiting && !quick.waiting)
-        try await scene.wait { audio.waiting && quick.waiting }
+        try await scene.wait { quick.waiting }
+        #expect(capsule.phase == .reviewing && capsule.caption?.text(in: .chinese) == "校对中")
+        #expect(audioCalls == 0)
         #expect(statuses == [.checking])
 
         if outcome == "typing" { scene.onInput?() }
         if outcome == "next" { review.dismiss(newRecording: true) }
         if outcome == "optOut" { driver.cancelLuna() }
-        if outcome == "astraFirst" || outcome == "astraFailed" {
-            audio.resume()
-            try await scene.wait { closed == 2 }
-            quick.resume()
-        } else {
-            quick.resume()
-            try await scene.wait { quick.finished }
-            if outcome == "release" {
-                // The losing request deliberately ignores cancellation. The draft
-                // must already be final before that request is allowed to return.
-                try await scene.wait { statuses.last == .lunaReleased }
-                #expect(closed == 2 && scene.onInput == nil)
-            } else if outcome == "wait" || outcome == "optOut" {
-                #expect(statuses == [.checking])
-            }
+        quick.resume()
+        if needsAudio {
+            try await scene.wait { audio.waiting }
+            #expect(capsule.phase == .reviewing && capsule.caption?.text(in: .chinese) == "校对中")
+            #expect(statuses == [.checking])
             audio.resume()
         }
-        try await scene.wait { audio.finished && quick.finished && closed == 2 }
+        try await scene.wait { returned && quick.finished && closed == 2 }
+        #expect(audioCalls == (needsAudio ? 1 : 0))
+        #expect(audio.finished == needsAudio)
         let expected: DictationReviewStatus =
             switch outcome {
             case "typing": .interrupted
             case "next": .newRecording
             case "release": .lunaReleased
             case "astraFailed": .astraTimedOut
+            case _ where fallback && !flagged: .astraUnavailable
             default: .previewing
             }
         try await scene.wait { statuses.last == expected }
+        let failed = expected == .astraTimedOut || expected == .astraUnavailable
+        #expect(capsule.phase == (failed ? .reviewFailed : .hidden))
         if expected == .previewing {
             try await scene.wait { preview.waiting }
             #expect(scene.strip != nil)
         } else {
             #expect(statuses == [.checking, expected])
-            #expect(scene.strip == nil)
+            #expect(scene.strip == nil && scene.onInput == nil)
         }
         #expect(scene.input.string == draft && scene.input.insertions == 0)
     }
@@ -869,6 +1147,7 @@ struct DictationReviewTests {
             }, confirmsDraft: { _ in true })
         review.begin(
             id: "A", original: sample, editor: editor, astra: { .init(edits: sampleEdits) },
+            didKeep: { _ in Issue.record("Copied text was learned") },
             didChange: { _, _ in Issue.record("Copy changed history") })
         try await scene.wait { scene.strip != nil }
         #expect(scene.strip?.buttons.first?.title == "复制修改稿")
@@ -1061,7 +1340,7 @@ struct DictationReviewTests {
     }
 
     @Test(arguments: [false, true])
-    func verifiedTextUpdatesHistoryWhenCaretRestorationFails(duringUndo: Bool) async throws {
+    func verifiedTextUpdatesHistoryAndLearningWhenCaretRestorationFails(duringUndo: Bool) async throws {
         let scene = ReviewScene(text: sample)
         let history = OpenHootInputHistory()
         history.record(sample, id: "id")
@@ -1082,14 +1361,18 @@ struct DictationReviewTests {
         let review = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
         defer { review.dismiss() }
         var statuses = [DictationReviewStatus]()
+        var retained: [String] = []
+        var undos = 0
         review.begin(
             id: "id", original: sample, editor: editor,
             astra: { .init(edits: [sampleEdits[0]]) }, autoReplace: { true },
             status: { statuses.append($0) },
+            didKeep: { retained.append($0) }, didUndo: { undos += 1 },
             didChange: { history.revise(id: "id", from: $0, to: $1) })
         try await scene.wait { statuses.last == .applied }
         #expect(scene.input.string == sample.replacingOccurrences(of: "原形", with: "原型"))
         #expect(history.items.map(\.text) == [scene.input.string])
+        #expect(retained == [scene.input.string] && undos == 0)
         if duringUndo {
             let undo = try #require(scene.strip?.buttons.first)
             undo.performClick(nil)
@@ -1098,6 +1381,47 @@ struct DictationReviewTests {
         }
         #expect(scene.strip == nil && scene.onInput == nil)
         #expect(scene.input.insertions == (duringUndo ? 2 : 1))
+        #expect(retained.count == 1 && undos == (duringUndo ? 1 : 0))
+    }
+
+    @Test(arguments: ["undo", "typing", "targetChanged"])
+    func unconfirmedKeyboardPasteOffersOnlyAConditionalUndo(_ scenario: String) async throws {
+        let scene = ReviewScene(text: sample)
+        let local = scene.editor
+        let review = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
+        defer { review.dismiss() }
+        var active = true
+        var dispatches = 0
+        let editor = DictationEditor(
+            locate: local.locate,
+            replace: { before, after in
+                guard active, await local.replace(before, after) == .changed else { return .stale }
+                dispatches += 1
+                if scenario == "targetChanged" { active = false }
+                return .pasteSent
+            }, usesKeyboardVerification: true, reviewOwnDraft: { active })
+        var statuses = [DictationReviewStatus]()
+        review.begin(
+            id: "entry", original: sample, editor: editor, astra: { .init(edits: [sampleEdits[0]]) },
+            autoReplace: { true }, status: { statuses.append($0) },
+            didKeep: { _ in Issue.record("Posting a paste must not start learning") },
+            didUndo: { Issue.record("No verified history was created") },
+            didChange: { _, _ in Issue.record("Posting a paste cannot confirm a history update") })
+        try await scene.wait { statuses.last == .uncertain }
+        #expect(dispatches == 1 && scene.input.string != sample)
+        if scenario != "targetChanged" {
+            let strip = try #require(scene.strip)
+            #expect(strip.accessibilityLabel() == "撤销修改")
+            let undo = try #require(strip.buttons.first)
+            #expect(undo.title == "撤销" && strip.buttons.count == 1)
+            if scenario == "typing" { scene.onInput?() }
+            undo.performClick(nil)
+            try await scene.wait { scene.strip == nil }
+        }
+        #expect(scene.strip == nil && scene.onInput == nil)
+        #expect(dispatches == (scenario == "undo" ? 2 : 1))
+        #expect((scene.input.string == sample) == (scenario == "undo"))
+        #expect(!statuses.contains(.applied) && !statuses.contains(.undone))
     }
 
     @Test func aStaleCopyTargetAndAnUncertainEditNeverWriteOrRetry() async throws {
@@ -1123,12 +1447,13 @@ struct DictationReviewTests {
                 }, confirmsDraft: { _ in true })
             review.begin(
                 id: "A", original: sample, editor: editor, astra: { .init(edits: sampleEdits) },
+                didKeep: { _ in Issue.record("Unverified text was learned") },
                 didChange: { _, _ in Issue.record("Unverified history update") })
             try await scene.wait { scene.strip != nil }
             let button = try #require(scene.strip?.buttons.first)
             button.performClick(nil)
             button.performClick(nil)
-            try await scene.wait { scene.strip?.buttons.first == nil }
+            try await scene.wait { scene.strip == nil }
             #expect(writes == (copyOnly ? 0 : 1))
             #expect(probes == (copyOnly ? 2 : 1))
         }
@@ -1140,6 +1465,7 @@ struct DictationReviewTests {
         defer { review.dismiss() }
         review.begin(
             id: "A", original: sample, editor: scene.editor, astra: { .init(edits: sampleEdits) },
+            didKeep: { _ in Issue.record("Skipped corrections were learned") },
             didChange: { _, _ in Issue.record("Unexpected history write") })
         try await scene.wait { scene.strip != nil }
         for _ in 0..<3 { scene.strip?.buttons.last?.performClick(nil) }

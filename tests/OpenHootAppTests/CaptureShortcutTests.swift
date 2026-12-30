@@ -8,6 +8,11 @@ import Testing
 @testable import OpenHootInterface
 
 struct CaptureShortcutTests {
+    @Test func onlySpokenTasksListenForEscapeDuringCapture() {
+        #expect(ShortcutPurpose.openHootInput.cancelKey == nil)
+        #expect(ShortcutPurpose.openHootTask.cancelKey == UInt16(kVK_Escape))
+    }
+
     @Test func doubleTapTaskKeepsTheFirstAppEvenIfSharedDictationCouldNotStart() {
         for trigger in [ShortcutGesture.Trigger.doubleTapTask, .shared] {
             var capture = ShortcutCapture<Int>()

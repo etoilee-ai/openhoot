@@ -121,6 +121,10 @@ final class OnboardingViewTests: XCTestCase {
         try await visitSteps(size: Self.minimum)
     }
 
+    func testMinimumChineseWindowStepsAndDeferredSetup() async throws {
+        try await visitSteps(size: Self.minimum, language: .chinese)
+    }
+
     func testLanguageStepSwitchesAnActiveDownloadOnlyOnNext() async throws {
         let suite = "openhoot.language.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

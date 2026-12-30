@@ -68,6 +68,7 @@ enum DictationPaste {
 
     static func send(
         _ text: String, board: NSPasteboard, sensitive: Bool, review: PasteVerification? = nil,
+        stillCurrent: (@MainActor () async -> Bool)? = nil,
         beforePost: @MainActor () -> Void = {}
     ) async -> TextInsertion.Outcome {
         let check = review ?? PasteVerification()
@@ -83,7 +84,7 @@ enum DictationPaste {
                 return result
             },
             post: PasteShortcut.send, confirmed: { await check.confirmed(text, valueChanged: change.received) },
-            confirmForReview: review != nil,
+            confirmForReview: review != nil, stillCurrent: stillCurrent,
             beforePost: beforePost)
     }
 
@@ -133,6 +134,7 @@ enum DictationPaste {
         confirmForReview: Bool = false,
         wait: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         write: (NSPasteboard, NSPasteboardItem) -> Bool = { $0.writeObjects([$1]) },
+        stillCurrent: (@MainActor () async -> Bool)? = nil,
         beforePost: @MainActor () -> Void = {}
     ) async -> TextInsertion.Outcome {
         guard !text.isEmpty, !Task.isCancelled else { return .copyFailed(concealed: true) }
@@ -156,9 +158,12 @@ enum DictationPaste {
         // the text does not tell us whether the editor accepted the shortcut.
         await wait(.milliseconds(60))
         let destination = await current()
+        // A delayed draft belongs to the field that authorized it, even if the
+        // foreground app changed while the shortcut or AX lookup was pending.
+        let matches = await stillCurrent?() ?? true
         guard board.changeCount == ours else { return .copyFailed(concealed: true) }
         guard !Task.isCancelled else { return rollBackCancelledPaste() }
-        guard destination != .manualCopy else { return .copiedPrivately }
+        guard matches, destination != .manualCopy else { return .copiedPrivately }
         // Bind any keyboard review to the destination of this shortcut. Focus
         // can already have changed by the time the shortcut returns.
         beforePost()

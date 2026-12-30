@@ -49,7 +49,7 @@ struct DictationLanguageRow: View {
             description: L10n.text(
                 "切换语言时自动选择识别和润色模型", "Changing languages selects speech and polish models automatically.")
         ) {
-            MainMenuButton(title: selected.title, width: 200) { choices }
+            MainMenuButton(title: selected.title, width: SettingsLayout.modelMenuWidth) { choices }
                 .accessibilityLabel(title).accessibilityValue(selected.title)
                 .accessibilityIdentifier("dictation.language")
                 .disabled(models.busyID != nil)
@@ -170,12 +170,15 @@ struct ModelInstallationProgress: View {
                 if !models.isDiscardingDownload {
                     Button(L10n.text("取消", "Cancel")) { models.cancel() }.buttonStyle(MainButtonStyle())
                 }
-            }.foregroundStyle(MainTheme.muted).padding(.horizontal, 20).padding(.bottom, 12)
+            }.foregroundStyle(MainTheme.muted).padding(.horizontal, MainTheme.cardInset).padding(
+                .bottom, MainTheme.rowInset)
         }
         let paused = catalog.filter { models.partialDownloadIDs.contains($0.id) && $0.id != models.busyID }
         if !paused.isEmpty && !showDetails {
             Text(L10n.text("在「高级…」中管理未完成的下载", "Manage incomplete downloads in Advanced."))
-                .font(.caption).foregroundStyle(MainTheme.muted).padding(.bottom, 12)
+                .font(.caption).foregroundStyle(MainTheme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, MainTheme.cardInset).padding(.bottom, MainTheme.rowInset)
         } else if !paused.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text(L10n.text("未完成的安装", "Incomplete installations")).font(.caption)
@@ -203,7 +206,9 @@ struct ModelInstallationProgress: View {
                     .disabled(models.busyID != nil)
                 }
             }
-            .foregroundStyle(MainTheme.muted).padding(.horizontal, 20).padding(.bottom, 12)
+            .foregroundStyle(MainTheme.muted).padding(.horizontal, MainTheme.cardInset).padding(
+                .bottom, MainTheme.rowInset
+            )
             .alert(
                 L10n.text("丢弃未完成的安装？", "Discard partial installation?"),
                 isPresented: Binding(

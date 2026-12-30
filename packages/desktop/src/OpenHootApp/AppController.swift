@@ -25,6 +25,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     let dictation = DictationModel(announce: CopyFeedback.announce)
     let corrections = DictationReviewController()
     let astraReview = AstraDictationReview()
+    private(set) lazy var dictationArchive = PreviewDictationArchive(home: openHootHome)
+    private(set) lazy var contextDiagnostics = ContextDiagnostics(home: openHootHome)
+    private(set) lazy var proofreadingDictionary = ProofreadingDictionary(home: openHootHome)
+    var pendingDictionaryLearning = [String: DictionaryLearning]()
     var astraCaptureID: String?
     var reviewDraftPID: pid_t?
     /// Home's dictation numbers, counted on this Mac.
@@ -56,7 +60,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     var privateDictationID: String?
     /// A double press keeps the first press's destination when dictation becomes a spoken task.
     var captureOrigin: CaptureOrigin?
-    /// Esc during dictation; it sees other apps' keys only with the Accessibility permission.
+    var localVocabularyTarget: (id: String, origin: CaptureOrigin)?
+    /// A spoken task can observe Escape in other apps with Accessibility permission.
     var escapeMonitor: Any?
     let hotkey = HotkeyMonitor()
     let connectorActions = ConnectorActionQueue()
@@ -267,7 +272,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             self?.updateSpokenReplyConnection()
             self?.client.send(.dictationModelsChanged)
         }
-        intentModels.onChange = { [weak self] in self?.client.send(.intentModelChanged) }
+        intentModels.onChange = { [weak self] in
+            self?.client.send(.intentModelChanged)
+        }
         intentModels.fetchCatalog = client.intentModels
         connectors.onBindings = { [weak self] in self?.coreProcess?.updateConnectors($0) }
         if let computerUse = connectors.computerUse {
@@ -315,6 +322,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             model: model, meter: meter, hotkey: hotkey, port: corePort,
             recordActions: recordActions, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
+            proofreadingDictionary: self.proofreadingDictionary,
             usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
             toggleCapture: { [weak self] in self?.toggleCapture() },
             openDebug: { [weak self] in self?.menuOpenDebugPage() },
@@ -328,10 +336,19 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.astraCaptureID != nil, !AppPreferences.proofreadingEnabled() {
+                if !AppPreferences.mayExtractVisibleBody() { self.cancelDictionaryLearning() }
+                if self.astraCaptureID != nil,
+                    !AppPreferences.proofreadingEnabled()
+                        || (self.astraReview.usingParallelReview
+                            && !AppPreferences.parallelProofreadingRequested())
+                {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {
-                    self.astraReview.cancelLuna()
+                    if self.astraReview.usingParallelReview {
+                        self.cancelAstraReview()
+                    } else {
+                        self.astraReview.cancelLuna()
+                    }
                 }
                 guard self.menuLanguage != AppPreferences.language() else { return }
                 self.installApplicationMenu()
@@ -492,6 +509,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         cancelAstraReview()
+        cancelDictionaryLearning()
         onWillTerminate?()
         connectors.setAccount(nil)
         connectorActions.dismiss()

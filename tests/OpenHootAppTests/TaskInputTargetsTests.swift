@@ -90,6 +90,23 @@ final class TaskInputTargetsTests: XCTestCase {
     }
 
     @MainActor
+    func testDelayedDraftDoesNotPasteIntoAnotherEditorDuringShortcutWait() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var originalField = true
+        let outcome = await DictationPaste.send(
+            "ready", board: board, sensitive: false, current: { .editor },
+            post: {
+                XCTFail("Do not send a paste shortcut")
+                return false
+            },
+            wait: { _ in originalField = false },
+            stillCurrent: { originalField }, beforePost: { XCTFail("Do not prepare a keyboard replacement") })
+        XCTAssertEqual(outcome, .copiedPrivately)
+        XCTAssertEqual(board.string(forType: .string), "ready")
+    }
+
+    @MainActor
     func testClipboardCanChangeWhileOriginalFieldIsBeingChecked() async {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

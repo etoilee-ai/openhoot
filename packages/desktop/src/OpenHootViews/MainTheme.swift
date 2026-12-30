@@ -34,13 +34,25 @@ package enum MainTheme {
     package static let brandBright = color(0x4a679f)
     package static let brandDeep = color(0x7f95bd)
     package static let stop = color(0xc92837)
-    /// From the sides of a page to its content, on every page.
+    static let sectionGap: CGFloat = 24
+    static let cardInset: CGFloat = 20
+    static let rowInset: CGFloat = 16
+    static let controlGap: CGFloat = 12
+
+    static let pageBottom: CGFloat = 32
+    static let actionBarHeight: CGFloat = 72
+
+    /// The standard margin. Compact windows give back up to 16 points on each side.
     package static let pageInset: CGFloat = 48
     /// The widest a page's content grows; a wider window adds margin.
     package static let pageWidth: CGFloat = 1180
 
     /// The margin on each side of a page in a window this wide.
-    package static func side(in width: CGFloat) -> CGFloat { max(pageInset, (width - pageWidth) / 2) }
+    package static func side(in width: CGFloat) -> CGFloat {
+        // From the 800-point minimum to the 960-point regular layout.
+        let margin = min(pageInset, 32 + (max(0, width - 800) / 10).rounded())
+        return max(margin, (width - pageWidth) / 2)
+    }
     package static let speakers = [
         color(0x4a679f), color(0x097054), color(0xa32b67), color(0x935014), color(0x116491),
     ]

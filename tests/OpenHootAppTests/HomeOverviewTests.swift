@@ -127,7 +127,7 @@ struct HomeOverviewTests {
     @Test func theWindowOpensOnHomeWhereTheCaptureUnderWayShows() {
         let state = MainWindowState()
         #expect(state.selection == .home)
-        #expect(MainSection.allCases == [.home, .records, .tasks, .settings])
+        #expect(MainSection.allCases == [.home, .records, .tasks, .dictionary, .settings])
         state.reveal(SentenceRef(meetingID: "m1", n: 1))
         #expect(state.selection == .home && state.liveTranscriptOpen)
     }
@@ -148,6 +148,22 @@ struct HomeOverviewTests {
         #expect(ShortcutPurpose.openHootInput.keys(hotkey) == [title])
         let task = ShortcutPurpose.openHootTask.keys(hotkey)
         #expect(task?.count == 2 && task?.last == title)
+    }
+
+    @Test func compactDictationHintFollowsTheShortcutWithoutChangingSettings() {
+        let purpose = ShortcutPurpose.openHootInput
+        let stored = defaults()
+        let standard = HotkeyMonitor(defaults: stored)
+        #expect(purpose.description(standard, recordingHere: false).text == CaptureShortcutText.dictationHint)
+        #expect(
+            purpose.description(standard, recordingHere: false, compact: true).text
+                == L10n.text("短按或按住说话", "Tap or hold to dictate"))
+        let fn = CaptureShortcut.modifierTap(keyCode: FunctionKey.code)
+        CaptureShortcuts(openHootInput: fn.doubleTap, openHootTask: fn).save(in: stored)
+        let custom = HotkeyMonitor(defaults: stored)
+        #expect(
+            purpose.description(custom, recordingHere: false, compact: true).text
+                == L10n.text("双击开始说话", "Double-tap to dictate"))
     }
 
     @Test func bindingFnKeepsTheDescriptionOfEachOpenHootMode() throws {

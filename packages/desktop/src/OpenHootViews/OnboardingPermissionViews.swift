@@ -64,7 +64,7 @@ struct PracticePermissionList: View {
                     Image(systemName: symbol(permission))
                         .font(.system(size: 16)).frame(width: 20)
                         .foregroundStyle(MainTheme.muted).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(permission.kind.title).font(.system(size: 14, weight: .medium))
                             .foregroundStyle(MainTheme.text)
                         Text(detail(permission)).font(.system(size: 12.5))

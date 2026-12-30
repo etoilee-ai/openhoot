@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import LightweightCodeRequirements
+import OpenHootSupport
 
 /// Terminal and Claude's pseudo-terminal start this helper after discovery. Apply the launch
 /// requirement to the executable that will actually receive the session, even after an update.

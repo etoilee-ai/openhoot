@@ -67,18 +67,35 @@ package enum TextInsertion {
             original = secure ? nil : pid.flatMap { $0 > 0 ? initial($0) : nil }
         }
 
-        func stillCurrent() -> Bool {
-            guard privacy == .standard, let original else { return false }
+        enum FocusCheck { case current, unavailable, rejected }
+
+        func stillCurrent() -> Bool { checkFocus() == .current }
+
+        /// A missing AX reply is never permission to read or paste. A context scan
+        /// may discard its results and try to verify the original field again.
+        func checkFocus() -> FocusCheck {
+            guard privacy == .standard, let original else { return .rejected }
             return matches(original, accepting: { _ in true })
         }
 
-        private func matches(_ expected: AXUIElement, accepting accepts: (AXUIElement) -> Bool) -> Bool {
-            guard let pid, let current = read(pid), CFEqual(expected, current), accepts(current),
-                classify(current).privacy == .standard,
-                // Reading accessibility attributes can itself be slow.
-                let latest = read(pid)
-            else { return false }
-            return CFEqual(expected, latest)
+        /// Check the original focus even when no AX child is exposed. This is only an
+        /// identity check. The caller must authorize dictionary access and pasting separately.
+        func sameWindowFocus(allowUnknown: Bool) -> Bool {
+            if privacy == .standard { return !allowUnknown && stillCurrent() }
+            guard privacy == .unknown, allowUnknown, let pid, !IsSecureEventInputEnabled() else { return false }
+            let current = read(pid)
+            return original == current && classify(current).privacy != .sensitive
+        }
+
+        private func matches(_ expected: AXUIElement, accepting accepts: (AXUIElement) -> Bool) -> FocusCheck {
+            guard let pid else { return .rejected }
+            guard let current = read(pid) else { return .unavailable }
+            guard CFEqual(expected, current), accepts(current), classify(current).privacy == .standard else {
+                return .rejected
+            }
+            // Reading accessibility attributes can itself be slow.
+            guard let latest = read(pid) else { return .unavailable }
+            return CFEqual(expected, latest) ? .current : .rejected
         }
 
         /// Only a descendant of the original page can settle a browser read. Recheck its
@@ -92,7 +109,7 @@ package enum TextInsertion {
                     accepting: { element in
                         guard let page = webArea(element, original) else { return false }
                         return CFEqual(original, page)
-                    })
+                    }) == .current
             else { return false }
             screenControl = candidate
             return true
@@ -144,10 +161,14 @@ package enum TextInsertion {
     /// Only ordinary dictation follows the current keyboard focus. Privacy affects
     /// storage and reporting, never which application receives the paste shortcut.
     package static func insert(
-        _ text: String, sensitive: Bool, review: Bool, ownDraftPID: pid_t? = nil
+        _ text: String, sensitive: Bool, review: Bool, ownDraftPID: pid_t? = nil,
+        stillCurrent: (@MainActor () async -> Bool)? = nil
     ) async -> (outcome: Outcome, editor: DictationEditor?) {
         let board = NSPasteboard.general
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
+            if let stillCurrent, !(await stillCurrent()) {
+                return (copy(text, to: board, concealed: true), nil)
+            }
             let view = NSApp?.keyWindow?.firstResponder as? NSTextView
             let start = view?.selectedRange().location
             let outcome = insertHere(text, view: view, board: board, sensitive: sensitive)
@@ -162,7 +183,9 @@ package enum TextInsertion {
         guard AXIsProcessTrusted() else { return (copy(text, to: board, concealed: true), nil) }
         let check = review && !sensitive ? PasteVerification() : nil
         var ownDraft: DictationKeyboardDraft?
-        let result = await DictationPaste.send(text, board: board, sensitive: sensitive, review: check) {
+        let result = await DictationPaste.send(
+            text, board: board, sensitive: sensitive, review: check, stillCurrent: stillCurrent
+        ) {
             guard let ownDraftPID, AppPreferences.proofreadingEnabled() else { return }
             ownDraft = DictationKeyboardDraft(pid: ownDraftPID)
         }
@@ -176,7 +199,9 @@ package enum TextInsertion {
                 ownDraft.reportFailure = { InputDiagnostics.record("review", "step=\($0)") }
             }
             let preferred = await check?.pasteVerified == true ? editor : nil
-            return (result, ownDraft.afterPaste(text, preferred: preferred, check: check))
+            return (
+                result, ownDraft.afterPaste(text, preferred: preferred, check: check, deferReadback: result.concealed)
+            )
         }
         return (result, editor)
     }

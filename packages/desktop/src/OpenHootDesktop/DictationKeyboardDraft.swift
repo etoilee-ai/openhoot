@@ -22,6 +22,7 @@ final class DictationKeyboardDraft {
     private var pasteCheck: (any DictationDraftVerification)?
     private var verifiedStart: Int?
     private var allowed: @MainActor () -> Bool = { true }
+    private var deferReadback = false
     private var usePreferred = false
     private var keyboardUnavailable = false
     var reportFailure: (StaticString) -> Void = { InputDiagnostics.traceReview(String(describing: $0)) }
@@ -188,12 +189,13 @@ final class DictationKeyboardDraft {
     /// A verified editor keeps its inline highlights and native replacement method.
     func afterPaste(
         _ text: String, preferred: DictationEditor?, check: (any DictationDraftVerification)? = nil,
-        allowed: @escaping @MainActor () -> Bool = { AppPreferences.proofreadingEnabled() }
+        deferReadback: Bool = false, allowed: @escaping @MainActor () -> Bool = { AppPreferences.proofreadingEnabled() }
     ) -> DictationEditor? {
         guard current == nil, !text.isEmpty, allowed(), active else { return nil }
         current = text
         self.preferred = preferred
         self.pasteCheck = check
+        self.deferReadback = deferReadback && preferred == nil
         self.allowed = allowed
         var result = editor
         result.reviewOwnDraft = { [self] in active }
@@ -242,6 +244,13 @@ final class DictationKeyboardDraft {
                 }
                 // Never retry a dispatched paste, even if the editor cannot confirm it.
                 current = after
+                // In a concealed field there is no history or learning to update. Avoid
+                // selecting the entire text again just to display Undo. Undo itself goes
+                // through verify(_:leaveSelected:) with the revised draft above.
+                if deferReadback && verifiedStart == nil {
+                    guard active else { return .uncertain }
+                    return .pasteSent
+                }
                 return await verifyInsertion(after) ? .changed : .uncertain
             }, usesKeyboardVerification: true)
     }

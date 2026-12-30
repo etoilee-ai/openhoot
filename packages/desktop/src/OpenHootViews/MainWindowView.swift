@@ -28,6 +28,7 @@ package struct MainWindowView: View {
     package var openHootInputTally = OpenHootInputTally()
     /// 语音记录's dictations; the App passes the one it keeps.
     package var openHootInputHistory = OpenHootInputHistory()
+    let dictionaryModel: DictionaryModel
     /// "Launch OpenHoot at login"; the App passes the one that reaches macOS.
     package var launchAtLogin = LaunchAtLoginModel()
     @Environment(AppUpdates.self) private var updates: AppUpdates?
@@ -114,8 +115,11 @@ package struct MainWindowView: View {
             header.padding(.horizontal, side)
             switch state.selection {
             case .home: home
-            case .records: records.padding(.top, 18)
-            case .tasks: tasks.padding(.top, 18)
+            case .records: VStack(spacing: 0) { records }.padding(.top, MainTheme.sectionGap)
+            case .tasks: tasks.padding(.top, MainTheme.sectionGap)
+            case .dictionary:
+                DictionaryView(model: dictionaryModel, visible: state.visible, history: openHootInputHistory)
+                    .padding(.horizontal, side)
             case .settings:
                 ScrollViewReader { proxy in
                     settings.task(id: state.revealSettings) {
@@ -129,7 +133,7 @@ package struct MainWindowView: View {
                         state.revealSettings = nil
                     }
                 }
-                .padding(.top, 18)
+                .padding(.top, MainTheme.sectionGap)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -205,7 +209,7 @@ package struct MainWindowView: View {
             )
             // The width comes from the window: a mouse's scroll bar must not move the right edge.
             .frame(width: max(0, panel.width - 2 * side), alignment: .leading)
-            .padding(.leading, side).padding(.bottom, 48)
+            .padding(.leading, side).padding(.bottom, MainTheme.pageBottom)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background { HistoryScrollBar() }
         }
@@ -260,7 +264,7 @@ package struct MainWindowView: View {
     /// Beside Home's title: the microphone while capturing, what is left to set up, or what stops a
     /// capture from starting, only while it is true.
     @ViewBuilder private var homeNote: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: MainTheme.rowInset) {
             if captureActive {
                 Text(
                     captureSource
@@ -291,7 +295,7 @@ package struct MainWindowView: View {
 
     /// The stage before any words, over the window's whole width: lower in a short window, so both
     /// shortcuts below stay in view.
-    private var stageHeight: CGFloat { min(400, max(136, panel.height - 448)) }
+    private var stageHeight: CGFloat { min(480, max(112, panel.height - (tight ? 424 : 448))) }
     private static let stageTop: CGFloat = 8
 
     /// In the navigation bar on every page. Start runs Voice Assistant, so it waits for a
@@ -345,7 +349,8 @@ package struct MainWindowView: View {
                 if captureActive || idleStage {
                     Color.clear.frame(height: Self.stageTop + stageHeight)
                 } else {
-                    MainPageRule().padding(.horizontal, side).padding(.top, 18).opacity(shownSetup == nil ? 0 : 1)
+                    MainPageRule().padding(.horizontal, side).padding(.top, MainTheme.sectionGap).opacity(
+                        shownSetup == nil ? 0 : 1)
                 }
                 HistoryScrollView(state: state) {
                     HomeOverview(
@@ -387,7 +392,7 @@ package struct MainWindowView: View {
                         transcript
                         linkedTasks
                     }
-                    .padding(.top, 20).id("current-transcript")
+                    .padding(.top, MainTheme.cardInset).id("current-transcript")
                 }
             } else {
                 LiveTranscript(sentences: details.detail?.sentences.count ?? 0) {
@@ -407,13 +412,13 @@ package struct MainWindowView: View {
                 Spacer(minLength: 12)
                 copyTranscript
             }
-            .frame(height: 74)
+            .frame(height: MainTheme.actionBarHeight)
             .overlay(alignment: .top) {
                 Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
             }
             .padding(.horizontal, side)
         }
-        .padding(.top, 18)
+        .padding(.top, MainTheme.sectionGap)
     }
 
     private var homeSetup: HomeSetup? {
@@ -695,7 +700,7 @@ package struct MainWindowView: View {
             if case .task(let id)? = focus, let task = model.allTasks.first(where: { $0.id == id }) {
                 // A cancelled task can open from History even when there are no list rows.
                 let listed = TaskList.listed(model.allTasks)
-                MainSplit(side: side, narrow: narrow, showsList: !listed.isEmpty) {
+                MainSplit(side: side, showsList: !listed.isEmpty) {
                     MainDayList(
                         items: listed, selection: id, at: \.startedAt, title: \.title,
                         accessibility: L10n.text("任务列表", "Task list"),
@@ -709,7 +714,7 @@ package struct MainWindowView: View {
                         recordTime(task.startedAt)
                     }
                 } detail: {
-                    taskPage(task, gutter: listed.isEmpty ? 0 : MainSplit<EmptyView, EmptyView>.gutter)
+                    taskPage(task, gutter: listed.isEmpty ? 0 : MainTheme.sectionGap)
                 }
             } else {
                 VStack(spacing: 0) {
@@ -748,7 +753,8 @@ package struct MainWindowView: View {
             if let asking {
                 TaskReplyField(task: asking, model: model)
                     .id(asking.questionReference)
-                    .padding(.leading, gutter).padding(.trailing, side).padding(.top, 8).padding(.bottom, 28)
+                    .padding(.leading, gutter).padding(.trailing, side).padding(.top, 8).padding(
+                        .bottom, MainTheme.pageBottom)
             }
         }
     }
@@ -769,14 +775,14 @@ package struct MainEmptyState<Action: View>: View {
     package let text: String
     @ViewBuilder let action: () -> Action
     package var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             Image(systemName: symbol).font(.system(size: 22)).foregroundStyle(.secondary)
                 .frame(width: 52, height: 52).background(MainTheme.soft, in: Circle())
-            Text(title).font(.system(size: 16, weight: .bold)).padding(.top, 6)
+            Text(title).font(.system(size: 16, weight: .bold)).padding(.top, 8)
             Text(text).font(.system(size: 13.5)).foregroundStyle(MainTheme.muted).lineSpacing(6)
                 .frame(
                     maxWidth: 420)
-            action().padding(.top, 4)
+            action().padding(.top, 8)
         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 48).padding(
             .bottom, 32)
     }

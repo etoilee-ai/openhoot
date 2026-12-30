@@ -24,7 +24,7 @@ struct TaskModelSettingsView: View {
     var body: some View {
         let snapshot = overlay.currentExecutors
         let session = overlay.executorSessionID
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: MainTheme.controlGap) {
             if let snapshot, let model = snapshot.preferredTaskModel {
                 TaskModelPicker(agent: snapshot.preferred, model: model, fetchCatalog: fetchCatalog) { message in
                     // A delayed picker action or catalog reply belongs to the original agent and session.
@@ -56,7 +56,7 @@ private struct TaskModelPicker: View {
     @State private var catalogRequest: UUID?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: MainTheme.controlGap) {
             AgentModelSettingsCard(
                 agent: agent, description: L10n.text("下次执行任务时生效", "Applies to the next task run"),
                 select: { send(.executorPrefer($0)) }
