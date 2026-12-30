@@ -5,7 +5,7 @@ import SwiftUI
 package struct IntentModelSettingsView: View {
     let models: IntentModels
 
-    nonisolated static var title: String { L10n.text("意图识别模型", "Intent Detection Models") }
+    nonisolated static var title: String { L10n.text("意图识别", "Intent detection") }
 
     var card: AgentModelSettingsCard<AgentModelControls> {
         AgentModelSettingsCard(

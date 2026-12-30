@@ -1,25 +1,40 @@
 import AppKit
+import OpenHootContracts
 import SwiftUI
 
 /// Home, Tasks and Records share a viewport-sized column. A card's or transcript's ideal width
 /// must never determine the scroll view's width when a tab first appears.
 struct HistoryScrollView<Content: View>: View {
     let state: MainWindowState
+    /// The question the page ends with: a new one scrolls into sight.
+    var question: TaskQuestionReference? = nil
+    /// The space beside the column; without it, the page's own margins.
+    var leading: CGFloat? = nil
+    var trailing: CGFloat? = nil
     @ViewBuilder let content: () -> Content
+
+    private static var contentID: String { "history-content" }
 
     var body: some View {
         GeometryReader { panel in
-            let columnWidth = min(880, max(0, panel.size.width - 64))
+            let side = MainTheme.side(in: panel.size.width)
+            let columnWidth = max(0, panel.size.width - (leading ?? side) - (trailing ?? side))
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12, content: content)
                         .frame(width: columnWidth)
-                        .padding(.leading, (panel.size.width - columnWidth) / 2)
+                        .padding(.leading, leading ?? side)
                         .padding(.bottom, 32)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background { HistoryScrollBar() }
+                        .id(Self.contentID)
                 }
                 .id(state.selection)
+                .task(id: question) {
+                    guard question != nil else { return }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if !Task.isCancelled { proxy.scrollTo(Self.contentID, anchor: .bottom) }
+                }
                 .task(id: state.highlightedSource) {
                     guard let source = state.highlightedSource,
                         state.selection == .home
@@ -38,7 +53,7 @@ struct HistoryScrollView<Content: View>: View {
 }
 
 /// Keep AppKit's hit area, dragging, accessibility and system visibility preference.
-private struct HistoryScrollBar: NSViewRepresentable {
+struct HistoryScrollBar: NSViewRepresentable {
     final class Marker: NSView {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

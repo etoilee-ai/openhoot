@@ -618,8 +618,8 @@ private struct OnboardingBackdrop: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 0.84, green: 0.9, blue: 0.97), Color(red: 0.96, green: 0.97, blue: 0.99),
-                    Color(red: 0.85, green: 0.91, blue: 0.98),
+                    Color(red: 0.89, green: 0.91, blue: 0.94), Color(red: 0.965, green: 0.97, blue: 0.98),
+                    Color(red: 0.9, green: 0.92, blue: 0.95),
                 ],
                 startPoint: .topLeading, endPoint: .bottomTrailing)
             EllipticalGradient(colors: [Color.white, .clear], center: .topTrailing, endRadiusFraction: 0.68)
@@ -638,7 +638,7 @@ private struct OnboardingBackdrop: View {
                 .fill(
                     LinearGradient(
                         colors: [
-                            Color(red: 0.68, green: 0.81, blue: 0.94), Color.white.opacity(0.78),
+                            Color(red: 0.76, green: 0.81, blue: 0.89), Color.white.opacity(0.78),
                             Color.white.opacity(0.1),
                         ],
                         startPoint: .leading, endPoint: .bottomTrailing)

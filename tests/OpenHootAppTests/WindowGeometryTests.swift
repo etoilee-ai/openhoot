@@ -126,6 +126,14 @@ struct MainWindowPlacementTests {
         #expect(recovered.size == frame.size)
     }
 
+    @Test func windowNeverGetsSmallerThanItsContentNeeds() {
+        #expect(MainWindowPlacement.allowed(CGSize(width: 435, height: 278)) == CGSize(width: 800, height: 560))
+        #expect(MainWindowPlacement.allowed(CGSize(width: 900, height: 300)) == CGSize(width: 900, height: 560))
+        #expect(MainWindowPlacement.allowed(CGSize(width: 1040, height: 720)) == CGSize(width: 1040, height: 720))
+        let saved = MainWindowPlacement.enlarged(CGRect(x: 100, y: 500, width: 435, height: 278))
+        #expect(saved == CGRect(x: 100, y: 218, width: 800, height: 560))
+    }
+
     @Test func centersFirstWindowOnVerticallyArrangedDisplay() {
         let upper = CGRect(x: 100, y: 1100, width: 1200, height: 800)
         let frame = MainWindowPlacement.centered(size: CGSize(width: 1040, height: 748), in: upper)

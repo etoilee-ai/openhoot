@@ -1895,7 +1895,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         let previous = UserDefaults.standard.string(forKey: AppPreferences.languageKey)
         defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
         UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
-        XCTAssertEqual(SettingsPage.transcription.title, language == .chinese ? "语音输入" : "Dictation")
+        XCTAssertEqual(TranscriptionModelSettings.title, language == .chinese ? "语音输入" : "Dictation")
         let view = TranscriptionModelSettings(models: models)
         let menu = modelMenu(models)
         let root = menu.items.filter { !$0.isSeparatorItem }
@@ -1913,7 +1913,6 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
             XCTAssertNotNil(submenu.items.first { $0.title.hasPrefix("Q6_K") })
         }
         let page = VStack(alignment: .leading, spacing: 12) {
-            SettingsBreadcrumb(title: TranscriptionModelSettings.title) {}
             view.fixedSize(horizontal: false, vertical: true)
         }
         let host = NSHostingView(

@@ -266,6 +266,15 @@ func checkUpdater(_ app: URL, appBinary: URL, arch: String, channel: String?) th
             try Data(contentsOf: packaged) == Data(contentsOf: root.appendingPathComponent("assets/brand/svg/\(file)")),
             "Bundled artwork does not match \(file)")
     }
+    for name in ["echo", "halo", "fold", "arc"].flatMap({ icon in ["light", "dark", "mark"].map { "\(icon)-\($0)" } }) {
+        guard let packaged = configuration.url(forResource: name, withExtension: "png") else {
+            throw TestFailure("Bundled app icon missing \(name)")
+        }
+        try require(
+            try Data(contentsOf: packaged)
+                == Data(contentsOf: root.appendingPathComponent("assets/brand/app-icons/\(name).png")),
+            "Bundled app icon does not match \(name)")
+    }
     // The App stays in the Dock; either key would hide it there and in the app switcher.
     for key in ["LSUIElement", "LSBackgroundOnly"] {
         try require(bundle.object(forInfoDictionaryKey: key) == nil, "\(key) hides the Dock icon")

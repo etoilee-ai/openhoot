@@ -172,13 +172,13 @@ struct ShortcutKeyboard: View {
     private func face(active: Bool, width: CGFloat, height: CGFloat) -> some View {
         let lit = active && pressed
         let shape = RoundedRectangle(cornerRadius: active ? 13 : 9, style: .continuous)
-        let blue = Color(red: 0.10, green: 0.39, blue: 1)
+        let blue = MainTheme.brandBright
         return
             shape
             .fill(
                 LinearGradient(
                     colors: lit
-                        ? [Color(red: 0.30, green: 0.63, blue: 1), blue] : [.white, Color(white: active ? 1 : 0.965)],
+                        ? [MainTheme.brandDeep, blue] : [.white, Color(white: active ? 1 : 0.965)],
                     startPoint: .top, endPoint: .bottom)
             )
             .overlay {

@@ -15,13 +15,17 @@ On the two permission screens, each click or shortcut requests one permission. T
 
 Shortcut practice is optional. Choose **Change shortcut** to try another key or combination. If access is missing, use the shortcut to request it. After granting all permissions for a step, press the shortcut again to practice. Voice Assistant shows scripted examples. Practice shows your microphone level without taking screenshots, inserting text, saving your words or running a task.
 
-Use **Back** to revisit a step. Quitting before you finish saves your place. After setup, **Home → Finish setting up** shows missing models, a deferred subscription or any permissions you later revoke.
+Use **Back** to revisit a step. Quitting before you finish saves your place. After setup, **Home → Finish setting up** shows missing models and permissions. If you chose **Set up later**, you can connect your subscription on the **Voice Assistant** row on **Home**.
 
 To try real dictation, wait for the speech model to finish installing. Click inside a new TextEdit document, tap right ⌥ Option, say “Bring the notes at three,” then tap again. Check the inserted text.
 
-After setup, click the Dock icon or choose **Window → Open main window**. To change your dictation language or manage downloads, open [**Settings → AI models → Dictation**](#speech-models). OpenHoot does not keep a status icon in the system menu bar. Closing the window leaves OpenHoot running. Choose **Quit OpenHoot** to exit.
+After setup, click the Dock icon or choose **Window → Open main window**. Click the globe in the navigation bar to change the interface language. To change your dictation language or manage downloads, open [**Settings → AI models → Dictation**](#speech-models).
+
+OpenHoot does not keep a status icon in the system menu bar. Closing the window leaves OpenHoot running. Choose **Quit OpenHoot** to exit.
 
 On first launch, OpenHoot registers to open when you log in to your Mac. If setup is unfinished, the setup window comes to the front at login. After setup, only the island appears and the main window stays closed. To turn this off, go to **Settings → General → Launch OpenHoot at login**. If macOS asks for approval, allow OpenHoot in **System Settings → General → Login Items**. Updates keep your existing choice.
+
+To change the icon in the Dock and the navigation bar, choose one under **Settings → App icon**. **Background** switches the four alternatives between light and dark. The default icon is always dark. The Dock shows your choice while OpenHoot is running, and the default icon returns after you quit. Finder always shows the default icon.
 
 ## Permissions
 
@@ -41,7 +45,7 @@ If the recording switch is on but OpenHoot still asks for access, return to setu
 
 Tap **right ⌥ Option** to start and tap again to finish. If you previously denied microphone access, the shortcut opens the microphone settings directly. You can also hold it while speaking and release to finish. Press **Esc** to cancel.
 
-Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). To replace either shortcut, click it on **Home** or in **Settings → Capture**. Press a key, a key combination or a mouse side button (Mouse 4–8) once or twice. This changes only the selected shortcut. Press **Esc** to cancel or choose **Reset** to restore its default. Left and right modifiers are distinct. Avoid shortcuts you use for typing.
+Double-tap **right ⌥ Option** to start [Voice Assistant](#voice-assistant). To replace either shortcut, click it in **Settings → Capture**. You can also change any shortcut shown on **Home**. Press a key, a key combination or a mouse side button (Mouse 4–8) once or twice. This changes only the selected shortcut. Press **Esc** to cancel or choose **Reset** to restore its default. Left and right modifiers are distinct. Avoid shortcuts you use for typing.
 
 Mouse shortcuts require Accessibility permission. A bound button replaces its usual action, such as Back or Forward, on every mouse sending that button number. This includes single clicks when you bind a double-click. If a driver intercepts the button, or you use a programmable keypad or pedal, map it to an unused key such as F13–F20 and record that key in the same shortcut field.
 
@@ -55,7 +59,7 @@ Mouse shortcuts require Accessibility permission. A bound button replaces its us
 3. Double-tap **right ⌥ Option** and say “Create a short packing list for a day hike.” Pause to submit. To speak through pauses, hold the second press and release to submit. Press **Esc** to discard the capture.
 4. Follow progress in OpenHoot. Answer a question or review a Computer Use confirmation on the island. You can cancel a running task, follow up on a recent task or open a supported session in the agent app. Opening History never starts saved work.
 
-**Replying to a task.** While the card says **Listening**, your first transcribed reply goes to that task. You can answer part of a question, ask for details or change the plan. For example, if the agent asks for an address and phone number, you can say “Use the office address. I’ll give you the number later.” You can also type an answer in **Tasks**. Starting dictation or a new spoken task pauses the card’s microphone. Collapse the card to stop listening if other people are speaking nearby.
+**Replying to a task.** While the card says **Listening**, your first transcribed reply goes to that task. You can answer part of a question, ask for details or change the plan. For example, if the agent asks for an address and phone number, you can say “Use the office address. I’ll give you the number later.” In **Tasks**, type an answer in the field below the conversation, or click its microphone and speak. Click the microphone again to stop listening without replying. Starting dictation or a new spoken task pauses the card’s microphone. Collapse the card to stop listening if other people are speaking nearby.
 
 **Confirming a step.** Say “Go ahead” to approve the action as shown, use the confirmation button or choose **Cancel step** to decline. You can also say “Wait, change the date to Friday” or ask a question. OpenHoot returns those words to the agent and leaves the proposed action unapproved. A revised action that needs approval gets a new confirmation.
 

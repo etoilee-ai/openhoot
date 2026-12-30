@@ -78,7 +78,7 @@ package struct MainTaskCard: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .padding(.horizontal, 7).frame(height: 19)
                                 .background(
-                                    embedded ? MainTheme.hover : MainTheme.soft, in: Capsule())
+                                    MainTheme.soft, in: Capsule())
                             }
                             Text(Date(timeIntervalSince1970: task.startedAt / 1000), style: .time)
                             // A question shows in full under this line, with its answers.
@@ -97,7 +97,7 @@ package struct MainTaskCard: View {
                     Text(status).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(tone)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
                         .foregroundStyle(.tertiary)
-                }.padding(.horizontal, embedded ? 14 : 18).padding(.vertical, embedded ? 11 : 15)
+                }.padding(.horizontal, embedded ? 0 : 18).padding(.vertical, embedded ? 14 : 15)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityValue(
@@ -108,7 +108,7 @@ package struct MainTaskCard: View {
             // A question waits for the person, so it shows whether or not the card is expanded.
             if asks {
                 question
-                    .padding(.leading, embedded ? 46 : 50).padding(.trailing, embedded ? 14 : 18)
+                    .padding(.leading, embedded ? 32 : 50).padding(.trailing, embedded ? 0 : 18)
                     .padding(.bottom, embedded ? 12 : 16)
             }
 
@@ -116,19 +116,25 @@ package struct MainTaskCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     history
                     outcome(revision: nil)
-                }.padding(.leading, embedded ? 46 : 50).padding(.trailing, embedded ? 14 : 18)
+                }.padding(.leading, embedded ? 32 : 50).padding(.trailing, embedded ? 0 : 18)
                     .padding(
                         .bottom, embedded ? 14 : 18)
             }
         }
-        .background(
-            embedded ? MainTheme.soft : MainTheme.panel,
-            in: RoundedRectangle(cornerRadius: embedded ? 11 : 14)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: embedded ? 11 : 14).strokeBorder(
-                embedded ? .clear : MainTheme.line)
-        )
+        .background(embedded ? .clear : MainTheme.panel, in: RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            // In the transcript a task is a line of the page, between two rules it shares.
+            if embedded {
+                VStack {
+                    Rectangle().fill(MainTheme.line).frame(height: 1)
+                    Spacer(minLength: 0)
+                    Rectangle().fill(MainTheme.line).frame(height: 1)
+                }
+                .padding(.bottom, -1).allowsHitTesting(false).accessibilityHidden(true)
+            } else {
+                RoundedRectangle(cornerRadius: 14).strokeBorder(MainTheme.line)
+            }
+        }
         .contextMenu {
             if recordActions.canDelete(task) {
                 Button(L10n.text("删除任务", "Delete task"), role: .destructive) { recordActions.requestDelete(task) }
@@ -136,14 +142,16 @@ package struct MainTaskCard: View {
         }
     }
 
-    private var asks: Bool {
+    private var asks: Bool { Self.asks(task) }
+
+    static func asks(_ task: TaskSnapshot) -> Bool {
         task.status == .asking && task.questionText()?.isEmpty == false
     }
 
     /// The question and its answers.
     private var question: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(task.questionText() ?? "").font(.system(size: 14, weight: .medium))
+            Text(task.questionText() ?? "").font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(MainTheme.text).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if let ask = task.ask, ActivityOverlayModel.canReply(task) {
@@ -153,8 +161,11 @@ package struct MainTaskCard: View {
                         VStack(alignment: .leading, spacing: 8) { options(ask) }
                     }
                 }
-                TaskAnswerField(task: task, model: model)
-                    .id(task.questionReference)
+                // The tasks page keeps its field under the scrolling conversation.
+                if !page {
+                    TaskReplyField(task: task, model: model, compact: true)
+                        .id(task.questionReference)
+                }
             }
         }
     }
@@ -251,12 +262,8 @@ package struct MainTaskCard: View {
                 Text(followUp)
                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            HStack(spacing: 10) {
-                Button(L10n.text("取消任务", "Cancel task"), role: .destructive) {
-                    model.cancel(task: task.id)
-                }.buttonStyle(MainButtonStyle())
-                    .disabled(!model.connected || phase == .cancelling)
-            }
+            // The tasks page cancels from its title row.
+            if !page { cancelButton.buttonStyle(MainButtonStyle()) }
         } else if task.deferred {
             deferredActions
         }
@@ -299,15 +306,40 @@ package struct MainTaskCard: View {
                     }
                 }.font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            pageMenu
+            HStack(spacing: 4) {
+                if cancellable {
+                    cancelButton.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(MainTheme.muted)
+                }
+                pageMenu
+            }
+            // Their words and dots, not their hit areas, end at the column's edge, level with the title.
+            .padding(.trailing, hasPageMenu ? -8 : -10).padding(.top, -3)
         }
     }
+
+    /// OpenHoot's own question already offers cancelling among its answers.
+    private var cancellable: Bool {
+        if task.status == .running || task.status == .proposed { return true }
+        return task.deferred && !(ActivityOverlayModel.canReply(task) && TaskWaitText.optionsCancel(task))
+    }
+
+    private var cancelButton: some View {
+        Button(role: .destructive) {
+            model.cancel(task: task.id)
+        } label: {
+            Text(L10n.text("取消任务", "Cancel task")).padding(.horizontal, page ? 10 : 0)
+                .frame(minHeight: page ? 30 : nil).contentShape(Rectangle())
+        }
+        .disabled(!model.connected || phase == .cancelling)
+    }
+
+    private var hasPageMenu: Bool { revealable != nil || recordActions.canDelete(task) }
 
     /// The original sentence and deleting the task, out of the way until wanted.
     @ViewBuilder private var pageMenu: some View {
         let source = revealable
         let deletes = recordActions.canDelete(task)
-        if source != nil || deletes {
+        if hasPageMenu {
             Menu {
                 if let source {
                     Button(L10n.text("查看原句", "View in record")) {
@@ -408,19 +440,14 @@ package struct MainTaskCard: View {
     /// question already offers cancelling among its answers.
     @ViewBuilder private var deferredActions: some View {
         let replies = ActivityOverlayModel.canReply(task)
-        let cancels = !(replies && TaskWaitText.optionsCancel(task))
+        let cancels = cancellable && !page
         if (replies && task.status == .waiting) || cancels {
             HStack(spacing: 10) {
                 if replies, task.status == .waiting {
                     Button(TaskWaitText.runNow()) { model.reply(task, answer: nil) }
                         .buttonStyle(MainButtonStyle()).disabled(!model.connected)
                 }
-                if cancels {
-                    Button(L10n.text("取消任务", "Cancel task"), role: .destructive) {
-                        model.cancel(task: task.id)
-                    }.buttonStyle(MainButtonStyle())
-                        .disabled(!model.connected || phase == .cancelling)
-                }
+                if cancels { cancelButton.buttonStyle(MainButtonStyle()) }
             }
         }
     }
@@ -483,7 +510,7 @@ package struct MainTaskCard: View {
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
-                                embedded ? MainTheme.panel : MainTheme.soft,
+                                MainTheme.soft,
                                 in: RoundedRectangle(cornerRadius: 12))
                         if let revision = quote.revision, openRevisions.contains(revision) {
                             revisionResult(revision)
@@ -663,23 +690,6 @@ package struct MainTaskCard: View {
     }
 }
 
-private struct TaskAnswerField: View {
-    let task: TaskSnapshot
-    let model: ActivityOverlayModel
-    @State private var draft = ""
-
-    var body: some View {
-        HStack(spacing: 8) {
-            TextField(L10n.text("说出或输入回答", "Say or type your answer"), text: $draft)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { model.reply(task, answer: draft) }
-            Button(L10n.text("回答", "Reply")) { model.reply(task, answer: draft) }
-                .buttonStyle(MainButtonStyle())
-                .disabled(!model.connected || ActivityOverlayModel.reply(to: task, answer: draft) == nil)
-        }
-    }
-}
-
 struct MainRunningIndicator: View {
     var size: CGFloat = 16
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -736,7 +746,8 @@ struct TaskStatusLook {
     }
     var tone: Color {
         switch task.status {
-        case .running, .asking, .proposed: MainTheme.running
+        case .running: MainTheme.running
+        case .asking, .proposed: MainTheme.accent
         case .failed: MainTheme.danger
         default: MainTheme.muted
         }

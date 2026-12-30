@@ -19,9 +19,11 @@ struct RetainedInterfaceTextTests {
 
     @Test func silentMicrophoneNoticeOpensTheSettingsPageWithTheInputSelector() throws {
         let model = model()
-        var selected: SettingsPage?
+        let window = MainWindowState()
+        window.showSettings(.transcription)
+        #expect(window.openSettings == [.transcription])
         let problem = AudioSourceError(reason: .silent, message: AppText("耳机没有声音", "Headset is silent."))
-        let action = SettingsPage.microphoneRecoveryAction(for: problem.reason) { selected = $0 }
+        let action = SettingsPage.microphoneRecoveryAction(for: problem.reason, show: window.showSettings)
         model.report(problem: problem.message, action: action)
         let toast = try #require(model.toast)
         #expect(toast.row(in: .chinese) == .problem("耳机没有声音", action: "麦克风设置"))
@@ -30,10 +32,24 @@ struct RetainedInterfaceTextTests {
                 == .problem("Headset is silent.", action: "Microphone Settings"))
         model.pointer(inside: true)
         model.click()
-        #expect(selected == .main)
+        #expect(window.selection == .settings && window.revealSettings == .main)
+        #expect(window.openSettings.isEmpty)
         let sameText = AudioSourceError(reason: .disconnected, message: problem.message)
         let disconnected = SettingsPage.microphoneRecoveryAction(for: sameText.reason) { _ in }
         #expect(disconnected == nil)
+    }
+
+    @Test func theLatestSettingsLinkWinsUntilLeavingSettings() {
+        let window = MainWindowState()
+        window.showSettings(.subscription)
+        window.showSettings(.intentDetection)
+        #expect(window.openSettings == [.subscription, .intentDetection])
+        #expect(window.revealSettings == .intentDetection)
+        window.showSettings(.updates)
+        #expect(window.revealSettings == .updates)
+        #expect(window.openSettings == [.subscription, .intentDetection])
+        window.selection = .tasks
+        #expect(window.revealSettings == nil)
     }
 
     @Test func existingPermissionNoticeAndActionRenderInTheNewLanguage() throws {

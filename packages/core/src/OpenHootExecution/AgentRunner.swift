@@ -210,7 +210,7 @@ package final class AgentRunner: TaskExecuting {
                     processExit: unavailable.processExit, problem: unavailable.explanation)
             }
         } catch {
-            if cancelled.contains(task.id) { return .init(status: .cancelled, text: "") }
+            if cancelled.contains(task.id) { return reported(.init(status: .cancelled, text: "")) }
             var result = ExecutionResult(
                 status: .failed, text: error.localizedDescription, failure: Self.failure(of: error),
                 problem: CoreProblem.of(error))

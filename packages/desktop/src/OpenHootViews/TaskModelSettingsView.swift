@@ -9,7 +9,7 @@ struct TaskModelSettingsView: View {
     let fetchCatalog: IntentModels.FetchCatalog?
     let send: (AppMessage) -> Void
 
-    nonisolated static var title: String { L10n.text("任务执行模型", "Task Execution Model") }
+    nonisolated static var title: String { L10n.text("任务执行", "Agent tasks") }
 
     static func summary(_ snapshot: ExecutorsSnapshot?) -> String {
         guard let snapshot else { return L10n.text("正在连接核心…", "Connecting to the core…") }

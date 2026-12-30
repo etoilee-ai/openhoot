@@ -6,7 +6,7 @@ import OpenHootContracts
 extension ActivityOverlayModel {
 
     func publishQuestionCard() {
-        let card = questionCard
+        let card = listeningQuestion
         guard card != publishedQuestionCard else { return }
         publishedQuestionCard = card
         onQuestionCard?(card)
@@ -24,7 +24,7 @@ extension ActivityOverlayModel {
 
     /// The first spoken reply belongs to the visible question and its current revision.
     package func answer(_ question: Question, _ decision: ReviewSpeechDecision, heard: String) {
-        guard questionCard == question, connected, !answeredAloud.contains(question),
+        guard listeningQuestion == question, connected, !answeredAloud.contains(question),
             let task = asking(question), let ask = task.ask
         else { return }
         guard !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -44,10 +44,58 @@ extension ActivityOverlayModel {
     /// can ask again at the same revision, so its previous reply and collapse no longer apply.
     func clearSettledQuestions() {
         if !answeredAloud.isEmpty { answeredAloud = answeredAloud.filter { asking($0) != nil } }
+        if !replyDrafts.isEmpty { replyDrafts = replyDrafts.filter { asking($0.key) != nil } }
+        if let voiceQuestion, asking(voiceQuestion) == nil { self.voiceQuestion = nil }
         if !foldedQuestions.isEmpty { foldedQuestions = foldedQuestions.filter { asking($0) != nil } }
     }
 
-    package func listenAgain() { onListenAgain?() }
+    package func replyDraft(for question: Question?) -> String {
+        question.flatMap { replyDrafts[$0] } ?? ""
+    }
+
+    package func setReplyDraft(_ text: String, for question: Question?) {
+        guard let question, asking(question) != nil else { return }
+        // Take over before the next microphone callback, even if dictation has paused the reply.
+        if !text.isEmpty, replyDrafts[question] == nil { stopListening(to: question) }
+        replyDrafts[question] = text.isEmpty ? nil : text
+        publishQuestionCard()
+    }
+
+    package func listenAgain() {
+        guard listeningQuestion != nil else { return }
+        onListenAgain?()
+    }
+
+    /// What the microphone does for this question; it only ever listens for one.
+    package func listening(to question: Question?) -> ReplyListening {
+        question != nil && question == listeningQuestion ? questionListening : .off
+    }
+
+    /// The person pressed this question's microphone and nothing can listen.
+    package func cannotListen(to question: Question?) -> Bool {
+        question != nil && question == voiceQuestion && question == listeningQuestion && questionListening == .off
+    }
+
+    package func canListen(to question: Question?) -> Bool {
+        guard connected, !confirmingConnectorAction, let question, replyDrafts[question] == nil,
+            let task = asking(question)
+        else { return false }
+        return Self.canReply(task)
+    }
+
+    package func listen(to question: Question) {
+        guard canListen(to: question) else { return }
+        let already = listeningQuestion == question
+        voiceQuestion = question
+        // Pressing a question's microphone again starts over after its window ran out or failed.
+        if already { listenAgain() }
+    }
+
+    package func stopListening(to question: Question?) {
+        guard let question else { return }
+        if listeningQuestion == question { onStopListening?() }
+        if voiceQuestion == question { voiceQuestion = nil }
+    }
 
     /// Opens the sheet on a question that has just been asked and holds it open. A question another
     /// device must answer, or one the person collapsed, only has its toast.

@@ -11,6 +11,8 @@ package final class CaptureDetailStore {
     package private(set) var stale = true
     package private(set) var excludedTranscript: Transcript?
     package private(set) var captureStartedAt: Date?
+    /// When the recording ended, while its result is still on the way.
+    package private(set) var captureEndedAt: Date?
     /// Earlier revisions' outcomes, read when the person opens one in a task's change history.
     package private(set) var revisions: [String: RevisionResult] = [:]
     private let resolvePort: () -> Int?
@@ -70,6 +72,12 @@ package final class CaptureDetailStore {
         stale = true
         unavailable = false
         captureStartedAt = observedStart ? Date() : nil
+        captureEndedAt = nil
+    }
+
+    /// Hold the recording's length; what follows is not recorded.
+    package func captureEnded() {
+        if captureEndedAt == nil { captureEndedAt = Date() }
     }
 
     package func refresh() async {

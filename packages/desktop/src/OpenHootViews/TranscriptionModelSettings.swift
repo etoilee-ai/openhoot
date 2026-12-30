@@ -340,7 +340,7 @@ package struct TranscriptionModelSettings: View {
             }
             Rectangle().fill(MainTheme.line).frame(height: 1)
         }
-        .background(selected ? MainTheme.accentSoft : .clear)
+        .background(selected ? MainTheme.side : .clear)
         .accessibilityElement(children: .contain)
     }
 
