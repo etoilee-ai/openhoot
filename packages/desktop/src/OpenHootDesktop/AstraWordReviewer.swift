@@ -131,7 +131,7 @@ final class LunaPrivateNameReviewer {
     }
 }
 
-/// One exchange on a new private stdio channel. The CLI owns the ChatGPT login.
+/// A private stdio channel with one ephemeral thread per review. The CLI owns the ChatGPT login.
 /// No agent thread, working directory or trace is shared with a spoken task.
 struct AstraWordReviewExchange {
     typealias Review = DictationTranscript.AstraReview
@@ -141,7 +141,6 @@ struct AstraWordReviewExchange {
     }
 
     private let role: Role
-    private var selected: Model?
     private var baseInstructions: String {
         switch role {
         case .astra: Self.instructions
@@ -260,8 +259,14 @@ struct AstraWordReviewExchange {
     let read: () throws -> Frame
     let mark: @Sendable (String) -> Void
     private var sequence = 0
-    private var thread: String?
-    private var sent = false
+    private enum State {
+        case fresh, idle, failed
+        case prepared(thread: String, model: String)
+        case sent(thread: String)
+    }
+
+    private var state = State.fresh
+    private var threadIDs = Set<String>()
 
     init(
         role: Role = .astra, send: @escaping (Frame) throws -> Void, read: @escaping () throws -> Frame,
@@ -274,21 +279,74 @@ struct AstraWordReviewExchange {
     }
 
     mutating func prepare() throws {
-        guard selected == nil else { return }
-        _ = try rpc(
-            "initialize",
-            [
-                "clientInfo": ["name": "openhoot", "title": "OpenHoot", "version": "1"],
-                "capabilities": ["experimentalApi": true],
-            ])
-        try send(["method": "initialized", "params": Frame()])
-        mark("initialized")
+        switch state {
+        case .prepared, .sent: return
+        case .failed: throw Review.Failure.unavailable
+        case .fresh:
+            state = .failed
+            _ = try rpc(
+                "initialize",
+                [
+                    "clientInfo": ["name": "openhoot", "title": "OpenHoot", "version": "1"],
+                    "capabilities": ["experimentalApi": true],
+                ])
+            try send(["method": "initialized", "params": Frame()])
+            mark("initialized")
+        case .idle: state = .failed
+        }
+        try authenticate()
+        try openThread()
+    }
+
+    /// Only an unused thread can be replaced after an idle period. Never replay a turn.
+    mutating func revalidate() throws {
+        guard case .prepared(let thread, let model) = state else { throw Review.Failure.unavailable }
+        state = .failed
+        try authenticate()
+        if try isLoaded(thread) {
+            state = .prepared(thread: thread, model: model)
+        } else {
+            try openThread()
+        }
+    }
+
+    mutating func retire() throws {
+        let thread: String
+        switch state {
+        case .prepared(let id, _), .sent(let id): thread = id
+        case .fresh, .idle: return
+        case .failed: throw Review.Failure.unavailable
+        }
+        state = .failed
+        let result = try rpc("thread/unsubscribe", ["threadId": thread])
+        guard let status = result["status"] as? String, ["unsubscribed", "notLoaded"].contains(status)
+        else { throw Review.Failure.client }
+        state = .idle
+    }
+
+    private mutating func isLoaded(_ thread: String) throws -> Bool {
+        var params: Frame = [:]
+        var cursors = Set<String>()
+        while true {
+            let page = try rpc("thread/loaded/list", params)
+            guard let ids = page["data"] as? [String] else { throw Review.Failure.client }
+            if ids.contains(thread) { return true }
+            if page["nextCursor"] == nil || page["nextCursor"] is NSNull { return false }
+            guard let cursor = page["nextCursor"] as? String, !cursor.isEmpty, cursors.insert(cursor).inserted
+            else { throw Review.Failure.client }
+            params["cursor"] = cursor
+        }
+    }
+
+    private mutating func authenticate() throws {
         let login = try rpc("getAuthStatus", ["includeToken": false, "refreshToken": false])
         guard let method = login["authMethod"] as? String, ["chatgpt", "chatgptAuthTokens"].contains(method)
         else { throw Review.Failure.notSignedIn }
         mark("auth")
+    }
+
+    private mutating func openThread() throws {
         guard let selection = try selectModel() else { throw Review.Failure.unsupported }
-        selected = selection
         mark("catalog")
         let model = selection.id
         let opened = try rpc(
@@ -305,10 +363,11 @@ struct AstraWordReviewExchange {
             role == .astra || opened["serviceTier"] as? String == "priority"
         else { throw Review.Failure.rerouted }
         guard opened["isolatedDynamicTools"] as? Bool == true, let thread = opened["thread"] as? Frame,
-            thread["ephemeral"] as? Bool == true, let id = thread["id"] as? String, !id.isEmpty
+            thread["ephemeral"] as? Bool == true, let id = thread["id"] as? String, !id.isEmpty,
+            threadIDs.insert(id).inserted
         else { throw Review.Failure.client }
 
-        self.thread = id
+        state = .prepared(thread: id, model: model)
         mark("thread")
     }
 
@@ -493,8 +552,8 @@ struct AstraWordReviewExchange {
 
     private mutating func turn(input: () throws -> [[String: String]]) throws -> String {
         try prepare()
-        guard !sent, let id = thread, let model = selected?.id else { throw Review.Failure.unavailable }
-        sent = true
+        guard case .prepared(let id, let model) = state else { throw Review.Failure.unavailable }
+        state = .sent(thread: id)
         sequence += 1
         var params: Frame = [
             "threadId": id, "model": model, "serviceTier": "priority",
@@ -622,15 +681,15 @@ struct AstraWordReviewExchange {
             let frame = try read()
             if frame["id"] != nil {
                 guard frame["method"] == nil else { throw Review.Failure.client }
+                // turn/interrupt is sent independently. Its response can race the final notification.
+                if frame["id"] as? Int == -1 { continue }
                 if let error = frame["error"] { throw Self.failure(error) }
-                if role != .astra {
-                    guard !acknowledged, frame["id"] as? Int == sequence, let result = frame["result"] as? Frame,
-                        let turn = result["turn"] as? Frame, let id = turn["id"] as? String,
-                        !id.isEmpty, turnID == nil || turnID == id
-                    else { throw Review.Failure.invalid }
-                    acknowledged = true
-                    turnID = id
-                }
+                guard !acknowledged, frame["id"] as? Int == sequence, let result = frame["result"] as? Frame,
+                    let turn = result["turn"] as? Frame, let id = turn["id"] as? String,
+                    !id.isEmpty, turnID == nil || turnID == id
+                else { throw Review.Failure.invalid }
+                acknowledged = true
+                turnID = id
                 continue
             }
             guard let params = frame["params"] as? Frame, params["threadId"] as? String == thread,
@@ -666,6 +725,10 @@ struct AstraWordReviewExchange {
                 else { throw Review.Failure.invalid }
                 text = reply
             case "turn/completed":
+                if turn?["status"] as? String == "interrupted" {
+                    guard acknowledged, turn?["id"] as? String == turnID else { throw Review.Failure.invalid }
+                    throw CancellationError()
+                }
                 guard turn?["status"] as? String == "completed" else { throw Self.failure(turn?["error"]) }
                 guard let text else { throw Review.Failure.invalid }
                 if role != .astra {

@@ -44,6 +44,111 @@ struct AstraWordReviewerTests {
             marks.withLock { $0 } == ["initialized", "auth", "catalog", "thread", "turn", "firstDelta", "completed"])
     }
 
+    @Test(arguments: [false, true])
+    func eachTurnGetsAFreshIsolatedThreadAfterRetirement(interrupted: Bool) throws {
+        let cli = Replies()
+        cli.messages += [
+            ["id": 5, "result": ["turn": ["id": "one"]]],
+            ["id": -1, "result": Frame()],
+            cli.notification("item/completed", ["item": ["type": "agentMessage", "text": "[]"]]),
+            cli.notification(
+                "turn/completed", ["turn": ["id": "one", "status": interrupted ? "interrupted" : "completed"]]),
+            ["id": 6, "result": ["status": interrupted ? "notLoaded" : "unsubscribed"]],
+            ["id": 7, "result": ["authMethod": "chatgptAuthTokens"]],
+            cli.catalog(8), cli.opened(9, thread: "next"),
+            ["id": 10, "result": ["turn": ["id": "two"]]],
+            cli.notification("item/completed", ["item": ["type": "agentMessage", "text": "stale"]]),
+            cli.notification(
+                "item/completed",
+                ["threadId": "next", "turnId": "two", "item": ["type": "agentMessage", "text": "[]"]]),
+            cli.notification(
+                "turn/completed",
+                ["threadId": "next", "turnId": "two", "turn": ["id": "two", "status": "completed"]]),
+        ]
+        var exchange = cli.exchange
+        if interrupted {
+            #expect(throws: CancellationError.self) { try exchange.review(pcm: pcm, transcript: raw) }
+        } else {
+            #expect(try exchange.review(pcm: pcm, transcript: raw) == Review(edits: []))
+        }
+        #expect(throws: Review.Failure.unavailable) { try exchange.revalidate() }
+        #expect(throws: Review.Failure.unavailable) { try exchange.review(pcm: pcm, transcript: raw) }
+        try exchange.retire()
+        try exchange.prepare()
+        #expect(try exchange.review(pcm: pcm, transcript: "Another draft.") == Review(edits: []))
+        #expect(cli.sent.compactMap { $0["id"] as? Int } == Array(1...10))
+        #expect(
+            cli.sent.compactMap { $0["method"] as? String } == [
+                "initialize", "initialized", "getAuthStatus", "model/list", "thread/start", "turn/start",
+                "thread/unsubscribe", "getAuthStatus", "model/list", "thread/start", "turn/start",
+            ])
+        let ids = cli.sent.compactMap { ($0["params"] as? Frame)?["threadId"] as? String }
+        #expect(ids == ["session", "session", "next"])
+    }
+
+    @Test func anInterruptedThreadIDCannotBeReissued() throws {
+        let cli = Replies()
+        cli.messages += [
+            ["id": 5, "result": ["turn": ["id": "one"]]],
+            cli.notification("turn/completed", ["turn": ["id": "one", "status": "interrupted"]]),
+            ["id": -1, "result": Frame()],
+            ["id": 6, "result": ["status": "unsubscribed"]],
+            ["id": 7, "result": ["authMethod": "chatgpt"]],
+            cli.catalog(8), cli.opened(9, thread: "session"),
+        ]
+        var exchange = cli.exchange
+        #expect(throws: CancellationError.self) { try exchange.review(pcm: pcm, transcript: raw) }
+        try exchange.retire()
+        #expect(throws: Review.Failure.client) { try exchange.prepare() }
+        #expect(throws: Review.Failure.unavailable) { try exchange.review(pcm: pcm, transcript: raw) }
+        #expect(cli.sent.filter { $0["method"] as? String == "turn/start" }.count == 1)
+    }
+
+    @Test func anUnexpectedUnsubscribeStatusInvalidatesTheChannel() throws {
+        let cli = Replies()
+        cli.messages.append(["id": 5, "result": ["status": "notSubscribed"]])
+        var exchange = cli.exchange
+        try exchange.prepare()
+        #expect(throws: Review.Failure.client) { try exchange.retire() }
+        #expect(throws: Review.Failure.unavailable) { try exchange.review(pcm: pcm, transcript: raw) }
+        #expect(cli.sent.last?["method"] as? String == "thread/unsubscribe")
+    }
+
+    @Test func revalidationChecksTheExactPreparedThreadAndReplacesOnlyAnExpiredOne() throws {
+        let cli = Replies()
+        cli.messages += [
+            ["id": 5, "result": ["authMethod": "chatgpt"]],
+            ["id": 6, "result": ["data": ["another"], "nextCursor": "more"] as Frame],
+            ["id": 7, "result": ["data": ["session"]]],
+            ["id": 8, "result": ["authMethod": "chatgpt"]],
+            ["id": 9, "result": ["data": ["another"], "nextCursor": NSNull()] as Frame],
+            cli.catalog(10), cli.opened(11, thread: "new"),
+            ["id": 12, "result": ["status": "unsubscribed"]],
+        ]
+        var exchange = cli.exchange
+        try exchange.prepare()
+        try exchange.revalidate()
+        #expect((cli.sent.last?["params"] as? Frame)?["cursor"] as? String == "more")
+        try exchange.revalidate()
+        try exchange.retire()
+        #expect((cli.sent.last?["params"] as? Frame)?["threadId"] as? String == "new")
+        #expect(
+            cli.sent.compactMap { $0["method"] as? String }.suffix(8) == [
+                "getAuthStatus", "thread/loaded/list", "thread/loaded/list", "getAuthStatus",
+                "thread/loaded/list", "model/list", "thread/start", "thread/unsubscribe",
+            ])
+    }
+
+    @Test func failedRevalidationNeverSendsTheDraftToTheOldThread() throws {
+        let cli = Replies()
+        cli.messages.append(["id": 5, "result": ["authMethod": "apikey"]])
+        var exchange = cli.exchange
+        try exchange.prepare()
+        #expect(throws: Review.Failure.notSignedIn) { try exchange.revalidate() }
+        #expect(throws: Review.Failure.unavailable) { try exchange.review(pcm: pcm, transcript: raw) }
+        #expect(cli.sent.last?["method"] as? String == "getAuthStatus")
+    }
+
     @Test @MainActor func cancellationAndInvalidInputsPermanentlyCloseTheSessionBeforeLaunch() async {
         let marks = Mutex<[String]>([])
         for invalid in [nil, Data(), Data([1])] as [Data?] {
@@ -350,18 +455,23 @@ struct AstraWordReviewerTests {
 
     private final class Replies {
         var sent: [Frame] = []
-        var messages: [Frame] = [
+        lazy var messages: [Frame] = [
             ["id": 1, "result": Frame()],
             ["id": 2, "result": ["authMethod": "chatgpt"]],
-            ["id": 3, "result": ["data": [["model": "gpt-6.3-astra", "inputModalities": ["audio", "text"]]]]],
+            catalog(3), opened(4, thread: "session"),
+        ]
+        func catalog(_ id: Int) -> Frame {
+            ["id": id, "result": ["data": [["model": "gpt-6.3-astra", "inputModalities": ["audio", "text"]]]]]
+        }
+        func opened(_ id: Int, thread: String) -> Frame {
             [
-                "id": 4,
+                "id": id,
                 "result": [
                     "isolatedDynamicTools": true, "model": "gpt-6.3-astra", "modelProvider": "openai",
-                    "thread": ["id": "session", "ephemeral": true],
+                    "thread": ["id": thread, "ephemeral": true],
                 ] as Frame,
-            ],
-        ]
+            ]
+        }
         func notification(_ method: String, _ params: Frame) -> Frame {
             ["method": method, "params": params.merging(["threadId": "session", "turnId": "one"]) { a, _ in a }]
         }
@@ -878,6 +988,26 @@ struct LunaWordReviewerTests {
             cli.frames += [cli.message(text), cli.completed]
             var exchange = cli.exchange()
             #expect(throws: Failure.invalid) { try exchange.decide(raw: raw, draft: draft) }
+        }
+    }
+
+    @Test func onlyInterruptRepliesAreIgnoredAndOnlyTheAcknowledgedTurnCanBeInterrupted() {
+        let cli = Replies()
+        cli.frames += [
+            ["id": -1, "error": ["message": "already interrupted"]],
+            cli.event("turn/completed", ["turn": ["id": "one", "status": "interrupted"]]),
+        ]
+        var exchange = cli.exchange()
+        #expect(throws: CancellationError.self) { try exchange.decide(raw: raw, draft: draft) }
+        let invalid: [(Frame, Failure)] = [
+            (["id": -1, "method": "item/tool/call"], .client),
+            (cli.event("turn/completed", ["turn": ["id": "other", "status": "interrupted"]]), .invalid),
+        ]
+        for (frame, failure) in invalid {
+            let other = Replies()
+            other.frames.append(frame)
+            var probe = other.exchange()
+            #expect(throws: failure) { try probe.decide(raw: raw, draft: draft) }
         }
     }
 

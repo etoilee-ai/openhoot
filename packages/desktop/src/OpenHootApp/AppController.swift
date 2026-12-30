@@ -25,6 +25,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     let dictation = DictationModel(announce: CopyFeedback.announce)
     let corrections = DictationReviewController()
     let astraReview = AstraDictationReview()
+    /// Shared across captures. Nil once termination starts so late notifications cannot rewarm the workers.
+    private var reviewResidentsEnabled: Bool? = false
     private(set) lazy var dictationArchive = PreviewDictationArchive(home: openHootHome)
     private(set) lazy var contextDiagnostics = ContextDiagnostics(home: openHootHome)
     private(set) lazy var proofreadingDictionary = ProofreadingDictionary(home: openHootHome)
@@ -353,6 +355,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                         self.astraReview.cancelLuna()
                     }
                 }
+                self.refreshReviewResidents()
                 guard self.menuLanguage != AppPreferences.language() else { return }
                 self.installApplicationMenu()
             }
@@ -490,6 +493,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         return previous?.appSessionID
     }
 
+    func refreshReviewResidents() {
+        guard let previous = reviewResidentsEnabled else { return }
+        let enabled =
+            model.codexConnected && AppPreferences.parallelProofreadingRequested()
+            && AppPreferences.mayReviewWithLuna()
+        guard previous != enabled else { return }
+        reviewResidentsEnabled = enabled
+        WordReviewResidents.configure(enabled: enabled)
+    }
+
     private func captureShortcutChanged() {
         model.captureShortcut = hotkey.problem(for: .openHootTask) == nil ? hotkey.openHootTaskGesture : nil
     }
@@ -511,8 +524,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        reviewResidentsEnabled = nil
         cancelAstraReview()
         cancelDictionaryLearning()
+        WordReviewResidents.shutdown()
         onWillTerminate?()
         connectors.setAccount(nil)
         connectorActions.dismiss()

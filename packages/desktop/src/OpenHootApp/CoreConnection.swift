@@ -54,6 +54,7 @@ extension AppController {
                 cancelAstraReview()
                 cancelDictionaryLearning()
             }
+            refreshReviewResidents()
         }
         followOpenHootTaskRequest(message)
         switch message {
@@ -118,6 +119,7 @@ extension AppController {
             recordActions.available = false
             recordActions.dialog = nil
         }
+        refreshReviewResidents()
         if connected {
             client.send(.dictationModelsChanged)
             failedAttempts = 0
