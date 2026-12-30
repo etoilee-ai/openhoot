@@ -21,7 +21,7 @@ struct MainNavigationBar<Capture: View>: View {
 
     var body: some View {
         ZStack {
-            HStack(spacing: 18) {
+            HStack(spacing: narrow ? 14 : 18) {
                 HStack(spacing: 8) {
                     BrandMark()
                     Text(verbatim: "OpenHoot").font(.system(size: 17, weight: .bold)).tracking(-0.3)
@@ -29,9 +29,13 @@ struct MainNavigationBar<Capture: View>: View {
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
                 if let updates, updates.showCard {
-                    Button(narrow ? L10n.text("更新", "Update") : L10n.text("有新版本", "Update ready")) {
+                    let title = L10n.text("有新版本", "Update ready")
+                    Button {
                         updateOpen.toggle()
+                    } label: {
+                        if narrow { Image(systemName: "arrow.down.circle") } else { Text(title) }
                     }
+                    .help(title).accessibilityLabel(title)
                     .buttonStyle(.plain).font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(MainTheme.accent)
                     .accessibilityValue(
@@ -40,7 +44,7 @@ struct MainNavigationBar<Capture: View>: View {
                 NavigationLanguageMenu(short: narrow)
                 capture()
             }
-            HStack(spacing: 26) {
+            HStack(spacing: narrow ? 16 : 26) {
                 ForEach(MainSection.allCases) {
                     MainNavigationItem(section: $0, model: model, state: state, updates: updates)
                 }
@@ -98,7 +102,16 @@ private struct MainNavigationItem: View {
 
     private var selected: Bool { state.selection == section }
     private var asking: Int { model.tasks.filter { $0.status == .asking }.count }
-    private var running: Int { model.tasks.filter { $0.status == .running }.count }
+    /// What waits for the person on this page. Work that runs on its own does not.
+    private var notice: String? {
+        if section == .tasks, asking > 0 {
+            return L10n.text("\(asking) 个等你回复", "\(asking) need your reply")
+        }
+        if section == .settings, let updates, updates.readyVersion != nil, !updates.showCard {
+            return L10n.text("新版本已准备好", "A new version is ready")
+        }
+        return nil
+    }
 
     var body: some View {
         Button {
@@ -107,34 +120,21 @@ private struct MainNavigationItem: View {
             } else {
                 state.selection = section
             }
+            if section == .insights { state.insightsRange = .week }
         } label: {
-            HStack(spacing: 5) {
-                Text(section.title).font(.system(size: 14, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected || hovering ? MainTheme.text : MainTheme.muted)
-                // Questions wait for the person, so they come before what runs on its own.
-                if section == .tasks, asking > 0 {
-                    count(
-                        asking, color: MainTheme.accent,
-                        label: L10n.text("\(asking) 个等你回复", "\(asking) need your reply"))
-                } else if section == .tasks, running > 0 {
-                    count(
-                        running, color: MainTheme.running,
-                        label: L10n.text("\(running) 个进行中", "\(running) running"))
+            Text(section.title).font(.system(size: 14, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected || hovering ? MainTheme.text : MainTheme.muted)
+                // The dot sits outside the title, so the titles stay put when it comes and goes.
+                .overlay(alignment: .topTrailing) {
+                    if let notice {
+                        Circle().fill(MainTheme.accent).frame(width: 6, height: 6)
+                            .offset(x: 7, y: -1).accessibilityLabel(notice)
+                    }
                 }
-                if section == .settings, let updates, updates.readyVersion != nil, !updates.showCard {
-                    Circle().fill(MainTheme.accent).frame(width: 7, height: 7)
-                        .accessibilityLabel(L10n.text("新版本已准备好", "A new version is ready"))
-                }
-            }
-            .fixedSize().frame(height: 32).contentShape(Rectangle())
+                .fixedSize().frame(height: 32).contentShape(Rectangle())
         }
         .buttonStyle(.plain).onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func count(_ value: Int, color: Color, label: String) -> some View {
-        Text("\(value)").font(.system(size: 14, weight: .semibold)).monospacedDigit()
-            .foregroundStyle(color).accessibilityLabel(label)
     }
 }
 
@@ -144,10 +144,11 @@ struct MainPageHeader<Title: View, Accessory: View>: View {
     @ViewBuilder let accessory: () -> Accessory
 
     static var height: CGFloat { 52 }
+    static var size: CGFloat { 44 }
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 24) {
-            title().font(.system(size: 44, weight: .semibold)).tracking(-1.5)
+            title().font(.system(size: Self.size, weight: .semibold)).tightened(by: 1.5)
                 .lineLimit(1).minimumScaleFactor(0.6)
                 .accessibilityAddTraits(.isHeader)
                 // Large letters carry their own side bearing; the strokes start on the page's edge.

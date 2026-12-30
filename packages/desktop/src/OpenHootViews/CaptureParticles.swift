@@ -20,6 +20,10 @@ package struct CaptureParticleFrame: Sendable {
     package var gather = 0.0
     package var dock = 0.0
     package var volume = 0.0
+    /// How strongly the light that crosses a title at work also crosses the field.
+    package var light = 0.0
+    /// 0 hides every particle.
+    package var shown = 1.0
     /// Milliseconds; fixed at zero when motion is reduced.
     package var time = 0.0
     /// Radians, summed frame by frame: `time` is so large that a turning speed which changes during
@@ -37,19 +41,23 @@ final class CaptureParticleMotion {
     private var dockVelocity = 0.0
 
     func advance(
-        to date: Date, gathered: Bool, compact: Bool, level: Double, still: Bool, stage: CGRect,
-        slot: CGRect?
+        to date: Date, gathered: Bool, compact: Bool, thinking: Bool, level: Double, still: Bool,
+        stage: CGRect, slot: CGRect?
     ) -> CaptureParticleFrame {
         let gather = gathered ? 1.0 : 0
         let dock = compact && slot != nil ? 1.0 : 0
         // The title row leaves before the sphere has grown back; keep the place it grows from.
         let slot = slot ?? (frame.dock > 0.001 ? frame.slot : nil)
+        let light = thinking && !compact ? 1.0 : 0
+        let shown = thinking && compact ? 0.0 : 1
         let volume = gathered ? sqrt(min(1, max(0, level))) : 0
         if still || last == nil {
             frame.gather = gather
             frame.dock = dock
             dockVelocity = 0
             frame.volume = 0
+            frame.light = light
+            frame.shown = shown
             frame.rotation = 0
         } else {
             // The prototype eased once per 60 Hz frame; scale by elapsed time for other refresh rates.
@@ -65,6 +73,8 @@ final class CaptureParticleMotion {
             dockVelocity = (dockVelocity - speed * drive) * decay
             frame.rotation += seconds * (0.22 + 0.2 * frame.dock)
             frame.volume += (volume - frame.volume) * (1 - pow(0.88, frames))
+            frame.light += (light - frame.light) * (1 - pow(0.95, frames))
+            frame.shown += (shown - frame.shown) * (1 - pow(0.88, frames))
         }
         last = date
         frame.time = still ? 0 : date.timeIntervalSinceReferenceDate * 1000
@@ -76,10 +86,13 @@ final class CaptureParticleMotion {
 
 /// The approved "capture to conversation" particles: a slow field before capture, a sphere that
 /// swells with the microphone while listening, and a small sphere beside the title once there is
-/// a transcript. Decorative only; the state it shows is always written next to it.
+/// a transcript. After the recording the sphere is gone: it spreads back into the field, where a
+/// light keeps time with the title's, or fades out beside a transcript. Decorative only; the state
+/// it shows is always written next to it.
 package struct CaptureParticles: View {
     package let gathered: Bool
     package let compact: Bool
+    package let thinking: Bool
     package let meter: LevelMeter?
     package let active: Bool
     package let stage: CGRect
@@ -91,10 +104,12 @@ package struct CaptureParticles: View {
     @State private var moving = false
 
     package init(
-        gathered: Bool, compact: Bool, meter: LevelMeter?, active: Bool, stage: CGRect, slot: CGRect?
+        gathered: Bool, compact: Bool, thinking: Bool, meter: LevelMeter?, active: Bool, stage: CGRect,
+        slot: CGRect?
     ) {
         self.gathered = gathered
         self.compact = compact
+        self.thinking = thinking
         self.meter = meter
         self.active = active
         self.stage = stage
@@ -113,14 +128,14 @@ package struct CaptureParticles: View {
         TimelineView(.animation(minimumInterval: moving ? 1.0 / 60 : 1.0 / 30, paused: !active || reduceMotion)) {
             context in
             let frame = motion.advance(
-                to: context.date, gathered: gathered, compact: compact,
+                to: context.date, gathered: gathered, compact: compact, thinking: thinking,
                 level: Double(meter?.level ?? 0), still: reduceMotion, stage: stage, slot: slot)
             Canvas(rendersAsynchronously: true) { graphics, _ in
                 CaptureParticleRenderer.draw(frame, in: &graphics)
             }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
-        .task(id: [gathered, compact]) {
+        .task(id: [gathered, compact, thinking]) {
             moving = true
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { moving = false }
@@ -235,6 +250,7 @@ package enum CaptureParticleRenderer {
         let turnX = cos(rotation)
         let turnZ = sin(rotation)
         let settle = ease(k / 0.85)
+        let light = WorkingText.center(at: WorkingText.phase(at: time / 1000))
         let others = 1 - ease((k - 0.02) / 0.5)
         // Once the field has gathered, its non-members are transparent. The docked sphere
         // keeps one dot for each of its places. Both cutoffs are below the alpha threshold.
@@ -282,11 +298,14 @@ package enum CaptureParticleRenderer {
             // Seen this small, the far side would show between the near dots and blur the pattern.
             let large = (0.18 + depth * 0.78) * (0.65 + 0.45 * volume)
             let small = ease((depth - 0.3) / 0.55) * (0.88 + 0.12 * volume)
+            let distance = ((px - hx) / hw - light) / 0.16
+            let lit = frame.light * (1 - e) * exp(-distance * distance)
+            let lifted = field * (1 - 0.25 * frame.light + 2 * lit)
             let orb = seed.sphereMember ? (large + (small - large) * k) * e : 0
-            let alpha = min(1, (field + orb) * keep)
+            let alpha = min(1, (lifted + orb) * keep) * frame.shown
             if alpha <= 0.02 { continue }
             let size =
-                ((0.98 + seed.perspective * 1.04) * (1 - e) + (0.8 + depth * 1.8 + volume * 0.8) * e)
+                ((0.98 + seed.perspective * 1.04) * (1 + 0.7 * lit) * (1 - e) + (0.8 + depth * 1.8 + volume * 0.8) * e)
                 * (1 - 0.18 * k) * (0.4 + 0.6 * keep)
 
             var color = MainTheme.brandBright

@@ -71,6 +71,40 @@ struct HomeOverviewTests {
         #expect(visible.count > 20)
     }
 
+    private func ink(_ frame: CaptureParticleFrame, columns: Range<Double>) throws -> Double {
+        let view = Canvas { graphics, bounds in
+            var frame = frame
+            frame.stage = CGRect(origin: .zero, size: bounds)
+            frame.slot = frame.dock > 0 ? frame.stage.insetBy(dx: 180, dy: 80) : nil
+            CaptureParticleRenderer.draw(frame, in: &graphics)
+        }
+        .frame(width: 400, height: 200)
+        let bitmap = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
+        let width = Double(bitmap.pixelsWide)
+        return (Int(columns.lowerBound * width)..<Int(columns.upperBound * width)).reduce(0) { sum, x in
+            (0..<bitmap.pixelsHigh).reduce(sum) { $0 + Double(bitmap.colorAt(x: x, y: $1)?.alphaComponent ?? 0) }
+        }
+    }
+
+    @Test func thinkingSendsTheTitlesLightAcrossTheField() throws {
+        var frame = CaptureParticleFrame()
+        // Half way through its two seconds the light is in the middle.
+        frame.time = 1000
+        let quiet = try ink(frame, columns: 0.4..<0.6)
+        frame.light = 1
+        #expect(try ink(frame, columns: 0.4..<0.6) > quiet * 1.5)
+        #expect(try ink(frame, columns: 0..<0.1) < ink(frame, columns: 0.4..<0.6))
+    }
+
+    @Test func theSmallSphereIsGoneOnceItHasFaded() throws {
+        var frame = CaptureParticleFrame()
+        frame.gather = 1
+        frame.dock = 1
+        #expect(try ink(frame, columns: 0..<1) > 0)
+        frame.shown = 0
+        #expect(try ink(frame, columns: 0..<1) == 0)
+    }
+
     private func defaults() -> UserDefaults {
         let name = "openhoot.tests.home.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
@@ -112,6 +146,33 @@ struct HomeOverviewTests {
         #expect(HomeStats.saved(125).map(\.0) == ["2", "5"])
     }
 
+    @Test func smallAppSharesKeepTheLargerSharesInProportion() {
+        let shares = [0.500, 0.490, 0.004, 0.003, 0.003]
+        let widths = InsightsShareBar.widths(shares, in: 712)
+        #expect(widths[0] > widths[1])
+        #expect(abs(widths[0] / widths[1] - 50.0 / 49.0) < 0.001)
+        #expect(widths.suffix(3) == [8, 8, 8])
+        #expect(abs(widths.reduce(0, +) - 700) < 0.001)
+
+        let narrow = InsightsShareBar.widths(shares, in: 32)
+        #expect(narrow.allSatisfy { abs($0 - 4) < 0.001 })
+    }
+
+    @Test func theLineUnderTheTitleLeavesOutWhatIsStillZero() {
+        #expect(HomeSummary.text(openHootTasks: 0, savedMinutes: 0).isEmpty)
+        #expect(
+            HomeSummary.text(openHootTasks: 1, savedMinutes: 0)
+                == L10n.text("语音助手用了 1 次", "1 Voice Assistant request"))
+        #expect(
+            HomeSummary.text(openHootTasks: 0, savedMinutes: 5)
+                == L10n.text("比打字节省约 5 分钟", "About 5 min saved over typing"))
+        #expect(
+            HomeSummary.text(openHootTasks: 6, savedMinutes: 82)
+                == L10n.text(
+                    "语音助手用了 6 次，比打字节省约 1 小时 22 分",
+                    "6 Voice Assistant requests, about 1 h 22 min saved over typing"))
+    }
+
     @Test func speakingTimeRunsFromStartToTheStop() {
         let model = DictationModel()
         let start = Date(timeIntervalSince1970: 1_000)
@@ -127,7 +188,7 @@ struct HomeOverviewTests {
     @Test func theWindowOpensOnHomeWhereTheCaptureUnderWayShows() {
         let state = MainWindowState()
         #expect(state.selection == .home)
-        #expect(MainSection.allCases == [.home, .records, .tasks, .meetings, .settings])
+        #expect(MainSection.allCases == [.home, .insights, .records, .tasks, .meetings, .settings])
         state.reveal(SentenceRef(meetingID: "m1", n: 1))
         #expect(state.selection == .home && state.liveTranscriptOpen)
     }

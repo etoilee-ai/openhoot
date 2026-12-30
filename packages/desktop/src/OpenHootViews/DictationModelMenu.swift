@@ -5,7 +5,7 @@ import OpenHootModelLibrary
 import SwiftUI
 
 extension DictationLanguage {
-    fileprivate var title: String {
+    var title: String {
         switch self {
         case .chinese: L10n.text("中文", "Chinese")
         case .english: L10n.text("英文", "English")
