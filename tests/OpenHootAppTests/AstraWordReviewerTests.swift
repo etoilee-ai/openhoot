@@ -931,18 +931,22 @@ struct LunaWordReviewerTests {
 
     @Test func learningSendsOnlyTheRetainedTextAndAdoptedSpellingsToTextOnlyLuna() throws {
         let cli = Replies()
-        let text = "Mira Chen 正在发布 KiteDeck Android。"
+        let text = "Mira Chen 为 KiteDeck Android 增加了批量导出功能。"
+        let hints = ["Android", "批量导出功能"]
+        let corrections = ["Mira Chen", "KiteDeck", "批量导出功能"]
         var exchange = cli.exchange(role: .learning)
         cli.frames += [
             cli.message(#"{"contact":["Mira Chen","Unknown"],"project":["KiteDeck"],"internal":["KiteDeck"]}"#),
             cli.completed,
         ]
-        let names = try exchange.classify(text: text, hints: ["Android"], corrections: ["Mira Chen", "KiteDeck"])
+        let names = try exchange.classify(text: text, hints: hints, corrections: corrections)
         #expect(names == ["Mira Chen", "KiteDeck"])
         let thread = try #require(cli.sent.first { $0["method"] as? String == "thread/start" }?["params"] as? Frame)
         let instructions = try #require(thread["baseInstructions"] as? String)
         #expect(instructions.contains("team updates") && instructions.contains("contributor credits"))
         #expect(instructions.contains("both HINTS and CORRECTIONS"))
+        #expect(instructions.contains("Exclude task descriptions, generic feature labels"))
+        #expect(instructions.contains("extract just that name"))
         #expect(instructions.contains("public figures") && instructions.contains("external bylines"))
         let params = try #require(cli.sent.last?["params"] as? Frame)
         #expect(params["model"] as? String == "gpt-6-luna")
@@ -955,8 +959,8 @@ struct LunaWordReviewerTests {
         let data = try #require(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? Frame)
         #expect(Set(data.keys) == ["TEXT", "CORRECTIONS", "HINTS"])
         #expect(data["TEXT"] as? String == text)
-        #expect(data["HINTS"] as? [String] == ["Android"])
-        #expect(data["CORRECTIONS"] as? [String] == ["Mira Chen", "KiteDeck"])
+        #expect(data["HINTS"] as? [String] == hints)
+        #expect(data["CORRECTIONS"] as? [String] == corrections)
     }
 
     @Test func learningFailsClosedWithoutAValidDecisionAndRefusesUnusedHints() throws {

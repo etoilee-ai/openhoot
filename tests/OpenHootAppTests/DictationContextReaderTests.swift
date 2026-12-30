@@ -67,6 +67,100 @@ struct DictationContextReaderTests {
         #expect(await !changed.sameWindowFocus(allowUnknown: true))
     }
 
+    @Test(arguments: [
+        DictationContextReader.Failure.axUnavailable, .geometryChanged, .noLines, .captureFailed, .recognitionFailed,
+    ])
+    func recapturesOnlyTheOriginalWindowAfterATransientFailure(_ failure: DictationContextReader.Failure) async throws {
+        let origin = try target().origin
+        let original = try #require(Reader.Layout(pid: 99, window: window, id: 28, unknownFocus: false))
+        let moved = try #require(
+            Reader.Layout(pid: 99, window: window.offsetBy(dx: 4, dy: 0), id: 28, unknownFocus: false))
+        let trace = ContextTrace()
+        let frame = Reader.WindowFrame()
+        var attempts = 0
+        var captures = 0
+        let result = await Reader.readWindow(
+            origin: origin, original: original, frame: frame, trace: trace,
+            measure: {
+                if captures == 1 && failure == .geometryChanged { return .found(moved) }
+                if captures == 1 && attempts == 0 && failure == .axUnavailable { return .rejected(.axUnavailable) }
+                return .found(captures == 2 && failure == .geometryChanged ? moved : original)
+            },
+            retry: {
+                #expect(!frame.captured)
+                attempts += 1
+            },
+            capture: { target in
+                captures += 1
+                #expect(target.layout.windowID == 28)
+                frame.captured = true
+                if captures == 2 { return ["Fresh Example"] }
+                if failure == .captureFailed || failure == .recognitionFailed { throw failure }
+                return failure == .noLines ? [] : ["Discarded Example"]
+            })
+        let snapshot = try result.get()
+        #expect(snapshot.lines == ["Fresh Example"] && captures == 2 && attempts == 1)
+        #expect(trace.entry.scanEnd == "windowOCR" && trace.entry.windowAttempts == 2)
+        #expect(trace.entry.recognizedLines == 1 && trace.entry.windowFailure?.hasSuffix(failure.rawValue) == true)
+    }
+
+    @Test(arguments: [
+        DictationContextReader.Failure.focusUnverified, .inactive, .windowChanged, .permissionDenied, .secureInput,
+        .cancelled,
+    ])
+    func discardsUnverifiedWindowTextWithoutRetry(_ reason: DictationContextReader.Failure) async throws {
+        let origin = try target().origin
+        let original = try #require(Reader.Layout(pid: 99, window: window, id: 28, unknownFocus: false))
+        let other = try #require(Reader.Layout(pid: 99, window: window, id: 29, unknownFocus: false))
+        var captured = false
+        let trace = ContextTrace()
+        let result = await Reader.readWindow(
+            origin: origin, original: original, frame: .init(), trace: trace,
+            measure: {
+                if !captured { return .found(original) }
+                return reason == .windowChanged ? .found(other) : .rejected(reason)
+            }, retry: { Issue.record("No retry on an unsafe target") },
+            capture: { _ in
+                captured = true
+                return ["Old Window"]
+            })
+        guard case .failure(let failure) = result else {
+            Issue.record("Used an obsolete frame")
+            return
+        }
+        #expect(failure == reason && trace.entry.scanEnd == reason.rawValue)
+        #expect(trace.entry.windowFailure == "after." + reason.rawValue)
+    }
+
+    @Test(arguments: ["stop", "differentWindow", "timeout"])
+    func noLateOrUnboundedWindowRecapture(_ event: String) async throws {
+        let origin = try target().origin
+        let original = try #require(Reader.Layout(pid: 99, window: window, id: 28, unknownFocus: false))
+        let other = try #require(Reader.Layout(pid: 99, window: window, id: 29, unknownFocus: false))
+        let frame = Reader.WindowFrame()
+        var captures = 0
+        var retries = 0
+        let result = await Reader.readWindow(
+            origin: origin, original: original, frame: frame, trace: nil,
+            measure: { .found(retries > 0 && event == "differentWindow" ? other : original) },
+            retry: {
+                retries += 1
+                frame.sealed = event == "stop"
+            },
+            capture: { _ in
+                captures += 1
+                return []
+            })
+        #expect(retries == 1 && captures == (event == "timeout" ? 2 : 1))
+        guard case .failure(let reason) = result else {
+            Issue.record("Unexpected frame")
+            return
+        }
+        let expected: Reader.Failure =
+            event == "stop" ? .cancelled : event == "differentWindow" ? .windowChanged : .noLines
+        #expect(reason == expected)
+    }
+
     @Test func readsOnlyAboveTheEditorAndWithinItsColumn() throws {
         let layout = try target().layout
         #expect(layout.region == CGRect(x: -800, y: 140, width: 600, height: 406))

@@ -66,12 +66,10 @@ struct TemporaryTerms: Sendable {
                     for word in words[start...].prefix(3) {
                         guard key.count + word.utf8.count <= 32 else { break }
                         key.append(contentsOf: word.utf8)
-                        // A spelling already correct in the draft still competes. Otherwise a
-                        // less similar name could displace it just because it was filtered out.
+                        // Let exact matches compete before filtering so a weaker match cannot
+                        // displace them. Different capitalization still merits a spelling hint.
                         guard visited.insert(key).inserted, let spelling = nearest(key),
-                            !hints.contains(spelling), !draft.contains(spelling),
-                            spelling.dropFirst().contains(where: \.isUppercase)
-                                || draft.range(of: spelling, options: .caseInsensitive) == nil
+                            !hints.contains(spelling), !draft.contains(spelling)
                         else { continue }
                         hints.append(spelling)
                         if hints.count == 3 { return hints }

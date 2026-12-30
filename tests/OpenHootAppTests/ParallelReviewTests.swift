@@ -21,6 +21,8 @@ struct ParallelReviewTests {
         var calls = [String]()
         var pcm = [Data]()
         var evidence = [[String]]()
+        var audioSpellings = [[String]]()
+        var textSpellings = [[String]]()
         var stops = 0
         var makeResult: (String) -> Result = { _ in .init(edits: []) }
         var waitAudio: (@MainActor () async -> Void)?
@@ -36,6 +38,7 @@ struct ParallelReviewTests {
                         calls.append(text)
                         pcm.append(data)
                         evidence.append(hints.dictionaryMatches)
+                        audioSpellings.append(hints.spellings)
                         await waitAudio?()
                         return makeResult(text)
                     }, cancel: { self.stops += 1 })
@@ -45,8 +48,9 @@ struct ParallelReviewTests {
                 prepare: {
                     var result = session()
                     result.luna = Review.QuickCheck(
-                        request: { [self] _, _, body, _ in
+                        request: { [self] _, _, body, spellings in
                             checks.append(body)
+                            textSpellings.append(spellings)
                             await waitLuna?()
                             return quick.map { .init(review: $0, terms: selected, edits: suggestions) }
                         }, cancel: {}, enabled: { self.enabled })
@@ -287,6 +291,39 @@ struct ParallelReviewTests {
             dictionary: dictionary)
         #expect(dictionary.entries.isEmpty)
         #expect(result.edits.map(\.replacement) == ["BlueDisc"])
+    }
+
+    @Test(arguments: [true, false])
+    func learnedCaseVariantReachesBothReviewersEvenWithoutWindowText(_ recovered: Bool) async throws {
+        let log = Recorder()
+        let dictionary = ProofreadingDictionary()
+        try dictionary.learn(["Velorr"])
+        let body = recovered ? ["@Mivo Nerr 和 @Talo Zenn 为 Velorr 增加了批量导出功能。"] : []
+        let context = TemporaryDictionary(
+            enabled: { true }, trace: log.trace, extractDuringRecording: false, verifyEditor: { true },
+            read: { recovered ? .init(lines: body, frontmost: { true }, isCurrent: { true }) : nil })
+        let text = "米沃宁和塔洛森给 VeloRR 增加了批量倒出功能。"
+        let reply =
+            recovered
+            ? #"{"edits":[["米沃宁","Mivo Nerr"],["塔洛森","Talo Zenn"],["VeloRR","Velorr"]],"review":1}"#
+            : #"{"edits":[["VeloRR","Velorr"]],"review":1}"#
+        let decision = try AstraWordReviewExchange.corrections(reply, draft: text, context: body, spellings: ["Velorr"])
+        log.suggestions = decision.edits
+        log.selected = decision.terms
+        log.makeResult = { _ in .init(edits: [.init(original: "倒出", replacement: "导出")]) }
+        let review = log.start(context: context)
+        review.append(Data([1, 2]), id: "test")
+        await context.work?.value
+        review.seal(id: "test")
+        await context.verification?.value
+        review.stageDraft(text, id: "test")
+        let result = await review.finish(
+            id: "test", text: text, risk: .init(score: 0.01, suspects: []), transcript: nil, dictionary: dictionary)
+        #expect(log.checks == [body] && log.textSpellings == [["Velorr"]])
+        #expect(log.audioSpellings == [["Velorr"]] && log.evidence == [[]])
+        #expect(log.trace.entry.lunaEditCount == (recovered ? 3 : 1) && log.trace.entry.astraEditCount == 1)
+        let names = recovered ? ["Mivo Nerr", "Talo Zenn"] : []
+        #expect(result.edits.map(\.replacement) == names + ["Velorr", "导出"])
     }
 
     @Test func verifiedSpellingsWinConflictsWhileOtherTextFixesComplementAudio() async throws {

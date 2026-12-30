@@ -32,11 +32,7 @@ package enum DictationContextReader {
         /// for a window to become available again or redirect to another editor.
         @MainActor package func isCurrent() async -> Bool {
             if layout.windowID != nil {
-                let field = await origin.field.value
-                guard field.pid == layout.pid, DictationContextReader.active(layout.pid),
-                    await field.sameWindowFocus(allowUnknown: layout.unknownFocus)
-                else { return false }
-                return frontmost()
+                return await probeWindow(origin, unknownFocus: layout.unknownFocus).failure(for: layout) == nil
             }
             return await DictationContextReader.probe(origin).failure(for: layout) == nil
         }
@@ -120,7 +116,7 @@ package enum DictationContextReader {
     enum Failure: String, Error {
         case cancelled, inactive, secureInput, focusUnverified, windowChanged, geometryChanged, axUnavailable,
             unsafeRegion
-        case partial, noLines
+        case partial, noLines, captureFailed, recognitionFailed, permissionDenied
 
         var canRetry: Bool { self == .geometryChanged || self == .axUnavailable }
     }
@@ -155,14 +151,20 @@ package enum DictationContextReader {
         if preferWindow && WindowPictures.allowed {
             guard let pid = origin.pid, active(pid), field.pid == pid,
                 let layout = currentWindow(for: pid, unknownFocus: windowOnly)
-            else { return nil }
-            let target = Target(origin: origin, layout: layout)
-            guard await target.isCurrent() else { return nil }
-            let lines = try? await recognize(target, frame: frame)
-            guard await target.isCurrent(), !Task.isCancelled else { return nil }
-            if let lines, !lines.isEmpty {
-                trace?.entry.scanEnd = Source.windowOCR.rawValue
-                return Snapshot(lines: lines, source: .windowOCR, target: target)
+            else {
+                trace?.entry.scanEnd = "noFrontWindow"
+                InputDiagnostics.record("context", "noFrontWindow")
+                return nil
+            }
+            let result = await readWindow(
+                origin: origin, original: layout, frame: frame, trace: trace,
+                measure: { await probeWindow(origin, unknownFocus: windowOnly) },
+                retry: { try await Task.sleep(for: .milliseconds(120)) },
+                capture: { try await recognize($0, frame: frame, timing: trace?.timing) })
+            switch result {
+            case .success(let snapshot): return snapshot
+            case .failure(.noLines), .failure(.captureFailed), .failure(.recognitionFailed): break
+            case .failure: return nil
             }
         }
         guard !windowOnly, frame?.sealed != true, !Task.isCancelled else { return nil }
@@ -175,6 +177,78 @@ package enum DictationContextReader {
             retry: { try await Task.sleep(for: .milliseconds(150)) },
             mayCapture: { allowOCR && !preferWindow && WindowPictures.allowed },
             recognize: { try await recognize($0) })
+    }
+
+    @MainActor private static func probeWindow(_ origin: CaptureOrigin, unknownFocus: Bool) async -> Probe {
+        guard !Task.isCancelled else { return .rejected(.cancelled) }
+        guard !IsSecureEventInputEnabled() else { return .rejected(.secureInput) }
+        guard let pid = origin.pid, active(pid) else { return .rejected(.inactive) }
+        let field = await origin.field.value
+        guard field.pid == pid else { return .rejected(.focusUnverified) }
+        if unknownFocus {
+            guard await field.sameWindowFocus(allowUnknown: true) else { return .rejected(.focusUnverified) }
+        } else {
+            switch await field.checkFocus() {
+            case .current: break
+            case .unavailable: return .rejected(.axUnavailable)
+            case .rejected: return .rejected(.focusUnverified)
+            }
+        }
+        guard AppPreferences.mayReadFrontWindow(), WindowPictures.allowed else { return .rejected(.permissionDenied) }
+        guard active(pid), let layout = currentWindow(for: pid, unknownFocus: unknownFocus) else {
+            return .rejected(.inactive)
+        }
+        return .found(layout)
+    }
+
+    /// A single missing AX reply after OCR used to discard the entire recording's context.
+    /// Never reuse an unverified frame. Retry only while speaking, in the same window and editor.
+    @MainActor static func readWindow(
+        origin: CaptureOrigin, original: Layout, frame: WindowFrame?, trace: ContextTrace?,
+        measure: () async -> Probe, retry: () async throws -> Void, capture: (Target) async throws -> [String]?
+    ) async -> Result<Snapshot, Failure> {
+        for attempt in 1...2 {
+            var stage = "before"
+            do {
+                if attempt > 1 { try await retry() }
+                guard !Task.isCancelled, frame?.sealed != true else { throw Failure.cancelled }
+                trace?.entry.windowAttempts = attempt
+                let layout: Layout
+                switch await measure() {
+                case .found(let current): layout = current
+                case .rejected(let failure): throw failure
+                }
+                guard original.windowID != nil, original.sameWindow(as: layout) else { throw Failure.windowChanged }
+                guard !Task.isCancelled, frame?.sealed != true else { throw Failure.cancelled }
+                let target = Target(origin: origin, layout: layout)
+                stage = "capture"
+                let lines = try await capture(target) ?? []
+                trace?.entry.recognizedLines = lines.count
+                stage = "after"
+                guard !Task.isCancelled else { throw Failure.cancelled }
+                if let failure = await measure().failure(for: layout) { throw failure }
+                guard !Task.isCancelled else { throw Failure.cancelled }
+                guard !lines.isEmpty else { throw Failure.noLines }
+                trace?.entry.scanEnd = Source.windowOCR.rawValue
+                return .success(Snapshot(lines: lines, source: .windowOCR, target: target))
+            } catch {
+                let failure: Failure =
+                    (Task.isCancelled || error is CancellationError)
+                    ? .cancelled : (error as? Failure ?? .captureFailed)
+                let reason = stage + "." + failure.rawValue
+                trace?.update {
+                    $0.scanEnd = failure.rawValue
+                    $0.windowFailure = reason
+                }
+                InputDiagnostics.record("context", "windowAttempt=\(attempt) failed=\(reason)")
+                guard attempt == 1, !Task.isCancelled, frame?.sealed != true,
+                    failure.canRetry || failure == .noLines || failure == .captureFailed
+                        || failure == .recognitionFailed
+                else { return .failure(failure) }
+                frame?.captured = false
+            }
+        }
+        return .failure(.cancelled)
     }
 
     /// A renderer may resize its composer or time out on a frame query while AX
@@ -593,18 +667,23 @@ package enum DictationContextReader {
 
     /// Capture only the specified window or display crop. Vision consumes the
     /// frame directly in memory. The reviewer never receives screen pixels.
-    private static func recognize(_ target: Target, frame: WindowFrame? = nil) async throws -> [String]? {
+    private static func recognize(
+        _ target: Target, frame: WindowFrame? = nil, timing: ContextTiming? = nil
+    ) async throws -> [String]? {
         let layout = target.layout
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         let matches = content.windows.filter {
             $0.owningApplication?.processID == layout.pid && $0.windowLayer == 0 && $0.isOnScreen
                 && (layout.windowID == nil || $0.windowID == layout.windowID) && layout.matches(windowFrame: $0.frame)
         }
-        guard matches.count == 1, let window = matches.first, WindowPictures.allowed else { return nil }
+        guard WindowPictures.allowed else { throw Failure.permissionDenied }
+        guard matches.count == 1, let window = matches.first else { throw Failure.captureFailed }
         let filter: SCContentFilter
         let config = SCStreamConfiguration()
         if layout.windowID != nil {
-            guard await target.isCurrent() else { return nil }
+            if let failure = await probeWindow(target.origin, unknownFocus: layout.unknownFocus).failure(for: layout) {
+                throw failure
+            }
             filter = SCContentFilter(desktopIndependentWindow: window)
             config.ignoreShadowsSingleWindow = true
         } else {
@@ -613,20 +692,23 @@ package enum DictationContextReader {
             filter = SCContentFilter(display: display, including: [window])
             config.sourceRect = layout.region.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
         }
-        guard !Task.isCancelled, WindowPictures.allowed else { return nil }
+        guard !Task.isCancelled, await frame?.sealed != true else { throw Failure.cancelled }
+        guard WindowPictures.allowed else { throw Failure.permissionDenied }
         let scale = min(CGFloat(filter.pointPixelScale), 2, 4096 / max(layout.region.width, layout.region.height))
         config.width = Int(layout.region.width * scale)
         config.height = Int(layout.region.height * scale)
         config.showsCursor = false
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         guard !Task.isCancelled else { return nil }
+        timing?.mark("windowCaptured")
         if let frame { await MainActor.run { frame.captured = true } }
         guard !Task.isCancelled else { return nil }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: image).perform([request])
+        do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch { throw Failure.recognitionFailed }
+        timing?.mark("windowRecognized")
         guard !Task.isCancelled else { return nil }
         if layout.windowID != nil {
             let rows = (request.results ?? []).sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }

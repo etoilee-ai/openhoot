@@ -143,6 +143,26 @@ struct ProofreadingDictionaryTests {
         #expect(restored.hints(raw: utterance, draft: "Mashreq 是个什么机构？").isEmpty)
     }
 
+    @Test func capitalizationVariantsReachBothReviewersAsSuggestionsWithoutScreenText() throws {
+        let dictionary = ProofreadingDictionary()
+        try dictionary.learn(["Velorr", "Nirre"])
+        let draft = "给 VeloRR 增加了新功能。"
+        #expect(dictionary.learnedHints(raw: draft, draft: draft) == ["Velorr"])
+        let audio = dictionary.concurrentMatches(raw: draft, draft: draft, nearby: [])
+        #expect(audio.spellings == ["Velorr"])
+        #expect(audio.dictionaryMatches.isEmpty && audio.nearby.isEmpty)
+
+        let corrected = "给 Velorr 增加了新功能。"
+        let exact = dictionary.concurrentMatches(raw: draft, draft: corrected, nearby: [])
+        #expect(exact.spellings == ["Velorr"] && exact.dictionaryMatches == ["Velorr"])
+
+        var entry = try #require(dictionary.entries.first { $0.term == "Velorr" })
+        entry.enabled = false
+        try dictionary.save(entry)
+        #expect(dictionary.learnedHints(raw: draft, draft: draft).isEmpty)
+        #expect(dictionary.concurrentMatches(raw: draft, draft: draft, nearby: []).spellings.isEmpty)
+    }
+
     @Test func automaticHintsDoNotOverrideManualHomophonesOrHoldUpLuna() throws {
         let dictionary = ProofreadingDictionary()
         let request = "把设计稿发给青兰。"

@@ -90,8 +90,12 @@ package enum TextInsertion {
         private func matches(_ expected: AXUIElement, accepting accepts: (AXUIElement) -> Bool) -> FocusCheck {
             guard let pid else { return .rejected }
             guard let current = read(pid) else { return .unavailable }
-            guard CFEqual(expected, current), accepts(current), classify(current).privacy == .standard else {
-                return .rejected
+            guard CFEqual(expected, current), accepts(current) else { return .rejected }
+            let checked = classify(current)
+            switch checked.privacy {
+            case .sensitive: return .rejected
+            case .unknown: return checked.isWebArea ? .rejected : .unavailable
+            case .standard: break
             }
             // Reading accessibility attributes can itself be slow.
             guard let latest = read(pid) else { return .unavailable }

@@ -387,7 +387,10 @@ package final class AstraDictationReview {
                             return hints
                         }
                         guard !Task.isCancelled else { return Result(failure: .unavailable) }
-                        trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                        trace?.update {
+                            $0.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                            $0.astraEditCount = result.edits.count
+                        }
                         return result
                     })
                 guard let responses, enabled(), !Task.isCancelled, luna.active, !prefixes.cancelled, stillCurrent()
@@ -407,7 +410,10 @@ package final class AstraDictationReview {
                 trace?.entry.lunaMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
             }
             if luna.active, let decision {
-                trace?.entry.lunaDecision = decision.review ? "refer" : "release"
+                trace?.update {
+                    $0.lunaDecision = decision.review ? "refer" : "release"
+                    $0.lunaEditCount = decision.edits.count
+                }
                 if hasContext {
                     let route = decision.review ? "refer" : "release"
                     InputDiagnostics.record("context", "jointResult=\(route) terms=\(decision.terms.count)")

@@ -37,6 +37,11 @@ package final class ContextTrace {
         let started = Date()
         var source: String?
         var scanEnd: String?
+        var windowAttempts: Int?
+        var windowFailure: String?
+        var recognizedLines: Int?
+        var lunaEditCount: Int?
+        var astraEditCount: Int?
         var lineCount = 0
         var readMS: UInt64?
         var phase = "reading"
