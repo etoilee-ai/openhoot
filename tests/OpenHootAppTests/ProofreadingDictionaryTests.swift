@@ -120,6 +120,15 @@ struct ProofreadingDictionaryTests {
         #expect(Set(dictionary.entries.filter(\.enabled).map(\.term)) == Set(allowed))
     }
 
+    @Test func dictionaryNamesCanTouchJapaneseAndKoreanParticles() {
+        for text in ["OpenHootを使う", "これはOpenHootの設定", "OpenHootは", "OpenHoot을"] {
+            #expect(AstraDictationReview.matchesWholeSpan("OpenHoot", in: text))
+        }
+        #expect(AstraDictationReview.matchesWholeSpan("カフェ", in: "カフェを"))
+        #expect(!AstraDictationReview.matchesWholeSpan("カフェ", in: "カフェテリア"))
+        #expect(!AstraDictationReview.matchesWholeSpan("카페", in: "카페테리아"))
+    }
+
     @Test func dictionaryNamesRespectUnicodeWordBoundariesBesideHanText() {
         for (name, longer) in [
             ("Café", "Caféteria"), ("lan", "élan"), ("пе", "успех"), ("Cafe\u{301}", "Cafe\u{301}teria"),
