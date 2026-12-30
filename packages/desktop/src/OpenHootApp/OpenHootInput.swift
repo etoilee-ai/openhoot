@@ -292,12 +292,15 @@ extension AppController {
         app: String?, id: String, sensitive: Bool, editor: DictationEditor?, final: DictationTranscript
     ) {
         if privateDictationID == id { privateDictationID = nil }
+        var delivery: OpenHootInsights.Delivery?
         if outcome.countsAsDelivery, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
-            openHootInsights.record(text, spoken: spoken, app: app, at: stoppedAt)
+            delivery = openHootInsights.record(text, spoken: spoken, app: app, at: stoppedAt)
         }
         // Private dictations stay out of OpenHoot History.
-        if !outcome.concealed, !sensitive { openHootInputHistory.record(text, id: id) }
+        if !outcome.concealed, !sensitive {
+            openHootInputHistory.record(text, id: id, at: stoppedAt, countsAsDictation: outcome.countsAsDelivery)
+        }
         // A later paste must never attach to a different recording.
         guard dictation.id == id, dictation.phase == .finishing else {
             if astraCaptureID == id { cancelAstraReview() }
@@ -310,7 +313,8 @@ extension AppController {
             if astraCaptureID == id, let editor, !privateDelivery || editor.usesKeyboardVerification {
                 dictation.waitForReview(id: id)
                 return reviewInsertion(
-                    text, id: id, editor: editor, final: final, sensitive: sensitive, privateDelivery: privateDelivery)
+                    text, id: id, editor: editor, final: final, sensitive: sensitive, privateDelivery: privateDelivery,
+                    delivery: delivery)
             }
             if !privateDelivery, astraCaptureID == id, AppPreferences.mayExtractVisibleBody() {
                 InputDiagnostics.record("context", "noEditor")
@@ -325,7 +329,7 @@ extension AppController {
 
     private func reviewInsertion(
         _ text: String, id: String, editor: DictationEditor, final: DictationTranscript,
-        sensitive: Bool, privateDelivery: Bool
+        sensitive: Bool, privateDelivery: Bool, delivery: OpenHootInsights.Delivery?
     ) {
         // A newly concealed paste must drop all ordinary context. An originally unknown field
         // may have its own one-use window snapshot, gated by keyboard verification below.
@@ -386,7 +390,12 @@ extension AppController {
             didChange: { [weak self] previous, revised in
                 guard !privateDelivery else { return }
                 trace?.editorText(revised)
-                self?.openHootInputHistory.revise(id: id, from: previous, to: revised)
+                guard let self, self.openHootInputHistory.revise(id: id, from: previous, to: revised),
+                    let delivery
+                else { return }
+                let delta = OpenHootInputTally.count(revised) - OpenHootInputTally.count(previous)
+                self.openHootInsights.revise(delivery, by: delta)
+                self.openHootInputTally.adjustWords(by: delta)
             })
     }
 

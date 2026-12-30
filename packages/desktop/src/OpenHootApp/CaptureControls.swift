@@ -194,7 +194,7 @@ extension AppController {
         Task { [weak self] in
             guard let outcome = await TextInsertion.deliverTask(text, to: target), let self else { return }
             // Private copies, including unverified destinations, stay out of History.
-            if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID) }
+            if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID, countsAsDictation: false) }
             if self.typingOpenHootTaskInput == wakeID { self.typingOpenHootTaskInput = nil }
             let hasCapsule = turning && self.turnsFor(wakeID)
             switch outcome {

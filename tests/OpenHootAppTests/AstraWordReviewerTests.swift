@@ -939,6 +939,11 @@ struct LunaWordReviewerTests {
         ]
         let names = try exchange.classify(text: text, hints: ["Android"], corrections: ["Mira Chen", "KiteDeck"])
         #expect(names == ["Mira Chen", "KiteDeck"])
+        let thread = try #require(cli.sent.first { $0["method"] as? String == "thread/start" }?["params"] as? Frame)
+        let instructions = try #require(thread["baseInstructions"] as? String)
+        #expect(instructions.contains("team updates") && instructions.contains("contributor credits"))
+        #expect(instructions.contains("both HINTS and CORRECTIONS"))
+        #expect(instructions.contains("public figures") && instructions.contains("external bylines"))
         let params = try #require(cli.sent.last?["params"] as? Frame)
         #expect(params["model"] as? String == "gpt-6-luna")
         #expect(params["effort"] as? String == "none")

@@ -281,6 +281,65 @@ struct DictationReviewTests {
         #expect(scene.strip == nil && scene.input.insertions == 0)
     }
 
+    @Test(arguments: [false, true])
+    func lunaReleaseKeepsTeamCreditsForLearningOnlyAfterVerifiedReplacement(_ includeProject: Bool) async throws {
+        let people = ["Mivo Nerr", "Talo Zenn"]
+        let names = includeProject ? people + ["RilloDock"] : people
+        let body = ["开发 Mivo Nerr，验收 Talo Zenn", "另一条消息来自 Varo Dell"] + (includeProject ? ["RilloDock"] : [])
+        let draft = "项目日报：米沃宁开发，塔洛森验收，" + (includeProject ? "瑞洛已上线。" : "已完成布暑。")
+        let revised = "项目日报：Mivo Nerr开发，Talo Zenn验收，" + (includeProject ? "RilloDock已上线。" : "已完成部署。")
+        let third = includeProject ? #"["瑞洛","RilloDock"]"# : #"["布暑","部署"]"#
+        let reply = #"{"edits":[["米沃宁","Mivo Nerr"],["塔洛森","Talo Zenn"],\#(third)],"review":0}"#
+        let decision = try AstraWordReviewExchange.corrections(reply, draft: draft, context: body, spellings: [])
+        #expect(!decision.review && decision.terms == names)
+        let trace = ContextTrace()
+        let context = TemporaryDictionary(
+            enabled: { true }, trace: trace, extractDuringRecording: false,
+            read: { .init(lines: body, frontmost: { true }, isCurrent: { true }) })
+        await context.work?.value
+        context.seal()
+        await context.verification?.value
+        let dictionary = ProofreadingDictionary()
+        let scene = ReviewScene(text: draft)
+        let learning = DictionaryLearning { text, hints, corrections in
+            #expect(scene.input.string == revised && text == revised)
+            #expect(hints == names)
+            #expect(corrections == people + [includeProject ? "RilloDock" : "部署"])
+            return names
+        }
+        let controller = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
+        defer { controller.dismiss() }
+        let prefixes = PrefixReview()
+        prefixes.seal()
+        controller.begin(
+            id: "credits", original: draft, editor: scene.editor,
+            astra: {
+                await AstraDictationReview.review(
+                    audio: Data([0, 0]), text: draft, raw: draft, temporary: context,
+                    dictionary: dictionary, learning: learning,
+                    session: .init(
+                        request: { _, _, _ in .init(edits: []) }, cancel: {},
+                        luna: .init(
+                            request: { _, _, lines, _ in
+                                #expect(lines == body)
+                                return decision
+                            }, cancel: {}, enabled: { true })),
+                    allowAudioFallback: false, prefixes: prefixes, enabled: { true })
+            },
+            autoReplace: { true }, status: { trace.status($0.rawValue) },
+            didKeep: { learning.keep($0, in: dictionary) },
+            didUndo: { learning.undo(in: dictionary) }, didChange: { _, after in trace.editorText(after) })
+        try await scene.wait { scene.strip?.buttons.count == 1 && scene.input.string == revised }
+        await learning.work?.value
+        #expect(trace.entry.lunaDecision == "release" && trace.entry.valid == 3 && trace.entry.status == "applied")
+        #expect(trace.entry.lunaSelected == names && trace.entry.inEditor == names)
+        #expect(dictionary.entries.map(\.term) == names)
+        #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
+        scene.strip?.buttons.first?.performClick(nil)
+        try await scene.wait { scene.strip == nil }
+        #expect(scene.input.string == draft && dictionary.entries.isEmpty)
+    }
+
     @Test func repeatedProductIsLearnedEvenWhenLunaOnlySuggestsThePersonAndPublicPlatforms() async throws {
         let draft = "林小峰完成了 Play Android 的 Google Play 展示页面。"
         let dictionary = ProofreadingDictionary()

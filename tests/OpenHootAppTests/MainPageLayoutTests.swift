@@ -26,6 +26,34 @@ import XCTest
 
     func testEmptyListsAndLiveCapture() async throws { try await pages(1040, 720, .chinese, empty: true) }
 
+    /// Import the existing History fixture, then add timed deliveries without changing History or the other pages.
+    private func sampleInsights(_ history: OpenHootInputHistory) throws -> OpenHootInsights {
+        let insights = OpenHootInsights(history: history.items)
+        guard !history.items.isEmpty else { return insights }
+        let calendar = OpenHootInsights.calendar
+        let now = Date()
+        // The sixth app is outside this week, so the month also exercises the grouped app row.
+        let samples = [
+            ("com.apple.Notes", 186, [0, 1, 2, 3, 5, 9, 12, 20]),
+            ("com.apple.Safari", 123, [1, 3, 4, 8, 13, 18, 24]),
+            ("com.apple.mail", 84, [2, 5, 10, 12, 17]),
+            ("com.apple.TextEdit", 52, [1, 4, 9, 21]),
+            ("com.apple.iChat", 32, [3, 11, 27]),
+            ("com.apple.reminders", 28, [9, 14, 28]),
+        ]
+        for (app, words, days) in samples {
+            for daysAgo in days {
+                let date = try XCTUnwrap(calendar.date(byAdding: .day, value: -daysAgo, to: now))
+                let hour = 7 + (words + daysAgo) % 15
+                let time = try XCTUnwrap(calendar.date(bySettingHour: hour, minute: 0, second: 0, of: date))
+                insights.record(
+                    String(repeating: "字", count: words), spoken: Double(words) / 3,
+                    app: app, at: daysAgo == 0 ? now : time)
+            }
+        }
+        return insights
+    }
+
     private func pages(
         _ width: Int, _ height: Int, _ language: AppLanguage, expanded: Bool = false, empty: Bool = false
     ) async throws {
@@ -107,7 +135,8 @@ import XCTest
                 readStatuses: { Dictionary(uniqueKeysWithValues: PermissionKind.allCases.map { ($0, .granted) }) }),
             send: { _ in XCTFail("No helper messages when viewing sample pages.") }, finishOnboarding: {},
             openHootInputTally: OpenHootInputTally(defaults: defaults),
-            openHootInputHistory: history, dictionaryModel: model)
+            openHootInputHistory: history, dictionaryModel: model,
+            openHootInsights: try sampleInsights(history))
         let size = CGSize(width: width, height: height)
         let host = NSHostingView(
             rootView: main.frame(width: size.width, height: size.height)
@@ -125,11 +154,17 @@ import XCTest
             try renderPreview(name, in: host)
         }
         let sections: [MainSection] =
-            expanded ? [.settings] : empty ? [.records, .tasks, .dictionary] : MainSection.allCases
+            expanded ? [.settings] : empty ? [.insights, .records, .tasks, .dictionary] : MainSection.allCases
         for section in sections {
             state.selection = section
             let suffix = expanded ? "-expanded" : empty ? "-empty" : ""
-            try await snapshot("page-\(section.rawValue)-\(width)-\(language.rawValue)\(suffix)")
+            let name = "page-\(section.rawValue)-\(width)-\(language.rawValue)\(suffix)"
+            try await snapshot(name)
+            if section == .insights, !empty {
+                state.insightsRange = .month
+                try await snapshot(name + "-month")
+                state.insightsRange = .week
+            }
         }
         if empty {
             state.selection = .home

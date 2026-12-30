@@ -36,6 +36,7 @@ package struct MainWindowView: View {
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @State private var connecting: SubscriptionConnect?
     @State private var choosingModels = false
+    @State private var insightsUsage = DictionaryUsage()
     @State private var updateOpen = true
     /// The window's content, which sets the margins and the stage's height.
     @State private var panel = CGSize(width: 1040, height: 720)
@@ -208,9 +209,17 @@ package struct MainWindowView: View {
         return ScrollView {
             // A time of today shows once it begins.
             TimelineView(.everyMinute) { context in
+                let dictionary = dictionaryModel.dictionary
+                let snapshot = DictionaryUsage.Snapshot(
+                    entries: dictionary.loadError == nil ? dictionary.entries : [],
+                    history: openHootInputHistory.items, range: state.insightsRange, now: context.date)
                 InsightsView(
                     overview: openHootInsights.overview(
-                        state.insightsRange, columns: InsightsGrid.columns(in: width), now: context.date))
+                        state.insightsRange, columns: InsightsGrid.columns(in: width), now: context.date),
+                    dictionary: insightsUsage.ranking(in: snapshot.entries),
+                    dictionaryError: dictionary.loadError?.message.text
+                )
+                .task(id: snapshot) { await insightsUsage.refresh(snapshot) }
             }
             .frame(width: width, alignment: .leading)
             .padding(.leading, side).padding(.bottom, MainTheme.pageBottom)

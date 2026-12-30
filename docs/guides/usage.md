@@ -88,11 +88,14 @@ Home keeps your cumulative word count and estimated time saved on this Mac.
 
 ### Insights
 
-**Insights** shows your speaking pace, dictations, speaking time and estimated time saved over the last 7 or 30 days. Below, each column is a day and darker squares mark times when you said more. **Where your words went** shows the share of words each app received in the last 30 days. With more than five apps, it shows the top four and combines the rest.
+**Insights** shows your speaking pace, dictations, speaking time and estimated time saved. Choose **7 days** or **30 days** for the figures and both rankings. The activity grid spans the dates shown below the figures. Darker squares mark the times when you dictated more.
 
-Insights counts new dictations and excludes private dictation and Voice Assistant requests. The numbers stay on this Mac.
+- **Where your words went** shows each app’s share of words with a known destination. With more than five apps, the last row combines all but the top four.
+- **Your dictionary in your dictations** shows the five most used spellings in your current [Dictionary](#dictionary). Each spelling counts once per dictation retained in **History**, even if you said it several times. Verified corrections and **Undo** update the counts.
 
-On first use, Insights counts the text entries still in **History**. Older entries can include text inserted by Voice Assistant because History didn't record the source. These entries add to the count and daily squares. They have no recorded speaking time or app, so they don't affect pace, speaking time, time saved or app shares.
+Insights stays on this Mac. It counts delivered dictations, including copies to the clipboard. It excludes private dictation, Voice Assistant requests and failed or unconfirmed deliveries. Speaking pace and time saved use only words recorded with a duration. Time saved compares that duration with typing at 40 words or Chinese characters per minute.
+
+On first use, Insights also counts older entries still in **History**. These can include Voice Assistant text because older versions did not record the source. They contribute to the word count, dictation count, activity grid and dictionary matches. Missing durations and destination apps stay unknown.
 
 ### Optional usage sharing
 
@@ -176,11 +179,11 @@ In ordinary fields, if Luna finishes while you are speaking, nearby names have f
 
 The supported Q4_K_M models are Qwen3-ASR 1.7B in Chinese, automatic and English modes, Qwen3-ASR 0.6B in English, Parakeet Unified English 0.6B and Whisper Small English. Whisper uses only saved entries. In Chinese and automatic modes, Qwen3-ASR 0.6B uses only verified nearby names.
 
-**Automatic additions in local Preview.** With visible context enabled in the usual proofreading flow, OpenHoot can ask Luna to identify names specific to you or your work. This runs in the background after OpenHoot verifies a replacement or Astra finds no changes. If the first Luna check clears the draft without audio review, the dictionary stays unchanged.
+**Automatic additions in local Preview.** With visible context enabled in the usual proofreading flow, OpenHoot can ask Luna to identify names specific to you or your work. This runs in the background after a verified replacement by Luna or Astra, or when Astra finds no changes.
 
 The extra request can use credits. OpenHoot sends OpenAI **the full final dictation**, selected spellings from visible text that appear in the dictation and any new wording you accepted. It includes no audio, screenshot, surrounding lines or separate copy of the earlier draft. If there are no eligible spellings or replacements, OpenHoot skips the request.
 
-Luna looks for contacts, projects and internal names you’re likely to use again. It is asked to skip public brands, platforms, common technical terms and ordinary word fixes. OpenHoot saves a name locally only if it appears intact in the final text and matches verified visible text or a new spelling in an applied correction. For example, in “We shipped KiteDeck on Google Play,” Luna can suggest your team’s product *KiteDeck* and skip the public platform *Google Play*.
+Luna looks for contacts, projects and internal names you’re likely to use again. This includes contributors and reviewers you mention in team updates, even when you are reporting someone else’s work. It is asked to skip public brands, platforms, common technical terms and ordinary word fixes. OpenHoot saves a name locally only if it appears intact in the final text and matches verified visible text or a new spelling in an applied correction. For example, in “We shipped KiteDeck on Google Play,” Luna can suggest your team’s product *KiteDeck* and skip the public platform *Google Play*.
 
 Typing or switching apps after a replacement closes the strip and lets learning finish. If you use the strip’s **Undo** within five seconds and OpenHoot restores the draft, it cancels pending learning or removes only new entries from that correction that you haven’t edited or reused. A failed check or copied revision adds nothing. If the background request fails, your text stays as written.
 

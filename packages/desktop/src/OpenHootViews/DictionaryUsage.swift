@@ -10,6 +10,34 @@ final class DictionaryUsage {
     struct Snapshot: Equatable, Sendable {
         let entries: [ProofreadingDictionary.Entry]
         let history: [OpenHootInputHistory.Item]
+
+        init(
+            entries: [ProofreadingDictionary.Entry], history: [OpenHootInputHistory.Item],
+            range: InsightsOverview.Range = .month, now: Date = Date(), calendar: Calendar = OpenHootInsights.calendar
+        ) {
+            self.entries = entries
+            let today = calendar.startOfDay(for: now)
+            let first = calendar.date(byAdding: .day, value: 1 - range.rawValue, to: today) ?? today
+            let end = calendar.date(byAdding: .day, value: 1, to: today) ?? now
+            let period = (first.timeIntervalSince1970 * 1000)..<(end.timeIntervalSince1970 * 1000)
+            self.history = history.filter { $0.countsAsDictation != false && period.contains($0.at) }
+        }
+    }
+
+    struct RankedTerm: Identifiable, Equatable {
+        let id: UUID
+        let term: String
+        let count: Int
+    }
+
+    /// Match the Dictionary tab's default order, regardless of its search and filter state.
+    func ranking(in entries: [ProofreadingDictionary.Entry]) -> [RankedTerm] {
+        entries.filter { counts[$0.id] != nil }.sorted { left, right in
+            let a = counts[left.id, default: 0]
+            let b = counts[right.id, default: 0]
+            if a != b { return a > b }
+            return (left.addedAt ?? .distantPast) > (right.addedAt ?? .distantPast)
+        }.prefix(5).map { RankedTerm(id: $0.id, term: $0.term, count: counts[$0.id, default: 0]) }
     }
 
     private(set) var counts: [UUID: Int] = [:]
