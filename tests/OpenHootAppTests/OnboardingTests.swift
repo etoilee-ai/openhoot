@@ -63,6 +63,7 @@ struct OnboardingTests {
 
     @Test func voiceAssistantOnlyShowsWindowAccessBeforeAndAfterTheRequest() async throws {
         let flow = OnboardingFlow()
+        flow.next(granted: [])
         let permissions = SystemPermissions(screenRecordingInNewLaunch: { nil })
         let list = PracticePermissionList(flow: flow, permissions: permissions)
             .frame(width: 320, height: 160)
@@ -99,6 +100,7 @@ struct OnboardingTests {
 
     @Test func lateGrantsCannotOpenSettingsAfterLeavingPractice() {
         let flow = OnboardingFlow()
+        flow.next(granted: [])
         flow.ask(.microphone)
         flow.cancelPermissionRequest()
         flow.reconcile(granted: [.microphone])

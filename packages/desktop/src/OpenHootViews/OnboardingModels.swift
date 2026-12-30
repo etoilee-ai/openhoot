@@ -4,6 +4,89 @@ import OpenHootModelLibrary
 import OpenHootPresentation
 import SwiftUI
 
+struct OnboardingLanguagePicker: View {
+    let models: TranscriptionModels
+
+    private var selected: DictationLanguage { models.onboardingLanguage ?? models.dictation.language }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            Text(L10n.text("选择听写语言", "Choose your dictation language"))
+                .font(.system(size: 32, weight: .bold)).foregroundStyle(MainTheme.text)
+                .lineLimit(1).minimumScaleFactor(0.72)
+            VStack(spacing: 10) {
+                option(.english, symbol: "Aa")
+                option(.chinese, symbol: "文")
+                if models.dictation.language == .model { option(.model, symbol: "…") }
+            }
+        }
+    }
+
+    private func option(_ language: DictationLanguage, symbol: String) -> some View {
+        let chosen = language == selected
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return Button {
+            models.onboardingLanguage = language
+        } label: {
+            HStack(spacing: 14) {
+                Text(symbol).font(.system(size: 18, weight: .medium, design: .serif))
+                    .foregroundStyle(chosen ? MainTheme.accent : MainTheme.muted)
+                    .frame(width: 32, height: 32)
+                    .background(chosen ? MainTheme.panel : MainTheme.soft, in: RoundedRectangle(cornerRadius: 8))
+                Text(language.title).font(.system(size: 15, weight: .medium)).foregroundStyle(MainTheme.text)
+                Spacer()
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 19)).foregroundStyle(chosen ? MainTheme.accent : MainTheme.strongLine)
+            }
+            .padding(.horizontal, 16).frame(height: 60)
+            .background(chosen ? MainTheme.accentSoft : MainTheme.panel, in: shape)
+            .overlay(shape.strokeBorder(chosen ? MainTheme.accent : MainTheme.line, lineWidth: chosen ? 1.5 : 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(language.title)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("onboarding.language.\(language.rawValue)")
+    }
+}
+
+/// The example follows the draft, without starting the microphone or requiring a model.
+struct OnboardingLanguageSample: View {
+    let language: DictationLanguage
+
+    private static let bars: [CGFloat] = [
+        6, 9, 14, 9, 20, 32, 49, 32, 16, 10, 22, 45, 75, 98, 66, 40, 52, 28, 12,
+        8, 21, 34, 25, 53, 85, 114, 87, 58, 36, 18, 33, 49, 32, 20, 9, 14, 8, 6,
+    ]
+
+    var body: some View {
+        VStack(spacing: 40) {
+            HStack(spacing: 4) {
+                ForEach(Self.bars.indices, id: \.self) { index in
+                    Capsule().frame(maxWidth: 6).frame(height: Self.bars[index])
+                }
+            }
+            .foregroundStyle(
+                LinearGradient(
+                    colors: [MainTheme.particleSpark, MainTheme.accent, MainTheme.brandDeep],
+                    startPoint: .leading, endPoint: .trailing)
+            )
+            .shadow(color: MainTheme.accent.opacity(0.16), radius: 9, y: 6)
+            HStack(spacing: 2) {
+                Text(language == .chinese ? "我们下午三点见。" : "Let’s meet at three.")
+                    .font(.system(size: 26, weight: .medium)).foregroundStyle(MainTheme.text)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Capsule().fill(MainTheme.accent).frame(width: 2, height: 30)
+            }
+            .padding(.vertical, 24).padding(.horizontal, 32)
+            .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 18))
+            .shadow(color: MainTheme.particle.opacity(0.15), radius: 22, y: 12)
+        }
+        .frame(maxWidth: 380)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Setup reports progress only. Model selection remains available on Home and in Settings.
 struct OnboardingModelProgress: View {
     let status: HomeSetup.Model

@@ -72,12 +72,15 @@ package enum AppPreferences {
         defaults.removeObject(forKey: onboardingStepKey)
     }
 
+    /// Store a zero-based index so existing values 1–3 still open the same pages.
+    /// A missing value or index 0 opens the new language step.
     package static func onboardingStep(in defaults: UserDefaults = .standard) -> Int {
-        max(1, defaults.integer(forKey: onboardingStepKey))
+        let index = max(0, defaults.integer(forKey: onboardingStepKey))
+        return index == Int.max ? index : index + 1
     }
 
     package static func saveOnboardingStep(_ step: Int, in defaults: UserDefaults = .standard) {
-        defaults.set(step, forKey: onboardingStepKey)
+        defaults.set(max(1, step) - 1, forKey: onboardingStepKey)
     }
 
     package static func microphoneUID(in defaults: UserDefaults = .standard) -> String {

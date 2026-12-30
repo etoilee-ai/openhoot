@@ -76,16 +76,17 @@ brew install etoilee-ai/tap/openhoot
 
 ## Dictate your first sentence
 
-On [first launch](docs/guides/usage.md#first-launch), OpenHoot downloads missing [recommended models](#speech-models) from Hugging Face. Setup requires [three permissions](docs/guides/usage.md#permissions) even if you only plan to dictate.
+On [first launch](docs/guides/usage.md#first-launch), OpenHoot starts downloading missing [recommended models](#speech-models) from Hugging Face based on your Mac’s language. Setup requires [three permissions](docs/guides/usage.md#permissions) even if you only plan to dictate.
 
-1. On **Try Dictation**, allow **Microphone** and **Accessibility**.
-2. On **Voice Assistant**, allow **Screen & System Audio Recording**. Choose **Reopen to apply** if prompted.
-3. To opt out of [usage sharing](#privacy), clear the checkbox. Choose **Set up later** to dictate without a subscription. [Cloud proofreading](#privacy) is on by default and needs a Codex connection to run.
+1. Choose **English** or **Chinese** for dictation. Click **Next** to confirm your choice and switch downloads if needed. You can continue without waiting.
+2. On **Try Dictation**, allow **Microphone** and **Accessibility**.
+3. On **Voice Assistant**, allow **Screen & System Audio Recording**. Choose **Reopen to apply** if prompted.
+4. To opt out of [usage sharing](#privacy), clear the checkbox. Choose **Set up later** to dictate without a subscription. [Cloud proofreading](#privacy) is on by default and needs a Codex connection to run.
 
 <details>
 <summary>See the setup screen</summary>
 
-![Try Dictation highlights the right Option key and lists the Microphone and Accessibility permissions.](docs/images/first-launch.png)
+![The first setup screen offers English and Chinese for dictation and a Next button.](docs/images/first-launch.png)
 
 Shortcut practice shows your microphone level without typing or saving your words. OpenHoot starts at login by default. You can change this in **Settings → General → Launch OpenHoot at login**.
 

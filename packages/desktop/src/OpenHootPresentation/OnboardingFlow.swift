@@ -17,12 +17,13 @@ package enum PracticeAsk: CaseIterable, Hashable, Sendable {
     case screenRecording
 }
 
-/// First launch practices the two shortcuts before presenting offline setup. Only the current
-/// step survives a relaunch. A microphone session and its permission prompts never resume.
+/// First launch starts with dictation language, then two shortcuts and the optional subscription.
+/// A microphone session and its permission prompts never resume.
 @MainActor @Observable
 package final class OnboardingFlow {
     package enum Step: Int, CaseIterable, Sendable {
-        case openHootInput = 1
+        case language = 1
+        case openHootInput
         case openHootTask
         case setup
 
@@ -30,7 +31,7 @@ package final class OnboardingFlow {
             switch self {
             case .openHootInput: [.microphone, .accessibility]
             case .openHootTask: [.screenRecording]
-            case .setup: []
+            case .language, .setup: []
             }
         }
     }
@@ -47,6 +48,7 @@ package final class OnboardingFlow {
             onStepChanged?(step)
         }
     }
+    package var isLanguageStep: Bool { step == Step.language.rawValue }
     package var isLastStep: Bool { step == Self.stepCount }
     // Keep unconfirmed choices when switching languages or going back a step.
     package var picked: ExecutorsSnapshot.ID?
