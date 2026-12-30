@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// Compare the two 20 ms energy envelopes before suppressing speaker bleed.
@@ -16,6 +17,15 @@ struct DictationEcho {
 
     private let meeting: Bool
 
+    // Only the unsettled meeting audio needs a waveform, at 4 kHz on the shared capture clock.
+    private static let reduction = 4
+    private static let previewRate = AudioClip.sampleRate / reduction
+    private static let previewDelay = previewRate * 3 / 10  // Up to 300 ms of preceding playback.
+    private var previewStart = 0
+    private var previewMic = [Float]()
+    private var previewSystem = [Float]()
+    private var micSum: Float = 0, systemSum: Float = 0
+
     init(meeting: Bool = false) { self.meeting = meeting }
 
     mutating func append(microphone: [Float], system: [Float]) {
@@ -23,6 +33,16 @@ struct DictationEcho {
             micEnergy += microphone[i] * microphone[i]
             systemEnergy += system[i] * system[i]
             count += 1
+            if meeting {
+                micSum += microphone[i]
+                systemSum += system[i]
+                if count.isMultiple(of: Self.reduction) {
+                    previewMic.append(micSum / Float(Self.reduction))
+                    previewSystem.append(systemSum / Float(Self.reduction))
+                    micSum = 0
+                    systemSum = 0
+                }
+            }
             if count == frame {
                 levels.append(
                     (
@@ -40,6 +60,12 @@ struct DictationEcho {
         let drop = min(levels.count, max(0, sample / frame - couplingFrames - 250 - lags.upperBound - firstFrame))
         levels.removeFirst(drop)
         firstFrame += drop
+        let settled = min(previewMic.count, sample / Self.reduction - previewStart - Self.previewDelay)
+        if settled > 0 {
+            previewMic.removeFirst(settled)
+            previewSystem.removeFirst(settled)
+            previewStart += settled
+        }
     }
 
     /// An untimed decoder can't separate a reply from a delayed copy once it has heard both.
@@ -61,6 +87,52 @@ struct DictationEcho {
         // within this turn to suppress it on sound alone.
         let match = correlation(in: start..<end, lag: lag, minimum: 12, matchLevelChanges: true)
         return match >= 0.8 ? .playback : .uncertain
+    }
+
+    mutating func isPreviewPlayback(_ turn: DictationTurn, system: [DictationTurn]) -> Bool {
+        if isPlayback(turn, system: system) { return true }
+        guard meeting else { return false }
+
+        // The mic can open mid-sentence, before either a room delay or matching system words
+        // are available. Fit delayed copies of the actual playback within this draft alone.
+        let rate = Double(Self.previewRate)
+        let start = Int((turn.startSeconds * rate).rounded()) - previewStart
+        let end = Int((turn.endSeconds * rate).rounded()) - previewStart
+        guard start >= 0, start < end, end <= previewMic.count else { return false }
+        guard let onset = previewMic[start..<end].firstIndex(where: { $0 != 0 }),
+            onset > 0, end - onset >= Self.previewRate / 4
+        else { return false }
+        let mic = Array(previewMic[onset..<end])
+        let reference = previewSystem[max(0, onset - Self.previewDelay)..<end]
+        let energy = vDSP.sumOfSquares(mic)
+        guard energy > Float(mic.count) * 1e-6 else { return false }
+        var residual = mic
+        // Subtract the strongest remaining reflection each pass. The first path must
+        // explain at least 20% of mic energy, and the combined paths at least 95%.
+        for pass in 0..<8 {
+            let scores = vDSP.correlate(reference, withKernel: residual)
+            let peak = Int(vDSP.indexOfMaximumMagnitude(scores).0)
+            let offset = reference.startIndex + peak
+            let path = reference[offset..<(offset + mic.count)]
+            let power = vDSP.sumOfSquares(path)
+            guard power > Float(mic.count) * 1e-6 else { return false }
+            let gain = scores[peak] / power
+            if pass == 0, power < energy || scores[peak] * gain < energy * 0.2 { return false }
+            residual = vDSP.add(multiplication: (path, -gain), residual)
+            if vDSP.sumOfSquares(residual) <= energy * 0.05, hasQuietResidual(residual, comparedTo: mic) { return true }
+        }
+        return false
+    }
+
+    // Check 200 ms spans separately so a brief interruption isn't averaged into a long echo.
+    private func hasQuietResidual(_ residual: [Float], comparedTo mic: [Float]) -> Bool {
+        let window = Self.previewRate / 5
+        for i in stride(from: 0, to: mic.count, by: window) {
+            let offset = min(i, mic.count - window)
+            let span = offset..<(offset + window)
+            if vDSP.meanSquare(residual[span]) > max(1e-6, vDSP.meanSquare(mic[span]) * 0.1) { return false }
+        }
+        return true
     }
 
     mutating func isPlayback(_ turn: DictationTurn, system: [DictationTurn]) -> Bool {

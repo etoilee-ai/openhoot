@@ -767,6 +767,150 @@ final class LocalTranscriptionTests: XCTestCase {
         }
     }
 
+    private func latePlayback(at onset: Int) -> (mic: [Float], system: [Float]) {
+        let voice = voicedSyllables().map { Float($0) / 32_768 }
+        let rate = AudioClip.sampleRate
+        var system = [Float](repeating: 0, count: onset + 9 * rate / 2)
+        var mic = system
+        for i in (rate / 2)..<system.count { system[i] = voice[(i - rate / 2) % voice.count] }
+        let paths: [(Int, Float)] = [(73, 0.16), (87, 0.1), (105, 0.067), (151, 0.045), (210, 0.025)]
+        var seed: UInt32 = 12
+        for i in onset..<mic.count {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let noise = Float(seed) / Float(UInt32.max) - 0.5
+            mic[i] = noise * sqrt(12) * 14 / 32_768
+            for (ms, gain) in paths { mic[i] += gain * system[i - ms * rate / 1_000] }
+        }
+        return (mic, system)
+    }
+
+    func testMeetingLiveEchoAfterSixAndAHalfSeconds() throws {
+        try checkMeetingLiveEcho(
+            onsetMS: 6_500, micStartMS: 6_496,
+            updates: [
+                (6_272, "面向新用户。", 7_072, "五虽然。"),
+                (7_584, "面向新用户。虽然准备时间。", 7_072, "五虽然。"),
+                (7_584, "面向新用户。虽然准备时间。", 8_384, "五虽然准备时间只有两周。"),
+                (9_600, "面向新用户。虽然准备时间只有两周，但是大家都没有放。", 10_976, "五虽然准备时间只有两周，但是大家都没有放弃，反而觉得这。"),
+            ])
+    }
+
+    func testMeetingLiveEchoAfterTenSeconds() throws {
+        try checkMeetingLiveEcho(
+            onsetMS: 10_000, micStartMS: 10_272,
+            updates: [
+                (10_016, "但是大家都没有放弃。", 10_880, "反而觉得。"),
+                (11_488, "没有放弃，反而觉得这样才更有。", 13_472, "反而觉得这样才更有意思。接下来，我们请设计团队。"),
+            ])
+    }
+
+    private func checkMeetingLiveEcho(
+        onsetMS: Int, micStartMS: Int, updates: [(Int, String, Int, String)]
+    ) throws {
+        let onset = onsetMS * 16
+        let audio = latePlayback(at: onset)
+        // Feed only the samples available at each pair of independently revised drafts.
+        var echo = DictationEcho(meeting: true)
+        var through = 0
+        for (systemEnd, systemText, micEnd, micText) in updates {
+            let end = max(systemEnd, micEnd) * 16
+            echo.append(microphone: Array(audio.mic[through..<end]), system: Array(audio.system[through..<end]))
+            through = end
+            let remote = DictationTurn(
+                source: .system, startSeconds: 0.544, endSeconds: Double(systemEnd) / 1_000, text: systemText)
+            let draft = DictationTurn(
+                source: .microphone, startSeconds: Double(micStartMS) / 1_000, endSeconds: Double(micEnd) / 1_000,
+                text: micText)
+            XCTAssertTrue(echo.isPreviewPlayback(draft, system: [remote]), "system \(systemEnd), mic \(micEnd)")
+        }
+
+        try checkMeetingLiveEchoEvents(audio, onset: onset)
+    }
+
+    private func checkMeetingLiveEchoEvents(_ audio: (mic: [Float], system: [Float]), onset: Int) throws {
+        final class Recognizer: LocalRecognizer {
+            let maxChunkSamples = 16_000 * 20
+            let onset: Int
+            var decoded: [String] = []
+            init(onset: Int) { self.onset = onset }
+
+            func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel) throws -> String {
+                // The short mic draft leads the next system decode and clips the first syllable.
+                let text: String
+                switch samples.count {
+                case ..<32_000: text = "五虽然。"
+                case ..<80_000: text = "五虽然准备时间只有两周。"
+                case ..<onset: text = "这次活动主要面向新用户。"
+                case ..<(onset + 24_000): text = "这次活动主要面向新用户。虽然准备时间。"
+                default: text = "这次活动主要面向新用户。虽然准备时间只有两周。"
+                }
+                decoded.append(text)
+                return text
+            }
+        }
+        let recognizer = Recognizer(onset: onset)
+        let stream = try DictationTrackTranscriber(
+            model: LocalSpeechModel.catalog[0], recognizer: recognizer, capture: .meeting)
+        var events = [LiveSegmentEvent]()
+        var start = 0
+        // Let the system draft lag the first mic decode, catch up, then lag again.
+        for offset in [-3_200, 11_200, 19_200, 32_000, 52_800, 64_000] {
+            let end = onset + offset
+            var stereo = [Float]()
+            for i in start..<end {
+                stereo.append(audio.mic[i])
+                stereo.append(audio.system[i])
+            }
+            events += try stream.append(stereo)
+            start = end
+        }
+        XCTAssertTrue(recognizer.decoded.contains("五虽然。"))
+        XCTAssertTrue(recognizer.decoded.contains("五虽然准备时间只有两周。"))
+        events += try stream.finish()
+        var drafts = [String]()
+        var finals = [String]()
+        for case .dictationParagraph(_, let source, let text, let final) in events {
+            XCTAssertEqual(source, .system, "onset \(onset), final \(final), text \(text)")
+            if final { finals.append(text) } else { drafts.append(text) }
+        }
+        XCTAssertTrue(drafts.contains("这次活动主要面向新用户。"))
+        XCTAssertTrue(drafts.contains("这次活动主要面向新用户。虽然准备时间。"))
+        XCTAssertEqual(finals, ["这次活动主要面向新用户。虽然准备时间只有两周。"])
+    }
+
+    func testMeetingLiveEchoPreservesLocalDrafts() {
+        let onset = 104_000
+        let (echo, system) = latePlayback(at: onset)
+        let remote = DictationTurn(source: .system, startSeconds: 0.544, endSeconds: 6.272, text: "这次活动主要面向新用户。")
+        let draft = DictationTurn(source: .microphone, startSeconds: 6.496, endSeconds: 8.384, text: "我想补充一句。")
+        let silence = [Float](repeating: 0, count: system.count)
+        var voice = silence
+        var interruption = echo
+        for i in onset..<voice.count {
+            // Different pitch and cadence, similar energy to the echo.
+            voice[i] = system[8_000 + (i - onset) * 5 / 4] * 0.2
+            if i >= 8_200 * 16 { interruption[i] += voice[i] }
+        }
+        func hidden(_ mic: [Float], _ playback: [Float], meeting: Bool = true) -> Bool {
+            var detector = DictationEcho(meeting: meeting)
+            let end = 8_400 * 16
+            // A packet can split a sample group. Only the recent playback should be needed.
+            let split = onset + 3
+            detector.append(microphone: Array(mic[..<split]), system: Array(playback[..<split]))
+            detector.discard(before: 6_496 * 16)
+            detector.append(microphone: Array(mic[split..<end]), system: Array(playback[split..<end]))
+            return detector.isPreviewPlayback(draft, system: playback == silence ? [] : [remote])
+        }
+        XCTAssertFalse(hidden(voice, silence))
+        XCTAssertFalse(hidden(voice, system))
+        XCTAssertFalse(hidden(interruption, system))
+        var stopped = system
+        for i in 6_480 * 16..<stopped.count { stopped[i] = 0 }
+        XCTAssertFalse(hidden(voice, stopped))
+        XCTAssertFalse(hidden(echo, system, meeting: false))
+        XCTAssertTrue(hidden(echo, system))
+    }
+
     func testMeetingSeparatesEchoFromAnImmediateReplyBeforeDecoding() throws {
         final class Recognizer: LocalRecognizer {
             let maxChunkSamples = 16_000 * 20

@@ -275,7 +275,9 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
         if !finishing && showsLiveText && (draftsChanged || count > 0 || !published.isEmpty) {
             let provisional = (pending + tracks.flatMap(\.draft)).sorted(by: Self.chronological)
             let playback = recentSystem + provisional.filter { $0.source == .system }
-            let visible = provisional.filter { $0.source != .microphone || !echo.isPlayback($0, system: playback) }
+            let visible = provisional.filter {
+                $0.source != .microphone || !echo.isPreviewPlayback($0, system: playback)
+            }
             var preview = assembler
             drafts = preview.append(visible, settledThrough: .infinity)
         }
