@@ -1,6 +1,11 @@
 import Foundation
 import OpenHootContracts
 
+// Swift 6.1 isolates the generated task-local storage to its enclosing actor.
+private enum LunaPolishScope {
+    @TaskLocal static var continuation = false
+}
+
 /// One recording. Luna's decision determines whether to retain each parallel audio result.
 @MainActor
 final class LunaParallelReview {
@@ -9,7 +14,7 @@ final class LunaParallelReview {
 
     // A later segment can request a leading break. Never send the preceding
     // segment again, as the model can echo it into the next response.
-    @TaskLocal nonisolated static var continuation = false
+    nonisolated static var continuation: Bool { LunaPolishScope.continuation }
 
     let prefixes = PrefixReview()
     private let tailDecision = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -55,7 +60,9 @@ final class LunaParallelReview {
                 let continuation = !parts.isEmpty
                 let task = Task<LunaPolishResult?, Never> {
                     guard !Task.isCancelled, enabled() else { return nil }
-                    return await Self.$continuation.withValue(continuation) { await polishPrefix(text, hints) }
+                    return await LunaPolishScope.$continuation.withValue(continuation) {
+                        await polishPrefix(text, hints)
+                    }
                 }
                 parts.append((prefix, task))
                 return task
@@ -123,7 +130,7 @@ final class LunaParallelReview {
             } ?? raw
         var ending: LunaPolishResult?
         if !suffix.isEmpty {
-            ending = await Self.$continuation.withValue(!aligned.isEmpty) { await tail(suffix) }
+            ending = await LunaPolishScope.$continuation.withValue(!aligned.isEmpty) { await tail(suffix) }
             guard ending != nil, !cancelled, !Task.isCancelled else { return nil }
         }
         tailDecision.continuation.yield(ending?.review == true)
