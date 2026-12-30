@@ -635,7 +635,9 @@ package final class AstraDictationReview {
 
     package nonisolated static func isWholeSpan(_ range: Range<String.Index>, in draft: String) -> Bool {
         func word(_ c: Character?) -> Bool {
-            guard let c, c.isASCII else { return false }
+            // Accented and non-Latin words still need boundaries. Han text
+            // routinely touches a name on either side without a space.
+            guard let c, c.unicodeScalars.first?.properties.isIdeographic != true else { return false }
             return c.isLetter || c.isNumber || c == "_"
         }
         let value = draft[range]

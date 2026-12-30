@@ -213,9 +213,27 @@ package final class ProofreadingDictionary {
         matches(raw: raw, draft: draft).spellings
     }
 
-    nonisolated static func normalized(_ spelling: String) -> String {
+    private nonisolated static func folded(_ spelling: String) -> String {
         spelling.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: nil)
-            .filter { $0.isLetter || $0.isNumber }
+    }
+
+    nonisolated static func normalized(_ spelling: String) -> String {
+        folded(spelling).filter { $0.isLetter || $0.isNumber }
+    }
+
+    /// Compare compact keys but check the boundaries in the spelling before
+    /// removing separators. A disabled alias can be part of a longer phrase.
+    private static func containsExcludedName(_ spelling: String, keys: [String]) -> Bool {
+        let text = folded(spelling)
+        let positions = text.indices.filter { text[$0].isLetter || text[$0].isNumber }
+        let letters = positions.map { text[$0] }
+        for key in keys where !key.isEmpty && key.count <= letters.count {
+            for start in positions.indices where letters[start...].starts(with: key) {
+                let end = text.index(after: positions[start + key.count - 1])
+                if AstraDictationReview.isWholeSpan(positions[start]..<end, in: text) { return true }
+            }
+        }
+        return false
     }
 
     /// Opt-outs apply to candidate spellings and learning, never to whole lines of visible text.
@@ -224,7 +242,7 @@ package final class ProofreadingDictionary {
         let excluded = entries.filter { !$0.enabled }.flatMap { [$0.term, $0.alias] }.map(Self.normalized)
         return suggestions.filter { suggestion in
             let key = Self.normalized(suggestion)
-            return !key.isEmpty && !excluded.contains { !$0.isEmpty && key.contains($0) }
+            return !key.isEmpty && (excluded.isEmpty || !Self.containsExcludedName(suggestion, keys: excluded))
                 && (removed.fingerprints.isEmpty || !removed.fingerprints.contains(removed.fingerprint(suggestion)))
         }
     }

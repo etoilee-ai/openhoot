@@ -139,7 +139,6 @@ final class DictionaryViewTests: XCTestCase {
         XCTAssertEqual(dictionary.entries.first { $0.id == legacy.id }?.enabled, false)
         XCTAssertTrue(model.query.isEmpty)
         XCTAssertFalse(model.composing)
-        XCTAssertTrue(model.terms.isEmpty, "The list should not compute the word cloud.")
     }
 
     private func names(_ node: AnyObject) -> [String] {

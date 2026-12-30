@@ -110,6 +110,25 @@ struct ProofreadingDictionaryTests {
         #expect(restored.entries.last?.addedAt == nil)
     }
 
+    @Test func disabledSpellingsExcludeWholeNamesWithoutSuppressingOtherPeople() throws {
+        let dictionary = ProofreadingDictionary()
+        try dictionary.save(.init(term: "Ann", alias: "Kite Desk", enabled: false))
+        let allowed = ["Joanne", "Hannah", "Année", "Kite Desktop", "Arrière"]
+        let excluded = ["ANN", "Ann Lee", "你好Ａｎｎ呀", "Kíte-Desk Studio", "KiteDesk"]
+        #expect(dictionary.allowedTemporaryHints(allowed + excluded) == allowed)
+        try dictionary.learn(allowed + excluded)
+        #expect(Set(dictionary.entries.filter(\.enabled).map(\.term)) == Set(allowed))
+    }
+
+    @Test func dictionaryNamesRespectUnicodeWordBoundariesBesideHanText() {
+        for (name, longer) in [
+            ("Café", "Caféteria"), ("lan", "élan"), ("пе", "успех"), ("Cafe\u{301}", "Cafe\u{301}teria"),
+        ] {
+            #expect(!AstraDictationReview.matchesWholeSpan(name, in: longer))
+            #expect(AstraDictationReview.matchesWholeSpan(name, in: "在\(name)里"))
+        }
+    }
+
     @Test func learningAddsOnlyNewAllowedSpellingsAndDoesNotOverrideOptOuts() throws {
         defer { try? FileManager.default.removeItem(at: home) }
         let dictionary = ProofreadingDictionary(home: home)
