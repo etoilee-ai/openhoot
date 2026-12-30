@@ -6,10 +6,12 @@ import OpenHootContracts
 @MainActor
 package final class AstraWordReviewer {
     private let process: AstraWordReviewerProcess
+    private let parallel: Bool
 
     package convenience init() { self.init(mark: { _ in }) }
 
-    init(mark: @escaping @Sendable (String) -> Void) {
+    init(parallel: Bool = false, mark: @escaping @Sendable (String) -> Void) {
+        self.parallel = parallel
         process = AstraWordReviewerProcess(role: .astra, mark: mark)
     }
 
@@ -32,7 +34,8 @@ package final class AstraWordReviewer {
             cancel()
             return .init(failure: .tooLong)
         }
-        let timeout = AstraWordReviewerProcess.responseTimeout(pcmBytes: pcm.count)
+        // Parallel audio lives until Luna releases the draft, review completes or the capture is cancelled.
+        let timeout = AstraWordReviewerProcess.responseTimeout(pcmBytes: pcm.count, parallel: parallel)
         defer { withExtendedLifetime(self) {} }
         let result = await process.run(timeout: timeout) { exchange in
             try exchange.review(pcm: pcm, transcript: transcript, hints: hints, dictionaryMatches: dictionaryMatches)

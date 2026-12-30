@@ -13,9 +13,6 @@ package final class AstraDictationReview {
         let request: Request
         let cancel: @MainActor () -> Void
         var luna: QuickCheck?
-        var waitUntil: @MainActor (ContinuousClock.Instant) async throws -> Void = {
-            try await Task.sleep(until: $0, clock: .continuous)
-        }
     }
 
     /// A revoked check stays revoked even if the preference changes back mid-recording.
@@ -45,8 +42,6 @@ package final class AstraDictationReview {
 
     private let enabled: @MainActor () -> Bool
     private let prepare: @MainActor (ContextTiming?, Bool) -> Session
-    private let parallelBudget: Duration
-    private var deadline: ContinuousClock.Instant?
     private let preparePrefix: @MainActor () -> Session
     private(set) var prefixes: PrefixReview?
     package var usingParallelReview: Bool { prefixes != nil }
@@ -62,11 +57,10 @@ package final class AstraDictationReview {
     package var contextTrace: ContextTrace? { temporary?.trace }
 
     package init() {
-        parallelBudget = .seconds(3)
         enabled = { AppPreferences.proofreadingEnabled() }
-        preparePrefix = { Self.audioSession(timing: nil) }
+        preparePrefix = { Self.audioSession(timing: nil, parallel: true) }
         prepare = { timing, parallel in
-            var session = Self.audioSession(timing: timing)
+            var session = Self.audioSession(timing: timing, parallel: parallel)
             if AppPreferences.mayReviewWithLuna() {
                 let luna = LunaWordReviewer(correcting: parallel) { timing?.reviewer("luna", $0) }
                 luna.prepare()
@@ -78,8 +72,8 @@ package final class AstraDictationReview {
         }
     }
 
-    static func audioSession(timing: ContextTiming?) -> Session {
-        let reviewer = AstraWordReviewer { timing?.reviewer("astra", $0) }
+    static func audioSession(timing: ContextTiming?, parallel: Bool) -> Session {
+        let reviewer = AstraWordReviewer(parallel: parallel) { timing?.reviewer("astra", $0) }
         reviewer.prepare()
         return Session(
             request: { pcm, text, matches in
@@ -91,12 +85,10 @@ package final class AstraDictationReview {
 
     init(
         enabled: @escaping @MainActor () -> Bool, preparePrefix: (@MainActor () -> Session)? = nil,
-        parallelBudget: Duration = .seconds(3),
         prepare: @escaping @MainActor () -> Session
     ) {
         self.preparePrefix = preparePrefix ?? prepare
         self.enabled = enabled
-        self.parallelBudget = parallelBudget
         self.prepare = { _, _ in prepare() }
     }
 
@@ -173,11 +165,7 @@ package final class AstraDictationReview {
         }
         temporary?.trace?.timing.mark("stop")
         sealed = true
-        if let prefixes {
-            let limit = ContinuousClock.now + parallelBudget
-            deadline = limit
-            prefixes.seal(deadline: limit)
-        }
+        prefixes?.seal()
         guard let temporary, let dictionary, let deliver, enabled(), session?.luna?.active == true else {
             self.temporary?.seal()
             deliver?([], [])
@@ -211,7 +199,6 @@ package final class AstraDictationReview {
     private func clearContext() {
         prefixes?.cancel()
         prefixes = nil
-        deadline = nil
         temporary?.cancel()
         temporary = nil
     }
@@ -296,13 +283,13 @@ package final class AstraDictationReview {
         rawDraft = nil
         let allowed: @MainActor () -> Bool = { [enabled] in enabled() && permitted() }
         guard prefixes?.cancelled != true else { return .init(failure: .unavailable) }
-        let work = Task { [audio, deferPreparation, temporary, prefixes, deadline] in
+        let work = Task { [audio, deferPreparation, temporary, prefixes] in
             guard allowed(), !Task.isCancelled else { return Result(failure: .unavailable) }
             return await Self.review(
                 audio: audio, text: text, raw: raw, temporary: deferPreparation ? nil : temporary,
                 deferredWindow: deferPreparation ? temporary : nil,
                 dictionary: deferPreparation ? nil : dictionary, learning: deferPreparation ? nil : learning,
-                session: session, allowAudioFallback: allowAudioFallback, prefixes: prefixes, deadline: deadline,
+                session: session, allowAudioFallback: allowAudioFallback, prefixes: prefixes,
                 enabled: allowed)
         }
         pending = work
@@ -334,7 +321,7 @@ package final class AstraDictationReview {
         audio: Data, text: String, raw: String, context: [String]? = nil, temporary: TemporaryDictionary? = nil,
         deferredWindow: TemporaryDictionary? = nil,
         dictionary: ProofreadingDictionary? = nil, learning: DictionaryLearning? = nil, session: Session,
-        allowAudioFallback: Bool, prefixes: PrefixReview? = nil, deadline: ContinuousClock.Instant? = nil,
+        allowAudioFallback: Bool, prefixes: PrefixReview? = nil,
         enabled: @escaping @MainActor () -> Bool
     ) async -> Result {
         guard enabled(), !Task.isCancelled else { return Result(failure: .unavailable) }
@@ -371,7 +358,7 @@ package final class AstraDictationReview {
             }
             let started = DispatchTime.now().uptimeNanoseconds
             let decision: LunaReviewDecision?
-            if let prefixes, let deadline {
+            if let prefixes {
                 trace?.entry.parallel = true
                 // Check again inside each task. Focus or permission can change
                 // between collecting the snapshot and scheduling either request.
@@ -380,7 +367,7 @@ package final class AstraDictationReview {
                     snapshot.isEmpty || temporary == nil || temporary?.lines() == snapshot
                 }
                 let responses = await runParallel(
-                    until: deadline, waitUntil: session.waitUntil, allowAudioFallback: allowAudioFallback,
+                    allowAudioFallback: allowAudioFallback,
                     check: {
                         guard enabled(), luna.active, stillCurrent() else { return nil }
                         let result = await luna.request(raw, text, body, spellings)
@@ -403,21 +390,15 @@ package final class AstraDictationReview {
                         trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
                         return result
                     })
-                guard enabled(), !Task.isCancelled, luna.active, !prefixes.cancelled, stillCurrent() else {
+                guard let responses, enabled(), !Task.isCancelled, luna.active, !prefixes.cancelled, stillCurrent()
+                else {
                     return .init(failure: .unavailable)
-                }
-                guard let responses else {
-                    trace?.entry.lunaDecision = "timeout"
-                    return .init(failure: .timeout)
                 }
                 decision = responses.decision
                 concurrent = responses.audio
-                if decision?.review != false {
-                    if concurrent == nil { concurrent = .init(failure: .timeout) }
-                    if concurrent?.failure != nil {
-                        let ready = prefixes.available
-                        if !ready.edits.isEmpty { concurrent = ready }
-                    }
+                if concurrent?.failure != nil {
+                    let ready = prefixes.available
+                    if !ready.edits.isEmpty { concurrent = ready }
                 }
                 if let decision { textual = validated(.init(edits: decision.edits), in: text) }
             } else {
@@ -525,41 +506,34 @@ package final class AstraDictationReview {
     private enum Event: Sendable {
         case checked(LunaReviewDecision?)
         case heard(Result)
-        case expired
     }
 
     /// A cancelled transport may keep running. Never join it on the insertion path.
-    /// An explicit failed check can use local risk. A missing decision at expiry cannot.
+    /// Luna decides whether to wait for audio, even if audio finishes first.
+    /// Only a failed Luna request falls back to the local risk decision.
     private static func runParallel(
-        until deadline: ContinuousClock.Instant,
-        waitUntil: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void,
         allowAudioFallback: Bool,
         check: @escaping @MainActor () async -> LunaReviewDecision?,
         listen: @escaping @MainActor () async -> Result
     ) async -> (decision: LunaReviewDecision?, audio: Result?)? {
-        guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+        guard !Task.isCancelled else { return nil }
         let (events, channel) = AsyncStream<Event>.makeStream()
         let audio = Task {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            guard !Task.isCancelled else { return }
             let result = await listen()
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            guard !Task.isCancelled else { return }
             channel.yield(.heard(result))
         }
         let quick = Task {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            guard !Task.isCancelled else { return }
             let result = await check()
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            guard !Task.isCancelled else { return }
             channel.yield(.checked(result))
-        }
-        let timer = Task {
-            do { try await waitUntil(deadline) } catch { return }
-            channel.yield(.expired)
         }
         defer {
             channel.finish()
             audio.cancel()
             quick.cancel()
-            timer.cancel()
         }
         var decision: LunaReviewDecision?
         var checked = false
@@ -573,9 +547,6 @@ package final class AstraDictationReview {
                 if !(value?.review ?? allowAudioFallback) { return (value, nil) }
             case .heard(let result):
                 heard = result
-            case .expired:
-                guard let decision else { return nil }
-                return (decision, nil)
             }
             if checked, let heard { return (decision, heard) }
         }

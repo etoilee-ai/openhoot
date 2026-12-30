@@ -1,5 +1,6 @@
 import Foundation
 import OpenHootContracts
+import Synchronization
 import Testing
 
 @testable import OpenHootDesktop
@@ -25,14 +26,10 @@ struct ParallelReviewTests {
         var waitAudio: (@MainActor () async -> Void)?
         var waitLuna: (@MainActor () async -> Void)?
         let trace = ContextTrace()
-        enum Expiry { case afterLuna, afterAudio }
 
         func start(
-            parallel: Bool = true, deferred: Bool = false, budget: Duration = .seconds(3),
-            context: TemporaryDictionary? = nil, expire: Expiry? = nil
+            parallel: Bool = true, deferred: Bool = false, context: TemporaryDictionary? = nil
         ) -> Review {
-            // Trigger expiry from a completed stub, independent of MainActor scheduling under parallel tests.
-            let alarm = AsyncStream<Void>.makeStream()
             func session() -> Review.Session {
                 .init(
                     request: { [self] data, text, hints in
@@ -40,20 +37,17 @@ struct ParallelReviewTests {
                         pcm.append(data)
                         evidence.append(hints.dictionaryMatches)
                         await waitAudio?()
-                        if expire == .afterAudio { alarm.continuation.finish() }
                         return makeResult(text)
                     }, cancel: { self.stops += 1 })
             }
             let review = Review(
-                enabled: { self.enabled }, preparePrefix: session, parallelBudget: budget,
+                enabled: { self.enabled }, preparePrefix: session,
                 prepare: {
                     var result = session()
-                    if expire != nil { result.waitUntil = { _ in for await _ in alarm.stream {} } }
                     result.luna = Review.QuickCheck(
                         request: { [self] _, _, body, _ in
                             checks.append(body)
                             await waitLuna?()
-                            if expire == .afterLuna { alarm.continuation.finish() }
                             return quick.map { .init(review: $0, terms: selected, edits: suggestions) }
                         }, cancel: {}, enabled: { self.enabled })
                     return result
@@ -79,9 +73,14 @@ struct ParallelReviewTests {
         let log = Recorder()
         let (started, signal) = AsyncStream<Void>.makeStream()
         let (hold, resume) = AsyncStream<Void>.makeStream()
+        let interrupted = Mutex(false)
         log.waitAudio = {
-            signal.finish()
-            await Task.detached { for await _ in hold {} }.value
+            await withTaskCancellationHandler {
+                signal.finish()
+                await Task.detached { for await _ in hold {} }.value
+            } onCancel: {
+                interrupted.withLock { $0 = true }
+            }
         }
         log.waitLuna = { for await _ in started {} }
         log.quick = false
@@ -90,30 +89,55 @@ struct ParallelReviewTests {
         review.append(Data([1, 2]), id: "test")
         let result = await finish(review, raw: "First", high: false)
         #expect(log.stops == 1 && log.calls == ["First"])
+        #expect(interrupted.withLock { $0 })
         #expect(result.releasedByLuna && result.edits.isEmpty)
         resume.finish()
     }
 
-    @Test(arguments: ["release", "refer", "fallback", "low"])
-    func fastAudioWaitsForDecision(_ decision: String) async {
+    @Test(arguments: [true, false], ["release", "refer", "fallback", "low", "timeout", "failure"])
+    func lunaControlsAudioInEitherCompletionOrder(_ audioFirst: Bool, _ decision: String) async {
         let log = Recorder()
-        let (started, signal) = AsyncStream<Void>.makeStream()
-        log.waitLuna = { for await _ in started {} }
-        log.quick = decision == "refer" ? true : decision == "release" ? false : nil
+        let first = AsyncStream<Void>.makeStream()
+        if audioFirst {
+            log.waitLuna = { for await _ in first.stream {} }
+        } else {
+            log.waitLuna = { first.continuation.finish() }
+            log.waitAudio = { for await _ in first.stream {} }
+        }
+        log.quick =
+            switch decision {
+            case "release": false
+            case "fallback", "low": nil
+            default: true
+            }
         log.makeResult = { _ in
-            signal.finish()
+            if audioFirst { first.continuation.finish() }
+            if decision == "timeout" { return .init(failure: .timeout) }
+            if decision == "failure" { return .init(failure: .model) }
             return .init(edits: [.init(original: "Mist", replacement: "Miss")])
         }
         let review = log.start()
         review.append(Data([1, 2]), id: "test")
-        let result = await finish(review, raw: "Mist", high: decision != "low")
+        let result = await finish(review, raw: "Mist", high: decision == "fallback")
+        let failure: Result.Failure? =
+            switch decision {
+            case "low": .unavailable
+            case "timeout": .timeout
+            case "failure": .model
+            default: nil
+            }
         #expect(result.releasedByLuna == (decision == "release"))
-        #expect((result.failure != nil) == (decision == "low"))
-        #expect((result.edits.count == 1) == (decision == "refer" || decision == "fallback"))
+        #expect(result.failure == failure)
+        let accepted = decision == "refer" || decision == "fallback"
+        #expect(result.edits.map(\.replacement) == (accepted ? ["Miss"] : []))
+        #expect(log.checks.count == 1 && log.stops == 1)
+        if audioFirst || accepted || decision == "timeout" || decision == "failure" {
+            #expect(log.calls == ["Mist"])
+        }
     }
 
-    @Test(arguments: ["release", "empty", "failure", "late"])
-    func keepsValidatedTextEditsWithoutWaitingForCancelledAudio(_ outcome: String) async {
+    @Test(arguments: ["release", "empty", "failure", "timeout"])
+    func keepsValidatedTextEditsOnReleaseOrUnavailableAudio(_ outcome: String) async {
         let log = Recorder()
         log.quick = outcome != "release"
         log.suggestions = [
@@ -123,15 +147,16 @@ struct ParallelReviewTests {
         ]
         let hold = AsyncStream<Void>.makeStream()
         defer { hold.continuation.finish() }
-        if outcome == "late" || outcome == "release" {
+        if outcome == "release" {
             log.waitAudio = { await Task.detached { for await _ in hold.stream {} }.value }
         }
         log.makeResult = { _ in
             if outcome == "failure" { return .init(failure: .model) }
+            if outcome == "timeout" { return .init(failure: .timeout) }
             if outcome == "empty" { return .init(edits: []) }
             return .init(edits: [.init(original: "Mist", replacement: "Late")])
         }
-        let review = log.start(expire: outcome == "late" ? .afterLuna : nil)
+        let review = log.start()
         review.append(Data([1, 2]), id: "test")
         let result = await finish(review, raw: "Mist International.", high: false)
         #expect(result.failure == nil && !result.releasedByLuna)
@@ -139,44 +164,13 @@ struct ParallelReviewTests {
         #expect(log.stops == 1)
     }
 
-    @Test func missingGateCannotAuthorizeFastAudioEvenAtHighRisk() async {
-        let log = Recorder()
-        let hold = AsyncStream<Void>.makeStream()
-        defer { hold.continuation.finish() }
-        log.waitLuna = { await Task.detached { for await _ in hold.stream {} }.value }
-        log.makeResult = { _ in .init(edits: [.init(original: "Mist", replacement: "Miss")]) }
-        let review = log.start(expire: .afterAudio)
-        review.append(Data([1, 2]), id: "test")
-        let result = await finish(review, raw: "Mist")
-        #expect(result.edits.isEmpty && result.failure == .timeout && !result.releasedByLuna)
-        #expect(log.calls == ["Mist"] && log.trace.entry.lunaDecision == "timeout")
-    }
-
-    @Test(arguments: [true, false])
-    func elapsedTimeSinceReleaseCountsOnlyForParallelReview(_ parallel: Bool) async {
-        let log = Recorder()
-        let review = log.start(parallel: parallel, budget: .milliseconds(10))
-        log.makeResult = { _ in .init(edits: [.init(original: "Mist", replacement: "Miss")]) }
-        review.append(Data([1, 2]), id: "test")
-        review.seal(id: "test")
-        try? await Task.sleep(for: .milliseconds(20))
-        review.stageDraft("Mist", id: "test")
-        let result = await review.finish(
-            id: "test", text: "Mist", risk: .init(score: 0.01, suspects: []), transcript: nil)
-        #expect(result.failure == (parallel ? .timeout : nil))
-        #expect(result.edits.isEmpty == parallel)
-        #expect(log.calls.isEmpty == parallel && log.checks.isEmpty == parallel)
-    }
-
     @Test func unansweredAudioReferralDoesNotValidateTheDraftForLearning() async {
         let log = Recorder()
         let body = ["BlueDeck"]
         let context = TemporaryDictionary(
             enabled: { true }, read: { .init(lines: body, frontmost: { true }, isCurrent: { true }) })
-        let review = log.start(context: context, expire: .afterLuna)
-        let hold = AsyncStream<Void>.makeStream()
-        defer { hold.continuation.finish() }
-        log.waitAudio = { await Task.detached { for await _ in hold.stream {} }.value }
+        let review = log.start(context: context)
+        log.makeResult = { _ in .init(failure: .timeout) }
         log.selected = body
         review.append(Data([1, 2]), id: "test")
         await context.work?.value
@@ -186,7 +180,7 @@ struct ParallelReviewTests {
         review.stageDraft(text, id: "test")
         let dictionary = ProofreadingDictionary()
         let learning = DictionaryLearning(classify: { _, _, _ in
-            Issue.record("An expired check cannot teach names.")
+            Issue.record("A timed-out audio review cannot teach names.")
             return []
         })
         let result = await review.finish(
@@ -222,43 +216,51 @@ struct ParallelReviewTests {
         #expect(result.edits.map(\.replacement) == (refer ? ["Miss"] : []))
     }
 
-    @Test(arguments: [false, true])
-    func cancellingAnActiveCheckDiscardsBothAnswers(_ concealed: Bool) async {
+    @Test(arguments: [true, false], ["cancel", "conceal", "task"])
+    func cancellingAnActiveCheckDiscardsBothAnswers(_ audioFirst: Bool, _ action: String) async {
         let log = Recorder()
         let hold = AsyncStream<Void>.makeStream()
-        let entered = AsyncStream<Void>.makeStream()
+        let audio = AsyncStream<Void>.makeStream()
+        let luna = AsyncStream<Void>.makeStream()
         defer { hold.continuation.finish() }
-        log.waitAudio = { await Task.detached { for await _ in hold.stream {} }.value }
-        log.waitLuna = { entered.continuation.finish() }
+        log.waitAudio = {
+            audio.continuation.finish()
+            if !audioFirst { await Task.detached { for await _ in hold.stream {} }.value }
+        }
+        log.waitLuna = {
+            luna.continuation.finish()
+            if audioFirst { await Task.detached { for await _ in hold.stream {} }.value }
+        }
+        log.makeResult = { _ in .init(edits: [.init(original: "Mist", replacement: "Misty")]) }
         log.suggestions = [.init(original: "Mist", replacement: "Miss")]
         let review = log.start()
         review.append(Data([1, 2]), id: "test")
         let work = Task { await finish(review, raw: "Mist") }
-        for await _ in entered.stream {}
-        if concealed { review.discardContext() } else { review.cancel() }
+        for await _ in audio.stream {}
+        for await _ in luna.stream {}
+        switch action {
+        case "conceal": review.discardContext()
+        case "task": work.cancel()
+        default: review.cancel()
+        }
         let result = await work.value
-        #expect(result.failure == .unavailable && result.edits.isEmpty)
+        #expect(result.failure == .unavailable && result.edits.isEmpty && !result.releasedByLuna)
         #expect(log.stops == 1)
     }
 
-    @Test(arguments: ["late", "failed"])
-    func verifiedLongPrefixSurvivesAnUnavailableTail(_ outcome: String) async {
+    @Test(arguments: [Result.Failure.timeout, .model])
+    func verifiedLongPrefixSurvivesAnUnavailableTail(_ failure: Result.Failure) async {
         let log = Recorder()
-        let review = log.start(expire: outcome == "late" ? .afterLuna : nil)
+        let review = log.start()
         let prefix = "First Mist."
         let part = Data(repeating: 1, count: 20 * 32_000)
         log.makeResult = { text in
-            text == prefix ? .init(edits: [.init(original: "Mist", replacement: "Miss")]) : .init(failure: .model)
+            text == prefix ? .init(edits: [.init(original: "Mist", replacement: "Miss")]) : .init(failure: failure)
         }
         review.append(part, id: "test")
         review.stagePrefix(.init(text: prefix, endSample: part.count / 2), id: "test", dictionary: nil)
         await review.prefixes?.preparing?.value
         _ = await review.prefixes?.latest?.value
-        let hold = AsyncStream<Void>.makeStream()
-        defer { hold.continuation.finish() }
-        if outcome == "late" {
-            log.waitAudio = { await Task.detached { for await _ in hold.stream {} }.value }
-        }
         log.suggestions = [.init(original: "Secon", replacement: "Second")]
         review.append(Data([3, 4]), id: "test")
         let result = await finish(review, raw: prefix + " Secon.")

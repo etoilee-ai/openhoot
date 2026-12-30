@@ -67,7 +67,7 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
             })
     }
 
-    func run(timeout: Int, request: @escaping Request) async -> Result<Output, Review.Failure> {
+    func run(timeout: Int?, request: @escaping Request) async -> Result<Output, Review.Failure> {
         await withTaskCancellationHandler {
             await withCheckedContinuation { completion in
                 let failure = state.withLock { state -> Review.Failure? in
@@ -75,7 +75,7 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
                     guard state.completion == nil else { return .unavailable }
                     state.request = request
                     state.completion = completion
-                    state.deadline = deadline(seconds: timeout)
+                    state.deadline = timeout.map { deadline(seconds: $0) }
                     return nil
                 }
                 if let failure { return completion.resume(returning: .failure(failure)) }
@@ -87,8 +87,8 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
         }
     }
 
-    static func responseTimeout(pcmBytes: Int) -> Int {
-        max(20, 12 + pcmBytes / (32_000 * 3))
+    static func responseTimeout(pcmBytes: Int, parallel: Bool) -> Int? {
+        parallel ? nil : max(20, 12 + pcmBytes / (32_000 * 3))
     }
 
     private func deadline(seconds: Int) -> Task<Void, Error> {

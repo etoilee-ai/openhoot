@@ -90,7 +90,7 @@ package final class DictationReviewController {
                 self?.end(.stale)
                 return
             }
-            // The model request has its own deadline, including for long recordings.
+            // Only editor verification uses this timer. Review follows the active capture.
             self?.expiry?.cancel()
             self?.update(.checking)
             guard !Task.isCancelled, self?.id == id else { return }

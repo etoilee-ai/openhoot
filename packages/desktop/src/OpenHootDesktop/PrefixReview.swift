@@ -28,8 +28,6 @@ final class PrefixReview {
     private var mapping: Mapping?
     private var blocks = [Block]()
     private var sealed = false
-    private var deadline: ContinuousClock.Instant?
-    private var withinBudget: Bool { deadline.map { ContinuousClock.now < $0 } ?? true }
     private(set) var cancelled = false
     private(set) var preparing: Task<Void, Never>?
     private var busy = false
@@ -68,7 +66,7 @@ final class PrefixReview {
                 let hints = dictionary?.concurrentMatches(raw: text, draft: text, nearby: names) ?? .init()
                 let result = await session.request(pcm, text, hints)
                 let checked = AstraDictationReview.validated(result, in: text)
-                if let self, !self.cancelled, !Task.isCancelled, self.withinBudget {
+                if let self, !self.cancelled, !Task.isCancelled {
                     self.blocks[self.blocks.count - 1].result = checked
                 }
                 return checked
@@ -77,8 +75,7 @@ final class PrefixReview {
         }
     }
 
-    func seal(deadline: ContinuousClock.Instant? = nil) {
-        self.deadline = deadline
+    func seal() {
         sealed = true
         preparing?.cancel()
     }
@@ -205,7 +202,7 @@ final class PrefixReview {
         guard !cancelled, !Task.isCancelled else { return .init(failure: .unavailable) }
         guard !queued.isEmpty, tail.failure == nil else { return tail }
 
-        if withinBudget { mapping?.tail = tail }
+        mapping?.tail = tail
         for (task, _) in queued {
             let result = await task.value
             guard !cancelled, !Task.isCancelled else { return .init(failure: .unavailable) }

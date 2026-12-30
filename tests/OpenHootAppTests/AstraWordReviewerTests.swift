@@ -449,8 +449,15 @@ struct AstraWordReviewerTests {
             #expect(await reviewer.review(pcm: invalid, transcript: raw).failure == .invalid)
         }
         #expect(await reviewer.review(pcm: pcm, transcript: " ").failure == .invalid)
-        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: 3 * 32_000) == 20)
-        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: 180 * 32_000) > 35)
+    }
+
+    @Test func onlySerialAudioHasAResponseDeadline() {
+        let short = 3 * 32_000
+        let long = 180 * 32_000
+        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: short, parallel: false) == 20)
+        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: long, parallel: false) == 72)
+        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: short, parallel: true) == nil)
+        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: long, parallel: true) == nil)
     }
 
     private final class Replies {
