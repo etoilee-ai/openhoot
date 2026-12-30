@@ -347,14 +347,25 @@ final class MeetingWindowTests: XCTestCase {
         run.end()
     }
 
+    func testBackFromBlockedNoteAllowsANewCallToStartFresh() throws {
+        try checkBlockedNoteExit { run, window in
+            try run.press("meeting-back", in: window)
+            XCTAssertEqual(run.hubReturns, 1)
+        }
+    }
+
     func testClosingBlockedNoteAllowsANewCallToStartFresh() throws {
+        try checkBlockedNoteExit { _, window in window.close() }
+    }
+
+    private func checkBlockedNoteExit(_ exit: (MeetingFixture, NSWindow) throws -> Void) throws {
         let run = try MeetingFixture(home: meetingHome())
         run.blocked = "Unavailable"
         run.windows.start()
         let blocked = try XCTUnwrap(run.windows.session)
         XCTAssertEqual(blocked.phase, .blocked)
         blocked.thoughts = "Keep this draft"
-        try XCTUnwrap(run.windows.noteWindow).close()
+        try exit(run, XCTUnwrap(run.windows.noteWindow))
         XCTAssertEqual(run.windows.history, [blocked.note])
         XCTAssertTrue(run.windows.canStartNewMeeting)
 

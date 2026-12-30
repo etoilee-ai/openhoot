@@ -386,8 +386,12 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         guard editor?.flush() != false else { return }
         closeInline()
         if let detachedList, inline == nil { list = detachedList }
-        noteWindow?.orderOut(nil)
-        showPill()
+        if editor?.phase == .blocked {
+            releaseEditor()
+        } else {
+            noteWindow?.orderOut(nil)
+            showPill()
+        }
         showHub()
     }
 
