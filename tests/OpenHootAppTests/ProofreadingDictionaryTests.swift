@@ -120,6 +120,15 @@ struct ProofreadingDictionaryTests {
         #expect(Set(dictionary.entries.filter(\.enabled).map(\.term)) == Set(allowed))
     }
 
+    @Test func separatedNumbersStayPartOfTheIdentifier() throws {
+        let dictionary = ProofreadingDictionary()
+        try dictionary.save(.init(term: "GPT-4", enabled: false))
+        #expect(dictionary.allowedTemporaryHints(["GPT-4o", "GPT 4o", "GPT-4", "GPT 4"]) == ["GPT-4o", "GPT 4o"])
+        #expect(!AstraDictationReview.matchesWholeSpan("GPT-4", in: "GPT-4o"))
+        #expect(!AstraDictationReview.matchesWholeSpan("4-X", in: "B4-X"))
+        #expect(AstraDictationReview.matchesWholeSpan("GPT-4", in: "GPT-4を使う"))
+    }
+
     @Test func dictionaryNamesCanTouchJapaneseAndKoreanParticles() {
         for text in ["OpenHootを使う", "これはOpenHootの設定", "OpenHootは", "OpenHoot을"] {
             #expect(AstraDictationReview.matchesWholeSpan("OpenHoot", in: text))
