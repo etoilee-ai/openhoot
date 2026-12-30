@@ -58,6 +58,8 @@ package final class DictationModel {
     package private(set) var phase = Phase.hidden
     package private(set) var text = ""
     package private(set) var unconfirmed = ""
+    // This tracks delivery of the first pass for subscription fallback only.
+    package private(set) var waitingForPolish = false
     package private(set) var startedAt = Date()
     /// Onboarding's shortcut practice: the capsule shows the gesture and nothing is transcribed,
     /// so silence never turns it amber.
@@ -66,7 +68,8 @@ package final class DictationModel {
     @ObservationIgnored package private(set) var id = UUID().uuidString
     @ObservationIgnored private var insertionStarted = false
     /// Set from this capture's route at release, before the final transcript arrives.
-    private var reviewingOnRelease = false
+    private enum FinishActivity { case silent, polishing, checking }
+    private var finishActivity = FinishActivity.silent
     /// When dictation stopped listening, for Home's speaking time.
     @ObservationIgnored package private(set) var stoppedAt: Date?
     @ObservationIgnored private var hideTimer: Task<Void, Never>?
@@ -80,8 +83,8 @@ package final class DictationModel {
     package var visible: Bool {
         switch phase {
         case .hidden: false
-        case .finishing: kind == .task || practice || reviewingOnRelease
-        case .verifyingReview: reviewingOnRelease
+        case .finishing: kind == .task || practice || finishActivity != .silent
+        case .verifyingReview: finishActivity != .silent
         default: true
         }
     }
@@ -105,9 +108,10 @@ package final class DictationModel {
         text = ""
         unconfirmed = ""
         startedAt = now
-        reviewingOnRelease = false
+        finishActivity = .silent
         stoppedAt = nil
         insertionStarted = false
+        waitingForPolish = false
         phase = .listening
     }
 
@@ -177,11 +181,17 @@ package final class DictationModel {
         unconfirmed = value.unconfirmed
     }
 
-    package func finishing(at now: Date = Date(), reviewing: Bool = false) {
+    package func finishing(at now: Date = Date(), subscriptionPolish: Bool = false, reviewing: Bool = false) {
         guard kind == .input, phase == .listening else { return }
-        reviewingOnRelease = reviewing && !practice
+        finishActivity = subscriptionPolish ? .polishing : (reviewing ? .checking : .silent)
         stoppedAt = now
         phase = .finishing
+    }
+
+    package func waitForPolish(id: String) {
+        guard self.id == id, kind == .input, phase == .finishing, !practice else { return }
+        waitingForPolish = true
+        if let spoken { announce(spoken) }
     }
 
     /// Editor verification is part of the same check as the local handoff.
@@ -203,11 +213,14 @@ package final class DictationModel {
         guard phase == .reviewing else { return }
         switch status {
         case .checking: break
-        case .failed, .astraFailed, .astraUnavailable, .astraTimedOut, .astraDisconnected,
+        case .astraInvalid where finishActivity != .polishing:
+            // The original was inserted. Discard an unusable suggestion without a second alert.
+            hide()
+        case .failed, .astraInvalid, .astraFailed, .astraUnavailable, .astraTimedOut, .astraDisconnected,
             .astraRateLimited, .astraRerouted, .astraNotSignedIn, .astraUnsupported, .astraClient:
             show(.reviewFailed)
         default:
-            // Keep the inserted draft on an invalid suggestion. The strip owns usable edits.
+            // Close silently on release or completion. The strip owns any suggestions.
             hide()
         }
     }
@@ -256,8 +269,13 @@ package final class DictationModel {
     /// A short message tells the user what to check without exposing dictated text.
     package var caption: AppText? {
         switch phase {
-        case .finishing where reviewingOnRelease, .verifyingReview where reviewingOnRelease, .reviewing:
-            Self.checkingCaption
+        case .finishing where kind == .input && !practice:
+            switch finishActivity {
+            case .silent: nil
+            case .polishing: AppText("润色中", "Polishing")
+            case .checking: Self.checkingCaption
+            }
+        case .verifyingReview where finishActivity != .silent, .reviewing: Self.checkingCaption
         case .reviewFailed: AppText("校对未完成", "Review incomplete")
         case .polishFailed: AppText("润色未完成，已保留原文", "Polish incomplete. Kept original wording.")
         case .copied: AppText("已复制到剪贴板", "Copied to clipboard")

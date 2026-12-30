@@ -50,8 +50,10 @@ extension AppController {
         }
         resultWindows.receive(message)
         if case .executors = message {
+            refreshPolishProviders()
+            checkPolishAuthorization()
             if !model.codexConnected {
-                cancelAstraReview()
+                if lunaDictation == nil { cancelAstraReview() }
                 cancelDictionaryLearning()
             }
         }
@@ -72,6 +74,24 @@ extension AppController {
             }
         default: break
         }
+    }
+
+    func refreshPolishProviders(force: Bool = false) {
+        guard let snapshot = model.currentExecutors else { return }
+        polishCatalog.update(snapshot, preferred: intentModels.agent, force: force)
+    }
+
+    func canPolish(_ route: SubscriptionPolishRoute) -> Bool {
+        coreConnected && speechModels.polishProvider == route.provider
+            && route.provider.connected(to: model.currentExecutors)
+            && (!route.proofreading || model.codexConnected && AppPreferences.proofreadingEnabled())
+            && (!route.audioPolish || AppPreferences.astraPolishRequested())
+            && (!route.parallel
+                || AppPreferences.parallelProofreadingRequested() && AppPreferences.mayExtractVisibleBody())
+    }
+
+    func checkPolishAuthorization() {
+        if let trial = lunaDictation, !canPolish(trial.route) { cancelAstraReview() }
     }
 
     /// A spoken reply is transcribed on this Mac, so it needs a speech model.
@@ -112,6 +132,7 @@ extension AppController {
         updateSpokenReplyConnection()
         if !connected {
             dictationArchive.cancel()
+            polishCatalog.update(nil, preferred: nil)
             cancelAstraReview()
             cancelDictionaryLearning()
             taskInputTargets = TaskInputTargets()

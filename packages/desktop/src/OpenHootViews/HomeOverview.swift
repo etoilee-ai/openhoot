@@ -14,6 +14,7 @@ struct HomeOverview: View {
     let setup: HomeSetup?
     let state: MainWindowState
     let act: (HomeSetup.Action) -> Void
+    let polish: PolishPriorityPicker
 
     /// A short window lowers the cards, so both stay in view.
     var tight = false
@@ -48,7 +49,7 @@ struct HomeOverview: View {
                 .padding(.bottom, tight ? MainTheme.rowInset : MainTheme.sectionGap)
             HStack(alignment: .top, spacing: MainTheme.rowInset) {
                 HomeShortcutCard(
-                    hotkey: hotkey, use: .openHootInput, tight: tight,
+                    hotkey: hotkey, use: .openHootInput, tight: tight, polish: polish,
                     unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootTask, tight: tight,
@@ -133,6 +134,7 @@ struct HomeShortcutCard: View {
     let hotkey: HotkeyMonitor
     let use: ShortcutPurpose
     let tight: Bool
+    var polish: PolishPriorityPicker?
     /// Setup this use needs is not finished: a hint in place of the description, nothing more
     /// (docs/design/desktop/onboarding.md).
     var unset = false
@@ -160,7 +162,9 @@ struct HomeShortcutCard: View {
             HStack(spacing: 12) {
                 Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                if resettable && needs == nil {
+                if let polish {
+                    polish.disabled(hotkey.recording)
+                } else if resettable && needs == nil {
                     reset
                 }
             }
@@ -208,7 +212,14 @@ struct HomeShortcutCard: View {
                     .accessibilityIdentifier("home.setup.subscription")
             }
         } else {
-            binding.onDisappear {
+            HStack(spacing: 0) {
+                binding
+                if polish != nil && resettable {
+                    reset.padding(.trailing, 14)
+                }
+            }
+            .background(MainTheme.stage, in: RoundedRectangle(cornerRadius: 12))
+            .onDisappear {
                 if recordingHere { hotkey.cancelRecording() }
             }
         }

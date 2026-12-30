@@ -52,10 +52,11 @@ extension CoreEngine {
         case .reviewSpeechStop(let reviewID):
             if speechReview?.id == reviewID, speechReview?.owner == id { stopSpeechReview() }
         case .dictationStart(
-            let captureID, let sensitive, let systemAudio, let astraReview, let localRiskOnly, let earlyReview):
+            let captureID, let sensitive, let systemAudio, let astraReview, let localRiskOnly, let rawOnly,
+            let earlyReview):
             queueCapture(
                 owner: id, kind: .dictation, captureID: captureID, sensitive: sensitive, systemAudio: systemAudio,
-                astraReview: astraReview, localRiskOnly: localRiskOnly, earlyReview: earlyReview)
+                astraReview: astraReview, localRiskOnly: localRiskOnly, rawOnly: rawOnly, earlyReview: earlyReview)
         case .openHootTaskStart(let captureID):
             queueCapture(owner: id, kind: .openHootTask, captureID: captureID)
         case .openHootTaskScreen(let screen, let image):
@@ -194,10 +195,10 @@ extension CoreEngine {
         if discard {
             run.discarded = true
         } else if !run.discarded, let stream = run.stream,
-            run.astraReview || (run.allowsLocalSavedVocabulary && stream.acceptsLocalSavedVocabulary)
+            run.allowsContextVocabulary || (run.allowsLocalSavedVocabulary && stream.acceptsLocalSavedVocabulary)
         {
             let hints = AppMessage.dictationVocabulary(vocabulary, savedVocabulary: savedVocabulary)
-            let context = run.astraReview ? hints.vocabulary : []
+            let context = run.allowsContextVocabulary ? hints.vocabulary : []
             if !context.isEmpty || !hints.savedVocabulary.isEmpty {
                 run.usedDictationVocabulary = true
                 stream.setDictationVocabulary(context, savedVocabulary: hints.savedVocabulary)
@@ -208,7 +209,7 @@ extension CoreEngine {
 
     private func queueCapture(
         owner: UUID, kind: CaptureKind, captureID: String?, sensitive: Bool = false, systemAudio: Bool = false,
-        astraReview: Bool = false, localRiskOnly: Bool = false, earlyReview: Bool = false
+        astraReview: Bool = false, localRiskOnly: Bool = false, rawOnly: Bool = false, earlyReview: Bool = false
     ) {
         // A stopped capture finishes on its own. Only one still recording blocks a new one.
         guard active?.capturing != true, pendingStart == nil else { return }
@@ -221,7 +222,7 @@ extension CoreEngine {
             pendingStart = nil
             startCapture(
                 owner: owner, kind: kind, clientCaptureID: captureID, sensitive: sensitive, systemAudio: systemAudio,
-                astraReview: astraReview, localRiskOnly: localRiskOnly, earlyReview: earlyReview)
+                astraReview: astraReview, localRiskOnly: localRiskOnly, rawOnly: rawOnly, earlyReview: earlyReview)
         }
     }
 

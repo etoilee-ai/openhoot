@@ -27,12 +27,16 @@ struct VisibleBodyTests {
         AppPreferences.applyProofreadingDefaults(in: defaults)
         #expect(AppPreferences.mayExtractVisibleBody(in: defaults, bundle: preview))
         #expect(!AppPreferences.mayReadFrontWindow(in: defaults, bundle: preview))
+        defaults.set(true, forKey: "openhoot.polishWithWindow")
+        #expect(!AppPreferences.polishWithWindow(in: defaults, bundle: preview))
         defaults.set(true, forKey: "openhoot.windowOCR")
+        #expect(AppPreferences.polishWithWindow(in: defaults, bundle: preview))
         #expect(AppPreferences.mayReadFrontWindow(in: defaults, bundle: preview))
         for environment in ["development", "production"] {
             let other = try build(environment)
             #expect(!AppPreferences.mayExtractVisibleBody(in: defaults, bundle: other))
             #expect(!AppPreferences.mayReadFrontWindow(in: defaults, bundle: other))
+            #expect(!AppPreferences.polishWithWindow(in: defaults, bundle: other))
         }
 
         let next = try #require(UserDefaults(suiteName: id))

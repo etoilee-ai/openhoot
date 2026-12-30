@@ -163,6 +163,43 @@ struct DictationReviewTests {
         #expect(scene.input.insertions == 0 && scene.onInput == nil && scene.strip == nil)
     }
 
+    @Test func lunaReferralGoesFromAnUnscoredDraftThroughAutomaticReviewAndUndo() async throws {
+        var raw = DictationTranscript(text: "呃，打开 Open Hold 的设置。", ended: true, id: "trial")
+        raw.rawOnly = true
+        let pcm = Data([3, 4, 5, 6])
+        var audioRequests = 0
+        let trial = LunaDictation(
+            enabled: { true },
+            services: .init(
+                seal: {}, payload: { _ in ([], ["OpenHoot"]) }, current: { true },
+                polish: { _, _, _ in .init(text: "打开 Open Hold 的设置。", review: true) },
+                review: { audio, text, hints in
+                    audioRequests += 1
+                    #expect(audio == pcm && text == "打开 Open Hold 的设置。" && hints == ["OpenHoot"])
+                    return .init(edits: [.init(original: "Open Hold", replacement: "OpenHoot")])
+                }, cancel: {}))
+        trial.append(pcm)
+        trial.seal()
+        let draft = await trial.polish(raw)
+        try #require(raw.reviewRisk == nil && draft.review && audioRequests == 0)
+        let scene = ReviewScene(text: draft.text)
+        let controller = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
+        defer { controller.dismiss() }
+        var statuses = [DictationReviewStatus]()
+        controller.begin(
+            id: "trial", original: draft.text, editor: scene.editor,
+            astra: { await trial.review(text: draft.text, permitted: { true }) },
+            cancelAstra: trial.cancel, autoReplace: { true }, status: { statuses.append($0) },
+            didChange: { _, _ in })
+        try await scene.wait { scene.overlay?.applied == true }
+        #expect(audioRequests == 1 && scene.input.string == "打开 OpenHoot 的设置。")
+        let undo = try #require(scene.strip?.buttons.first)
+        undo.performClick(nil)
+        try await scene.wait { scene.strip == nil }
+        #expect(scene.input.string == draft.text)
+        #expect(statuses == [.checking, .previewing, .applied, .undone])
+    }
+
     @Test func automaticReviewFramesTheOriginalThenShowsTheEditsAndOneUndo() async throws {
         let draft = "我觉得 Celia Murphy 和 Sofia Rona 的演技都特别好。"
         let revised = "我觉得 Cillian Murphy 和 Saoirse Ronan 的演技都特别好。"

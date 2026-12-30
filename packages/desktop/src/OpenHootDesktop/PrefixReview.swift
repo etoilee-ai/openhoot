@@ -27,6 +27,7 @@ final class PrefixReview {
         _ next: Checkpoint, audio: Data, recordingHints: @escaping @MainActor () async -> [String]?,
         dictionary: ProofreadingDictionary?,
         enabled: @escaping @MainActor () -> Bool,
+        onVerified: (@MainActor (String, String, [String]) -> Task<LunaPolishResult?, Never>?)? = nil,
         prepare: @escaping @MainActor () -> Session
     ) {
         let start = blocks.last?.checkpoint.endSample ?? 0
@@ -46,6 +47,7 @@ final class PrefixReview {
             // A failed focus check revokes this capture. A later cumulative update
             // must not retransmit the interval that failed verification.
             guard let names = verified, enabled() else { return self.cancel() }
+            let response = onVerified?(next.text, text, names)
             let session = prepare()
             self.busy = true
             let task = Task { [weak self] in
@@ -54,7 +56,13 @@ final class PrefixReview {
                     return Result(failure: .unavailable)
                 }
                 let hints = dictionary?.concurrentMatches(raw: text, draft: text, nearby: names) ?? .init()
-                let result = await session.request(pcm, text, hints)
+                let gate: Gate?
+                if let response {
+                    gate = { await response.value?.review == true }
+                } else {
+                    gate = nil
+                }
+                let result = await Self.request(session, pcm, text, hints, gate: gate)
                 if result.failure != nil, let self, !self.blocks.isEmpty {
                     self.blocks[self.blocks.count - 1].failed = true
                 }
@@ -62,6 +70,26 @@ final class PrefixReview {
             }
             self.blocks.append(Block(checkpoint: next, task: task, stop: session.cancel))
         }
+    }
+
+    typealias Gate = @MainActor () async -> Bool
+
+    /// Start both requests immediately. A released section cannot delay or invalidate
+    /// another section, even if its audio transport ignores cancellation.
+    private static func request(
+        _ session: Session, _ pcm: Data, _ text: String, _ hints: ProofreadingDictionary.Matches, gate: Gate?
+    ) async -> Result {
+        guard let gate else { return await session.request(pcm, text, hints) }
+        let audio = Task {
+            guard !Task.isCancelled else { return Result(failure: .unavailable) }
+            return await session.request(pcm, text, hints)
+        }
+        defer { audio.cancel() }
+        guard await gate(), !Task.isCancelled else {
+            session.cancel()
+            return .init(edits: [])
+        }
+        return await audio.value
     }
 
     func seal() {
@@ -143,7 +171,7 @@ final class PrefixReview {
 
     func complete(
         audio: Data, raw: String, draft: String, session: Session, trace: ContextTrace?,
-        hints: (String, String) -> ProofreadingDictionary.Matches
+        tailGate: Gate? = nil, hints: (String, String) -> ProofreadingDictionary.Matches
     ) async -> Result {
         guard !cancelled, !Task.isCancelled else { return .init(failure: .unavailable) }
         var offset = 0
@@ -183,7 +211,8 @@ final class PrefixReview {
             let text = offset == 0 ? draft : suffix
             let rawTail = queued.isEmpty ? raw : String(raw.dropFirst(blocks[queued.count - 1].checkpoint.text.count))
             let matches = hints(rawTail, text)
-            let result = await session.request(pcm, text, matches)
+            // A fallback spanning earlier blocks is gated by the aggregate decision.
+            let result = await Self.request(session, pcm, text, matches, gate: offset == 0 ? nil : tailGate)
             tail = AstraDictationReview.validated(result, in: text)
         }
         guard !cancelled, !Task.isCancelled else { return .init(failure: .unavailable) }

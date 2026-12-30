@@ -13,6 +13,221 @@ import XCTest
 
 @MainActor
 final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
+    private func withPolishLibrary(
+        _ check: @MainActor (SpeechModelLibrary, @MainActor () -> TranscriptionModels) async throws -> Void
+    ) async throws {
+        let name = "openhoot.polish.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let home = FileManager.default.temporaryDirectory.appending(path: name)
+        let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "hub"), systemLanguages: ["en"])
+        let session = ModelDownloadFixture.session([.init("", status: 503)])
+        defer {
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: home)
+        }
+        try await check(library) {
+            let models = TranscriptionModels(library: library, session: session)
+            models.prepareForLaunch(onboarding: false, defaults: defaults)
+            return models
+        }
+    }
+
+    func testPolishAutomaticallyPrefersConnectedModelsAndRemembersExplicitProvider() async throws {
+        _ = NSApplication.shared
+        try await withPolishLibrary { library, launch in
+            let models = launch()
+            XCTAssertEqual(models.polishMode, .recommended)
+            XCTAssertNil(models.polishProvider)
+            let polish = try XCTUnwrap(models.polishPickerModel)
+            let speech = try XCTUnwrap(models.speechPickerModel)
+            var changes = 0
+            models.onPolishChange = { changes += 1 }
+            let providers: [PolishProvider: String] = [.codex: "Luna", .claude: "Haiku"]
+            models.setPolishProviders(providers, preferred: .claude)
+            XCTAssertEqual(models.polishProvider, .claude)
+            XCTAssertTrue(models.polishName.contains("Haiku"))
+            XCTAssertNil(models.polishPickerModel)
+            XCTAssertFalse(models.hasLocalPolishFallback)
+            XCTAssertEqual(models.setupDownloadBytes, speech.bytes + polish.bytes)
+            let menu = NSHostingMenu(rootView: DictationModelMenu(models: models, kind: .polish))
+            menu.update()
+            let label = "Luna · \(PolishProvider.codex.title)"
+            menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == label }))
+            XCTAssertEqual(models.polishMode, .codex)
+            XCTAssertEqual(models.polishProvider, .codex)
+            XCTAssertEqual(changes, 2)
+            XCTAssertEqual(try library.dictationSettings().polish, .recommended)
+
+            let reopened = launch()
+            reopened.setPolishProviders([.claude: "Haiku"], preferred: .claude)
+            XCTAssertNil(reopened.polishProvider)
+            XCTAssertNotNil(reopened.polishPickerModel)
+            reopened.setPolishProviders([.codex: "Luna 2", .claude: "Haiku"], preferred: .claude)
+            XCTAssertEqual(reopened.polishName, "Luna 2")
+            reopened.setPolishMode(.recommended)
+            XCTAssertEqual(reopened.polishProvider, .claude)
+            reopened.setPolishMode(.off)
+            let disabled = launch()
+            disabled.setPolishProviders(providers, preferred: nil)
+            XCTAssertEqual(disabled.polishMode, .off)
+            XCTAssertNil(disabled.polishProvider)
+            XCTAssertNil(disabled.polishPickerModel)
+            XCTAssertEqual(disabled.setupDownloadBytes, speech.bytes)
+            XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+        }
+    }
+
+    func testPolishPriorityPreservesFallbackAndProviderAcrossRelaunch() async throws {
+        try await withPolishLibrary { library, launch in
+            let providers: [PolishProvider: String] = [.codex: "Luna", .claude: "Haiku"]
+            let model = try XCTUnwrap(DictationSettings.rankedPolish(for: "en").first)
+            try makeInventory(model, in: library.directory(for: model))
+            let models = launch()
+            XCTAssertEqual(models.polishPriority, .speed)
+            XCTAssertFalse(models.canChooseQuality)
+            XCTAssertTrue(models.canChooseSpeed)
+            models.setPolishProviders(providers, preferred: .claude)
+            XCTAssertEqual(models.polishPriority, .quality)
+            models.setPolishMode(.codex)
+            models.choosePolishPriority(.speed)
+            XCTAssertEqual(models.polishMode, .local(model.id))
+            XCTAssertNil(models.polishProvider)
+            let reopened = launch()
+            reopened.setPolishProviders(providers, preferred: .claude)
+            XCTAssertEqual(reopened.polishPriority, .speed)
+            reopened.choosePolishPriority(.quality)
+            XCTAssertEqual(reopened.polishProvider, .codex)
+            XCTAssertEqual(try library.dictationSettings().polish, .local(model.id))
+            reopened.setPolishProviders([:], preferred: nil)
+            XCTAssertEqual(reopened.polishPriority, .speed)
+            reopened.setPolishProviders(providers, preferred: .claude)
+            XCTAssertEqual(reopened.polishPriority, .quality)
+            reopened.setPolishMode(.recommended)
+            reopened.setPolishProviders([:], preferred: nil)
+            reopened.choosePolishPriority(.speed)
+            reopened.setPolishProviders(providers, preferred: .claude)
+            XCTAssertEqual(reopened.polishPriority, .speed)
+            reopened.choosePolishPriority(.quality)
+            XCTAssertEqual(reopened.polishMode, .recommended)
+            XCTAssertEqual(reopened.polishProvider, .claude)
+            reopened.setPolishMode(.off)
+            XCTAssertNil(reopened.polishPriority)
+            reopened.choosePolishPriority(.speed)
+            XCTAssertEqual(reopened.polishPriority, .speed)
+            XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+        }
+    }
+
+    func testPriorityCannotStartDownloadsOrSelectUnavailableQuality() async throws {
+        try await withPolishLibrary { _, launch in
+            let models = launch()
+            XCTAssertFalse(models.canChooseSpeed)
+            models.setPolishProviders([.codex: "Luna"], preferred: nil)
+            models.choosePolishPriority(.speed)
+            XCTAssertEqual(models.polishPriority, .quality)
+            models.setPolishMode(.off)
+            models.setPolishProviders([:], preferred: nil)
+            models.choosePolishPriority(.quality)
+            XCTAssertNil(models.polishPriority)
+            XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+        }
+    }
+
+    func testPreviousLocalPinIsFallbackUntilReselected() async throws {
+        try await withPolishLibrary { library, launch in
+            let model = try XCTUnwrap(DictationSettings.rankedPolish(for: "en").first)
+            try makeInventory(model, in: library.directory(for: model))
+            var settings = try library.dictationSettings()
+            settings.polish = .local(model.id)
+            try library.saveDictation(settings)
+            let models = launch()
+            models.setPolishProviders([.codex: "Luna"], preferred: nil)
+            XCTAssertEqual(models.polishMode, .recommended)
+            XCTAssertEqual(models.polishProvider, .codex)
+            XCTAssertTrue(models.hasLocalPolishFallback)
+            XCTAssertEqual(
+                models.subscriptionPolishDescription,
+                L10n.text(
+                    "优先使用 AI 订阅润色，超时保留原文。",
+                    "Polish with your AI subscription when available. Keep the original text on timeout."))
+            XCTAssertEqual(try library.dictationSettings().polish, .local(model.id))
+            models.setPolishProviders([:], preferred: nil)
+            XCTAssertEqual(models.polishPickerModel?.id, model.id)
+            models.setPolishMode(.local(model.id))
+            let reopened = launch()
+            reopened.setPolishProviders([.codex: "Luna"], preferred: .codex)
+            XCTAssertNil(reopened.polishProvider)
+            XCTAssertEqual(reopened.polishMode, .local(model.id))
+            reopened.setPolishMode(.off)
+            XCTAssertFalse(reopened.hasLocalPolishFallback)
+            XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+        }
+    }
+
+    func testLegacyProviderChoicesBecomeAutomaticButExplicitOffStaysOff() async throws {
+        try await withPolishLibrary { library, launch in
+            for previous in [PolishChoice.off, .codex, .claude] {
+                var settings = try library.dictationSettings()
+                settings.polish = previous
+                try library.saveDictation(settings)
+                let models = launch()
+                models.setPolishProviders([.codex: "Luna"], preferred: nil)
+                XCTAssertEqual(models.polishProvider, previous == .off ? nil : .codex)
+                XCTAssertEqual(try library.dictationSettings().polish, previous == .off ? .off : .recommended)
+            }
+        }
+    }
+
+    func testConnectedPolishStillPreparesALocalModelAndRespectsCancellation() async throws {
+        try await withPolishLibrary { library, launch in
+            let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-gguf" })
+            try makeInventory(speech, in: library.directory(for: speech))
+            try library.save(.init(model: speech))
+            let models = launch()
+            let polish = try XCTUnwrap(models.setupModel)
+            XCTAssertNotNil(polish.polish)
+            models.setPolishProviders([.codex: "Luna"], preferred: .codex)
+            XCTAssertEqual(models.setupModel?.id, polish.id)
+            XCTAssertEqual(models.setupDownloadBytes, polish.bytes)
+            models.startSetup()
+            XCTAssertEqual(models.busyID, polish.id)
+            XCTAssertEqual(models.polishProvider, .codex)
+            models.cancel()
+            try await waitForIdle(models)
+            XCTAssertNil(library.resumingDownload())
+            let reopened = launch()
+            reopened.setPolishProviders([.codex: "Luna"], preferred: .codex)
+            reopened.setPolishProviders([:], preferred: nil)
+            XCTAssertNil(reopened.busyID)
+            reopened.setPolishMode(.off)
+            reopened.setPolishProviders([.codex: "Luna"], preferred: .codex)
+            XCTAssertNil(reopened.setupModel)
+            XCTAssertNil(reopened.setupDownloadBytes)
+        }
+    }
+
+    func testSwitchingSubscriptionsDoesNotRedownloadInstalledFallback() async throws {
+        try await withPolishLibrary { library, launch in
+            let speech = try XCTUnwrap(LocalSpeechModel.catalog.first { $0.familyID == "moonshine-tiny-gguf" })
+            try makeInventory(speech, in: library.directory(for: speech))
+            try library.save(.init(model: speech))
+            let polish = try XCTUnwrap(launch().setupModel)
+            XCTAssertNotNil(polish.polish)
+            try makeInventory(polish, in: library.directory(for: polish))
+            let models = launch()
+            for provider in PolishProvider.allCases {
+                models.setPolishProviders([provider: "Fast"], preferred: provider)
+                XCTAssertTrue(models.hasLocalPolishFallback)
+                XCTAssertNil(models.setupDownloadBytes)
+                XCTAssertNil(models.setupModel)
+                XCTAssertEqual(models.selectionCheckID.polish, polish.id)
+                XCTAssertNil(models.busyID)
+            }
+            XCTAssertTrue(ModelDownloadFixture.requests.isEmpty)
+        }
+    }
+
     private func modelMenu(_ models: TranscriptionModels) -> NSMenu {
         let menu = NSHostingMenu(rootView: TranscriptionModelSettings(models: models).modelChoices)
         menu.update()
@@ -100,9 +315,8 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
 
         let menu = NSHostingMenu(rootView: DictationModelMenu(models: models, kind: .polish))
         menu.update()
-        let options = try more(menu)
         let off = L10n.text("关闭润色", "Turn off polish")
-        options.performActionForItem(at: try XCTUnwrap(options.items.firstIndex { $0.title == off }))
+        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == off }))
         try await waitForLayout(in: host) {
             accessibilityNode("dictation.restore", in: host)?.isAccessibilityEnabled?() == true
         }
@@ -173,10 +387,17 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         for kind in [DictationModelMenu.Kind.transcription, .polish] {
             let menu = NSHostingMenu(rootView: DictationModelMenu(models: models, kind: kind))
             menu.update()
-            let first = try XCTUnwrap(menu.items.filter { !$0.isSeparatorItem }.dropFirst().first)
-            first.submenu?.update()
-            let action = try XCTUnwrap(first.submenu?.items.first ?? first)
-            XCTAssertTrue(action.title.contains(download))
+            if kind == .polish {
+                let auto = L10n.text("自动 · 优先使用 AI 订阅", "Automatic · Prefer AI subscription")
+                XCTAssertEqual(menu.item(withTitle: auto)?.state, .on)
+            }
+            XCTAssertTrue(
+                menu.items.contains { item in
+                    if item.title == L10n.text("显示更多", "Show more") { return false }
+                    item.submenu?.update()
+                    return item.title.contains(download)
+                        || item.submenu?.items.contains { $0.title.contains(download) } == true
+                })
             XCTAssertNil(menu.item(withTitle: L10n.text("从本机导入并使用…", "Import & use…")))
             let extra = try more(menu)
             XCTAssertTrue(

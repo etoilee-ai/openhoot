@@ -335,6 +335,7 @@ final class LocalTranscriptionTests: XCTestCase {
         try check(.chinese, .recommended, asr: qwen.id, localPolish: utter.id)
         XCTAssertNotNil(try speech.dictation(sensitive: false).polish)
         XCTAssertNil(try speech.dictation(sensitive: true).polish)
+        XCTAssertNil(try speech.dictation(sensitive: false, rawOnly: true).polish)
         XCTAssertEqual(speech.transcriptionWarmup.target?.useGPU, false)
         XCTAssertEqual(speech.polishWarmup.target.configuration?.useGPU, false)
         try check(.english, .recommended, asr: parakeet.id, localPolish: s1.id)

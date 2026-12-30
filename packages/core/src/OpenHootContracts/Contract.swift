@@ -677,10 +677,11 @@ package enum AppMessage: Codable, Sendable {
     /// this dictation, which its `dictation` events carry back. `sensitive` (sent only when
     /// true): the field is sensitive or unknown, so its words reach no file or log and are not
     /// polished. `localRiskOnly` requests on-device confidence without a second transcript.
-    /// With `astraReview`, `earlyReview` requests stable prefixes for the owner during capture.
+    /// `rawOnly` requests a complete first pass without local polish or scoring.
+    /// `earlyReview` requests stable, owner-only prefixes with either `astraReview` or `rawOnly`.
     case dictationStart(
         id: String?, sensitive: Bool = false, systemAudio: Bool = false, astraReview: Bool = false,
-        localRiskOnly: Bool = false, earlyReview: Bool = false)
+        localRiskOnly: Bool = false, rawOnly: Bool = false, earlyReview: Bool = false)
     case captureStop
     /// A stop scoped to one microphone dictation. The optional spellings stay in memory.
     case dictationStop(id: String, vocabulary: [String], savedVocabulary: [String] = [])
@@ -758,7 +759,7 @@ package enum AppMessage: Codable, Sendable {
         case type, id, revision, retry, requestID, executor, path, code, model, tuning,
             days, kind, language, rating,
             reason, event, answer, capturing, pcm, request, discard, sensitive, systemAudio, astraReview, card, offset
-        case wakeID, questionID, replyKind, localRiskOnly, earlyReview, vocabulary, savedVocabulary
+        case wakeID, questionID, replyKind, localRiskOnly, rawOnly, earlyReview, vocabulary, savedVocabulary
         case pending, approved, alwaysAllow
         case screen, image
     }
@@ -800,6 +801,7 @@ package enum AppMessage: Codable, Sendable {
                         systemAudio: try box.decodeIfPresent(Bool.self, forKey: .systemAudio) ?? false,
                         astraReview: try box.decodeIfPresent(Bool.self, forKey: .astraReview) ?? false,
                         localRiskOnly: try box.decodeIfPresent(Bool.self, forKey: .localRiskOnly) ?? false,
+                        rawOnly: try box.decodeIfPresent(Bool.self, forKey: .rawOnly) ?? false,
                         earlyReview: try box.decodeIfPresent(Bool.self, forKey: .earlyReview) ?? false)
                 default:
                     throw DecodingError.dataCorruptedError(
@@ -904,15 +906,19 @@ package enum AppMessage: Codable, Sendable {
             try box.encode("task", forKey: .kind)
             try box.encodeIfPresent(id, forKey: .id)
         case .dictationStart(
-            let id, let sensitive, let systemAudio, let astraReview, let localRiskOnly, let earlyReview):
+            let id, let sensitive, let systemAudio, let astraReview, let localRiskOnly, let rawOnly, let earlyReview):
             try box.encode("capture.start", forKey: .type)
             try box.encode("dictation", forKey: .kind)
             try box.encodeIfPresent(id, forKey: .id)
             if sensitive { try box.encode(true, forKey: .sensitive) }
             if systemAudio { try box.encode(true, forKey: .systemAudio) }
-            if astraReview && !sensitive && !systemAudio {
-                try box.encode(true, forKey: .astraReview)
-                if earlyReview && !localRiskOnly && id?.isEmpty == false {
+            if !sensitive && !systemAudio {
+                if rawOnly && id?.isEmpty == false {
+                    try box.encode(true, forKey: .rawOnly)
+                } else if astraReview {
+                    try box.encode(true, forKey: .astraReview)
+                }
+                if earlyReview && !localRiskOnly && id?.isEmpty == false && astraReview != rawOnly {
                     try box.encode(true, forKey: .earlyReview)
                 }
             }

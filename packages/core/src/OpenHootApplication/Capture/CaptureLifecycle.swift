@@ -97,7 +97,7 @@ extension CoreEngine {
     func startCapture(
         owner: UUID, kind: CaptureKind, clientCaptureID: String? = nil,
         sensitive: Bool = false, systemAudio: Bool = false, astraReview: Bool = false, localRiskOnly: Bool = false,
-        earlyReview: Bool = false
+        rawOnly: Bool = false, earlyReview: Bool = false
     ) {
         guard active?.capturing != true, !closing, clients[owner] != nil else { return }
         if finishing.contains(where: { $0.detector === liveDetector }) {
@@ -114,19 +114,24 @@ extension CoreEngine {
             run.allowsLocalSavedVocabulary =
                 clientCaptureID?.isEmpty == false && !sensitive && !localRiskOnly && !astraReview
             if sensitive && localRiskOnly { run.wordRisk = .localOnly }
-            if !sensitive && astraReview { run.wordRisk = .astra }
+            run.rawOnly = rawOnly && !sensitive && clientCaptureID?.isEmpty == false
+            if !sensitive && astraReview && !run.rawOnly { run.wordRisk = .astra }
+            // A raw capture can opt into prefixes without requesting a score.
+            run.earlyReview =
+                earlyReview && !localRiskOnly && clientCaptureID?.isEmpty == false
+                && (run.astraReview || (run.rawOnly && !astraReview))
         }
         let stream: any TranscriptionStream
         do {
-            if kind == .dictation, let capture = try dictationFactory?(sensitive, systemAudio) {
+            if kind == .dictation, let capture = try dictationFactory?(sensitive, systemAudio, run.rawOnly) {
                 stream = capture.stream
-                run.polish = capture.polish
+                if !run.rawOnly { run.polish = capture.polish }
             } else {
                 guard !systemAudio else {
                     throw CoreFailure("System audio dictation requires a local transcription model.")
                 }
                 stream = try RequestTrace.$captureID.withValue(run.captureID) { try makeStream(run.captureID) }
-                if kind == .dictation { run.polish = polishDictation }
+                if kind == .dictation && !run.rawOnly { run.polish = polishDictation }
                 if kind == .openHootTask {
                     stream.requireEndpointPause(milliseconds: WakeAcknowledgement.requestPause)
                 }
@@ -175,7 +180,7 @@ extension CoreEngine {
         run.telemetry.started(captureID: run.captureID)
         wakeups.checkpoint(.captureStarted)
         run.stream = stream
-        if earlyReview, run.astraReview, !localRiskOnly, let clientCaptureID, !clientCaptureID.isEmpty {
+        if run.earlyReview, let clientCaptureID {
             stream.requestReviewPrefixes { [weak self, weak run] words, endSample in
                 guard let self, let run, run === self.active, run.phase == .on, !self.closing,
                     endSample > 0, !run.discarded
@@ -345,6 +350,7 @@ extension CoreEngine {
                     }
                 }
                 value.text = DictationText.format(value.text)
+                value.rawOnly = run.rawOnly && complete && !value.text.isEmpty
                 if run.wordRisk == .localOnly, !value.text.isEmpty {
                     value.reviewRisk = reviewStream?.wordReviewRisk(for: value.text)
                 }
@@ -456,7 +462,7 @@ extension CoreEngine {
     }
     private func deliverDictation(_ value: DictationTranscript, for run: CaptureRun) {
         diagnosticVersion &+= 1
-        if run.wordRisk == .localOnly || run.usedDictationVocabulary {
+        if run.wordRisk == .localOnly || run.rawOnly || run.usedDictationVocabulary {
             clients[run.owner]?(.dictation(value))
         } else {
             clients.dictation(value, owner: run.owner)
