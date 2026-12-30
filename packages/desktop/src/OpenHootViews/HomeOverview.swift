@@ -42,11 +42,12 @@ struct HomeOverview: View {
                     setup: setup, gesture: hotkey.openHootTaskGesture.text, act: act,
                     dismiss: state.dismissSetupCompletion
                 )
+                // Everywhere else the large title shows the numbers.
+                HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
+                    .padding(.top, MainTheme.pageBottom)
+                    .padding(.bottom, tight ? MainTheme.rowInset : MainTheme.sectionGap)
             }
-            HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
-                .padding(.top, shownSetup == nil ? MainTheme.rowInset : MainTheme.pageBottom)
-                .padding(.bottom, tight ? MainTheme.rowInset : MainTheme.sectionGap)
-            HStack(alignment: .top, spacing: MainTheme.rowInset) {
+            HStack(alignment: .top, spacing: tight ? MainTheme.controlGap : MainTheme.rowInset) {
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootInput, tight: tight,
                     unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
@@ -100,7 +101,7 @@ struct HomeStats: View {
     private func cell(_ title: String, _ parts: [(String, String)], info: String? = nil)
         -> some View
     {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: 4) {
             HStack(spacing: 4) {
                 Text(title)
                 if let info {
@@ -122,7 +123,7 @@ struct HomeStats: View {
             }
             .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }
 }

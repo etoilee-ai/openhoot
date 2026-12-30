@@ -9,12 +9,13 @@ import OpenHootPresentation
 import SwiftUI
 
 package enum MainSection: String, CaseIterable, Identifiable {
-    case home, records, tasks, dictionary, settings
+    case home, insights, records, tasks, dictionary, settings
 
     package var id: Self { self }
     package var title: String {
         switch self {
         case .home: L10n.text("首页", "Home")
+        case .insights: L10n.text("统计", "Insights")
         case .records: L10n.text("语音记录", "History")
         case .tasks: L10n.text("任务", "Tasks")
         case .dictionary: L10n.text("词典", "Dictionary")
@@ -49,6 +50,8 @@ package final class MainWindowState {
             if selection != .settings { revealSettings = nil }
         }
     }
+    /// The days Insights sums up; each visit starts with a week.
+    var insightsRange = InsightsOverview.Range.week
     /// The AI models rows unfolded on Settings.
     var openSettings: Set<SettingsPage> = []
     /// The row a notice or a menu asked for; cleared once it is in view.
@@ -236,6 +239,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     private let openHootInputTally: OpenHootInputTally
     private let openHootInputHistory: OpenHootInputHistory
     private let dictionaryModel: DictionaryModel
+    private let openHootInsights: OpenHootInsights
     private let usageSharing: UsageSharing
     private let updates: AppUpdates
     private let launchAtLogin: LaunchAtLoginModel
@@ -252,6 +256,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         speechModels: TranscriptionModels, intentModels: IntentModels,
         openHootInputTally: OpenHootInputTally, openHootInputHistory: OpenHootInputHistory,
         proofreadingDictionary: ProofreadingDictionary,
+        openHootInsights: OpenHootInsights,
         usageSharing: UsageSharing, updates: AppUpdates, launchAtLogin: LaunchAtLoginModel,
         toggleCapture: @escaping () -> Void, openDebug: @escaping () -> Void,
         send: @escaping (AppMessage) -> Void, resolvePort: (() -> Int?)? = nil
@@ -265,6 +270,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         self.openHootInputTally = openHootInputTally
         self.openHootInputHistory = openHootInputHistory
         dictionaryModel = DictionaryModel(dictionary: proofreadingDictionary)
+        self.openHootInsights = openHootInsights
         self.usageSharing = usageSharing
         self.updates = updates
         self.launchAtLogin = launchAtLogin
@@ -454,6 +460,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
                 finishOnboarding: { [weak self] in self?.finishOnboarding() },
                 openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
                 dictionaryModel: dictionaryModel,
+                openHootInsights: openHootInsights,
                 launchAtLogin: launchAtLogin
             ).environment(usageSharing).environment(updates))
         host.sizingOptions = []

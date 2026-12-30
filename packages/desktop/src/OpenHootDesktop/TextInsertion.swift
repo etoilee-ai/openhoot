@@ -163,27 +163,28 @@ package enum TextInsertion {
     package static func insert(
         _ text: String, sensitive: Bool, review: Bool, ownDraftPID: pid_t? = nil,
         stillCurrent: (@MainActor () async -> Bool)? = nil
-    ) async -> (outcome: Outcome, editor: DictationEditor?) {
+    ) async -> (outcome: Outcome, editor: DictationEditor?, bundleID: String?) {
         let board = NSPasteboard.general
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
             if let stillCurrent, !(await stillCurrent()) {
-                return (copy(text, to: board, concealed: true), nil)
+                return (copy(text, to: board, concealed: true), nil, nil)
             }
             let view = NSApp?.keyWindow?.firstResponder as? NSTextView
             let start = view?.selectedRange().location
             let outcome = insertHere(text, view: view, board: board, sensitive: sensitive)
-            guard review, !outcome.concealed, case .inserted = outcome, let view, let start else {
-                return (outcome, nil)
-            }
+            guard !outcome.concealed, case .inserted = outcome else { return (outcome, nil, nil) }
+            let bundleID = NSRunningApplication.current.bundleIdentifier
+            guard review, let view, let start else { return (outcome, nil, bundleID) }
             return (
                 outcome,
-                .local(view, start: start) { NSApp?.isActive == true && NSApp?.keyWindow?.firstResponder === $0 }
+                .local(view, start: start) { NSApp?.isActive == true && NSApp?.keyWindow?.firstResponder === $0 },
+                bundleID
             )
         }
-        guard AXIsProcessTrusted() else { return (copy(text, to: board, concealed: true), nil) }
+        guard AXIsProcessTrusted() else { return (copy(text, to: board, concealed: true), nil, nil) }
         let check = review && !sensitive ? PasteVerification() : nil
         var ownDraft: DictationKeyboardDraft?
-        let result = await DictationPaste.send(
+        let (result, bundleID) = await DictationPaste.send(
             text, board: board, sensitive: sensitive, review: check, stillCurrent: stillCurrent
         ) {
             guard let ownDraftPID, AppPreferences.proofreadingEnabled() else { return }
@@ -192,7 +193,7 @@ package enum TextInsertion {
         if !result.concealed {
             InputDiagnostics.record("dictation", "length=\(text.count) outcome=\(result)")
         }
-        guard case .pasteSent = result else { return (result, nil) }
+        guard case .pasteSent = result else { return (result, nil, nil) }
         let editor = result.concealed ? nil : check.map(DictationEditor.external)
         if let ownDraft {
             if !result.concealed, Bundle.main.bundleIdentifier == DesktopLaunch.previewBundleID {
@@ -200,10 +201,11 @@ package enum TextInsertion {
             }
             let preferred = await check?.pasteVerified == true ? editor : nil
             return (
-                result, ownDraft.afterPaste(text, preferred: preferred, check: check, deferReadback: result.concealed)
+                result, ownDraft.afterPaste(text, preferred: preferred, check: check, deferReadback: result.concealed),
+                bundleID
             )
         }
-        return (result, editor)
+        return (result, editor, bundleID)
     }
 
     static func deliver(

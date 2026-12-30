@@ -37,7 +37,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     let appUpdates = AppUpdateService()
     /// 语音记录's dictations, kept in OPENHOOT_HOME on this Mac.
     private(set) lazy var openHootInputHistory = loadOpenHootInputHistory()
-    /// Drops dictations past 30 days while OpenHoot runs.
+    /// The counts behind Insights, kept beside them.
+    private(set) lazy var openHootInsights = loadOpenHootInsights()
+    /// Expires old dictations and Insights app identifiers while OpenHoot runs.
     var openHootInputExpiry: Task<Void, Never>?
     private var dictationBar: DictationBarController?
     /// Whether a capture is on, spoken task or dictation; only a spoken task reaches the island.
@@ -323,6 +325,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             recordActions: recordActions, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
             proofreadingDictionary: self.proofreadingDictionary,
+            openHootInsights: openHootInsights,
             usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
             toggleCapture: { [weak self] in self?.toggleCapture() },
             openDebug: { [weak self] in self?.menuOpenDebugPage() },
