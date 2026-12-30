@@ -662,8 +662,10 @@ package final class AstraDictationReview {
             // name, use its letters to distinguish a following particle.
             if adjacent == .identifier { return true }
             if edge != .identifier { return edge == adjacent }
-            guard let letter = name.first(where: { word($0) != .identifier }) else { return true }
-            return word(letter) == adjacent
+            for character in name {
+                if let script = word(character), script != .identifier { return script == adjacent }
+            }
+            return true
         }
         let value = draft[range]
         return value.first?.isWhitespace == false && value.last?.isWhitespace == false
