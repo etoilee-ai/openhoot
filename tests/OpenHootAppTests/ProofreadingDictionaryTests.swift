@@ -26,7 +26,7 @@ struct ProofreadingDictionaryTests {
         let terms = ["KiteDeck", "Vale", "MiraForge", "CloudPier", "BluePeak", "Narro"]
         let text = terms.joined(separator: "、")
         let learning = DictionaryLearning(classify: { _, _, _ in terms })
-        learning.stage(original: text, context: terms, hints: terms, edits: [])
+        learning.stage(original: text, context: terms, privateNames: terms, edits: [])
         learning.keep(text, in: dictionary)
         #expect(dictionary.entries == before)
         await learning.work?.value
@@ -41,7 +41,7 @@ struct ProofreadingDictionaryTests {
         try dictionary.save(removed)
         let laterTerms = ["Mira Forge", "Mera"]
         let later = DictionaryLearning(classify: { _, _, _ in laterTerms })
-        later.stage(original: "Mira Forge 和 Mera。", context: laterTerms, hints: laterTerms, edits: [])
+        later.stage(original: "Mira Forge 和 Mera。", context: laterTerms, privateNames: laterTerms, edits: [])
         later.keep("Mira Forge 和 Mera。", in: dictionary)
         await later.work?.value
         dictionary.reload()
@@ -59,7 +59,7 @@ struct ProofreadingDictionaryTests {
         defer { try? FileManager.default.removeItem(at: home) }
         let dictionary = ProofreadingDictionary(home: home)
         let learning = DictionaryLearning(classify: { _, _, _ in ["Mera"] })
-        learning.stage(original: "Mera", context: ["Mera"], hints: ["Mera"], edits: [])
+        learning.stage(original: "Mera", context: ["Mera"], privateNames: ["Mera"], edits: [])
         learning.keep("Mera", in: dictionary)
         await learning.work?.value
         let second = ProofreadingDictionary(home: home)
@@ -228,15 +228,15 @@ struct ProofreadingDictionaryTests {
         #expect(hits.spellings == ["星湾", "Mashreq", "云舟", "Android"])
         #expect(hits.nearby == ["云舟", "Android"])
         let learning = DictionaryLearning(classify: { _, _, _ in
-            Issue.record("Both names were already collected and retained.")
+            Issue.record("The project name is already classified. The platform is only a spelling hint.")
             return nil
         })
-        learning.stage(original: text, context: hits.nearby, hints: hits.nearby, edits: [])
+        learning.stage(original: text, context: hits.nearby, privateNames: ["云舟"], edits: [])
         try dictionary.remove(try #require(dictionary.entries.first(where: { $0.term == "Mashreq" })).id)
         learning.keep((hits.spellings + ["OtherName"]).joined(separator: "、"), in: dictionary)
         await learning.work?.value
-        #expect(dictionary.entries.map(\.term) == ["云舟", "Android", "星湾"])
-        #expect(dictionary.entries.map(\.source) == [.automatic, .automatic, .manual])
+        #expect(dictionary.entries.map(\.term) == ["云舟", "星湾"])
+        #expect(dictionary.entries.map(\.source) == [.automatic, .manual])
         learning.undo(in: dictionary)
         #expect(dictionary.entries.map(\.term) == ["星湾"])
     }
@@ -269,7 +269,7 @@ struct ProofreadingDictionaryTests {
             Issue.record("Retained names need no additional request.")
             return nil
         }
-        learning.stage(original: draft, context: names, hints: names, edits: [])
+        learning.stage(original: draft, context: names, privateNames: names, edits: [])
         learning.keep(draft, in: dictionary)
         await learning.work?.value
         #expect(dictionary.entries.filter { $0.source == .automatic }.map(\.term) == names)

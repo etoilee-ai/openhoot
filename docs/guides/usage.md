@@ -179,9 +179,9 @@ In ordinary fields, if Luna finishes while you are speaking, nearby names have f
 
 The supported Q4_K_M models are Qwen3-ASR 1.7B in Chinese, automatic and English modes, Qwen3-ASR 0.6B in English, Parakeet Unified English 0.6B and Whisper Small English. Whisper uses only saved entries. In Chinese and automatic modes, Qwen3-ASR 0.6B uses only verified nearby names.
 
-**Automatic additions in local Preview.** With visible context enabled, OpenHoot automatically saves names it picked up on screen that also appear in the final dictation. This works for names you got right the first time and names corrected during proofreading. A name that appears only on screen stays out of the dictionary. These additions do not require a second AI request.
+**Automatic additions in local Preview.** With visible context enabled, OpenHoot can save the names of people, projects, internal teams and tools. Luna identifies these names during proofreading. They must appear both on screen and in the final dictation, even when the first transcript was correct. Feature descriptions, quantities and public platforms can help with corrections without becoming dictionary entries.
 
-For other corrections, Luna can look for personal names, projects and internal terms in the background. This extra request can use credits. OpenHoot sends OpenAI **the full final dictation** and the remaining new wording you accepted. The request includes no audio, screenshot, surrounding lines or separate copy of the earlier draft.
+For new wording absent from the screen, Luna can look for personal names, projects and internal terms in the background. This extra request can use credits. OpenHoot sends OpenAI **the full final dictation** and the remaining new wording you accepted. The request includes no audio, screenshot, surrounding lines or separate copy of the earlier draft.
 
 Typing or switching apps after a replacement closes the strip and lets learning finish. If you use the strip’s **Undo** within five seconds and OpenHoot restores the draft, it cancels pending learning or removes only new entries from that correction that you haven’t edited or reused. A failed check or copied revision adds nothing. If the background request fails, your text stays as written.
 

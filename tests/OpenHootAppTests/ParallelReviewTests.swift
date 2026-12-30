@@ -17,6 +17,7 @@ struct ParallelReviewTests {
         var quick: Bool? = true
         var suggestions = [Result.Edit]()
         var selected = [String]()
+        var privateNames = [String]()
         var checks = [[String]]()
         var calls = [String]()
         var pcm = [Data]()
@@ -52,7 +53,9 @@ struct ParallelReviewTests {
                             checks.append(body)
                             textSpellings.append(spellings)
                             await waitLuna?()
-                            return quick.map { .init(review: $0, terms: selected, edits: suggestions) }
+                            return quick.map {
+                                .init(review: $0, terms: selected, edits: suggestions, privateNames: privateNames)
+                            }
                         }, cancel: {}, enabled: { self.enabled })
                     return result
                 })
@@ -360,10 +363,11 @@ struct ParallelReviewTests {
         let draft = route == "unchanged" ? final : "米拉，看看 BlueDock。"
         let reply =
             route == "corrected"
-            ? #"{"edits":[["米拉","Mera"]],"candidates":["Mera","BlueDock","OtherName"],"review":0}"#
-            : #"{"edits":[],"candidates":["Mera","BlueDock","OtherName"],"review":0}"#
+            ? #"{"edits":[["米拉","Mera"]],"candidates":["Mera","BlueDock","OtherName"],"privateNames":["Mera","BlueDock","OtherName"],"review":0}"#
+            : #"{"edits":[],"candidates":["Mera","BlueDock","OtherName"],"privateNames":["Mera","BlueDock","OtherName"],"review":0}"#
         let decision = try AstraWordReviewExchange.corrections(reply, draft: draft, context: body, spellings: [])
         log.quick = route == "audio"
+        log.privateNames = decision.privateNames
         log.selected = decision.terms
         log.suggestions = decision.edits
         log.makeResult = { _ in .init(edits: [.init(original: "米拉", replacement: "Mera")]) }
@@ -456,6 +460,7 @@ struct ParallelReviewTests {
         let review = log.start(context: context)
         let text = "Open BluDesk for IvyBreach and then then cloose it."
         log.selected = ["IvyBridge"]
+        log.privateNames = ["IvyBridge"]
         log.suggestions = [
             .init(original: "cloose", replacement: "choose"),
             .init(original: "then then", replacement: "then"),

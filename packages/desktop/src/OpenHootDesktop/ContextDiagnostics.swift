@@ -53,6 +53,7 @@ package final class ContextTrace {
         var lunaBodyLines = 0
         var lunaHints = [String]()
         var lunaSelected = [String]()
+        var lunaPrivateNames: [String]?
         var lunaDecision: String?
         var lunaMS: UInt64?
         var astraHints = [String]()

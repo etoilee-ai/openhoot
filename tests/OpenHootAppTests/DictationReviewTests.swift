@@ -219,7 +219,7 @@ struct DictationReviewTests {
     }
 
     @Test(arguments: [
-        "unchanged", "released", "failed", "filtered", "cancelled", "noContext", "noHints", "disabled",
+        "unchanged", "released", "failed", "filtered", "cancelled", "noContext", "noHints", "unmarked", "disabled",
     ])
     func learnsOnlyConfirmedVisibleNamesInAnUnchangedDraft(_ outcome: String) async throws {
         let draft = "请向青岚演示 Mera、Pip 和 KiteDeck。"
@@ -251,9 +251,11 @@ struct DictationReviewTests {
                     calls.append("text")
                     #expect(lines == (outcome == "noContext" ? [] : body))
                     // Pip has no screen evidence. Kite is only part of a longer word.
-                    // KiteDeck is in both texts but was not selected.
-                    if outcome == "noHints" { return .init(review: true, terms: ["Pip", "Kite", "OtherProject"]) }
-                    return .init(review: outcome != "released", terms: ["青岚", "Mera", "Pip", "Kite", "OtherProject"])
+                    // KiteDeck can help proofreading without earning a dictionary entry.
+                    let names = (outcome == "noHints" ? [] : ["青岚", "Mera"]) + ["Pip", "Kite", "OtherProject"]
+                    return .init(
+                        review: outcome != "released", terms: names + ["KiteDeck"],
+                        privateNames: outcome == "unmarked" ? [] : names)
                 }, cancel: {}, enabled: { true }))
         controller.begin(
             id: "sample", original: draft, editor: scene.editor,
@@ -284,9 +286,13 @@ struct DictationReviewTests {
         let draft = "项目日报：米沃宁开发，塔洛森验收，" + (includeProject ? "瑞洛已上线。" : "已完成布暑。")
         let revised = "项目日报：Mivo Nerr开发，Talo Zenn验收，" + (includeProject ? "RilloDock已上线。" : "已完成部署。")
         let third = includeProject ? #"["瑞洛","RilloDock"]"# : #"["布暑","部署"]"#
-        let reply = #"{"edits":[["米沃宁","Mivo Nerr"],["塔洛森","Talo Zenn"],\#(third)],"review":0}"#
+        let tagged = String(decoding: try JSONEncoder().encode(names), as: UTF8.self)
+        let reply = #"""
+            {"edits":[["米沃宁","Mivo Nerr"],["塔洛森","Talo Zenn"],\#(third)],
+             "candidates":\#(tagged),"privateNames":\#(tagged),"review":0}
+            """#
         let decision = try AstraWordReviewExchange.corrections(reply, draft: draft, context: body, spellings: [])
-        #expect(!decision.review && decision.terms == names)
+        #expect(!decision.review && decision.terms == names && decision.privateNames == names)
         let trace = ContextTrace()
         let context = TemporaryDictionary(
             enabled: { true }, trace: trace, extractDuringRecording: false,
@@ -371,7 +377,9 @@ struct DictationReviewTests {
                         }, cancel: {},
                         luna: .init(
                             request: { _, _, _, _ in
-                                .init(review: true, terms: ["Lin Xiaofeng", "Android", "Google Play"])
+                                .init(
+                                    review: true, terms: ["Lin Xiaofeng", "Android", "Google Play"],
+                                    privateNames: ["Lin Xiaofeng"])
                             },
                             cancel: {}, enabled: { true })),
                     allowAudioFallback: false, enabled: { true })
@@ -380,10 +388,10 @@ struct DictationReviewTests {
             didUndo: { learning.undo(in: dictionary) }, didChange: { _, _ in })
         try await scene.wait { pause.waiting && scene.strip?.buttons.count == 1 }
         #expect(scene.input.string == corrected)
-        #expect(dictionary.entries.map(\.term) == ["Lin Xiaofeng", "Android", "Google Play"])
+        #expect(dictionary.entries.map(\.term) == ["Lin Xiaofeng"])
         pause.resume()
         await learning.work?.value
-        #expect(Set(dictionary.entries.map(\.term)) == ["Lin Xiaofeng", "Android", "Google Play", "Playzz"])
+        #expect(Set(dictionary.entries.map(\.term)) == ["Lin Xiaofeng", "Playzz"])
         #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
         scene.strip?.buttons.first?.performClick(nil)
         try await scene.wait { scene.strip == nil }
@@ -415,7 +423,8 @@ struct DictationReviewTests {
             id: "public", original: draft, editor: scene.editor,
             astra: {
                 await AstraDictationReview.review(
-                    audio: Data([0, 0]), text: draft, raw: draft, context: [corrected], dictionary: dictionary,
+                    audio: Data([0, 0]), text: draft, raw: draft, context: ["Android 版的 Google Play 页面上线。"],
+                    dictionary: dictionary,
                     learning: learning,
                     session: .init(
                         request: { _, _, sent in
@@ -430,7 +439,7 @@ struct DictationReviewTests {
             autoReplace: { true }, didKeep: { learning.keep($0, in: dictionary) }, didChange: { _, _ in })
         try await scene.wait { scene.input.string == corrected && scene.strip?.buttons.count == 1 }
         await learning.work?.value
-        #expect(checked && dictionary.entries.map(\.term) == hints)
+        #expect(checked && dictionary.entries.isEmpty)
     }
 
     @Test(arguments: ["expire", "undo", "pendingUndo", "staleUndo", "typing", "newRecording"])
@@ -481,7 +490,7 @@ struct DictationReviewTests {
                                 ])
                         }, cancel: {},
                         luna: .init(
-                            request: { _, _, lines, _ in .init(review: true, terms: lines) },
+                            request: { _, _, lines, _ in .init(review: true, terms: lines, privateNames: lines) },
                             cancel: {}, enabled: { true })),
                     allowAudioFallback: false, enabled: { true })
             },
