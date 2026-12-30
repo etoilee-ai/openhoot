@@ -643,11 +643,12 @@ package final class AstraDictationReview {
     package nonisolated static func isWholeSpan(_ range: Range<String.Index>, in draft: String) -> Bool {
         // A name can touch Han text or a Japanese or Korean particle.
         // Keep word boundaries inside each script, including accented words.
-        enum Word { case alphabetic, hiragana, katakana, hangul }
+        enum Word { case alphabetic, hiragana, katakana, hangul, identifier }
         func word(_ c: Character?) -> Word? {
             guard let c, c.isLetter || c.isNumber || c == "_", let scalar = c.unicodeScalars.first,
                 !scalar.properties.isIdeographic
             else { return nil }
+            if c.isNumber || c == "_" { return .identifier }
             switch scalar.value {
             case 0x3040...0x309f: return .hiragana
             case 0x30a0...0x30ff, 0x31f0...0x31ff, 0xff66...0xff9f: return .katakana
@@ -655,14 +656,19 @@ package final class AstraDictationReview {
             default: return .alphabetic
             }
         }
-        func joins(_ edge: Character?, _ neighbor: Character?) -> Bool {
-            guard let kind = word(edge) else { return false }
-            return kind == word(neighbor)
+        func joins(_ name: some Collection<Character>, _ neighbor: Character?) -> Bool {
+            guard let edge = word(name.first), let adjacent = word(neighbor) else { return false }
+            // Never cut off a number or underscore. For a complete numbered
+            // name, use its letters to distinguish a following particle.
+            if adjacent == .identifier { return true }
+            if edge != .identifier { return edge == adjacent }
+            guard let letter = name.first(where: { word($0) != .identifier }) else { return true }
+            return word(letter) == adjacent
         }
         let value = draft[range]
         return value.first?.isWhitespace == false && value.last?.isWhitespace == false
-            && !joins(value.first, draft[..<range.lowerBound].last)
-            && !joins(value.last, draft[range.upperBound...].first)
+            && !joins(value, draft[..<range.lowerBound].last)
+            && !joins(value.reversed(), draft[range.upperBound...].first)
     }
 
     /// Corrections need a unique anchor. A name may recur when learning, but

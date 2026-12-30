@@ -125,6 +125,11 @@ struct ProofreadingDictionaryTests {
             #expect(AstraDictationReview.matchesWholeSpan("OpenHoot", in: text))
         }
         #expect(AstraDictationReview.matchesWholeSpan("カフェ", in: "カフェを"))
+        #expect(!AstraDictationReview.matchesWholeSpan("カフェ", in: "カフェ_東京"))
+        #expect(!AstraDictationReview.matchesWholeSpan("카페", in: "카페24"))
+        #expect(!AstraDictationReview.matchesWholeSpan("카페", in: "24카페"))
+        #expect(!AstraDictationReview.matchesWholeSpan("카페2", in: "카페2호"))
+        #expect(AstraDictationReview.matchesWholeSpan("Studio3", in: "Studio3を使う"))
         #expect(!AstraDictationReview.matchesWholeSpan("カフェ", in: "カフェテリア"))
         #expect(!AstraDictationReview.matchesWholeSpan("카페", in: "카페테리아"))
     }
