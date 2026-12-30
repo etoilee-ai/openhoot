@@ -25,6 +25,9 @@ final class CaptureRun {
     var transcriptEnded = false
     /// Password-field dictation is never saved or polished.
     var sensitive = false
+    var allowsLocalSavedVocabulary = false
+    /// Once supplied to the decoder, private spellings may appear in either transcript.
+    var usedDictationVocabulary = false
     let startedAt = nowMS()
     /// A finishing run keeps its detector: one detector serves one request at a time, and a newer
     /// capture's requests must not cancel this run's final detection.

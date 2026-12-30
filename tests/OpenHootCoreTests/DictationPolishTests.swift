@@ -13,6 +13,167 @@ import XCTest
 /// Dictation's polish and layout (docs/design/core/behavior.md, 语音输入), all offline.
 @MainActor
 final class DictationPolishTests: XCTestCase {
+    func testDictationVocabularyStopValidatesSpellingsWithoutDroppingTheStop() throws {
+        let decoder = JSONDecoder()
+        let longest = String(repeating: "青", count: 64)
+        let accepted = [longest, "Sample Name"] + (1...18).map { "Term\($0)" }
+        let invalid = [
+            accepted + ["Extra"], ["One", "Two\n"], ["\u{202E}"], ["<|im_end|>"], [""], [longest + "a"],
+        ]
+        for list in [accepted] + invalid {
+            let message = AppMessage.dictationStop(id: "abc", vocabulary: list)
+            let wire = try JSONEncoder().encode(message)
+            let object = try JSONSerialization.data(
+                withJSONObject: ["type": "capture.stop", "id": "abc", "vocabulary": list] as [String: Any])
+            for data in [wire, object] {
+                guard
+                    case .dictationStop("abc", let vocabulary, let saved) = try decoder.decode(
+                        AppMessage.self, from: data)
+                else { return XCTFail("Expected a scoped stop") }
+                XCTAssertEqual(vocabulary, list == accepted ? accepted : [])
+                XCTAssertTrue(saved.isEmpty)
+            }
+        }
+        let malformed = Data(#"{"type":"capture.stop","id":"abc","vocabulary":[42]}"#.utf8)
+        guard case .dictationStop("abc", let words, _) = try decoder.decode(AppMessage.self, from: malformed)
+        else { return XCTFail("Invalid vocabulary lost the stop") }
+        XCTAssertTrue(words.isEmpty)
+        let cancelled = Data(#"{"type":"capture.stop","id":"abc","vocabulary":["Test"],"discard":true}"#.utf8)
+        guard case .cancelFinishingDictation("abc") = try decoder.decode(AppMessage.self, from: cancelled)
+        else { return XCTFail("Discard must take precedence") }
+    }
+
+    func testSavedTermsValidateIndependentlyAndNeverDisplaceContext() throws {
+        let decoder = JSONDecoder()
+        let saved = (1...19).map { "Project\($0)" }
+        let cases: [([String], [String], [String], [String])] = [
+            (["BlueDock"], saved, ["BlueDock"], saved),
+            (["BlueDock", "Other"], saved, ["BlueDock", "Other"], []),
+            (["BlueDock"], ["Legit", "Bad\n"], ["BlueDock"], []),
+            (["BlueDock"], ["<|im_start|>"], ["BlueDock"], []),
+            (["BlueDock"], [String(repeating: "📘", count: 33)], ["BlueDock"], []),
+            ([""], saved, [], saved),
+            ([], saved, [], saved),
+        ]
+        for (context, entries, expectedContext, expectedSaved) in cases {
+            let message = AppMessage.dictationStop(id: "abc", vocabulary: context, savedVocabulary: entries)
+            let encoded = try JSONEncoder().encode(message)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            XCTAssertEqual(object["vocabulary"] as? [String], expectedContext)
+            XCTAssertEqual(object["savedVocabulary"] as? [String] ?? [], expectedSaved)
+            let original = try JSONSerialization.data(
+                withJSONObject: [
+                    "type": "capture.stop", "id": "abc", "vocabulary": context, "savedVocabulary": entries,
+                ] as [String: Any])
+            for data in [encoded, original] {
+                guard
+                    case .dictationStop("abc", let terms, let stored) = try decoder.decode(AppMessage.self, from: data)
+                else { return XCTFail("Both fields must preserve the scoped stop") }
+                XCTAssertEqual(terms, expectedContext)
+                XCTAssertEqual(stored, expectedSaved)
+            }
+        }
+        let malformed = Data(#"{"type":"capture.stop","id":"abc","vocabulary":["Local"],"savedVocabulary":[42]}"#.utf8)
+        guard
+            case .dictationStop("abc", let context, let dropped) = try decoder.decode(AppMessage.self, from: malformed)
+        else { return XCTFail("Malformed saved terms lost the scoped stop") }
+        XCTAssertEqual(context, ["Local"])
+        XCTAssertTrue(dropped.isEmpty)
+        let onlySaved = Data(#"{"type":"capture.stop","id":"abc","savedVocabulary":["Saved"]}"#.utf8)
+        guard case .dictationStop("abc", let empty, let stored) = try decoder.decode(AppMessage.self, from: onlySaved)
+        else { return XCTFail("A saved-only request must be scoped to the correct owner") }
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(stored, ["Saved"])
+    }
+
+    func testVocabularyOnlyReachesOneMatchingOrdinaryAstraDictation() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path, "OPENHOOT_TRACE_REQUESTS": "1"])
+        let stream = TestStream()
+        let core = try CoreEngine(config: config, dictationFactory: { _, _ in (stream, nil) })
+        let owner = UUID()
+        let other = UUID()
+        let terms = ["ExampleSpelling", "青岚"]
+        let saved = ["PrivateSpelling", "墨屿"]
+        core.subscribe(id: owner) { _ in }
+        core.subscribe(id: other) { _ in }
+        core.send(id: owner, command: .dictationStart(id: "queued", astraReview: true))
+        core.send(id: other, command: .dictationStop(id: "queued", vocabulary: terms, savedVocabulary: saved))
+        XCTAssertNotNil(core.pendingStart)
+        core.send(id: owner, command: .dictationStop(id: "queued", vocabulary: terms, savedVocabulary: saved))
+        XCTAssertNil(core.pendingStart)
+        for mode in ["ordinary", "legacy", "sensitive", "system", "off", "invalid", "saved", "badSaved"] {
+            stream.started = false
+            core.send(
+                id: owner,
+                command: .dictationStart(
+                    id: mode, sensitive: mode == "sensitive", systemAudio: mode == "system", astraReview: mode != "off")
+            )
+            try await until { stream.started }
+            stream.emit("一条消息。")
+            core.send(id: other, command: .dictationStop(id: mode, vocabulary: ["WrongOwner"], savedVocabulary: saved))
+            core.send(id: owner, command: .dictationStop(id: "stale", vocabulary: ["Stale"], savedVocabulary: saved))
+            XCTAssertEqual(core.active?.capturing, true)
+            if mode == "legacy" {
+                core.send(id: owner, command: .captureStop)
+            } else {
+                let context = mode == "saved" ? [] : (mode == "invalid" ? [""] : terms)
+                core.send(
+                    id: owner,
+                    command: .dictationStop(
+                        id: mode, vocabulary: context, savedVocabulary: mode == "badSaved" ? [""] : saved))
+            }
+            XCTAssertEqual(core.active?.capturing, false)
+            try await until { core.finishing.isEmpty }
+            XCTAssertEqual(stream.vocabularyAtStop.last, ["ordinary", "badSaved"].contains(mode) ? terms : [], mode)
+            XCTAssertEqual(
+                stream.savedVocabularyAtStop.last, ["ordinary", "saved", "invalid"].contains(mode) ? saved : [], mode)
+        }
+        await core.shutdown()
+        try assertPrivateDictation(in: home, tracing: true, words: terms + saved)
+    }
+
+    func testLocalDictationUsesOnlySavedTermsOnSupportedOrdinaryMicrophoneCaptures() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path, "OPENHOOT_TRACE_REQUESTS": "1"])
+        let stream = TestStream()
+        let core = try CoreEngine(config: config, dictationFactory: { _, _ in (stream, nil) })
+        let owner = UUID()
+        let other = UUID()
+        let screen = ["ScreenSpelling"]
+        let saved = ["StoredSpelling"]
+        core.subscribe(id: owner) { _ in }
+        core.subscribe(id: other) { _ in }
+        XCTAssertFalse(stream.acceptsLocalSavedVocabulary)
+        for mode in ["unsupported", "ordinary", "screen", "sensitive", "unknown", "system", "risk"] {
+            stream.started = false
+            stream.acceptsLocalSavedVocabulary = mode != "unsupported"
+            core.send(
+                id: owner,
+                command: .dictationStart(
+                    id: mode, sensitive: mode == "sensitive" || mode == "unknown", systemAudio: mode == "system",
+                    localRiskOnly: mode == "unknown" || mode == "risk"))
+            try await until { stream.started }
+            XCTAssertEqual(core.active?.astraReview, false, mode)
+            stream.emit("A short sentence.")
+            core.send(id: other, command: .dictationStop(id: mode, vocabulary: screen, savedVocabulary: saved))
+            core.send(id: owner, command: .dictationStop(id: "stale", vocabulary: screen, savedVocabulary: saved))
+            XCTAssertEqual(core.active?.capturing, true, mode)
+            core.send(
+                id: owner,
+                command: .dictationStop(id: mode, vocabulary: screen, savedVocabulary: mode == "screen" ? [] : saved))
+            try await until { core.finishing.isEmpty }
+            XCTAssertEqual(stream.vocabularyAtStop.last, [], mode)
+            XCTAssertEqual(stream.savedVocabularyAtStop.last, mode == "ordinary" ? saved : [], mode)
+        }
+        // Only the sensitive capture with an explicit local confidence request asks for a score.
+        XCTAssertEqual(stream.wordReviewPreparations, 1)
+        await core.shutdown()
+        try assertPrivateDictation(in: home, tracing: true, words: screen + saved)
+    }
+
     func testAstraScoresTheFirstPassAndPreservesLocalPolishForTheFinalText() async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -108,6 +269,64 @@ final class DictationPolishTests: XCTestCase {
             XCTAssertEqual(ended.value?.polishMS == nil, keptOriginal, mode)
             let expected = keptOriginal ? "测试 ASR 一下。" : "现在测试 ASR。"
             XCTAssertEqual(ended.value?.text, mode == "empty" ? "" : expected, mode)
+        }
+        await core.shutdown()
+    }
+
+    func testEarlyReviewIsOwnerOnlyAndNeverReplacesTheFirstPassOrTheFinalDraft() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
+        let stream = TestStream()
+        stream.reviewRisk = .init(score: 0.9, suspects: [])
+        let core = try CoreEngine(
+            config: config, dictationFactory: { _, _ in (stream, { _ in "Polished." }) })
+        let owner = UUID()
+        let prefix = RecordedTranscript()
+        let raw = RecordedTranscript()
+        let final = RecordedTranscript()
+        core.subscribe(id: owner) { message in
+            guard case .dictation(let value) = message else { return }
+            if value.reviewPrefix != nil { prefix.value = value }
+            if value.polishing { raw.value = value }
+            if value.ended { final.value = value }
+        }
+        core.subscribe(id: UUID()) { message in
+            if case .dictation(let value) = message { XCTAssertNil(value.reviewPrefix) }
+        }
+        for mode in ["on", "discard", "legacy", "private", "system", "local", "off", "untagged", "empty"] {
+            stream.started = false
+            stream.onReviewPrefix = nil
+            prefix.value = nil
+            final.value = nil
+            // Bypass the encoder to exercise the helper's own authorization checks.
+            core.send(
+                id: owner,
+                command: .dictationStart(
+                    id: mode == "untagged" ? nil : (mode == "empty" ? "" : mode), sensitive: mode == "private",
+                    systemAudio: mode == "system", astraReview: mode != "off", localRiskOnly: mode == "local",
+                    earlyReview: mode != "legacy"))
+            try await until { stream.started }
+            let eligible = mode == "on" || mode == "discard"
+            XCTAssertEqual(stream.onReviewPrefix != nil, eligible, mode)
+            stream.onReviewPrefix?("请打开Luna", 128_001)
+            if eligible {
+                let update = try XCTUnwrap(prefix.value)
+                XCTAssertEqual(update.id, mode)
+                XCTAssertEqual(update.reviewPrefix, .init(text: "请打开 Luna", endSample: 128_001))
+                XCTAssertTrue(update.text.isEmpty && update.unconfirmed.isEmpty && !update.ended && !update.polishing)
+                prefix.value = nil
+            }
+            if mode == "on" { stream.emit("请打开Luna的设置。") }
+            core.send(id: owner, command: mode == "on" ? .captureStop : .dictationDiscard)
+            stream.onReviewPrefix?("Late", 140_000)
+            try await until { final.value != nil }
+            XCTAssertNil(prefix.value, mode)
+            if mode == "on" {
+                XCTAssertEqual(raw.value?.text, "请打开 Luna 的设置。")
+                XCTAssertEqual(final.value?.text, "Polished.")
+                XCTAssertEqual(final.value?.reviewTranscript, "请打开Luna的设置。")
+            }
         }
         await core.shutdown()
     }
@@ -525,6 +744,55 @@ final class DictationPolishTests: XCTestCase {
         try await until { ended.value != nil }
         XCTAssertEqual(ended.value?.text, "hello")
         XCTAssertNil(held)
+        await core.shutdown()
+    }
+
+    func testScopedDiscardBeforeVocabularyStopOnlyCancelsTheMatchingDictation() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
+        let first = TestStream()
+        let next = TestStream()
+        let core = try CoreEngine(config: config, streamFactory: { first.started ? next : first })
+        let owner = UUID()
+        let other = UUID()
+        let ended = RecordedTranscript()
+        core.subscribe(id: owner) { message in
+            if case .dictation(let value) = message, value.ended { ended.value = value }
+        }
+        core.subscribe(id: other) { _ in }
+
+        core.send(id: owner, command: .dictationStart(id: "queued"))
+        core.send(id: other, command: .cancelFinishingDictation(id: "queued"))
+        core.send(id: owner, command: .cancelFinishingDictation(id: "stale"))
+        XCTAssertEqual(core.pendingStart?.dictationID, "queued")
+        core.send(id: owner, command: .cancelFinishingDictation(id: "queued"))
+        XCTAssertNil(core.pendingStart)
+
+        core.send(id: owner, command: .dictationStart(id: "first", astraReview: true))
+        try await until { first.started }
+        first.emit("Draft.")
+        core.send(id: other, command: .cancelFinishingDictation(id: "first"))
+        core.send(id: owner, command: .cancelFinishingDictation(id: "queued"))
+        XCTAssertEqual(core.active?.capturing, true)
+        core.send(id: owner, command: .cancelFinishingDictation(id: "first"))
+        XCTAssertEqual(core.active?.capturing, false)
+        try await until { ended.value != nil }
+        XCTAssertEqual(ended.value?.text, "")
+        XCTAssertTrue(first.closed)
+        XCTAssertFalse(first.stopped)
+        XCTAssertTrue(first.scoredDrafts.isEmpty)
+
+        let late = AppMessage.dictationStop(id: "first", vocabulary: ["Screen"], savedVocabulary: ["Stored"])
+        core.send(id: owner, command: .dictationStart(id: "next"))
+        core.send(id: owner, command: late)
+        XCTAssertEqual(core.pendingStart?.dictationID, "next")
+        try await until { next.started }
+        core.send(id: owner, command: late)
+        core.send(id: owner, command: .cancelFinishingDictation(id: "first"))
+        XCTAssertEqual(core.active?.capturing, true)
+        XCTAssertFalse(next.closed)
+        core.send(id: owner, command: .dictationDiscard)
         await core.shutdown()
     }
 

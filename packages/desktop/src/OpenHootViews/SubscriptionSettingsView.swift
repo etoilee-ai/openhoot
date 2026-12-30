@@ -27,7 +27,7 @@ struct SubscriptionSettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: MainTheme.controlGap) {
             Text(OnboardingText.subscriptionNote).font(.system(size: 13))
                 .foregroundStyle(MainTheme.muted).lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -37,12 +37,15 @@ struct SubscriptionSettingsView: View {
             }
             VStack(spacing: 0) {
                 ForEach(AgentSubscription.all(snapshot, traces: traces)) { row in
-                    if row.id != .claude { Divider().padding(.leading, 72) }
+                    if row.id != .claude {
+                        Divider().padding(.leading, 72).padding(.trailing, MainTheme.cardInset)
+                    }
                     HStack(spacing: 16) {
                         SubscriptionRowLabel(row: row)
-                        offer(row)
+                        offer(row).fixedSize()
                     }
-                    .padding(.horizontal, 20).frame(minHeight: 64).padding(.vertical, 6)
+                    .padding(.horizontal, MainTheme.cardInset).padding(.vertical, MainTheme.rowInset)
+                    .frame(minHeight: 72)
                 }
             }
             .mainCard()

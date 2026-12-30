@@ -31,7 +31,7 @@ struct UsageSharingRow: View {
                     .accessibilityIdentifier("usage.sharing")
                     .accessibilityHint(description)
             }
-            Self.privacyLink.padding(.horizontal, plain ? 0 : 20).padding(.bottom, 16)
+            Self.privacyLink.padding(.horizontal, plain ? 0 : MainTheme.cardInset).padding(.bottom, MainTheme.rowInset)
         }
     }
 }

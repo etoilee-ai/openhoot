@@ -47,10 +47,16 @@ package final class OpenHootInputTally {
     package func record(_ text: String, spoken: TimeInterval) {
         let count = Self.count(text)
         guard count > 0 else { return }
-        words += count
+        adjustWords(by: count)
         seconds += max(0, spoken)
-        defaults.set(words, forKey: AppPreferences.openHootInputWordsKey)
         defaults.set(seconds, forKey: AppPreferences.openHootInputSecondsKey)
+    }
+
+    /// Include verified corrections and undo without counting the same speaking time twice.
+    package func adjustWords(by delta: Int) {
+        guard delta != 0 else { return }
+        words += delta
+        defaults.set(words, forKey: AppPreferences.openHootInputWordsKey)
     }
 
     /// Typing the same words at `typingPerMinute`, less the time spent saying them; never below 0.

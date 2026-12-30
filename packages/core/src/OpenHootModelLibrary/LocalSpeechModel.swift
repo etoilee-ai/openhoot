@@ -64,6 +64,22 @@ package struct LocalSpeechModel: Identifiable, Equatable, Sendable {
     package static let qwen17Q4 = "qwen3-asr-1.7b-gguf-q4_k_m"
     package static let parakeetEnglishQ4 = "parakeet-unified-en-0.6b-gguf-q4_k_m"
 
+    package static let whisperSmallEnglishQ4 = "whisper-small.en-gguf-q4_k_m"
+
+    /// Saved spellings are a local decoder feature, independent of token confidence.
+    package var supportsSavedVocabulary: Bool {
+        #if arch(arm64)
+            switch (id, language) {
+            case (Self.qwen17Q4, "zh"), (Self.qwen17Q4, "auto"), (Self.qwen17Q4, "en"),
+                (Self.qwen06Q4, "en"), (Self.parakeetEnglishQ4, "en"), (Self.whisperSmallEnglishQ4, "en"):
+                true
+            default: false
+            }
+        #else
+            false
+        #endif
+    }
+
     /// Match the decoder, weights and language used to measure the operating point.
     package struct ReviewProfile: Sendable, Equatable {
         package enum Source: Sendable { case qwen, tokenConfidence }

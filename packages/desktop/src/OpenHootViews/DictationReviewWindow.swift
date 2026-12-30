@@ -181,7 +181,8 @@ final class DictationReviewWindow: DictationReviewSurface {
         if let global = NSEvent.addGlobalMonitorForEvents(
             matching: mask,
             handler: { [weak self] event in
-                if !DictationEditor.isReplacement(event), self?.shortcut.owns(event) != true { dismissed() }
+                guard !DictationEditor.isReplacement(event), self?.shortcut.owns(event) != true else { return }
+                dismissed()
             })
         {
             monitors.append(global)
@@ -203,11 +204,22 @@ final class DictationReviewWindow: DictationReviewSurface {
             NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification,
         ] {
             observers.append(
-                center.addObserver(forName: name, object: nil, queue: .main) { _ in
-                    MainActor.assumeIsolated { dismissed() }
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, Self.shouldDismiss(for: name, hasPanel: self.panel != nil) else { return }
+                        dismissed()
+                    }
                 })
         }
         return monitors.count == 2
+    }
+
+    // A transient activation can happen while waiting. The editor verifies the draft before showing a strip.
+    static func shouldDismiss(for name: Notification.Name, hasPanel: Bool) -> Bool {
+        switch name {
+        case NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification: hasPanel
+        default: true
+        }
     }
 
     func hide() {

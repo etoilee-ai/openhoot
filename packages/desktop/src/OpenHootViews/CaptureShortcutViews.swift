@@ -20,7 +20,7 @@ extension ShortcutPurpose {
     }
 
     /// What to press while this use records, why a shortcut was not taken, or what this use does.
-    @MainActor package func description(_ hotkey: HotkeyMonitor, recordingHere: Bool)
+    @MainActor package func description(_ hotkey: HotkeyMonitor, recordingHere: Bool, compact: Bool = false)
         -> (text: String, warns: Bool)
     {
         if recordingHere {
@@ -33,13 +33,14 @@ extension ShortcutPurpose {
         }
         switch self {
         case .openHootInput where hotkey.shortcuts[self].isDoubleTap:
+            if compact { return (L10n.text("双击开始说话", "Double-tap to dictate"), false) }
             return (
                 L10n.text(
                     "双击开始说话，再按一下结束，文字写进光标所在处",
                     "Double-tap to talk, then tap again to finish and type at the cursor"), false
             )
         case .openHootInput:
-            // Onboarding teaches the tap alone; here both ways are named (owner 2026-12-07).
+            if compact { return (L10n.text("短按或按住说话", "Tap or hold to dictate"), false) }
             return (CaptureShortcutText.dictationHint, false)
         case .openHootTask:
             return (

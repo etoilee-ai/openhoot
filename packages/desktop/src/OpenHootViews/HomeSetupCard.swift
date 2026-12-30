@@ -42,9 +42,9 @@ struct HomeSetupCard: View {
 
     /// Only the first item that can be acted on has the filled button.
     private func row(_ item: HomeSetup.Item, primary: Bool) -> some View {
-        HStack(spacing: 18) {
+        HStack(spacing: MainTheme.rowInset) {
             SetupNode(mark: item.mark)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.system(size: 16, weight: .semibold)).frame(minHeight: 22)
                 Text(item.status).font(.system(size: 14)).lineSpacing(3)
                     .foregroundStyle(item.mark == .problem ? MainTheme.danger : MainTheme.muted)
@@ -52,7 +52,7 @@ struct HomeSetupCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let action = item.action, let title = item.actionTitle {
-                HStack(spacing: 10) {
+                HStack(spacing: MainTheme.controlGap) {
                     if action == .startModel {
                         Button(L10n.text("选择模型", "Choose model")) { act(.chooseModel) }
                             .buttonStyle(MainButtonStyle(large: true)).fixedSize()
@@ -65,7 +65,7 @@ struct HomeSetupCard: View {
                 }
             }
         }
-        .padding(.vertical, 14).frame(minHeight: 88)
+        .padding(.vertical, MainTheme.rowInset).frame(minHeight: 80)
         .overlay(alignment: .bottom) {
             Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
         }

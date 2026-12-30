@@ -38,7 +38,7 @@ struct MainDayList<Item: Identifiable, Meta: View>: View where Item.ID == String
                         ForEach(day.items) { row($0) }
                     }
                 }
-                .padding(.trailing, 24).padding(.bottom, 32)
+                .padding(.trailing, MainTheme.sectionGap).padding(.bottom, MainTheme.pageBottom)
             }
             .scrollIndicators(.never)
             .focusable().focusEffectDisabled().focused($focused)
@@ -79,9 +79,9 @@ struct MainDayList<Item: Identifiable, Meta: View>: View where Item.ID == String
                     .font(.system(size: 13)).foregroundStyle(MainTheme.muted).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, selected ? 16 : 0)
+            .padding(.leading, MainTheme.controlGap)
             .overlay(alignment: .leading) {
-                if selected { Capsule().fill(MainTheme.text).frame(width: 5).accessibilityHidden(true) }
+                if selected { Capsule().fill(MainTheme.text).frame(width: 4).accessibilityHidden(true) }
             }
             .padding(.vertical, 12)
             .overlay(alignment: .bottom) {
@@ -112,22 +112,22 @@ struct MainDayList<Item: Identifiable, Meta: View>: View where Item.ID == String
 /// edge, so its scroll bar stays clear of the words; it keeps the page's margin itself.
 struct MainSplit<List: View, Detail: View>: View {
     let side: CGFloat
-    let narrow: Bool
     var showsList = true
     @ViewBuilder let list: () -> List
     @ViewBuilder let detail: () -> Detail
 
-    static var gutter: CGFloat { 40 }
-
     var body: some View {
         VStack(spacing: 0) {
             MainPageRule().padding(.trailing, side)
-            HStack(spacing: 0) {
-                if showsList {
-                    list().frame(width: narrow ? 256 : 348)
-                    Rectangle().fill(MainTheme.line).frame(width: 1).accessibilityHidden(true)
+            GeometryReader { panel in
+                let contentWidth = panel.size.width - side
+                HStack(spacing: 0) {
+                    if showsList {
+                        list().frame(width: min(360, max(256, (contentWidth * 0.36).rounded())))
+                        Rectangle().fill(MainTheme.line).frame(width: 1).accessibilityHidden(true)
+                    }
+                    detail().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                detail().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .padding(.leading, side)

@@ -16,7 +16,11 @@ package final class OpenHootInputHistory {
         /// Epoch milliseconds, like task times.
         package let at: Double
 
-        package init(id: String, text: String, at: Double) {
+        /// Entries predating delivery tracking have no source.
+        package let countsAsDictation: Bool?
+
+        package init(id: String, text: String, at: Double, countsAsDictation: Bool? = nil) {
+            self.countsAsDictation = countsAsDictation
             self.id = id
             self.text = text
             self.at = at
@@ -49,21 +53,24 @@ package final class OpenHootInputHistory {
     }
 
     /// Keeps a dictation's text once; empty text is not kept.
-    package func record(_ text: String, id: String, at: Date = Date()) {
+    package func record(_ text: String, id: String, at: Date = Date(), countsAsDictation: Bool = true) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !items.contains(where: { $0.id == id }) else { return }
         items = Self.recent(items, at: at)
-        items.append(Item(id: id, text: text, at: at.timeIntervalSince1970 * 1000))
+        items.append(
+            Item(id: id, text: text, at: at.timeIntervalSince1970 * 1000, countsAsDictation: countsAsDictation))
         persist()
     }
 
     /// Apply a verified correction or its undo only to the original, still-present delivery.
-    package func revise(id: String, from expected: String, to text: String) {
+    @discardableResult
+    package func revise(id: String, from expected: String, to text: String) -> Bool {
         guard !text.isEmpty, let index = items.firstIndex(where: { $0.id == id }),
             items[index].text.utf16.elementsEqual(expected.utf16)
-        else { return }
-        items[index] = Item(id: id, text: text, at: items[index].at)
+        else { return false }
+        items[index] = Item(id: id, text: text, at: items[index].at, countsAsDictation: items[index].countsAsDictation)
         persist()
+        return true
     }
 
     /// Drops dictations kept longer than `keptFor` while OpenHoot keeps running.

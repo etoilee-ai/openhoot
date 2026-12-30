@@ -163,14 +163,14 @@ package actor LocalTranscriptionProvider {
 
     package func startDictation(
         model: LocalSpeechModel, useMetal: Bool, speed: LiveTextSpeed, systemAudio: Bool, fallback: Fallback? = nil,
-        scoreWords: Bool = false
+        scoreWords: Bool = false, earlyReview: Bool = false
     ) async throws -> (id: UUID, model: LocalSpeechModel) {
         let ready = try await verified(.init(model, useGPU: useMetal), fallback: fallback)
         let actual = ready.configuration.model
         let id = try open(ready) { recognizer in
             try DictationTrackTranscriber(
                 model: actual, recognizer: recognizer, speed: speed, systemAudio: systemAudio,
-                scoreWords: scoreWords && useMetal)
+                scoreWords: scoreWords && useMetal, earlyReview: earlyReview && useMetal)
         }
         return (id, actual)
     }
@@ -211,15 +211,27 @@ package actor LocalTranscriptionProvider {
         return events
     }
 
+    /// Read the newest complete prefix atomically with the events from this same decoder push.
+    package func pushWithReview(_ pcm: Data, to id: UUID) throws
+        -> (events: [LiveSegmentEvent], prefix: (text: String, endSample: Int)?)
+    {
+        let events = try push(pcm, to: id)
+        let track = sessions[id]?.transcriber as? DictationTrackTranscriber
+        return (events, track?.takeReviewPrefix())
+    }
+
     package func finish(_ id: UUID) throws -> [LiveSegmentEvent] {
         try finishWithReview(id).events
     }
 
-    package func finishWithReview(_ id: UUID) throws -> (events: [LiveSegmentEvent], windows: [LocalRecognitionRisk]?) {
+    package func finishWithReview(_ id: UUID, vocabulary: [String] = [], savedVocabulary: [String] = []) throws
+        -> (events: [LiveSegmentEvent], windows: [LocalRecognitionRisk]?)
+    {
         guard let session = sessions.removeValue(forKey: id)?.transcriber else { throw OpenHootKitError.ended }
         defer { unloadWhenIdle() }
-        let events = try session.finish()
-        return (events, (session as? DictationTrackTranscriber)?.reviewWindows)
+        guard let track = session as? DictationTrackTranscriber else { return (try session.finish(), nil) }
+        let events = try track.finish(vocabulary: vocabulary, savedVocabulary: savedVocabulary)
+        return (events, track.reviewWindows)
     }
 
     package func cancel(_ id: UUID) {

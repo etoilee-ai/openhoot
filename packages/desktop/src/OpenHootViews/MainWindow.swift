@@ -9,7 +9,7 @@ import OpenHootPresentation
 import SwiftUI
 
 package enum MainSection: String, CaseIterable, Identifiable {
-    case home, insights, records, tasks, settings
+    case home, insights, records, tasks, dictionary, settings
 
     package var id: Self { self }
     package var title: String {
@@ -18,6 +18,7 @@ package enum MainSection: String, CaseIterable, Identifiable {
         case .insights: L10n.text("统计", "Insights")
         case .records: L10n.text("语音记录", "History")
         case .tasks: L10n.text("任务", "Tasks")
+        case .dictionary: L10n.text("词典", "Dictionary")
         case .settings: L10n.text("设置", "Settings")
         }
     }
@@ -237,6 +238,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     private let speechModels: TranscriptionModels
     private let openHootInputTally: OpenHootInputTally
     private let openHootInputHistory: OpenHootInputHistory
+    private let dictionaryModel: DictionaryModel
     private let openHootInsights: OpenHootInsights
     private let usageSharing: UsageSharing
     private let updates: AppUpdates
@@ -253,6 +255,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         recordActions: RecordActions,
         speechModels: TranscriptionModels, intentModels: IntentModels,
         openHootInputTally: OpenHootInputTally, openHootInputHistory: OpenHootInputHistory,
+        proofreadingDictionary: ProofreadingDictionary,
         openHootInsights: OpenHootInsights,
         usageSharing: UsageSharing, updates: AppUpdates, launchAtLogin: LaunchAtLoginModel,
         toggleCapture: @escaping () -> Void, openDebug: @escaping () -> Void,
@@ -266,6 +269,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         self.intentModels = intentModels
         self.openHootInputTally = openHootInputTally
         self.openHootInputHistory = openHootInputHistory
+        dictionaryModel = DictionaryModel(dictionary: proofreadingDictionary)
         self.openHootInsights = openHootInsights
         self.usageSharing = usageSharing
         self.updates = updates
@@ -455,6 +459,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
                 send: send,
                 finishOnboarding: { [weak self] in self?.finishOnboarding() },
                 openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
+                dictionaryModel: dictionaryModel,
                 openHootInsights: openHootInsights,
                 launchAtLogin: launchAtLogin
             ).environment(usageSharing).environment(updates))

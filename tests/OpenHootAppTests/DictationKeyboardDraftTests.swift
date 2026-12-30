@@ -589,6 +589,36 @@ struct DictationKeyboardDraftTests {
         #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
     }
 
+    @Test(arguments: ["undo", "ignored", "changed", "window", "revoked"])
+    func opaquePasteDefersTheSecondSelectionUntilUndo(_ end: String) async throws {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let prefix = "保留前面的段落。\n\n"
+        let original = "云蓝，你在吗？"
+        let revised = "云澜，你在吗？"
+        fixture.view.string = prefix + original
+        fixture.view.setSelectedRange(NSRange(location: fixture.view.string.utf16.count, length: 0))
+        fixture.acceptsPaste = end != "ignored"
+        let draft = fixture.makeDraft()
+        let receipt = draft.afterPaste(
+            original, preferred: nil, deferReadback: true, allowed: { fixture.reviewEnabled })
+        let editor = try #require(receipt)
+        #expect(await editor.replace(original, revised) == .pasteSent)
+        #expect(fixture.selects == 1 && fixture.copies == 1 && fixture.pastes == 1)
+        #expect(fixture.view.string == prefix + (end == "ignored" ? original : revised))
+        if end == "changed" { fixture.view.insertText("新内容", replacementRange: fixture.view.selectedRange()) }
+        if end == "window" { fixture.available = false }
+        if end == "revoked" { fixture.reviewEnabled = false }
+        let prior = fixture.view.string
+        let result = await editor.replace(revised, original)
+        #expect(result == (end == "undo" ? .pasteSent : .stale))
+        #expect(fixture.view.string == (end == "undo" ? prefix + original : prior))
+        #expect(fixture.pastes == (end == "undo" ? 2 : 1))
+        #expect(fixture.copies == (["window", "revoked"].contains(end) ? 1 : 2))
+        #expect(fixture.view.selectedRange().length == 0)
+        #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
+    }
+
     @Test func aRefusedPasteDoesNotRetryOrOfferUndo() async throws {
         let fixture = Composer()
         defer { fixture.board.releaseGlobally() }

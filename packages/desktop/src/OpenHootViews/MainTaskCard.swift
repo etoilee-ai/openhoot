@@ -272,14 +272,14 @@ package struct MainTaskCard: View {
     // MARK: The tasks page
 
     private var pageLayout: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: MainTheme.sectionGap) {
             pageHeader
             let quotes = task.quotes(sentenceText: sentenceText)
             if quotes.isEmpty {
                 latestReply(revision: nil)
             } else {
                 ForEach(quotes) { quote in
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: MainTheme.rowInset) {
                         said(quote.text)
                         if quote.id == quotes.last?.id {
                             latestReply(revision: quotes.count > 1 ? quote.revision : nil)
@@ -290,7 +290,7 @@ package struct MainTaskCard: View {
                 }
             }
         }
-        .padding(.top, 22)
+        .padding(.top, MainTheme.rowInset)
     }
 
     private var pageHeader: some View {

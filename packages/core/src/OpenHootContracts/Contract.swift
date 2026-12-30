@@ -677,11 +677,14 @@ package enum AppMessage: Codable, Sendable {
     /// this dictation, which its `dictation` events carry back. `sensitive` (sent only when
     /// true): the field is sensitive or unknown, so its words reach no file or log and are not
     /// polished. `localRiskOnly` requests on-device confidence without a second transcript.
+    /// With `astraReview`, `earlyReview` requests stable prefixes for the owner during capture.
     case dictationStart(
         id: String?, sensitive: Bool = false, systemAudio: Bool = false, astraReview: Bool = false,
-        localRiskOnly: Bool = false)
+        localRiskOnly: Bool = false, earlyReview: Bool = false)
     case captureStop
-    /// Ends a capture the App cancelled: a dictation (Esc, or the second tap that turns it into a
+    /// A stop scoped to one microphone dictation. The optional spellings stay in memory.
+    case dictationStop(id: String, vocabulary: [String], savedVocabulary: [String] = [])
+    /// Ends a capture the App cancelled: a dictation (for example, the second tap that starts a
     /// spoken task), whose audio is transcribed no further and nothing is polished, or a spoken task
     /// while it listens (Esc), which detects, dispatches and types nothing and sends no
     /// `openhoot.task.ended`. Wire: `capture.stop`, `discard: true`; an older core ignores the field
@@ -729,11 +732,33 @@ package enum AppMessage: Codable, Sendable {
     case intentModelChanged
     case dictationModelsChanged
 
+    package static func validDictationTerm(_ term: String) -> Bool {
+        term.utf16.count <= 64 && term.first?.isWhitespace == false && term.last?.isWhitespace == false
+            && !term.contains("<|")
+            && !term.unicodeScalars.contains {
+                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+                    || $0.properties.isDefaultIgnorableCodePoint
+            }
+    }
+
+    package static func dictationVocabulary(_ terms: [String]) -> [String] {
+        terms.count <= 20 && terms.allSatisfy(validDictationTerm) ? terms : []
+    }
+
+    /// Keep each list atomic. A bad or oversized saved list must not displace verified context.
+    package static func dictationVocabulary(_ terms: [String], savedVocabulary: [String])
+        -> (vocabulary: [String], savedVocabulary: [String])
+    {
+        let context = dictationVocabulary(terms)
+        let saved = dictationVocabulary(savedVocabulary)
+        return (context, context.count + saved.count <= 20 ? saved : [])
+    }
+
     private enum Key: String, CodingKey {
         case type, id, revision, retry, requestID, executor, path, code, model, tuning,
             days, kind, language, rating,
             reason, event, answer, capturing, pcm, request, discard, sensitive, systemAudio, astraReview, card, offset
-        case wakeID, questionID, replyKind, localRiskOnly
+        case wakeID, questionID, replyKind, localRiskOnly, earlyReview, vocabulary, savedVocabulary
         case pending, approved, alwaysAllow
         case screen, image
     }
@@ -774,7 +799,8 @@ package enum AppMessage: Codable, Sendable {
                         sensitive: try box.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false,
                         systemAudio: try box.decodeIfPresent(Bool.self, forKey: .systemAudio) ?? false,
                         astraReview: try box.decodeIfPresent(Bool.self, forKey: .astraReview) ?? false,
-                        localRiskOnly: try box.decodeIfPresent(Bool.self, forKey: .localRiskOnly) ?? false)
+                        localRiskOnly: try box.decodeIfPresent(Bool.self, forKey: .localRiskOnly) ?? false,
+                        earlyReview: try box.decodeIfPresent(Bool.self, forKey: .earlyReview) ?? false)
                 default:
                     throw DecodingError.dataCorruptedError(
                         forKey: .kind, in: box, debugDescription: "Unsupported capture kind")
@@ -793,6 +819,13 @@ package enum AppMessage: Codable, Sendable {
                         try box.decodeIfPresent(String.self, forKey: .id).map { .cancelFinishingDictation(id: $0) }
                         ?? .dictationDiscard
                 }
+            } else if box.contains(.vocabulary) || box.contains(.savedVocabulary) {
+                // A malformed hint list cannot prevent a matching recording from stopping.
+                let id = try box.decode(String.self, forKey: .id)
+                let terms = (try? box.decode([String].self, forKey: .vocabulary)) ?? []
+                let saved = (try? box.decode([String].self, forKey: .savedVocabulary)) ?? []
+                let hints = Self.dictationVocabulary(terms, savedVocabulary: saved)
+                self = .dictationStop(id: id, vocabulary: hints.vocabulary, savedVocabulary: hints.savedVocabulary)
             } else {
                 self = .captureStop
             }
@@ -870,13 +903,19 @@ package enum AppMessage: Codable, Sendable {
             try box.encode("capture.start", forKey: .type)
             try box.encode("task", forKey: .kind)
             try box.encodeIfPresent(id, forKey: .id)
-        case .dictationStart(let id, let sensitive, let systemAudio, let astraReview, let localRiskOnly):
+        case .dictationStart(
+            let id, let sensitive, let systemAudio, let astraReview, let localRiskOnly, let earlyReview):
             try box.encode("capture.start", forKey: .type)
             try box.encode("dictation", forKey: .kind)
             try box.encodeIfPresent(id, forKey: .id)
             if sensitive { try box.encode(true, forKey: .sensitive) }
             if systemAudio { try box.encode(true, forKey: .systemAudio) }
-            if astraReview && !sensitive && !systemAudio { try box.encode(true, forKey: .astraReview) }
+            if astraReview && !sensitive && !systemAudio {
+                try box.encode(true, forKey: .astraReview)
+                if earlyReview && !localRiskOnly && id?.isEmpty == false {
+                    try box.encode(true, forKey: .earlyReview)
+                }
+            }
             if localRiskOnly && sensitive && !systemAudio && id != nil { try box.encode(true, forKey: .localRiskOnly) }
         case .openHootTaskScreen(let screen, let image):
             try box.encode("capture.screen", forKey: .type)
@@ -884,6 +923,15 @@ package enum AppMessage: Codable, Sendable {
             try box.encodeIfPresent(image, forKey: .image)
         case .openHootTaskHold: try box.encode("capture.hold", forKey: .type)
         case .captureStop: try box.encode("capture.stop", forKey: .type)
+        case .dictationStop(let id, let vocabulary, let savedVocabulary):
+            try box.encode("capture.stop", forKey: .type)
+            try box.encode(id, forKey: .id)
+            let hints = Self.dictationVocabulary(vocabulary, savedVocabulary: savedVocabulary)
+            // Keep the scoped stop marker even when only the new field has values.
+            try box.encode(hints.vocabulary, forKey: .vocabulary)
+            if !hints.savedVocabulary.isEmpty {
+                try box.encode(hints.savedVocabulary, forKey: .savedVocabulary)
+            }
         case .cancelFinishingDictation(let id):
             try box.encode("capture.stop", forKey: .type)
             try box.encode(id, forKey: .id)

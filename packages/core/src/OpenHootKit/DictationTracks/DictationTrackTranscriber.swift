@@ -27,6 +27,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     private let recognizer: any LocalRecognizer
     private let detector: SpeechDetector
     private let showsLiveText: Bool
+    private var earlyReview: Bool
     private var samplesReceived = 0
     private var tracks: [Track]
     private var pending: [DictationTurn] = []
@@ -35,11 +36,12 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     private var echo = DictationEcho()
     private var deferredTurns: [DictationTurn] = []
     private var incomplete = false
+    private var finalVocabulary: [String] = []
     private(set) var reviewWindows: [LocalRecognitionRisk]?
 
     init(
         model: LocalSpeechModel, recognizer: any LocalRecognizer, speed: LiveTextSpeed, systemAudio: Bool,
-        scoreWords: Bool = false
+        scoreWords: Bool = false, earlyReview: Bool = false
     ) throws {
         self.model = model
         self.recognizer = recognizer
@@ -47,6 +49,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
         let sources: [DictationSource] = systemAudio ? [.microphone, .system] : [.microphone]
         channelCount = sources.count
         if scoreWords, !systemAudio, model.supportsAstraReview { reviewWindows = [] }
+        self.earlyReview = earlyReview && !systemAudio && model.supportsAstraReview
         showsLiveText = speed != .finalOnly
         let preset = model.defaultStreamingPreset
         let baseline = preset.flatMap { $0.firstPreviewMs == nil ? nil : $0 } ?? .windowedDefault
@@ -57,6 +60,11 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
                 activity: cadence != nil || systemAudio ? try DictationSpeechActivity() : nil,
                 transcript: DictationTranscriptTrack(source: source))
         }
+    }
+
+    func takeReviewPrefix() -> (text: String, endSample: Int)? {
+        guard earlyReview, !incomplete else { return nil }
+        return assembler.takeReviewPrefix()
     }
 
     func append(_ samples: [Float]) throws -> [LiveSegmentEvent] {
@@ -83,7 +91,18 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
     }
 
     func finish() throws -> [LiveSegmentEvent] {
+        try finish(vocabulary: [])
+    }
+
+    func finish(vocabulary: [String], savedVocabulary: [String] = []) throws -> [LiveSegmentEvent] {
         guard samplesReceived > 0 else { return [] }
+        // Streaming drafts, previously committed chunks and multi-source audio stay unprompted.
+        if channelCount == 1 {
+            let context = model.supportsAstraReview ? vocabulary : []
+            let saved = model.supportsSavedVocabulary ? savedVocabulary : []
+            finalVocabulary = context + saved
+        }
+        defer { finalVocabulary = [] }
         let events = try process(Array(repeating: [], count: channelCount), finishing: true)
         if incomplete { throw IncompleteLocalTranscript(segments: events) }
         return events
@@ -172,11 +191,13 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
             let part: DictationRecognition
             do {
                 part = try recognizer.recognizeDictation(
-                    samples[offset..<(offset + count)], options: model, offset: offset)
+                    samples[offset..<(offset + count)], options: model, offset: offset, vocabulary: finalVocabulary)
             } catch OpenHootKitError.outputTruncated(let prefix) {
                 if draft { return DictationRecognition(text: "") }
                 if count / 2 >= max(AudioClip.sampleRate, recognizer.minSamplesPerDecode) {
-                    limit = count / 2
+                    // Round the first half up so odd lengths do not leave a third,
+                    // one-sample window that the native recognizer cannot decode.
+                    limit = count - count / 2
                     continue
                 }
                 incomplete = true
@@ -189,6 +210,7 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
                     } else {
                         // Missing evidence for one piece must never make a partial score appear complete.
                         reviewWindows = nil
+                        earlyReview = false
                     }
                 }
                 result.text += AudioStreamTranscriber.separator(after: result.text, before: part.text) + part.text
@@ -197,8 +219,22 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
             }
             offset += count
         }
+        try Self.checkVocabularyDisclosure(in: result.text, vocabulary: finalVocabulary)
         if !allTimed { result.words = [] }
         return result
+    }
+
+    /// Do not deliver an entire multi-entry prompt to the editor or downstream reviewer.
+    /// Ignore separators for this privacy check only. Never edit the model's words.
+    static func checkVocabularyDisclosure(in text: String, vocabulary: [String]) throws {
+        guard vocabulary.count > 1 else { return }
+        func compact(_ value: String) -> String {
+            value.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+        }
+        let list = compact(vocabulary.joined())
+        if !list.isEmpty, compact(text).contains(list) {
+            throw OpenHootKitError.inferenceFailed("The recognizer returned the entire vocabulary. Dictation stopped.")
+        }
     }
 
     private static func chronological(_ lhs: DictationTurn, _ rhs: DictationTurn) -> Bool {
@@ -223,7 +259,9 @@ final class DictationTrackTranscriber: LocalTranscriptionSession {
         pending.removeFirst(count)
         // A long piece can already start inside the join interval but still await the other track.
         let settledThrough = min(seconds, pending.first?.startSeconds ?? seconds)
-        let published = assembler.append(pieces, settledThrough: finishing ? .infinity : settledThrough)
+        let published = assembler.append(
+            pieces, settledThrough: finishing ? .infinity : settledThrough,
+            review: earlyReview && !finishing && !incomplete)
         var drafts: [DictationTurn]?
         if !finishing && showsLiveText && (draftsChanged || count > 0 || !published.isEmpty) {
             let provisional = (pending + tracks.flatMap(\.draft)).sorted(by: Self.chronological)

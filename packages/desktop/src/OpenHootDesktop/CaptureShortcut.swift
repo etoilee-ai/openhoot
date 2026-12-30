@@ -248,6 +248,9 @@ package enum CaptureShortcut: Hashable, Sendable {
 
 package enum ShortcutPurpose: CaseIterable, Hashable, Sendable {
     case openHootInput, openHootTask
+
+    /// Dictation leaves Escape to the editor, including while waiting for insertion.
+    package var cancelKey: UInt16? { self == .openHootTask ? UInt16(kVK_Escape) : nil }
 }
 
 /// Independently stored bindings. The old shared preference is read only when a new binding is absent.

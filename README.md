@@ -96,7 +96,7 @@ Shortcut practice shows your microphone level without typing or saving your word
 
 When the speech model is ready, open a blank TextEdit document. Tap <kbd>Right ⌥ Option</kbd>, say **“Bring the notes to the meeting”** and tap again. Keep the cursor in place until the words appear.
 
-Press <kbd>Esc</kbd> to cancel a recording. Change your [shortcuts](docs/guides/usage.md#shortcuts) or microphone in **Settings → Capture**. To reuse a past dictation, open **History** and copy the text.
+Change your [shortcuts](docs/guides/usage.md#shortcuts) or microphone in **Settings → Capture**. To reuse a past dictation, open **History** and copy the text.
 
 ### Speech models
 
@@ -124,13 +124,19 @@ OpenHoot transcribes your request on your Mac and passes it to Codex or Claude C
 
 **Transcription and polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, dictation stays local.
 
-When Codex is connected and OpenHoot flags a likely error on your Mac, Codex can send OpenAI the full microphone recording and final draft for Astra, plus the first transcript and final draft for Luna. Both requests can use subscription credits. OpenHoot skips detected password fields and recordings that include system audio.
+With proofreading enabled, Codex can send Luna the first transcript and inserted draft for a text check, even if local recognition is confident. For an ordinary field, Luna also receives every enabled manual spelling in your [dictionary](docs/guides/usage.md#dictionary).
 
-OpenHoot can send a flagged draft and recording even if it cannot confirm the paste. Replacing text or undoing a change always requires an exact match.
+**Preview can send visible text to OpenAI without redaction.** By default it reads above a verified field. The optional whole-window OCR trial also covers the window title, sidebars, other chat previews and existing drafts. This text may contain private messages, passwords or verification codes. Screen images stay on your Mac. With a separate context check, text may be sent while you speak, even if you cancel later.
+
+By default, Luna decides whether Astra needs to check the microphone recording, final draft and selected spellings. If Luna is unavailable, only a locally flagged draft can trigger audio review. The optional [parallel proofreading experiment](docs/guides/usage.md#proofreading) can send audio to Astra before Luna decides, including while you speak.
+
+In Preview, OpenHoot can send **the full text you keep** and candidate spellings to Luna in a separate background request after audio review. Luna identifies names specific to you or your work for your local dictionary. Each request can use subscription credits. Turn off **Enable proofreading** to stop proofreading and automatic additions. OpenHoot skips detected password fields and recordings that include system audio.
+
+OpenHoot can send text and audio even if it cannot confirm the paste. In an unidentified field the check starts after the paste command and skips saved spellings. Only the [whole-window OCR trial](docs/guides/usage.md#dictionary) can supply screen text there. History and learning stay off. Replacement and undo require an exact match.
 
 **Upgrading?** If your installation already received the one-time proofreading default, this update keeps your choice. Otherwise, OpenHoot turns proofreading on once, even if you previously turned it off. For offline dictation, turn off **Settings → Capture → Enable proofreading** before dictating. You can do this while disconnected.
 
-OpenHoot removes dictations older than 30 days when it loads History and periodically while running. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
+OpenHoot removes text entries older than 30 days when it loads History and periodically while running. Optional [Preview replay recordings](docs/guides/usage.md#local-data) are separate and have no automatic expiry. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
 
 **Usage sharing is optional.** Stable and preview builds preselect it. Your choice takes effect when you finish setup or choose **Set up later**. [Usage reports](docs/guides/usage.md#optional-usage-sharing) exclude audio, transcripts, task content, screenshots and logs.
 

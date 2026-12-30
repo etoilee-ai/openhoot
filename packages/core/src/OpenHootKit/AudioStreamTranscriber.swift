@@ -5,15 +5,16 @@ protocol LocalRecognizer: AnyObject {
     var minSamplesPerDecode: Int { get }
     var maxChunkSamples: Int { get }
     var maxRecordingSamplesPerDecode: Int { get }
-    func recognizeDictation(_ samples: ArraySlice<Float>, options: LocalSpeechModel, offset: Int) throws
-        -> DictationRecognition
+    func recognizeDictation(
+        _ samples: ArraySlice<Float>, options: LocalSpeechModel, offset: Int, vocabulary: [String]
+    ) throws -> DictationRecognition
     func decode(_ samples: ArraySlice<Float>, options: LocalSpeechModel) throws -> String
 }
 
 extension LocalRecognizer {
-    func recognizeDictation(_ samples: ArraySlice<Float>, options: LocalSpeechModel, offset: Int) throws
-        -> DictationRecognition
-    {
+    func recognizeDictation(
+        _ samples: ArraySlice<Float>, options: LocalSpeechModel, offset: Int, vocabulary: [String]
+    ) throws -> DictationRecognition {
         DictationRecognition(text: try decodeIfLongEnough(samples, options: options))
     }
     var minSamplesPerDecode: Int { 1 }

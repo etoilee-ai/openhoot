@@ -27,16 +27,33 @@ struct OpenHootInsightsTests {
         #expect(week.dictations == 3)
         #expect(week.seconds == 180)
         #expect(week.pace == 134)
-        #expect(week.savedMinutes == 7)
+        #expect(week.savedSeconds == 423)
         #expect(!week.partlyTimed)
         #expect(week.streak == 2, "Today has none yet, so the days up to yesterday count")
         #expect(week.longest == 3)
         #expect(week.busiest == 2)
         #expect(week.apps.map(\.bundleID) == ["a", "b"])
-        #expect(week.apps.first?.share == 0.8)
+        #expect(week.apps.first?.share == 0.5)
         #expect(week.grid.count == 70)
         #expect(week.grid.filter(\.isLater).count == 4)
-        #expect(insights.overview(.month, columns: 10, now: date(30, 10)).dictations == 6)
+        let month = insights.overview(.month, columns: 10, now: date(30, 10))
+        #expect(month.dictations == 6)
+        #expect(month.apps.first?.share == 0.8)
+    }
+
+    @Test func editsAndUndoStayWithTheOriginalDictation() throws {
+        let insights = OpenHootInsights(calendar: calendar)
+        let delivery = try #require(insights.record("青风", spoken: 1, app: "a", at: date(29, 23)))
+        insights.record("Sky", spoken: 2, app: "b", at: date(30))
+        let original = insights.days
+        insights.revise(delivery, by: -1)
+        let week = insights.overview(.week, columns: 7, now: date(30))
+        #expect(week.words == 2 && week.timedWords == 2)
+        #expect(week.dictations == 2 && week.seconds == 3 && week.pace == 40)
+        #expect(week.apps.map(\.share) == [0.5, 0.5])
+        #expect(insights.days["2026-12-29"]?.hours == [23: 1])
+        insights.revise(delivery, by: 1)
+        #expect(insights.days == original)
     }
 
     @Test func sumsTheAppsPastTheFirstFour() {
@@ -114,12 +131,37 @@ struct OpenHootInsightsTests {
         #expect(week.partlyTimed)
         #expect(week.seconds == nil)
         #expect(week.pace == nil)
-        #expect(week.savedMinutes == nil)
+        #expect(week.savedSeconds == nil)
         #expect(week.apps.isEmpty)
 
         insights.record("Hello", spoken: 3, app: nil, at: date(30, 12))
         let mixed = insights.overview(.week, columns: 3, now: date(30, 11))
         #expect(mixed.seconds == 3)
         #expect(mixed.grid.allSatisfy { !$0.isLater || $0.words == 0 })
+    }
+
+    @Test func paceUsesOnlyActuallyTimedWordsEvenDuringTheFirstTwoMinutes() throws {
+        let insights = OpenHootInsights(calendar: calendar)
+        insights.record("旧记录", spoken: 0, app: nil, at: date(29))
+        insights.record(String(repeating: "字", count: 150), spoken: 45, app: "a", at: date(30))
+        let summary = insights.overview(.week, columns: 7, now: date(30))
+        #expect(summary.dictations == 2)
+        #expect(summary.words == 153 && summary.timedWords == 150)
+        #expect(summary.seconds == 45 && summary.pace == 200)
+        #expect(summary.savedSeconds == 180 && summary.partlyTimed)
+        #expect(summary.apps.first?.share == 1)
+    }
+
+    @Test func historyKeepsNonDictationsOutOfFreshImportsEvenAfterReopening() throws {
+        var saved = Data()
+        let history = OpenHootInputHistory(save: { saved = $0 })
+        history.record("One", id: "delivered")
+        history.record("Two", id: "task", countsAsDictation: false)
+        history.revise(id: "task", from: "Two", to: "Three")
+        let items = try OpenHootInputHistory.decode(saved)
+        #expect(items.count == 2)
+        #expect(items.last?.countsAsDictation == false)
+        let insights = OpenHootInsights(history: items)
+        #expect(insights.overview(.week, columns: 7).dictations == 1)
     }
 }

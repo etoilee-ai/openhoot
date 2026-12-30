@@ -18,6 +18,17 @@ final class TestStream: TranscriptionStream {
     }
     private(set) var wordReviewPreparations = 0
     func requestWordRisk() { wordReviewPreparations += 1 }
+    var onReviewPrefix: ((String, Int) -> Void)?
+    func requestReviewPrefixes(_ receive: @escaping (String, Int) -> Void) { onReviewPrefix = receive }
+    private var vocabulary: [String] = []
+    private(set) var vocabularyAtStop: [[String]] = []
+    var acceptsLocalSavedVocabulary = false
+    private var savedVocabulary: [String] = []
+    private(set) var savedVocabularyAtStop: [[String]] = []
+    func setDictationVocabulary(_ terms: [String], savedVocabulary: [String]) {
+        vocabulary = terms
+        self.savedVocabulary = savedVocabulary
+    }
     var autoReady = true
     var stopFailure: CaptureProblem?
     var finalTokens: [[String: Any]] = []
@@ -48,6 +59,10 @@ final class TestStream: TranscriptionStream {
     func push(_ data: Data) { bytes += data.count }
 
     func stop() async -> CaptureProblem? {
+        vocabularyAtStop.append(vocabulary)
+        savedVocabularyAtStop.append(savedVocabulary)
+        savedVocabulary = []
+        vocabulary = []
         stopped = true
         if holdStop { await withCheckedContinuation { stopWaiter = $0 } }
         closed = true
@@ -57,6 +72,8 @@ final class TestStream: TranscriptionStream {
     }
 
     func close() {
+        vocabulary = []
+        savedVocabulary = []
         closed = true
         resumeStop()
     }

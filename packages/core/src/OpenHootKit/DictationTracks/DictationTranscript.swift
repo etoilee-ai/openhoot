@@ -30,10 +30,21 @@ struct DictationTurn: Sendable {
 /// Consumes echo-filtered pieces in chronological order. Only returned turns may enter the polish queue.
 struct DictationTurnAssembler {
     private var open: DictationTurn?
+    private var reviewedParagraphs = ""
+    private var reviewEnd = 0
+    private var pendingPrefix: (text: String, endSample: Int)?
+
+    /// Multiple decoder windows can settle in a single push. Only the newest prefix is needed.
+    mutating func takeReviewPrefix() -> (text: String, endSample: Int)? {
+        defer { pendingPrefix = nil }
+        return pendingPrefix
+    }
 
     /// The watermark is the earliest time a still-unseen piece could start.
     /// Passing infinity drains the open turn, including on a copy used for a live preview.
-    mutating func append(_ pieces: [DictationTurn], settledThrough watermark: Double) -> [DictationTurn] {
+    mutating func append(_ pieces: [DictationTurn], settledThrough watermark: Double, review: Bool = false)
+        -> [DictationTurn]
+    {
         var settled: [DictationTurn] = []
         for piece in pieces {
             if open?.extend(with: piece) != true {
@@ -44,6 +55,26 @@ struct DictationTurnAssembler {
         if let turn = open, watermark > turn.joinThrough {
             settled.append(turn)
             open = nil
+        }
+        if review {
+            // Keep the actual paragraph joins. The open paragraph can grow, but these pieces
+            // have already passed overlap reconciliation. A provisional preview never enters here.
+            for turn in settled where turn.text.contains(where: { !$0.isWhitespace }) {
+                if !reviewedParagraphs.isEmpty { reviewedParagraphs += "\n\n" }
+                reviewedParagraphs += turn.text
+            }
+            if !pieces.isEmpty, let last = open ?? settled.last {
+                let end = Int((last.endSeconds * Double(AudioClip.sampleRate)).rounded())
+                if end > reviewEnd {
+                    var text = reviewedParagraphs
+                    if let open {
+                        if !text.isEmpty { text += "\n\n" }
+                        text += open.text
+                    }
+                    pendingPrefix = (text, end)
+                    reviewEnd = end
+                }
+            }
         }
         return settled
     }

@@ -50,7 +50,7 @@ package final class CoreEngine {
     var speechReview: ReviewSpeechSession?
     package let ledger = TaskLedger()
     let clients = CoreSubscriptions()
-    var pendingStart: (request: UUID, client: UUID)?
+    var pendingStart: (request: UUID, client: UUID, dictationID: String?)?
     /// What was on the Mac's screen for a spoken task whose capture has not started yet.
     var pendingScreen: OpenHootTaskScreen?
     /// The shortcut was held before the spoken task's capture started.

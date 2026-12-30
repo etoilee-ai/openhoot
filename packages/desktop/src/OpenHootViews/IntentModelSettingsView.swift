@@ -17,7 +17,7 @@ package struct IntentModelSettingsView: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: MainTheme.controlGap) {
             card
             if let error = models.error {
                 Text(error).foregroundStyle(MainTheme.danger).font(.callout).textSelection(.enabled)
@@ -28,7 +28,8 @@ package struct IntentModelSettingsView: View {
                         "转写文字由这台 Mac 上的 Agent 账号发送给模型服务商。",
                         "Transcript text is sent to the model provider using the agent account on this Mac.")
                 )
-                .font(.caption).foregroundStyle(MainTheme.muted)
+                .font(.system(size: 12.5)).foregroundStyle(MainTheme.muted)
+                .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

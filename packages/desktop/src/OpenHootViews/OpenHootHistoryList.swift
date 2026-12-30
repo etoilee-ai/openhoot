@@ -21,7 +21,7 @@ struct OpenHootHistoryView: View {
 
     var body: some View {
         if let entry = Self.shown(state.historyFocus, in: entries) {
-            MainSplit(side: side, narrow: narrow) {
+            MainSplit(side: side) {
                 MainDayList(
                     items: entries, selection: entry.id, at: \.at, title: \.said,
                     accessibility: L10n.text("语音记录", "History"), open: { state.historyFocus = $0 }
@@ -62,7 +62,7 @@ private struct OpenHootHistoryDetail: View {
                 Text(entry.said).font(.system(size: size, weight: .medium))
                     .tracking(size >= 24 ? -0.6 : 0).lineSpacing(size >= 24 ? 6 : 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 14).padding(.trailing, side).padding(.bottom, 32)
+                    .padding(.top, MainTheme.controlGap).padding(.trailing, side).padding(.bottom, MainTheme.pageBottom)
                     .background { HistoryScrollBar() }
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -74,7 +74,7 @@ private struct OpenHootHistoryDetail: View {
                 .frame(height: 32).padding(.trailing, side)
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
-            HStack(spacing: 20) {
+            HStack(spacing: MainTheme.rowInset) {
                 CopyTextButton(text: entry.said, title: L10n.text("复制", "Copy"), primary: true)
                 if entry.kind == .task {
                     Button(L10n.text("查看任务", "View task")) { openTask(entry.id) }
@@ -82,12 +82,12 @@ private struct OpenHootHistoryDetail: View {
                         .foregroundStyle(MainTheme.muted)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 74)
+            .frame(maxWidth: .infinity, alignment: .leading).frame(height: MainTheme.actionBarHeight)
             .overlay(alignment: .top) {
                 Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
             }
             .padding(.trailing, side)
         }
-        .padding(.leading, MainSplit<EmptyView, EmptyView>.gutter)
+        .padding(.leading, MainTheme.sectionGap)
     }
 }
