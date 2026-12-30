@@ -149,7 +149,7 @@ struct DictionaryView: View {
 
     private var editor: some View {
         HStack(spacing: 12) {
-            TextField(DictionaryText.placeholder, text: Binding(get: { model.draft }, set: model.type))
+            TextField(DictionaryText.placeholder, text: Binding(get: { model.draft }, set: { model.type($0) }))
                 .textFieldStyle(.plain).font(.system(size: 15, weight: .medium))
                 .frame(minWidth: 120).frame(height: 34)
                 .overlay(alignment: .bottom) { MainPageRule() }
