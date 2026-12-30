@@ -28,6 +28,8 @@ package struct MainWindowView: View {
     package var openHootInputTally = OpenHootInputTally()
     /// 语音记录's dictations; the App passes the one it keeps.
     package var openHootInputHistory = OpenHootInputHistory()
+    /// Insights' counts; the App passes the one it keeps.
+    package var openHootInsights = OpenHootInsights()
     /// "Launch OpenHoot at login"; the App passes the one that reaches macOS.
     package var launchAtLogin = LaunchAtLoginModel()
     @Environment(AppUpdates.self) private var updates: AppUpdates?
@@ -114,6 +116,7 @@ package struct MainWindowView: View {
             header.padding(.horizontal, side)
             switch state.selection {
             case .home: home
+            case .insights: insights.padding(.top, 18)
             case .records: records.padding(.top, 18)
             case .tasks: tasks.padding(.top, 18)
             case .settings:
@@ -135,7 +138,7 @@ package struct MainWindowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // Home and Settings already refresh their permission controls on activation.
-            if state.selection == .records || state.selection == .tasks {
+            if state.selection != .home && state.selection != .settings {
                 permissions.refresh(checkForReopen: false)
             }
         }
@@ -143,7 +146,9 @@ package struct MainWindowView: View {
             GeometryReader { proxy in
                 if state.selection == .home, let stage = anchors[.stage] {
                     CaptureParticles(
-                        gathered: captureActive, compact: heard,
+                        // Beside a transcript the small sphere fades where it is instead of flying off.
+                        gathered: recording && !model.understandingCapture || heard, compact: heard,
+                        thinking: model.understandingCapture,
                         // The meter also follows the microphone of a spoken reply.
                         meter: model.understandingCapture ? nil : meter,
                         active: state.visible, stage: proxy[stage],
@@ -194,6 +199,23 @@ package struct MainWindowView: View {
         return setup
     }
 
+    private var insights: some View {
+        let width = max(0, panel.width - 2 * side)
+        return ScrollView {
+            // A time of today shows once it begins.
+            TimelineView(.everyMinute) { context in
+                InsightsView(
+                    overview: openHootInsights.overview(
+                        state.insightsRange, columns: InsightsGrid.columns(in: width), now: context.date))
+            }
+            .frame(width: width, alignment: .leading)
+            .padding(.leading, side).padding(.bottom, 32)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { HistoryScrollBar() }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
     private var settings: some View {
         ScrollView {
             MainSettingsView(
@@ -232,58 +254,113 @@ package struct MainWindowView: View {
         }
     }
 
-    private var header: some View {
+    /// Home sets its title larger while the stage is under it.
+    private var headline: Bool { state.selection == .home && !transcribing && (captureActive || idleStage) }
+
+    @ViewBuilder private var header: some View {
+        if headline {
+            HomeHeadline(compact: compactStage, sentence: !captureActive && openHootInputTally.words == 0) {
+                homeTitle
+            } note: {
+                headlineNote
+            } action: {
+                problemButton
+            }
+        } else {
+            pageHeader
+        }
+    }
+
+    private var pageHeader: some View {
         MainPageHeader {
             if state.selection == .home {
                 homeTitle
             } else {
-                Text(state.selection.title)
+                Text(state.selection.title).onPageEdge(state.selection.title, size: titleSize)
             }
         } accessory: {
             if state.selection == .home { homeNote }
+            if state.selection == .insights { InsightsRangePicker(state: state) }
         }
+    }
+
+    private var titleSize: CGFloat {
+        headline
+            ? HomeHeadline<EmptyView, EmptyView, EmptyView>.size(compact: compactStage)
+            : MainPageHeader<EmptyView, EmptyView>.size
     }
 
     @ViewBuilder private var homeTitle: some View {
         if captureActive {
-            HStack(spacing: 12) {
-                Text(listeningLabel)
-                elapsed.foregroundStyle(MainTheme.muted)
+            if model.understandingCapture {
+                // The length moves beside the title: a time here reads as a recording that goes on.
+                WorkingText(text: listeningLabel, active: state.visible)
+                    .onPageEdge(listeningLabel, size: titleSize)
+            } else {
+                HStack(spacing: headline ? 20 : 12) {
+                    Text(listeningLabel)
+                    elapsed.foregroundStyle(MainTheme.muted)
+                }
             }
         } else if let setup = shownSetup {
             Text(setup.complete ? L10n.text("都设置好了", "All set") : L10n.text("完成设置", "Finish setting up"))
+        } else if openHootInputTally.words > 0 {
+            HomeWords(words: openHootInputTally.words, compact: compactStage)
         } else {
             Text(L10n.text("随时可以开始", "Ready when you are"))
         }
     }
 
-    /// Beside Home's title: the microphone while capturing, what is left to set up, or what stops a
-    /// capture from starting, only while it is true.
-    @ViewBuilder private var homeNote: some View {
-        HStack(spacing: 18) {
+    /// Under the large title: the microphone while capturing, what stops a capture from starting, or
+    /// the rest of the numbers.
+    @ViewBuilder private var headlineNote: some View {
+        let tasks = OpenHootHistory.entries(model.allTasks).count
+        if captureActive {
+            captureNote
+        } else if !model.connected {
+            Text(L10n.text("连接中…", "Connecting…"))
+        } else if model.captureShortcut == nil && HomeOverview.showsStart(homeSetup) {
+            Text(model.startHint).foregroundStyle(MainTheme.danger)
+        } else if tasks > 0 || openHootInputTally.savedMinutes > 0 {
+            HomeSummary(openHootTasks: tasks, savedMinutes: openHootInputTally.savedMinutes)
+        } else if homeSetup?.assistantNeeds != nil {
+            Text(HomeSetup.dictationHint)
+        }
+    }
+
+    private var captureNote: some View {
+        Text(
+            captureSource
+                ?? L10n.text("有人说话后，转写会立刻出现。", "The transcript appears as soon as someone speaks."))
+    }
+
+    @ViewBuilder private var problemButton: some View {
+        if let action = model.problemAction {
+            Button(action.label, action: action.run).buttonStyle(MainButtonStyle())
+        }
+    }
+
+    /// Beside Home's title: the microphone once words arrive, or what is left to set up.
+    private var homeNote: some View {
+        let sphere = transcribing && !model.understandingCapture
+        return HStack(spacing: 18) {
             if captureActive {
-                Text(
-                    captureSource
-                        ?? L10n.text("有人说话后，转写会立刻出现。", "The transcript appears as soon as someone speaks."))
-            } else if let setup = shownSetup {
-                if !setup.complete { Text(L10n.text("还差 \(setup.remaining) 项", "\(setup.remaining) left")) }
-            } else if !model.connected {
-                Text(L10n.text("连接中…", "Connecting…"))
-            } else if model.captureShortcut == nil && HomeOverview.showsStart(homeSetup) {
-                Text(model.startHint).foregroundStyle(MainTheme.danger)
-            } else if homeSetup?.assistantNeeds != nil {
-                Text(HomeSetup.dictationHint)
+                captureNote
+            } else if let setup = shownSetup, !setup.complete {
+                Text(L10n.text("还差 \(setup.remaining) 项", "\(setup.remaining) left"))
             }
-            if let action = model.problemAction {
-                Button(action.label, action: action.run).buttonStyle(MainButtonStyle())
-            }
+            problemButton
+        }
+        .frame(minHeight: transcribing ? 20 : nil)
+        // The note takes the small sphere's place once that has faded.
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.35).delay(sphere ? 0 : 0.4)) {
+            $0.padding(.trailing, sphere ? 60 : 0)
+        }
+        .overlay(alignment: .trailing) {
             if transcribing {
                 // The small sphere settles here; its dots end on the page's edge.
-                Color.clear.frame(width: 48, height: 20)
-                    .overlay {
-                        Color.clear.frame(width: 48, height: 48)
-                            .anchorPreference(key: CaptureParticleAnchors.self, value: .bounds) { [.slot: $0] }
-                    }
+                Color.clear.frame(width: 48, height: 48)
+                    .anchorPreference(key: CaptureParticleAnchors.self, value: .bounds) { [.slot: $0] }
                     .padding(.trailing, -6).accessibilityHidden(true)
             }
         }
@@ -291,7 +368,8 @@ package struct MainWindowView: View {
 
     /// The stage before any words, over the window's whole width: lower in a short window, so both
     /// shortcuts below stay in view.
-    private var stageHeight: CGFloat { min(400, max(136, panel.height - 448)) }
+    private var stageHeight: CGFloat { min(400, max(136, panel.height - (compactStage ? 384 : 448))) }
+    private var compactStage: Bool { narrow || tight }
     private static let stageTop: CGFloat = 8
 
     /// In the navigation bar on every page. Start runs Voice Assistant, so it waits for a
@@ -309,19 +387,22 @@ package struct MainWindowView: View {
 
     @ViewBuilder private var elapsed: some View {
         if model.connected, let start = details.captureStartedAt {
-            if let end = details.captureEndedAt {
-                Text(Self.duration(end.timeIntervalSince(start))).monospacedDigit()
-            } else {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(Self.duration(context.date.timeIntervalSince(start))).monospacedDigit()
-                }
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(Self.duration((details.captureEndedAt ?? context.date).timeIntervalSince(start)))
+                    .monospacedDigit()
             }
         }
     }
 
-    /// The microphone in use, or that nothing is recorded any more.
+    /// The microphone in use, or the length of the recording that has ended.
     private var captureSource: String? {
-        if model.understandingCapture { return L10n.text("录音已结束", "Recording ended") }
+        if model.understandingCapture {
+            guard let start = details.captureStartedAt, let end = details.captureEndedAt else {
+                return L10n.text("录音已结束", "Recording ended")
+            }
+            let length = Self.duration(end.timeIntervalSince(start))
+            return L10n.text("已录 \(length)", "Recorded \(length)")
+        }
         return try? inputDevices.snapshot.selectedDevice(uid: microphoneUID).name
     }
 

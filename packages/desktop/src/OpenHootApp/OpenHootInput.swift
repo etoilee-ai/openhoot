@@ -205,12 +205,13 @@ extension AppController {
         }
         // Keep the capsule visible until the paste shortcut and clipboard check finish.
         let id = dictation.id
-        let spoken = dictation.speakingTime()
+        let stoppedAt = dictation.stoppedAt ?? Date()
+        let spoken = dictation.speakingTime(at: stoppedAt)
         dictationAttempt = nil
         if !review && !privateReview { cancelAstraReview() }
         let ownDraftPID = reviewDraftPID
         Task { [weak self] in
-            let (outcome, editor) = await TextInsertion.insert(
+            let (outcome, editor, bundleID) = await TextInsertion.insert(
                 text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
             if !sensitive, !outcome.concealed {
                 switch outcome {
@@ -222,17 +223,19 @@ extension AppController {
                 }
             }
             self?.dictationTyped(
-                text, outcome, spoken: spoken, id: id, sensitive: sensitive, editor: editor, final: value)
+                text, outcome, spoken: spoken, stoppedAt: stoppedAt, app: bundleID, id: id,
+                sensitive: sensitive, editor: editor, final: value)
         }
     }
 
     private func dictationTyped(
-        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, id: String, sensitive: Bool,
-        editor: DictationEditor?, final: DictationTranscript
+        _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, stoppedAt: Date,
+        app: String?, id: String, sensitive: Bool, editor: DictationEditor?, final: DictationTranscript
     ) {
         if privateDictationID == id { privateDictationID = nil }
         if outcome.countsAsDelivery, !sensitive, !outcome.concealed {
             openHootInputTally.record(text, spoken: spoken)
+            openHootInsights.record(text, spoken: spoken, app: app, at: stoppedAt)
         }
         // Private dictations stay out of OpenHoot History.
         if !outcome.concealed, !sensitive { openHootInputHistory.record(text, id: id) }
@@ -302,6 +305,34 @@ extension AppController {
             })
     }
 
+    /// The counts behind Insights, with the same care for an unreadable file as History.
+    func loadOpenHootInsights() -> OpenHootInsights {
+        let file = OpenHootInputHistoryFile(home: openHootHome, name: "insights")
+        var days: [String: OpenHootInsights.Day]?
+        var setAsideError: Error?
+        do {
+            if let data = try file.read() { days = try OpenHootInsights.decode(data) }
+        } catch {
+            do { try file.setAside() } catch { setAsideError = error }
+        }
+        var told = false
+        let save: (Data) throws -> Void = { [weak self] data in
+            do {
+                if let setAsideError { throw setAsideError }
+                try file.write(data)
+            } catch {
+                if !told {
+                    told = true
+                    self?.model.inform(
+                        AppText("统计没能保存到这台 Mac", "Couldn't save Insights on this Mac"))
+                }
+                throw error
+            }
+        }
+        return days.map { OpenHootInsights(days: $0, save: save) }
+            ?? OpenHootInsights(history: openHootInputHistory.items, save: save)
+    }
+
     /// An unreadable file is set aside rather than overwritten; one that can't be set aside is
     /// never written over. A failed save is said once on the island, and the dictation stays
     /// listed until OpenHoot quits.
@@ -322,10 +353,12 @@ extension AppController {
             self?.model.inform(
                 AppText("语音记录没能保存到这台 Mac", "Couldn't save History on this Mac"))
         }
-        openHootInputExpiry = Task { [weak history] in
+        openHootInputExpiry = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60 * 60))
-                history?.expire()
+                guard !Task.isCancelled, let self else { return }
+                self.openHootInputHistory.expire()
+                self.openHootInsights.expireApps()
             }
         }
         return history

@@ -1,13 +1,13 @@
 import Foundation
 
-/// Where 语音记录's dictations are kept: one JSON file in OPENHOOT_HOME, readable only by this user,
-/// never uploaded or synced (owner 2026-12-02).
+/// Where 语音记录's dictations and Insights' counts are kept: one JSON file each in OPENHOOT_HOME,
+/// readable only by this user, never uploaded or synced (owner 2026-12-02).
 package struct OpenHootInputHistoryFile: Sendable {
     package let url: URL
 
-    package init(home: URL) {
+    package init(home: URL, name: String = "history") {
         url = home.appendingPathComponent("openhoot-input", isDirectory: true)
-            .appendingPathComponent("history.json")
+            .appendingPathComponent("\(name).json")
     }
 
     /// The saved file, or nil before the first dictation.
@@ -31,6 +31,6 @@ package struct OpenHootInputHistoryFile: Sendable {
         try FileManager.default.moveItem(
             at: url,
             to: url.deletingLastPathComponent().appendingPathComponent(
-                "history.unreadable-\(stamp).json"))
+                "\(url.deletingPathExtension().lastPathComponent).unreadable-\(stamp).json"))
     }
 }

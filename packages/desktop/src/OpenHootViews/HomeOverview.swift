@@ -42,9 +42,10 @@ struct HomeOverview: View {
                     setup: setup, gesture: hotkey.openHootTaskGesture.text, act: act,
                     dismiss: state.dismissSetupCompletion
                 )
+                // Everywhere else the large title shows the numbers.
+                HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
+                    .padding(.top, 40).padding(.bottom, 20)
             }
-            HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
-                .padding(.top, shownSetup == nil ? 12 : 40).padding(.bottom, 20)
             HStack(alignment: .top, spacing: tight ? 12 : 16) {
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootInput, tight: tight,
