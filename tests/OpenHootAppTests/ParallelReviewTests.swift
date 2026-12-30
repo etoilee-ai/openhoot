@@ -33,7 +33,7 @@ struct ParallelReviewTests {
         func start(
             parallel: Bool = true, deferred: Bool = false, context: TemporaryDictionary? = nil
         ) -> Review {
-            func session() -> Review.Session {
+            let session: @MainActor @Sendable () -> Review.Session = { [self] in
                 .init(
                     request: { [self] data, text, hints in
                         calls.append(text)
