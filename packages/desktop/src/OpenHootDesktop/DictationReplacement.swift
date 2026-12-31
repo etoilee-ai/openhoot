@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 
 extension DictationEditor {
-    // Exclude just our own web text event from the strip's input dismissal monitor.
+    // Exclude our own edit events from the strip's input dismissal monitor.
     nonisolated static let editEventTag: Int64 = 0x4F48_4544_4954
 
     package static func isReplacement(_ event: NSEvent) -> Bool {
@@ -118,7 +118,11 @@ extension PasteVerification {
                 unchanged(
                     expected, in: field, at: range.location, selection: NSRange(location: edit.originalEnd, length: 0))
             else { return nil }
-            if let method = method(field, edit: edit) {
+            if let draft = inlineDraft {
+                guard draft.text.utf16.elementsEqual(expected.utf16), await currentInline(draft) else { return nil }
+                canReplace = true
+                canUndo = true
+            } else if let method = method(field, edit: edit) {
                 canReplace = true
                 let inverse = DictationEditor.Edit(start: range.location, before: revised, after: expected)
                 canUndo = method == .native || inverse?.canType == true || inverse?.canPaste == true
@@ -167,6 +171,14 @@ extension PasteVerification {
             let edit = DictationEditor.Edit(start: start, before: before, after: after),
             await Self.frontmost(pid), sameEditor()
         else { return .stale }
+        if inlineDraft != nil {
+            // Proofreading and Undo use the same owned range and paste as live dictation.
+            switch await updateInline(from: before, to: after) {
+            case .verified: return .changed
+            case .posted, .uncertain: return .uncertain
+            case .rejected, .deferred: return .stale
+            }
+        }
         guard let method = method(field, edit: edit) else { return .unsupported }
         let caret = NSRange(location: edit.originalEnd, length: 0)
         guard unchanged(before, in: field, at: start, selection: caret), await Self.frontmost(pid),
