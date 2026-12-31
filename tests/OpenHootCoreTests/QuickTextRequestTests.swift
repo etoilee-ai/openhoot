@@ -101,6 +101,10 @@ final class QuickTextRequestTests: XCTestCase {
     func testAdditionalOperationsAreNotInlineSourcesButQuotedImperativesAre() throws {
         for words in [
             "Translate this into French, and post it to Slack.",
+            "Translate this into French, post it to Slack.",
+            "Translate the selection into English, please share the translation with the team.",
+            "Polish this, forward it to Alex.",
+            "把这段翻译成英文，发到群里。",
             "Translate this into French, and forward it.",
             "Polish the selection, and publish it.", "翻译成英文，并发到群里。",
             "Translate to French: Good morning and post it to Slack.",
@@ -116,6 +120,20 @@ final class QuickTextRequestTests: XCTestCase {
             XCTAssertTrue(QuickTextRequest.requiresTextResult(for: words))
             let edit = try XCTUnwrap(QuickTextRequest(request(words)))
             XCTAssertEqual(edit.source, "And post it to Slack.")
+        }
+    }
+
+    func testCoordinatedSourceVerbsDoNotAuthorizeActions() throws {
+        for (words, source) in [
+            ("Translate into French: We write and publish books.", "We write and publish books."),
+            ("Polish: We cook and share meals.", "We cook and share meals."),
+            ("Translate this into French, “Post it to Slack.”", "Post it to Slack."),
+            ("Translate into French: Post it to Slack.", "Post it to Slack."),
+            ("Translate into French, Post offices are busy.", "Post offices are busy."),
+            ("翻译成英文，我们写作并出版书籍。", "我们写作并出版书籍。"),
+        ] {
+            XCTAssertTrue(QuickTextRequest.requiresTextResult(for: words), words)
+            XCTAssertEqual(QuickTextRequest(request(words))?.source, source, words)
         }
     }
 

@@ -954,8 +954,11 @@ final class OpenHootTaskCaptureTests: XCTestCase {
     }
 
     func testTextOnlyInstructionCannotBecomeAgentTasksOnAnUnavailableOrFailedRoute() async throws {
-        let speech = "你能帮我查一下天气吗？然后把这一段翻译成英文。"
-        for failure in ["split", "timeout", "empty", "mixed", "selected"] {
+        for failure in ["split", "timeout", "empty", "mixed", "selected", "descriptive"] {
+            let speech =
+                failure == "descriptive"
+                ? "Translate into French: We write and publish books."
+                : "你能帮我查一下天气吗？然后把这一段翻译成英文。"
             let home = home()
             defer { try? FileManager.default.removeItem(at: home) }
             var requests = 0

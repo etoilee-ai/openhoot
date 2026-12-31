@@ -154,7 +154,7 @@ package enum TextInsertion {
                 let check = PasteVerification()
                 return await DictationPaste.sendTask(
                     text, board: board, field: field,
-                    current: { await check.inspect($0, requireEditable: true, sensitive: false) },
+                    current: { await check.inspect($0, browser: true, sensitive: false) },
                     post: { pid in allowed() ? await DictationSelectionKeys.paste(pid: pid) : false },
                     confirmed: { await check.confirmed(text) })
             },

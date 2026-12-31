@@ -39,7 +39,7 @@ enum DictationPaste {
             let pid = app.processIdentifier
             let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
             let browser = handlesWebLinks(bundle?.object(forInfoDictionaryKey: "CFBundleURLTypes"))
-            let result = await check.inspect(pid, requireEditable: browser, sensitive: sensitive)
+            let result = await check.inspect(pid, browser: browser, sensitive: sensitive)
             // A switch during the lookup needs a fresh decision for the new app.
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
             if result == .editor && IsSecureEventInputEnabled() { return (.privatePaste, nil) }

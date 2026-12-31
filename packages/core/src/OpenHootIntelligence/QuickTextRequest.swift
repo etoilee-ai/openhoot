@@ -148,7 +148,10 @@ package struct QuickTextRequest: Sendable {
         if let first = words.firstIndex(where: separators.contains),
             let edit = command(String(words[..<first]))
         {
-            return (edit, String(words[words.index(after: first)...]).trimmingCharacters(in: .whitespacesAndNewlines))
+            let body = words[words.index(after: first)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            // A colon introduces source text. A comma can also introduce another command.
+            if ",，".contains(words[first]), requestsDelivery(body[...]) { return nil }
+            return (edit, body)
         }
         let phrase = words.replacing(#/[。.!！]$/#, with: "")
         if let last = phrase.lastIndex(where: separators.contains),
@@ -186,12 +189,23 @@ package struct QuickTextRequest: Sendable {
         return text.starts(with: #/(?i)(?:I(?: |['’])|we |我(?:们)?(?:明天|今天|下周|会|要|想|已经))/#) ? text : nil
     }
 
+    /// Require a result or destination so "we write and publish books" stays on the text path.
+    private static func requestsDelivery(_ clause: Substring) -> Bool {
+        if clause.starts(with: #/请?(?:发到|转发到|分享到|发布到|上传到)/#) { return true }
+        guard
+            let verb = clause.prefixMatch(
+                of: #/(?i)(?:please\s+)?(?:post|share|publish|forward|upload|submit)\s+/#)
+        else { return false }
+        return clause[verb.range.upperBound...].starts(
+            with: #/(?i)(?:it|this|that|them|the (?:translation|result|output|text)|to|on|in|with|via)\b/#)
+    }
+
     /// Spoken content alone can contain a second instruction or refer to an earlier task.
     /// Selected content is inert data and never goes through these tests.
     private static func standalone(_ text: String) -> Bool {
         let body = text.lowercased()
         guard !body.isEmpty, !body.starts(with: #/(?:and\b|并|再把|再将|接着|之后)/#),
-            !body.contains(#/\b(?:and|then)\s+(?:please\s+)?(?:post|share|publish|forward|upload|submit)\b/#),
+            !body.ranges(of: #/\band\s+|[,，]\s*/#).contains(where: { requestsDelivery(body[$0.upperBound...]) }),
             !body.starts(with: #/(?:这|那|它|我?刚才|上面|下面|选中|当前|屏幕|之前|前面|the |this\b|that\b|it\b|my |your |selected )/#),
             !body.contains(#/翻译|润色|取消|算了|不用了|停止|然后|顺便|并且|帮我|给我|发给|发送|发消息|提醒|创建|打开|搜索|查询|查一下|保存|删除|复制|粘贴|几个版本/#),
             !body.contains(
