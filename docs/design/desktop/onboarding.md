@@ -33,7 +33,7 @@ The [setup checklist](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.
 
 1. **Speech model** offers only **Download** for a missing model. OpenHoot uses the recommendation for the confirmed dictation language. The same row shows progress during installation, **Use** for a cached model or **Retry** after a failed download. If the saved selection is unavailable or settings cannot be read, **View settings** opens **Dictation** for repair.
 2. **Permissions** offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available.
-3. **AI subscription (optional)** offers **Connect**, **Sign in** or **Retry**. Only first-launch onboarding offers **Set up later**. Closing the sign-in dialog on Home leaves the connection action on the third row.
+3. **AI subscription** offers **Connect**, **Sign in** or **Retry**. The reminder explains that without an AI subscription, proper nouns won’t be checked. Only first-launch onboarding offers **Set up later**. Closing the sign-in dialog on Home leaves the connection action on the third row.
 
 When only the subscription needs attention, the Dictation card still shows how to dictate. Dictation works without a subscription. The Voice Assistant shortcut checks the selected task model and both agent roles. Optional polish and usage sharing never count as missing.
 

@@ -2,7 +2,7 @@ import Foundation
 import OpenHootContracts
 import OpenHootInterface
 
-/// Home lists speech, permissions and an optional subscription for Voice Assistant.
+/// Home keeps the subscription step visible after first-launch setup is deferred.
 package struct HomeSetup: Equatable {
     /// The node beside an item.
     package enum Mark: Equatable {
@@ -148,7 +148,7 @@ package struct HomeSetup: Equatable {
 
     /// Use the same readiness rule as task capture, including a saved agent before its first check.
     private static func agent(_ snapshot: ExecutorsSnapshot?, intent: ExecutorsSnapshot.ID?) -> Item {
-        let title = L10n.text("AI 订阅（可选）", "AI subscription (optional)")
+        let title = L10n.text("AI 订阅", "AI subscription")
         let checking = Item(
             title: title, status: L10n.text("正在检查", "Checking"),
             mark: .busy(nil), action: nil, actionTitle: nil)
@@ -167,10 +167,16 @@ package struct HomeSetup: Equatable {
                 status: L10n.text("在浏览器里登录 \(name)", "Sign in to \(name) in your browser"),
                 mark: .busy(nil), action: .signIn(agent.id), actionTitle: L10n.text("登录", "Sign in"))
         }
+        // One agent may already be connected while a different role still needs attention.
+        let hasSubscription = snapshot.executors.contains(where: AgentSetup.isConnected)
+        let proofreading = L10n.text(
+            "没有 AI 订阅，就无法使用专有名词校对",
+            "Without an AI subscription, proper nouns won’t be checked.")
         if let agent = needed.first(where: { $0.state == .signedOut }) {
             let name = AgentSetup.name(agent.id)
             return Item(
-                title: title, status: L10n.text("\(name) 需要登录", "Sign in to \(name)"),
+                title: title,
+                status: hasSubscription ? L10n.text("\(name) 需要登录", "Sign in to \(name)") : proofreading,
                 mark: .todo, action: .signIn(agent.id), actionTitle: L10n.text("登录", "Sign in"))
         }
         if needed.contains(where: { $0.state == .checking }) { return checking }
@@ -180,7 +186,8 @@ package struct HomeSetup: Equatable {
                 mark: .problem, action: .connect, actionTitle: L10n.text("重试", "Retry"))
         }
         return Item(
-            title: title, status: L10n.text("连接 Claude 或 ChatGPT 即可使用语音助手", "Voice Assistant needs Claude or ChatGPT"),
+            title: title,
+            status: hasSubscription ? L10n.text("请连接所选的 AI 订阅", "Connect the selected subscription") : proofreading,
             mark: .todo, action: .connect, actionTitle: L10n.text("连接", "Connect"))
     }
 }

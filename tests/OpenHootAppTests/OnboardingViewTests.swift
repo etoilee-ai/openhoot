@@ -795,7 +795,8 @@ final class OnboardingViewTests: XCTestCase {
                 hotkey: hotkey, stageHeight: stageHeight, setup: setup, state: state,
                 act: { requests.append($0) }, tight: true
             )
-            .padding(24).frame(width: 730).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, MainTheme.side(in: Self.minimum.width)).padding(.vertical, 24)
+            .frame(width: Self.minimum.width).fixedSize(horizontal: false, vertical: true)
             .background(MainTheme.panel).environment(\.colorScheme, .light)
             .environment(\.accessibilityEnabled, true)
         }

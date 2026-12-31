@@ -85,12 +85,40 @@ struct HomeSetupTests {
         let window = MainWindowState(defaults: defaults)
         for status in [ExecutorsSnapshot.Executor.State.missing, .signedOut, .failed, .offline, .signingIn] {
             let home = setup(state: status)
+            #expect(home.subscription.title == L10n.text("AI 订阅", "AI subscription"))
             #expect(home.requiredRemaining == 0 && !home.complete)
             #expect(!home.inputUnset && home.taskUnset)
             #expect(home.subscription.action != nil)
             #expect(HomeOverview.showsCard(home, state: window))
         }
         #expect(!HomeOverview.showsCard(setup(), state: window))
+    }
+
+    @Test(arguments: ExecutorsSnapshot.ID.allCases)
+    func subscriptionReminderIsTheSameForEveryProvider(_ id: ExecutorsSnapshot.ID) {
+        for status in [ExecutorsSnapshot.Executor.State.missing, .signedOut] {
+            let home = HomeSetup(
+                model: .ready, taskModelReady: true, missing: [],
+                snapshot: .init(preferred: id, executors: [.init(id: id, state: status)]), intent: id)
+            #expect(home.subscription.title == L10n.text("AI 订阅", "AI subscription"))
+            #expect(
+                home.subscription.status
+                    == L10n.text(
+                        "没有 AI 订阅，就无法使用专有名词校对",
+                        "Without an AI subscription, proper nouns won’t be checked."))
+        }
+    }
+
+    @Test func oneMissingRoleDoesNotImplyNoSubscription() {
+        let home = HomeSetup(
+            model: .ready, taskModelReady: true, missing: [],
+            snapshot: .init(
+                preferred: .codex,
+                executors: [.init(id: .codex, state: .ready), .init(id: .claude, state: .missing)]),
+            intent: .claude)
+        #expect(home.subscription.status == L10n.text("请连接所选的 AI 订阅", "Connect the selected subscription"))
+        #expect(home.subscription.action == .connect)
+        #expect(!home.inputUnset && home.taskUnset)
     }
 
     @Test func signingInKeepsTheSubscriptionActionOnHome() {

@@ -16,11 +16,15 @@ package enum AgentSetup {
         case checking, needsSetup, ready
     }
 
+    static func isConnected(_ agent: ExecutorsSnapshot.Executor) -> Bool {
+        agent.state == .ready || (agent.state == .unchecked && agent.saved)
+    }
+
     package static func ready(_ snapshot: ExecutorsSnapshot, intent: ExecutorsSnapshot.ID?) -> Bool {
         guard let intent else { return false }
         return [intent, snapshot.preferred].allSatisfy { id in
             guard let agent = snapshot.executors.first(where: { $0.id == id }) else { return false }
-            return agent.state == .ready || (agent.state == .unchecked && agent.saved)
+            return isConnected(agent)
         }
     }
 }
