@@ -45,6 +45,8 @@ final class MeetingDetectionTests: XCTestCase {
             ("com.tinyspeck.slackmacgap.helper", "com.tinyspeck.slackmacgap"),
             ("com.electron.lark.helper.Renderer", "com.electron.lark"),
             ("com.larksuite.larkApp", "com.larksuite.larkApp"),
+            ("com.tencent.xinWeChat", "com.tencent.xinWeChat"),
+            ("com.tencent.xinwechat.helper", "com.tencent.xinWeChat"),
             ("com.google.Chrome.audio", "com.google.Chrome"),
             ("com.google.Chrome.helper", "com.google.Chrome"),
             ("com.microsoft.edgemac.helper", "com.microsoft.edgemac"),
@@ -57,6 +59,7 @@ final class MeetingDetectionTests: XCTestCase {
         }
         for id in [
             "ai.adastralab.openhoot", "ai.adastralab.openhoot.dev.helper", "OpenHootCore",
+            "com.tencent.xinWeChatFake",
             "com.apple.QuickTimePlayerX", "com.obsproject.obs-studio", "com.google.ChromeFake", "com.apple.VoiceMemos",
         ] {
             XCTAssertNil(CallDetector.owner(input: true, bundle: id))
