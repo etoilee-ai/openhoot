@@ -274,6 +274,20 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertTrue(run.requests.isEmpty)
     }
 
+    // Exercise the actual popover content without presenting a system window.
+    private func rowMenuWindow(_ menu: MeetingRowMenu) async throws -> NSWindow {
+        let host = NSHostingView(rootView: menu.environment(\.accessibilityEnabled, true))
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        try await waitForLayout(in: host, timeout: .milliseconds(250)) {
+            accessibilityNode("meeting-delete", in: host) != nil
+        }
+        return window
+    }
+
     func testRowMenuCancelThenDeleteDoesNotOpenEditor() async throws {
         let run = try samples()
         let windows = run.windows
@@ -281,25 +295,15 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(run.hit(615, 226)?.accessibilityIdentifier?(), "meeting-row-\(note.id)")
         XCTAssertEqual(run.hit(715, 226)?.accessibilityIdentifier?(), "meeting-folder-chip-\(note.id)")
         XCTAssertEqual(run.hit(778, 226)?.accessibilityIdentifier?(), "meeting-actions-\(note.id)")
-        // Exercise the actual popover content without presenting a system window.
         var dismissed = false
-        let menu = MeetingRowMenu(windows: windows, note: note) { dismissed = true }
-            .environment(\.accessibilityEnabled, true)
-        let host = NSHostingView(rootView: menu)
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: host.fittingSize),
-            styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let window = try await rowMenuWindow(MeetingRowMenu(windows: windows, note: note) { dismissed = true })
         defer { window.close() }
-        try await waitForLayout(in: host, timeout: .milliseconds(250)) {
-            accessibilityNode("meeting-delete", in: host) != nil
-        }
-        XCTAssertNotNil(accessibilityNode("meeting-row-link", in: host))
+        let host = try XCTUnwrap(window.contentView)
+        XCTAssertNil(accessibilityNode("meeting-row-link", in: host))
+        XCTAssertNotNil(accessibilityNode("meeting-row-copy-transcript", in: host))
+        XCTAssertNil(accessibilityNode("meeting-row-copy-summary", in: host))
         XCTAssertNotNil(accessibilityNode("meeting-row-share", in: host))
-        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
-            try renderPreview("row-menu", in: host)
-        }
+        try preview("row-menu", host)
         windows.confirmDeletion = { _ in false }
         try run.press("meeting-delete", in: window)
         XCTAssertTrue(dismissed)
@@ -309,6 +313,75 @@ final class MeetingWindowTests: XCTestCase {
         XCTAssertEqual(windows.history.count, 1)
         XCTAssertNil(windows.inline)
         XCTAssertNil(windows.noteWindow)
+    }
+
+    func testRowMenuCopiesCurrentTranscriptAndSummarySeparately() async throws {
+        let home = try meetingHome()
+        let row = MeetingNote()
+        var note = row
+        note.title = "Garden plans"
+        note.thoughts = "Check the forecast."
+        note.turns = [
+            .init(source: .microphone, startMS: 0, endMS: 500, text: "When?"),
+            .init(source: .system, startMS: 600, endMS: 900, text: "Friday."),
+        ]
+        try MeetingFiles(home: home).save(note)
+        let run = MeetingFixture(home: home)
+        run.windows.review(row)
+        let editor = try XCTUnwrap(run.windows.editor)
+        editor.summary = "Meet on Friday.\nBring seeds."
+        var copied: [String] = []
+        let menu = MeetingRowMenu(
+            windows: run.windows, note: row,
+            copy: { text in
+                copied.append(text)
+                return true
+            }, dismiss: {})
+        let window = try await rowMenuWindow(menu)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        let transcript = "meeting-row-copy-transcript"
+        let summary = "meeting-row-copy-summary"
+        func label(_ id: String) -> String? { accessibilityNode(id, in: host)?.accessibilityLabel?() }
+        XCTAssertEqual(label(transcript), L10n.text("复制转写", "Copy Transcript"))
+        XCTAssertEqual(label(summary), L10n.text("复制摘要", "Copy Summary"))
+        try preview("row-menu-summary", host)
+
+        let dialogue = "\(L10n.text("你", "You")): When?\n\n\(L10n.text("对方", "Them")): Friday."
+        try run.press(transcript, in: window)
+        XCTAssertEqual(copied, [dialogue])
+        try await waitForLayout(in: host, timeout: .milliseconds(250)) {
+            label(transcript) == L10n.text("已复制转写", "Transcript copied")
+        }
+        try preview("row-menu-transcript-copied", host)
+        editor.summary = "Meet on Saturday.\nBring seeds.\n"
+        try run.press(summary, in: window)
+        XCTAssertEqual(copied, [dialogue, editor.summary])
+        try await waitForLayout(in: host, timeout: .milliseconds(250)) {
+            label(summary) == L10n.text("已复制摘要", "Summary copied")
+        }
+        XCTAssertEqual(label(transcript), L10n.text("复制转写", "Copy Transcript"))
+        try preview("row-menu-summary-copied", host)
+        editor.summary = "  \n"
+        try await waitForLayout(in: host, timeout: .milliseconds(250)) {
+            accessibilityNode(summary, in: host) == nil
+        }
+    }
+
+    func testRowMenuDisablesMissingTranscriptAndOmitsBlankSummary() async throws {
+        let home = try meetingHome()
+        var row = MeetingNote()
+        row.summary = "Old summary"
+        var note = row
+        note.summary = " \n\t"
+        try MeetingFiles(home: home).save(note)
+        let run = MeetingFixture(home: home)
+        let window = try await rowMenuWindow(MeetingRowMenu(windows: run.windows, note: row) {})
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        XCTAssertEqual(accessibilityNode("meeting-row-copy-transcript", in: host)?.isAccessibilityEnabled?(), false)
+        XCTAssertNil(accessibilityNode("meeting-row-copy-summary", in: host))
+        try preview("row-menu-empty", host)
     }
 
     func testActiveSearchLimitsArrowsAndSurvivesBack() async throws {
@@ -433,13 +506,15 @@ final class MeetingWindowTests: XCTestCase {
 
     func testOnlySavedNotesOfferLocalLinksAndFiling() async throws {
         let run = try MeetingFixture(home: meetingHome())
-        run.acknowledge = false
         run.windows.start()
         let editor = try XCTUnwrap(run.windows.editor)
         let host = try XCTUnwrap(run.windows.noteWindow?.contentView)
-        editor.stop()
-        run.end()
+        editor.disconnected()
         XCTAssertEqual(editor.phase, .ended)
+        XCTAssertNotNil(editor.problem)
+        XCTAssertTrue(run.windows.editor === editor)
+        XCTAssertFalse(editor.hasSavedCopy)
+        XCTAssertTrue(MeetingFixture(home: run.home).windows.history.isEmpty)
         XCTAssertTrue(run.windows.history.isEmpty)
         host.layoutSubtreeIfNeeded()
         XCTAssertNil(accessibilityNode("meeting-copy-link", in: host))
@@ -450,6 +525,8 @@ final class MeetingWindowTests: XCTestCase {
             accessibilityNode("meeting-copy-link", in: host) != nil
         }
         XCTAssertNotNil(accessibilityNode("meeting-folder-chip-\(editor.note.id)", in: host))
+        XCTAssertNoThrow(try run.windows.folders.create("Recovered", assigning: editor.noteID))
+        XCTAssertEqual(MeetingFixture(home: run.home).windows.history, [editor.note])
         XCTAssertTrue(run.requests.isEmpty)
     }
 
@@ -1230,6 +1307,137 @@ final class MeetingWindowTests: XCTestCase {
         }
     }
 
+    func testEmptyStopWaitsForDrainThenClosesOnlyTheNewNote() throws {
+        let home = try meetingHome()
+        let files = MeetingFiles(home: home)
+        let old = MeetingNote()
+        try files.save(old)
+        let run = MeetingFixture(home: home)
+        run.agent.id = .codex
+        run.startDate = Date().addingTimeInterval(-65)
+        try run.press("meeting-start", in: run.main)
+        let window = try XCTUnwrap(run.windows.noteWindow)
+        let session = try XCTUnwrap(run.windows.session)
+        let folder = try run.windows.folders.create("Garden", assigning: session.noteID)
+        var hidden = false
+        run.windows.hideNote = { hidden = $0 === window }
+        try run.press("meeting-stop", in: window)
+        XCTAssertEqual(session.phase, .stopping)
+        XCTAssertTrue(run.windows.session === session)
+        XCTAssertFalse(hidden)
+        run.end()
+        XCTAssertTrue(hidden)
+        XCTAssertNil(run.windows.session)
+        XCTAssertNil(window.contentView)
+        XCTAssertNil(run.windows.pill)
+        XCTAssertFalse(session.hasSavedCopy)
+        XCTAssertTrue(run.requests.isEmpty)
+        XCTAssertEqual(run.windows.history, [old])
+        XCTAssertEqual(run.windows.folders.items.first?.id, folder)
+        XCTAssertEqual(run.windows.folders.items.first?.noteIDs, [])
+        // A final binding write from the dismissed view must not recreate the note.
+        session.title = ""
+        XCTAssertTrue(session.flush())
+        XCTAssertEqual(try files.load(MeetingNote.self).notes, [old])
+        let path = home.appending(path: "meeting-notes/\(session.noteID).json")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+        XCTAssertEqual(MeetingFixture(home: home).windows.history, [old])
+
+        try run.press("meeting-start", in: run.main)
+        XCTAssertEqual(run.starts, 2)
+        let second = try XCTUnwrap(run.windows.session)
+        XCTAssertNotEqual(second.noteID, session.noteID)
+        second.stop()
+        run.hear("Last words", final: true)
+        run.end()
+        let restored = MeetingFixture(home: home)
+        XCTAssertEqual(restored.windows.history.first { $0.id == second.noteID }?.turns.first?.text, "Last words")
+    }
+
+    func testEmptyStopBeforeAcknowledgementClosesTheEditor() throws {
+        let run = try MeetingFixture(home: meetingHome())
+        run.acknowledge = false
+        run.windows.start()
+        let editor = try XCTUnwrap(run.windows.editor)
+        editor.stop()
+        run.end()
+        XCTAssertNil(run.windows.editor)
+        XCTAssertTrue(run.windows.canStartNewMeeting)
+        XCTAssertTrue(MeetingFixture(home: run.home).windows.history.isEmpty)
+    }
+
+    func testEmptyBackgroundStopKeepsTheVisibleEditorAndDropsBlankTurns() throws {
+        let run = try samples()
+        let original = run.windows.history
+        run.agent.id = .codex
+        run.windows.start()
+        let live = try XCTUnwrap(run.windows.session)
+        live.title = "  "
+        live.thoughts = "\t\n"
+        run.hear("  \n　", final: true)
+        run.hear("Provisional", final: false)
+        run.windows.review(try XCTUnwrap(original.first))
+        let visible = try XCTUnwrap(run.windows.editor)
+        try run.press("meeting-pill-stop", in: XCTUnwrap(run.windows.pill))
+        run.end()
+        XCTAssertTrue(run.windows.editor === visible)
+        XCTAssertTrue(run.windows.session === visible)
+        XCTAssertNil(run.windows.pill)
+        XCTAssertTrue(run.windows.canStartNewMeeting)
+        XCTAssertTrue(run.requests.isEmpty)
+        XCTAssertEqual(run.windows.history, original)
+        XCTAssertEqual(MeetingFixture(home: run.home).windows.history, original)
+    }
+
+    func testNoFinalSpeechStillKeepsTitleThoughtsOrInterruptedDraft() throws {
+        enum Content { case title, thoughts, draft }
+        for content in [Content.title, .thoughts, .draft] {
+            let run = try MeetingFixture(home: meetingHome())
+            run.windows.start()
+            let editor = try XCTUnwrap(run.windows.session)
+            switch content {
+            case .title: editor.title = "✍️"
+            case .thoughts: editor.thoughts = "Keep the notes."
+            case .draft: run.hear("In progress", final: false)
+            }
+            editor.stop()
+            if content == .draft {
+                editor.disconnected()
+                XCTAssertTrue(editor.note.interrupted)
+                XCTAssertEqual(editor.note.turns.first?.text, "In progress")
+            } else {
+                run.end()
+            }
+            XCTAssertTrue(run.windows.editor === editor)
+            let restored = MeetingFixture(home: run.home)
+            XCTAssertEqual(restored.windows.history, [editor.note])
+            XCTAssertTrue(restored.windows.openInline(editor.note))
+            XCTAssertEqual(restored.windows.inline?.note, editor.note)
+            XCTAssertEqual(restored.starts, 0)
+        }
+    }
+
+    func testEmptyStopCannotRemoveAnotherWritersChangesAndCanRetry() throws {
+        let run = try MeetingFixture(home: meetingHome())
+        let files = MeetingFiles(home: run.home)
+        run.windows.start()
+        let editor = try XCTUnwrap(run.windows.session)
+        let checkpoint = try files.load(MeetingNote.self, id: editor.noteID)
+        var changed = checkpoint
+        changed.thoughts = "Another window"
+        try files.save(changed, replacing: checkpoint)
+        editor.stop()
+        run.end()
+        XCTAssertNotNil(editor.problem)
+        XCTAssertTrue(run.windows.editor === editor)
+        XCTAssertEqual(try files.load(MeetingNote.self).notes, [changed])
+        XCTAssertEqual(run.windows.prepareToQuit { _ in XCTFail() }, .terminateCancel)
+        try files.save(checkpoint, replacing: changed)
+        XCTAssertEqual(run.windows.prepareToQuit { _ in XCTFail() }, .terminateNow)
+        XCTAssertTrue(try files.load(MeetingNote.self).notes.isEmpty)
+        XCTAssertTrue(run.windows.history.isEmpty)
+    }
+
     func testAppQuitWaitsForFinalTurnAndCannotDrainTwice() throws {
         let run = try MeetingFixture(home: meetingHome())
         try run.press("meeting-start", in: run.main)
@@ -1281,7 +1489,8 @@ final class MeetingWindowTests: XCTestCase {
         run.windows.start()
         XCTAssertEqual(run.windows.prepareToQuit { _ in XCTFail("Unexpected deferred reply") }, .terminateNow)
         XCTAssertEqual(run.sent, ["start", "audio", "tail", "stop"])
-        XCTAssertEqual(run.windows.history.first?.interrupted, false)
+        XCTAssertTrue(run.windows.history.isEmpty)
+        XCTAssertTrue(MeetingFixture(home: run.home).windows.history.isEmpty)
     }
 
     func testQuitRetriesBothEditorAndBackgroundNoteAfterDrain() throws {

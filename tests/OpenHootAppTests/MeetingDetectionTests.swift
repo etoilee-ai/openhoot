@@ -314,13 +314,43 @@ final class MeetingReminderTests: XCTestCase {
         XCTAssertTrue(run.sent.isEmpty)
     }
 
+    func testReminderMovesOnlyForAnOverlappingDictationBarInEitherOrder() throws {
+        let run = try MeetingFixture(home: meetingHome())
+        let reminder = MeetingReminderController(
+            windows: run.windows, available: { true }, settings: { XCTFail() }, present: { _ in })
+        let now = ProcessInfo.processInfo.systemUptime
+        reminder.sample(["browser"], at: now - 2)
+        reminder.sample(["browser"], at: now)
+        let panel = try XCTUnwrap(reminder.panel)
+        let area = try XCTUnwrap(panel.screen?.visibleFrame)
+        let bar = CGRect(x: area.midX - 46, y: area.minY + 18, width: 92, height: 36)
+        XCTAssertEqual(panel.frame.minY, area.minY + 18)
+        reminder.dictationBarFrame = bar
+        XCTAssertEqual(panel.frame.minY, bar.maxY + 6)
+        reminder.dictationBarFrame = nil
+        XCTAssertEqual(panel.frame.minY, area.minY + 18)
+        reminder.dictationBarFrame = bar.offsetBy(dx: area.width, dy: 0)
+        XCTAssertEqual(panel.frame.minY, area.minY + 18)
+        XCTAssertTrue(reminder.panel === panel)
+        reminder.disable()
+
+        reminder.dictationBarFrame = bar
+        reminder.sample(["browser"], at: now + 1)
+        reminder.sample(["browser"], at: now + 3)
+        let next = try XCTUnwrap(reminder.panel)
+        XCTAssertEqual(next.frame.minY, bar.maxY + 6)
+        reminder.dictationBarFrame = nil
+        XCTAssertEqual(next.frame.minY, area.minY + 18)
+        XCTAssertTrue(run.sent.isEmpty)
+    }
+
     func testOffscreenCardAtDoubleResolution() throws {
         _ = NSApplication.shared
         let area = CGRect(x: -500, y: 30, width: 500, height: 800)
         let frame = MeetingReminderPanel.placement(in: area)
         XCTAssertEqual(frame.midX, area.midX)
         XCTAssertEqual(frame.size, CGSize(width: 432, height: 96))
-        XCTAssertGreaterThan(frame.minY, area.minY + DictationBarController.margin + DictationBarController.size.height)
+        XCTAssertEqual(frame.minY - area.minY, 18)
         var state = MeetingReminder()
         state.sample(["browser"], at: 0)
         state.sample(["browser"], at: 2)
@@ -336,6 +366,8 @@ final class MeetingReminderTests: XCTestCase {
             let agent: ExecutorsSnapshot.ID? = name == "meeting-detected-en" ? nil : .claude
             let rect = MeetingReminderPanel.placement(in: bounds, sharing: agent != nil)
             XCTAssertTrue(bounds.contains(rect))
+            XCTAssertEqual(rect.midX, bounds.midX)
+            XCTAssertEqual(rect.minY - bounds.minY, 18)
             let card = MeetingReminderCard(
                 offer: offer, icon: nil, language: language, agent: agent,
                 action: { _ in XCTFail() }, focusChanged: { _ in }

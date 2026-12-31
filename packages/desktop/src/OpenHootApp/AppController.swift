@@ -291,6 +291,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             actions: connectorActions)
         panel.menu = { [weak self] in self?.hiddenMenu() ?? NSMenu() }
         dictationBar = DictationBarController(model: dictation, meter: meter)
+        dictationBar?.onFrameChange = { [weak self] in self?.reminders.dictationBarFrame = $0 }
         followCapsule()
 
         // `OPENHOOT_CORE_PORT` only attaches. `OPENHOOT_PORT` is the core's own setting, which a core started

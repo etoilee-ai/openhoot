@@ -91,7 +91,9 @@ Under **Past notes**, hover over a saved note to preview it. Click the row to ed
 
 The arrows move through all saved notes, newest first, even when you opened the note from a folder. When you search for notes, the arrows stay within the results. Choose **Open note in window** to move the editor to its own window. **Back to Meetings** returns to your list.
 
-**Share** opens the macOS share menu with the note text, including the transcript. To copy the text instead, choose **… → Copy entire note**. The link button copies a local link that opens the saved note in the same OpenHoot build channel on this Mac. The link contains only a note ID. Copying it uploads nothing and gives other people no access to the note.
+On a saved note’s row, choose **… → Copy Transcript** to copy just the dialogue with speaker labels. If the note has a summary, choose **… → Copy Summary** to copy just the summary.
+
+**Share** opens the macOS share menu with the note text, including the transcript. In the editor, choose **… → Copy entire note** to copy that text. The editor’s link button copies a local link that opens the saved note in the same OpenHoot build channel on this Mac. The link contains only a note ID. Copying it uploads nothing and gives other people no access to the note.
 
 ### Organize or delete notes
 

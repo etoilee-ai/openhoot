@@ -396,24 +396,55 @@ private struct MeetingRow: View {
 struct MeetingRowMenu: View {
     let windows: MeetingWindows
     let note: MeetingNote
+    var copy: @MainActor (String) -> Bool = CopyFeedback.copy
     let dismiss: () -> Void
     @Environment(\.colorScheme) private var scheme
-    @State private var copied = false
+    @State private var copiedTranscript = false
+    @State private var copiedSummary = false
+
+    // The popover can outlive a row update or an edit in the detached note.
+    private var latest: MeetingNote {
+        windows.current(windows.history.first { $0.id == note.id } ?? note)
+    }
+
+    private func copyableSummary(in note: MeetingNote) -> String? {
+        guard let text = note.summary, text.contains(where: { !$0.isWhitespace }) else { return nil }
+        return text
+    }
 
     var body: some View {
         let colors = MeetingNoteColors(scheme: scheme)
-        let current = windows.current(note)
+        let current = latest
+        let hasTranscript = !current.turns.isEmpty
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                copied = CopyFeedback.copy(MeetingLink.url(for: note.id).absoluteString)
+                let transcript = latest.transcript
+                guard !transcript.isEmpty else { return }
+                copiedSummary = false
+                copiedTranscript = copy(transcript)
             } label: {
                 item(
-                    copied ? CopyFeedback.confirmation : L10n.text("复制本机链接", "Copy local link"),
-                    icon: copied ? "checkmark" : "link")
+                    copiedTranscript ? L10n.text("已复制转写", "Transcript copied") : L10n.text("复制转写", "Copy Transcript"),
+                    icon: copiedTranscript ? "checkmark" : "text.bubble")
             }
-            .copyConfirmation($copied)
-            .help(L10n.text("仅可在这台 Mac 上打开", "Opens on this Mac only"))
-            .accessibilityIdentifier("meeting-row-link")
+            .copyConfirmation($copiedTranscript)
+            .disabled(!hasTranscript).opacity(hasTranscript ? 1 : 0.4)
+            .help(L10n.text("复制带说话人标签的转写", "Copy the transcript with speaker labels"))
+            .accessibilityIdentifier("meeting-row-copy-transcript")
+            if copyableSummary(in: current) != nil {
+                Button {
+                    guard let summary = copyableSummary(in: latest) else { return }
+                    copiedTranscript = false
+                    copiedSummary = copy(summary)
+                } label: {
+                    item(
+                        copiedSummary ? L10n.text("已复制摘要", "Summary copied") : L10n.text("复制摘要", "Copy Summary"),
+                        icon: copiedSummary ? "checkmark" : "doc.text")
+                }
+                .copyConfirmation($copiedSummary)
+                .help(L10n.text("仅复制摘要", "Copy only the summary"))
+                .accessibilityIdentifier("meeting-row-copy-summary")
+            }
             ShareLink(item: MeetingExport(note: current), preview: SharePreview(Text(current.displayTitle))) {
                 item(L10n.text("分享", "Share"), icon: "square.and.arrow.up")
             }
@@ -428,7 +459,7 @@ struct MeetingRowMenu: View {
         }
         .buttonStyle(MeetingHoverStyle(fill: colors.soft))
         .font(.system(size: 14)).foregroundStyle(colors.ink)
-        .padding(6).frame(width: 175).background(colors.paper)
+        .padding(6).frame(width: 192).background(colors.paper)
     }
 
     private func item(_ name: String, icon: String) -> some View {
