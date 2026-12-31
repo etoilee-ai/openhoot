@@ -178,18 +178,20 @@ struct AstraWordReviewExchange {
         """
 
     static let personalNamePolicy = """
-        个人词典只收用户自己的专名，包括具体人名、昵称、团队、项目、产品和其中有名字的功能、模型或工具。\
-        结合本次口述和可用的上下文判断。只要是用户的专名且口述确实提到，即使名字很短、看起来眼熟或已经写对，也要收录。\
-        仅作为外部资料或工具提到的知名品牌、公众人物、平台、通用技术和缩写不收。普通描述、敏感信息和仅在屏幕上出现的词不收。\
-        纠正过拼写本身不是收录理由。只取名字本身，保留大小写、重复字母和空格。
-        示例只说明判断方法，不提供候选词。\
-        “小禾给我们的 Paper Kite 加了个叫 Mio 的助手，已经提了 PR。”收小禾、Paper Kite、Mio，不收 PR。\
-        “用 Docker 跑 CI，比较 Perplexity 和 Claude Sonnet。”没有个人专名，不收录。
+        逐个判断口述中提到的专名。排除广为人知的外部品牌、平台、公众人物、通用技术和缩写。普通描述、敏感信息、仅在屏幕上出现的词不收。\
+        其余与本次工作或交流有关的具体人名、昵称、署名、组织、项目、产品及内部模型或工具名都收录。\
+        当前项目、仓库或文档所属的组织或团队名是工作专名，单独提到也要收录。例如“文件还在云杉组的空间里。”收云杉组。\
+        口述和上下文拼写相符的独特专名，即使只是并列试说、已经写对或没有说“我的”，也要收录。无需证明归属。\
+        纠正过拼写本身不是收录理由。只取名字，保留大小写、重复字母和空格。
+        示例只说明判断方法，不提供候选词。“小禾和林舟为 Paper Kite 加了叫 Mio 的助手。”四个名字都收。\
+        “用 Photoshop 导出 PNG。”没有个人专名，不收录。
         """
 
     private static let dictionaryPolicy = """
-        candidates 用于校对。privateNames 只从 candidates 中逐字选出应收录的名字。没有时返回空数组。
+        收录和改字分开判断。不收录也不影响校对候选和回听。逐项检查 candidates，把应收录的名字全部原样复制到 privateNames，不受是否修改或回听影响。
         \(personalNamePolicy)
+        例如试说两个项目名和一个知名平台，两个字段应为 "candidates":["松塔","Blue Orchard","YouTube"],\
+        "privateNames":["松塔","Blue Orchard"]。没有应收的名字时 privateNames 才为空数组。
         """
 
     private static let proofreadingInstructions = """
@@ -226,7 +228,7 @@ struct AstraWordReviewExchange {
         开。去重，最多20项，不含敏感信息。
 
         \(dictionaryPolicy)
-        只输出 JSON。示例 {"candidates":["候选原文"],"privateNames":[],"review":1}。没有候选时 candidates 为空数组。\
+        只输出 JSON。没有候选时 candidates 和 privateNames 都为空数组。\
         需要回听时 review 为 1，其余为 0。
         """
 
@@ -271,7 +273,7 @@ struct AstraWordReviewExchange {
         只判断 HINTS 和 CORRECTIONS 中出现在 TEXT 里的名字。
         \(personalNamePolicy)
         只输出 JSON 对象 {"contact":[],"project":[],"internal":[]}。contact 放人名和昵称，project 放项目和产品名，\
-        internal 放团队、功能、模型、工具和代号。逐字复制 TEXT 中的完整专名，去掉 @ 和称谓，无符合项时对应数组为空。
+        internal 放组织、团队、功能、模型、工具和代号。逐字复制 TEXT 中的完整专名，去掉 @ 和称谓，无符合项时对应数组为空。
         """
 
     let send: (Frame) throws -> Void
