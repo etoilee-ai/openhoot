@@ -58,7 +58,7 @@ final class SpeakingDisplayTests: XCTestCase {
         XCTAssertNil(defaults.string(forKey: key))
         try renderPreview("speaking-" + language.rawValue + "-default", in: host)
         typealias Display = AppPreferences.SpeakingDisplay
-        XCTAssertEqual(Display.cursor.title, language == .chinese ? "光标处输入文字" : "Type at the caret")
+        XCTAssertEqual(Display.cursor.title, language == .chinese ? "光标下方显示文字" : "Text below the cursor")
         for option in [Display.bottom, .cursor, .voice] {
             let button = try XCTUnwrap(accessibilityNode("speaking." + option.rawValue, in: host))
             XCTAssertEqual(button.accessibilityLabel?() ?? button.accessibilityTitle?(), option.title)

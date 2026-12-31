@@ -64,9 +64,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     var privateDictationID: String?
     /// A double press keeps the first press's destination when dictation becomes a spoken task.
     var captureOrigin: CaptureOrigin?
-    var inlineDictation: InlineDictation?
-    let inlineCleanup = InlineDictation.Cleanup()
-    private var waitingForDraftCleanup = false
+    let caretDraft = CaretDraftController()
     var localVocabularyTarget: (id: String, origin: CaptureOrigin)?
     /// A spoken task can observe Escape in other apps with Accessibility permission.
     var escapeMonitor: Any?
@@ -395,9 +393,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(willSleep(_:)), name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(prepareInlineEditor(_:)), name: NSWorkspace.didActivateApplicationNotification,
+            self, selector: #selector(prepareCaretPreview(_:)), name: NSWorkspace.didActivateApplicationNotification,
             object: nil)
-        prepareInlineEditor(nil)
+        prepareCaretPreview(nil)
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -445,8 +443,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func prepareInlineEditor(_ notification: Notification?) {
-        if AppPreferences.inlineDictationEnabled { InlineDictation.prepareFrontmostEditor() }
+    @objc private func prepareCaretPreview(_ notification: Notification?) {
+        caretDraft.focusChanged()
+        if AppPreferences.caretPreviewEnabled { DictationCaret.prepareFrontmostEditor() }
     }
 
     @objc private func willSleep(_ notification: Notification) {
@@ -577,7 +576,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         model.captureShortcut = hotkey.problem(for: .openHootTask) == nil ? hotkey.openHootTaskGesture : nil
     }
 
-    /// AppKit can enter a nested run loop to wait for the main actor to finish a draft.
+    /// AppKit can enter a nested run loop while the main actor finishes saving a meeting.
     /// Let the dispatch handler return before beginning termination.
     nonisolated static func requestQuit() {
         RunLoop.main.perform {
@@ -597,31 +596,16 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !waitingForDraftCleanup else { return .terminateLater }
-        let result = meetings.prepareToQuit { [self] saved in
-            guard saved else { return sender.reply(toApplicationShouldTerminate: false) }
-            if finishQuit(sender) == .terminateNow { sender.reply(toApplicationShouldTerminate: true) }
+        let result = meetings.prepareToQuit { saved in
+            if saved { AppRelaunch.handleSettingsQuit() }
+            sender.reply(toApplicationShouldTerminate: saved)
         }
-        return result == .terminateNow ? finishQuit(sender) : result
-    }
-
-    /// Only discard a live draft after meeting saves can no longer cancel the quit.
-    private func finishQuit(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if inlineDictation != nil { cancelDictation() }
-        guard let pending = inlineCleanup.pending else {
-            AppRelaunch.handleSettingsQuit()
-            return .terminateNow
-        }
-        waitingForDraftCleanup = true
-        Task {
-            await pending.value
-            AppRelaunch.handleSettingsQuit()
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
+        if result == .terminateNow { AppRelaunch.handleSettingsQuit() }
+        return result
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        caretDraft.end()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         callDetection?.cancel()
         reminders.sleep()

@@ -166,10 +166,9 @@ package enum TextInsertion {
     /// storage and reporting, never which application receives the paste shortcut.
     package static func insert(
         _ text: String, sensitive: Bool, review: Bool, ownDraftPID: pid_t? = nil,
-        inline: InlineDictation? = nil, stillCurrent: (@MainActor () async -> Bool)? = nil
+        stillCurrent: (@MainActor () async -> Bool)? = nil
     ) async -> (outcome: Outcome, editor: DictationEditor?, bundleID: String?) {
         let board = NSPasteboard.general
-        if let result = await inline?.finish(text, review: review, board: board) { return result }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
             if let stillCurrent, !(await stillCurrent()) {
                 return (copy(text, to: board, concealed: true), nil, nil)

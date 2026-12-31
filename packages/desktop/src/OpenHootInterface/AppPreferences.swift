@@ -18,7 +18,7 @@ package enum AppPreferences {
 
         /// Only the all-fields switch opted into drafts in unverified and password fields.
         package init(choice: String?, liveText: Bool) {
-            // The old "cursor" preview never authorized typing into another app.
+            // Keep the retired mouse pointer option on the waveform default.
             if let choice {
                 self = Self(rawValue: choice) ?? .voice
             } else {
@@ -27,7 +27,7 @@ package enum AppPreferences {
         }
     }
 
-    package static var inlineDictationEnabled: Bool {
+    package static var caretPreviewEnabled: Bool {
         UserDefaults.standard.string(forKey: speakingDisplayKey) == SpeakingDisplay.cursor.rawValue
     }
 

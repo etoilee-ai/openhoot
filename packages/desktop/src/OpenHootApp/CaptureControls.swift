@@ -360,10 +360,10 @@ extension AppController {
                     sensitive: privacy == .sensitive, systemAudio: systemAudio, supported: supported)
                 // Resolve both choices once. A later sign-in cannot opt a capture into sharing.
                 let microphoneInput = !sensitive && !systemAudio && microphone.isPhysicalMicrophone
-                if microphoneInput, AppPreferences.inlineDictationEnabled,
+                if microphoneInput, !self.dictation.practice, AppPreferences.caretPreviewEnabled,
                     speechModels.dictation.liveTextSpeed != .finalOnly
                 {
-                    inlineDictation = InlineDictation(origin: origin)
+                    caretDraft.begin(at: DictationCaret(origin: origin).rect)
                 }
                 let localRiskOnly = eligible && privacy == .unknown && origin.pid != nil
                 let useAstra = eligible && !sensitive
@@ -479,8 +479,8 @@ extension AppController {
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
         hotkey.captureEnded()
-        if discard { discardInlineDictation() }
         if discard || !tellCore {
+            caretDraft.end()
             dictationArchive.cancel()
             cancelAstraReview()
         }
@@ -494,7 +494,7 @@ extension AppController {
             return
         }
         if dictating, capturing {
-            inlineDictation?.stopUpdating()
+            caretDraft.finishing()
             if dictation.phase == .listening {
                 let reviewing =
                     astraCaptureID == dictation.id && model.codexConnected && AppPreferences.proofreadingEnabled()
@@ -552,7 +552,7 @@ extension AppController {
     }
 
     private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
-        discardInlineDictation()
+        caretDraft.end()
         dictationArchive.cancel()
         cancelAstraReview()
         if dictating {
