@@ -10,7 +10,7 @@ struct InlineFieldTests {
         let check = PasteVerification()
         let origin = TextInsertion.FocusedField(pid: nil, secure: true)
         #expect(await check.prepareInline(pid: -1, origin: origin) == false)
-        #expect(await check.updateInline(from: "", to: "sample") == false)
+        #expect(await check.updateInline(from: "", to: "sample") == .rejected)
     }
 
     @Test func insertionRevisionAndCancellationKeepTheSurroundingText() throws {

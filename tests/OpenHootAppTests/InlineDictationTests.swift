@@ -67,9 +67,9 @@ final class InlineDictationTests: XCTestCase {
         let session = InlineDictation { .local(view) { _ in true } }
         session.preview("Hello")
         try await waitForLayout(in: view) { view.string == "AHello|B" }
-        session.discard()
+        await session.discard()
         session.preview("late")
-        try await waitForLayout(in: view) { view.string == "A|B" }
+        XCTAssertEqual(view.string, "A|B")
         XCTAssertEqual(view.selectedRange(), NSRange(location: 1, length: 0))
     }
 
@@ -84,6 +84,54 @@ final class InlineDictationTests: XCTestCase {
         let result = await session.finish("final", review: false, board: board)
         XCTAssertNil(result)
         XCTAssertEqual(view.string, "A|B")
+    }
+
+    func testOnlyARejectedFirstWriteKeepsNormalFinalInsertion() async throws {
+        for attempted in [false, true] {
+            let view = editor()
+            let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let generation = board.changeCount
+            var called = false
+            let session = InlineDictation {
+                .init(app: local.app, bundleID: nil, editor: local.editor) { before, after in
+                    called = true
+                    if attempted { return .uncertain }
+                    return await local.update(before, after)
+                }
+            }
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            session.preview("draft")
+            try await waitForLayout(in: view) { called }
+            let result = await session.finish("final", review: false, board: board)
+            if attempted {
+                XCTAssertEqual(result?.0, .copiedPrivately)
+                XCTAssertEqual(board.string(forType: .string), "final")
+            } else {
+                XCTAssertNil(result)
+                XCTAssertEqual(board.changeCount, generation)
+            }
+            XCTAssertEqual(view.string, "A|B")
+        }
+    }
+
+    func testDiscardWaitsForAnOutstandingWriteBeforeRemovingIt() async throws {
+        let view = editor()
+        let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+        var unblock: CheckedContinuation<Void, Never>?
+        let session = InlineDictation {
+            .init(app: local.app, bundleID: nil, editor: local.editor) { before, after in
+                if before.isEmpty { await withCheckedContinuation { unblock = $0 } }
+                return await local.update(before, after)
+            }
+        }
+        session.preview("draft")
+        try await waitForLayout(in: view) { unblock != nil }
+        Task { unblock?.resume() }
+        await session.discard()
+        XCTAssertEqual(view.string, "A|B")
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 1, length: 0))
     }
 
     func testFinishingWaitsForAnInFlightEditAndDropsSupersededPackets() async throws {

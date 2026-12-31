@@ -65,29 +65,29 @@ extension PasteVerification {
     }
 
     /// Serialized by the recording. A failed write is ambiguous and must never be retried.
-    func updateInline(from before: String, to after: String) async -> Bool {
+    func updateInline(from before: String, to after: String) async -> InlineDictation.Update {
         guard !Task.isCancelled, let (_, field, _) = original, before.isEmpty || pasteVerified,
             let old = inlineDraft, old.text.utf16.elementsEqual(before.utf16),
             let next = old.replacing(with: after), await currentInline(old), !Task.isCancelled
-        else { return false }
-        if before.utf16.elementsEqual(after.utf16) { return true }
+        else { return .rejected }
+        if before.utf16.elementsEqual(after.utf16) { return .verified }
         if !before.isEmpty {
             guard field.select(old.range), await currentInline(old, selected: true), !Task.isCancelled else {
                 await restoreInlineCaret(old)
-                return false
+                return .rejected
             }
         }
-        guard !IsSecureEventInputEnabled(),
-            AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, after as CFString) == .success
+        guard !IsSecureEventInputEnabled() else { return .rejected }
+        guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, after as CFString) == .success
         else {
             if !before.isEmpty { await restoreInlineCaret(old) }
-            return false
+            return .uncertain
         }
-        guard await currentInline(next) else { return false }
+        guard await currentInline(next) else { return .uncertain }
         inlineDraft = next
         // Keep the original insertion point for the normal proofreading and Undo path.
-        if !after.isEmpty && !pasteVerified { return await confirmed(after) }
-        return true
+        if !after.isEmpty && !pasteVerified { return await confirmed(after) ? .verified : .uncertain }
+        return .verified
     }
 
     private func currentInline(_ draft: InlineField, selected: Bool = false) async -> Bool {

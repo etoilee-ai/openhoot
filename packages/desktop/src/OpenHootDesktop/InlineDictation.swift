@@ -4,12 +4,14 @@ import Carbon.HIToolbox
 /// One recording owns at most one range. Never paste a second copy after an uncertain edit.
 @MainActor
 package final class InlineDictation {
+    enum Update: Sendable { case verified, rejected, uncertain }
+
     @MainActor
     struct Target {
         let app: String
         let bundleID: String?
         let editor: DictationEditor
-        let update: @MainActor (String, String) async -> Bool
+        let update: @MainActor (String, String) async -> Update
 
         static func local(_ view: NSTextView, active: @escaping @MainActor (NSTextView) -> Bool) -> Self? {
             let start = view.selectedRange().location
@@ -35,9 +37,9 @@ package final class InlineDictation {
             ) { before, after in
                 guard let old = initial.replacing(with: before), let next = initial.replacing(with: after),
                     matches(old)
-                else { return false }
+                else { return .rejected }
                 if !before.utf16.elementsEqual(after.utf16) { view.insertText(after, replacementRange: old.range) }
-                return matches(next)
+                return matches(next) ? .verified : .uncertain
             }
         }
     }
@@ -82,11 +84,16 @@ package final class InlineDictation {
                 pending = nil
                 let previous = written ?? ""
                 if previous.utf16.elementsEqual(next.utf16) { continue }
-                guard await target.update(previous, next) else {
+                switch await target.update(previous, next) {
+                case .verified: written = next
+                case .rejected:
+                    interrupted = written != nil
+                    stopUpdating()
+                    return
+                case .uncertain:
                     interrupted = true
                     return
                 }
-                written = next
             }
         }
     }
@@ -96,13 +103,11 @@ package final class InlineDictation {
         pending = nil
     }
 
-    package func discard() {
+    package func discard() async {
         stopUpdating()
-        Task {
-            await writer?.value
-            guard !interrupted, let written, !written.isEmpty, let target = await destination.value else { return }
-            _ = await target.update(written, "")
-        }
+        await writer?.value
+        guard !interrupted, let written, !written.isEmpty, let target = await destination.value else { return }
+        _ = await target.update(written, "")
     }
 
     /// Only an untouched destination can use normal final insertion.
@@ -113,7 +118,7 @@ package final class InlineDictation {
         let generation = board.changeCount
         await writer?.value
         guard interrupted || written != nil, let target = await destination.value else { return nil }
-        guard !interrupted, let written, await target.update(written, text) else {
+        guard !interrupted, let written, await target.update(written, text) == .verified else {
             guard generation == board.changeCount else { return (.copyFailed(concealed: true), nil, nil) }
             return (TextInsertion.copy(text, to: board, concealed: true), nil, nil)
         }

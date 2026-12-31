@@ -137,7 +137,7 @@ extension AppController {
     }
 
     /// Discard an interrupted shortcut or a failed handoff to a spoken task.
-    private func cancelDictation() {
+    func cancelDictation() {
         guard dictation.kind == .input, dictating || dictation.phase == .finishing else { return }
         shortcutGesture.cancelPending()
         if !capturing, captureAudio != nil { return cancelPendingCapture() }
@@ -159,8 +159,14 @@ extension AppController {
     }
 
     func discardInlineDictation() {
-        inlineDictation?.discard()
+        guard let draft = inlineDictation else { return }
         inlineDictation = nil
+        draft.stopUpdating()
+        let earlier = inlineCleanup
+        inlineCleanup = Task {
+            await earlier?.value
+            await draft.discard()
+        }
     }
 
     /// Already delivered text can finish learning across subsequent dictations.

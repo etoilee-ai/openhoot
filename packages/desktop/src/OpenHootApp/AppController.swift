@@ -65,6 +65,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// A double press keeps the first press's destination when dictation becomes a spoken task.
     var captureOrigin: CaptureOrigin?
     var inlineDictation: InlineDictation?
+    var inlineCleanup: Task<Void, Never>?
+    private var waitingForDraftCleanup = false
     var localVocabularyTarget: (id: String, origin: CaptureOrigin)?
     /// A spoken task can observe Escape in other apps with Accessibility permission.
     var escapeMonitor: Any?
@@ -585,12 +587,28 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let result = meetings.prepareToQuit { saved in
-            if saved { AppRelaunch.handleSettingsQuit() }
-            sender.reply(toApplicationShouldTerminate: saved)
+        guard !waitingForDraftCleanup else { return .terminateLater }
+        let result = meetings.prepareToQuit { [self] saved in
+            guard saved else { return sender.reply(toApplicationShouldTerminate: false) }
+            if finishQuit(sender) == .terminateNow { sender.reply(toApplicationShouldTerminate: true) }
         }
-        if result == .terminateNow { AppRelaunch.handleSettingsQuit() }
-        return result
+        return result == .terminateNow ? finishQuit(sender) : result
+    }
+
+    /// Only discard a live draft after meeting saves can no longer cancel the quit.
+    private func finishQuit(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if inlineDictation != nil { cancelDictation() }
+        guard let inlineCleanup else {
+            AppRelaunch.handleSettingsQuit()
+            return .terminateNow
+        }
+        waitingForDraftCleanup = true
+        Task {
+            await inlineCleanup.value
+            AppRelaunch.handleSettingsQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -598,7 +616,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         callDetection?.cancel()
         reminders.sleep()
         reviewResidentsEnabled = nil
-        discardInlineDictation()
         cancelAstraReview()
         cancelDictionaryLearning()
         WordReviewResidents.shutdown()
