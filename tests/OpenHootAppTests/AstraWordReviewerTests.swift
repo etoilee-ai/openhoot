@@ -788,16 +788,16 @@ struct LunaWordReviewerTests {
     func personalNamesSurviveAReviewWithoutEditsAlongsidePublicSpellings(_ correcting: Bool) throws {
         let cli = Replies()
         var exchange = cli.exchange(role: correcting ? .proofreader : .luna)
-        let names = ["Nia Vale", "Orchid Bay", "Android"]
-        let text = "Nia Vale 给 Orchid Bay 做了 Android 适配。"
-        let fields = #""candidates":["Nia Vale","Orchid Bay","Android"],"privateNames":["Nia Vale","Orchid Bay"]"#
+        let names = ["Android", "Lu", "Orchid Bay"]
+        let text = "用 Android 的话，问下Lu能不能打开 Orchid Bay。"
+        let fields = #""candidates":["Android","Lu","Orchid Bay"],"privateNames":["Lu","Orchid Bay"]"#
         let reply = correcting ? #"{"edits":[],\#(fields),"review":0}"# : #"{\#(fields),"review":1}"#
         cli.frames += [cli.message(reply), cli.completed]
         let decision = try exchange.decide(
             raw: text, draft: text, context: correcting ? [text] : [], spellings: correcting ? [] : names)
         #expect(decision.review == !correcting)
         #expect(decision.edits.isEmpty && decision.terms == names)
-        #expect(decision.privateNames == ["Nia Vale", "Orchid Bay"])
+        #expect(decision.privateNames == ["Lu", "Orchid Bay"])
         let thread = try #require(cli.sent.first { $0["method"] as? String == "thread/start" }?["params"] as? Frame)
         let instructions = try #require(thread["baseInstructions"] as? String)
         #expect(instructions.contains("逐项检查 candidates") && instructions.contains("不受是否修改或回听影响"))
@@ -1072,7 +1072,9 @@ struct LunaWordReviewerTests {
         let thread = try #require(cli.sent.first { $0["method"] as? String == "thread/start" }?["params"] as? Frame)
         let instructions = try #require(thread["baseInstructions"] as? String)
         #expect(instructions.contains(AstraWordReviewExchange.personalNamePolicy))
-        #expect(instructions.contains("已经写对") && instructions.contains("也要收录"))
+        #expect(instructions.contains("优先避免漏收") && instructions.contains("已写对"))
+        #expect(instructions.contains("一两个字母") && instructions.contains("由普通词组成的完整专名"))
+        #expect(instructions.contains("类别不确定时放入最接近的一类"))
         #expect(instructions.contains("外部品牌") && instructions.contains("通用技术和缩写"))
         #expect(instructions.contains("署名") && instructions.contains("无需证明归属"))
         #expect(instructions.contains("组织或团队名") && instructions.contains("单独提到也要收录"))

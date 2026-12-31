@@ -82,6 +82,24 @@ struct TemporaryDictionaryTests {
         #expect(!AstraDictationReview.matchesWholeSpan("Mera", in: "Mera、Mera"))
     }
 
+    @Test func shortNamesKeepTheirBoundariesAndShareUndoWithCorrectedNames() async {
+        let dictionary = ProofreadingDictionary()
+        let learning = DictionaryLearning { _, _, changes in
+            #expect(changes == ["Orchid Bay"])
+            return ["Orchid Bay"]
+        }
+        let draft = "请Lu看看 Lunar 和 Orchard Bay 的更新。"
+        learning.stage(
+            original: draft, context: ["Lu", "ar", "Other"],
+            privateNames: ["Lu", "ar", "Other"],
+            edits: [.init(original: "Orchard Bay", replacement: "Orchid Bay")])
+        learning.keep("请Lu看看 Lunar 和 Orchid Bay 的更新。", in: dictionary)
+        await learning.work?.value
+        #expect(Set(dictionary.entries.map(\.term)) == ["Lu", "Orchid Bay"])
+        learning.undo(in: dictionary)
+        #expect(dictionary.entries.isEmpty)
+    }
+
     @Test func directlyLearnsOnlyRetainedVisibleNamesAndRespectsExclusions() async throws {
         let dictionary = ProofreadingDictionary()
         let removed = ProofreadingDictionary.Entry(term: "BlueDesk", enabled: true)

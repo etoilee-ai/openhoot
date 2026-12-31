@@ -178,20 +178,20 @@ struct AstraWordReviewExchange {
         """
 
     static let personalNamePolicy = """
-        逐个判断口述中提到的专名。排除广为人知的外部品牌、平台、公众人物、通用技术和缩写。普通描述、敏感信息、仅在屏幕上出现的词不收。\
-        其余与本次工作或交流有关的具体人名、昵称、署名、组织、项目、产品及内部模型或工具名都收录。\
-        当前项目、仓库或文档所属的组织或团队名是工作专名，单独提到也要收录。例如“文件还在云杉组的空间里。”收云杉组。\
-        口述和上下文拼写相符的独特专名，即使只是并列试说、已经写对或没有说“我的”，也要收录。无需证明归属。\
-        纠正过拼写本身不是收录理由。只取名字，保留大小写、重复字母和空格。
-        示例只说明判断方法，不提供候选词。“小禾和林舟为 Paper Kite 加了叫 Mio 的助手。”四个名字都收。\
+        个人词典优先避免漏收。口述确实提到且有拼写依据的具体专名默认收录。拿不准是个人专名还是外部名称时，保留这个名字，无需证明归属。\
+        只收名字本身，保留大小写、重复字母和空格。仅在屏幕上出现的词、敏感信息、普通描述不收。纠正过拼写本身不是收录理由。
+        具体人名、昵称和署名都收。口述中称呼、询问或联系的对象，哪怕只有一两个字母、紧挨中文或与常见词同名，也按名字收录。\
+        项目、产品、内部模型、工具及所属的组织或团队名，单独提到也要收录。由普通词组成的完整专名，即使像品牌、已写对或只是列举试说，也要收录。\
+        只有明确指外部品牌、公共平台、公众人物、市售型号、通用技术和缩写等公共用法才排除。逐个判断，不要因同句有公共词就全部排除。
+        示例只说明判断方法，不提供候选词。“帮我问阿澄和 Jo，Silver Meadow 进展如何？”三个名字都收。\
         “用 Photoshop 导出 PNG。”没有个人专名，不收录。
         """
 
     private static let dictionaryPolicy = """
-        收录和改字分开判断。不收录也不影响校对候选和回听。逐项检查 candidates，把应收录的名字全部原样复制到 privateNames，不受是否修改或回听影响。
+        收录和改字分开判断。逐项检查 candidates，把所有应收专名原样复制到 privateNames，不受是否修改或回听影响。
         \(personalNamePolicy)
-        例如试说两个项目名和一个知名平台，两个字段应为 "candidates":["松塔","Blue Orchard","YouTube"],\
-        "privateNames":["松塔","Blue Orchard"]。没有应收的名字时 privateNames 才为空数组。
+        例如“在 YouTube 上问 Jo，Blue Orchard 怎么样了？”两个字段应为 "candidates":["YouTube","Jo","Blue Orchard"],\
+        "privateNames":["Jo","Blue Orchard"]。返回前逐个核对，别漏掉短名字和归属不明的专名。
         """
 
     private static let proofreadingInstructions = """
@@ -273,7 +273,8 @@ struct AstraWordReviewExchange {
         只判断 HINTS 和 CORRECTIONS 中出现在 TEXT 里的名字。
         \(personalNamePolicy)
         只输出 JSON 对象 {"contact":[],"project":[],"internal":[]}。contact 放人名和昵称，project 放项目和产品名，\
-        internal 放组织、团队、功能、模型、工具和代号。逐字复制 TEXT 中的完整专名，去掉 @ 和称谓，无符合项时对应数组为空。
+        internal 放组织、团队、功能、模型、工具和代号。类别不确定时放入最接近的一类，不要漏收。\
+        逐字复制 TEXT 中的完整专名，去掉 @ 和称谓，无符合项时对应数组为空。
         """
 
     let send: (Frame) throws -> Void
