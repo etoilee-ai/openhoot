@@ -27,23 +27,9 @@ struct MeetingReminderCard: View {
             let stacked = width < 320
             let compact = width < 380
             let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 8))
-            VStack(spacing: 9) {
-                layout {
-                    status.contentShape(Rectangle()).onTapGesture { action(.focus) }
-                    controls(compact: compact && !stacked)
-                        .frame(width: compact && !stacked ? 134 : min(172, width - 28), height: 42)
-                }
-                if let agent {
-                    let name = AgentSetup.name(agent)
-                    Text(
-                        text(
-                            "停止后，\(name) 可能将会议文字发往云端生成标题或摘要。",
-                            "After you stop, \(name) may send meeting text to the cloud.")
-                    )
-                    .font(.system(size: 11)).foregroundStyle(Color(white: 0.78))
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("meeting-reminder-sharing")
-                }
+            layout {
+                status.contentShape(Rectangle()).onTapGesture { action(.focus) }
+                controls.frame(width: compact && !stacked ? 156 : min(172, width - 28), height: 42)
             }
             .padding(.leading, compact ? 12 : 16)
             .padding(.trailing, compact ? 10 : 14)
@@ -85,11 +71,13 @@ struct MeetingReminderCard: View {
                     Image(nsImage: icon).resizable().interpolation(.high)
                         .scaledToFill().scaleEffect(1.22).clipShape(Circle())
                 } else {
-                    Image(systemName: "video.fill").font(.system(size: 11)).foregroundStyle(.white)
-                        .frame(width: 20, height: 20).background(Color.blue, in: Circle())
+                    ZStack {
+                        Circle().fill(.blue)
+                        Image(systemName: "video.fill").font(.system(size: 15.4)).foregroundStyle(.white)
+                    }
                 }
             }
-            .frame(width: 20, height: 20).accessibilityHidden(true)
+            .frame(width: 28, height: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(text("检测到会议", "Meeting detected"))
                     .font(.system(size: 14, design: .rounded)).foregroundStyle(.white)
@@ -107,36 +95,46 @@ struct MeetingReminderCard: View {
 
     private static let owl = DesktopRuntime.brandMarkURL.flatMap { NSImage(contentsOf: $0) }
 
-    private func controls(compact: Bool) -> some View {
+    private var startHelp: String {
+        let consent = text("请先征得所有参会者同意。", "Get everyone’s consent before recording.")
+        guard let agent else { return consent }
+        let name = AgentSetup.name(agent)
+        return text(
+            "\(consent)停止后，\(name) 可能将会议文字发往云端生成标题或摘要。",
+            "\(consent) After you stop, \(name) may send meeting text to the cloud.")
+    }
+
+    private var controls: some View {
         let title = text("开始会议", "Start Meeting")
+        let help = startHelp
         let shape = RoundedRectangle(cornerRadius: 8)
         return HStack(spacing: 0) {
             Button {
                 action(.start)
             } label: {
                 HStack(spacing: 8) {
-                    if !compact {
-                        Group {
-                            if let owl = Self.owl {
-                                Image(nsImage: owl).renderingMode(.template).resizable().scaledToFit().padding(3)
-                            } else {
-                                Image(systemName: "waveform")
-                            }
+                    Group {
+                        if let owl = Self.owl {
+                            Image(nsImage: owl).renderingMode(.template).resizable().scaledToFit().padding(3)
+                        } else {
+                            Image(systemName: "waveform")
                         }
-                        .foregroundStyle(.white)
-                        .frame(width: 24, height: 24)
-                        .background(Color(white: 0.1), in: RoundedRectangle(cornerRadius: 5))
-                        .accessibilityHidden(true)
                     }
+                    .foregroundStyle(.white)
+                    .frame(width: 24, height: 24)
+                    .background(Color(white: 0.1), in: RoundedRectangle(cornerRadius: 5))
+                    .accessibilityHidden(true)
                     Text(title).font(.system(size: 12, weight: .semibold, design: .rounded))
                         .lineLimit(1).minimumScaleFactor(0.85)
                 }
-                .padding(.leading, compact ? 0 : 9)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .center : .leading)
+                .padding(.leading, 9)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
+            .background { countdown }
+            .help(help)
             .accessibilityLabel(title)
-            .accessibilityHint(text("请先征得所有参会者同意。", "Get everyone’s consent before recording."))
+            .accessibilityHint(help)
             .accessibilityIdentifier("meeting-reminder-start")
             .accessibilityFocused($accessibilityFocus, equals: .start)
             Rectangle().fill(.black.opacity(0.22)).frame(width: 1)
@@ -152,22 +150,26 @@ struct MeetingReminderCard: View {
         }
         .foregroundStyle(Color(white: 0.1))
         .buttonStyle(ReminderButtonStyle())
-        .background(Color(red: 1, green: 1, blue: 0.92))
-        .overlay(alignment: .bottomLeading) {
-            TimelineView(.animation(minimumInterval: 0.25, paused: offer.paused)) { _ in
-                GeometryReader { geometry in
-                    let fraction =
-                        offer.remaining(at: ProcessInfo.processInfo.systemUptime) / MeetingReminder.Offer.duration
-                    Rectangle().fill(Color(red: 0.66, green: 0.67, blue: 0.14))
-                        .frame(width: 2, height: geometry.size.height * fraction)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.leading, 1.5)
-                }
-            }
-            .allowsHitTesting(false).accessibilityHidden(true)
-        }
+        .background(Color(.sRGB, red: 1, green: 254 / 255, blue: 239 / 255))
         .clipShape(shape)
         .overlay(shape.strokeBorder(.black.opacity(0.12)).allowsHitTesting(false))
+    }
+
+    private var countdown: some View {
+        TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1 / 30, paused: offer.paused)) { _ in
+            let remaining = offer.remaining(at: ProcessInfo.processInfo.systemUptime)
+            let elapsed = 1 - remaining / MeetingReminder.Offer.duration
+            Canvas { context, size in
+                let edge = max(0, size.width - 2) * elapsed
+                context.fill(
+                    Path(CGRect(x: 0, y: 0, width: edge, height: size.height)),
+                    with: .color(Color(.sRGB, red: 242 / 255, green: 241 / 255, blue: 211 / 255)))
+                context.fill(
+                    Path(CGRect(x: edge, y: 0, width: 2, height: size.height)),
+                    with: .color(Color(.sRGB, red: 183 / 255, green: 181 / 255, blue: 73 / 255)))
+            }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

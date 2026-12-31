@@ -75,13 +75,13 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 Call detection is on by default after setup. OpenHoot checks which supported calling apps and browsers are using the microphone. It can mistake a voice message or a microphone test for a call. It can’t see the contents of browser tabs. To turn off reminders, clear **Settings → Capture → Automatically detect any call**.
 
-The invitation stays open for 20 seconds. Hover over it to pause the countdown, dismiss it, or open the arrow menu and choose **Snooze for 2 min**. Letting it expire leaves the call unrecorded.
+The **Start Meeting** button fills from left to right over 20 seconds. The countdown pauses while you hover over the reminder, focus it with the keyboard or VoiceOver, or open the arrow menu. You can dismiss the reminder or choose **Snooze for 2 min** from the menu. If the countdown ends, the reminder disappears without recording.
 
 Get everyone’s permission, then choose **Start Meeting** in the reminder or in **Meetings**. In the separate Note window, edit the title or write in **My thoughts**. **Transcript** labels your microphone **You** and mixed system audio **Them**. Closing the window leaves recording running in the background. Use the floating timer to reopen the note or choose **Stop recording** there or in the note.
 
-**Before you start**, check the agent named in the reminder or in Meetings. Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
+**Before you start**, hover over **Start Meeting** in the reminder or read its VoiceOver hint to check which agent is selected. You can also check in **Meetings**. Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
 
-The agent can fill a blank title even for a short meeting. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. If no agent was shown before recording or a different agent is selected when you stop, OpenHoot skips automatic generation. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
+The agent can fill a blank title even for a short meeting. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. If no agent was named before recording or a different agent is selected when you stop, OpenHoot skips automatic generation. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
 
 Opening a past note never starts generation. Choose **Generate summary** or **Regenerate** to use your current agent and fill a missing title. Edit the summary directly or choose **Copy Summary** for just its text. OpenHoot asks before replacing edits and keeps your previous summary if generation fails.
 

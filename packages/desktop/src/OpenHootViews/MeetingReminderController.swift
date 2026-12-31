@@ -184,9 +184,9 @@ final class MeetingReminderPanel: NSPanel {
             })
     }
 
-    static func placement(in area: CGRect, sharing: Bool = false, avoiding bar: CGRect? = nil) -> CGRect {
+    static func placement(in area: CGRect, avoiding bar: CGRect? = nil) -> CGRect {
         let width = min(432, area.width)
-        let height: CGFloat = (width < 336 ? 136 : 96) + (sharing ? (width < 396 ? 32 : 18) : 0)
+        let height: CGFloat = width < 336 ? 136 : 96
         var frame = CGRect(
             x: area.midX - width / 2, y: area.minY + DictationBarController.margin, width: width, height: height)
         if let bar, frame.intersects(bar) { frame.origin.y = bar.maxY + 6 }
@@ -225,7 +225,7 @@ final class MeetingReminderPanel: NSPanel {
     }
 
     private func position(in area: CGRect) {
-        setFrame(Self.placement(in: area, sharing: agent != nil, avoiding: dictationBarFrame), display: false)
+        setFrame(Self.placement(in: area, avoiding: dictationBarFrame), display: false)
     }
 
     func dismiss() {

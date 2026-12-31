@@ -12,7 +12,7 @@ bash scripts/lib/swift.sh test --disable-sandbox --disable-automatic-resolution 
 
 In `output/meeting-previews`, compare the hub, Note, folder and summary views at normal and small sizes. Check the dark Note and the floating timer. The tests render popover contents separately and substitute the delete decision.
 
-The `meeting-detected-*@2x.png` previews show the reminder in English and Chinese. Check the agent disclosure on the compact and narrow cards. Actual Core Audio attribution, app icons, focus and full-screen placement need a separate manual check.
+The `meeting-detected-*@2x.png` previews show the reminder in English and Chinese. Check the 28 pt camera badge and the countdown behind **Start Meeting** at normal, compact and narrow widths. The fill should stop before the menu divider. The button’s tooltip and accessibility hint should ask for consent and, when an agent is selected, name it and explain possible cloud use. Actual Core Audio attribution, app icons, focus and full-screen placement need a separate manual check.
 
 ## Optional real Codex check
 
