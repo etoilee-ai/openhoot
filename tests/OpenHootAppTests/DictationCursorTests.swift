@@ -83,14 +83,4 @@ struct DictationCursorTests {
             }
         }
     }
-
-    @Test func theExampleFinishesWithTheSameSentence() {
-        #expect(SpeakingExample.first.next == .more)
-        #expect(SpeakingExample.more.next == .heard)
-        #expect(SpeakingExample.heard.next == .written)
-        let draft = SpeakingExample.heard.words
-        #expect(draft.firm + draft.loose == SpeakingExample.written.words.firm)
-        #expect(SpeakingExample.written.next == nil)
-        #expect(SpeakingExample.written.lasts == nil)
-    }
 }

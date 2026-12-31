@@ -98,8 +98,6 @@ package struct Waveform: View {
     @ReduceMotion private var reduceMotion
     @State private var engine = WaveformEngine()
 
-    private static let capsuleWidth: CGFloat = 4
-    private static let capsuleSpacing: CGFloat = 3
     /// A slow network is told by colour and size alone: yellow, and a third of the swing.
     private static let weakSwing = 0.35
     /// How far the bars still swell in silence: a quarter of a voice's swing.
@@ -166,24 +164,8 @@ package struct Waveform: View {
     package var body: some View {
         // Paused when hidden: the bars keep their last heights while the wing fades out.
         TimelineView(.animation(paused: !active)) { context in
-            let heights = heights(at: context.date)
-            let colors = barColors(at: context.date)
-            Canvas { graphics, canvas in
-                let metrics = CapsuleMetrics.centered(
-                    bounds: CGRect(origin: .zero, size: canvas), count: WaveformEngine.bars,
-                    capsuleWidth: Self.capsuleWidth, capsuleSpacing: Self.capsuleSpacing,
-                    widthExpansion: CGFloat(WaveformEngine.speech.spring.widthExpansion))
-                for (bar, height) in heights.enumerated() {
-                    let rect = metrics.frame(for: bar, normalizedHeight: CGFloat(height))
-                    graphics.fill(
-                        Path(roundedRect: rect, cornerRadius: rect.width / 2), with: .color(colors[bar]))
-                }
-            }
+            WaveformBars(heights: heights(at: context.date), colors: barColors(at: context.date))
         }
-        .frame(
-            width: CGFloat(WaveformEngine.bars) * (Self.capsuleWidth + Self.capsuleSpacing),
-            height: 22
-        )
         .accessibilityElement()
         .accessibilityLabel(
             listening
@@ -191,6 +173,32 @@ package struct Waveform: View {
                 : weak
                     ? L10n.text("正在采集，网络较慢", "Capturing, slow network")
                     : L10n.text("正在采集", "Capturing")
+        )
+    }
+}
+
+/// The same six bars in the recording capsule and the settings previews.
+struct WaveformBars: View {
+    let heights: [Double]
+    let colors: [Color]
+
+    private static let capsuleWidth: CGFloat = 4
+    private static let capsuleSpacing: CGFloat = 3
+
+    var body: some View {
+        Canvas { graphics, canvas in
+            let metrics = CapsuleMetrics.centered(
+                bounds: CGRect(origin: .zero, size: canvas), count: WaveformEngine.bars,
+                capsuleWidth: Self.capsuleWidth, capsuleSpacing: Self.capsuleSpacing,
+                widthExpansion: CGFloat(WaveformEngine.speech.spring.widthExpansion))
+            for (bar, (height, color)) in zip(heights, colors).enumerated() {
+                let rect = metrics.frame(for: bar, normalizedHeight: CGFloat(height))
+                graphics.fill(Path(roundedRect: rect, cornerRadius: rect.width / 2), with: .color(color))
+            }
+        }
+        .frame(
+            width: CGFloat(WaveformEngine.bars) * (Self.capsuleWidth + Self.capsuleSpacing),
+            height: 22
         )
     }
 }

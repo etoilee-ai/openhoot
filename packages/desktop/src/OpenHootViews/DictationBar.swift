@@ -97,8 +97,6 @@ struct DictationBarView: View {
     var preference = SpeakingPreference()
     @ReduceMotion private var reduceMotion
 
-    private static let background = Color(red: 24 / 255, green: 24 / 255, blue: 28 / 255)
-        .opacity(0.94)
     private static let muted = Color.white.opacity(0.55)
 
     var body: some View {
@@ -114,21 +112,10 @@ struct DictationBarView: View {
         let animate =
             !reduceMotion && model.phase != .finishing && model.phase != .verifyingReview && model.phase != .reviewing
         return content(caption: caption)
-            .padding(.horizontal, 14)
-            .frame(
-                minWidth: DictationBarController.size.width,
-                maxWidth: DictationBarController.maximumWidth,
-                minHeight: DictationBarController.size.height,
-                maxHeight: DictationBarController.size.height
-            )
-            .background(Self.background, in: Capsule(style: .circular))
-            .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.13)))
-            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-            .fixedSize()
+            .dictationCapsule()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(animate ? .easeOut(duration: 0.18) : nil, value: model.phase)
             .animation(animate ? .easeOut(duration: 0.2) : nil, value: caption)
-            .environment(\.colorScheme, .dark)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.spoken ?? "")
             .accessibilityValue(draft ?? "")
@@ -138,15 +125,11 @@ struct DictationBarView: View {
     @ViewBuilder private func content(caption: String?) -> some View {
         switch model.phase {
         case .listening:
-            HStack(spacing: 10) {
+            DictationListeningLine(caption: caption) {
                 TimelineView(.periodic(from: .now, by: 0.5)) { context in
                     Waveform(
                         meter: meter, active: true, weak: model.quiet(at: context.date),
                         listening: model.kind != .input)
-                }
-                if let caption {
-                    CapsuleTranscript(text: caption)
-                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
                 }
             }
         case .finishing where model.kind == .task || model.practice:
@@ -182,6 +165,42 @@ struct DictationBarView: View {
 
     private func icon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name).font(.system(size: 14, weight: .semibold)).foregroundStyle(color)
+    }
+}
+
+extension View {
+    func dictationCapsule() -> some View {
+        let fill = Color(red: 24 / 255, green: 24 / 255, blue: 28 / 255).opacity(0.94)
+        return
+            self
+            .padding(.horizontal, 14)
+            .frame(
+                minWidth: DictationBarController.size.width,
+                maxWidth: DictationBarController.maximumWidth,
+                minHeight: DictationBarController.size.height,
+                maxHeight: DictationBarController.size.height
+            )
+            .background(fill, in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.13)))
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            .fixedSize()
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Settings supplies animated bar heights without opening a microphone.
+struct DictationListeningLine<Bars: View>: View {
+    let caption: String?
+    @ViewBuilder let waveform: Bars
+
+    var body: some View {
+        HStack(spacing: 10) {
+            waveform
+            if let caption {
+                CapsuleTranscript(text: caption)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
+        }
     }
 }
 

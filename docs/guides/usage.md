@@ -135,7 +135,7 @@ While sharing is on, the app sends new usage outcomes, timings and reliability c
 
 ### Live text
 
-In **Settings → Capture → While you speak**, choose how to preview dictation. Click **Play example** to try each option with a sample sentence. The example never uses the microphone or types into your apps.
+In **Settings → Capture → While you speak**, choose how to preview dictation. The three previews animate automatically without using the microphone or typing into your apps.
 
 - **Waveform at the bottom** shows only the waveform while you speak.
 - **Text at the bottom** shows the latest words beside the waveform.

@@ -10,15 +10,30 @@ import XCTest
 
 @MainActor
 final class SpeakingDisplayTests: XCTestCase {
-    func testPlaySwitchReplayAndCloseWithoutStartingDictation() async throws {
-        try await playExample(in: .english)
+    func testEnglishChoicesAtMinimumWidth() async throws {
+        try await chooseDisplay(in: .english, reduceMotion: false)
     }
 
     func testChineseChoicesAtMinimumWidth() async throws {
-        try await playExample(in: .chinese)
+        try await chooseDisplay(in: .chinese, reduceMotion: true)
     }
 
-    private func playExample(in language: AppLanguage) async throws {
+    func testPreviewsLoopTogetherAndHoldTheFullDraftWithReducedMotion() {
+        let early = SpeakingPreview(time: 0)
+        let later = SpeakingPreview(time: 1.5)
+        let full = SpeakingPreview(time: 3)
+        let repeatStart = SpeakingPreview(time: 4.8)
+        XCTAssertEqual([early.step, later.step, full.step, repeatStart.step], [0, 1, 2, 0])
+        XCTAssertEqual(early.heights.count, WaveformEngine.bars)
+        XCTAssertNotEqual(early.heights, later.heights)
+        XCTAssertNotEqual(early.offset, later.offset)
+        XCTAssertEqual(early.heights, repeatStart.heights)
+        let still = SpeakingPreview(time: nil)
+        XCTAssertEqual(still.step, full.step)
+        XCTAssertEqual(still.offset, .zero)
+    }
+
+    private func chooseDisplay(in language: AppLanguage, reduceMotion: Bool) async throws {
         let domain = UserDefaults.argumentDomain
         let previous = UserDefaults.standard.volatileDomain(forName: domain)
         var arguments = previous
@@ -31,34 +46,29 @@ final class SpeakingDisplayTests: XCTestCase {
         let host = NSHostingView(
             rootView: SpeakingDisplaySetting()
                 .defaultAppStorage(defaults)
-                .environment(\.settingsPlain, true)
+                .environment(\.forceReduceMotion, reduceMotion)
                 .environment(\.accessibilityEnabled, true)
                 .environment(\.colorScheme, .light)
-                .padding(16).frame(width: 600, height: 390, alignment: .top)
+                .padding(16).frame(width: 600, height: 234, alignment: .top)
                 .background(MainTheme.panel))
         let window = NSWindow(
             contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
             backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
-        func press(_ id: String) throws {
-            let button = try XCTUnwrap(accessibilityNode("speaking." + id, in: host))
-            XCTAssertEqual(button.accessibilityPerformPress?(), true)
-        }
-        func playing() -> Bool { accessibilityNode("speaking.close", in: host) != nil }
-        try await waitForLayout(in: host) { accessibilityNode("speaking.play", in: host) != nil }
-        try press("play")
-        try await waitForLayout(in: host) { playing() }
+        try await waitForLayout(in: host) { accessibilityNode("speaking.voice", in: host) != nil }
+        XCTAssertNil(accessibilityNode("speaking.play", in: host))
         let key = AppPreferences.speakingDisplayKey
         XCTAssertNil(defaults.string(forKey: key))
+        try renderPreview("speaking-" + language.rawValue + "-default", in: host)
         for choice in AppPreferences.SpeakingDisplay.allCases {
-            try press(choice.rawValue)
-            try await waitForLayout(in: host) { defaults.string(forKey: key) == choice.rawValue && playing() }
+            let button = try XCTUnwrap(accessibilityNode("speaking." + choice.rawValue, in: host))
+            XCTAssertEqual(button.accessibilityLabel?() ?? button.accessibilityTitle?(), choice.title)
+            XCTAssertEqual(button.accessibilityPerformPress?(), true)
+            try await waitForLayout(in: host) { defaults.string(forKey: key) == choice.rawValue }
+            XCTAssertNil(accessibilityNode("speaking.close", in: host))
             try renderPreview("speaking-" + language.rawValue + "-" + choice.rawValue, in: host)
         }
-        try press("play")
-        try press("close")
-        try await waitForLayout(in: host) { !playing() }
         XCTAssertEqual(defaults.string(forKey: key), "cursor")
     }
 
