@@ -41,6 +41,11 @@ package struct MeetingNote: Codable, Identifiable, Equatable, Sendable {
     package var transcript: String {
         turns.map(\.labeledText).joined(separator: "\n\n")
     }
+
+    fileprivate var isEmpty: Bool {
+        func blank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+        return blank(title) && blank(thoughts) && blank(summary ?? "") && turns.allSatisfy { blank($0.text) }
+    }
 }
 
 package enum MeetingTab: CaseIterable { case thoughts, transcript, summary }
@@ -135,6 +140,7 @@ package final class MeetingSessionModel {
     private var failure: AppText?
     @ObservationIgnored private unowned let input: any MeetingInput
     @ObservationIgnored package var validateSavedCopy: () -> Bool = { false }
+    @ObservationIgnored package var removeCheckpoint: (() throws -> Void)?
     @ObservationIgnored private let save: (MeetingNote) throws -> Void
     @ObservationIgnored package var onRecordingStart: (() -> Void)?
     @ObservationIgnored package var onFinish: (() -> Void)?
@@ -145,6 +151,7 @@ package final class MeetingSessionModel {
     private var audioOpen = false
     private var started = false
     private var stoppedRecording = false
+    private var finishingRecording = false
 
     package init(
         note: MeetingNote, input: any MeetingInput, summaries: MeetingSummaries? = nil,
@@ -257,10 +264,11 @@ package final class MeetingSessionModel {
         phase = !started && failure != nil ? .blocked : .ended
         if failure == nil { note.turns.removeAll { !$0.isFinal } }
         note.interrupted = failure != nil && started
-        if started || !note.turns.isEmpty { dirty = true }
+        finishingRecording = phase == .ended
+        if finishingRecording || !note.turns.isEmpty { dirty = true }
         input.releaseMeeting()
         let saved = flush()
-        summaries.endRecording(self, successful: saved && stoppedRecording && failure == nil)
+        summaries.endRecording(self, successful: saved && hasSavedCopy && stoppedRecording && failure == nil)
         onFinish?()
     }
 
@@ -305,9 +313,18 @@ package final class MeetingSessionModel {
         var copy = note
         if isLive { copy.interrupted = started }
         do {
-            try save(copy)
+            // Only the final flush can retire a new recording's checkpoint. Retry on failure,
+            // rechecking the text in case the user added something before trying again.
+            if finishingRecording, let removeCheckpoint, copy.isEmpty {
+                try removeCheckpoint()
+                hasSavedCopy = false
+                if !copy.interrupted { summaries.discard(noteID) }
+            } else {
+                try save(copy)
+                hasSavedCopy = true
+            }
+            finishingRecording = false
             savedCopyChanged = false
-            hasSavedCopy = true
             dirty = false
             saveFailed = false
         } catch { saveFailed = true }

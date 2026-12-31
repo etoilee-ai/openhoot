@@ -212,11 +212,24 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
             guard let stored else { return false }
             return (try? files.load(MeetingNote.self, id: stored.id)) == stored
         }
+        if stored == nil {
+            editor.removeCheckpoint = { [weak self, weak editor, files] in
+                guard let checkpoint = stored else { return }
+                try files.delete(checkpoint)
+                stored = nil
+                self?.history.removeAll { $0.id == checkpoint.id }
+                // An interrupted editor can still be saved by adding thoughts to it.
+                if editor?.note.interrupted == false { self?.folders.forgetNote(checkpoint.id) }
+            }
+        }
         if note.summary?.isEmpty == false { editor.tab = .summary }
         editor.onRecordingStart = { [weak self] in self?.onRecordingStart?() }
-        editor.onFinish = { [weak self] in
-            guard let self else { return }
+        editor.onFinish = { [weak self, weak editor] in
+            guard let self, let editor else { return }
             hidePill()
+            if self.editor === editor, editor.phase == .ended, editor.problem == nil, !editor.hasSavedCopy {
+                releaseEditor()
+            }
             if background?.session.flush() != false { background = nil }
             if let reply = afterDrain {
                 afterDrain = nil

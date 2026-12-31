@@ -14,6 +14,9 @@ package final class MeetingReminderController {
     private var state = MeetingReminder()
     private var timeout: Task<Void, Never>?
     private(set) var panel: MeetingReminderPanel?
+    package var dictationBarFrame: CGRect? {
+        didSet { panel?.dictationBarFrame = dictationBarFrame }
+    }
 
     package init(
         windows: MeetingWindows, available: @escaping () -> Bool, settings: @escaping () -> Void,
@@ -39,6 +42,7 @@ package final class MeetingReminderController {
         hide()
         guard let offer = state.offer else { return }
         let panel = MeetingReminderPanel(offer: offer, agent: windows.summaries.agent)
+        panel.dictationBarFrame = dictationBarFrame
         self.panel = panel
         panel.action = { [weak self] in self?.perform($0, id: offer.id) }
         panel.onPause = { [weak self] in self?.pause($0, id: offer.id) }
@@ -143,6 +147,11 @@ final class MeetingReminderPanel: NSPanel {
     private var accessibleFocus = false
     private var trackingMenu: NSMenu?
     private let icon: NSImage?
+    var dictationBarFrame: CGRect? {
+        didSet {
+            if host != nil, let screen { position(in: screen.visibleFrame) }
+        }
+    }
 
     let agent: ExecutorsSnapshot.ID?
 
@@ -175,11 +184,14 @@ final class MeetingReminderPanel: NSPanel {
             })
     }
 
-    static func placement(in area: CGRect, sharing: Bool = false) -> CGRect {
+    static func placement(in area: CGRect, avoiding bar: CGRect? = nil) -> CGRect {
         let width = min(432, area.width)
-        let height: CGFloat = (width < 336 ? 136 : 96) + (sharing ? (width < 396 ? 32 : 18) : 0)
-        let bottom = area.minY + DictationBarController.margin + DictationBarController.size.height + 6
-        return CGRect(x: area.midX - width / 2, y: min(bottom, area.maxY - height), width: width, height: height)
+        let height: CGFloat = width < 336 ? 136 : 96
+        var frame = CGRect(
+            x: area.midX - width / 2, y: area.minY + DictationBarController.margin, width: width, height: height)
+        if let bar, frame.intersects(bar) { frame.origin.y = bar.maxY + 6 }
+        frame.origin.y = min(frame.minY, area.maxY - height)
+        return frame
     }
 
     func install() {
@@ -209,7 +221,11 @@ final class MeetingReminderPanel: NSPanel {
 
     @objc private func reposition(_ notification: Notification? = nil) {
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        if let screen { setFrame(Self.placement(in: screen.visibleFrame, sharing: agent != nil), display: false) }
+        if let screen { position(in: screen.visibleFrame) }
+    }
+
+    private func position(in area: CGRect) {
+        setFrame(Self.placement(in: area, avoiding: dictationBarFrame), display: false)
     }
 
     func dismiss() {

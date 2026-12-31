@@ -12,7 +12,9 @@ bash scripts/lib/swift.sh test --disable-sandbox --disable-automatic-resolution 
 
 In `output/meeting-previews`, compare the hub, Note, folder and summary views at normal and small sizes. Check the dark Note and the floating timer. The tests render popover contents separately and substitute the delete decision.
 
-The `meeting-detected-*@2x.png` previews show the reminder in English and Chinese. Check the agent disclosure on the compact and narrow cards. Actual Core Audio attribution, app icons, focus and full-screen placement need a separate manual check.
+The `meeting-detected-*@2x.png` previews show the reminder in English and Chinese. Before hovering, check that the agent name and cloud notice fit under **Meeting detected**, even with Claude Code at the minimum single-row width and in the stacked layout. Without an agent, expect **Now**. Check the 28 pt camera badge and the countdown behind **Start Meeting**. The fill should stop before the menu divider.
+
+The button’s tooltip and accessibility hint should ask for consent and repeat any agent and cloud notice. Test the button, Return and Space. Switching agents after the reminder appears must never send text to the new agent automatically. Actual Core Audio attribution, app icons, focus and full-screen placement need a separate manual check.
 
 ## Optional real Codex check
 

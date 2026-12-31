@@ -283,7 +283,7 @@ final class MeetingReminderTests: XCTestCase {
         XCTAssertFalse(MainWindowView.captureBusy(overlay, meetings: run.windows))
     }
 
-    func testHoverEscapeAndDisableInvalidateTheCard() throws {
+    func testHoverPausesAndEscapeDisableOrExpiryDismissTheCard() throws {
         let run = try MeetingFixture(home: meetingHome())
         let reminder = MeetingReminderController(
             windows: run.windows, available: { true },
@@ -311,6 +311,41 @@ final class MeetingReminderTests: XCTestCase {
         reminder.disable()
         stale(.start)
         XCTAssertNil(reminder.panel)
+        reminder.sample(["browser"], at: now + 5)
+        reminder.sample(["browser"], at: now + 7)
+        XCTAssertNotNil(reminder.panel)
+        reminder.sample(["browser"], at: now + 27)
+        XCTAssertNil(reminder.panel)
+        XCTAssertTrue(run.sent.isEmpty)
+    }
+
+    func testReminderMovesOnlyForAnOverlappingDictationBarInEitherOrder() throws {
+        let run = try MeetingFixture(home: meetingHome())
+        let reminder = MeetingReminderController(
+            windows: run.windows, available: { true }, settings: { XCTFail() }, present: { _ in })
+        let now = ProcessInfo.processInfo.systemUptime
+        reminder.sample(["browser"], at: now - 2)
+        reminder.sample(["browser"], at: now)
+        let panel = try XCTUnwrap(reminder.panel)
+        let area = try XCTUnwrap(panel.screen?.visibleFrame)
+        let bar = CGRect(x: area.midX - 46, y: area.minY + 18, width: 92, height: 36)
+        XCTAssertEqual(panel.frame.minY, area.minY + 18)
+        reminder.dictationBarFrame = bar
+        XCTAssertEqual(panel.frame.minY, bar.maxY + 6)
+        reminder.dictationBarFrame = nil
+        XCTAssertEqual(panel.frame.minY, area.minY + 18)
+        reminder.dictationBarFrame = bar.offsetBy(dx: area.width, dy: 0)
+        XCTAssertEqual(panel.frame.minY, area.minY + 18)
+        XCTAssertTrue(reminder.panel === panel)
+        reminder.disable()
+
+        reminder.dictationBarFrame = bar
+        reminder.sample(["browser"], at: now + 1)
+        reminder.sample(["browser"], at: now + 3)
+        let next = try XCTUnwrap(reminder.panel)
+        XCTAssertEqual(next.frame.minY, bar.maxY + 6)
+        reminder.dictationBarFrame = nil
+        XCTAssertEqual(next.frame.minY, area.minY + 18)
         XCTAssertTrue(run.sent.isEmpty)
     }
 
@@ -320,25 +355,36 @@ final class MeetingReminderTests: XCTestCase {
         let frame = MeetingReminderPanel.placement(in: area)
         XCTAssertEqual(frame.midX, area.midX)
         XCTAssertEqual(frame.size, CGSize(width: 432, height: 96))
-        XCTAssertGreaterThan(frame.minY, area.minY + DictationBarController.margin + DictationBarController.size.height)
-        var state = MeetingReminder()
-        state.sample(["browser"], at: 0)
-        state.sample(["browser"], at: 2)
-        state.pause(true, id: try XCTUnwrap(state.offer?.id), at: 3)
-        let offer = try XCTUnwrap(state.offer)
-        for (name, language, width) in [
-            ("meeting-detected-en", AppLanguage.english, 432),
-            ("meeting-detected-zh", .chinese, 432),
-            ("meeting-detected-compact", .english, 340),
-            ("meeting-detected-narrow", .english, 282),
+        XCTAssertEqual(frame.minY - area.minY, 18)
+        for (name, language, width, agent, paused) in [
+            ("meeting-detected-en", AppLanguage.english, 432, ExecutorsSnapshot.ID.codex, false),
+            ("meeting-detected-claude", .english, 432, .claude, false),
+            ("meeting-detected-zh", .chinese, 432, .claude, true),
+            ("meeting-detected-compact", .english, 340, .claude, true),
+            ("meeting-detected-minimum", .english, 336, .claude, false),
+            ("meeting-detected-minimum-zh", .chinese, 336, .claude, false),
+            ("meeting-detected-stacked", .english, 282, .claude, false),
+            ("meeting-detected-stacked-zh", .chinese, 282, .codex, false),
+            ("meeting-detected-small", .english, 200, .claude, false),
+            ("meeting-detected-narrow", .english, 282, nil, true),
+            ("meeting-detected-local-zh", .chinese, 432, nil, false),
         ] {
+            var state = MeetingReminder()
+            let start = ProcessInfo.processInfo.systemUptime - (paused ? 30 : 7)
+            state.sample(["browser"], at: start - 2)
+            state.sample(["browser"], at: start)
+            if paused { state.pause(true, id: try XCTUnwrap(state.offer?.id), at: start + 15) }
+            let offer = try XCTUnwrap(state.offer)
             let bounds = CGRect(x: 0, y: 0, width: width, height: 700)
-            let agent: ExecutorsSnapshot.ID? = name == "meeting-detected-en" ? nil : .claude
-            let rect = MeetingReminderPanel.placement(in: bounds, sharing: agent != nil)
+            let rect = MeetingReminderPanel.placement(in: bounds)
+            XCTAssertEqual(rect.height, width < 336 ? 136 : 96)
             XCTAssertTrue(bounds.contains(rect))
+            XCTAssertEqual(rect.midX, bounds.midX)
+            XCTAssertEqual(rect.minY - bounds.minY, 18)
+            var actions: [MeetingReminderCard.Action] = []
             let card = MeetingReminderCard(
                 offer: offer, icon: nil, language: language, agent: agent,
-                action: { _ in XCTFail() }, focusChanged: { _ in }
+                action: { actions.append($0) }, focusChanged: { _ in }
             )
             .frame(width: rect.width, height: rect.height)
             // ImageRenderer omits native accessibility focus views. Draw the hosted controls.
@@ -352,11 +398,23 @@ final class MeetingReminderTests: XCTestCase {
             window.contentView = host
             host.layer?.contentsScale = 2
             host.layoutSubtreeIfNeeded()
-            for id in ["meeting-reminder-start", "meeting-reminder-menu", "meeting-reminder-close"] {
+            try checkStatus(in: host, agent: agent, language: language)
+            let controls = ["meeting-reminder-start", "meeting-reminder-menu"]
+            for id in controls + (paused ? ["meeting-reminder-close"] : []) {
                 let button = try XCTUnwrap(accessibilityNode(id, in: host), id)
                 XCTAssertEqual(button.accessibilityRole?(), .button)
                 XCTAssertFalse(button.accessibilityLabel?()?.isEmpty ?? true)
+                XCTAssertEqual(button.accessibilityPerformPress?(), true)
             }
+            XCTAssertEqual(actions, paused ? [.start, .menu, .close] : [.start, .menu])
+            XCTAssertEqual(accessibilityNode("meeting-reminder-close", in: host) != nil, paused)
+            XCTAssertNil(accessibilityNode("meeting-reminder-sharing", in: host))
+            let button = try XCTUnwrap(accessibilityNode("meeting-reminder-start", in: host))
+            let help = try XCTUnwrap(button.accessibilityHelp?())
+            XCTAssertTrue(help.contains(L10n.text("同意", "consent", language: language)))
+            XCTAssertEqual(help.contains(L10n.text("云端", "cloud", language: language)), agent != nil)
+            XCTAssertEqual(help.contains("Codex"), agent == .codex)
+            XCTAssertEqual(help.contains("Claude Code"), agent == .claude)
             let bitmap = try XCTUnwrap(
                 NSBitmapImageRep(
                     bitmapDataPlanes: nil,
@@ -365,6 +423,15 @@ final class MeetingReminderTests: XCTestCase {
                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             bitmap.size = rect.size
             host.cacheDisplay(in: host.bounds, to: bitmap)
+            let buttonFrame = window.convertFromScreen(try XCTUnwrap(button.accessibilityFrame?()))
+            try checkCountdown(in: bitmap, button: buttonFrame, paused: paused)
+            if width == 432 {
+                // Sample just inside both edges of the centered 28 pt camera badge.
+                for x in [50, 101] {
+                    let badge = try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                    XCTAssertGreaterThan(badge.blueComponent - badge.redComponent, 0.5)
+                }
+            }
             let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
             XCTAssertGreaterThan(png.count, 5000)
             if let output = ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] {
@@ -372,6 +439,43 @@ final class MeetingReminderTests: XCTestCase {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try png.write(to: directory.appendingPathComponent(name + "@2x.png"))
             }
+        }
+    }
+
+    private func checkStatus(in host: NSView, agent: ExecutorsSnapshot.ID?, language: AppLanguage) throws {
+        // Read the status before any interaction. Button help alone must not satisfy the disclosure.
+        let status = try XCTUnwrap(accessibilityNode("meeting-reminder-status", in: host))
+        let value: Any? = status.accessibilityValue?()
+        let visible = try XCTUnwrap(value as? String)
+        let frame = try XCTUnwrap(status.accessibilityFrame?())
+        let button = try XCTUnwrap(accessibilityNode("meeting-reminder-start", in: host))
+        XCTAssertTrue(try XCTUnwrap(host.window).frame.insetBy(dx: 8, dy: 8).contains(frame))
+        XCTAssertFalse(frame.intersects(try XCTUnwrap(button.accessibilityFrame?())))
+        XCTAssertEqual(visible.contains(L10n.text("现在", "Now", language: language)), agent == nil, visible)
+        XCTAssertEqual(visible.contains("Codex"), agent == .codex, visible)
+        XCTAssertEqual(visible.contains("Claude Code"), agent == .claude, visible)
+        XCTAssertEqual(visible.contains(L10n.text("可能", "may", language: language)), agent != nil, visible)
+        XCTAssertEqual(visible.contains(L10n.text("会议文字", "meeting text", language: language)), agent != nil, visible)
+        XCTAssertEqual(visible.contains(L10n.text("云端", "cloud", language: language)), agent != nil, visible)
+    }
+
+    private func checkCountdown(in bitmap: NSBitmapImageRep, button: NSRect, paused: Bool) throws {
+        // Sample the @2x image above and below the foreground label, including the menu.
+        let left = Int(button.minX * 2)
+        let width = Int(button.width * 2)
+        let top = bitmap.pixelsHigh - Int(button.maxY * 2)
+        let bottom = bitmap.pixelsHigh - Int(button.minY * 2)
+        for y in [top + 10, bottom - 10] {
+            let edge = (left..<bitmap.pixelsWide).filter { x in
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return color.greenComponent > 0.55 && color.blueComponent < 0.55
+            }
+            XCTAssertEqual(edge.count, 4, accuracy: 1)
+            let progress = Double(try XCTUnwrap(edge.first) - left) / Double(width - 4)
+            XCTAssertEqual(progress, paused ? 0.75 : 0.35, accuracy: paused ? 0.01 : 0.05)
+            let fill = try XCTUnwrap(bitmap.colorAt(x: left + 30, y: y)?.usingColorSpace(.sRGB))
+            let rest = try XCTUnwrap(bitmap.colorAt(x: left + width - 30, y: y)?.usingColorSpace(.sRGB))
+            XCTAssertLessThan(fill.blueComponent, rest.blueComponent - 0.07)
         }
     }
 
@@ -455,6 +559,36 @@ final class MeetingReminderTests: XCTestCase {
         run.windows.session?.stop()
         run.end()
         XCTAssertTrue(run.requests.isEmpty)
+    }
+
+    func testKeyboardStartUsesOnlyTheAgentShownBeforeHover() throws {
+        for (key, code, changeAgent) in [("\r", UInt16(36), false), (" ", 49, true)] {
+            let run = try MeetingFixture(home: meetingHome(), openHub: false)
+            run.agent.id = .claude
+            let reminder = MeetingReminderController(
+                windows: run.windows, available: { true }, settings: { XCTFail() }, present: { _ in })
+            let now = ProcessInfo.processInfo.systemUptime
+            reminder.sample(["browser"], at: now - 2)
+            reminder.sample(["browser"], at: now)
+            let panel = try XCTUnwrap(reminder.panel)
+            let host = try XCTUnwrap(panel.contentView as? NSHostingView<AnyView>)
+            host.rootView = AnyView(host.rootView.environment(\.accessibilityEnabled, true))
+            host.layoutSubtreeIfNeeded()
+            if changeAgent { run.agent.id = .codex }
+            try checkStatus(in: host, agent: .claude, language: AppPreferences.language())
+            XCTAssertTrue(run.sent.isEmpty)
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: now,
+                    windowNumber: panel.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                    isARepeat: false, keyCode: code))
+            panel.keyDown(with: event)
+            XCTAssertEqual(run.starts, 1)
+            run.hear("Brief call", final: true)
+            run.windows.session?.stop()
+            run.end()
+            XCTAssertEqual(run.requests.map(\.agent), changeAgent ? [] : [.claude])
+        }
     }
 
     func testPermissionFailureAndRetryUseNormalMeetingSession() throws {
@@ -546,8 +680,12 @@ final class MeetingReminderTests: XCTestCase {
         XCTAssertTrue(run.sent.isEmpty)
         let host = try XCTUnwrap(panel.contentView)
         host.layoutSubtreeIfNeeded()
-        let value: String? = accessibilityNode("meeting-reminder-sharing", in: host)?.accessibilityValue?()
-        let notice = try XCTUnwrap(value)
+        XCTAssertEqual(panel.frame.height, 96)
+        try checkStatus(in: host, agent: .codex, language: AppPreferences.language())
+        XCTAssertNil(accessibilityNode("meeting-reminder-sharing", in: host))
+        let button = try XCTUnwrap(accessibilityNode("meeting-reminder-start", in: host))
+        let notice = try XCTUnwrap(button.accessibilityHelp?())
+        XCTAssertTrue(notice.contains(L10n.text("同意", "consent")))
         XCTAssertTrue(notice.contains("Codex"))
         XCTAssertTrue(notice.contains(L10n.text("云端", "cloud")))
         try run.press("meeting-reminder-start", in: panel)

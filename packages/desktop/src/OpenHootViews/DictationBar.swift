@@ -20,6 +20,7 @@ package final class DictationBarController {
 
     private let model: DictationModel
     private let panel: NSPanel
+    package var onFrameChange: ((CGRect?) -> Void)?
 
     package init(model: DictationModel, meter: LevelMeter) {
         self.model = model
@@ -61,6 +62,7 @@ package final class DictationBarController {
     private func update() {
         guard model.visible else {
             panel.orderOut(nil)
+            onFrameChange?(nil)
             return
         }
         guard !panel.isVisible else { return }
@@ -76,6 +78,9 @@ package final class DictationBarController {
                 y: area.minY + Self.margin - (Self.canvas.height - Self.size.height) / 2,
                 width: Self.canvas.width, height: Self.canvas.height), display: true)
         panel.orderFrontRegardless()
+        if panel.isVisible {
+            onFrameChange?(panel.frame.insetBy(dx: 0, dy: (Self.canvas.height - Self.size.height) / 2))
+        }
     }
 }
 

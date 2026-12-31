@@ -79,13 +79,15 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 Call detection is on by default after setup. OpenHoot checks which supported calling apps and browsers are using the microphone. It can mistake a voice message or a microphone test for a call. It can’t see the contents of browser tabs. To turn off reminders, clear **Settings → Capture → Automatically detect any call**.
 
-The invitation stays open for 20 seconds. Hover over it to pause the countdown, dismiss it, or open the arrow menu and choose **Snooze for 2 min**. Letting it expire leaves the call unrecorded.
+The **Start Meeting** button fills from left to right over 20 seconds. The countdown pauses while you hover over the reminder, focus it with the keyboard or VoiceOver, or open the arrow menu. You can dismiss the reminder or choose **Snooze for 2 min** from the menu. If the countdown ends, the reminder disappears without recording.
 
 Get everyone’s permission, then choose **Start Meeting** in the reminder or in **Meetings**. In the separate Note window, edit the title or write in **My thoughts**. **Transcript** labels your microphone **You** and mixed system audio **Them**. Closing the window leaves recording running in the background. Use the floating timer to reopen the note or choose **Stop recording** there or in the note.
 
-**Before you start**, check the agent named in the reminder or in Meetings. Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
+**Before you start**, check the agent named under **Meeting detected** or in **Meetings**. The reminder shows **Now** if no agent is selected. The **Start Meeting** tooltip and VoiceOver hint also explain consent and possible cloud use.
 
-The agent can fill a blank title even for a short meeting. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. If no agent was shown before recording or a different agent is selected when you stop, OpenHoot skips automatic generation. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
+Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
+
+The agent can fill a blank title even for a short meeting. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. If no agent was named before recording or a different agent is selected when you stop, OpenHoot skips automatic generation. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
 
 Opening a past note never starts generation. Choose **Generate summary** or **Regenerate** to use your current agent and fill a missing title. Edit the summary directly or choose **Copy Summary** for just its text. OpenHoot asks before replacing edits and keeps your previous summary if generation fails.
 
@@ -95,7 +97,9 @@ Under **Past notes**, hover over a saved note to preview it. Click the row to ed
 
 The arrows move through all saved notes, newest first, even when you opened the note from a folder. When you search for notes, the arrows stay within the results. Choose **Open note in window** to move the editor to its own window. **Back to Meetings** returns to your list.
 
-**Share** opens the macOS share menu with the note text, including the transcript. To copy the text instead, choose **… → Copy entire note**. The link button copies a local link that opens the saved note in the same OpenHoot build channel on this Mac. The link contains only a note ID. Copying it uploads nothing and gives other people no access to the note.
+On a saved note’s row, choose **… → Copy Transcript** to copy just the dialogue with speaker labels. If the note has a summary, choose **… → Copy Summary** to copy just the summary.
+
+**Share** opens the macOS share menu with the note text, including the transcript. In the editor, choose **… → Copy entire note** to copy that text. The editor’s link button copies a local link that opens the saved note in the same OpenHoot build channel on this Mac. The link contains only a note ID. Copying it uploads nothing and gives other people no access to the note.
 
 ### Organize or delete notes
 
