@@ -21,17 +21,19 @@ struct MainSettingsView<Details: View>: View {
     let openDebug: () -> Void
     let permissions: SystemPermissions
     let launchAtLogin: LaunchAtLoginModel
+    let recordActions: RecordActions
     @Binding var open: Set<SettingsPage>
     @State private var showBuildInformation = false
     /// What an AI models row unfolds.
     @ViewBuilder let details: (SettingsPage) -> Details
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
+    @AppStorage(AppPreferences.recordingRetentionKey) private var retention = RecordingRetention.week
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
     @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
     @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 32) {
+        VStack(alignment: .leading, spacing: 0) {
             SettingsSection(L10n.text("采集", "Capture")) {
                 shortcut(.openHootInput)
                 SettingsDivider()
@@ -90,6 +92,24 @@ struct MainSettingsView<Details: View>: View {
                 unfolding(
                     .taskExecution, TaskModelSettingsView.title,
                     description: TaskModelSettingsView.summary(model.currentExecutors))
+            }
+            SettingsSection(L10n.text("语音记录", "History")) {
+                let title = L10n.text("录音保留时长", "Keep recordings")
+                let description =
+                    retention == .week
+                    ? L10n.text("录音 7 天后自动删除，文字保留 30 天。", "Recordings are deleted after 7 days, text after 30.")
+                    : L10n.text(
+                        "录音和文字一直留在这台 Mac，直到你删除。每小时录音约 15 MB。",
+                        "Recordings and text stay on this Mac until you delete them. An hour of audio takes about 15 MB."
+                    )
+                row(title, description: description) {
+                    MainSegmentedControl(
+                        options: [
+                            (.week, L10n.text("7 天", "7 days")), (.forever, L10n.text("一直保留", "Forever")),
+                        ], selection: retention
+                    ) { recordActions.chooseRetention?($0) }
+                    .accessibilityElement(children: .contain).accessibilityLabel(title)
+                }
             }
             SettingsSection(L10n.text("权限", "Permissions")) {
                 PermissionsSection(permissions: permissions, surface: "settings")
@@ -311,12 +331,12 @@ package struct SettingsSection<Content: View>: View {
                 Text(title).font(.system(size: 22, weight: .semibold)).tracking(-0.5)
                     .accessibilityAddTraits(.isHeader)
                     .frame(width: titleWidth, alignment: .leading)
-                VStack(spacing: 0) {
-                    content()
-                    SettingsDivider()
-                }
-                .environment(\.settingsPlain, true)
+                // No line under the last row: the next section starts with its own.
+                VStack(spacing: 0) { content() }
+                    .environment(\.settingsPlain, true)
             }
+            // The same room above the first row and below the last keeps the group centered between the lines.
+            .padding(.vertical, 16)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { proxy in

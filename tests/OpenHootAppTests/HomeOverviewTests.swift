@@ -50,32 +50,11 @@ struct HomeOverviewTests {
         #expect(visible.count > columns.count / 6)
     }
 
-    @Test func theDockedSphereRemainsVisibleWhileTheFieldIsGatheringOrReturning() throws {
-        let size = CGSize(width: 128, height: 128)
-        let view = Canvas { graphics, bounds in
-            var frame = CaptureParticleFrame()
-            frame.stage = CGRect(origin: .zero, size: bounds)
-            frame.slot = frame.stage.insetBy(dx: 24, dy: 24)
-            frame.gather = 0.95
-            frame.dock = 0.99
-            CaptureParticleRenderer.draw(frame, in: &graphics)
-        }
-        .frame(width: size.width, height: size.height)
-        let image = try #require(ImageRenderer(content: view).cgImage)
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        let visible = (0..<bitmap.pixelsWide).filter { x in
-            (0..<bitmap.pixelsHigh).contains { y in
-                (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1
-            }
-        }
-        #expect(visible.count > 20)
-    }
-
     private func ink(_ frame: CaptureParticleFrame, columns: Range<Double>) throws -> Double {
         let view = Canvas { graphics, bounds in
             var frame = frame
             frame.stage = CGRect(origin: .zero, size: bounds)
-            frame.slot = frame.dock > 0 ? frame.stage.insetBy(dx: 180, dy: 80) : nil
+            frame.wave = frame.stage.insetBy(dx: 20, dy: 66)
             CaptureParticleRenderer.draw(frame, in: &graphics)
         }
         .frame(width: 400, height: 200)
@@ -96,13 +75,127 @@ struct HomeOverviewTests {
         #expect(try ink(frame, columns: 0..<0.1) < ink(frame, columns: 0.4..<0.6))
     }
 
-    @Test func theSmallSphereIsGoneOnceItHasFaded() throws {
+    @Test func theLightCrossesTheRowAboveTheWords() throws {
         var frame = CaptureParticleFrame()
         frame.gather = 1
-        frame.dock = 1
-        #expect(try ink(frame, columns: 0..<1) > 0)
-        frame.shown = 0
-        #expect(try ink(frame, columns: 0..<1) == 0)
+        frame.unfold = 1
+        frame.time = 1000
+        frame.light = 1
+        #expect(try ink(frame, columns: 0.4..<0.6) > ink(frame, columns: 0.05..<0.25) * 1.5)
+    }
+
+    @Test func aLouderVoiceRaisesTheNewestBarsAtTheRight() throws {
+        var frame = CaptureParticleFrame()
+        frame.gather = 1
+        frame.unfold = 1
+        let silent = try ink(frame, columns: 0.8..<1)
+        #expect(silent > 0, "Silence stays a row of dots")
+        frame.levels = Array(repeating: 0.3, count: 12)
+        let quiet = try ink(frame, columns: 0.8..<1)
+        frame.levels = Array(repeating: 1, count: 12)
+        #expect(quiet > silent * 1.5)
+        #expect(try ink(frame, columns: 0.8..<1) > quiet * 1.5)
+        frame.levels = []
+        let before = try ink(frame, columns: 0..<0.5)
+        frame.levels = Array(repeating: 1, count: 12)
+        #expect(try ink(frame, columns: 0..<0.5) == before)
+    }
+
+    @Test func theSphereComesFirstAndOpensIntoTheBarsWithTheWords() throws {
+        let motion = CaptureParticleMotion()
+        let stage = CGRect(x: 0, y: 0, width: 400, height: 200)
+        func run(_ frames: Range<Int>, gathered: Bool = true, row: Bool) -> CaptureParticleFrame {
+            var frame = CaptureParticleFrame()
+            for n in frames {
+                frame = motion.advance(
+                    to: Date(timeIntervalSinceReferenceDate: Double(n) / 60), gathered: gathered, row: row,
+                    thinking: false, beats: (count: 0, levels: []), still: false, stage: stage, wave: stage)
+            }
+            return frame
+        }
+        _ = run(0..<10, gathered: false, row: false)
+        let sphere = run(10..<200, row: false)
+        #expect(sphere.gather >= CaptureParticleMotion.settled && sphere.unfold == 0)
+        #expect(try ink(sphere, columns: 0.4..<0.6) > 10 * ink(sphere, columns: 0..<0.2))
+        #expect(run(200..<400, row: true).unfold == 1)
+        #expect(run(400..<600, row: false).unfold == 0, "The next recording starts with the sphere")
+    }
+
+    @Test func aLongSentenceKeepsItsLastTwoShortLines() {
+        func lines(_ texts: [String], width: CGFloat = 680) -> [LiveWords.Line] {
+            LiveWords.lines(
+                texts.enumerated().map { .init(index: $0.offset, text: $0.element, provisional: false) }, size: 22,
+                width: width)
+        }
+        let said = "下面的按钮可以切换音量。"
+        let long = lines([String(repeating: said, count: 8)])
+        #expect(long.map(\.id.line) == Array(long[0].id.line..<long[0].id.line + long.count))
+        #expect(long[0].text.count >= 24 && long[0].text.count <= 32, "About thirty characters a line")
+        let one = lines(["One."]).map(\.id)
+        let two = lines(["One.", "Two."]).map(\.id)
+        let three = lines(["One.", "Two.", "Three."])
+        #expect(three.map(\.text) == ["One.", "Two.", "Three."])
+        #expect(LiveWords.rows(from: one, to: two) == 0, "The second line has room")
+        #expect(LiveWords.rows(from: two, to: three.map(\.id)) == 1)
+        #expect(LiveWords.rows(from: two, to: two) == 0 && LiveWords.rows(from: two, to: one) == 0)
+        #expect(lines([]).isEmpty && lines(["Word"], width: 0).count == 4)
+    }
+
+    @Test func earlyWordsWaitForTheSphere() {
+        let motion = CaptureParticleMotion()
+        for n in 0..<120 {
+            let frame = motion.advance(
+                to: Date(timeIntervalSinceReferenceDate: Double(n) / 60), gathered: n > 5, row: n > 30,
+                thinking: false, beats: nil, still: false, stage: .zero, wave: .zero)
+            #expect(frame.unfold == 0 || frame.gather >= CaptureParticleMotion.settled)
+        }
+    }
+
+    @Test func aBarGrowsWithLoudnessAndIgnoresAQuietRoom() {
+        #expect(CaptureWave.share(of: Double(LevelMeter.normalized(rms: 0.003))) == 0, "Near -50 dBFS")
+        let levels = stride(from: 0.2, through: 0.8, by: 0.1).map(CaptureWave.share)
+        #expect(zip(levels, levels.dropFirst()).allSatisfy { $0 < $1 })
+        #expect(CaptureWave.share(of: 1) == 1)
+    }
+
+    @Test func theMeterCutsSoundIntoEvenBeats() {
+        let meter = LevelMeter()
+        let loud = [Int16](repeating: 8000, count: 1600).withUnsafeBufferPointer { Data(buffer: $0) }
+        meter.record(loud, level: 1)
+        #expect(meter.latestBeats.count == 1, "100 ms hold one whole beat of 60")
+        meter.record(loud, level: 1)
+        meter.record(Data(count: 3200), level: 0)
+        let beats = meter.latestBeats
+        #expect(beats.count == 5 && beats.levels.count == 5)
+        #expect(beats.levels[0] > 0.7 && beats.levels[4] == 0)
+        meter.silence()
+        #expect(meter.latestBeats.levels.isEmpty && meter.latestBeats.count == 5)
+    }
+
+    @Test func theBarsShowEachBeatOnceAndSettleAfterTheRecording() {
+        let motion = CaptureParticleMotion()
+        let stage = CGRect(x: 0, y: 0, width: 400, height: 250)
+        func step(_ n: Int, thinking: Bool = false, beats: (Int, [Float])?) -> CaptureParticleFrame {
+            motion.advance(
+                to: Date(timeIntervalSinceReferenceDate: Double(n) / 60), gathered: true, row: true, thinking: thinking,
+                beats: beats.map { (count: $0.0, levels: $0.1) }, still: false, stage: stage, wave: stage)
+        }
+        for n in 0..<10 { _ = step(n, beats: (0, [])) }
+        var frame = CaptureParticleFrame()
+        for n in 10..<40 { frame = step(n, beats: (2, [0.5, 0.75])) }
+        #expect(frame.levels.filter { $0 == CaptureWave.share(of: 0.5) }.count == 1)
+        #expect(frame.levels.filter { $0 == CaptureWave.share(of: 0.75) }.count == 1)
+        for n in 40..<140 { frame = step(n, thinking: true, beats: nil) }
+        #expect(frame.levels.allSatisfy { $0 < 0.01 } && frame.slide < 0.01)
+    }
+
+    @Test(arguments: [CGFloat(176), 219, 220, 400])
+    func barsWordsAndTaskStandApartInsideTheStage(_ height: CGFloat) {
+        let layout = LiveStageLayout(stageHeight: height)
+        let wave = layout.wave(in: CGRect(x: 0, y: 0, width: 800, height: height), side: 32)
+        #expect(wave.minX == 32 && wave.maxX == 768)
+        #expect(wave.minY >= 0 && wave.maxY < layout.words)
+        #expect(layout.words + 2 * layout.line + 8 + 22 <= height)
     }
 
     private func defaults() -> UserDefaults {

@@ -352,6 +352,9 @@ extension AppController {
                 dictationArchive.begin(
                     id: self.dictation.id, privacy: privacy, microphone: microphone.isPhysicalMicrophone,
                     systemAudio: systemAudio, practice: self.dictation.practice)
+                dictationRecordings.begin(
+                    id: self.dictation.id,
+                    eligible: !sensitive && !systemAudio && microphone.isPhysicalMicrophone && !self.dictation.practice)
                 dictationAttempt = sensitive ? nil : openHootInputTally.beginAttempt()
                 let supported =
                     model.codexConnected && microphone.isPhysicalMicrophone
@@ -441,7 +444,10 @@ extension AppController {
         if let systemDictationAudio {
             systemDictationAudio.microphone(frame)
         } else {
-            if dictating { dictationArchive.append(frame.bytes, id: dictation.id) }
+            if dictating {
+                dictationArchive.append(frame.bytes, id: dictation.id)
+                dictationRecordings.append(frame.bytes, id: dictation.id)
+            }
             if dictating, astraCaptureID == dictation.id {
                 astraReview.append(frame.bytes, id: dictation.id)
             }
@@ -481,6 +487,7 @@ extension AppController {
         hotkey.captureEnded()
         if discard || !tellCore {
             dictationArchive.cancel()
+            dictationRecordings.cancel()
             cancelAstraReview()
         }
         if tellCore, !discard, let systemDictationAudio, !systemDictationAudio.isRecording {
@@ -551,6 +558,7 @@ extension AppController {
 
     private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
         dictationArchive.cancel()
+        dictationRecordings.cancel()
         cancelAstraReview()
         if dictating {
             dictationAttempt?.finish(.captureFailed)

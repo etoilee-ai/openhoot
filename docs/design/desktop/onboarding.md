@@ -41,9 +41,11 @@ Signing back in from Home preserves separate agents for intent detection and exe
 
 Start Voice Assistant with the shortcut or the island’s context menu. During a recording, choose **Stop** in the navigation bar to end it. If the helper is already recording when setup ends, Home shows the latest capture state. **Stop** ends that recording without opening another microphone. Only the connection that started the recording can supply its audio.
 
+While recording, Home keeps one layout. The title, microphone and shortcuts stay in place. The field gathers into a sphere that swells with the voice. When the first words arrive, the sphere opens into a row of thin bars. The bars move left, one for every 60 ms, and grow with the microphone’s loudness. Under it are the newest two lines of the transcript, kept short even in a wide window, and the newest task. A new line comes in from below and moves the others up. **View full transcript** opens every sentence and task as a page, which follows the newest words. **Back to live** returns. A link from a task to its words opens the same page at that sentence.
+
 While Voice Assistant processes a request, Home shows **Thinking** and **Stop** disappears. You can start another request with the shortcut or menu. While dictation finishes, Home shows **Finishing** and **Stop** stays visible but disabled. Wait for the text before starting another recording.
 
-The recording's length moves out of the title and reads **Recorded 0:45**. A light passes over the status. Before any words arrive, the sphere spreads back into the field and the same light crosses it. Beside a transcript, the small sphere fades out. With Reduce Motion nothing moves.
+The recording's length moves out of the title and reads **Recorded 0:45**. A light passes over the status. Before any words arrive, the sphere spreads back into the field and the same light crosses it. Above words, the bars settle into a row of dots and the light crosses that row. With Reduce Motion nothing moves.
 
 ## Review the screens
 

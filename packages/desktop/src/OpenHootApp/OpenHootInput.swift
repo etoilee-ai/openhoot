@@ -114,6 +114,7 @@ extension AppController {
         dictationRecognitionTimeout = speechModels.dictation.liveTextSpeed == .finalOnly ? .seconds(120) : .seconds(15)
         dictation.begin()
         dictationAttempt = nil
+        dictationSpoken = nil
         privateDictationID = nil
         clearCaptureProblem()
         refreshProblem()
@@ -150,6 +151,7 @@ extension AppController {
 
     private func dismissDictation() {
         dictationArchive.cancel()
+        dictationRecordings.cancel()
         cancelAstraReview()
         dictationDeadline?.cancel()
         dictationDeadline = nil
@@ -195,6 +197,7 @@ extension AppController {
         dictation.heard(value)
         guard value.ended || value.polishing else { return }
         let sensitive = privateDictationID == value.id
+        if value.polishing, !value.ended, !value.failed, !sensitive { dictationSpoken = (dictation.id, value.text) }
         let cloud =
             astraCaptureID == dictation.id && !sensitive
             && AppPreferences.proofreadingEnabled()
@@ -209,6 +212,7 @@ extension AppController {
         dictationDeadline = nil
         if value.failed || !value.unconfirmed.isEmpty {
             dictationArchive.cancel()
+            dictationRecordings.cancel()
         } else {
             dictationArchive.finish(id: dictation.id)
         }
@@ -245,6 +249,9 @@ extension AppController {
         }
         // The capsule remains in its current activity through the paste and clipboard check.
         let id = dictation.id
+        let heard = dictationSpoken?.id == id ? dictationSpoken?.text : nil
+        dictationSpoken = nil
+        let recording = sensitive ? nil : dictationRecordings.finish(id: id)
         let stoppedAt = dictation.stoppedAt ?? Date()
         let spoken = dictation.speakingTime(at: stoppedAt)
         dictationAttempt = nil
@@ -285,13 +292,14 @@ extension AppController {
             }
             self?.dictationTyped(
                 text, outcome, spoken: spoken, stoppedAt: stoppedAt, app: bundleID, id: id,
-                sensitive: sensitive, editor: editor, final: value)
+                sensitive: sensitive, editor: editor, final: value, heard: heard, recording: recording)
         }
     }
 
     private func dictationTyped(
         _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, stoppedAt: Date,
-        app: String?, id: String, sensitive: Bool, editor: DictationEditor?, final: DictationTranscript
+        app: String?, id: String, sensitive: Bool, editor: DictationEditor?, final: DictationTranscript,
+        heard: String?, recording: DictationRecordings.Clip?
     ) {
         if privateDictationID == id { privateDictationID = nil }
         var delivery: OpenHootInsights.Delivery?
@@ -301,7 +309,10 @@ extension AppController {
         }
         // Private dictations stay out of OpenHoot History.
         if !outcome.concealed, !sensitive {
-            openHootInputHistory.record(text, id: id, at: stoppedAt, countsAsDictation: outcome.countsAsDelivery)
+            openHootInputHistory.record(
+                text, id: id, at: stoppedAt, countsAsDictation: outcome.countsAsDelivery, spoken: heard, app: app,
+                seconds: spoken)
+            if let recording { keep(recording) }
         }
         // A later paste must never attach to a different recording.
         guard dictation.id == id, dictation.phase == .finishing else {
@@ -403,6 +414,63 @@ extension AppController {
             })
     }
 
+    /// Saves the recording beside its dictation, unless the dictation was deleted first.
+    private func keep(_ clip: DictationRecordings.Clip) {
+        Task { [weak self] in
+            guard let self else { return }
+            guard await dictationRecordings.save(clip).value else {
+                return model.inform(AppText("录音没能保存到这台 Mac", "Couldn't save the recording on this Mac"))
+            }
+            if !openHootInputHistory.attachRecording(id: clip.id) { try? dictationRecordings.remove(id: clip.id) }
+        }
+    }
+
+    /// Asks first when a shorter time would delete something now.
+    func chooseRetention(_ retention: RecordingRetention) {
+        guard retention != openHootInputHistory.retention else { return }
+        guard !openHootInputHistory.loses(to: retention) else {
+            recordActions.dialog = .shortenRetention(retention)
+            return
+        }
+        applyRetention(retention)
+    }
+
+    func applyRetention(_ retention: RecordingRetention) {
+        UserDefaults.standard.set(retention.rawValue, forKey: AppPreferences.recordingRetentionKey)
+        openHootInputHistory.retain(retention)
+        dictationRecordings.expire(keptFor: retention.recordings)
+    }
+
+    /// The recording goes first: a dictation stays listed while its recording cannot be removed.
+    func deleteDictation(_ id: String) {
+        do {
+            try dictationRecordings.remove(id: id)
+            openHootInputHistory.delete(id: id)
+        } catch {
+            model.inform(AppText("录音没能删除，请重试", "Couldn't delete the recording. Try again."))
+        }
+    }
+
+    /// The bug report form on GitHub, with versions only. The person writes and submits it.
+    func openProblemReport() {
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        #if arch(arm64)
+            let chip = "Apple silicon"
+        #else
+            let chip = "Intel"
+        #endif
+        var form = URLComponents(string: "https://github.com/etoilee-ai/openhoot/issues/new")
+        form?.queryItems = [
+            .init(name: "template", value: "bug_report.yml"),
+            .init(
+                name: "environment",
+                value:
+                    "\(appUpdates.updates.currentVersion), macOS \(system.majorVersion).\(system.minorVersion), \(chip)"
+            ),
+        ]
+        if let url = form?.url { NSWorkspace.shared.open(url) }
+    }
+
     /// The counts behind Insights, with the same care for an unreadable file as History.
     func loadOpenHootInsights() -> OpenHootInsights {
         let file = OpenHootInputHistoryFile(home: openHootHome, name: "insights")
@@ -444,18 +512,21 @@ extension AppController {
             do { try file.setAside() } catch { writable = false }
         }
         var told = false
-        let history = OpenHootInputHistory(items: items) { [weak self] data in
+        let retention = AppPreferences.recordingRetention()
+        let history = OpenHootInputHistory(items: items, retention: retention) { [weak self] data in
             if writable, (try? file.write(data)) != nil { return }
             guard !told else { return }
             told = true
             self?.model.inform(
                 AppText("语音记录没能保存到这台 Mac", "Couldn't save History on this Mac"))
         }
+        dictationRecordings.expire(keptFor: retention.recordings)
         openHootInputExpiry = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60 * 60))
                 guard !Task.isCancelled, let self else { return }
                 self.openHootInputHistory.expire()
+                self.dictationRecordings.expire(keptFor: self.openHootInputHistory.retention.recordings)
                 self.openHootInsights.expireApps()
             }
         }
@@ -478,6 +549,7 @@ extension AppController {
             }
             self.dictationDeadline = nil
             self.dictationArchive.cancel()
+            self.dictationRecordings.cancel()
             self.cancelAstraReview()
             self.removeEscapeMonitor()
             if self.dictation.kind == .input,

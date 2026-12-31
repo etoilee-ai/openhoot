@@ -63,4 +63,35 @@ struct RecordActionsTests {
         model.dialog = nil
     }
 
+    @Test func dictationsAndReportsAskFirstAndNeverReachTheCore() {
+        let fixture = Fixture()
+        let model = fixture.model
+        var deleted: [String] = []
+        var reports = 0
+        model.deleteDictation = { deleted.append($0) }
+        model.openReport = { reports += 1 }
+        model.dialog = .deleteDictation(id: "a")
+        #expect(deleted.isEmpty)
+        model.confirmDialog()
+        #expect(deleted == ["a"])
+        #expect(model.dialog == nil)
+        model.dialog = .reportProblem
+        #expect(reports == 0)
+        model.confirmDialog()
+        #expect(reports == 1)
+        #expect(model.dialog == nil)
+        #expect(fixture.sent.isEmpty)
+    }
+
+    @Test func aShorterTimeAppliesOnlyAfterConfirmation() {
+        let model = Fixture().model
+        var applied: [RecordingRetention] = []
+        model.applyRetention = { applied.append($0) }
+        model.dialog = .shortenRetention(.week)
+        #expect(applied.isEmpty)
+        #expect(model.dialog?.text().destructive == true)
+        model.confirmDialog()
+        #expect(applied == [.week])
+        #expect(model.dialog == nil)
+    }
 }

@@ -123,6 +123,7 @@ extension AppController {
             meetings.summaries.cancelAll()
             meetings.session?.disconnected()
             dictationArchive.cancel()
+            dictationRecordings.cancel()
             cancelAstraReview()
             cancelDictionaryLearning()
             taskInputTargets = TaskInputTargets()

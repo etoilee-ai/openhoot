@@ -96,7 +96,7 @@ Shortcut practice shows your microphone level without typing or saving your word
 
 When the speech model is ready, open a blank TextEdit document. Tap <kbd>Right ⌥ Option</kbd>, say **“Bring the notes to the meeting”** and tap again. Keep the cursor in place until the words appear.
 
-Change your [shortcuts](docs/guides/usage.md#shortcuts) or microphone in **Settings → Capture**. To reuse a past dictation, open **History** and copy the text.
+Change your [shortcuts](docs/guides/usage.md#shortcuts) or microphone in **Settings → Capture**. To reuse a past dictation, open **History** and copy the text. You can also replay its [recording](docs/guides/usage.md#history).
 
 ### Speech models
 
@@ -136,7 +136,7 @@ OpenHoot can send text and audio even if it cannot confirm the paste. In an unid
 
 **Upgrading?** If your installation already received the one-time proofreading default, this update keeps your choice. Otherwise, OpenHoot turns proofreading on once, even if you previously turned it off. For offline dictation, turn off **Settings → Capture → Enable proofreading** before dictating. You can do this while disconnected.
 
-OpenHoot removes text entries older than 30 days when it loads History and periodically while running. Optional [Preview replay recordings](docs/guides/usage.md#local-data) are separate and have no automatic expiry. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
+**History keeps your dictation recordings on this Mac.** By default OpenHoot removes recordings after 7 days and text after 30, when it loads History and periodically while running. Choose **Forever** in **Settings → History** to keep both. Deleting a dictation removes both at once. Optional [Preview replay recordings](docs/guides/usage.md#local-data) are separate and have no automatic expiry. [Saved tasks and diagnostics](docs/guides/usage.md#local-data) can contain private text. Viewing a task in History never restarts it.
 
 **Usage sharing is optional.** Stable and preview builds preselect it. Your choice takes effect when you finish setup or choose **Set up later**. [Usage reports](docs/guides/usage.md#optional-usage-sharing) exclude audio, transcripts, task content, screenshots and logs.
 

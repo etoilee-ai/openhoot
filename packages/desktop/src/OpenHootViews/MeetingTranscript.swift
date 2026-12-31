@@ -61,7 +61,7 @@ struct MeetingTranscript: View {
                     } label: {
                         Label(L10n.text("回到最新", "Jump to latest"), systemImage: "arrow.down")
                             .font(.system(size: 12, weight: .medium)).padding(.horizontal, 12).frame(height: 30)
-                            .background(colors.line, in: Capsule())
+                            .background(colors.fill, in: Capsule())
                     }
                     .padding(.bottom, 4)
                 }
@@ -76,8 +76,8 @@ private struct MeetingBubble: View {
 
     var body: some View {
         let microphone = turn.source == .microphone
-        let tint = microphone ? colors.color(0x9856bb, 0xd8a3ff) : colors.color(0x307b96, 0x7acee7)
-        let fill = microphone ? colors.color(0xf7ecff, 0x382842) : colors.color(0xe9f5fa, 0x21373f)
+        let tint = microphone ? colors.accent : colors.muted
+        let fill = microphone ? colors.accentSoft : colors.soft
         VStack(alignment: .leading, spacing: 6) {
             Text(turn.source.label).foregroundStyle(tint).padding(.leading, 6)
             Text(turn.text).lineSpacing(4).textSelection(.enabled)

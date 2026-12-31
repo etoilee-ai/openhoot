@@ -60,13 +60,17 @@ package final class MainWindowState {
     /// The first-run steps replace the window's content until they are finished.
     package var onboarding = false
     package var visible = false
-    /// While capturing, the transcript reads as a page that stays where it is scrolled, instead of
-    /// following the newest words. Each capture starts by following.
+    /// While capturing, the whole transcript takes the page over from the bars and the newest two
+    /// lines. Each capture starts without it.
     package var liveTranscriptOpen = false
+    /// The whole transcript follows the newest words, unless it was opened to show one sentence.
+    package var liveTranscriptFollows = true
     /// Restore the last open task when possible. Otherwise use `TaskList.focus`.
     package var taskFocus: TaskFocus?
     /// The record chosen in History; without it, the newest shows.
     package var historyFocus: String?
+    /// Which records History lists.
+    package var historyFilter = HistoryFilter()
     package var expandedTasks: Set<String> = []
     package var expandedSteps: Set<String> = []
     /// The sentence a "view in record" link last revealed; cleared after it has been shown.
@@ -102,6 +106,7 @@ package final class MainWindowState {
     package func reveal(_ source: SentenceRef) {
         selection = .home
         liveTranscriptOpen = true
+        liveTranscriptFollows = false
         highlightedSource = source
     }
 
@@ -240,6 +245,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     private let speechModels: TranscriptionModels
     private let openHootInputTally: OpenHootInputTally
     private let openHootInputHistory: OpenHootInputHistory
+    private let dictationRecordings: DictationRecordings
     private let dictionaryModel: DictionaryModel
     private let openHootInsights: OpenHootInsights
     private let usageSharing: UsageSharing
@@ -257,7 +263,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         recordActions: RecordActions, meetings: MeetingWindows,
         speechModels: TranscriptionModels, intentModels: IntentModels,
         openHootInputTally: OpenHootInputTally, openHootInputHistory: OpenHootInputHistory,
-        proofreadingDictionary: ProofreadingDictionary,
+        dictationRecordings: DictationRecordings, proofreadingDictionary: ProofreadingDictionary,
         openHootInsights: OpenHootInsights,
         usageSharing: UsageSharing, updates: AppUpdates, launchAtLogin: LaunchAtLoginModel,
         stopCapture: @escaping () -> Void, openDebug: @escaping () -> Void,
@@ -272,6 +278,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         self.intentModels = intentModels
         self.openHootInputTally = openHootInputTally
         self.openHootInputHistory = openHootInputHistory
+        self.dictationRecordings = dictationRecordings
         dictionaryModel = DictionaryModel(dictionary: proofreadingDictionary)
         self.openHootInsights = openHootInsights
         self.usageSharing = usageSharing
@@ -467,7 +474,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
                 send: send,
                 finishOnboarding: { [weak self] in self?.finishOnboarding() },
                 openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
-                dictionaryModel: dictionaryModel,
+                dictationRecordings: dictationRecordings, dictionaryModel: dictionaryModel,
                 openHootInsights: openHootInsights,
                 launchAtLogin: launchAtLogin
             ).environment(usageSharing).environment(updates))

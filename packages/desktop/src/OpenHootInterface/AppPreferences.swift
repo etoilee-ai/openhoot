@@ -1,8 +1,22 @@
 import Foundation
 
+/// How long History keeps dictations on this Mac. `forever` leaves removal to the person.
+package enum RecordingRetention: String, CaseIterable, Sendable {
+    case week, forever
+
+    package var recordings: TimeInterval? { self == .week ? 7 * 24 * 60 * 60 : nil }
+    /// The words outlast their recording.
+    package var words: TimeInterval? { self == .week ? 30 * 24 * 60 * 60 : nil }
+}
+
 package enum AppPreferences {
 
     package static let dictationSystemAudioKey = "openhoot.dictationSystemAudio"
+    package static let recordingRetentionKey = "openhoot.recordingRetention"
+
+    package static func recordingRetention(in defaults: UserDefaults = .standard) -> RecordingRetention {
+        defaults.string(forKey: recordingRetentionKey).flatMap(RecordingRetention.init) ?? .week
+    }
     package static let detectCallsKey = "openhoot.detectCalls"
 
     package static func detectCalls(in defaults: UserDefaults = .standard) -> Bool {

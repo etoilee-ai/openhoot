@@ -127,13 +127,76 @@ final class MeetingFolderTests: XCTestCase {
         let create = try XCTUnwrap(tile(x: 80, y: 124))
         XCTAssertEqual(create.accessibilityIdentifier?(), "meeting-folder-create")
         XCTAssertEqual(create.accessibilityPerformPress?(), true)
-        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
-            tile(x: 354, y: 124)?.accessibilityIdentifier?() == "meeting-folder-save"
-                && tile(x: 354, y: 124)?.isAccessibilityEnabled?() == true
-        }
-        XCTAssertEqual(tile(x: 354, y: 124)?.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) { nameField(in: host) != nil }
+        // The tile keeps its place and height, and the search's words stand in the field.
+        let field = try XCTUnwrap(nameField(in: host))
+        XCTAssertEqual(field.stringValue, "Garden")
+        try press(#selector(NSResponder.insertNewline(_:)), in: field)
         XCTAssertNil(opened)
         XCTAssertEqual(reopened().items.map(\.name), ["Garden planning", "Garden"])
+    }
+
+    func testNamingInPlaceRefusesTakenNamesAndKeepsATypedOneWhenLeaving() async throws {
+        _ = NSApplication.shared
+        let folders = reopened()
+        try folders.create("Garden")
+        var drafts: [MeetingFolderDraft?] = []
+        let view = MeetingFolderBrowser(
+            folders: folders, notes: [], matches: folders.items, query: "", selected: nil,
+            select: { _ in }, naming: { drafts.append($0) }, open: { _ in }
+        )
+        .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: AnyView(view))
+        host.sizingOptions = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 280),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func create() async throws -> NSTextField {
+            host.layoutSubtreeIfNeeded()
+            let point = window.convertPoint(toScreen: NSPoint(x: 460, y: host.bounds.height - 56))
+            let button = host.accessibilityHitTest(point) as AnyObject?
+            XCTAssertEqual(button?.accessibilityIdentifier?(), "meeting-folder-create")
+            XCTAssertEqual(button?.accessibilityPerformPress?(), true)
+            try await waitForLayout(in: host, timeout: .milliseconds(300)) { nameField(in: host) != nil }
+            return try XCTUnwrap(nameField(in: host))
+        }
+        var field = try await create()
+        try type("garden", in: field)
+        try press(#selector(NSResponder.insertNewline(_:)), in: field)
+        XCTAssertEqual(folders.items.map(\.name), ["Garden"])
+        XCTAssertNotNil(nameField(in: host))
+        try press(#selector(NSResponder.cancelOperation(_:)), in: field)
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) { nameField(in: host) == nil }
+        XCTAssertEqual(folders.items.map(\.name), ["Garden"])
+        field = try await create()
+        try type("Budget", in: field)
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) { drafts.last??.name == "Budget" }
+        host.rootView = AnyView(EmptyView())
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) { folders.items.count == 2 }
+        XCTAssertEqual(reopened().items.map(\.name), ["Garden", "Budget"])
+    }
+
+    private func nameField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.accessibilityIdentifier() == "meeting-folder-name" { return field }
+        for child in view.subviews {
+            if let field = nameField(in: child) { return field }
+        }
+        return nil
+    }
+
+    private func press(_ command: Selector, in field: NSTextField) throws {
+        field.window?.makeFirstResponder(field)
+        try XCTUnwrap(field.currentEditor() as? NSTextView).doCommand(by: command)
+    }
+
+    private func type(_ words: String, in field: NSTextField) throws {
+        field.window?.makeFirstResponder(field)
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(words, replacementRange: editor.selectedRange())
     }
 
     func testPickerTogglesMembershipAndOpensInlineCreation() async throws {
@@ -167,11 +230,11 @@ final class MeetingFolderTests: XCTestCase {
         XCTAssertEqual(accessibilityNode(toggle, in: host)?.accessibilityPerformPress?(), true)
         XCTAssertEqual(reopened().items.first?.noteIDs, [])
         XCTAssertEqual(accessibilityNode("meeting-folder-create", in: host)?.accessibilityPerformPress?(), true)
-        try await waitForLayout(in: host, timeout: .milliseconds(300)) {
-            accessibilityNode("meeting-folder-save", in: host) != nil
-        }
-        XCTAssertEqual(field(at: 26)?.accessibilityRole?(), .textField)
-        XCTAssertEqual(accessibilityNode("meeting-folder-save", in: host)?.isAccessibilityEnabled?(), false)
-        XCTAssertEqual(accessibilityNode("meeting-folder-cancel", in: host)?.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: host, timeout: .milliseconds(300)) { nameField(in: host) != nil }
+        let name = try XCTUnwrap(nameField(in: host))
+        try type("Workshop", in: name)
+        try press(#selector(NSResponder.insertNewline(_:)), in: name)
+        XCTAssertEqual(reopened().items.map(\.name), ["Garden", "Workshop"])
+        XCTAssertEqual(reopened().items.last?.noteIDs, [note.id])
     }
 }

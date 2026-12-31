@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import OpenHootDesktop
+@testable import OpenHootInterface
 @testable import OpenHootPresentation
 
 /// Dictations kept for 语音记录, on this Mac only (owner 2026-12-02).
@@ -26,6 +27,36 @@ struct OpenHootInputHistoryTests {
         #expect(OpenHootInsights(history: items).days.values.first?.words == 1)
     }
 
+    @Test func keepsTheSpokenWordsOnlyWhileTheyDiffer() throws {
+        var saved: [Data] = []
+        let history = OpenHootInputHistory { saved.append($0) }
+        history.record(
+            "Meet at ten.", id: "a", spoken: " um meet at ten ", app: "com.apple.Notes", seconds: 4)
+        history.record("Same", id: "b", spoken: "Same")
+        #expect(history.items[0].spoken == "um meet at ten")
+        #expect(history.items[0].app == "com.apple.Notes")
+        #expect(history.items[0].seconds == 4)
+        #expect(history.items[1].spoken == nil)
+        // A later correction compares with the first delivery. Its undo leaves nothing to compare.
+        #expect(history.revise(id: "b", from: "Same", to: "Sane"))
+        #expect(history.items[1].spoken == "Same")
+        #expect(history.revise(id: "b", from: "Sane", to: "Same"))
+        #expect(history.items[1].spoken == nil)
+        #expect(try OpenHootInputHistory.decode(saved.last!) == history.items)
+    }
+
+    @Test func deletingRemovesTheTextAndRefusesALateRecording() throws {
+        var saved: [Data] = []
+        let history = OpenHootInputHistory { saved.append($0) }
+        history.record("One", id: "a")
+        history.record("Two", id: "b")
+        #expect(history.attachRecording(id: "a"))
+        #expect(history.items[0].recorded == true)
+        history.delete(id: "a")
+        #expect(!history.attachRecording(id: "a"))
+        #expect(try OpenHootInputHistory.decode(saved.last!).map(\.id) == ["b"])
+    }
+
     @Test func openHootInputsAreKeptForThirtyDays() throws {
         let day = 24 * 60 * 60 * 1000.0
         let now = Date(timeIntervalSince1970: 100 * 24 * 60 * 60)
@@ -46,6 +77,38 @@ struct OpenHootInputHistoryTests {
         history.expire(at: now.addingTimeInterval(24 * 24 * 60 * 60))
         #expect(history.items.isEmpty)
         #expect(try OpenHootInputHistory.decode(saved[1]).isEmpty)
+    }
+
+    @Test func recordingsLeaveBeforeTheirWordsUnlessKeptForever() throws {
+        let day = 24 * 60 * 60 * 1000.0
+        let now = Date(timeIntervalSince1970: 100 * 24 * 60 * 60)
+        let nowMS = now.timeIntervalSince1970 * 1000
+        let items = [40.0, 8, 6].map {
+            OpenHootInputHistory.Item(id: "\(Int($0))", text: "文字", at: nowMS - $0 * day, recorded: true)
+        }
+        var saved: [Data] = []
+        let history = OpenHootInputHistory(items: items, retention: .forever, now: now) { saved.append($0) }
+        history.expire(at: now.addingTimeInterval(4000 * 86_400))
+        #expect(history.items == items)
+        #expect(saved.isEmpty)
+        #expect(history.loses(to: .week, now: now))
+        history.retain(.week, now: now)
+        #expect(history.items.map(\.id) == ["8", "6"])
+        #expect(history.items.map(\.recorded) == [nil, true])
+        #expect(try OpenHootInputHistory.decode(try #require(saved.last)) == history.items)
+        #expect(!history.loses(to: .week, now: now))
+        #expect(!history.loses(to: .forever, now: now))
+    }
+
+    @Test func theChosenTimeIsRememberedAndStartsAtAWeek() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(AppPreferences.recordingRetention(in: defaults) == .week)
+        defaults.set("forever", forKey: AppPreferences.recordingRetentionKey)
+        #expect(AppPreferences.recordingRetention(in: defaults) == .forever)
+        defaults.set("other", forKey: AppPreferences.recordingRetentionKey)
+        #expect(AppPreferences.recordingRetention(in: defaults) == .week)
     }
 
     @Test func theFileIsPrivateAndAnUnreadableOneIsSetAside() throws {

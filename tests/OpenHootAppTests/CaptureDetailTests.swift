@@ -297,7 +297,7 @@ struct CaptureDetailTests {
         let state = MainWindowState()
         state.selection = .tasks
         state.reveal(sentence)
-        #expect(state.selection == .home && state.liveTranscriptOpen)
+        #expect(state.selection == .home && state.liveTranscriptOpen && !state.liveTranscriptFollows)
         #expect(state.highlightedSource == sentence)
     }
 

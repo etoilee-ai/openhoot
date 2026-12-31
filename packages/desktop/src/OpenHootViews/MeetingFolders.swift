@@ -81,11 +81,16 @@ final class MeetingFolders {
         for index in items.indices { items[index].noteIDs.remove(id) }
     }
 
+    /// Another folder has this name.
+    func taken(_ raw: String, excluding id: UUID? = nil) -> Bool {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return items.contains { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
     private func checkedName(_ raw: String, excluding id: UUID? = nil) throws -> String {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw Problem.empty }
-        guard !items.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame })
-        else { throw Problem.duplicate }
+        guard !taken(name, excluding: id) else { throw Problem.duplicate }
         return name
     }
 
@@ -102,7 +107,7 @@ final class MeetingFolders {
         static func message(for error: Error) -> String {
             switch error as? Self {
             case .empty: L10n.text("请输入文件夹名称。", "Enter a folder name.")
-            case .duplicate: L10n.text("文件夹已存在。", "A folder with this name already exists.")
+            case .duplicate: L10n.text("已经有同名的文件夹了", "This name is already used")
             case .changed: L10n.text("文件夹已更改，请重新打开应用。", "Folders changed. Reopen the app to reload them.")
             case nil:
                 L10n.text("无法保存文件夹。请检查磁盘空间和权限。", "Couldn’t save folders. Check disk space and permissions.")

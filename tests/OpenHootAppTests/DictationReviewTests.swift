@@ -1560,7 +1560,7 @@ struct DictationReviewTests {
         #expect(history.items.map(\.text) == [sample])
         history.revise(id: "one", from: sample, to: approved)
         #expect(history.items.map(\.at) == [now.timeIntervalSince1970 * 1000])
-        history.expire(at: now.addingTimeInterval(OpenHootInputHistory.keptFor + 1))
+        history.expire(at: now.addingTimeInterval(30 * 86_400 + 1))
         history.revise(id: "one", from: approved, to: sample)
         #expect(history.items.isEmpty)
     }
