@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 
 extension DictationEditor {
-    // Exclude just our own web text event from the strip's input dismissal monitor.
+    // Exclude our own edit events from the strip's input dismissal monitor.
     nonisolated static let editEventTag: Int64 = 0x4F48_4544_4954
 
     package static func isReplacement(_ event: NSEvent) -> Bool {
@@ -80,7 +80,11 @@ extension DictationEditor {
         }
 
         /// Keep all approved changes in one text event, including any intervening words.
-        var canType: Bool { WebTextInput.canType(replacement) }
+        var canType: Bool {
+            !replacement.unicodeScalars.contains {
+                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+            }
+        }
     }
 }
 
@@ -114,7 +118,11 @@ extension PasteVerification {
                 unchanged(
                     expected, in: field, at: range.location, selection: NSRange(location: edit.originalEnd, length: 0))
             else { return nil }
-            if let method = method(field, edit: edit) {
+            if let draft = inlineDraft {
+                guard draft.text.utf16.elementsEqual(expected.utf16), await currentInline(draft) else { return nil }
+                canReplace = true
+                canUndo = true
+            } else if let method = method(field, edit: edit) {
                 canReplace = true
                 let inverse = DictationEditor.Edit(start: range.location, before: revised, after: expected)
                 canUndo = method == .native || inverse?.canType == true || inverse?.canPaste == true
@@ -163,6 +171,14 @@ extension PasteVerification {
             let edit = DictationEditor.Edit(start: start, before: before, after: after),
             await Self.frontmost(pid), sameEditor()
         else { return .stale }
+        if inlineDraft != nil {
+            // Proofreading and Undo use the same owned range and paste as live dictation.
+            switch await updateInline(from: before, to: after) {
+            case .verified: return .changed
+            case .posted, .uncertain: return .uncertain
+            case .rejected, .deferred: return .stale
+            }
+        }
         guard let method = method(field, edit: edit) else { return .unsupported }
         let caret = NSRange(location: edit.originalEnd, length: 0)
         guard unchanged(before, in: field, at: start, selection: caret), await Self.frontmost(pid),
@@ -191,7 +207,7 @@ extension PasteVerification {
             }
         case .web:
             // A direct AXSelectedText assignment in a browser can bypass the page's input handler.
-            guard WebTextInput.send(edit.replacement, to: pid, selection: edit.range) else {
+            guard Self.type(edit, in: pid) else {
                 restoreSelection(field, if: edit.range, to: caret)
                 return .unsupported
             }
@@ -234,7 +250,7 @@ extension PasteVerification {
         return unchanged(text, in: original.field, at: start, selection: range) && original.field.hasSelection(range)
     }
 
-    func waitForSelectionChange(_ field: AXUIElement, from previous: NSRange) async {
+    private func waitForSelectionChange(_ field: AXUIElement, from previous: NSRange) async {
         for _ in 0..<8 {
             guard !Task.isCancelled, sameEditor(), field.hasSelection(previous) else { break }
             try? await Task.sleep(for: .milliseconds(10))
@@ -244,59 +260,24 @@ extension PasteVerification {
     private func restoreSelection(_ field: AXUIElement, if selection: NSRange, to caret: NSRange) {
         if sameEditor(), field.hasSelection(selection) { _ = field.select(caret) }
     }
-}
 
-/// Web editors need a text event so that the renderer updates its own document model.
-enum WebTextInput {
-    static func preview(_ text: String) -> String {
-        guard text.contains(where: \.isNewline) else { return text }
-        return text.split(whereSeparator: \.isNewline).joined(separator: " ")
-    }
-
-    static func canType(_ text: String) -> Bool {
-        !text.unicodeScalars.contains {
-            CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
-        }
-    }
-
-    static func permits(_ flags: NSEvent.ModifierFlags, holding shortcut: CaptureShortcut?) -> Bool {
-        let modifiers = ShortcutModifiers(flags)
-        if modifiers.isEmpty { return true }
-        switch shortcut?.physical {
-        case .modifierTap(let code):
-            return modifiers == ModifierKey.modifier(of: code)
-                && ModifierKey.isDown(code, flags: flags, previouslyDown: false)
-        case .combination(_, let expected): return modifiers == expected
-        default: return false
-        }
-    }
-
-    static func send(
-        _ text: String, to pid: pid_t, selection: NSRange, holding shortcut: CaptureShortcut? = nil
-    ) -> Bool {
-        let flags = CGEventSource.flagsState(.combinedSessionState)
-        guard permits(.init(rawValue: UInt(flags.rawValue)), holding: shortcut),
-            let events = events(for: text, selection: selection), !IsSecureEventInputEnabled(), !Task.isCancelled
+    private static func type(_ edit: DictationEditor.Edit, in pid: pid_t) -> Bool {
+        guard edit.canType, !IsSecureEventInputEnabled(),
+            CGEventSource.flagsState(.combinedSessionState).intersection([
+                .maskCommand, .maskControl, .maskAlternate, .maskShift,
+            ])
+            .isEmpty,
+            let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
         else { return false }
-        for event in events { event.postToPid(pid) }
-        return true
-    }
-
-    static func events(for text: String, selection: NSRange) -> [CGEvent]? {
-        let key = text.isEmpty ? CGKeyCode(kVK_Delete) : 0
-        guard !text.isEmpty || selection.length > 0, canType(text),
-            let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
-            let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
-        else { return nil }
-        let characters = Array(text.utf16)
+        let characters = Array(edit.replacement.utf16)
         for event in [down, up] {
             event.flags = []
             event.setIntegerValueField(.eventSourceUserData, value: DictationEditor.editEventTag)
-            if !characters.isEmpty {
-                event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
-            }
+            event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
+            event.postToPid(pid)
         }
-        return [down, up]
+        return true
     }
 }
 

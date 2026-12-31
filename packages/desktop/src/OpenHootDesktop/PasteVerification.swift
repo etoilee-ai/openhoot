@@ -10,7 +10,7 @@ protocol DictationDraftVerification: Sendable {
 actor PasteVerification: DictationDraftVerification {
     private(set) var original: (pid: pid_t, field: AXUIElement, selection: CFRange?)?
     private(set) var pasteVerified = false
-    var inlineDraft: (span: InlineField, webShortcut: CaptureShortcut?)?
+    var inlineDraft: InlineField?
     private var originalCount: Int?
     private var pasted: PasteAnchor?
 
@@ -100,17 +100,18 @@ actor PasteVerification: DictationDraftVerification {
         case fromCaret(end: Int)
     }
 
-    /// A rich editor can remove a placeholder when it sees the first character.
-    /// Reuse the paste verifier's evidence and require an exact read at the new origin.
-    func confirmInlineStart(_ draft: InlineField, web: Bool) async -> InlineField? {
-        if await confirmed(draft.text) { return draft }
-        guard web, let pasted, let (pid, field, _) = original,
-            let shifted = draft.afterPlaceholder(pasted), await currentInline(shifted)
-        else { return nil }
-        original = (pid, field, CFRange(location: 0, length: 0))
-        originalCount = pasted.trailing
-        self.pasted = nil
-        return await confirmed(shifted.text) ? shifted : nil
+    /// Adopt the first paste only after both the actual layout and the entire draft match.
+    func confirmInlineStart(_ draft: InlineField) async -> Bool {
+        guard let (pid, field, _) = original, await Self.frontmost(pid), sameEditor(),
+            let anchored = draft.afterFirstPaste(
+                cursor: field.selectedTextRange(), count: field.inlineCount, read: field.string(in:)),
+            await currentInline(anchored)
+        else { return false }
+        original = (pid, field, CFRange(location: anchored.range.location, length: 0))
+        originalCount = anchored.count - anchored.range.length
+        inlineDraft = anchored
+        pasteVerified = true
+        return true
     }
 
     /// Rich editors may drop placeholder nodes when the first paste arrives.

@@ -38,21 +38,103 @@ final class InlineDictationTests: XCTestCase {
         XCTAssertEqual(board.changeCount, generation)
     }
 
-    func testWebDraftKeepsUpdatingAcrossParagraphsUntilFinishOrCancel() async throws {
+    func testALateFirstPasteCanGrowAndBeReplacedWithoutDuplicatingThePrefix() async throws {
+        let view = editor()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.setString("keep me", forType: .string))
+        let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+        let start = try XCTUnwrap(InlineField(start: CFRange(location: 1, length: 0), text: "", count: 3))
+        var pastes: [String] = []
+        var delayed = false
+
+        @MainActor func paste(_ before: String, _ after: String) async -> InlineDictation.Update {
+            guard let draft = start.replacing(with: before), let edit = draft.edit(to: after),
+                view.selectedRange() == draft.caret, view.string == "A\(before)|B"
+            else { return .rejected }
+            if before == "周五", !delayed {
+                delayed = true
+                return .deferred
+            }
+            view.setSelectedRange(edit.selection)
+            let result = await DictationPaste.replace(
+                edit.text, board: board,
+                verified: { view.selectedRange() == edit.selection && view.string == "A\(before)|B" },
+                post: {
+                    guard let pasted = board.string(forType: .string) else { return false }
+                    pastes.append(pasted)
+                    return view.readSelection(from: board, type: .string)
+                })
+            guard result == .sent else { return .rejected }
+            return before.isEmpty ? .posted : .verified
+        }
+
+        let reviewer = DictationEditor(
+            locate: local.editor.locate,
+            replace: { await paste($0, $1) == .verified ? .changed : .stale })
+        let session = InlineDictation {
+            .init(app: local.app, bundleID: nil, editor: reviewer, update: paste)
+        }
+        session.preview("周五")
+        try await waitForLayout(in: view) { view.string == "A周五|B" }
+        session.preview("周五开")
+        try await waitForLayout(in: view) { delayed }
+        session.preview("周五开会")
+        try await waitForLayout(in: view) { view.string == "A周五开会|B" }
+        session.preview("周四开会")
+        try await waitForLayout(in: view) { view.string == "A周四开会|B" }
+        let final = "周四见。\n通知大家。"
+        let result = await session.finish(final, review: true, board: board)
+        XCTAssertEqual(result?.0, .inserted(app: local.app))
+        XCTAssertEqual(view.string, "A\(final)|B")
+        let review = try XCTUnwrap(result?.1)
+        let polished = "周四见。\n请通知大家。"
+        let applied = await review.replace(final, polished)
+        XCTAssertEqual(applied, .changed)
+        XCTAssertEqual(view.string, "A\(polished)|B")
+        let undone = await review.replace(polished, final)
+        XCTAssertEqual(undone, .changed)
+        XCTAssertEqual(view.string, "A\(final)|B")
+        XCTAssertEqual(pastes, ["周五", "开会", "周四开会", final, polished, final])
+        XCTAssertEqual(board.string(forType: .string), "keep me")
+    }
+
+    func testUnconfirmedFinalPasteIsNeverRepeatedOrLeftOnTheClipboard() async throws {
+        let view = editor()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.setString("keep me", forType: .string))
+        let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+        var attempts: [String] = []
+        let session = InlineDictation {
+            .init(app: local.app, bundleID: nil, editor: local.editor) { _, text in
+                attempts.append(text)
+                return .posted
+            }
+        }
+        session.preview("draft")
+        try await waitForLayout(in: view) { !attempts.isEmpty }
+        let result = await session.finish("final", review: true, board: board)
+        XCTAssertEqual(result?.0, .unconfirmedPaste(concealed: true))
+        XCTAssertNil(result?.1)
+        XCTAssertEqual(attempts, ["draft", "final"])
+        XCTAssertEqual(board.string(forType: .string), "keep me")
+    }
+
+    func testDraftKeepsUpdatingAcrossParagraphsUntilFinishOrCancel() async throws {
         for cancel in [true, false] {
             let view = editor()
             let board = NSPasteboard.withUniqueName()
             defer { board.releaseGlobally() }
             let generation = board.changeCount
-            var local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
-            local.web = true
+            let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
             let session = InlineDictation { local }
             session.preview("First")
             try await waitForLayout(in: view) { view.string == "AFirst|B" }
             session.preview("First\n\nSecond")
-            try await waitForLayout(in: view) { view.string == "AFirst Second|B" }
+            try await waitForLayout(in: view) { view.string == "AFirst\n\nSecond|B" }
             session.preview("First\r\nNext")
-            try await waitForLayout(in: view) { view.string == "AFirst Next|B" }
+            try await waitForLayout(in: view) { view.string == "AFirst\r\nNext|B" }
             XCTAssertEqual(board.changeCount, generation)
             if cancel {
                 await session.discard()

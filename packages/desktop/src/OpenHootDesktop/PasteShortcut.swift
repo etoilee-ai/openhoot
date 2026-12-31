@@ -1,6 +1,6 @@
+import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
-import Foundation
 
 /// Ordinary dictation sends one complete paste chord to the current focus.
 @MainActor
@@ -13,12 +13,8 @@ enum PasteShortcut {
 
     /// Send one paste chord to the verified process. Keep the borrowed text
     /// available for the renderer even if review is cancelled after key-down.
-    static func sendReplacement(to pid: pid_t, tag: Int64) async -> Bool {
-        guard PasteVerification.frontmost(pid),
-            CGEventSource.flagsState(.combinedSessionState).intersection([
-                .maskCommand, .maskControl, .maskAlternate, .maskShift,
-            ]).isEmpty
-        else { return false }
+    static func sendReplacement(to pid: pid_t, tag: Int64, holding shortcut: CaptureShortcut? = nil) async -> Bool {
+        guard available(pid, holding: shortcut) else { return false }
         let key = currentKey(.paste)
         guard key != kVK_Return, key != kVK_ANSI_KeypadEnter else { return false }
         return await send(
@@ -30,6 +26,42 @@ enum PasteShortcut {
             hold: { duration in
                 await Task { try? await Task.sleep(for: duration) }.value
             })
+    }
+
+    private static func available(_ pid: pid_t, holding shortcut: CaptureShortcut?) -> Bool {
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        return !Task.isCancelled && PasteVerification.frontmost(pid)
+            && permits(.init(rawValue: UInt(flags.rawValue)), holding: shortcut)
+    }
+
+    /// Push-to-talk can keep its own shortcut held throughout a live paste.
+    static func permits(_ flags: NSEvent.ModifierFlags, holding shortcut: CaptureShortcut?) -> Bool {
+        let modifiers = ShortcutModifiers(flags)
+        if modifiers.isEmpty { return true }
+        switch shortcut?.physical {
+        case .modifierTap(let code):
+            return modifiers == ModifierKey.modifier(of: code)
+                && ModifierKey.isDown(code, flags: flags, previouslyDown: false)
+        case .combination(_, let expected): return modifiers == expected
+        default: return false
+        }
+    }
+
+    /// Empty pasteboard strings do not reliably remove a selection.
+    static func deleteSelection(
+        _ selection: NSRange, in pid: pid_t, holding shortcut: CaptureShortcut?, inputs: UInt64
+    ) -> Bool {
+        guard selection.length > 0, available(pid, holding: shortcut),
+            inputs == DictationSelectionKeys.editingInputCount(),
+            let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Delete), keyDown: true),
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Delete), keyDown: false)
+        else { return false }
+        for event in [down, up] {
+            event.flags = []
+            event.setIntegerValueField(.eventSourceUserData, value: DictationEditor.editEventTag)
+            event.postToPid(pid)
+        }
+        return true
     }
 
     static func send(

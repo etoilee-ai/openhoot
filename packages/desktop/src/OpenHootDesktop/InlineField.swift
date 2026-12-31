@@ -25,21 +25,43 @@ struct InlineField {
             count: remaining + replacement.utf16.count)
     }
 
-    func afterPlaceholder(_ anchor: PasteVerification.PasteAnchor) -> Self? {
-        guard range.location > 0, count - range.upperBound == anchor.trailing else { return nil }
-        return Self(
-            start: CFRange(location: 0, length: 0), text: text, count: count - range.location)
+    /// Reuse ordinary paste's rules for a displaced end marker or a disappearing placeholder.
+    /// A candidate range alone is insufficient. Its exact contents must also match.
+    func afterFirstPaste(cursor: CFRange?, count actualCount: Int?, read: (CFRange) -> String?) -> Self? {
+        guard let cursor, let actualCount, !text.isEmpty else { return nil }
+        let start = CFRange(location: range.location, length: 0)
+        let originalCount = count - range.length
+        let location: Int
+        if cursor.location == range.upperBound {
+            // The caret can arrive before the character count. Do not adopt the old count.
+            guard actualCount == count else { return nil }
+            location = range.location
+        } else if PasteVerification.PasteAnchor(
+            before: start, originalCount: originalCount, cursor: cursor, count: actualCount, draft: text) != nil
+        {
+            location = 0
+        } else {
+            let selection = PasteVerification.keyboardSelection(
+                text, replacing: start, cursor: cursor, originalCount: originalCount,
+                currentCount: { actualCount }, read: read)
+            guard case .range(let candidate) = selection else { return nil }
+            location = candidate.location
+        }
+        guard let draft = Self(start: CFRange(location: location, length: 0), text: text, count: actualCount),
+            draft.matches(cursor, selected: false, read: read)
+        else { return nil }
+        return draft
     }
 
     /// Most recognition packets append words. Leave the caret alone in that case.
     /// A revision or cancellation can replace only the verified draft.
-    func webEdit(to next: String) -> (selection: NSRange, text: String)? {
+    func edit(to next: String) -> (selection: NSRange, text: String)? {
         if next.utf16.starts(with: text.utf16), next.hasPrefix(text) {
             let suffix = String(next.dropFirst(text.count))
-            guard !suffix.isEmpty, WebTextInput.canType(suffix) else { return nil }
+            guard !suffix.isEmpty else { return nil }
             return (caret, suffix)
         }
-        guard range.length > 0, WebTextInput.canType(next) else { return nil }
+        guard range.length > 0 else { return nil }
         return (range, next)
     }
 
@@ -71,71 +93,72 @@ extension PasteVerification {
             role == kAXTextFieldRole || role == kAXTextAreaRole,
             field.isAttributeSettable(kAXSelectedTextRangeAttribute)
         else { return false }
-        let shortcut: CaptureShortcut?
-        switch AppElements().ancestry(of: field) {
-        case .native:
-            guard field.isAttributeSettable(kAXSelectedTextAttribute) else { return false }
-            shortcut = nil
-        case .web:
-            shortcut = CaptureShortcuts.saved().openHootInput
-        case .unknown: return false
-        }
         var names: CFArray?
         guard AXUIElementCopyParameterizedAttributeNames(field, &names) == .success,
             (names as? [String])?.contains(kAXStringForRangeParameterizedAttribute) == true
         else { return false }
         guard await currentInline(span), !Task.isCancelled else { return false }
-        inlineDraft = (span, shortcut)
+        inlineDraft = span
         return true
     }
 
-    /// Serialized by the recording. A failed write is ambiguous and must never be retried.
-    func updateInline(from before: String, to after: String) async -> InlineDictation.Update {
-        guard !Task.isCancelled, let (pid, field, _) = original, before.isEmpty || pasteVerified,
-            let (old, shortcut) = inlineDraft, old.text.utf16.elementsEqual(before.utf16),
-            let next = old.replacing(with: after), await currentInline(old), !Task.isCancelled
+    /// The writer serializes packets. Recheck a late paste on the next packet, never post it twice.
+    func updateInline(from before: String, to after: String, holding shortcut: CaptureShortcut? = nil) async
+        -> InlineDictation.Update
+    {
+        guard !Task.isCancelled, let (pid, field, _) = original, let pending = inlineDraft,
+            pending.text.utf16.elementsEqual(before.utf16), await Self.frontmost(pid)
         else { return .rejected }
+        guard await waitForInline(pending), let old = inlineDraft else {
+            return sameEditor() ? .deferred : .rejected
+        }
         if before.utf16.elementsEqual(after.utf16) { return .verified }
-        let finalParagraphs = shortcut != nil && !before.isEmpty && after.contains(where: \.isNewline)
-        let edit = shortcut == nil || finalParagraphs ? (selection: old.range, text: after) : old.webEdit(to: after)
-        guard let edit else { return .rejected }
-        if edit.selection.length > 0 {
-            guard field.select(old.range) else { return .rejected }
-            if shortcut != nil { await waitForSelectionChange(field, from: old.caret) }
-            guard await currentInline(old, selected: true), !Task.isCancelled else {
+        guard let next = old.replacing(with: after), let edit = old.edit(to: after) else { return .rejected }
+        let selected = edit.selection.length > 0
+        let inputs = await DictationSelectionKeys.editingInputCount()
+        if selected {
+            guard !Task.isCancelled, await currentInline(old), field.select(edit.selection) else { return .deferred }
+            guard await waitForInline(old, selected: true) else {
                 await restoreInlineCaret(old)
-                return .rejected
+                return .deferred
             }
         }
-        guard !IsSecureEventInputEnabled() else { return .rejected }
-        if finalParagraphs {
-            // Only the final transcript retains paragraph breaks. Borrow the clipboard once,
-            // recheck the selected draft after staging the paste and never post a Return key.
+        let sent: Bool
+        if edit.text.isEmpty {
+            sent = await PasteShortcut.deleteSelection(edit.selection, in: pid, holding: shortcut, inputs: inputs)
+        } else {
             let result = await DictationPaste.replace(
-                after, verified: { await self.currentInline(old, selected: true) },
-                post: { await PasteShortcut.sendReplacement(to: pid, tag: DictationEditor.editEventTag) })
-            guard result == .sent else {
-                await restoreInlineCaret(old)
-                return .rejected
-            }
-            await waitForSelectionChange(field, from: old.range)
-        } else if let shortcut {
-            guard WebTextInput.send(edit.text, to: pid, selection: edit.selection, holding: shortcut) else {
-                if edit.selection.length > 0 { await restoreInlineCaret(old) }
-                return .rejected
-            }
-            // A posted key event completes asynchronously. Never resend if readback is late.
-            await waitForSelectionChange(field, from: edit.selection)
-        } else if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, after as CFString)
-            != .success
-        {
-            if !before.isEmpty { await restoreInlineCaret(old) }
-            return .uncertain
+                edit.text,
+                verified: {
+                    await self.currentInline(old, selected: selected)
+                        && inputs == DictationSelectionKeys.editingInputCount()
+                },
+                post: {
+                    await PasteShortcut.sendReplacement(to: pid, tag: DictationEditor.editEventTag, holding: shortcut)
+                })
+            sent = result == .sent
         }
-        let written = pasteVerified ? next : await confirmInlineStart(next, web: shortcut != nil)
-        guard let written, await currentInline(written) else { return .uncertain }
-        inlineDraft = (written, shortcut)
-        return .verified
+        guard sent else {
+            if selected { await restoreInlineCaret(old) }
+            return .deferred
+        }
+        inlineDraft = next
+        return await waitForInline(next) ? .verified : .posted
+    }
+
+    /// The selection, text and character count may be published in different run-loop turns.
+    private func waitForInline(_ draft: InlineField, selected: Bool = false) async -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(220)
+        repeat {
+            guard !Task.isCancelled, let pid = original?.pid, await Self.frontmost(pid) else { return false }
+            if !pasteVerified && !draft.text.isEmpty {
+                if await confirmInlineStart(draft) { return true }
+            } else if await currentInline(draft, selected: selected) {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(12))
+        } while ContinuousClock.now < deadline
+        return false
     }
 
     func currentInline(_ draft: InlineField, selected: Bool = false) async -> Bool {
@@ -154,7 +177,7 @@ extension PasteVerification {
 }
 
 extension AXUIElement {
-    fileprivate var inlineCount: Int? {
+    var inlineCount: Int? {
         TextInsertion.readFocus(self, kAXNumberOfCharactersAttribute, 0.03) as? Int
     }
 }

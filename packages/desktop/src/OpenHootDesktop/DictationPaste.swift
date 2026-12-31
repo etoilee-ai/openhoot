@@ -10,8 +10,8 @@ enum DictationPaste {
 
     enum Replacement: Equatable, Sendable { case sent, stale, unsupported }
 
-    /// Corrections borrow the pasteboard only if every format can be restored.
-    /// Never retarget the paste or leave the correction as a manual clipboard copy.
+    /// Drafts and corrections borrow the pasteboard only if every format can be restored.
+    /// Never retarget the paste or leave the replacement as a manual clipboard copy.
     static func replace(
         _ text: String, board: NSPasteboard = .general, verified: @MainActor () async -> Bool,
         post: @MainActor () async -> Bool

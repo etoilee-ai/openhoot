@@ -145,7 +145,7 @@ In **Settings → Capture → While you speak**, select a card to apply it immed
 
 **Type at the caret** gives the receiving app access to unfinished words. Start with a single insertion point in an editable macOS or web text field. OpenHoot needs to verify the field, the selection and the draft before replacing it. Each revision changes only the current dictation. Stopping finalizes that range once, then normal proofreading can run. Cancelling removes a draft only if its range and contents still match. If you type, move the caret or switch apps after a draft appears, OpenHoot may leave it in place and copy the final text privately to avoid overwriting your edits.
 
-In web editors, paragraph breaks appear as spaces while you speak. When you stop, OpenHoot restores the paragraph breaks with a single paste over the verified draft. It never presses Return to insert a line break.
+In other apps, OpenHoot pastes new words and revisions into the same field, including paragraph breaks. It never presses Return. It temporarily uses the clipboard and restores its contents unless you copy something else. Clipboard managers may see unfinished words.
 
 Live typing is for microphone dictation. In password fields, fields with selected text or editors that cannot report their current selection and text range, only the waveform appears while you speak. Those fields keep the usual end-of-dictation behavior. The same applies when including system audio or using **On stop**.
 

@@ -4,7 +4,8 @@ import Carbon.HIToolbox
 /// One recording owns at most one range. Never paste a second copy after an uncertain edit.
 @MainActor
 package final class InlineDictation {
-    enum Update: Sendable { case verified, rejected, uncertain }
+    /// A sent paste can become readable later. A deferred update has posted nothing.
+    enum Update: Sendable { case verified, posted, deferred, rejected, uncertain }
 
     /// A quit only needs to wait while a draft could still be in the editor.
     @MainActor
@@ -34,7 +35,6 @@ package final class InlineDictation {
         let app: String
         let bundleID: String?
         let editor: DictationEditor
-        var web = false
         let update: @MainActor (String, String) async -> Update
 
         static func local(_ view: NSTextView, active: @escaping @MainActor (NSTextView) -> Bool) -> Self? {
@@ -99,12 +99,12 @@ package final class InlineDictation {
                 return Target.local(view) { NSApp.isActive && NSApp.keyWindow?.firstResponder === $0 }
             }
             let check = PasteVerification()
+            let shortcut = CaptureShortcuts.saved().openHootInput
             guard await check.prepareInline(pid: pid, origin: origin.field.value) else { return nil }
             return Target(
-                app: app.localizedName ?? "", bundleID: app.bundleIdentifier, editor: .external(check),
-                web: await check.inlineDraft?.webShortcut != nil
+                app: app.localizedName ?? "", bundleID: app.bundleIdentifier, editor: .external(check)
             ) {
-                await check.updateInline(from: $0, to: $1)
+                await check.updateInline(from: $0, to: $1, holding: shortcut)
             }
         }
     }
@@ -121,15 +121,13 @@ package final class InlineDictation {
         writer = Task {
             defer { writer = nil }
             guard let target = await destination.value else { return }
-            while let packet = pending, !stopped {
+            while let next = pending, !stopped {
                 pending = nil
-                // A Return event can submit a web form. Keep the draft on one line until finish.
-                let next = target.web ? WebTextInput.preview(packet) : packet
-                if target.web && !WebTextInput.canType(next) { continue }
                 let previous = written ?? ""
                 if previous.utf16.elementsEqual(next.utf16) { continue }
                 switch await target.update(previous, next) {
-                case .verified: written = next
+                case .verified, .posted: written = next
+                case .deferred: continue
                 case .rejected:
                     interrupted = written != nil
                     stopUpdating()
@@ -162,10 +160,14 @@ package final class InlineDictation {
         let generation = board.changeCount
         await writer?.value
         guard interrupted || written != nil, let target = await destination.value else { return nil }
-        guard !interrupted, let written, await target.update(written, text) == .verified else {
-            guard generation == board.changeCount else { return (.copyFailed(concealed: true), nil, nil) }
-            return (TextInsertion.copy(text, to: board, concealed: true), nil, nil)
+        if !interrupted, let written {
+            switch await target.update(written, text) {
+            case .verified: return (.inserted(app: target.app), review ? target.editor : nil, target.bundleID)
+            case .posted: return (.unconfirmedPaste(concealed: true), nil, nil)
+            case .rejected, .uncertain, .deferred: break
+            }
         }
-        return (.inserted(app: target.app), review ? target.editor : nil, target.bundleID)
+        guard generation == board.changeCount else { return (.copyFailed(concealed: true), nil, nil) }
+        return (TextInsertion.copy(text, to: board, concealed: true), nil, nil)
     }
 }
