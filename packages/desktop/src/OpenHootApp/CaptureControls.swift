@@ -191,7 +191,10 @@ extension AppController {
         // The capsule turning for this request ends as dictation's does.
         let turning = turnsFor(wakeID)
         if turning { typingOpenHootTaskInput = wakeID }
+        // A previous task can still be pasting after a new recording takes over the capsule.
+        pendingTaskInsertions += 1
         Task { [weak self] in
+            defer { self?.pendingTaskInsertions -= 1 }
             guard let outcome = await TextInsertion.deliverTask(text, to: target), let self else { return }
             // Private copies, including unverified destinations, stay out of History.
             if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID, countsAsDictation: false) }
