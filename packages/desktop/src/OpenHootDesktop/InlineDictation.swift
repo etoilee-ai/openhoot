@@ -6,6 +6,29 @@ import Carbon.HIToolbox
 package final class InlineDictation {
     enum Update: Sendable { case verified, rejected, uncertain }
 
+    /// A quit only needs to wait while a draft could still be in the editor.
+    @MainActor
+    package final class Cleanup {
+        private var queue = [InlineDictation]()
+        package private(set) var pending: Task<Void, Never>?
+
+        package init() {}
+
+        package func discard(_ draft: InlineDictation) {
+            draft.stopUpdating()
+            guard draft.writer != nil || (!draft.interrupted && draft.written?.isEmpty == false) else { return }
+            queue.append(draft)
+            guard pending == nil else { return }
+            pending = Task {
+                while !queue.isEmpty {
+                    let next = queue.removeFirst()
+                    await next.discard()
+                }
+                pending = nil
+            }
+        }
+    }
+
     @MainActor
     struct Target {
         let app: String

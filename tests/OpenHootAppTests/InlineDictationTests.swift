@@ -162,6 +162,38 @@ final class InlineDictationTests: XCTestCase {
         XCTAssertEqual(view.selectedRange(), NSRange(location: 1, length: 0))
     }
 
+    func testQuitOnlyWaitsUntilTheLastQueuedDraftIsRemoved() async throws {
+        let cleanup = InlineDictation.Cleanup()
+        cleanup.discard(InlineDictation { nil })
+        XCTAssertNil(cleanup.pending)
+
+        let views = [editor(), editor()]
+        var gates = [CheckedContinuation<Void, Never>]()
+        for view in views {
+            let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+            let session = InlineDictation {
+                .init(app: local.app, bundleID: nil, editor: local.editor) { before, after in
+                    if after.isEmpty { await withCheckedContinuation { gates.append($0) } }
+                    return await local.update(before, after)
+                }
+            }
+            session.preview("draft")
+            try await waitForLayout(in: view) { view.string == "Adraft|B" }
+            cleanup.discard(session)
+        }
+        let pending = try XCTUnwrap(cleanup.pending)
+        try await waitForLayout(in: views[0]) { gates.count == 1 }
+        gates.removeFirst().resume()
+        try await waitForLayout(in: views[1]) { gates.count == 1 }
+        XCTAssertEqual(views[0].string, "A|B")
+        XCTAssertEqual(views[1].string, "Adraft|B")
+        XCTAssertEqual(cleanup.pending, pending)
+        gates.removeFirst().resume()
+        await pending.value
+        XCTAssertEqual(views[1].string, "A|B")
+        XCTAssertNil(cleanup.pending)
+    }
+
     func testFinishingWaitsForAnInFlightEditAndDropsSupersededPackets() async throws {
         let view = editor()
         let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })

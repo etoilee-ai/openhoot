@@ -65,7 +65,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// A double press keeps the first press's destination when dictation becomes a spoken task.
     var captureOrigin: CaptureOrigin?
     var inlineDictation: InlineDictation?
-    var inlineCleanup: Task<Void, Never>?
+    let inlineCleanup = InlineDictation.Cleanup()
     private var waitingForDraftCleanup = false
     var localVocabularyTarget: (id: String, origin: CaptureOrigin)?
     /// A spoken task can observe Escape in other apps with Accessibility permission.
@@ -583,12 +583,20 @@ final class AppController: NSObject, NSApplicationDelegate {
         model.captureShortcut = hotkey.problem(for: .openHootTask) == nil ? hotkey.openHootTaskGesture : nil
     }
 
+    /// AppKit can enter a nested run loop to wait for the main actor to finish a draft.
+    /// Let the dispatch handler return before beginning termination.
+    nonisolated static func requestQuit() {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated { NSApp.terminate(nil) }
+        }
+    }
+
     /// A terminal's termination signal must also stop the core that this app owns.
     private func quitOnTerminationSignals() {
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { NSApp.terminate(nil) }
+            source.setEventHandler { Self.requestQuit() }
             source.resume()
             terminationSignals.append(source)
         }
@@ -606,13 +614,13 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Only discard a live draft after meeting saves can no longer cancel the quit.
     private func finishQuit(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if inlineDictation != nil { cancelDictation() }
-        guard let inlineCleanup else {
+        guard let pending = inlineCleanup.pending else {
             AppRelaunch.handleSettingsQuit()
             return .terminateNow
         }
         waitingForDraftCleanup = true
         Task {
-            await inlineCleanup.value
+            await pending.value
             AppRelaunch.handleSettingsQuit()
             sender.reply(toApplicationShouldTerminate: true)
         }

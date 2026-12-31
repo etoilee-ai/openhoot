@@ -161,12 +161,7 @@ extension AppController {
     func discardInlineDictation() {
         guard let draft = inlineDictation else { return }
         inlineDictation = nil
-        draft.stopUpdating()
-        let earlier = inlineCleanup
-        inlineCleanup = Task {
-            await earlier?.value
-            await draft.discard()
-        }
+        inlineCleanup.discard(draft)
     }
 
     /// Already delivered text can finish learning across subsequent dictations.
