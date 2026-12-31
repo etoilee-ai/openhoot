@@ -1,17 +1,6 @@
 import ApplicationServices
 
 extension AXUIElement {
-    static func frame(position: AnyObject, size: AnyObject) -> CGRect? {
-        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
-        else { return nil }
-        var origin = CGPoint.zero
-        var extent = CGSize.zero
-        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
-            AXValueGetValue(size as! AXValue, .cgSize, &extent)
-        else { return nil }
-        return CGRect(origin: origin, size: extent)
-    }
-
     /// Missing attributes come back as individual error values in the result.
     func attributeValues(_ names: [String], timeout: Float = AppElements.messagingTimeout) -> [AnyObject]? {
         var values: CFArray?

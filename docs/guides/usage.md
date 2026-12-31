@@ -135,15 +135,15 @@ While sharing is on, the app sends new usage outcomes, timings and reliability c
 
 ### Live text
 
-In **Settings → Capture → While you speak**, choose a display and click **Play example** to see a sample sentence without recording or typing. OpenHoot keeps your previous **Show live text** choice as **Voice only** (off) or **At the bottom** (on).
+In **Settings → Capture → While you speak**, choose how to preview dictation. Click **Play example** to try each option with a sample sentence. The example never uses the microphone or types into your apps.
 
-- **Voice only** shows the waveform without a draft.
-- **At the bottom** shows the latest words beside the waveform.
-- **By the cursor** previews words beside the insertion point. The preview leaves the editor untouched until you finish. If the app hides the cursor, you move focus, or you use Voice Assistant, the draft appears at the bottom instead.
+- **Waveform at the bottom** shows only the waveform while you speak.
+- **Text at the bottom** shows the latest words beside the waveform.
+- **Text by the pointer** shows the draft in a small window that follows the mouse pointer. The waveform stays at the bottom. Moving the pointer alone doesn’t change where the final text goes. Voice Assistant requests still show their drafts at the bottom.
 
-Both text modes can display drafts even in password fields. If you include system audio in dictation, drafts can also show speech from other apps. Choose **Voice only** or stop or cancel the recording to hide the draft.
+Both text modes can display drafts even in password fields. If you include system audio in dictation, drafts can also show speech from other apps. Choose **Waveform at the bottom** or stop or cancel the recording to hide the draft.
 
-New installations start with **Voice only**. If your last choice was in a version that hid drafts in password fields, choose a text mode again to see drafts in all fields.
+New installations start with **Waveform at the bottom**. OpenHoot keeps your **Show live text** choice as **Text at the bottom** if it was on, or **Waveform at the bottom** if it was off. If you last enabled it in a version that hid drafts in password fields, choose a text mode again to see drafts in all fields.
 
 Under **Settings → AI models → Dictation → Advanced…**, change **Dictation update rate** to control how often the draft changes. **On stop** waits until you finish to transcribe. New choices apply to the next recording.
 

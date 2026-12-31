@@ -1088,7 +1088,7 @@ final class AppElements: @unchecked Sendable {
             role: text(0), subrole: text(1), title: text(2), detail: text(3), placeholder: text(4),
             enabled: flag(5),
             focused: flag(6), selected: flag(7),
-            frame: AXUIElement.frame(position: values[8], size: values[9]),
+            frame: Self.frame(position: values[8], size: values[9]),
             value: full == nil ? nil : values[10], valueRead: full != nil)
     }
 
@@ -1192,6 +1192,17 @@ final class AppElements: @unchecked Sendable {
 
     private static func element(_ value: CFTypeRef) -> AXUIElement? {
         CFGetTypeID(value) == AXUIElementGetTypeID() ? (value as! AXUIElement) : nil
+    }
+
+    private static func frame(position: AnyObject, size: AnyObject) -> CGRect? {
+        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
+        else { return nil }
+        var origin = CGPoint.zero
+        var extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+            AXValueGetValue(size as! AXValue, .cgSize, &extent)
+        else { return nil }
+        return CGRect(origin: origin, size: extent)
     }
 }
 

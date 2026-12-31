@@ -1,3 +1,4 @@
+import AppKit
 import OpenHootInterface
 import SwiftUI
 
@@ -19,9 +20,9 @@ struct SpeakingDisplaySetting: View {
 
     static var note: String {
         L10n.text(
-            "找不到光标时，草稿会显示在屏幕底部。两种文字模式都可能在密码框里显示草稿，录制系统音频时也可能显示其他应用里的语音。",
-            "If the cursor is unavailable, drafts appear at the bottom. Both text modes can show drafts in password fields "
-                + "and speech from other apps when you record system audio.")
+            "在密码框中听写时，两种文字模式都可能显示草稿。录制系统音频时，草稿还可能包含其他应用的语音。",
+            "Both text modes can show drafts even when a password field is active. "
+                + "If you record system audio, drafts may include speech from other apps.")
     }
 
     var body: some View {
@@ -73,9 +74,9 @@ struct SpeakingDisplaySetting: View {
 extension AppPreferences.SpeakingDisplay {
     var title: String {
         switch self {
-        case .voice: L10n.text("只显示声音", "Voice only")
-        case .bottom: L10n.text("在屏幕底部", "At the bottom")
-        case .cursor: L10n.text("在光标旁", "By the cursor")
+        case .voice: L10n.text("底部仅显示声波", "Waveform at the bottom")
+        case .bottom: L10n.text("底部显示文字", "Text at the bottom")
+        case .cursor: L10n.text("鼠标旁显示文字", "Text by the pointer")
         }
     }
 }
@@ -96,7 +97,7 @@ enum SpeakingExample: Int {
 
     var next: Self? { Self(rawValue: rawValue + 1) }
 
-    /// The message around the cursor.
+    /// The message around the insertion point.
     static var before: String { L10n.text("请", "Please ") }
     static var after: String { L10n.text("，再告诉大家。", " and let the team know.") }
 
@@ -120,9 +121,11 @@ enum SpeakingExample: Int {
     func note(_ display: AppPreferences.SpeakingDisplay) -> String {
         switch self {
         case .first, .more, .heard:
-            display == .voice
-                ? L10n.text("说完后才出现文字。", "The words appear when you finish.")
-                : L10n.text("草稿还可能变化。", "The draft may still change.")
+            switch display {
+            case .voice: L10n.text("说完后才出现文字。", "The words appear when you finish.")
+            case .bottom: L10n.text("草稿显示在屏幕底部。", "The draft appears at the bottom of the screen.")
+            case .cursor: L10n.text("草稿跟随鼠标移动。", "The draft follows your pointer.")
+            }
         case .written: L10n.text("文字已定稿。", "The text is final.")
         }
     }
@@ -167,7 +170,7 @@ private struct SpeakingExampleView: View {
             }
         }
         .font(.system(size: 14)).padding(.horizontal, 12).padding(.vertical, 9)
-        .frame(maxWidth: 330, minHeight: 74, alignment: .topLeading)
+        .frame(maxWidth: 330, minHeight: 80, alignment: .topLeading)
         .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 9))
         .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(MainTheme.line) }
         .accessibilityElement(children: .combine)
@@ -181,14 +184,7 @@ private struct SpeakingExampleView: View {
         case .bottom:
             SpeakingCapsule(words: firm + loose, step: example).frame(maxWidth: .infinity)
         case .cursor:
-            HStack(spacing: 0) {
-                Text(SpeakingExample.before).hidden()
-                SpeakingMarkedText(firm: firm, loose: loose).padding(.horizontal, 6).frame(height: 28)
-                    .background {
-                        RoundedRectangle(cornerRadius: 5).fill(MainTheme.panel)
-                            .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
-                    }
-            }
+            SpeakingPointerText(firm: firm, loose: loose)
         }
     }
 }
@@ -213,7 +209,7 @@ private struct SpeakingDisplayTile: View {
                     .accessibilityHidden(true)
                 Text(display.title).font(.system(size: 14, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected || hovering ? MainTheme.text : MainTheme.muted)
-                    .lineLimit(1).frame(height: 20)
+                    .lineLimit(1).minimumScaleFactor(0.88).frame(height: 20)
             }
             .contentShape(Rectangle())
         }
@@ -240,8 +236,7 @@ private struct SpeakingPicture: View {
                     ).padding(.bottom, 16)
                 case .cursor:
                     let (firm, loose) = Self.words
-                    SpeakingMarkedText(firm: firm, loose: loose).font(.system(size: 13)).padding(10)
-                        .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 7))
+                    SpeakingPointerText(firm: firm, loose: loose).font(.system(size: 13)).padding(.horizontal, 8)
                 }
             }
             .frame(
@@ -250,7 +245,7 @@ private struct SpeakingPicture: View {
     }
 
     static var words: (firm: String, loose: String) {
-        (L10n.text("我们改到", "Let’s move it to "), L10n.text("周一", "Monday"))
+        (L10n.text("改到", "Move it to "), L10n.text("周五", "Friday"))
     }
 }
 
@@ -273,14 +268,25 @@ private struct SpeakingCapsule: View {
     }
 }
 
-/// Words that are not in the text yet, as macOS marks them.
-private struct SpeakingMarkedText: View {
+/// Keep the arrow separate from the insertion point in the example message.
+private struct SpeakingPointerText: View {
     let firm: String
     let loose: String
 
     var body: some View {
-        (Text(firm) + Text(loose).foregroundStyle(MainTheme.muted)).lineLimit(1)
-            .overlay(alignment: .bottom) { Rectangle().fill(SpeakingInk.cursor).frame(height: 1) }
+        HStack(alignment: .top, spacing: 1) {
+            Image(nsImage: NSCursor.arrow.image)
+                .resizable().scaledToFit().frame(width: 22, height: 22).scaleEffect(1.5).accessibilityHidden(true)
+            (Text(firm) + Text(loose).foregroundStyle(MainTheme.muted))
+                .lineLimit(1).truncationMode(.head)
+                .overlay(alignment: .bottom) { Rectangle().fill(SpeakingInk.cursor).frame(height: 1) }
+                .padding(.horizontal, 8).frame(height: 28)
+                .background {
+                    RoundedRectangle(cornerRadius: 7).fill(MainTheme.panel)
+                        .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                }
+                .padding(.top, 8)
+        }
     }
 }
 

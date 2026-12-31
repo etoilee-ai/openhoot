@@ -63,7 +63,7 @@ package final class DictationModel {
     /// so silence never turns it amber.
     package private(set) var practice = false
     /// Every capture sends a fresh id on `capture.start`; the helper echoes it on `dictation`.
-    package private(set) var id = UUID().uuidString
+    @ObservationIgnored package private(set) var id = UUID().uuidString
     @ObservationIgnored private var insertionStarted = false
     /// Set from this capture's route at release, before the final transcript arrives.
     private var reviewingOnRelease = false

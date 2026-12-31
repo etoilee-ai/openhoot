@@ -20,7 +20,6 @@ package final class DictationBarController {
 
     private let model: DictationModel
     private let panel: NSPanel
-
     private let cursor: DictationCursorWindow
 
     static func overlay(size: CGSize) -> NSPanel {
@@ -29,8 +28,9 @@ package final class DictationBarController {
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        // The window would keep the shadow of the capsule's first width; the capsule draws its own.
+        // Both overlays draw their own shadow as the text changes width.
         panel.hasShadow = false
+        panel.animationBehavior = .none
         panel.level = .statusBar
         panel.collectionBehavior = [
             .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
@@ -39,7 +39,7 @@ package final class DictationBarController {
         panel.canHide = false
         panel.isReleasedWhenClosed = false
         panel.becomesKeyOnlyIfNeeded = true
-        // The capsule only reports status. Approval stays beside the editor.
+        // Neither the waveform nor the draft should intercept clicks in the editor.
         panel.ignoresMouseEvents = true
         return panel
     }
@@ -47,8 +47,8 @@ package final class DictationBarController {
     package init(model: DictationModel, meter: LevelMeter) {
         self.model = model
         panel = Self.overlay(size: Self.canvas)
-        cursor = DictationCursorWindow(model: model, bar: panel)
-        let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter, cursor: cursor))
+        cursor = DictationCursorWindow(bar: panel)
+        let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter, showByPointer: cursor.update))
         host.sizingOptions = []
         panel.contentView = host
         follow()
@@ -67,7 +67,7 @@ package final class DictationBarController {
     }
 
     private func update() {
-        if model.phase != .listening { cursor.stop() }
+        if model.phase != .listening || model.kind != .input { cursor.stop() }
         guard model.visible else {
             panel.orderOut(nil)
             return
@@ -75,7 +75,7 @@ package final class DictationBarController {
         guard !panel.isVisible else { return }
         let pointer = NSEvent.mouseLocation
         let screen =
-            NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+            NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
             ?? NSScreen.screens.first
         guard let area = screen?.visibleFrame else { return }
         // The capsule sits centred in the canvas, so its bottom stays `margin` above the Dock.
@@ -93,7 +93,7 @@ package final class DictationBarController {
 struct DictationBarView: View {
     let model: DictationModel
     let meter: LevelMeter
-    var cursor: DictationCursorWindow?
+    let showByPointer: (String?) -> Void
     var preference = SpeakingPreference()
     @ReduceMotion private var reduceMotion
 
@@ -102,21 +102,14 @@ struct DictationBarView: View {
     private static let muted = Color.white.opacity(0.55)
 
     var body: some View {
-        if model.visible {
-            capsule
-                .onChange(of: cursorSession, initial: true) { cursor?.follow(cursorSession) }
-        }
-    }
-
-    private var cursorSession: String? {
-        guard preference.display == .cursor, model.kind == .input, model.phase == .listening, !model.practice
-        else { return nil }
-        return model.id
+        if model.visible { capsule }
     }
 
     private var capsule: some View {
-        let draft = preference.display == .voice ? nil : model.liveCaption
-        let caption = cursor?.showing == model.id ? nil : draft
+        let display = preference.display
+        let draft = display == .voice ? nil : model.liveCaption
+        let byPointer = display == .cursor && model.kind == .input
+        let caption = byPointer ? nil : draft
         // Switch directly from the waveform to the labelled progress view.
         let animate =
             !reduceMotion && model.phase != .finishing && model.phase != .verifyingReview && model.phase != .reviewing
@@ -139,6 +132,7 @@ struct DictationBarView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.spoken ?? "")
             .accessibilityValue(draft ?? "")
+            .onChange(of: byPointer ? draft : nil, initial: true) { _, words in showByPointer(words) }
     }
 
     @ViewBuilder private func content(caption: String?) -> some View {

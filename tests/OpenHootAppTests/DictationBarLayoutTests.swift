@@ -48,7 +48,7 @@ struct DictationBarLayoutTests {
         if legacyEnabled { defaults.set(true, forKey: "openhoot.capsuleLiveText") }
         if enabled { defaults.set(true, forKey: AppPreferences.capsuleLiveTextKey) }
         if let display { defaults.set(display.rawValue, forKey: AppPreferences.speakingDisplayKey) }
-        let view = DictationBarView(model: model, meter: LevelMeter())
+        let view = DictationBarView(model: model, meter: LevelMeter(), showByPointer: { _ in })
             .defaultAppStorage(defaults)
             .environment(\.forceReduceMotion, reduceMotion)
             .frame(width: canvas.width, height: canvas.height)
@@ -124,7 +124,7 @@ struct DictationBarLayoutTests {
         #expect(optedIn.width > compact.width)
     }
 
-    @Test func cursorShowsTheBottomDraftUntilLocatedAndVoiceAlwaysHidesIt() throws {
+    @Test func onlyBottomTextExpandsTheWaveformDuringDictation() throws {
         let model = DictationModel()
         model.begin()
         model.heard(DictationTranscript(text: "A draft", id: model.id))
@@ -134,6 +134,9 @@ struct DictationBarLayoutTests {
         let compact = try width(.voice, previous: true)
         let bottom = try width(.bottom, previous: false)
         #expect(bottom > compact)
+        #expect(try width(.cursor, previous: false) == compact)
+        model.begin(.task)
+        model.heardTaskDraft(DictationTranscript(text: "A draft", id: model.id))
         #expect(try width(.cursor, previous: false) == bottom)
     }
 
