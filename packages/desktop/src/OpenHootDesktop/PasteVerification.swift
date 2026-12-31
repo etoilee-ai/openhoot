@@ -13,7 +13,7 @@ actor PasteVerification: DictationDraftVerification {
     private var originalCount: Int?
     private var pasted: PasteAnchor?
 
-    func inspect(_ pid: pid_t, browser: Bool, sensitive: Bool) -> DictationPaste.Destination {
+    func inspect(_ pid: pid_t, requireEditable: Bool, sensitive: Bool) -> DictationPaste.Destination {
         original = nil
         originalCount = nil
         pasted = nil
@@ -22,7 +22,7 @@ actor PasteVerification: DictationDraftVerification {
         // in a batch, even while a text area is focused.
         guard
             let field = TextInsertion.focusedElement(owner: AXUIElementCreateApplication(pid), pid: pid, timeout: 0.03)
-        else { return browser ? .manualCopy : .privatePaste }
+        else { return requireEditable ? .manualCopy : .privatePaste }
         func value(_ name: String) -> CFTypeRef? {
             var result: CFTypeRef?
             guard AXUIElementCopyAttributeValue(field, name as CFString, &result) == .success else { return nil }
@@ -34,7 +34,7 @@ actor PasteVerification: DictationDraftVerification {
             return value("AXEditableAncestor") != nil || field.isAttributeSettable(kAXSelectedTextAttribute)
         }
         let result = DictationPaste.destination(
-            browser: browser, role: value(kAXRoleAttribute) as? String,
+            browser: requireEditable, role: value(kAXRoleAttribute) as? String,
             enabled: value(kAXEnabledAttribute) as? Bool, privacy: TextInsertion.inspect(field).privacy,
             editable: isEditable())
         if !sensitive, result == .editor, !IsSecureEventInputEnabled() {

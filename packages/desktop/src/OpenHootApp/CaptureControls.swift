@@ -194,12 +194,20 @@ extension AppController {
         Task { [weak self] in
             guard let outcome = await TextInsertion.deliverTask(text, to: target), let self else { return }
             // Private copies, including unverified destinations, stay out of History.
-            if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID, countsAsDictation: false) }
+            if !outcome.concealed, outcome.countsAsDelivery {
+                self.openHootInputHistory.record(text, id: wakeID, countsAsDictation: false)
+            }
             if self.typingOpenHootTaskInput == wakeID { self.typingOpenHootTaskInput = nil }
             let hasCapsule = turning && self.turnsFor(wakeID)
             switch outcome {
-            case .inserted, .pasteSent, .unconfirmedPaste:
+            case .inserted, .pasteSent:
                 if hasCapsule { self.dictation.hide() }
+            case .unconfirmedPaste:
+                if hasCapsule {
+                    self.dictation.show(.pasteUnconfirmed)
+                } else {
+                    self.model.inform(AppText("请检查是否已粘贴", "Check whether the text was pasted"))
+                }
             case .copied, .copiedPrivately:
                 if hasCapsule {
                     self.dictation.show(.copied)

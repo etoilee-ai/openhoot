@@ -65,7 +65,9 @@ Mouse shortcuts require Accessibility permission. A bound button replaces its us
 
 OpenHoot first checks the Codex CLI bundled with ChatGPT or Codex, or the Claude Code CLI managed by Claude Desktop. It then checks other local copies. If none works, install the agent on your Mac and retry. Claude Code may require its own sign-in even when Claude Desktop is signed in.
 
-Voice Assistant can type a response directly into the field where you first pressed the shortcut. It never sends **⌘V** for a spoken reply. If you switch fields or apps, or the editor only supports pasting, paste the response yourself. OpenHoot also asks you to paste when it detects secure input or cannot verify the field. In these cases the copy stays on this Mac and the text stays out of History. Clipboard managers may still read it.
+Voice Assistant can type a response into the field where you first pressed the shortcut. In editors that need a paste, including web editors, OpenHoot checks that the original field is still editable and focused, then sends **⌘V** once. If you see **Check whether the text was pasted**, check the field before pasting manually to avoid a duplicate.
+
+If you switch fields or apps, or OpenHoot detects secure input or cannot verify the field, it leaves a private copy for you to paste. Unconfirmed pastes and private copies stay out of History. Clipboard copies stay on this Mac, where clipboard managers may still read them.
 
 **What the agent can access.** OpenHoot transcribes audio on this Mac. The installed agent may send task text, screen context and tool results to its provider and consume your subscription quota. Only request work you trust it to perform. Codex runs with full access and Claude Code skips its per-command permission prompts. Both can read and write files and run commands.
 

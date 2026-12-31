@@ -1,7 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Ordinary dictation follows the current keyboard focus. Voice Assistant never posts keys.
+/// Both delivery paths stage one private paste and restore the clipboard only after verification.
 @MainActor
 enum DictationPaste {
     enum Destination: Sendable {
@@ -39,7 +39,7 @@ enum DictationPaste {
             let pid = app.processIdentifier
             let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
             let browser = handlesWebLinks(bundle?.object(forInfoDictionaryKey: "CFBundleURLTypes"))
-            let result = await check.inspect(pid, browser: browser, sensitive: sensitive)
+            let result = await check.inspect(pid, requireEditable: browser, sensitive: sensitive)
             // A switch during the lookup needs a fresh decision for the new app.
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { continue }
             if result == .editor && IsSecureEventInputEnabled() { return (.privatePaste, nil) }
@@ -98,6 +98,24 @@ enum DictationPaste {
         return (outcome, outcome == .pasteSent(concealed: false) ? bundleID : nil)
     }
 
+    /// A spoken reply cannot follow a focus change or use dictation's private paste into
+    /// an unidentified control. Only send the chord to the process captured at the first press.
+    static func sendTask(
+        _ text: String, board: NSPasteboard, field: TextInsertion.FocusedField,
+        current: @MainActor (pid_t) async -> Destination, post: @MainActor (pid_t) async -> Bool,
+        confirmed: @MainActor () async -> Bool
+    ) async -> TextInsertion.Outcome {
+        guard let pid = field.pid else { return TextInsertion.copy(text, to: board, concealed: true) }
+        return await send(
+            text, board: board, sensitive: false,
+            current: {
+                guard await field.stillCurrent(), await current(pid) == .editor, await field.stillCurrent()
+                else { return .manualCopy }
+                return .editor
+            },
+            post: { await post(pid) }, confirmed: confirmed, requireConfirmation: true)
+    }
+
     /// Observe only the paste chord and its existing delivery wait. No field value
     /// is requested. The callback and teardown run on the same main run loop.
     private final class PasteChange {
@@ -141,7 +159,7 @@ enum DictationPaste {
         _ text: String, board: NSPasteboard, sensitive: Bool,
         current: @MainActor () async -> Destination, post: @MainActor () async -> Bool,
         confirmed: @MainActor () async -> Bool = { false },
-        confirmForReview: Bool = false,
+        confirmForReview: Bool = false, requireConfirmation: Bool = false,
         wait: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         write: (NSPasteboard, NSPasteboardItem) -> Bool = { $0.writeObjects([$1]) },
         stillCurrent: (@MainActor () async -> Bool)? = nil,
@@ -187,10 +205,12 @@ enum DictationPaste {
         // A private start or destination rules out reading back any text.
         let concealed = sensitive || destination != .editor
         guard board.changeCount == ours else { return .unconfirmedPaste(concealed: concealed) }
-        // A partial snapshot still allows verification for review, never clipboard restoration.
-        let verified = !concealed && (saved.complete || confirmForReview) ? await confirmed() : false
+        // Even with a partial snapshot, a task needs confirmation before it can enter History.
+        let verify = !concealed && (saved.complete || confirmForReview || requireConfirmation)
+        let verified = verify ? await confirmed() : false
         // Verification can take time. Preserve newer copies and never retry the shortcut.
         guard board.changeCount == ours else { return .unconfirmedPaste(concealed: concealed) }
+        if requireConfirmation && !verified { return .unconfirmedPaste(concealed: concealed) }
         if saved.complete && verified {
             Clipboard.restore(saved.items, to: board, ifUnchangedSince: ours, clearIfEmpty: true, localOnly: true)
         }
