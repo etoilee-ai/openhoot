@@ -87,7 +87,7 @@ struct OnboardingLanguageSample: View {
     }
 }
 
-/// Setup reports progress only. Model selection remains available on Home and in Settings.
+/// Setup reports progress only. Manual model selection is available in Settings.
 struct OnboardingModelProgress: View {
     let status: HomeSetup.Model
 
@@ -119,32 +119,6 @@ struct OnboardingModelProgress: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.updatesFrequently)
         .accessibilityIdentifier("onboarding.models")
-    }
-}
-
-struct OnboardingModelPicker: View {
-    let models: TranscriptionModels
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text(L10n.text("离线语音输入", "Offline dictation")).font(.headline)
-                    Spacer()
-                    Button(L10n.text("完成", "Done")) { dismiss() }.buttonStyle(MainButtonStyle())
-                }
-                if models.dictationSettingsToRecover == nil {
-                    Text(
-                        L10n.text(
-                            "OpenHoot 会从 Hugging Face 下载推荐的语音模型和可选的润色模型。你可以取消下载，改选其他模型。",
-                            "OpenHoot downloads the recommended speech and optional polish models from Hugging Face. You can cancel the download to choose different models."
-                        )
-                    ).foregroundStyle(MainTheme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-                TranscriptionModelSettings(models: models, onboarding: true)
-            }.padding(20)
-        }.frame(width: 620, height: 436)
     }
 }
 

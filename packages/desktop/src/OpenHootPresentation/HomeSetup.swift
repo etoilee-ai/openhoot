@@ -15,7 +15,7 @@ package struct HomeSetup: Equatable {
 
     package enum Action: Equatable {
         case startModel
-        case chooseModel
+        case modelSettings
         case allowPermissions
         case reopen
         case connect
@@ -106,25 +106,24 @@ package struct HomeSetup: Equatable {
 
     private static func speech(_ model: Model, taskModelReady: Bool) -> Item {
         let title = L10n.text("语音模型", "Speech model")
-        let choose = L10n.text("选择模型", "Choose model")
+        let settings = L10n.text("查看设置", "View settings")
         switch model {
         case .ready where taskModelReady:
             return Item(title: title, status: L10n.text("已就绪", "Ready"), mark: .done, action: nil, actionTitle: nil)
         case .ready:
             return Item(
-                title: title, status: L10n.text("为语音助手选择模型", "Choose a model for Voice Assistant"),
-                mark: .todo, action: .chooseModel, actionTitle: choose)
+                title: title, status: L10n.text("语音助手的语音模型不可用", "Speech model unavailable for Voice Assistant"),
+                mark: .todo, action: .modelSettings, actionTitle: settings)
         case .verificationPending:
             return Item(
                 title: title, status: L10n.text("待校验", "Verification pending"),
-                mark: .todo, action: .chooseModel, actionTitle: L10n.text("查看", "View"))
+                mark: .todo, action: nil, actionTitle: nil)
         case .downloading(let percent):
             return Item(
                 title: title,
                 status: percent.map { L10n.text("正在下载 \($0)%", "Downloading \($0)%") }
                     ?? L10n.text("正在校验", "Verifying"),
-                mark: .busy(percent.map { Double($0) / 100 }), action: .chooseModel,
-                actionTitle: L10n.text("查看", "View"))
+                mark: .busy(percent.map { Double($0) / 100 }), action: nil, actionTitle: nil)
         case .failed:
             return Item(
                 title: title, status: L10n.text("安装未完成", "Installation incomplete"),
@@ -140,11 +139,11 @@ package struct HomeSetup: Equatable {
         case .settingsUnavailable:
             return Item(
                 title: title, status: L10n.text("无法读取语音输入设置", "Can't read dictation settings"),
-                mark: .problem, action: .chooseModel, actionTitle: L10n.text("查看设置", "View settings"))
+                mark: .problem, action: .modelSettings, actionTitle: settings)
         case .unavailable:
             return Item(
                 title: title, status: L10n.text("所选语音模型不可用", "Speech model unavailable"),
-                mark: .problem, action: .chooseModel, actionTitle: choose)
+                mark: .problem, action: .modelSettings, actionTitle: settings)
         }
     }
 

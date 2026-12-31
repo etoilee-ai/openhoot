@@ -52,17 +52,10 @@ struct HomeSetupCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let action = item.action, let title = item.actionTitle {
-                HStack(spacing: MainTheme.controlGap) {
-                    if action == .startModel {
-                        Button(L10n.text("选择模型", "Choose model")) { act(.chooseModel) }
-                            .buttonStyle(MainButtonStyle(large: true)).fixedSize()
-                            .accessibilityIdentifier("home.setup.chooseModel")
-                    }
-                    Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: primary, large: true))
-                        .fixedSize()
-                        .accessibilityLabel("\(item.title) · \(title)")
-                        .accessibilityIdentifier(action.identifier)
-                }
+                Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: primary, large: true))
+                    .fixedSize()
+                    .accessibilityLabel("\(item.title) · \(title)")
+                    .accessibilityIdentifier(action.identifier)
             }
         }
         .padding(.vertical, MainTheme.rowInset).frame(minHeight: 80)
@@ -76,7 +69,7 @@ struct HomeSetupCard: View {
 extension HomeSetup.Action {
     fileprivate var identifier: String {
         switch self {
-        case .startModel, .chooseModel: "home.setup.models"
+        case .startModel, .modelSettings: "home.setup.models"
         case .allowPermissions, .reopen: "home.setup.permissions"
         case .connect, .signIn: "home.setup.subscription"
         }

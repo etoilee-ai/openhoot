@@ -5,7 +5,6 @@ import SwiftUI
 
 package struct TranscriptionModelSettings: View {
     let models: TranscriptionModels
-    var onboarding = false
     @State private var advanced = false
     @State private var query = ""
     @State private var filter = TranscriptionModels.Filter.all
@@ -53,7 +52,7 @@ package struct TranscriptionModelSettings: View {
                             : L10n.text("使用已安装的模型", "Use installed models")
                         Button(action) { models.startSetup() }
                             .buttonStyle(MainButtonStyle(primary: true))
-                            .accessibilityIdentifier(onboarding ? "onboarding.downloadModels" : "dictation.download")
+                            .accessibilityIdentifier("dictation.download")
                     }
                 }
                 ModelInstallationProgress(models: models, catalog: Self.allModels, showDetails: advanced)
@@ -81,7 +80,7 @@ package struct TranscriptionModelSettings: View {
             }.background(card)
             if advanced {
                 modelControls
-                if !onboarding { catalog }
+                catalog
             }
         }
     }
@@ -118,10 +117,8 @@ package struct TranscriptionModelSettings: View {
             }
             SettingsDivider()
             PolishModelRow(models: models, width: SettingsLayout.modelMenuWidth)
-            if !onboarding {
-                PolishModelSettings(models: models)
-                performanceControls
-            }
+            PolishModelSettings(models: models)
+            performanceControls
             if models.dictation.language == .model,
                 let model = LocalSpeechModel.catalog.first(where: { $0.id == models.selectionID }),
                 model.language != "auto", model.languages.count > 1

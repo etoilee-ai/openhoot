@@ -806,11 +806,14 @@ final class OnboardingViewTests: XCTestCase {
         try await waitForLayout(in: host) { state.setupCompletionPending }
         XCTAssertNil(accessibilityNode("home.setup.dismiss", in: host))
         try renderPreview("setup-home", in: host)
-        for id in ["models", "chooseModel", "permissions", "subscription"] {
+        XCTAssertNil(accessibilityNode("home.setup.chooseModel", in: host))
+        let download = try XCTUnwrap(accessibilityNode("home.setup.models", in: host))
+        XCTAssertEqual(download.accessibilityLabel?(), L10n.text("语音模型 · 下载", "Speech model · Download"))
+        for id in ["models", "permissions", "subscription"] {
             let action = try XCTUnwrap(accessibilityNode("home.setup.\(id)", in: host))
             XCTAssertEqual(action.accessibilityPerformPress?(), true)
         }
-        XCTAssertEqual(requests, [.startModel, .chooseModel, .allowPermissions, .connect])
+        XCTAssertEqual(requests, [.startModel, .allowPermissions, .connect])
         host.rootView = home(granted(.ready))
         try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) != nil }
         let dismiss = try XCTUnwrap(accessibilityNode("home.setup.dismiss", in: host))

@@ -36,7 +36,6 @@ package struct MainWindowView: View {
     package var launchAtLogin = LaunchAtLoginModel()
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @State private var connecting: SubscriptionConnect?
-    @State private var choosingModels = false
     @State private var insightsUsage = DictionaryUsage()
     @State private var updateOpen = true
     /// The window's content, which sets the margins and the stage's height.
@@ -95,7 +94,7 @@ package struct MainWindowView: View {
         .environment(\.colorScheme, .light).ignoresSafeArea()
         .environment(\.locale, language.locale).environment(\.replyMeter, meter)
         .id(language)
-        // Home and onboarding show speech readiness even after the picker closes.
+        // Keep speech readiness current across Home, onboarding and Settings.
         .task(id: state.visible ? speechModels.selectionCheckID : nil) {
             if state.visible { await speechModels.checkSelection() }
         }
@@ -460,9 +459,6 @@ package struct MainWindowView: View {
             }
         }
         .modifier(PermissionRefresh(permissions: permissions, kinds: PermissionsSection.all))
-        .sheet(isPresented: $choosingModels) {
-            OnboardingModelPicker(models: speechModels)
-        }
     }
 
     /// What is being said. It follows the newest words; opened in full, it stays where it is read.
@@ -516,8 +512,11 @@ package struct MainWindowView: View {
 
     private func setupAction(_ action: HomeSetup.Action) {
         switch action {
-        case .startModel: speechModels.startSetup()
-        case .chooseModel: choosingModels = true
+        case .startModel:
+            // A completed download may already have advanced setup to optional polish.
+            guard speechModels.busyID == nil, let model = speechModels.setupModel, model.polish == nil else { return }
+            speechModels.startSetup()
+        case .modelSettings: state.showSettings(.transcription)
         case .allowPermissions:
             guard !permissions.statuses.values.contains(.asking),
                 let kind = PermissionsSection.all.first(where: {

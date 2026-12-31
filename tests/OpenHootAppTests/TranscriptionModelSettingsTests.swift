@@ -84,7 +84,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
         UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
         let host = NSHostingView(
-            rootView: TranscriptionModelSettings(models: models, onboarding: true).font(.system(size: 14))
+            rootView: TranscriptionModelSettings(models: models).font(.system(size: 14))
                 .foregroundStyle(MainTheme.text).padding(20).frame(width: 640, height: 500, alignment: .top)
                 .background(MainTheme.side)
                 .environment(\.colorScheme, .light).environment(\.accessibilityEnabled, true))
@@ -92,7 +92,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
             contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.contentView = host
-        try await waitForLayout(in: host) { accessibilityNode("onboarding.downloadModels", in: host) != nil }
+        try await waitForLayout(in: host) { accessibilityNode("dictation.download", in: host) != nil }
         try renderPreview("model-setup-\(language.rawValue)", in: host)
         try await expandModelControls(in: host)
         try renderPreview("model-advanced-\(language.rawValue)", in: host)
