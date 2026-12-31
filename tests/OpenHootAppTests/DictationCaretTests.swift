@@ -73,6 +73,26 @@ struct DictationCaretTests {
         #expect(glyph == nil)
     }
 
+    @Test func emptyEditorUsesItsSingleParagraphWhenMarkerCoversTheField() {
+        let editor = CGRect(x: 300, y: 500, width: 640, height: 40)
+        let firstLine = CGRect(x: 308, y: 504, width: 624, height: 20)
+        let origin = CFRange(location: 0, length: 0)
+        func locate(_ count: Int?, _ line: CGRect, _ caret: CFRange) -> CGRect? {
+            DictationCaret.insertionBounds(
+                caret, ranges: 1, count: count, marker: { editor },
+                emptyLine: { (editor, line) }, bounds: { _ in .zero })
+        }
+        let expected = CGRect(x: 308, y: 504, width: 1, height: 20)
+        #expect(locate(1, firstLine, origin) == expected)
+        #expect(locate(0, firstLine, origin) == expected)
+        #expect(locate(nil, firstLine, origin) == nil)
+        #expect(locate(2, firstLine, origin) == nil)
+        #expect(locate(1, firstLine, CFRange(location: 1, length: 0)) == nil)
+        #expect(locate(1, firstLine, CFRange(location: 0, length: 1)) == nil)
+        #expect(locate(1, firstLine.offsetBy(dx: 40, dy: 0), origin) == nil)
+        #expect(locate(1, .zero, origin) == nil)
+    }
+
     @Test func selectionsAndOutOfRangeOffsetsNeverRequestBounds() {
         for (location, length, ranges) in [(0, 2, 1), (1, 0, 2), (0, 0, 0), (4, 0, 1), (-1, 0, 1), (NSNotFound, 0, 1)] {
             let selection = CFRange(location: location, length: length)

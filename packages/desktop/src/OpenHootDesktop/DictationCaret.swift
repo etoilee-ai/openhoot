@@ -105,7 +105,7 @@ package final class DictationCaret {
             let selection = field.selectedTextRange(),
             let box = insertionBounds(
                 selection, ranges: (values[3] as? [AnyObject])?.count, count: values[4] as? Int,
-                marker: { markerBounds(field) }, bounds: field.dictationBounds),
+                marker: { markerBounds(field) }, emptyLine: { emptyParagraph(field) }, bounds: field.dictationBounds),
             let latest = field.selectedTextRange(), latest.location == selection.location, latest.length == 0
         else { return nil }
         return box
@@ -129,9 +129,31 @@ package final class DictationCaret {
         return box
     }
 
+    /// An empty rich editor can report a zero-sized caret and a marker covering its
+    /// entire field. Its sole empty paragraph still has the bounds of the first line.
+    private nonisolated static func emptyParagraph(_ field: AXUIElement) -> (field: CGRect, line: CGRect)? {
+        func frame(_ value: AnyObject) -> CGRect? {
+            var box = CGRect.zero
+            guard CFGetTypeID(value) == AXValueGetTypeID(),
+                AXValueGetValue(value as! AXValue, .cgRect, &box)
+            else { return nil }
+            return box
+        }
+        guard !Task.isCancelled, !IsSecureEventInputEnabled(),
+            let values = field.attributeValues(["AXFrame", kAXChildrenAttribute], timeout: 0.04),
+            let editor = frame(values[0]), let children = values[1] as? [AnyObject], children.count == 1,
+            CFGetTypeID(children[0]) == AXUIElementGetTypeID(),
+            let paragraph = (children[0] as! AXUIElement).attributeValues(
+                [kAXRoleAttribute, kAXSubroleAttribute, kAXNumberOfCharactersAttribute, "AXFrame"], timeout: 0.04),
+            paragraph[0] as? String == kAXGroupRole, paragraph[1] as? String == "AXEmptyGroup",
+            paragraph[2] as? Int == 0, let line = frame(paragraph[3])
+        else { return nil }
+        return (editor, line)
+    }
+
     nonisolated static func insertionBounds(
         _ selection: CFRange, ranges: Int?, count: Int?, marker: () -> CGRect? = { nil },
-        bounds: (NSRange) -> CGRect?
+        emptyLine: () -> (field: CGRect, line: CGRect)? = { nil }, bounds: (NSRange) -> CGRect?
     ) -> CGRect? {
         guard selection.length == 0, selection.location >= 0, selection.location < NSNotFound,
             ranges == nil || ranges == 1, selection.location <= (count ?? NSNotFound)
@@ -139,10 +161,14 @@ package final class DictationCaret {
         if let box = bounds(NSRange(location: selection.location, length: 0)), usable(box) { return box }
         if let box = marker(), usable(box) { return box }
         // An empty rich-text paragraph can expose a single newline but no collapsed range.
-        guard selection.location == 0, count == 1,
-            let line = bounds(NSRange(location: 0, length: 1)), usable(line), line.width <= 1
+        guard selection.location == 0, count == 0 || count == 1 else { return nil }
+        if count == 1, let line = bounds(NSRange(location: 0, length: 1)), usable(line), line.width <= 1 {
+            return line
+        }
+        guard let (field, line) = emptyLine(), !field.isInfinite, !line.isEmpty,
+            field.contains(line), line.width > 0, line.height > 0
         else { return nil }
-        return line
+        return CGRect(x: line.minX, y: line.minY, width: 1, height: line.height)
     }
 
     private nonisolated static func usable(_ rect: CGRect) -> Bool {
