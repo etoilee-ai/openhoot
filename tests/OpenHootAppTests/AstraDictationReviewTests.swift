@@ -46,7 +46,8 @@ struct AstraDictationReviewTests {
                     request: { audio, final, hints in
                         #expect(audio == Data([1, 2, 3, 4]) && final == draft)
                         // Neither a late Luna selection nor an unextracted screen name reaches this request.
-                        #expect(hints.spellings.isEmpty)
+                        #expect(
+                            hints.spellings.sorted() == (scenario == "disabled" ? [] : ["OpenHoot", "OtherSavedTerm"]))
                         #expect(hints.dictionaryMatches.isEmpty)
                         state.calls.append("audio")
                         if scenario == "disabled" { return .init(edits: []) }
@@ -105,7 +106,7 @@ struct AstraDictationReviewTests {
     }
 
     @Test(arguments: [0.01, 0.9])
-    func lunaCanCorrectALearnedNameOutsideTheAudioHintsWithoutScreenText(_ score: Double) async throws {
+    func bothReviewersGetAllSavedSpellingsWithoutScreenText(_ score: Double) async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.save(.init(term: "KiteDeck", alias: "Kite Desk", enabled: true))
         try dictionary.save(.init(term: "Private", alias: "Kite Desk", enabled: false))
@@ -144,7 +145,7 @@ struct AstraDictationReviewTests {
         let result = await review.finish(
             id: "sample", text: draft, risk: risk, transcript: risk.shouldReview ? first : nil,
             dictionary: dictionary)
-        #expect(submissions == [["KiteDeck", "Brightna"]])
+        #expect(submissions.map { $0.sorted() } == [(["KiteDeck", "Unrelated"] + learned).sorted()])
         #expect(result.edits.map(\.replacement) == ["Briteno"])
     }
 

@@ -309,7 +309,7 @@ package final class AstraDictationReview {
     ) async -> Result {
         guard enabled(), !Task.isCancelled else { return Result(failure: .unavailable) }
         // The saved list is independent of screen availability and local pronunciation.
-        // The editor body and the full list never go to Astra.
+        // Both reviewers share the spelling list. Only Luna gets the editor body.
         let trace = temporary?.trace
         var lines = temporary?.lines() ?? context ?? []
         let hasContext = temporary != nil || context != nil || deferredWindow != nil
@@ -327,8 +327,8 @@ package final class AstraDictationReview {
             let saved = dictionary?.enabledSpellings ?? []
             let early = temporary?.candidates
             let names = dictionary?.allowedTemporaryHints(early ?? []) ?? []
-            var seen = Set<String>()
-            let spellings = (saved + names).filter { seen.insert($0).inserted }
+            let hints = ProofreadingDictionary.concurrentMatches(draft: text, saved: saved, nearby: names)
+            let spellings = hints.spellings
             if hasContext {
                 InputDiagnostics.record(
                     "context", "jointCheck lines=\(lines.count) saved=\(saved.count)")
@@ -338,6 +338,7 @@ package final class AstraDictationReview {
                 $0.verifiedLines = lines.count
                 $0.lunaBodyLines = body.count
                 $0.lunaHints = names
+                $0.lunaTotal = spellings.count
             }
             let started = DispatchTime.now().uptimeNanoseconds
             let decision: LunaReviewDecision?
@@ -359,12 +360,12 @@ package final class AstraDictationReview {
                         guard enabled(), luna.active, names.isEmpty || temporary?.current == true else {
                             return Result(failure: .unavailable)
                         }
-                        let hints = dictionary?.concurrentMatches(raw: raw, draft: text, nearby: names) ?? .init()
                         recordHints(hints, nearby: names, trace: trace)
                         let result = validated(await session.request(audio, text, hints), in: text)
                         guard !Task.isCancelled else { return Result(failure: .unavailable) }
                         trace?.update {
                             $0.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                            $0.astraProposed = result.returnedCount
                             $0.astraEditCount = result.edits.count
                         }
                         return result
@@ -384,6 +385,7 @@ package final class AstraDictationReview {
             if luna.active, let decision {
                 trace?.update {
                     $0.lunaDecision = decision.review ? "refer" : "release"
+                    $0.lunaProposed = decision.edits.count + decision.rejectedEditCount
                     $0.lunaEditCount = decision.edits.count
                 }
                 if hasContext {
@@ -431,8 +433,7 @@ package final class AstraDictationReview {
         if released {
             result = textual
         } else if let concurrent, !textual.edits.isEmpty {
-            // Recheck evidence after both turns. The audio hint budget does not limit
-            // which saved spellings Luna can use to resolve conflicting edits.
+            // Recheck saved and visible evidence after both turns before resolving conflicts.
             let active = (dictionary?.enabledSpellings ?? []).map { Data($0.utf8) }
             let screen = (dictionary?.allowedTemporaryHints(nearby) ?? []).filter { term in
                 lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
@@ -473,7 +474,6 @@ package final class AstraDictationReview {
         else { return result }
         // Hold evidence for this insertion. The editor starts the background text
         // check only if the original or a verified replacement was actually retained.
-        // The audio hint budget does not limit the names that can be learned.
         learning.stage(original: text, context: lines, privateNames: privateNames, edits: result.edits)
         InputDiagnostics.record(
             "review",

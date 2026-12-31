@@ -124,9 +124,9 @@ OpenHoot transcribes your request on your Mac and passes it to Codex or Claude C
 
 **Transcription and polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, dictation stays local.
 
-**With proofreading enabled, Codex sends the full microphone recording to OpenAI for each eligible dictation in an ordinary field.** After you stop speaking and OpenHoot sends the paste command, Luna checks the text while Astra checks the recording. Both checks start even when local recognition is confident. OpenHoot sends the recording once, with the draft and up to 20 spelling hints.
+**With proofreading enabled, Codex sends the full microphone recording to OpenAI for each eligible dictation in an ordinary field.** After you stop speaking and OpenHoot sends the paste command, Luna checks the text while Astra checks the recording. Both checks start even when local recognition is confident.
 
-Luna receives the first transcript, the inserted draft and every enabled spelling in your [dictionary](docs/guides/usage.md#dictionary), including automatically added names, even without screen context. The list excludes aliases and disabled entries.
+Luna and Astra each receive the inserted draft and every enabled spelling in your [dictionary](docs/guides/usage.md#dictionary), including automatically added names. Each decides which spellings fit, even without screen context. The list excludes aliases and disabled entries. Luna also receives the first transcript. Astra receives the recording once and can also receive up to 20 names from nearby text.
 
 **Preview can send visible text to OpenAI without redaction.** By default it reads above a verified field. The optional whole-window OCR trial also covers the window title, sidebars, other chat previews and existing drafts. This text may contain private messages, passwords or verification codes. Screen images stay on your Mac. With a separate context check, text may be sent while you speak, even if you cancel later.
 

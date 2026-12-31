@@ -1,5 +1,6 @@
 import Foundation
 import OpenHootContracts
+import OpenHootPresentation
 import Synchronization
 import Testing
 
@@ -123,7 +124,43 @@ struct ParallelReviewTests {
         #expect(log.transcripts == [[raw, draft]])
         #expect(log.textSpellings.map { $0.sorted() } == [(["BlueDesk"] + learned).sorted()])
         #expect(log.calls == [draft] && log.pcm == [first + last])
+        #expect(log.audioSpellings == log.textSpellings)
         #expect(log.evidence.map { $0.sorted() } == [["BlueDesk", "IvyGrid"]])
+    }
+
+    @Test(arguments: [true, false])
+    func repeatedNamesSurviveAnIndependentChangeInsideTheirAnchor(_ fromLuna: Bool) async throws {
+        let dictionary = ProofreadingDictionary()
+        try dictionary.learn((1...32).map { "Orbit\($0)" } + ["Brightmo"])
+        let draft = "bright mode，帮把 bright mode 加进团队。"
+        let suggestions = #"""
+            ["bright mode","Brightmo","bright mode，"],["bright mode","Brightmo","帮把 bright mode"]
+            """#
+        let response = fromLuna ? suggestions : ""
+        let decision = try AstraWordReviewExchange.corrections(
+            #"{"review":1,"edits":[\#(response)],"candidates":[]}"#, draft: draft,
+            context: [], spellings: dictionary.enabledSpellings)
+        let log = Recorder()
+        log.quick = decision.review
+        log.suggestions = decision.edits
+        let other = fromLuna ? "" : "," + suggestions
+        let audio = try AstraWordReviewExchange.parse(
+            #"{"edits":[["帮把","帮忙把"]\#(other)]}"#, transcript: draft)
+        log.makeResult = { _ in audio }
+        let review = log.start()
+        review.append(Data([1, 2]), id: "test")
+        review.seal(id: "test")
+        review.stageDraft(draft, id: "test")
+        let result = await review.finish(
+            id: "test", text: draft, risk: .init(score: 0.99, suspects: []), transcript: draft,
+            dictionary: dictionary)
+        #expect(log.audioSpellings == [dictionary.enabledSpellings] && log.audioSpellings == log.textSpellings)
+        #expect(log.audioSpellings.first?.last == "Brightmo")
+        var edits = try #require(DictationCorrections(original: draft, edits: result.edits))
+        #expect(edits.revised == "Brightmo，帮忙把 Brightmo 加进团队。")
+        #expect(edits.wordRanges(applied: true).count == 3)
+        edits.exclude(0)
+        #expect(edits.revised == "bright mode，帮忙把 Brightmo 加进团队。")
     }
 
     @Test func releaseReturnsBeforeSpeculationEvenWhenAudioIgnoresCancellation() async {

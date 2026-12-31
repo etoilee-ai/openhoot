@@ -210,6 +210,36 @@ struct AstraWordReviewerTests {
         #expect(input.last?["type"] == "audio")
     }
 
+    @Test func audioTurnKeepsAllEnabledSpellingsAlongsideTheFullDraftAndRecording() throws {
+        let cli = Replies()
+        let candidates = (1...36).map { "Project\($0)" } + ["BluDock"]
+        let matched = ["Mera", "KiteDeck"]
+        let draft = "Mera 打开了 blue dock。" + String(repeating: "检查项目进度。", count: 40) + "最后核对 KiteDeck。"
+        let recording = pcm + Data(repeating: 31, count: 32_000) + pcm
+        cli.messages += [
+            cli.notification("item/completed", ["item": ["type": "agentMessage", "text": #"{"edits":[]}"#]]),
+            cli.notification("turn/completed", ["turn": ["id": "one", "status": "completed"]]),
+        ]
+        var exchange = cli.exchange
+        _ = try exchange.review(
+            pcm: recording, transcript: draft, hints: matched + candidates, dictionaryMatches: matched)
+        let turns = cli.sent.filter { $0["method"] as? String == "turn/start" }
+        #expect(turns.count == 1)
+        let params = try #require(turns.first?["params"] as? Frame)
+        let input = try #require(params["input"] as? [[String: String]])
+        #expect(input.compactMap { $0["type"] } == ["text", "audio"])
+        let message = try #require(input.first?["text"])
+        let json = try #require(JSONSerialization.jsonObject(with: Data(message.utf8)) as? Frame)
+        #expect(json["DRAFT"] as? String == draft)
+        #expect(json["MATCHED_DICTIONARY"] as? [String] == matched)
+        #expect(json["SPELLINGS"] as? [String] == candidates)
+        let url = try #require(input.last?["url"])
+        let prefix = "data:audio/wav;base64,"
+        #expect(url.hasPrefix(prefix))
+        let wav = try #require(Data(base64Encoded: String(url.dropFirst(prefix.count))))
+        #expect(wav.dropFirst(44) == recording)
+    }
+
     @Test func aMergedTitleCanBeCorrectedAsOneExactSpan() throws {
         let cli = Replies()
         let draft = "看一下《Flow Mira Bridge》这三个项目的进展。"
@@ -749,10 +779,10 @@ struct LunaWordReviewerTests {
         #expect(properties["review"]?["type"] as? String == "integer")
         #expect(properties["review"]?["enum"] as? [Int] == [0, 1])
         #expect(properties["edits"]?["type"] as? String == "array")
-        let pair = try #require(properties["edits"]?["items"] as? Frame)
-        #expect(pair["type"] as? String == "array")
-        #expect(pair["minItems"] as? Int == 2 && pair["maxItems"] as? Int == 2)
-        #expect(pair["items"] as? [String: String] == ["type": "string"])
+        let edit = try #require(properties["edits"]?["items"] as? Frame)
+        #expect(edit["type"] as? String == "array")
+        #expect(edit["minItems"] as? Int == 2 && edit["maxItems"] as? Int == 3)
+        #expect(edit["items"] as? [String: String] == ["type": "string"])
     }
 
     @Test func unchangedMentionsCanBeReturnedAlongsideEditsInEitherOrder() throws {
@@ -797,6 +827,46 @@ struct LunaWordReviewerTests {
         #expect(clear == LunaReviewDecision(review: false, terms: []))
     }
 
+    @Test func proofreaderCanCorrectBothMentionsOfASplitNameUsingDifferentAnchors() throws {
+        let draft = "打开 blue dock，更新 blue dock 的配置。"
+        let reply = #"""
+            {"review":0,"candidates":["BluDock"],"privateNames":[],
+             "edits":[["blue dock","BluDock","更新 blue dock"],["blue dock","BluDock","打开 blue dock"]]}
+            """#
+        let result = try AstraWordReviewExchange.corrections(reply, draft: draft, context: [], spellings: ["BluDock"])
+        #expect(!result.review && result.terms == ["BluDock"])
+        #expect(result.rejectedEditCount == 0)
+        #expect(
+            result.edits == [
+                .init(original: "blue dock", replacement: "BluDock", anchor: "打开 blue dock"),
+                .init(original: "blue dock", replacement: "BluDock", anchor: "更新 blue dock"),
+            ])
+    }
+
+    @Test func proofreaderCanLeaveAnOrdinaryPhraseAloneWhenItAlsoNamesAProduct() throws {
+        let draft = "Upload the photo of the blue dock to blue dock."
+        let reply = #"{"review":0,"edits":[["blue dock","BluDock","to blue dock"]]}"#
+        let result = try AstraWordReviewExchange.corrections(reply, draft: draft, context: [], spellings: ["BluDock"])
+        #expect(!result.review)
+        let edit = try #require(result.edits.first)
+        let range = try #require(edit.range(in: draft))
+        #expect(result.edits.count == 1)
+        let corrected = draft.replacingCharacters(in: range, with: edit.replacement)
+        #expect(corrected == "Upload the photo of the blue dock to BluDock.")
+    }
+
+    @Test func proofreaderRefersAmbiguousAnchorsAndKeepsIndependentCorrections() throws {
+        let draft = "Mira uses blue dock and blue dock."
+        let reply = #"""
+            {"review":0,"edits":[["blue dock","BluDock","blue dock and blue dock"],["Mira","Mera"]]}
+            """#
+        let result = try AstraWordReviewExchange.corrections(
+            reply, draft: draft, context: [], spellings: ["Mera", "BluDock"])
+        #expect(result.review)
+        #expect(result.rejectedEditCount == 1)
+        #expect(result.edits == [.init(original: "Mira", replacement: "Mera")])
+    }
+
     @Test func proofreaderRefersConflictsAndAmbiguousSourcesButKeepsIndependentCorrections() throws {
         let reply = #"""
             {"edits":[["Mira","Mera"],["Play","Playzz"],["Blue Doc","BlueDock"],["Doc","Dock"],
@@ -820,7 +890,7 @@ struct LunaWordReviewerTests {
             #"{"edits":[],"review":0.0}"#, #"{"review":1,"edits":[],"review":0}"#,
             #"{"edits":[],"review":0,"edits":[]}"#, #"{"edits":[["Mira","Mera"],],"review":0}"#,
             #"{"edits":[["Mira",7]],"review":0}"#, #"{"edits":[["Mira"]],"review":0}"#,
-            #"{"edits":[["Mira","Mera","Ask Mira"]],"review":0}"#, #"{"edits":["Mira","Mera"],"review":0}"#,
+            #"{"edits":[["Mira","Mera","Ask Mira","extra"]],"review":0}"#, #"{"edits":["Mira","Mera"],"review":0}"#,
         ] {
             #expect(throws: Failure.invalid) {
                 try AstraWordReviewExchange.corrections(reply, draft: "Ask Mira.", context: ["Mera"], spellings: [])
@@ -831,14 +901,14 @@ struct LunaWordReviewerTests {
     @Test func partialWordSuggestionsCannotReleaseTheDraft() throws {
         let result = try AstraWordReviewExchange.corrections(
             #"{"edits":[["Int","Ink"]],"review":0}"#, draft: "International", context: ["Ink"], spellings: [])
-        #expect(result == LunaReviewDecision(review: true, terms: []))
+        #expect(result == LunaReviewDecision(review: true, terms: [], rejectedEditCount: 1))
     }
 
     @Test func rejectedProofreaderPairsForceAudioReviewEvenIfNothingSurvives() throws {
         let reply = #"{"edits":[["Mira","Mira"],["Missing","Mera"],["Play","Playzz"]],"review":0}"#
         let result = try AstraWordReviewExchange.corrections(
             reply, draft: "Ask Mira to play Play or Play.", context: ["Mira", "Mera"], spellings: ["Playzz"])
-        #expect(result == LunaReviewDecision(review: true, terms: []))
+        #expect(result == LunaReviewDecision(review: true, terms: [], rejectedEditCount: 3))
     }
 
     @Test(arguments: [true, false])

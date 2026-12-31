@@ -417,8 +417,8 @@ struct SubscriptionSheet: View {
 enum OnboardingText {
     static var proofreadingNote: String {
         let notice = L10n.text(
-            "校对默认开启。普通输入框粘贴后，Codex 会向 OpenAI 发送整段录音、转写及全部已启用词条，可能消耗订阅额度。无法识别输入框时按需发送录音，不发送词典。",
-            "Proofreading is on by default and can use credits. After paste in ordinary fields, Codex sends the full recording, transcripts and all enabled terms to OpenAI. Unidentified fields omit the dictionary and send audio only as needed."
+            "校对默认开启，可能消耗订阅额度。普通输入框粘贴后，Codex 会把草稿和全部已启用词条（含自动学习的词条）发给 OpenAI 的 Luna 和 Astra。Luna 还会收到原始转写，Astra 会收到整段录音。无法识别输入框时按需发送录音，不发送词典。",
+            "Proofreading is on by default and can use credits. After paste in ordinary fields, Codex sends the draft and all enabled terms, including learned names, to OpenAI’s Luna and Astra. Luna also gets the first transcript and Astra the full recording. Unidentified fields omit the dictionary and send audio only as needed."
         )
         guard AppPreferences.supportsVisibleContext() else { return notice }
         return notice

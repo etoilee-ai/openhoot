@@ -40,7 +40,9 @@ package final class ContextTrace {
         var windowAttempts: Int?
         var windowFailure: String?
         var recognizedLines: Int?
+        var lunaProposed: Int?
         var lunaEditCount: Int?
+        var astraProposed: Int?
         var astraEditCount: Int?
         var lineCount = 0
         var readMS: UInt64?
@@ -52,6 +54,7 @@ package final class ContextTrace {
         var verifiedLines = 0
         var lunaBodyLines = 0
         var lunaHints = [String]()
+        var lunaTotal: Int?
         var lunaSelected = [String]()
         var lunaPrivateNames: [String]?
         var lunaDecision: String?

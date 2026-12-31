@@ -548,7 +548,7 @@ struct TemporaryDictionaryTests {
             prepare: {
                 .init(
                     request: { _, _, hints in
-                        #expect(hints.spellings == ["BlueDock", "RiverBay"])
+                        #expect(hints.spellings == ["NotOnScreen", "BlueDock", "RiverBay"])
                         return .init(edits: [])
                     }, cancel: {},
                     luna: .init(
@@ -807,7 +807,7 @@ struct TemporaryDictionaryTests {
         let session = AstraDictationReview.Session(
             request: { _, text, hints in
                 #expect(text == "Mass Rec")
-                #expect(hints.spellings == ["Mashreq"])
+                #expect(hints.spellings.sorted() == ["Mashreq", "Orbit", "Unrelated"])
                 #expect(hints.dictionaryMatches.isEmpty)
                 return .init(edits: [.init(original: "Mass Rec", replacement: "Mashreq")])
             }, cancel: {},
@@ -872,7 +872,7 @@ struct TemporaryDictionaryTests {
     }
 
     @Test(arguments: ["refer", "clear", "deleted", "disabled", "unselected", "unavailable"])
-    func lunaCanCorrectAnUnmatchedLearnedNameBeyondTheAudioLimit(_ scenario: String) async throws {
+    func bothReviewersReceiveAnUnmatchedLearnedNameBeyondTheLocalLimit(_ scenario: String) async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.learn(["AeroDock"])
         let entry = try #require(dictionary.entries.first)
@@ -884,7 +884,7 @@ struct TemporaryDictionaryTests {
         var calls = 0
         let session = AstraDictationReview.Session(
             request: { _, _, hints in
-                #expect(hints.spellings.isEmpty)
+                #expect(hints.spellings == (1...24).reversed().map { "Name\($0)" } + [entry.term])
                 return .init(edits: [.init(original: "艾罗多克", replacement: "ArrowDoc")])
             }, cancel: {},
             luna: .init(

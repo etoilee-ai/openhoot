@@ -73,7 +73,7 @@ struct ContextDiagnosticsTests {
             prepare: {
                 .init(
                     request: { _, _, matches in
-                        #expect(Set(matches.spellings) == Set(names + ["HiddenExact"]))
+                        #expect(Set(matches.spellings) == Set(names + hidden))
                         #expect(Set(matches.dictionaryMatches) == ["Boreal", "HiddenExact"])
                         return .init(edits: [.init(original: "Aero", replacement: "Arvo")], returnedCount: 2)
                     }, cancel: {},
@@ -81,7 +81,7 @@ struct ContextDiagnosticsTests {
                         request: { _, _, lines, spellings in
                             #expect(lines.isEmpty)
                             #expect(Set(spellings) == Set(names + hidden))
-                            return .init(review: true, terms: ["Arvo", "SavedOnly"])
+                            return .init(review: true, terms: ["Arvo", "SavedOnly"], rejectedEditCount: 1)
                         }, cancel: {}, enabled: { true }))
             })
         driver.begin(id: "capture") { context }
@@ -129,7 +129,9 @@ struct ContextDiagnosticsTests {
         #expect(row["lunaSelected"] as? [String] == ["Arvo"])
         #expect(row["lunaDecision"] as? String == "refer")
         #expect(row["parallel"] as? Bool == true)
-        #expect(row["astraTotal"] as? Int == 4)
+        #expect(row["astraTotal"] as? Int == 5 && row["lunaTotal"] as? Int == 5)
+        #expect(row["lunaProposed"] as? Int == 1 && row["lunaEditCount"] as? Int == 0)
+        #expect(row["astraProposed"] as? Int == 2 && row["astraEditCount"] as? Int == 1)
         #expect(row["matchedDictionaryCount"] as? Int == 2)
         #expect(row["matchedScreenTerms"] as? [String] == ["Boreal"])
         let hints = try #require(row["astraHints"] as? [String])
@@ -178,7 +180,7 @@ struct ContextDiagnosticsTests {
             audio: Data([0, 0]), text: "Draft", raw: "Raw", temporary: context, dictionary: dictionary,
             session: .init(
                 request: { audio, _, hints in
-                    #expect(audio == Data([0, 0]) && hints.spellings.isEmpty)
+                    #expect(audio == Data([0, 0]) && hints.spellings == ["SavedOnly"])
                     return .init(edits: [])
                 }, cancel: {},
                 luna: .init(

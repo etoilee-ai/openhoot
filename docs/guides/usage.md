@@ -151,12 +151,12 @@ The switch keeps your choice even while Codex is disconnected. Turn it off to st
 
 Proofreading requires Apple silicon, GPU acceleration and a Codex sign-in with access to GPT-6.3 Astra audio input. Choose Parakeet Unified English 0.6B for English or Qwen3-ASR 1.7B or 0.6B for Chinese, English or automatic language detection. All three use the Q4_K_M variant. Choose English explicitly with Qwen to use its English confidence threshold.
 
-**What OpenHoot sends.** When you stop dictating in an ordinary field, OpenHoot sends the paste command and then starts two checks together through Codex. This applies to every eligible dictation, even if local recognition is confident or OpenHoot cannot confirm the paste.
+**What OpenHoot sends.** When you stop dictating in an ordinary field, OpenHoot sends the paste command and then starts two checks together through Codex. This applies to every eligible dictation, even if local recognition is confident or OpenHoot cannot confirm the paste. Both reviewers receive the inserted draft and every enabled [dictionary spelling](#dictionary).
 
-- Luna compares the first transcript with the inserted draft and checks every enabled [dictionary spelling](#dictionary). The first transcript may include words removed by local polish.
-- Astra receives **the full microphone recording once**, the inserted draft and up to 20 spelling hints. OpenHoot never sends audio to Astra while you speak.
+- Luna compares the first transcript with the draft without hearing the recording. The first transcript may include words removed by local polish.
+- Astra receives **the full microphone recording once** and can also receive up to 20 names from nearby text. OpenHoot never sends audio to Astra while you speak.
 
-**How corrections work.** Luna can correct the draft directly. If Luna clears it, OpenHoot keeps valid text corrections and discards Astra’s suggestions, even if Astra already finished. If Luna asks for audio verification, OpenHoot waits for Astra and combines compatible corrections in one batch. There is no fixed time limit for this audio check. Astra can quote nearby words to distinguish repeated phrases. OpenHoot skips changes it cannot locate uniquely.
+**How corrections work.** Luna can correct the draft directly. If Luna clears it, OpenHoot keeps valid text corrections and discards Astra’s suggestions, even if Astra already finished. If Luna asks for audio verification, OpenHoot waits for Astra and combines compatible corrections in one batch. There is no fixed time limit for this audio check. Luna and Astra can each quote a short, exact excerpt of the draft to distinguish one occurrence of a repeated phrase. OpenHoot skips changes it cannot locate uniquely.
 
 If Luna fails, OpenHoot uses Astra’s result only if local recognition flagged a high error risk or a suspect English term. If a legacy preference disables Luna, only flagged drafts go to Astra. In Preview, a separate background request can identify [names to save](#dictionary). You can use the text and **Undo** without waiting for it.
 
@@ -190,9 +190,9 @@ Open **Dictionary** in the top navigation bar. Search by spelling or alias, or c
 
 The most frequently used words appear first. For equal counts, newer entries come first. Click **Heard in 30 days** or **Added** to change the order. A dash marks an unknown date on older entries. **Heard in 30 days** counts the local dictation records containing that spelling, including records from before the word was added. Repeating the word in one dictation counts once. The bars reflect the largest count in the current results. Counts follow corrections, undo and history expiration. Private dictations and recordings kept for replay do not contribute.
 
-For each eligible text check in an ordinary field, **Luna receives every enabled spelling**, including automatically added names and words unrelated to the draft. This applies even when no screen text is available. The list excludes aliases and disabled entries. Disable any names you want to keep out of the list.
+When both checks run in an ordinary field, **Luna and Astra each receive every enabled spelling**, including automatically added names and words unrelated to the draft. This applies even when no screen text is available. The list excludes aliases and disabled entries. Disable any names you want to keep out of the list.
 
-Luna selects relevant spellings by sound and meaning. Astra starts at the same time and receives up to 20 hints. Exact dictionary matches in the draft take priority over other locally matched spellings and available nearby names. The models can still mistake an ordinary word for a name. Saved terms can also help local recognition. Adding a term alone does not trigger audio review.
+Each reviewer decides independently which spellings fit. OpenHoot tells Astra which complete dictionary entries already appear in the draft. The 20-term limit for local recognition does not limit the dictionary sent to either reviewer. The models can still mistake an ordinary word for a name. Saved terms can also help local recognition. Adding a term alone does not trigger audio review.
 
 Use **All**, **Manual** and **Auto** to filter the list. A sparkle marks an automatically added name. Editing an entry preserves its source. When learning new names, OpenHoot gives existing manual entries priority if pronunciations overlap. Existing entries without a source are treated as manual. Disabling or removing a term excludes it from dictionary suggestions and automatic additions. It does not redact that spelling from your dictation or visible text.
 
