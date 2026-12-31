@@ -19,6 +19,8 @@ package struct DetectionFrame: Codable, Equatable, Sendable {
     // Capture-local order survives task deletion and a partially visible speech batch.
     // The provider only receives the event itself.
     package var sequence: Int?
+    /// Local coverage only. A partial batch cannot authorize direct text delivery.
+    package var hasMoreSpeech = false
     private enum CodingKeys: String, CodingKey {
         case speech, taskCall, taskState, toolResult, assistant, answerID, judgeFrom
         case openHootTask, screen, tasks, unconfirmed, paused, meetingID, recovered, addressed, now
@@ -32,11 +34,15 @@ package struct DetectionFrame: Codable, Equatable, Sendable {
         package let window: String?
         package let focused: String?
         package let selection: String?
-        package init(app: String, window: String?, focused: String?, selection: String?) {
+        package let selectionTruncated: Bool?
+        package init(
+            app: String, window: String?, focused: String?, selection: String?, selectionTruncated: Bool? = nil
+        ) {
             self.app = app
             self.window = window
             self.focused = focused
             self.selection = selection
+            self.selectionTruncated = selectionTruncated
         }
     }
     package var speech: [Sentence]?

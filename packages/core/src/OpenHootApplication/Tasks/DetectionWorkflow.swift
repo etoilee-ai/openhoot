@@ -39,6 +39,9 @@ final class DetectionWorkflow {
     /// The detector placed the spoken task's words somewhere: it answered with an update, applied or
     /// not. Words it never placed are dispatched as they were said when the capture ends.
     private var openHootTaskPlaced = false
+    /// Decide from final speech before starting any asynchronous routing. This survives
+    /// a missing warm thread, detector errors and the final drain deadline.
+    private var intent = SpokenRequestIntent.general
     /// The person cancelled the spoken task with Esc, while it listened or while its request was
     /// still being detected (owner 2026-12-05): nothing more is asked, dispatched or typed, and the
     /// App hears no outcome.
@@ -204,15 +207,20 @@ final class DetectionWorkflow {
         openHootTaskHeld = false
         openHootTaskEndedAtPause = false
         openHootTaskPlaced = false
+        intent = .general
         openHootTaskDiscarded = false
         publishWakeState()
         heard(id)
+        // A confirmed task prepares a general routing thread. Keep it through beginStopping()
+        // so the final transcript can use it even when the person releases the key early.
+        detector.prepare()
     }
     /// Esc on a spoken task (owner 2026-12-05): the detection in flight is dropped with its answer,
     /// and the final drain, the dispatch of unplaced words and the outcome are skipped.
     func discardOpenHootTask() {
         guard openHootTask != nil else { return }
         openHootTaskDiscarded = true
+        detector.cancelPreparation()
         generation += 1
         cancelWake()
         invalidateDetection(preservingCompleted: false)
@@ -220,13 +228,15 @@ final class DetectionWorkflow {
         finalDrainDeadline?.cancel()
         finalDrainDeadline = nil
     }
-    /// When the capture ends, a spoken task whose words the detector never placed still hands them
+    /// A submitted text edit must never be replayed as an action, even after a timeout.
+    /// For general requests, a spoken task whose words the detector never placed still hands them
     /// to an agent (owner 2026-12-03): whatever the detector answered (nothing, a failure, a
     /// timeout), everything the person said is a request, unless it was nothing but hesitation
     /// ("嗯", "呃"). The words go as they were said; the agent works out the request from them, the
     /// screen and the other tasks, as a follow-up of the task they lean on.
     func dispatchUnplacedRequest() {
-        guard let openHootTask, !openHootTask.dispatched, !openHootTaskPlaced, !openHootTaskDiscarded, !closing
+        guard let openHootTask, !openHootTask.dispatched, !openHootTaskPlaced, !openHootTaskDiscarded, !closing,
+            intent == .general
         else { return }
         guard let update = Self.unplacedRequest(openHootTaskWords) else { return }
         let context = TaskTranscriptContext(
@@ -296,6 +306,7 @@ final class DetectionWorkflow {
         return openHootTask
     }
     func endCapture() {
+        detector.cancelPreparation()
         openHootTask = nil
         openHootTaskHeld = false
         openHootTaskEndedAtPause = false
@@ -307,6 +318,7 @@ final class DetectionWorkflow {
         capture = "off"
     }
     func shutdown() {
+        detector.cancelPreparation()
         openHootTask = nil
         openHootTaskScreen = nil
         cancelWake()
@@ -319,6 +331,10 @@ final class DetectionWorkflow {
     }
     func drain() async {
         guard !openHootTaskDiscarded else { return }
+        // A closing edit directive can change the meaning of every earlier sentence.
+        // Decide before the first batch can produce effects or time out.
+        let finalSpeech = Self.spoken(assembler.sentences + assembler.tail) ?? ""
+        intent = detector.intent(for: finalSpeech)
         let drainID = UUID()
         finalDrainID = drainID
         // Stopping cancels old recovery waits, but retains the final transcript drain. The
@@ -357,6 +373,22 @@ final class DetectionWorkflow {
                 "detect.final_incomplete", text: "最后一段转写未完成识别，内容已保留，请稍后重试")
             errorChanged(detectorError)
         }
+    }
+
+    /// Only a complete, self-contained edit can shorten the normal 1.5 s grace period.
+    /// Drain final ASR before routing, even if that revises the draft or changes its intent.
+    func considerTextPause(_ draft: String) {
+        guard capture == "on", !closing, !openHootTaskHeld, !openHootTaskDiscarded,
+            openHootTask != nil, let screen = openHootTaskScreen, assembler.sentences.isEmpty,
+            Self.spoken(assembler.tail) == draft
+        else { return }
+        var frame = DetectionFrame(addressed: draft)
+        frame.openHootTask = true
+        frame.judgeFrom = 1
+        frame.screen = Self.detectionScreen(screen)
+        guard detector.canFinishText(frame), wake.finishedAtEndpoint(after: []) else { return }
+        publishWakeState()
+        listeningEnded()
     }
 
     func accept(_ tokens: [SpeechToken]) {
@@ -432,11 +464,18 @@ final class DetectionWorkflow {
     /// for a running task is dropped. Cancelling a task and answering an agent's question stay as
     /// they are. An input meant for a focus the `screen` shows takes no text is shown instead:
     /// nothing there would receive it.
-    static func openHootTaskUpdates(_ updates: [TaskUpdate], screen: TaskScreen?) -> [TaskUpdate] {
+    static func openHootTaskUpdates(
+        _ updates: [TaskUpdate], screen: TaskScreen?, selectionWasTruncated: Bool = false
+    ) -> [TaskUpdate] {
         updates.compactMap { update in
             if update.presentationOnly == true { return nil }
             if update.kind == TaskUpdate.inputKind {
-                guard screen?.focusEditable == false, let text = update.text else { return update }
+                // A partial translation must never replace a larger selection. Leave the
+                // result in Tasks for manual use, even if focus was editable.
+                guard
+                    selectionWasTruncated || screen?.selectionMayBeTruncated == true || screen?.focusEditable == false,
+                    let text = update.text
+                else { return update }
                 return TaskUpdate(
                     action: "create", id: nil, key: update.key, origin: "user", kind: "answer",
                     title: update.title, dispatchText: update.dispatchText,
@@ -478,7 +517,7 @@ final class DetectionWorkflow {
             covered < assembler.sentences.count
         else { return false }
         let current = generation
-        let through = min(covered + 24, assembler.sentences.count)
+        let through = intent == .textOnly ? assembler.sentences.count : min(covered + 24, assembler.sentences.count)
         let speech = assembler.sentences.enumerated().filter {
             $0.offset >= covered && $0.offset < through
         }
@@ -497,6 +536,7 @@ final class DetectionWorkflow {
             paused: tail.isEmpty ? nil : true, meetingID: captureID,
             addressed: Self.spoken(carried))
         trailing.judgeFrom = covered + 1
+        trailing.hasMoreSpeech = through < assembler.sentences.count
         trailing.openHootTask = true
         trailing.screen = openHootTaskScreen.map(Self.detectionScreen)
         let requestScreen = openHootTaskScreen
@@ -531,11 +571,28 @@ final class DetectionWorkflow {
                     }
                     return
                 }
+                // Never split a paragraph to be translated into executable requests, even
+                // when the general detector returns a syntactically valid list of actions.
+                if intent == .textOnly {
+                    guard updates.count == 1, let result = updates.first, result.action == "create",
+                        result.id == nil, result.presentationOnly != true,
+                        (result.kind == TaskUpdate.inputKind && result.text != nil)
+                            || (result.kind == "answer" && result.answer != nil)
+                    else {
+                        throw CoreFailure(CoreProblem("model.invalid_response", text: "未收到可用的文字结果，转写已保留。"))
+                    }
+                } else if intent == .editWithContext, updates.isEmpty, !openHootTaskPlaced,
+                    through == assembler.sentences.count
+                {
+                    throw CoreFailure(CoreProblem("model.invalid_response", text: "未收到可用的任务结果，转写已保留。"))
+                }
                 // The accepted answer is no longer an in-flight request. Its own ledger changes
                 // must not invalidate this batch while external revisions invalidate pending work.
                 // Validate every response shape before applying ledger updates.
                 let shown = (openHootTask?.id == requestOpenHootTask ? openHootTaskScreen : nil) ?? requestScreen
-                let decoded = Self.openHootTaskUpdates(updates, screen: shown?.screen)
+                let decoded = Self.openHootTaskUpdates(
+                    updates, screen: shown?.screen,
+                    selectionWasTruncated: requestScreen?.screen.selectionMayBeTruncated == true)
                 if !decoded.isEmpty, openHootTask?.id == requestOpenHootTask {
                     openHootTaskPlaced = true
                 }
@@ -667,7 +724,7 @@ extension DetectionWorkflow {
     static func detectionScreen(_ shown: OpenHootTaskScreen) -> DetectionFrame.Screen {
         DetectionFrame.Screen(
             app: shown.screen.app, window: shown.screen.window, focused: shown.screen.focused,
-            selection: shown.screen.selection)
+            selection: shown.screen.selection, selectionTruncated: shown.screen.selectionMayBeTruncated ? true : nil)
     }
 }
 

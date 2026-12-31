@@ -128,6 +128,8 @@ final class LocalSpeechStream: TranscriptionStream {
     private var failure: CaptureProblem?
     private var hasConfirmedText = false
     private var minimumPauseMS = 0
+    private var settledDraft: ((String) -> Void)?
+    func observeSettledDraft(_ receive: @escaping (String) -> Void) { settledDraft = receive }
 
     init(
         model: LocalSpeechModel, useMetal: Bool, provider: LocalTranscriptionProvider,
@@ -170,6 +172,9 @@ final class LocalSpeechStream: TranscriptionStream {
                     if !Task.isCancelled {
                         if !closed, let prefix = batch.prefix { onReviewPrefix?(prefix.text, prefix.endSample) }
                         deliver(batch.events)
+                        if !closed, bufferedBytes == 0, let draft = batch.settledDraft {
+                            settledDraft?(draft)
+                        }
                     }
                 }
                 try Task.checkCancellation()

@@ -108,6 +108,8 @@ Only an app-hosted helper accepts requests from Voice Assistant. The parent can 
 
 For `task.archived`, the helper presents unfinished turns as interrupted or cancelled. It leaves saved revisions intact. When a waiting task or an unanswered question has an external arrangement, `task.external_may_be_active` includes its reference for manual verification. Local cancellation does not undo work in another service. Opening history never starts work, schedules a timer or requests an answer. A user can still explicitly open a supported local session or delete a record. An active turn keeps its session until it ends.
 
+For `capture.screen`, the app sends at most 4,000 characters of selected text. At that limit it sends `screen.selectionTruncated` to distinguish an exact fit (`false`) from a prefix (`true`). Older clients can omit the flag. The helper treats an unmarked selection at the limit as potentially incomplete and shows the result in Tasks without replacing the selection.
+
 ### Replies to a visible card
 
 The app opens a dedicated microphone session with `review.speech.start`, `capturing: false` and a card. Starting dictation or another task suspends card listening. The helper rejects requests to share a capture, including requests from older clients. The app sends `review.speech.audio` for previews and `review.speech.clip` for the complete utterance. The helper sends `review.speech.partial` while listening and `review.speech.result` for the transcript. Missing text indicates a transcription failure. Blank text leaves the card listening.
@@ -136,7 +138,7 @@ The app uses `GET /api/models/intent/<agent>` or `GET /api/models/intent/<agent>
 
 ## Local inspection
 
-[CoreHTTPRouter](../../packages/core/src/OpenHootTransport/CoreHTTPRouter.swift) handles read-only HTTP requests. `/health` exposes build and process information. `/debug` serves the bundled diagnostics page. Its tab icon at `/debug/icon.svg` and header logo at `/debug/mark.svg` both use `image/svg+xml`. `/api/trace`, `/api/diagnostics/live` and `/api/diagnostics/runs` expose local diagnostics. `/api/tasks/` paths read saved revisions and call details. Keep their contents private. The app’s local HTTP client refuses redirects.
+[CoreHTTPRouter](../../packages/core/src/OpenHootTransport/CoreHTTPRouter.swift) handles read-only HTTP requests. `/health` exposes build and process information. Its `quickTextReady` flag reports whether the helper holds a prepared text thread on a reusable local connection. Reading the flag never triggers inference. `/debug` serves the bundled diagnostics page. Its tab icon at `/debug/icon.svg` and header logo at `/debug/mark.svg` both use `image/svg+xml`. `/api/trace`, `/api/diagnostics/live` and `/api/diagnostics/runs` expose local diagnostics. `/api/tasks/` paths read saved revisions and call details. Keep their contents private. The app’s local HTTP client refuses redirects.
 
 ## Verification
 

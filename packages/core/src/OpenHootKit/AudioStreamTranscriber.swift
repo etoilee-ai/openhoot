@@ -52,6 +52,15 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
     private var lastPreview: (end: Int, nextDue: Int, truncated: Bool)?
     private var incomplete = false
     private var draft = StreamingText.empty
+    private var draftChangedAt = 0
+    private var decodedThrough = 0
+
+    var settledDraft: String? {
+        guard previousText.isEmpty, !draft.displayed.isEmpty, lastPreview?.truncated != true,
+            segmenter.quietAfterDraft(decodedThrough: decodedThrough, unchangedSince: draftChangedAt)
+        else { return nil }
+        return draft.displayed
+    }
     private var previousText = ""
     private var received = 0
 
@@ -105,6 +114,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
             }
         }
         if !finishing, let active = segmenter.active, try updateDraft(in: active) {
+            draftChangedAt = active.upperBound
             let text = draft.displayed
             let seam = Self.separator(after: previousText, before: text)
             events.append(.partial(startSample: active.lowerBound, text: seam + text))
@@ -121,6 +131,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
         let due = lastPreview?.nextDue ?? (range.lowerBound + timing.firstPreviewSamples)
         guard offlinePartials, range.upperBound >= due else { return false }
         let (result, decodeMs) = try timed { try decodeWindow(range) }
+        decodedThrough = range.upperBound
         lastPreview = (
             range.upperBound, timing.nextPreview(after: range.upperBound, decodeMs: decodeMs), result.truncated
         )
@@ -150,6 +161,7 @@ final class AudioStreamTranscriber: LocalTranscriptionSession {
         let text = try native.feedStream(buffer[(start - bufferStart)..<(range.upperBound - bufferStart)])
         fedThrough = range.upperBound
         guard let text else { return false }
+        decodedThrough = range.upperBound
         if native.model.streamingMode == .qwenMetal {
             let previous = draft.displayed
             draft = draft.updatingWindow(with: text.full)

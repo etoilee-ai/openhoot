@@ -26,6 +26,8 @@ Check `runtimeLog` in the local `/health` response for retention, removals and w
 
 ## Finding an event
 
+For confirmed, nonprivate Voice Assistant input, the macOS unified log uses subsystem `ai.adastralab.openhoot` and category `input`. The `task-delivery` event measures milliseconds from app capture stop to receipt of text (`stop_to_text_ms`) and from receipt to confirmed insertion (`text_to_field_ms`). The silence before capture stops is outside these timings. Neither field includes the text.
+
 | Symptom | Local evidence |
 | --- | --- |
 | OpenHoot stopped or restarted | Check App launch and stop records, the previous session marker and the helper’s process exit. |

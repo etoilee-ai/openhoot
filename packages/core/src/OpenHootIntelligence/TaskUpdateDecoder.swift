@@ -9,6 +9,35 @@ extension TaskUpdate {
     /// takes text, so it may be as long as an input.
     package static let answerLimit = inputLimit
 
+    /// Expand only the two single-request shapes. The CLI cannot supply an existing task
+    /// ID, change the action or rewrite the quoted speech through either of them.
+    init(compact row: [String: Any], addressed: String) throws {
+        guard let kind = row["kind"] as? String, let title = row["title"] as? String,
+            let key = row["key"] as? String
+        else { throw DetectionResponseFailure.invalidResponse }
+        var fields: [String: Any] = [
+            "action": "create", "id": NSNull(), "key": key, "origin": "user", "kind": kind,
+            "title": title, "instruction": addressed, "quote": addressed,
+        ]
+        if kind == Self.inputKind || kind == "answer" {
+            guard row.count == 4, let result = row["result"] as? String else {
+                throw DetectionResponseFailure.invalidResponse
+            }
+            fields["dispatchText"] = title
+            fields["repo"] = NSNull()
+            fields[kind == Self.inputKind ? "text" : "answer"] = result
+        } else {
+            guard row.count == 6, row["source"] as? String == "addressed",
+                let label = row["dispatchText"] as? String,
+                !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                let repo = row["repo"]
+            else { throw DetectionResponseFailure.invalidResponse }
+            fields["dispatchText"] = label
+            fields["repo"] = repo
+        }
+        try self.init(fields)
+    }
+
     package init(_ value: [String: Any]) throws {
         guard let action = value["action"] as? String,
             ["create", "amend", "cancel", "resume"].contains(action),

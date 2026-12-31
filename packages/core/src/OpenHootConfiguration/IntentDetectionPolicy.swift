@@ -17,6 +17,7 @@ package struct IntentDetectionPolicy: Sendable {
     }
 
     package let prompt: Prompt
+    package let rewriteInstructions: String
 
     package static func load() throws -> Self {
         guard let file = CoreResources.url(forResource: "policy", withExtension: "json") else {
@@ -25,8 +26,10 @@ package struct IntentDetectionPolicy: Sendable {
         let policy = try jsonObject(Data(contentsOf: file))
         guard let spoken = policy["openHootTask"] as? [String: Any],
             let instructions = spoken["instructions"] as? String, !instructions.isEmpty,
+            let rewrite = spoken["rewriteInstructions"] as? String, !rewrite.isEmpty,
             let schema = spoken["schema"] as? [String: Any]
         else { throw CoreFailure("Invalid spoken task policy") }
-        return try Self(prompt: Prompt(instructions: instructions, schema: jsonText(schema)))
+        return try Self(
+            prompt: Prompt(instructions: instructions, schema: jsonText(schema)), rewriteInstructions: rewrite)
     }
 }

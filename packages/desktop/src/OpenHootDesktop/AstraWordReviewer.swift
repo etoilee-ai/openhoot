@@ -1,5 +1,6 @@
 import Foundation
 import OpenHootContracts
+import OpenHootSupport
 
 /// One isolated session per whole-recording review.
 @MainActor
@@ -686,19 +687,7 @@ struct AstraWordReviewExchange {
         /// Accept the versioned Luna family only. The account may advertise
         /// preview variants and other fast models with different contracts.
         static func luna(_ row: Frame) -> Model? {
-            guard row["hidden"] as? Bool != true, let id = row["model"] as? String,
-                id.hasPrefix("gpt-"), id.hasSuffix("-luna"),
-                (row["inputModalities"] as? [String])?.contains("text") == true,
-                (row["serviceTiers"] as? [Frame])?.contains(where: { $0["id"] as? String == "priority" }) == true
-            else { return nil }
-            let numbers = id.dropFirst("gpt-".count).dropLast("-luna".count)
-            let parts = numbers.split(separator: ".", omittingEmptySubsequences: false)
-            var version = [UInt]()
-            for part in parts {
-                guard part.allSatisfy({ $0.isASCII && $0.isNumber }), let value = UInt(part) else { return nil }
-                version.append(value)
-            }
-            guard let major = version.first, major > 0 else { return nil }
+            guard let (id, version) = LunaTextModel.candidate(row) else { return nil }
             return Model(id: id, version: version)
         }
     }

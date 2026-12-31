@@ -12,9 +12,11 @@ package final class TaskDetector: TaskDetecting {
     private let config: Configuration
     private var historyInput = DetectionHistoryInput()
     private let log: any RuntimeLogging
+    private let polish: @MainActor (String) async throws -> LocalModelReply?
     private let selectLocal: @MainActor () throws -> LocalIntentInference?
     private var local: Result<LocalIntentInference?, Error>
-    private var localRequest: (id: UUID, task: Task<LocalModelReply, Error>)?
+    private typealias Response = (reply: LocalModelReply, edit: QuickTextRequest?)
+    private var localRequest: (id: UUID, task: Task<Response, Error>)?
     private var localEvents: [[String: Any]] = []
     private var localAnswer: String?
     package let now: @MainActor () -> Double
@@ -28,12 +30,14 @@ package final class TaskDetector: TaskDetecting {
     package init(
         config: Configuration,
         log: any RuntimeLogging = DisabledRuntimeLog(),
+        polish: @escaping @MainActor (String) async throws -> LocalModelReply? = { _ in nil },
         selectLocal: @escaping @MainActor () throws -> LocalIntentInference? = { nil },
         now: @escaping @MainActor () -> Double = nowMS,
         sleep: @escaping @MainActor (Double) async throws -> Void = {
             try await Task.sleep(for: .milliseconds($0))
         }
     ) {
+        self.polish = polish
         self.selectLocal = selectLocal
         // Each capture selects its provider in reset(). Until then health reports no active route.
         local = .success(nil)
@@ -45,7 +49,7 @@ package final class TaskDetector: TaskDetecting {
 
     /// A finishing capture keeps its own request state; the new capture can share warm transports.
     package func sibling() -> TaskDetector {
-        TaskDetector(config: config, log: log, selectLocal: selectLocal, now: now, sleep: sleep)
+        TaskDetector(config: config, log: log, polish: polish, selectLocal: selectLocal, now: now, sleep: sleep)
     }
 
     package var configured: Bool {
@@ -56,6 +60,7 @@ package final class TaskDetector: TaskDetecting {
     }
 
     package func reset() {
+        cancelPreparation()
         cancel()
         local = Result { try selectLocal() }
         localEvents.removeAll()
@@ -63,6 +68,27 @@ package final class TaskDetector: TaskDetecting {
         answeredRequestID = nil
         historyInput = DetectionHistoryInput()
         generation += 1
+    }
+
+    package func prepare() {
+        (try? local.get())?.prepare()
+    }
+
+    package func intent(for finalSpeech: String) -> SpokenRequestIntent {
+        QuickTextRequest.intent(for: finalSpeech)
+    }
+
+    package func canFinishText(_ frame: DetectionFrame) -> Bool {
+        guard (try? local.get())?.rewrite != nil, let spoken = frame.addressed, let last = spoken.last,
+            let edit = QuickTextRequest(frame), edit.hasClosingTarget || "。！？.!?".contains(last)
+        else { return false }
+        if frame.screen?.selection?.isEmpty == false { return true }
+        let body = edit.source.trimmingCharacters(in: .punctuationCharacters)
+        return body.count >= 4 && !body.contains(#/(?i)(?:因为|但是|如果|还有|所以|以及|和|或者|and|or|but|because|if)$/#)
+    }
+
+    package func cancelPreparation() {
+        (try? local.get())?.cancelPreparation()
     }
 
     package func cancel(preservingCompleted: Bool = false) {
@@ -92,40 +118,53 @@ package final class TaskDetector: TaskDetecting {
     package func detect(messages: [DetectionFrame], automaticRecovery: Bool) async throws
         -> [TaskUpdate]
     {
-        try await complete(
-            messages: historyInput.encode(messages), automaticRecovery: automaticRecovery
-        ).map(TaskUpdate.init)
+        // For a complete edit the final frame already carries the source. Even when standby
+        // is unavailable, unrelated task history cannot turn that source into follow-up work.
+        if let frame = messages.last, QuickTextRequest(frame) != nil {
+            return try await complete(
+                messages: [Self.encodeFrame(frame)], automaticRecovery: automaticRecovery, request: frame)
+        }
+        return try await complete(
+            messages: historyInput.encode(messages), automaticRecovery: automaticRecovery,
+            request: messages.last)
     }
 
     package func complete(
-        messages: [String], automaticRecovery: Bool = true
+        messages: [String], automaticRecovery: Bool = true, request: DetectionFrame? = nil
     ) async throws
-        -> [[String: Any]]
+        -> [TaskUpdate]
     {
         let model: LocalIntentInference?
         do { model = try local.get() } catch {
             throw CoreFailure(CoreProblem("model.intent_settings", text: "意图识别模型设置无法读取，请在设置中重新选择模型。"))
         }
         if let model {
-            return try await completeLocal(
-                model, messages: messages)
+            return try await completeLocal(model, messages: messages, request: request)
         }
         throw CoreFailure(CoreProblem("model.intent_settings", text: "请在设置中选择已登录的本机 Agent。"))
     }
 
-    private static func updates(_ content: String) throws -> [[String: Any]] {
+    private static func updates(_ content: String, request: DetectionFrame?) throws -> [TaskUpdate] {
         guard let parsed = try? jsonObject(Data(content.utf8)) else { throw DetectionResponseFailure.invalidJSON }
-        guard let updates = parsed["updates"] as? [[String: Any]], updates.count <= 8 else {
-            throw CoreFailure(CoreProblem("model.invalid_response", text: "模型响应格式无效，转写已保留 / Invalid model response."))
+        guard parsed.count == 1, let updates = parsed["updates"] as? [[String: Any]], updates.count <= 8 else {
+            throw DetectionResponseFailure.invalidResponse
         }
-        _ = try updates.map(TaskUpdate.init)
-        return updates
+        guard updates.contains(where: { $0["result"] != nil || $0["source"] != nil }) else {
+            return try updates.map(TaskUpdate.init)
+        }
+        // A compact update consumes the whole utterance. Never combine it with another
+        // command or re-dispatch earlier sentences on a later detection pass.
+        guard updates.count == 1, let update = updates.first, request?.openHootTask == true,
+            let addressed = request?.addressed, !addressed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            update["source"] == nil || request?.judgeFrom == 1
+        else { throw DetectionResponseFailure.invalidResponse }
+        return [try TaskUpdate(compact: update, addressed: addressed)]
     }
 
     private func completeLocal(
-        _ model: LocalIntentInference, messages: [String]
+        _ model: LocalIntentInference, messages: [String], request: DetectionFrame?
     ) async throws
-        -> [[String: Any]]
+        -> [TaskUpdate]
     {
         try Task.checkCancellation()
         cancel()
@@ -134,13 +173,30 @@ package final class TaskDetector: TaskDetecting {
         onRecovery(nil)
         let id = UUID()
         let start = now()
+        let edit = model.rewrite != nil ? request.flatMap(QuickTextRequest.init) : nil
+        let payload = try edit.map { try jsonText(["instruction": $0.instruction, "source": $0.source]) }
         let requestTrace = RequestTrace.record(
             home: config.home, environment: config.environment, name: "intent-request",
             payload: [
                 "requestID": id.uuidString, "route": model.provider,
-                "body": ["purpose": "detect", "model": model.model, "messages": messages],
+                "body": [
+                    "purpose": edit == nil ? "detect" : "rewrite", "model": model.model,
+                    "messages": payload.map { [$0] } ?? messages,
+                ],
             ], snapshot: true)
-        let job = Task { try await model.respond(messages) }
+        let job = Task<Response, Error> {
+            try Task.checkCancellation()
+            if let edit, !edit.isTranslation, let reply = try? await self.polish(edit.source) {
+                return (reply, edit)
+            }
+            try Task.checkCancellation()
+            if let payload, let rewrite = model.rewrite, let reply = try await rewrite(payload) {
+                return (reply, edit)
+            }
+            try Task.checkCancellation()
+            guard self.localRequest?.id == id else { throw CancellationError() }
+            return (try await model.respond(messages), nil)
+        }
         localRequest = (id, job)
         if localEvents.count >= 100 { localEvents.removeFirst() }
         let started: [String: Any] = [
@@ -165,12 +221,13 @@ package final class TaskDetector: TaskDetecting {
             }
         }
         do {
-            let reply = try await withTaskCancellationHandler {
+            let (reply, appliedEdit) = try await withTaskCancellationHandler {
                 try await job.value
             } onCancel: {
                 job.cancel()
             }
             answer = Self.usage(reply)
+            answer["textOnly"] = appliedEdit != nil
             answer["model"] = reply.model ?? model.model
             let responseTrace = RequestTrace.record(
                 home: config.home, environment: config.environment, name: "intent-response",
@@ -179,7 +236,20 @@ package final class TaskDetector: TaskDetecting {
                 }, snapshot: true)
             answer["responseTrace"] = responseTrace as Any? ?? NSNull()
             guard localRequest?.id == id, !Task.isCancelled else { throw CancellationError() }
-            let changes = try Self.updates(reply.text)
+            let changes: [TaskUpdate]
+            if let appliedEdit, let addressed = request?.addressed {
+                // The response is always inert text, even if it resembles a task command.
+                let label = appliedEdit.isTranslation ? "Translate" : "Polish"
+                changes = [
+                    try TaskUpdate(
+                        compact: [
+                            "kind": TaskUpdate.inputKind, "key": label.lowercased(),
+                            "title": label, "result": reply.text,
+                        ], addressed: addressed)
+                ]
+            } else {
+                changes = try Self.updates(reply.text, request: request)
+            }
             localAnswer = model.provider
             answeredRequestID = id
             state = "answered"

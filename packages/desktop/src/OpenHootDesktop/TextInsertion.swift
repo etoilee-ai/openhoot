@@ -3,8 +3,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import OpenHootInterface
 
-/// Voice Assistant writes directly to the original control. Ordinary dictation uses
-/// the receiving app's paste support for browser and Electron editors.
+/// Voice Assistant stays with the original control. Ordinary dictation follows keyboard focus.
 @MainActor
 package enum TextInsertion {
     package enum Outcome: Equatable {
@@ -127,12 +126,10 @@ package enum TextInsertion {
         func replace(
             _ text: String, allowed: @escaping @Sendable () -> Bool,
             write: @Sendable (String, AXUIElement, () -> Bool) -> FieldTyping
-        ) -> Bool {
-            guard privacy == .standard, let original, allowed() else { return false }
+        ) -> FieldTyping {
+            guard privacy == .standard, let original, allowed() else { return .unsupported }
             // Even if focus moves after the last check the write addresses only the original element.
-            let result = write(text, original) { self.stillCurrent() && allowed() }
-            if case .inserted(exact: true) = result { return true }
-            return false
+            return write(text, original) { self.stillCurrent() && allowed() }
         }
     }
 
@@ -148,16 +145,24 @@ package enum TextInsertion {
             let pid = origin.pid, field.pid == pid, let app = NSWorkspace.shared.frontmostApplication,
             app.processIdentifier == pid
         else { return copy(text, to: board, concealed: true) }
-        let result = await deliver(text, app: app.localizedName ?? "", board: board, ifStill: previous) {
-            await field.replace(
-                text,
-                allowed: {
-                    app.isActive && !app.isTerminated && !IsSecureEventInputEnabled() && AXIsProcessTrusted()
-                }
-            ) { text, element, verified in
-                AppElements().insert(text, into: element, when: verified)
-            }
+        let allowed: @Sendable () -> Bool = {
+            app.isActive && !app.isTerminated && !IsSecureEventInputEnabled() && AXIsProcessTrusted()
         }
+        let result = await deliver(
+            text, app: app.localizedName ?? "", board: board, ifStill: previous,
+            paste: {
+                let check = PasteVerification()
+                return await DictationPaste.sendTask(
+                    text, board: board, field: field,
+                    current: { await check.inspect($0, browser: true, sensitive: false) },
+                    post: { pid in allowed() ? await DictationSelectionKeys.paste(pid: pid) : false },
+                    confirmed: { await check.confirmed(text) })
+            },
+            insert: {
+                await field.replace(text, allowed: allowed) { text, element, verified in
+                    AppElements().insert(text, into: element, when: verified)
+                }
+            })
         InputDiagnostics.record("type", "app=\(app.bundleIdentifier ?? "-") length=\(text.count) outcome=\(result)")
         return result
     }
@@ -214,12 +219,15 @@ package enum TextInsertion {
     }
 
     static func deliver(
-        _ text: String, app: String, board: NSPasteboard, ifStill count: Int, insert: () async -> Bool
+        _ text: String, app: String, board: NSPasteboard, ifStill count: Int,
+        paste: () async -> Outcome, insert: () async -> FieldTyping
     ) async -> Outcome {
         guard board.changeCount == count else { return .copyFailed(concealed: true) }
-        if await insert() { return .inserted(app: app) }
-        // A failed or ambiguous write is never retried. Preserve a newer copy made during the check.
+        let result = await insert()
+        if case .inserted(exact: true) = result { return .inserted(app: app) }
         guard board.changeCount == count else { return .copyFailed(concealed: true) }
+        if case .requiresPaste = result { return await paste() }
+        // An attempted AX write can take effect late. Never follow it with a second write.
         return copy(text, to: board, concealed: true)
     }
 
