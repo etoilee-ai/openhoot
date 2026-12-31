@@ -26,11 +26,6 @@ struct HomeOverview: View {
 
     static func needsPerson(_ setup: HomeSetup) -> Bool { !setup.complete && !setup.onlyChecking }
 
-    static func showsStart(_ setup: HomeSetup?) -> Bool {
-        guard let setup else { return false }
-        return setup.subscription.done && !needsPerson(setup)
-    }
-
     static func showsCard(_ setup: HomeSetup, state: MainWindowState) -> Bool {
         needsPerson(setup) || state.setupCompletionPending
     }

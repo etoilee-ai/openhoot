@@ -45,7 +45,7 @@ package enum TaskFocus: Hashable, Sendable {
 /// Navigation belongs to the retained window, not to a transient page or the core connection.
 @MainActor @Observable
 package final class MainWindowState {
-    /// The window opens on Home, where capture starts (owner 2026-12-02).
+    /// The window opens on Home.
     package var selection: MainSection = .home {
         didSet {
             if selection != .settings { revealSettings = nil }
@@ -248,7 +248,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     package let details: CaptureDetailStore
     private let meter: LevelMeter
-    private let toggleCapture: () -> Void
+    private let stopCapture: () -> Void
     private let openDebug: () -> Void
     private let send: (AppMessage) -> Void
 
@@ -260,7 +260,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         proofreadingDictionary: ProofreadingDictionary,
         openHootInsights: OpenHootInsights,
         usageSharing: UsageSharing, updates: AppUpdates, launchAtLogin: LaunchAtLoginModel,
-        toggleCapture: @escaping () -> Void, openDebug: @escaping () -> Void,
+        stopCapture: @escaping () -> Void, openDebug: @escaping () -> Void,
         send: @escaping (AppMessage) -> Void, resolvePort: (() -> Int?)? = nil
     ) {
         self.model = model
@@ -278,7 +278,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
         self.updates = updates
         self.launchAtLogin = launchAtLogin
         details = CaptureDetailStore(port: port, resolvePort: resolvePort)
-        self.toggleCapture = toggleCapture
+        self.stopCapture = stopCapture
         self.openDebug = openDebug
         self.send = send
         super.init()
@@ -462,7 +462,7 @@ package final class MainWindowController: NSObject, NSWindowDelegate {
                 hotkey: hotkey,
                 recordActions: recordActions, meetings: meetings, speechModels: speechModels,
                 intentModels: intentModels, agents: agents, meter: meter,
-                toggleCapture: toggleCapture,
+                stopCapture: stopCapture,
                 openDebug: openDebug, onboarding: onboardingFlow, permissions: permissions,
                 send: send,
                 finishOnboarding: { [weak self] in self?.finishOnboarding() },

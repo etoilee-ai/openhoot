@@ -19,7 +19,7 @@ package struct MainWindowView: View {
     package let intentModels: IntentModels
     package let agents: InstalledAgents
     package let meter: LevelMeter
-    package let toggleCapture: () -> Void
+    package let stopCapture: () -> Void
     package let openDebug: () -> Void
     let onboarding: OnboardingFlow
     package let permissions: SystemPermissions
@@ -111,10 +111,9 @@ package struct MainWindowView: View {
     var mainLayout: some View {
         VStack(alignment: .leading, spacing: 0) {
             MainNavigationBar(
-                model: model, state: state, updates: updates, narrow: narrow, updateOpen: $updateOpen
-            ) {
-                if recording || HomeOverview.showsStart(homeSetup) { captureButton }
-            }
+                model: model, state: state, updates: updates, narrow: narrow, updateOpen: $updateOpen,
+                stopCapture: stopCapture
+            )
             .padding(.horizontal, side)
             if state.selection != .meetings { header.padding(.horizontal, side) }
             switch state.selection {
@@ -178,7 +177,7 @@ package struct MainWindowView: View {
         .overlay(alignment: .topTrailing) {
             if updateOpen, let updates {
                 AppUpdateCard(updates: updates)
-                    .padding(.top, MainNavigationBar<EmptyView>.height + 4).padding(.trailing, side)
+                    .padding(.top, MainNavigationBar.height + 4).padding(.trailing, side)
             }
         }
         .onChange(of: updates?.readyVersion) { updateOpen = true }
@@ -339,7 +338,7 @@ package struct MainWindowView: View {
             captureNote
         } else if !model.connected {
             Text(L10n.text("连接中…", "Connecting…"))
-        } else if model.captureShortcut == nil && HomeOverview.showsStart(homeSetup) {
+        } else if model.captureShortcut == nil && homeSetup?.subscription.done == true {
             Text(model.startHint).foregroundStyle(MainTheme.danger)
         } else if tasks > 0 || openHootInputTally.savedMinutes > 0 {
             HomeSummary(openHootTasks: tasks, savedMinutes: openHootInputTally.savedMinutes)
@@ -391,19 +390,6 @@ package struct MainWindowView: View {
     private var stageHeight: CGFloat { min(400, max(136, panel.height - (compactStage ? 384 : 448))) }
     private var compactStage: Bool { narrow || tight }
     private static let stageTop: CGFloat = 8
-
-    /// In the navigation bar on every page. Start runs Voice Assistant, so it waits for a
-    /// subscription, and shows Home, where the capture is; Stop always stays.
-    private var captureButton: some View {
-        CaptureButton(
-            active: recording,
-            unavailable: !model.connected || model.captureControl == .stopping,
-            shortcut: model.captureShortcut?.text
-        ) {
-            if !recording { state.selection = .home }
-            toggleCapture()
-        }
-    }
 
     @ViewBuilder private var elapsed: some View {
         if model.connected, let start = details.captureStartedAt {
@@ -1023,36 +1009,6 @@ private struct LiveTranscript<Content: View>: View {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
             proxy.scrollTo(Self.newest, anchor: .bottom)
         }
-    }
-}
-
-/// Start or Stop, with the global shortcut in the tooltip.
-private struct CaptureButton: View {
-    let active: Bool
-    let unavailable: Bool
-    let shortcut: String?
-    let action: () -> Void
-    /// Start takes Stop's place, so a second press of Stop must not begin a recording.
-    @State private var stoppedAt: Date?
-
-    var body: some View {
-        Button {
-            if !active, let stoppedAt, Date().timeIntervalSince(stoppedAt) < 0.8 { return }
-            action()
-        } label: {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: active ? 3 : 4.5)
-                    .fill(active ? MainTheme.stop : MainTheme.brandBright)
-                    .frame(width: 9, height: 9)
-                Text(active ? L10n.text("停止", "Stop") : L10n.text("开始", "Start"))
-            }
-        }
-        .buttonStyle(CapturePillStyle()).focusEffectDisabled().disabled(unavailable)
-        .opacity(unavailable ? 0.5 : 1)
-        .help(shortcut ?? "")
-        .onChange(of: active) { _, active in stoppedAt = active ? nil : Date() }
-        // The shortcut is still announced to people who cannot hover.
-        .accessibilityHint(shortcut.map { L10n.text("快捷键：\($0)", "Shortcut: \($0)") } ?? "")
     }
 }
 

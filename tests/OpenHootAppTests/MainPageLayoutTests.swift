@@ -17,6 +17,51 @@ import XCTest
         XCTAssertEqual(1400 - 2 * MainTheme.side(in: 1400), MainTheme.pageWidth)
     }
 
+    func testNavigationOnlyOffersStopDuringCapture() async throws {
+        let model = ActivityOverlayModel(
+            geometry: .init(
+                hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
+                centerX: 720, topY: 900, screenWidth: 1440))
+        model.setConnected(true)
+        var stops = 0
+        let bar = MainNavigationBar(
+            model: model, state: MainWindowState(), updates: nil, narrow: false, updateOpen: .constant(false)
+        ) {
+            stops += 1
+            model.setCapturing(false)
+        }
+        let host = NSHostingView(rootView: bar.frame(width: 1040).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(
+            contentRect: .init(x: 0, y: 0, width: 1040, height: MainNavigationBar.height),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        func button(_ title: String, in node: AnyObject) -> AnyObject? {
+            if node.accessibilityRole?() == .button,
+                node.accessibilityLabel?() == title || node.accessibilityTitle?() == title
+            {
+                return node
+            }
+            for child in node.accessibilityChildren?() ?? [] {
+                if let match = button(title, in: child as AnyObject) { return match }
+            }
+            return nil
+        }
+        let start = L10n.text("开始", "Start")
+        let stop = L10n.text("停止", "Stop")
+        try await waitForLayout(in: host) { button(MainSection.home.title, in: host) != nil }
+        XCTAssertNil(button(start, in: host))
+        XCTAssertNil(button(stop, in: host))
+        model.setCapturing(true)
+        try await waitForLayout(in: host) { button(stop, in: host) != nil }
+        let action = try XCTUnwrap(button(stop, in: host))
+        XCTAssertEqual(action.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: host) { button(stop, in: host) == nil }
+        XCTAssertEqual(stops, 1)
+        XCTAssertNil(button(start, in: host))
+    }
+
     func testStandardPages() async throws { try await pages(1040, 720, .chinese) }
     func testCompactPages() async throws { try await pages(800, 560, .chinese) }
     func testCompactEnglishPages() async throws { try await pages(800, 560, .english) }
@@ -131,7 +176,7 @@ import XCTest
             recordActions: RecordActions(), meetings: meetings.windows,
             speechModels: models,
             intentModels: intent, agents: InstalledAgents(home: home, application: { _ in nil }),
-            meter: LevelMeter(), toggleCapture: {}, openDebug: {}, onboarding: OnboardingFlow(),
+            meter: LevelMeter(), stopCapture: {}, openDebug: {}, onboarding: OnboardingFlow(),
             permissions: SystemPermissions(
                 openURL: { _ in false }, screenRecordingInNewLaunch: { nil }, requestMicrophone: { false },
                 readStatuses: { Dictionary(uniqueKeysWithValues: PermissionKind.allCases.map { ($0, .granted) }) }),

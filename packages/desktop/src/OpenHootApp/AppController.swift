@@ -359,7 +359,11 @@ final class AppController: NSObject, NSApplicationDelegate {
             proofreadingDictionary: self.proofreadingDictionary,
             openHootInsights: openHootInsights,
             usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
-            toggleCapture: { [weak self] in self?.toggleCapture() },
+            stopCapture: { [weak self] in
+                // The recording may have ended between displaying Stop and receiving the click.
+                guard let self, self.model.captureControl != .start else { return }
+                self.toggleCapture()
+            },
             openDebug: { [weak self] in self?.menuOpenDebugPage() },
             send: { [weak self] in self?.client.send($0) },
             resolvePort: { [weak self] in self?.resolvedCorePort })
