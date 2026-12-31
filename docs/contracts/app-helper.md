@@ -128,7 +128,7 @@ The app uses `GET /api/models/intent/<agent>` or `GET /api/models/intent/<agent>
 
 ## Local inspection
 
-[CoreHTTPRouter](../../packages/core/src/OpenHootTransport/CoreHTTPRouter.swift) handles read-only HTTP requests. `/health` exposes build and process information. `/debug` serves the bundled diagnostics page. Its tab icon at `/debug/icon.svg` and header logo at `/debug/mark.svg` both use `image/svg+xml`. `/api/trace`, `/api/diagnostics/live` and `/api/diagnostics/runs` expose local diagnostics. `/api/tasks/` paths read saved revisions and call details. Keep their contents private. The app’s local HTTP client refuses redirects.
+[CoreHTTPRouter](../../packages/core/src/OpenHootTransport/CoreHTTPRouter.swift) handles read-only HTTP requests. `/health` exposes build and process information. Its `quickTextReady` flag reports whether the helper holds a prepared text thread on a reusable local connection. Reading the flag never triggers inference. `/debug` serves the bundled diagnostics page. Its tab icon at `/debug/icon.svg` and header logo at `/debug/mark.svg` both use `image/svg+xml`. `/api/trace`, `/api/diagnostics/live` and `/api/diagnostics/runs` expose local diagnostics. `/api/tasks/` paths read saved revisions and call details. Keep their contents private. The app’s local HTTP client refuses redirects.
 
 ## Verification
 

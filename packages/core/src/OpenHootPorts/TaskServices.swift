@@ -10,6 +10,8 @@ import struct OpenHootContracts.TaskSessionHandoff
 @MainActor
 package protocol TaskDetecting: AnyObject {
     var configured: Bool { get }
+    var textOnly: Bool { get }
+    func canFinishText(_ frame: DetectionFrame) -> Bool
     var answeredRequestID: UUID? { get }
     var events: [[String: Any]] { get }
     var onRecovery: @MainActor (CoreProblem?) -> Void { get set }

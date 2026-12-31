@@ -6,6 +6,24 @@ import OpenHootPorts
 import OpenHootSupport
 
 extension LocalSpeech {
+    /// Limit local editing to short, single-paragraph Chinese prose with the dictation recipe.
+    /// Numbers, terms, links and structured text go to the full text model.
+    package func polishShortText(_ text: String) async throws -> LocalModelReply? {
+        guard text.count <= 120,
+            text.allSatisfy({
+                $0.unicodeScalars.allSatisfy(\.properties.isIdeographic)
+                    || $0.isPunctuation || $0 == " "
+            }),
+            NLLanguageRecognizer.dominantLanguage(for: text) == .simplifiedChinese
+        else { return nil }
+        let id = "utter-polish-0.6b-q8_0"
+        guard let output = try await polisher.polishIfReady(text, modelID: id),
+            !output.isEmpty, output != text, output.count <= text.count * 2, output.count * 2 >= text.count,
+            !output.contains(where: \.isNewline), output.contains(where: \.isLetter)
+        else { return nil }
+        return LocalModelReply(text: output, model: id)
+    }
+
     /// Prepare the same installed models the next dictation will select.
     package func prepareDictation() {
         let models = DictationModels(selection: try? selected(), library: library)

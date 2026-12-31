@@ -58,6 +58,15 @@ package actor LocalPolishProvider {
         try await clean(text, configuration: .init(model, useGPU: useGPU), prompt: prompt, prepared: nil)
     }
 
+    /// Borrow an idle, already verified dictation model without loading or switching models.
+    package func polishIfReady(_ text: String, modelID: String) async throws -> String? {
+        guard !closed, let cached, cached.ready, cached.users == 0, cached.server.process.isRunning,
+            let selected = preference.configuration, selected == cached.server.target.configuration,
+            selected.model.id == modelID
+        else { return nil }
+        return try await clean(text, configuration: selected, prompt: nil, prepared: cached.server)
+    }
+
     private func clean(_ text: String, configuration: LocalModelConfiguration, prompt: PolishPrompt?, prepared: Server?)
         async throws -> String
     {

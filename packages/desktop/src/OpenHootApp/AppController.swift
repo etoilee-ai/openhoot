@@ -134,6 +134,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     var openHootTaskWake: String?
     /// The spoken task whose input text is being typed: Esc no longer stops it.
     var typingOpenHootTaskInput: String?
+    var taskStoppedAt: (wake: String, time: ContinuousClock.Instant)?
     /// Until the app sends openHootTaskStart, remember whether the initiating shortcut is held.
     var holdOnTaskStart: Bool?
     var coreAcknowledgedCapture = false

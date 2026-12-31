@@ -300,6 +300,7 @@ final class IntentAgentConnection {
                         options: attempt, instructions: instructions, schema: schema, messages: messages,
                         deadline: deadline, prepared: first)
                 } catch let rejection as CodexModelFallback.Rejection {
+                    guard prepared?.isRewrite != true else { throw rejection }
                     first = nil
                     guard !isMeeting else { throw CoreFailure("Codex refused the selected meeting model.") }
                     guard attempt.model == "default" || attempt.model == rejection.model else { throw rejection }
@@ -335,6 +336,59 @@ final class IntentAgentConnection {
         let id: String
         let model: String?
         let ephemeral: Bool
+        var isRewrite = false
+    }
+
+    private func signedInForRewrite() async throws -> Bool {
+        let login = try await rpc("getAuthStatus", ["includeToken": false, "refreshToken": false])
+        guard let method = login["authMethod"] as? String else { return false }
+        return method == "chatgpt" || method == "chatgptAuthTokens"
+    }
+
+    /// Like dictation, park one empty text thread. No turn, history, selection or transcript is sent.
+    func prepareRewrite() async throws -> CodexThread? {
+        try await startup?.value
+        guard canReuse, kind == .codex, !isMeeting, try await signedInForRewrite() else { return nil }
+        var newest: (id: String, version: [UInt])?
+        _ = try await AgentModelCatalog.codex { params in
+            let page = try await self.rpc("model/list", params)
+            for row in page["data"] as? [[String: Any]] ?? [] {
+                guard let model = LunaTextModel.candidate(row) else { continue }
+                if let best = newest, !best.version.lexicographicallyPrecedes(model.version) { continue }
+                newest = model
+            }
+            return page
+        }
+        guard let newest, canReuse else { return nil }
+        var options = IntentModelSettings().options
+        options.model = newest.id
+        let instructions = try IntentDetectionPolicy.load().rewriteInstructions
+        try Task.checkCancellation()
+        return try await Task {
+            try await openThread(options: options, instructions: instructions, deadline: nil, rewrite: true)
+        }.value
+    }
+
+    func revalidateRewrite(_ thread: CodexThread) async throws -> Bool {
+        guard canReuse, thread.isRewrite, try await signedInForRewrite() else { return false }
+        var params: [String: Any] = [:]
+        var seen = Set<String>()
+        while true {
+            let result = try await rpc("thread/loaded/list", params)
+            guard let ids = result["data"] as? [String] else { return false }
+            if ids.contains(thread.id) { return true }
+            guard let cursor = result["nextCursor"] as? String, !cursor.isEmpty, seen.insert(cursor).inserted
+            else { return false }
+            params["cursor"] = cursor
+        }
+    }
+
+    func rewrite(_ input: String, prepared: CodexThread) async throws -> LocalModelReply {
+        guard prepared.isRewrite, let model = prepared.model else { throw CoreFailure("Invalid text session.") }
+        var options = IntentModelSettings().options
+        options.model = model
+        options.effort = "none"
+        return try await complete(options: options, instructions: "", messages: [input], prepared: prepared)
     }
 
     /// Initialize the selected CLI and at most one empty thread. No user input or turn is sent.
@@ -355,7 +409,7 @@ final class IntentAgentConnection {
     }
 
     private func openThread(
-        options: IntentModelSettings.Options, instructions: String, deadline: InferenceDeadline?
+        options: IntentModelSettings.Options, instructions: String, deadline: InferenceDeadline?, rewrite: Bool = false
     ) async throws -> CodexThread {
         // Inference stays on the CLI's private pipe. OpenHoot never reads account tokens.
         var thread: [String: Any] = [
@@ -366,7 +420,12 @@ final class IntentAgentConnection {
             "environments": [], "developerInstructions": "Output only the requested JSON.",
         ]
         if options.model != "default" { thread["model"] = options.model }
-        if isMeeting {
+        if rewrite {
+            thread["serviceTier"] = "priority"
+            thread["modelProvider"] = "openai"
+            thread["allowProviderModelFallback"] = false
+            thread["developerInstructions"] = "Return only the transformed text."
+        } else if isMeeting {
             thread["allowProviderModelFallback"] = false
         } else {
             thread["serviceTier"] = options.fast ? "fast" : "default"
@@ -379,7 +438,18 @@ final class IntentAgentConnection {
         guard let info = opened["thread"] as? [String: Any], let id = info["id"] as? String, !id.isEmpty else {
             throw CoreFailure("Codex did not start an intent session.")
         }
-        return CodexThread(id: id, model: opened["model"] as? String, ephemeral: info["ephemeral"] as? Bool == true)
+        let session = CodexThread(
+            id: id, model: opened["model"] as? String, ephemeral: info["ephemeral"] as? Bool == true,
+            isRewrite: rewrite)
+        if rewrite {
+            guard session.ephemeral, session.model == options.model, opened["modelProvider"] as? String == "openai",
+                opened["serviceTier"] as? String == "priority", opened["isolatedDynamicTools"] as? Bool == true
+            else {
+                release(session)
+                throw CoreFailure("Codex could not prepare an isolated priority text session.")
+            }
+        }
+        return session
     }
 
     /// Give each attempt its own ephemeral thread so an echoed input cannot be sent twice on one thread.
@@ -397,8 +467,9 @@ final class IntentAgentConnection {
         let id = thread.id
         var turn: [String: Any] = [
             "threadId": id, "input": [["type": "text", "text": messages.joined(separator: "\n")]],
-            "serviceTier": options.fast ? "fast" : "default",
+            "serviceTier": thread.isRewrite ? "priority" : (options.fast ? "fast" : "default"),
         ]
+        if thread.isRewrite { turn["model"] = thread.model }
         if let schema { turn["outputSchema"] = try jsonObject(Data(schema.json.utf8)) }
         if options.effort != "default" { turn["effort"] = options.effort }
         nextID += 1

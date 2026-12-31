@@ -42,6 +42,15 @@ struct SpeechSegmenter {
         return windowStart..<analyzed
     }
 
+    /// A hint only, never an endpoint. Resumed speech invalidates an older decode.
+    func quietAfterDraft(decodedThrough: Int, unchangedSince: Int) -> Bool {
+        guard utteranceStart != nil, windowStart == utteranceStart,
+            decodedThrough >= lastSpeech, analyzed - unchangedSince >= AudioClip.sampleRate / 4
+        else { return false }
+        let pause = voicedSamples < AudioClip.sampleRate * 3 / 2 ? 1_100 : 960
+        return analyzed - lastSpeech >= AudioClip.sampleRate * pause / 1_000
+    }
+
     /// Keep the start of a quiet syllable while waiting for the onset decision.
     var retainFrom: Int {
         utteranceStart != nil ? windowStart : max(lastBoundary, (candidateStart ?? analyzed) - preRoll)

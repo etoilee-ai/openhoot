@@ -9,6 +9,8 @@ final class TestStream: TranscriptionStream {
     var onTokens: ([SpeechToken]) -> Void = { _ in }
     var onFailure: (CaptureProblem) -> Void = { _ in }
     var onReady: () -> Void = {}
+    var onSettled: ((String) -> Void)?
+    func observeSettledDraft(_ receive: @escaping (String) -> Void) { onSettled = receive }
     var recognitionTime: Duration?
     var reviewRisk: DictationRisk?
     private(set) var scoredDrafts: [String] = []

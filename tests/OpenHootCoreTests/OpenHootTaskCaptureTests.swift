@@ -888,6 +888,67 @@ final class OpenHootTaskCaptureTests: XCTestCase {
 
     // MARK: Input tasks
 
+    func testQuickPauseSubmitsOnlyFinalWordsAndNeverRunsAnAgentOnRewriteFailure() async throws {
+        for held in [false, true] {
+            let home = home()
+            defer { try? FileManager.default.removeItem(at: home) }
+            let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
+            let stream = TestStream()
+            let draft = "翻译成英文：我下午去图书馆。"
+            stream.finalTokens = [["text": "翻译成英文：我晚上去图书馆。", "is_final": true]]
+            var edits = 0
+            let detector = TaskDetector(
+                config: config,
+                selectLocal: {
+                    LocalIntentInference(
+                        provider: "codex", model: "default",
+                        rewrite: { payload in
+                            edits += 1
+                            XCTAssertEqual(
+                                try jsonObject(Data(payload.utf8)) as? [String: String],
+                                ["instruction": "Translate into English.", "source": "我晚上去图书馆。"])
+                            if held { throw CoreFailure("Failed after submission") }
+                            return LocalModelReply(text: "I'll go to the library tonight.")
+                        },
+                        respond: { _ in
+                            XCTFail("Unwanted routing")
+                            throw CancellationError()
+                        })
+                })
+            let core = try CoreEngine(
+                config: config,
+                execution: { _, _, _ in
+                    XCTFail("Text must stay inert")
+                    return ("failed", "")
+                },
+                streamFactory: { stream }, detector: detector)
+            let client = UUID()
+            let output = Messages()
+            core.subscribe(id: client) { output.append($0) }
+            core.send(id: client, command: .openHootTaskStart())
+            if held { core.send(id: client, command: .openHootTaskHold) }
+            try await until { stream.started }
+            let screen = TaskScreen(
+                app: "Editor", bundleID: nil, window: "Unrelated title", focused: "text_area editable", selection: nil)
+            core.send(id: client, command: .openHootTaskScreen(screen, image: nil))
+            stream.onTokens([SpeechToken(text: draft, isFinal: false)])
+            let settle = try XCTUnwrap(stream.onSettled)
+            settle("翻译成英文：旧的内容。")
+            XCTAssertEqual(output.captures.last, .on)
+            settle(draft)
+            if held {
+                XCTAssertEqual(output.captures.last, .on)
+                XCTAssertEqual(edits, 0)
+                core.send(id: client, command: .captureStop)
+            }
+            try await until(timeout: 0.5) { output.captures.last == .off }
+            XCTAssertEqual(edits, 1)
+            XCTAssertEqual(output.inputs.map(\.text), held ? [] : ["I'll go to the library tonight."])
+            XCTAssertTrue(output.statuses.isEmpty)
+            await core.shutdown()
+        }
+    }
+
     /// The detector writes text for the place the person writes itself (an input task): the App
     /// that started the spoken task types it, and no agent runs (docs/design/core/behavior.md,
     /// 输入任务). The detector reads the screen as text only.

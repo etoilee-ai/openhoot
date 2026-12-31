@@ -207,7 +207,7 @@ final class DetectionWorkflow {
         openHootTaskDiscarded = false
         publishWakeState()
         heard(id)
-        // Only a confirmed task may start an intent client. Keep it through beginStopping()
+        // A confirmed task prepares a general routing thread. Keep it through beginStopping()
         // so the final transcript can use it even when the person releases the key early.
         detector.prepare()
     }
@@ -224,13 +224,15 @@ final class DetectionWorkflow {
         finalDrainDeadline?.cancel()
         finalDrainDeadline = nil
     }
-    /// When the capture ends, a spoken task whose words the detector never placed still hands them
+    /// A submitted text edit must never be replayed as an action, even after a timeout.
+    /// For general requests, a spoken task whose words the detector never placed still hands them
     /// to an agent (owner 2026-12-03): whatever the detector answered (nothing, a failure, a
     /// timeout), everything the person said is a request, unless it was nothing but hesitation
     /// ("嗯", "呃"). The words go as they were said; the agent works out the request from them, the
     /// screen and the other tasks, as a follow-up of the task they lean on.
     func dispatchUnplacedRequest() {
-        guard let openHootTask, !openHootTask.dispatched, !openHootTaskPlaced, !openHootTaskDiscarded, !closing
+        guard let openHootTask, !openHootTask.dispatched, !openHootTaskPlaced, !openHootTaskDiscarded, !closing,
+            !detector.textOnly
         else { return }
         guard let update = Self.unplacedRequest(openHootTaskWords) else { return }
         let context = TaskTranscriptContext(
@@ -363,6 +365,22 @@ final class DetectionWorkflow {
                 "detect.final_incomplete", text: "最后一段转写未完成识别，内容已保留，请稍后重试")
             errorChanged(detectorError)
         }
+    }
+
+    /// Only a complete, self-contained edit can shorten the normal 1.5 s grace period.
+    /// Drain final ASR before routing, even if that revises the draft or changes its intent.
+    func considerTextPause(_ draft: String) {
+        guard capture == "on", !closing, !openHootTaskHeld, !openHootTaskDiscarded,
+            openHootTask != nil, let screen = openHootTaskScreen, assembler.sentences.isEmpty,
+            Self.spoken(assembler.tail) == draft
+        else { return }
+        var frame = DetectionFrame(addressed: draft)
+        frame.openHootTask = true
+        frame.judgeFrom = 1
+        frame.screen = Self.detectionScreen(screen)
+        guard detector.canFinishText(frame), wake.finishedAtEndpoint(after: []) else { return }
+        publishWakeState()
+        listeningEnded()
     }
 
     func accept(_ tokens: [SpeechToken]) {
@@ -503,6 +521,7 @@ final class DetectionWorkflow {
             paused: tail.isEmpty ? nil : true, meetingID: captureID,
             addressed: Self.spoken(carried))
         trailing.judgeFrom = covered + 1
+        trailing.hasMoreSpeech = through < assembler.sentences.count
         trailing.openHootTask = true
         trailing.screen = openHootTaskScreen.map(Self.detectionScreen)
         let requestScreen = openHootTaskScreen

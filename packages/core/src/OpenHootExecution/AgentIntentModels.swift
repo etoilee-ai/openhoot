@@ -19,17 +19,25 @@ package final class AgentIntentModels {
     private let store: IntentModelStore
     private let scheduleDeadline: AgentDeadlineScheduler
     private let makeProcess: () -> AgentProcess
+    private let now: () -> ContinuousClock.Instant
     private lazy var policy = Result { try IntentDetectionPolicy.load() }
     private lazy var replyPolicy = Result { try ReplyJudgePolicy.load() }
     private var latestSelection: UUID?
     private var preferred: Target?
-    private var standby: IntentAgentConnection?
+    private var standby: IntentAgentConnection? {
+        didSet { if oldValue !== standby { rewriteReady = nil } }
+    }
+    private var verifiedAt: Double?
+    private var warming: Task<Void, Never>?
+    private var rewriteReady: PreparedThread?
+    package var quickTextReady: Bool { rewriteReady?.client.canReuse == true }
     private var live: [ObjectIdentifier: IntentAgentConnection] = [:]
     private var closed = false
     private var catalogRequests: [UUID: Task<[IntentModelOption], Error>] = [:]
 
     package init(
         config: Configuration, runner: AgentRunner,
+        now: @escaping () -> ContinuousClock.Instant = { .now },
         scheduleDeadline: @escaping AgentDeadlineScheduler = { delay, expire in
             Task {
                 try await Task.sleep(for: delay)
@@ -42,6 +50,7 @@ package final class AgentIntentModels {
         self.runner = runner
         self.scheduleDeadline = scheduleDeadline
         self.makeProcess = makeProcess
+        self.now = now
         store = IntentModelStore(home: config.home)
     }
 
@@ -52,7 +61,7 @@ package final class AgentIntentModels {
         guard !closed else { throw CancellationError() }
         let settings: IntentModelSettings
         do { settings = try store.load() } catch {
-            selectionChanged()
+            invalidateSelection()
             throw CoreFailure("Cannot read intent model settings. Select a model again in Settings.")
         }
         let agent: ExecutorID = settings.source == .codex ? .codex : .claude
@@ -73,19 +82,107 @@ package final class AgentIntentModels {
             kind: .claude(options, system: prompt.instructions + "\n\n" + prompt.schema), launch: launch)
     }
 
-    /// Release a stale process when the person switches agents. The next request opens its own.
-    package func selectionChanged() {
+    private func invalidateSelection() {
         latestSelection = nil
+        cancelWarmup()
         prefer(nil)
+    }
+
+    package func selectionChanged() {
+        invalidateSelection()
+        warmStandby()
     }
 
     private struct PreparedThread {
         let client: IntentAgentConnection
         let thread: IntentAgentConnection.CodexThread
+        let opened: ContinuousClock.Instant
+        func needsRefresh(at now: ContinuousClock.Instant) -> Bool { opened.duration(to: now) > .seconds(30) }
     }
 
-    /// Snapshot preferences at the capture boundary. Dictation also selects a detector,
-    /// so only prepare() for a confirmed spoken task may start work before inference.
+    /// The bundled app alone enables standby. A saved, verified choice can warm on launch.
+    /// During onboarding wait for the first successful sign-in check.
+    package func updateStandby(_ report: ExecutorReport) {
+        guard !closed, let status = report.executors.first(where: { $0.id == .codex }),
+            status.state != .checking
+        else { return }
+        let verified =
+            status.saved && (status.state == .ready || status.state == .unchecked)
+                && report.storageError == nil ? status.verifiedAt : nil
+        guard verified != verifiedAt else { return }
+        verifiedAt = verified
+        cancelWarmup()
+        if preferred?.kind == .codex { prefer(nil) }
+        warmStandby()
+    }
+
+    private func cancelWarmup() {
+        warming?.cancel()
+        warming = nil
+    }
+
+    private func allowsRewrite(_ options: IntentModelSettings.Options, choice: ExecutorSettings.Choice) -> Bool {
+        verifiedAt != nil && verifiedAt == choice.verifiedAt && options.model == "default"
+            && options.fast && ["low", "none"].contains(options.effort)
+    }
+
+    private func warmStandby() {
+        guard !closed, verifiedAt != nil, warming == nil, rewriteReady == nil,
+            let current = try? configuration(), current.agent == .codex,
+            let choice = current.executors[.codex], allowsRewrite(current.options, choice: choice)
+        else { return }
+        warming = Task {
+            defer { if !Task.isCancelled { warming = nil } }
+            guard let launch = try? await self.launch(.codex, settings: current.executors),
+                launch.executable == choice.path, launch.node == choice.node, launch.isCurrent,
+                let selected = try? configuration(), selected.agent == .codex,
+                selected.options == current.options, selected.executors[.codex] == choice
+            else { return }
+            let target = Target(kind: .codex, launch: launch)
+            prefer(target)
+            guard let client = try? connection(for: target),
+                let thread = try? await client.prepareRewrite()
+            else { return }
+            guard !Task.isCancelled, client === standby, client.canReuse, launch.isCurrent else {
+                client.release(thread)
+                return
+            }
+            rewriteReady = PreparedThread(client: client, thread: thread, opened: now())
+        }
+    }
+
+    /// Claim the empty thread before suspending. Another utterance may use the general detector
+    /// while the slot refills. No failure after submission may replay a request.
+    private func rewrite(
+        _ input: String, options: IntentModelSettings.Options, choice: ExecutorSettings.Choice
+    ) async throws -> LocalModelReply? {
+        try Task.checkCancellation()
+        guard let ready = rewriteReady, let launch = preferred?.launch, launch.isCurrent,
+            allowsRewrite(options, choice: choice), launch.executable == choice.path, launch.node == choice.node
+        else { return nil }
+        rewriteReady = nil
+        warmStandby()
+        let client = ready.client
+        if ready.needsRefresh(at: now()),
+            (try? await client.revalidateRewrite(ready.thread)) != true
+        {
+            client.release(ready.thread)
+            try Task.checkCancellation()
+            return nil
+        }
+        guard !Task.isCancelled, client === standby, client.canReuse, launch.isCurrent,
+            let selected = try? configuration(), selected.agent == .codex,
+            selected.options == options, selected.executors[.codex] == choice
+        else {
+            client.release(ready.thread)
+            try Task.checkCancellation()
+            return nil
+        }
+        return try await client.rewrite(input, prepared: ready.thread)
+    }
+
+    /// Snapshot preferences at the capture boundary. Dictation also selects a detector.
+    /// Only a confirmed spoken task prepares its own general intent thread.
     package func selection() throws -> LocalIntentInference? {
         let (options, agent, executors) = try configuration()
         let selection = UUID()
@@ -93,6 +190,12 @@ package final class AgentIntentModels {
         var cached: ExecutorLaunch?
         var preparation: Task<Void, Error>?
         var prepared: PreparedThread?
+        let rewrite: (@MainActor (String) async throws -> LocalModelReply?)?
+        if agent == .codex, let choice = executors[agent], allowsRewrite(options, choice: choice) {
+            rewrite = { try await self.rewrite($0, options: options, choice: choice) }
+        } else {
+            rewrite = nil
+        }
         return LocalIntentInference(
             provider: agent.rawValue, model: options.model,
             prepare: {
@@ -104,13 +207,22 @@ package final class AgentIntentModels {
                     let target = try self.detectionTarget(options, agent: agent, launch: launch)
                     self.prefer(target)
                     let client = try self.connection(for: target)
+                    if rewrite != nil {
+                        // Replace an idle slot while speech is in progress. The CLI may have
+                        // unloaded its thread even though the process is still running.
+                        if let ready = self.rewriteReady, ready.needsRefresh(at: self.now()) {
+                            self.rewriteReady = nil
+                            ready.client.release(ready.thread)
+                        }
+                        self.warmStandby()
+                    }
                     if let thread = try await client.prepare(
                         options: options, instructions: self.policy.get().prompt.instructions)
                     {
                         if Task.isCancelled {
                             client.release(thread)
                         } else {
-                            prepared = PreparedThread(client: client, thread: thread)
+                            prepared = PreparedThread(client: client, thread: thread, opened: self.now())
                         }
                     }
                 }
@@ -121,6 +233,7 @@ package final class AgentIntentModels {
                 if let prepared { prepared.client.release(prepared.thread) }
                 prepared = nil
             },
+            rewrite: rewrite,
             respond: { messages in
                 // An early release joins the lookup. Failure here precedes any turn, so the
                 // ordinary path can safely check the installation and start a fresh session.
@@ -401,6 +514,7 @@ package final class AgentIntentModels {
 
     package func shutdown() async {
         closed = true
+        cancelWarmup()
         standby = nil
         preferred = nil
         for request in catalogRequests.values { request.cancel() }

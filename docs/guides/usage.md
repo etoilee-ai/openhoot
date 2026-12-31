@@ -65,6 +65,8 @@ Mouse shortcuts require Accessibility permission. A bound button replaces its us
 
 OpenHoot first checks the Codex CLI bundled with ChatGPT or Codex, or the Claude Code CLI managed by Claude Desktop. It then checks other local copies. If none works, install the agent on your Mac and retry. Claude Code may require its own sign-in even when Claude Desktop is signed in.
 
+To translate a short selection, select the text in an editable field, double-tap the shortcut and say “Translate this into English.” For a rewrite, say “Polish the selected text.” Simple requests can finish after about a second of silence. Hold the second press if you want to pause while speaking.
+
 Voice Assistant can type a response into the field where you first pressed the shortcut. In editors that need a paste, including web editors, OpenHoot checks that the original field is still editable and focused, then sends **⌘V** once. If you see **Check whether the text was pasted**, check the field before pasting manually to avoid a duplicate.
 
 If you switch fields or apps, or OpenHoot detects secure input or cannot verify the field, it leaves a private copy for you to paste. Unconfirmed pastes and private copies stay out of History. Clipboard copies stay on this Mac, where clipboard managers may still read them.

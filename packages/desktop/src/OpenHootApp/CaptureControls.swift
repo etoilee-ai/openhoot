@@ -21,6 +21,7 @@ extension AppController {
             // A double press can replace a provisional dictation with a task on the same microphone.
             dictationAttempt = nil
             openHootTaskWake = nil
+            taskStoppedAt = nil
             typingOpenHootTaskInput = nil
             dictation.begin(.task)
         } else if dictation.kind == .task {
@@ -191,10 +192,19 @@ extension AppController {
         // The capsule turning for this request ends as dictation's does.
         let turning = turnsFor(wakeID)
         if turning { typingOpenHootTaskInput = wakeID }
+        let stopped = taskStoppedAt.flatMap { $0.wake == wakeID ? $0.time : nil }
+        let received = ContinuousClock.now
         Task { [weak self] in
             guard let outcome = await TextInsertion.deliverTask(text, to: target), let self else { return }
             // Private copies, including unverified destinations, stay out of History.
             if !outcome.concealed, outcome.countsAsDelivery {
+                if let stopped {
+                    let delivered = ContinuousClock.now
+                    InputDiagnostics.record(
+                        "task-delivery",
+                        "stop_to_text_ms=\(Int((received - stopped) / .milliseconds(1))) "
+                            + "text_to_field_ms=\(Int((delivered - received) / .milliseconds(1)))")
+                }
                 self.openHootInputHistory.record(text, id: wakeID, countsAsDictation: false)
             }
             if self.typingOpenHootTaskInput == wakeID { self.typingOpenHootTaskInput = nil }
@@ -486,6 +496,9 @@ extension AppController {
 
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
+        if capturing, !dictating, !discard, let wake = openHootTaskWake {
+            taskStoppedAt = (wake, .now)
+        }
         hotkey.captureEnded()
         if discard || !tellCore {
             dictationArchive.cancel()

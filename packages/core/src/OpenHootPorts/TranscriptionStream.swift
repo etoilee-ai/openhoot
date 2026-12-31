@@ -33,6 +33,8 @@ package protocol TranscriptionStream: AnyObject {
     var diagnostics: [String: Any] { get }
     /// Set before start to require this much silence after speech for an endpoint.
     func requireEndpointPause(milliseconds: Int)
+    /// A complete-looking local draft during a measured pause. Never submits or finalizes text itself.
+    func observeSettledDraft(_ receive: @escaping (String) -> Void)
     func start()
     func push(_ data: Data)
     func stop() async -> CaptureProblem?
@@ -49,5 +51,6 @@ extension TranscriptionStream {
     package func wordReviewRisk(for text: String) -> DictationRisk? { nil }
     package var diagnostics: [String: Any] { [:] }
     package func requireEndpointPause(milliseconds: Int) {}
+    package func observeSettledDraft(_ receive: @escaping (String) -> Void) {}
     package func shutdown() async { close() }
 }
