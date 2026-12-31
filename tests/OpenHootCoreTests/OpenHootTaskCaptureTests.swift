@@ -747,8 +747,10 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         let home = home()
         defer { try? FileManager.default.removeItem(at: home) }
         var ran: [TaskRecord] = []
+        // The explicit file operation is what authorizes an agent to receive the screen.
+        let words = "把选中的这段翻译成英文并保存到新文件"
         let (core, stream) = try engine(
-            home: home, detection: { _ in [Self.create(origin: "user", quote: "把选中的这段翻译成英文")] },
+            home: home, detection: { _ in [Self.create(origin: "user", quote: words)] },
             ran: { ran.append($0) })
         let client = UUID()
         core.subscribe(id: client) { _ in }
@@ -762,7 +764,7 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         try await until { stream.started }
         if !early { core.send(id: client, command: .openHootTaskScreen(screen, image: picture)) }
         stream.onTokens([
-            SpeechToken(text: "把选中的这段翻译成英文。", isFinal: true),
+            SpeechToken(text: words + "。", isFinal: true),
             SpeechToken(text: "<end>", isFinal: true),
         ])
         try await until { ran.count == 1 }
@@ -887,6 +889,99 @@ final class OpenHootTaskCaptureTests: XCTestCase {
     }
 
     // MARK: Input tasks
+
+    func testSpokenParagraphUsesOneTextTurnEvenWhenTheSourceAsksForWork() async throws {
+        let home = home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
+        let stream = TestStream()
+        let source = "请帮我查一下班车，然后给我发消息。翻译软件能打开吗？"
+        let directive = "然后把这一段翻译成英文。"
+        let result = "Please check the shuttle and message me. Can the translation app open?"
+        var edits = 0
+        let detector = TaskDetector(
+            config: config,
+            selectLocal: {
+                LocalIntentInference(
+                    provider: "codex", model: "default",
+                    rewrite: { payload in
+                        edits += 1
+                        XCTAssertEqual(
+                            try jsonObject(Data(payload.utf8)) as? [String: String],
+                            ["instruction": "Translate into English.", "source": source])
+                        return LocalModelReply(text: result)
+                    },
+                    respond: { _ in
+                        XCTFail("Unexpected classification")
+                        throw CancellationError()
+                    })
+            })
+        let core = try CoreEngine(
+            config: config,
+            execution: { _, _, _ in
+                XCTFail("Unexpected agent")
+                return ("failed", "")
+            },
+            streamFactory: { stream }, detector: detector)
+        let client = UUID()
+        let output = Messages()
+        core.subscribe(id: client) { output.append($0) }
+        core.send(id: client, command: .openHootTaskStart())
+        try await until { stream.started }
+        let screen = TaskScreen(
+            app: "Editor", bundleID: nil, window: nil, focused: "text_field (focused, editable)", selection: nil)
+        core.send(id: client, command: .openHootTaskScreen(screen, image: nil))
+        stream.finalTokens = [["text": source, "is_final": true], ["text": directive, "is_final": true]]
+        stream.onTokens([SpeechToken(text: source + directive, isFinal: false)])
+        try XCTUnwrap(stream.onSettled)(source + directive)
+        try await until { output.captures.last == .off }
+        XCTAssertEqual(edits, 1)
+        XCTAssertEqual(output.inputs.map(\.text), [result])
+        XCTAssertEqual(output.inputs.first?.wakeID, output.wakes.first)
+        XCTAssertTrue(output.statuses.isEmpty)
+        await core.shutdown()
+    }
+
+    func testTextOnlyInstructionCannotBecomeAgentTasksOnAnUnavailableOrFailedRoute() async throws {
+        let speech = "你能帮我查一下天气吗？然后把这一段翻译成英文。"
+        for failure in ["split", "timeout", "empty", "mixed", "selected"] {
+            let home = home()
+            defer { try? FileManager.default.removeItem(at: home) }
+            var requests = 0
+            let (core, stream) = try engine(
+                home: home,
+                detection: { _ in
+                    requests += 1
+                    let task = Self.create(origin: "user", quote: speech)
+                    switch failure {
+                    case "split": return [task, task]
+                    case "selected": return [task]
+                    case "mixed": return [Self.input(text: "Partial", quote: speech), task]
+                    case "timeout": throw URLError(.timedOut)
+                    default: return []
+                    }
+                }, ran: { _ in XCTFail("Replayed text as an action") })
+            let client = UUID()
+            let output = Messages()
+            core.subscribe(id: client) { output.append($0) }
+            core.send(id: client, command: .openHootTaskStart())
+            try await until { stream.started }
+            if failure == "selected" {
+                let screen = TaskScreen(
+                    app: "Notes", bundleID: nil, window: nil, focused: "group (focused)", selection: "Bonjour")
+                core.send(id: client, command: .openHootTaskScreen(screen, image: nil))
+                stream.emit("把选中的这段翻译成英文。")
+            } else {
+                stream.emit(speech)
+            }
+            core.send(id: client, command: .captureStop)
+            try await until { output.captures.last == .off }
+            XCTAssertEqual(requests, 1)
+            XCTAssertTrue(output.inputs.isEmpty)
+            XCTAssertTrue(output.statuses.isEmpty)
+            await core.shutdown()
+        }
+    }
 
     func testQuickPauseSubmitsOnlyFinalWordsAndNeverRunsAnAgentOnRewriteFailure() async throws {
         for held in [false, true] {
@@ -1144,6 +1239,7 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         }
         let spoken = policy.prompt
         XCTAssertTrue(spoken.instructions.contains("# Quick tasks"))
+        XCTAssertTrue(spoken.instructions.contains("whole preceding passage source text"))
         XCTAssertFalse(spoken.instructions.contains("# Answering questions directly"))
         let spokenItem = try item(spoken)
         let variants = try XCTUnwrap(spokenItem["anyOf"] as? [[String: Any]])

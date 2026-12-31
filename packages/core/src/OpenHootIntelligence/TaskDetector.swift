@@ -17,8 +17,6 @@ package final class TaskDetector: TaskDetecting {
     private var local: Result<LocalIntentInference?, Error>
     private typealias Response = (reply: LocalModelReply, edit: QuickTextRequest?)
     private var localRequest: (id: UUID, task: Task<Response, Error>)?
-    /// Once a text-only turn is submitted, failure or timeout must not replay it as agent work.
-    package private(set) var textOnly = false
     private var localEvents: [[String: Any]] = []
     private var localAnswer: String?
     package let now: @MainActor () -> Double
@@ -65,7 +63,6 @@ package final class TaskDetector: TaskDetecting {
         cancelPreparation()
         cancel()
         local = Result { try selectLocal() }
-        textOnly = false
         localEvents.removeAll()
         localAnswer = nil
         answeredRequestID = nil
@@ -77,9 +74,13 @@ package final class TaskDetector: TaskDetecting {
         (try? local.get())?.prepare()
     }
 
+    package func requiresTextResult(_ frame: DetectionFrame) -> Bool {
+        QuickTextRequest.requiresTextResult(frame)
+    }
+
     package func canFinishText(_ frame: DetectionFrame) -> Bool {
         guard (try? local.get())?.rewrite != nil, let spoken = frame.addressed, let last = spoken.last,
-            "。！？.!?".contains(last), let edit = QuickTextRequest(frame)
+            let edit = QuickTextRequest(frame), edit.hasClosingTarget || "。！？.!?".contains(last)
         else { return false }
         if frame.screen?.selection?.isEmpty == false { return true }
         let body = edit.source.trimmingCharacters(in: .punctuationCharacters)
@@ -117,7 +118,13 @@ package final class TaskDetector: TaskDetecting {
     package func detect(messages: [DetectionFrame], automaticRecovery: Bool) async throws
         -> [TaskUpdate]
     {
-        try await complete(
+        // For a complete edit the final frame already carries the source. Even when standby
+        // is unavailable, unrelated task history cannot turn that source into follow-up work.
+        if let frame = messages.last, QuickTextRequest(frame) != nil {
+            return try await complete(
+                messages: [Self.encodeFrame(frame)], automaticRecovery: automaticRecovery, request: frame)
+        }
+        return try await complete(
             messages: historyInput.encode(messages), automaticRecovery: automaticRecovery,
             request: messages.last)
     }
@@ -168,7 +175,6 @@ package final class TaskDetector: TaskDetecting {
         let start = now()
         let edit = model.rewrite != nil ? request.flatMap(QuickTextRequest.init) : nil
         let payload = try edit.map { try jsonText(["instruction": $0.instruction, "source": $0.source]) }
-        textOnly = edit != nil
         let requestTrace = RequestTrace.record(
             home: config.home, environment: config.environment, name: "intent-request",
             payload: [
@@ -189,7 +195,6 @@ package final class TaskDetector: TaskDetecting {
             }
             try Task.checkCancellation()
             guard self.localRequest?.id == id else { throw CancellationError() }
-            self.textOnly = false
             return (try await model.respond(messages), nil)
         }
         localRequest = (id, job)

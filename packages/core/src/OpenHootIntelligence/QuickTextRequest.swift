@@ -7,6 +7,19 @@ package struct QuickTextRequest: Sendable {
     package let instruction: String
     package let source: String
     package let isTranslation: Bool
+    let hasClosingTarget: Bool
+
+    /// Identify what the person authorized independently of model availability and focus.
+    /// Even a missing or cut selection cannot turn "translate this" into an action.
+    static func requiresTextResult(_ frame: DetectionFrame) -> Bool {
+        guard frame.openHootTask == true, frame.judgeFrom == 1, !frame.hasMoreSpeech,
+            let spoken = frame.addressed, spoken.utf8.count <= 2_048
+        else { return false }
+        let words = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if command(words) != nil || spokenParagraph(words) != nil { return true }
+        guard let (_, body) = inline(words) else { return false }
+        return standalone(body)
+    }
 
     package init?(_ frame: DetectionFrame) {
         guard frame.openHootTask == true, frame.judgeFrom == 1, !frame.hasMoreSpeech, frame.recovered == nil,
@@ -21,6 +34,7 @@ package struct QuickTextRequest: Sendable {
 
         let words = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
         let edit: Edit
+        let closing: Bool
         if let selection = frame.screen?.selection, !selection.isEmpty {
             // A spoken source plus a selection is ambiguous. Never replace a selection using a cut prefix.
             guard selection.utf8.count <= 2_048, selection.count < TaskScreen.selectionLimit,
@@ -28,10 +42,18 @@ package struct QuickTextRequest: Sendable {
             else { return nil }
             edit = command
             source = selection
+            closing = false
+        } else if let (command, body) = Self.spokenParagraph(words) {
+            // The last command explicitly refers to the speech before it. Quoted questions,
+            // imperatives and even mentions of translation are part of that source.
+            edit = command
+            source = body
+            closing = true
         } else {
             guard let (command, body) = Self.inline(words), Self.standalone(body) else { return nil }
             edit = command
             source = body
+            closing = false
         }
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains(where: { $0.isLetter || $0.isNumber }),
@@ -41,11 +63,13 @@ package struct QuickTextRequest: Sendable {
         switch edit {
         case .translate(let language):
             isTranslation = true
+            hasClosingTarget = closing && language != nil
             instruction =
                 language.map { "Translate into \($0)." }
                 ?? "Translate Chinese into English and other languages into Chinese."
         case .polish:
             isTranslation = false
+            hasClosingTarget = false
             instruction = "Polish the wording in the original language."
         }
     }
@@ -53,6 +77,25 @@ package struct QuickTextRequest: Sendable {
     private enum Edit {
         case translate(String?)
         case polish
+    }
+
+    /// Recognize a directive at the very end, with or without punctuation at the ASR boundary.
+    /// Keep sentence-ending punctuation on the source and drop only a separating comma or colon.
+    private static func spokenParagraph(_ words: String) -> (Edit, String)? {
+        guard let marker = words.ranges(of: #/[把将]/#).last else { return nil }
+        let directive = words[marker.upperBound...].replacing(#/\s+/#, with: "")
+        guard
+            let match = directive.prefixMatch(
+                of: #/(?:(?:我?刚(?:才|刚)|上面|前面|我)(?:说的)?)?这(?:一?段(?:话|文字|内容|文本)?|一?句话|些话)/#),
+            let edit = command(String(directive[match.range.upperBound...]))
+        else { return nil }
+        let body = words[..<marker.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacing(#/(?:帮我|给我)$/#, with: "")
+            .replacing(#/(?:请|麻烦)$/#, with: "")
+            .replacing(#/(?:然后|接着|之后|再)[\s，,]*$/#, with: "")
+            .replacing(#/[\s，,：:]+$/#, with: "")
+        guard !body.isEmpty, !body.contains(#/(?:别|不要|不用|不能|没有|怎么|请问|是否|不想|不是让你)$/#) else { return nil }
+        return (edit, body)
     }
 
     /// Only a complete command can consume a selection. Keep labels and app names out of the instruction.
@@ -70,10 +113,11 @@ package struct QuickTextRequest: Sendable {
         }
 
         let chinese = phrase.replacing(#/\s+/#, with: "")
+            .replacing(#/^然后[，,]?/#, with: "")
             .replacing(#/^(?:请|麻烦)?(?:帮我|给我)?/#, with: "")
-            .replacing(#/^(?:把|将)(?:选中的?)?(?:这段文字|这段话|这句话|这段|文字|文本|内容|选区|它)/#, with: "")
+            .replacing(#/^(?:把|将)(?:选中的?|下面|接下来)?(?:这一?段(?:文字|话|内容|文本)?|这一?句话|文字|文本|内容|选区|它)/#, with: "")
             .replacing(#/(?:这段文字|这段话|这句话|这段|选中的文字|选中文本|选区)$/#, with: "")
-        if chinese == "润色" || chinese == "润色一下" { return .polish }
+        if chinese.wholeMatch(of: #/润色(?:一下)?/#) != nil { return .polish }
         if let match = chinese.wholeMatch(of: #/(?:翻译(?:一下)?|译|翻(?=[成为]))(?:[成为](.{2,5}))?/#) {
             return translation(match.1)
         }
@@ -84,17 +128,15 @@ package struct QuickTextRequest: Sendable {
     }
 
     private static func translation(_ target: Substring?) -> Edit? {
-        guard let target else { return .translate(nil) }
-        switch target.lowercased() {
-        case "英文", "英语", "english": return .translate("English")
-        case "中文", "汉语", "chinese": return .translate("Chinese")
-        case "日文", "日语", "japanese": return .translate("Japanese")
-        case "韩文", "韩语", "korean": return .translate("Korean")
-        case "法文", "法语", "french": return .translate("French")
-        case "德文", "德语", "german": return .translate("German")
-        case "西班牙语", "spanish": return .translate("Spanish")
-        default: return nil
-        }
+        guard let target = target?.lowercased() else { return .translate(nil) }
+        if target.wholeMatch(of: #/英[文语]|english/#) != nil { return .translate("English") }
+        if target.wholeMatch(of: #/中文|汉语|chinese/#) != nil { return .translate("Chinese") }
+        if target.wholeMatch(of: #/日[文语]|japanese/#) != nil { return .translate("Japanese") }
+        if target.wholeMatch(of: #/韩[文语]|korean/#) != nil { return .translate("Korean") }
+        if target.wholeMatch(of: #/法[文语]|french/#) != nil { return .translate("French") }
+        if target.wholeMatch(of: #/德[文语]|german/#) != nil { return .translate("German") }
+        if target.wholeMatch(of: #/西班牙语|spanish/#) != nil { return .translate("Spanish") }
+        return nil
     }
 
     private static func inline(_ words: String) -> (Edit, String)? {

@@ -35,7 +35,9 @@ final class QuickTextRequestTests: XCTestCase {
                         calls.append("unavailable")
                         return nil
                     },
-                    respond: { _ in
+                    respond: { frames in
+                        XCTAssertEqual(frames.count, 1)
+                        XCTAssertFalse(frames[0].contains("Old request"))
                         calls.append("general")
                         return LocalModelReply(text: #"{"updates":[]}"#)
                     })
@@ -45,16 +47,44 @@ final class QuickTextRequestTests: XCTestCase {
         XCTAssertTrue(detector.canFinishText(polish))
         XCTAssertFalse(detector.canFinishText(request("润色一下：我们明天见")))
         XCTAssertFalse(detector.canFinishText(request("翻译成英文：我今天想去但是。")))
+        XCTAssertTrue(detector.canFinishText(request("今天几点开门？然后把这一段翻译成英文")))
+        XCTAssertFalse(detector.canFinishText(request("今天几点开门？然后把这一段翻译")))
         let update = try await detector.detect(messages: [polish], automaticRecovery: false)
         XCTAssertEqual(update.first?.text, "我们明天见。")
-        XCTAssertTrue(detector.textOnly)
+        XCTAssertTrue(detector.requiresTextResult(polish))
         XCTAssertEqual(calls, ["我们我们明天见。"])
         detector.reset()
         let translation = request("翻译成英文。", selection: "来开会吧。")
-        let changes = try await detector.detect(messages: [translation], automaticRecovery: false)
+        let changes = try await detector.detect(
+            messages: [DetectionFrame(addressed: "Old request"), translation], automaticRecovery: false)
         XCTAssertTrue(changes.isEmpty)
-        XCTAssertFalse(detector.textOnly)
+        XCTAssertTrue(detector.requiresTextResult(translation))
         XCTAssertEqual(calls, ["我们我们明天见。", "unavailable", "general"])
+    }
+
+    func testClosingInstructionAppliesToTheWholeSpokenParagraph() throws {
+        let paragraph = "请帮我查一下班车，然后给我发消息。翻译软件能打开吗？"
+        for suffix in [
+            "然后把这一段翻译成英文。", " 然后，帮我把这段话翻译成英语。",
+            "把我刚才说的这一段翻成英文", " 请把这段文字帮我翻译成英文。",
+            "然后帮我把刚才这段话翻译成英文", "把我说的这段话翻译成英文。",
+        ] {
+            let edit = try XCTUnwrap(QuickTextRequest(request(paragraph + suffix)), suffix)
+            XCTAssertEqual(edit.instruction, "Translate into English.")
+            XCTAssertEqual(edit.source, paragraph)
+        }
+        let polish = try XCTUnwrap(QuickTextRequest(request("请查一下订单，然后把这一句话润色一下。")))
+        XCTAssertEqual(polish.source, "请查一下订单")
+        XCTAssertFalse(polish.isTranslation)
+        let selected = try XCTUnwrap(QuickTextRequest(request("把这一段翻译成英文。", selection: "下周见。")))
+        XCTAssertEqual(selected.source, "下周见。")
+        XCTAssertNil(QuickTextRequest(request(paragraph + "然后把这一段翻译成英文。", selection: "其他文字")))
+        for text in [
+            "帮我把这个文件翻译成英文。", "打开网页，然后把第一页翻译成英文。",
+            "不要把这一段翻译成英文。", "明天见，然后把这一段翻译成英文，再发给他。",
+        ] {
+            XCTAssertNil(QuickTextRequest(request(text)), text)
+        }
     }
 
     func testNamedTranslationsSeparateTheSourceFromTheCommand() throws {
@@ -62,6 +92,7 @@ final class QuickTextRequestTests: XCTestCase {
             "帮我翻译成英文，我明天下午到", "我明天下午到，帮我翻译成英文。", "帮我把我明天下午到翻译成英文",
             "帮我翻译成英文我明天下午到", "我明天下午到帮我翻译成英文。",
             "帮我把这句话翻成英文：我明天下午到", "帮我翻成英语，我明天下午到",
+            "把下面这段话翻译成英文，我明天下午到",
             "请用英文写：我明天下午到", "Please translate to English: 我明天下午到",
             "我明天下午到, translate into English.", "Translate “我明天下午到” into English.",
         ] {

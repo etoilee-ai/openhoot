@@ -39,6 +39,9 @@ final class DetectionWorkflow {
     /// The detector placed the spoken task's words somewhere: it answered with an update, applied or
     /// not. Words it never placed are dispatched as they were said when the capture ends.
     private var openHootTaskPlaced = false
+    /// Decide from final speech before starting any asynchronous routing. This survives
+    /// a missing warm thread, detector errors and the final drain deadline.
+    private var requiresTextResult = false
     /// The person cancelled the spoken task with Esc, while it listened or while its request was
     /// still being detected (owner 2026-12-05): nothing more is asked, dispatched or typed, and the
     /// App hears no outcome.
@@ -204,6 +207,7 @@ final class DetectionWorkflow {
         openHootTaskHeld = false
         openHootTaskEndedAtPause = false
         openHootTaskPlaced = false
+        requiresTextResult = false
         openHootTaskDiscarded = false
         publishWakeState()
         heard(id)
@@ -232,7 +236,7 @@ final class DetectionWorkflow {
     /// screen and the other tasks, as a follow-up of the task they lean on.
     func dispatchUnplacedRequest() {
         guard let openHootTask, !openHootTask.dispatched, !openHootTaskPlaced, !openHootTaskDiscarded, !closing,
-            !detector.textOnly
+            !requiresTextResult
         else { return }
         guard let update = Self.unplacedRequest(openHootTaskWords) else { return }
         let context = TaskTranscriptContext(
@@ -524,6 +528,7 @@ final class DetectionWorkflow {
         trailing.hasMoreSpeech = through < assembler.sentences.count
         trailing.openHootTask = true
         trailing.screen = openHootTaskScreen.map(Self.detectionScreen)
+        if detector.requiresTextResult(trailing) { requiresTextResult = true }
         let requestScreen = openHootTaskScreen
         let requestID = UUID()
         detectionRequest = (requestID, ledgerRevisionSignature)
@@ -555,6 +560,17 @@ final class DetectionWorkflow {
                             tasks: [], elapsedMS: 0, superseded: true)
                     }
                     return
+                }
+                // Never split a paragraph to be translated into executable requests, even
+                // when the general detector returns a syntactically valid list of actions.
+                if requiresTextResult {
+                    guard updates.count == 1, let result = updates.first, result.action == "create",
+                        result.id == nil, result.presentationOnly != true,
+                        (result.kind == TaskUpdate.inputKind && result.text != nil)
+                            || (result.kind == "answer" && result.answer != nil)
+                    else {
+                        throw CoreFailure(CoreProblem("model.invalid_response", text: "未收到可用的文字结果，转写已保留。"))
+                    }
                 }
                 // The accepted answer is no longer an in-flight request. Its own ledger changes
                 // must not invalidate this batch while external revisions invalidate pending work.
