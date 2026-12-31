@@ -311,20 +311,31 @@ final class DictionaryViewTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil }
         host.appearance = NSAppearance(named: .aqua)
-        // The first layout can load the entire window before the usage task
-        // gets a turn. Wait for the count before traversing the accessibility tree.
-        host.layoutSubtreeIfNeeded()
+        // Wait for usage before querying the header. Walking every row for all its
+        // accessibility attributes is expensive and can mistake a term for a title.
+        let required = Set(["OpenHoot", MainSection.dictionary.title, DictionaryText.add])
+        var missing = required
+        var foundAdd = false
+        func findHeader(in node: AnyObject) {
+            guard !foundAdd || !missing.isEmpty else { return }
+            let id = node.accessibilityIdentifier?()
+            guard id?.hasPrefix("dictionary.entry.") != true else { return }
+            if id == "dictionary.add" { foundAdd = true }
+            missing.subtract(self.names(node))
+            for child in node.accessibilityChildren?() ?? [] { findHeader(in: child as AnyObject) }
+        }
         try await waitForLayout(in: host) {
-            (history.items.isEmpty || model.usage.counts.values.contains(1))
-                && accessibilityNode("dictionary.add", in: host) != nil
+            guard history.items.isEmpty || model.usage.counts.values.contains(1) else { return false }
+            if !foundAdd {
+                missing = required
+                findHeader(in: host)
+            }
+            return foundAdd
         }
         let actualCounts = model.usage.counts
         let displayed = model.rows(counts: actualCounts).map { actualCounts[$0.id, default: 0] }
         XCTAssertEqual(displayed, displayed.sorted(by: >))
-        let visible = labels(host)
-        XCTAssertTrue(visible.contains("OpenHoot"), "\(visible)")
-        XCTAssertTrue(visible.contains(MainSection.dictionary.title))
-        XCTAssertTrue(visible.contains(DictionaryText.add))
+        XCTAssertTrue(missing.isEmpty, "Missing dictionary window labels: \(missing)")
         if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
             try renderPreview(preview, in: host)
         }
