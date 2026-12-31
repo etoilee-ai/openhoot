@@ -22,8 +22,13 @@ package final class DictionaryLearning {
     private(set) var work: Task<Void, Never>?
 
     package convenience init(enabled: @escaping @MainActor () -> Bool = { AppPreferences.mayExtractVisibleBody() }) {
-        let reviewer = LunaPrivateNameReviewer()
-        self.init(enabled: enabled, cancel: reviewer.cancel, classify: reviewer.classify)
+        self.init(privacy: .init(), enabled: enabled)
+    }
+
+    convenience init(privacy: DictationReviewPrivacy, enabled: @escaping @MainActor () -> Bool) {
+        let reviewer = LunaPrivateNameReviewer(privacy: privacy)
+        self.init(
+            enabled: { privacy.allowsReview() && enabled() }, cancel: reviewer.cancel, classify: reviewer.classify)
     }
 
     init(
@@ -200,13 +205,13 @@ final class TemporaryDictionary {
 
     convenience init(
         origin: CaptureOrigin, trace: ContextTrace? = nil, windowOnly: Bool = false,
-        extractDuringRecording: Bool = true,
+        extractDuringRecording: Bool = true, privacy: DictationReviewPrivacy = .init(),
         enabled: @escaping @MainActor () -> Bool
     ) {
         let start = DispatchTime.now().uptimeNanoseconds
         let frame = AppPreferences.mayReadFrontWindow() ? DictationContextReader.WindowFrame() : nil
         let timing = trace?.timing
-        let reviewer = LunaContextReviewer { timing?.reviewer("context", $0) }
+        let reviewer = LunaContextReviewer(privacy: privacy) { timing?.reviewer("context", $0) }
         self.init(
             enabled: enabled, trace: trace, frame: frame, extractDuringRecording: extractDuringRecording && !windowOnly,
             prepareExtraction: reviewer.prepare, cancelExtraction: reviewer.cancel, extract: reviewer.extract,

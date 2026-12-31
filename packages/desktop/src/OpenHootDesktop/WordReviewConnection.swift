@@ -28,6 +28,7 @@ final class WordReviewConnection: @unchecked Sendable {
 
     // Only touched by the serial queue.
     private var exchange: Exchange?
+    private var privacy: DictationReviewPrivacy?
     private var trace: (@Sendable (String) -> Void)?
 
     init(role: Exchange.Role, resident: Bool) {
@@ -57,13 +58,17 @@ final class WordReviewConnection: @unchecked Sendable {
     }
 
     func use(
-        _ id: UUID, mark: @escaping @Sendable (String) -> Void,
+        _ id: UUID, privacy: DictationReviewPrivacy, mark: @escaping @Sendable (String) -> Void,
         failure: @escaping @Sendable (Review.Failure) -> Void,
         request: @escaping @Sendable (inout Exchange) throws -> Void
     ) {
         queue.async { [self] in
             trace = mark
-            defer { trace = nil }
+            self.privacy = privacy
+            defer {
+                trace = nil
+                self.privacy = nil
+            }
             do {
                 try setup {
                     if exchange == nil {
@@ -224,7 +229,9 @@ final class WordReviewConnection: @unchecked Sendable {
                         guard !life.stopped else { throw CancellationError() }
                         if frame["method"] as? String == "turn/start" {
                             guard !life.cancelled, life.borrower != nil else { throw CancellationError() }
-                            life.turn = try WordReviewTurn(start: frame)
+                            // Recheck after connection setup and PCM encoding, just before writing the turn.
+                            guard let privacy = self.privacy else { throw CancellationError() }
+                            life.turn = try WordReviewTurn(start: frame, privacy: privacy)
                         }
                     }
                     try stdin.write(contentsOf: data)
@@ -309,7 +316,8 @@ struct WordReviewTurn {
     private var turn: String?
     private var interrupted = false
 
-    init(start frame: Frame) throws {
+    init(start frame: Frame, privacy: DictationReviewPrivacy) throws {
+        guard privacy.allowsReview() else { throw DictationTranscript.AstraReview.Failure.unavailable }
         guard let params = frame["params"] as? Frame, let thread = params["threadId"] as? String,
             let request = frame["id"] as? Int
         else { throw DictationTranscript.AstraReview.Failure.client }

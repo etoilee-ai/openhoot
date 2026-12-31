@@ -1,6 +1,7 @@
 import Foundation
 import OpenHootContracts
 import OpenHootPresentation
+import Synchronization
 import Testing
 
 @testable import OpenHootDesktop
@@ -11,6 +12,119 @@ struct ParallelAstraReviewTests {
     typealias Result = DictationTranscript.AstraReview
     let id = "dictation"
     @MainActor private final class Switch { var enabled = true }
+    private final class Input: Sendable {
+        let secure = Mutex(false)
+    }
+
+    private func waitForSignal(_ signal: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation))
+        async
+    {
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(3))
+            signal.continuation.finish()
+        }
+        defer { timeout.cancel() }
+        for await _ in signal.stream {}
+    }
+
+    @Test(arguments: ["frame", "prefix", "seal", "draft", "deferred"])
+    func observedSecureInputDisablesOnlyThisRecording(_ phase: String) async {
+        let input = Input()
+        let dictionary = ProofreadingDictionary()
+        var sent: [String] = []
+        let review = Review(
+            enabled: { true },
+            prepare: {
+                .init(
+                    request: { _, text, _ in
+                        sent.append(text)
+                        return .init(edits: [])
+                    }, cancel: {})
+            },
+            prepareSegments: { _ in
+                .init(
+                    generate: { part in
+                        sent.append(part.raw)
+                        return .init(text: part.raw)
+                    }, cancel: {})
+            },
+            secure: { input.secure.withLock { $0 } })
+        let deferred = phase == "deferred"
+        review.begin(id: id, deferPreparation: deferred) { nil }
+        let frame = Data([1, 2])
+        review.append(frame, id: id)
+        input.secure.withLock { $0 = phase == "frame" || deferred }
+        review.append(frame, id: id)
+        input.secure.withLock { $0 = phase == "prefix" }
+        if phase == "frame" || phase == "prefix" {
+            review.stagePrefix(.init(text: "A", endSample: 1), id: id, dictionary: dictionary) { true }
+        }
+        input.secure.withLock { $0 = phase == "seal" }
+        review.seal(id: id)
+        input.secure.withLock { $0 = phase == "draft" }
+        if !deferred { review.stageDraft("A B", id: id, dictionary: dictionary) }
+        input.secure.withLock { $0 = false }
+        let risk = DictationRisk(score: 1, suspects: [])
+        #expect(!review.canReview(id: id))
+        let result = await review.finish(id: id, text: "A B", risk: risk, transcript: "A B")
+        #expect(result.failure == .unavailable)
+        #expect(sent.isEmpty)
+
+        review.begin(id: "next") { nil }
+        review.append(frame, id: "next")
+        review.seal(id: "next")
+        review.stageDraft("OK", id: "next", dictionary: dictionary)
+        _ = await review.finish(id: "next", text: "OK", risk: risk, transcript: "OK")
+        #expect(sent == ["OK"])
+    }
+
+    @Test func secureInputAfterThePrefixPreventsTailAndWholeRecordingReplay() async {
+        let input = Input()
+        let started = AsyncStream<Void>.makeStream()
+        let dictionary = ProofreadingDictionary()
+        var sent: [String] = []
+        let review = Review(
+            enabled: { true },
+            prepare: {
+                .init(
+                    request: { _, _, _ in
+                        Issue.record("The fallback must not resend this recording")
+                        return .init(edits: [])
+                    }, cancel: {})
+            },
+            prepareSegments: { _ in
+                .init(
+                    generate: { part in
+                        sent.append(part.raw)
+                        started.continuation.finish()
+                        return .init(text: part.raw)
+                    }, cancel: {})
+            },
+            secure: { input.secure.withLock { $0 } })
+        review.begin(id: id) { nil }
+        review.append(Data([1, 2, 3, 4]), id: id)
+        review.stagePrefix(.init(text: "Hi", endSample: 1), id: id, dictionary: dictionary) { true }
+        await waitForSignal(started)
+        review.seal(id: id)
+        review.stageDraft("Hi there", id: id, dictionary: dictionary)
+        input.secure.withLock { $0 = true }
+        let result = await review.finish(
+            id: id, text: "Hi there", risk: .init(score: 1, suspects: []), transcript: "Hi there")
+        #expect(result.failure == .unavailable)
+        #expect(sent == ["Hi"])
+    }
+
+    @Test func aQueuedTurnRechecksSecureInputAtDispatchAndNeverReopens() throws {
+        let input = Input()
+        let privacy = DictationReviewPrivacy { input.secure.withLock { $0 } }
+        let start: WordReviewTurn.Frame = ["id": 1, "params": ["threadId": "capture"]]
+        #expect(privacy.allowsReview())
+        input.secure.withLock { $0 = true }
+        #expect(throws: Result.Failure.unavailable) { try WordReviewTurn(start: start, privacy: privacy) }
+        input.secure.withLock { $0 = false }
+        #expect(!privacy.allowsReview())
+        #expect(throws: Result.Failure.unavailable) { try WordReviewTurn(start: start, privacy: privacy) }
+    }
 
     @Test(arguments: ["single", "segments", "missing", "edits", "failed"])
     func onlyACompleteRevisionCanStartTheFirstInsertion(_ mode: String) async throws {
@@ -50,9 +164,11 @@ struct ParallelAstraReviewTests {
         }
         review.seal(id: id)
         var insertions = [String]()
+        let delivered = AsyncStream<Void>.makeStream()
         review.stageDraft(
             unpolished, id: id, dictionary: dictionary,
             onComplete: { revision in
+                defer { delivered.continuation.finish() }
                 guard let final = model.reviewedDraft(revision, for: first, automatic: true),
                     let inserted = model.takeTextForInsertion(final)
                 else { return }
@@ -60,8 +176,7 @@ struct ParallelAstraReviewTests {
             })
         if mode == "single" || mode == "segments" {
             // No local final or finish() call yet. A completed review must be enough.
-            let deadline = ContinuousClock.now + .milliseconds(500)
-            while insertions.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
+            await waitForSignal(delivered)
             #expect(insertions == ["Use Raycast. Tomorrow."])
             #expect(model.takeTextForInsertion(local) == nil)
             review.cancel()

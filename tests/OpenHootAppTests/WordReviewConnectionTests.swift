@@ -6,7 +6,8 @@ import Testing
 
 struct WordReviewConnectionTests {
     @Test func interruptIsBoundToTheAcknowledgedTurnAndSentAtMostOnce() throws {
-        var turn = try WordReviewTurn(start: ["id": 11, "params": ["threadId": "capture"]])
+        var turn = try WordReviewTurn(
+            start: ["id": 11, "params": ["threadId": "capture"]], privacy: .init(secure: { false }))
         let result = ["turn": ["id": "other"]]
         turn.observe(["id": 10, "result": result])
         turn.observe(["method": "unexpected", "id": 11, "result": result])

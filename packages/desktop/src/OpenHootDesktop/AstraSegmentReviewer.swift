@@ -5,13 +5,15 @@ import Foundation
 final class AstraSegmentReviewer {
     private typealias Session = WordReviewerProcess<AudioDraftOutput>
     private let tail: Session
+    private let privacy: DictationReviewPrivacy
     private let mark: @Sendable (String) -> Void
     private var prefixes: [ObjectIdentifier: Session] = [:]
     private var cancelled = false
 
-    init(mark: @escaping @Sendable (String) -> Void = { _ in }) {
+    init(privacy: DictationReviewPrivacy = .init(), mark: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.privacy = privacy
         self.mark = mark
-        tail = Session(role: .segment, mark: mark)
+        tail = Session(role: .segment, privacy: privacy, mark: mark)
     }
 
     deinit {
@@ -37,7 +39,7 @@ final class AstraSegmentReviewer {
             return nil
         }
         prepare()
-        let session = final ? tail : Session(role: .segment, mark: mark)
+        let session = final ? tail : Session(role: .segment, privacy: privacy, mark: mark)
         if !final { prefixes[ObjectIdentifier(session)] = session }
         defer { if !final { prefixes.removeValue(forKey: ObjectIdentifier(session)) } }
         let result = await session.run(timeout: nil) { exchange in

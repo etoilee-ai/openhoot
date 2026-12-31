@@ -9,9 +9,10 @@ package final class AstraWordReviewer {
 
     package convenience init() { self.init(mark: { _ in }) }
 
-    init(ordinary: Bool = false, mark: @escaping @Sendable (String) -> Void) {
+    init(ordinary: Bool = false, privacy: DictationReviewPrivacy = .init(), mark: @escaping @Sendable (String) -> Void)
+    {
         self.ordinary = ordinary
-        process = AstraWordReviewerProcess(role: .astra, mark: mark)
+        process = AstraWordReviewerProcess(role: .astra, privacy: privacy, mark: mark)
     }
 
     deinit { process.cancel() }
@@ -61,8 +62,8 @@ struct LunaReviewDecision: Equatable, Sendable {
 final class LunaContextReviewer {
     private let process: WordReviewerProcess<[String]>
 
-    init(mark: @escaping @Sendable (String) -> Void = { _ in }) {
-        process = WordReviewerProcess(role: .context, mark: mark)
+    init(privacy: DictationReviewPrivacy = .init(), mark: @escaping @Sendable (String) -> Void = { _ in }) {
+        process = WordReviewerProcess(role: .context, privacy: privacy, mark: mark)
     }
 
     func prepare() { process.prepare() }
@@ -87,7 +88,11 @@ final class LunaContextReviewer {
 /// A separate text-only process, started after the editor has accepted the draft.
 @MainActor
 final class LunaPrivateNameReviewer {
-    private let process = WordReviewerProcess<[String]>(role: .learning, mark: { _ in })
+    private let process: WordReviewerProcess<[String]>
+
+    init(privacy: DictationReviewPrivacy) {
+        process = WordReviewerProcess(role: .learning, privacy: privacy, mark: { _ in })
+    }
 
     deinit { process.cancel() }
 

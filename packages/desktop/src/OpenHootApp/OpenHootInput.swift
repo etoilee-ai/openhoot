@@ -213,7 +213,7 @@ extension AppController {
         let sensitive = privateDictationID == value.id
         let cloud =
             astraCaptureID == dictation.id && !sensitive
-            && AppPreferences.proofreadingEnabled()
+            && astraReview.canReview(id: dictation.id)
         guard value.ended else {
             if cloud, !value.failed, value.unconfirmed.isEmpty {
                 // Keep the first pass for older helpers, but only start a turn when
@@ -263,7 +263,7 @@ extension AppController {
         let deferredReview =
             astraCaptureID == value.id && sensitive
             && dictation.canReviewDeferredDraft(value)
-            && AppPreferences.proofreadingEnabled()
+            && astraReview.canReview(id: dictation.id)
         let review =
             reviewedOriginal != nil
             || dictation.canReview(
@@ -383,7 +383,7 @@ extension AppController {
         let learning: DictionaryLearning? =
             privateDelivery || !AppPreferences.mayExtractVisibleBody()
             ? nil
-            : DictionaryLearning(enabled: { [weak self] in
+            : astraReview.makeLearning(enabled: { [weak self] in
                 self?.coreConnected == true && self?.model.codexConnected == true
                     && AppPreferences.mayExtractVisibleBody()
             })

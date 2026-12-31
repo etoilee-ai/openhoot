@@ -20,6 +20,7 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
     }
 
     private let role: AstraWordReviewExchange.Role
+    private let privacy: DictationReviewPrivacy
     private let id = UUID()
     private let pool: WordReviewPool
     private let state = Mutex(State())
@@ -28,8 +29,9 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
 
     init(
         role: AstraWordReviewExchange.Role, pool: WordReviewPool = WordReviewResidents.pool,
-        mark: @escaping @Sendable (String) -> Void
+        privacy: DictationReviewPrivacy = .init(), mark: @escaping @Sendable (String) -> Void
     ) {
+        self.privacy = privacy
         self.pool = pool
         self.role = role
         self.mark = mark
@@ -53,7 +55,7 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
         }
         if cancelled { connection.cancel(id) }
         connection.use(
-            id, mark: mark, failure: { [self] error in finish(.failure(error)) },
+            id, privacy: privacy, mark: mark, failure: { [self] error in finish(.failure(error)) },
             request: { [self] exchange in
                 // Only a borrowed worker waits. No turn exists until the recording is submitted.
                 submitted.wait()

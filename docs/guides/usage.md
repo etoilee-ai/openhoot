@@ -169,7 +169,7 @@ Proofreading requires Apple silicon, GPU acceleration and a Codex sign-in with a
 
 **How corrections work.** Astra checks names and wording together. It can remove false starts, keep your final choice when you correct yourself and organize a list into numbered points. You can send the draft right away or wait for the revision. In Stable and Preview, Luna can find [names on screen and names to save](#dictionary) separately. Astra can review your draft without these names.
 
-OpenHoot skips detected password fields, secure input and system audio. Only dictate content you are willing to share. Each request can use subscription credits, even if you cancel or the transcript or paste fails. OpenHoot cannot recall data already sent or guarantee a refund.
+OpenHoot skips detected password fields, secure input and system audio. If OpenHoot detects Secure Input during dictation, it stops sending requests for that recording, even if you switch back to a regular field. Local transcription can continue. Only dictate content you are willing to share. Each request can use subscription credits, even if you cancel or the transcript or paste fails. OpenHoot cannot recall data already sent or guarantee a refund.
 
 When proofreading is available, the capsule shows **Checking** from release through insertion and review. Local dictation without review finishes silently.
 

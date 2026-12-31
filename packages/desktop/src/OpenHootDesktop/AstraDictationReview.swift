@@ -1,6 +1,26 @@
+import Carbon.HIToolbox
 import Foundation
 import OpenHootContracts
 import OpenHootInterface
+import Synchronization
+
+/// Shared by one recording's microphone, context, reviewers and dictionary learning.
+/// Once observed, Secure Input rules out the entire recording, even after focus moves back.
+final class DictationReviewPrivacy: Sendable {
+    private let secure: @Sendable () -> Bool
+    private let blocked = Mutex(false)
+
+    init(secure: @escaping @Sendable () -> Bool = { IsSecureEventInputEnabled() }) {
+        self.secure = secure
+    }
+
+    func allowsReview() -> Bool {
+        blocked.withLock {
+            if !$0 { $0 = secure() }
+            return !$0
+        }
+    }
+}
 
 /// Holds one microphone recording while proofreading is enabled. The helper has no cloud
 /// client. An editor may accept a draft without providing readback.
@@ -18,8 +38,8 @@ package final class AstraDictationReview {
         let generate: AudioDraftSegments.Generate
         let cancel: @MainActor () -> Void
 
-        @MainActor static func live(_ timing: ContextTiming?) -> Self {
-            let reviewer = AstraSegmentReviewer { timing?.reviewer("segment", $0) }
+        @MainActor static func live(_ timing: ContextTiming?, privacy: DictationReviewPrivacy) -> Self {
+            let reviewer = AstraSegmentReviewer(privacy: privacy) { timing?.reviewer("segment", $0) }
             reviewer.prepare()
             return Self(
                 generate: { part in
@@ -30,12 +50,17 @@ package final class AstraDictationReview {
         }
     }
 
-    private var prepareSegments: @MainActor (ContextTiming?) -> SegmentSession = SegmentSession.live
+    private let prepareSegments: @MainActor (ContextTiming?, DictationReviewPrivacy) -> SegmentSession
     private var segments: AudioDraftSegments?
     private var segmentSession: SegmentSession?
     private var early: Task<Result, Never>?
-    private let enabled: @MainActor () -> Bool
-    private let prepare: @MainActor (ContextTiming?, Bool) -> Session
+    private let preference: @MainActor () -> Bool
+    private let secure: @Sendable () -> Bool
+    private var privacy = DictationReviewPrivacy()
+    private var enabled: @MainActor () -> Bool {
+        { [preference, privacy] in privacy.allowsReview() && preference() }
+    }
+    private let prepare: @MainActor (ContextTiming?, Bool, DictationReviewPrivacy) -> Session
     private var privateDelivery = false
     package var usesFullReview: Bool { !privateDelivery && session != nil }
     private var session: Session?
@@ -50,9 +75,11 @@ package final class AstraDictationReview {
     package var contextTrace: ContextTrace? { temporary?.trace }
 
     package init() {
-        enabled = { AppPreferences.proofreadingEnabled() }
-        prepare = { timing, ordinary in
-            let reviewer = AstraWordReviewer(ordinary: ordinary) { timing?.reviewer("astra", $0) }
+        preference = { AppPreferences.proofreadingEnabled() }
+        secure = { IsSecureEventInputEnabled() }
+        prepareSegments = SegmentSession.live
+        prepare = { timing, ordinary, privacy in
+            let reviewer = AstraWordReviewer(ordinary: ordinary, privacy: privacy) { timing?.reviewer("astra", $0) }
             reviewer.prepare()
             return Session(
                 request: { pcm, text, matches in
@@ -66,11 +93,15 @@ package final class AstraDictationReview {
     init(
         enabled: @escaping @MainActor () -> Bool,
         prepare: @escaping @MainActor () -> Session,
-        prepareSegments: @escaping @MainActor (ContextTiming?) -> SegmentSession = SegmentSession.live
+        prepareSegments: (@MainActor (ContextTiming?) -> SegmentSession)? = nil,
+        secure: @escaping @Sendable () -> Bool = { false }
     ) {
-        self.prepareSegments = prepareSegments
-        self.enabled = enabled
-        self.prepare = { _, _ in prepare() }
+        self.prepareSegments = { timing, privacy in
+            prepareSegments?(timing) ?? SegmentSession.live(timing, privacy: privacy)
+        }
+        self.secure = secure
+        preference = enabled
+        self.prepare = { _, _, _ in prepare() }
     }
 
     package func begin(id: String, deferPreparation: Bool = false, origin: CaptureOrigin? = nil) {
@@ -78,13 +109,14 @@ package final class AstraDictationReview {
         begin(id: id, deferPreparation: deferPreparation, windowOnly: windowOnly) {
             guard let origin else { return nil }
             if windowOnly {
-                return TemporaryDictionary(origin: origin, trace: nil, windowOnly: true) { [enabled] in
+                return TemporaryDictionary(origin: origin, trace: nil, windowOnly: true, privacy: privacy) {
+                    [enabled] in
                     enabled() && AppPreferences.mayReadFrontWindow()
                 }
             }
             guard AppPreferences.mayExtractVisibleBody() else { return nil }
             let trace = UserDefaults.standard.bool(forKey: "openhoot.contextTermDiagnostics") ? ContextTrace() : nil
-            return TemporaryDictionary(origin: origin, trace: trace) { [enabled] in
+            return TemporaryDictionary(origin: origin, trace: trace, privacy: privacy) { [enabled] in
                 enabled() && AppPreferences.mayExtractVisibleBody()
             }
         }
@@ -95,12 +127,21 @@ package final class AstraDictationReview {
         makeContext: () -> TemporaryDictionary?
     ) {
         cancel()
+        privacy = DictationReviewPrivacy(secure: secure)
         guard !id.isEmpty, enabled() else { return }
         self.id = id
         self.deferPreparation = deferPreparation
         privateDelivery = deferPreparation
         // A deferred capture can start local OCR, never early extraction or audio review.
         if !deferPreparation || windowOnly { temporary = makeContext() }
+    }
+
+    package func canReview(id: String) -> Bool {
+        self.id == id && enabled()
+    }
+
+    package func makeLearning(enabled: @escaping @MainActor () -> Bool) -> DictionaryLearning {
+        DictionaryLearning(privacy: privacy, enabled: enabled)
     }
 
     /// Audio review uses this recording's first pass, never a screen reading.
@@ -115,7 +156,7 @@ package final class AstraDictationReview {
         guard !pcm.isEmpty else { return }
         // Preparation has no access to audio or text. Never reuse a thread across recordings.
         if session == nil, !deferPreparation {
-            session = prepare(temporary?.trace?.timing, !privateDelivery)
+            session = prepare(temporary?.trace?.timing, !privateDelivery, privacy)
             temporary?.recordingStarted()
         }
         audio.append(pcm)
@@ -132,7 +173,7 @@ package final class AstraDictationReview {
         else { return }
         let trace = contextTrace
         let parts = segments ?? AudioDraftSegments()
-        let worker = segmentSession ?? prepareSegments(trace?.timing)
+        let worker = segmentSession ?? prepareSegments(trace?.timing, privacy)
         segments = parts
         segmentSession = worker
         let nearby = dictionary.allowedTemporaryHints(temporary?.recordingCandidates ?? [])
@@ -152,6 +193,11 @@ package final class AstraDictationReview {
         deliver: (@MainActor ([String], [String]) -> Void)? = nil
     ) {
         guard self.id == id, !sealed else {
+            deliver?([], [])
+            return
+        }
+        guard privacy.allowsReview() else {
+            cancel()
             deliver?([], [])
             return
         }
@@ -226,6 +272,7 @@ package final class AstraDictationReview {
                 complete = draft.complete
                 result = !draft.complete && draft.text == text ? .init(edits: []) : .init(polishedText: draft.text)
             } else {
+                guard allowed(), !Task.isCancelled else { return .init(failure: .unavailable) }
                 result = await session.request(audio, text, hints)
                 complete = true
             }
@@ -295,7 +342,7 @@ package final class AstraDictationReview {
                 return .init(failure: .invalid)
             }
             raw = text
-            session = prepare(nil, false)
+            session = prepare(nil, false, privacy)
         } else if !risk.shouldReview {
             // The owner received this recording's first pass before local polish.
             // No transcript is repeated in a below-threshold final packet.
