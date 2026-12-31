@@ -80,7 +80,10 @@ package final class MeetingReminderController {
             session.stop()
             return
         }
-        guard end?.warning?.id != endPanel?.warning.id else { return }
+        if let warning = end?.warning, let endPanel, endPanel.warning.id == warning.id {
+            if warning != endPanel.warning { endPanel.warning = warning }
+            return
+        }
         hideEnd()
         guard let warning = end?.warning else { return }
         let panel = MeetingEndPanel(warning: warning, clock: clock)

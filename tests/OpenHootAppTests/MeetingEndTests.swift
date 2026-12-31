@@ -106,27 +106,50 @@ final class MeetingEndTests: XCTestCase {
             var end = MeetingEnd(owner: browser, at: 0)
             var activity = MeetingActivity()
             for t in 0...100 {
-                if t == 30 { activity.remote += 1 }
+                if t == 30 {
+                    activity.received(
+                        [.init(source: .system, startMS: 29_000, endMS: 30_000, text: "Hello")], replacing: [])
+                }
                 let input: Set<String> = t < 16 || (31...49).contains(t) ? [browser, zoom] : [zoom]
                 XCTAssertFalse(end.sample(.init(input), activity: activity, at: Double(t)))
-                if t < 30 || t > 80 { XCTAssertNil(end.warning) }
-                if t == 59 { XCTAssertNil(end.warning) }
-                if t == 60 { XCTAssertEqual(end.warning?.kind, .uncertain) }
+                XCTAssertEqual(end.warning?.kind, (51..<61).contains(t) ? .uncertain : nil)
             }
         }
     }
 
-    func testRemoteSpeechCancelsButOwnSpeechCannotHoldTheCallOpen() {
+    func testRemoteSpeechSuspendsAutoStopButOwnSpeechCannotHoldTheCallOpen() {
         var end = MeetingEnd(owner: teams, at: 0)
         var activity = MeetingActivity()
         for t in 0...64 {
-            if t == 20 { activity.remote += 1 }
+            if t == 20 {
+                activity.received(
+                    [.init(source: .system, startMS: 19_000, endMS: 20_000, text: "Hello")], replacing: [])
+            }
             activity.speech += 1
             let snapshot = t < 16 ? CallSnapshot([teams]) : .init([], controls: [teams: .gone])
             let stop = end.sample(snapshot, activity: activity, at: Double(t))
-            if t == 18 { XCTAssertNotNil(end.warning) }
-            if (20..<50).contains(t) { XCTAssertNil(end.warning) }
+            if (16..<60).contains(t) { XCTAssertEqual(end.warning?.paused, (20..<50).contains(t)) }
             XCTAssertEqual(stop, t == 60)
+        }
+    }
+
+    func testLateWordsDoNotRestartTheCountdownOrMakeABrowserAutoStop() {
+        for owner in [zoom, chrome] {
+            var end = MeetingEnd(owner: owner, at: 0)
+            var activity = MeetingActivity()
+            for t in 0...37 {
+                activity.frames += 16_000
+                if t == 26 {
+                    activity.received(
+                        [.init(source: .system, startMS: 15_000, endMS: 15_900, text: "Bye")], replacing: [])
+                }
+                let stop = end.sample(.init(t < 16 ? [owner] : []), activity: activity, at: Double(t))
+                if t == 26 {
+                    XCTAssertEqual(end.warning?.remaining(at: 26), owner == zoom ? 1 : 10)
+                    XCTAssertEqual(end.warning?.kind, owner == zoom ? .call : .uncertain)
+                }
+                XCTAssertEqual(stop, owner == zoom && t == 27)
+            }
         }
     }
 
@@ -135,7 +158,7 @@ final class MeetingEndTests: XCTestCase {
         var activity = MeetingActivity()
         for second in 0...1880 {
             if second == 610 || second == 1250 { activity.speech += 1 }
-            if !(625..<640).contains(second) { activity.packets += 1 }
+            if !(625..<640).contains(second) { activity.frames += 1 }
             let stop = end.sample(.init([]), activity: activity, at: Double(second))
             if second < 1240 || (1250..<1850).contains(second) { XCTAssertNil(end.warning) }
             if second == 1240 || second == 1850 { XCTAssertEqual(end.warning?.kind, .silence) }
@@ -166,8 +189,32 @@ final class MeetingEndTests: XCTestCase {
         activity.received([draft], replacing: [])
         activity.received([draft], replacing: [draft])
         activity.received([.init(source: .system, startMS: 0, endMS: 300, text: " ")], replacing: [])
-        XCTAssertEqual(activity.remote, 1)
+        XCTAssertEqual(activity.remoteEndMS, 200)
         XCTAssertEqual(activity.speech, 1)
+    }
+
+    func testBriefCallNeedsEvidenceAndOneMissIsReversible() {
+        for owner in [zoom, teams, "com.tencent.tencentmeeting"] {
+            var end = MeetingEnd(owner: owner, at: 0)
+            let active = CallSnapshot([owner])
+            let absent = CallSnapshot([])
+            let quit = CallSnapshot([], controls: [owner: .gone])
+            XCTAssertFalse(end.sample(quit, activity: .init(), at: 0))
+            XCTAssertNil(end.warning)
+            XCTAssertFalse(end.sample(active, activity: .init(), at: 0.5))
+            XCTAssertFalse(end.sample(absent, activity: .init(), at: 1))
+            XCTAssertNil(end.warning)
+            XCTAssertFalse(end.sample(quit, activity: .init(), at: 1.5))
+            XCTAssertEqual(end.warning?.kind, .call)
+            XCTAssertFalse(end.sample(.init([owner], controls: [owner: .live]), activity: .init(), at: 2))
+            XCTAssertFalse(end.sample(absent, activity: .init(), at: 2.5))
+            XCTAssertNil(end.warning)
+            XCTAssertFalse(end.sample(active, activity: .init(), at: 3))
+            XCTAssertNil(end.warning)
+            XCTAssertFalse(end.sample(absent, activity: .init(), at: 3.5))
+            XCTAssertFalse(end.sample(absent, activity: .init(), at: 4))
+            XCTAssertEqual(end.warning?.kind, .call)
+        }
     }
 
     func testShortInputWithoutJoinDoesNotBecomeAFullCallAfterAReadFailure() {
@@ -179,8 +226,39 @@ final class MeetingEndTests: XCTestCase {
         }
     }
 
+    func testAudioAfterAShortMicTestCannotEstablishACall() {
+        for owner in [zoom, chrome] {
+            var end = MeetingEnd(owner: owner, at: 0)
+            var activity = MeetingActivity()
+            for tick in 0...40 {
+                activity.frames += 8000
+                if tick == 5 {
+                    activity.received(
+                        [.init(source: .system, startMS: 2600, endMS: 3000, text: "Video")], replacing: [])
+                }
+                XCTAssertFalse(end.sample(.init(tick < 4 ? [owner] : []), activity: activity, at: Double(tick) / 2))
+                XCTAssertNil(end.warning)
+            }
+        }
+    }
+
+    func testPlaybackAndHoverPauseIndependently() {
+        var end = MeetingEnd(owner: teams, at: 0)
+        var activity = MeetingActivity()
+        for t in 0...37 {
+            if t == 18 || t == 23 { activity.playbackSamples += 1600 }
+            if t == 19 || t == 24 { end.pause(true, at: Double(t)) }
+            if t == 20 || t == 27 { end.pause(false, at: Double(t)) }
+            let stop = end.sample(.init(t < 16 ? [teams] : []), activity: activity, at: Double(t))
+            if (17..<37).contains(t) {
+                XCTAssertEqual(end.warning?.paused, (18..<21).contains(t) || (23..<27).contains(t))
+            }
+            XCTAssertEqual(stop, t == 37)
+        }
+    }
+
     func testPlaybackGuardsAndEvidenceWindows() {
-        for (app, delay) in [(zoom, 3.5), ("com.hnc.Discord", 2.0), (chrome, 5.5)] {
+        for app in [zoom, "com.hnc.Discord", chrome] {
             var end = MeetingEnd(owner: app, at: 0)
             var activity = MeetingActivity()
             // Sufficient playback from before the loss, no new playback during confirmation.
@@ -188,15 +266,23 @@ final class MeetingEndTests: XCTestCase {
             for tick in 0...52 {
                 let t = Double(tick) / 2
                 XCTAssertFalse(end.sample(.init(t < 20 ? [app] : []), activity: activity, at: t))
-                XCTAssertEqual(end.warning != nil, t >= 20 + delay)
+                XCTAssertEqual(end.warning != nil, t >= 20.5)
             }
-            activity.playbackSamples += 1600
-            XCTAssertFalse(end.sample(.init([]), activity: activity, at: 27))
-            XCTAssertNil(end.warning)
-            for second in 28...50 {
+            let id = end.warning?.id
+            for tick in 53...121 {
+                let t = Double(tick) / 2
                 activity.playbackSamples += 1600
-                XCTAssertFalse(end.sample(.init([]), activity: activity, at: Double(second)))
-                XCTAssertEqual(end.warning != nil, second == 50)
+                let stop = end.sample(.init([]), activity: activity, at: t)
+                if app == chrome {
+                    XCTAssertFalse(stop)
+                    XCTAssertEqual(end.warning?.kind, t < 30.5 ? .uncertain : nil)
+                } else {
+                    if t < 60 {
+                        XCTAssertEqual(end.warning?.id, id)
+                        XCTAssertEqual(end.warning?.paused, t < 50)
+                    }
+                    XCTAssertEqual(stop, t == 60)
+                }
             }
         }
     }
@@ -205,11 +291,14 @@ final class MeetingEndTests: XCTestCase {
 @MainActor
 final class MeetingEndWindowTests: XCTestCase {
     private var now = ProcessInfo.processInfo.systemUptime
-    private func controller(_ run: MeetingFixture) -> MeetingReminderController {
+    private func controller(
+        _ run: MeetingFixture, onEndPanel: @escaping (TimeInterval) -> Void = { _ in }
+    ) -> MeetingReminderController {
         MeetingReminderController(
             windows: run.windows, available: { true }, settings: { XCTFail() },
             clock: { [unowned self] in self.now },
-            present: { panel in
+            present: { [unowned self] panel in
+                if panel is MeetingEndPanel { onEndPanel(now) }
                 if let host = panel.contentView as? NSHostingView<AnyView> {
                     host.rootView = AnyView(host.rootView.environment(\.accessibilityEnabled, true))
                 }
@@ -231,6 +320,88 @@ final class MeetingEndWindowTests: XCTestCase {
         try run.press("meeting-reminder-start", in: panel)
     }
 
+    func testZoomRelease() throws { try checkEndPanel("Zoom", owner: zoom) }
+    func testRecentSpeech() throws { try checkEndPanel("recent-speech", owner: teams) }
+    func testRecentPlayback() throws { try checkEndPanel("recent-playback", owner: "com.tencent.tencentmeeting") }
+    func testConfirmedQuit() throws { try checkEndPanel("process-quit", owner: teams) }
+    func testDelayedFinal() throws { try checkEndPanel("delayed-final", owner: zoom) }
+
+    private func checkEndPanel(_ name: String, owner: String) throws {
+        // The injected clock advances at the active polling cadence. Zero is the first
+        // snapshot without input, not the user's click in a third-party application.
+        let run = try MeetingFixture(home: meetingHome(), openHub: false)
+        var presented: [TimeInterval] = []
+        let controller = controller(run) { presented.append($0) }
+        let active = CallSnapshot([owner])
+        advance(controller, active, seconds: 2)
+        try run.press("meeting-reminder-start", in: XCTUnwrap(controller.panel))
+        let session = try XCTUnwrap(run.windows.session)
+        let id = try XCTUnwrap(run.request)
+        let goodbye = MeetingTurn(source: .system, startMS: 19_200, endMS: 19_950, text: "Bye")
+        let silence = Data(count: 32_000)
+        for tick in 1...40 {
+            if name == "recent-playback", tick > 34 {
+                session.audio(Data(repeating: 4, count: silence.count), level: 0)
+            } else {
+                session.audio(silence, level: 0)
+            }
+            if name == "recent-speech", tick == 40 { session.receive(.init(id: id, turns: [goodbye])) }
+            now += 0.5
+            controller.observe(active, at: now)
+        }
+        let absent = CallSnapshot([], controls: name == "process-quit" ? [owner: .gone] : [:])
+        let firstMissing = now + 0.5
+        for tick in 0...70 {
+            now += 0.5
+            session.audio(silence, level: 0)
+            if name == "delayed-final", tick == 1 { session.receive(.init(id: id, turns: [goodbye])) }
+            controller.observe(absent, at: now)
+            if !presented.isEmpty { break }
+        }
+        let delay = try XCTUnwrap(presented.first, name) - firstMissing
+        print("END-LATENCY \(name) first-missing-to-present=\(delay)s simulated")
+        XCTAssertEqual(delay, name == "process-quit" ? 0 : 0.5, name)
+        let panel = try XCTUnwrap(controller.endPanel, name)
+        XCTAssertEqual(panel.warning.remaining(at: now), 10, name)
+        XCTAssertFalse(panel.warning.paused, name)
+        XCTAssertEqual(run.stops, 0)
+        try run.press("meeting-end-stop", in: panel)
+        XCTAssertEqual(run.stops, 1)
+        let tail = MeetingTurn(source: .system, startMS: 20_000, endMS: 20_400, text: "Saved during drain")
+        session.receive(.init(id: id, turns: [tail]))
+        run.end()
+        let stored = try MeetingFiles(home: run.home).load(MeetingNote.self).notes
+        XCTAssertEqual(stored.first?.turns.last?.text, "Saved during drain")
+    }
+
+    func testNewRemoteSpeechHoldsOnlyTheTimer() throws {
+        let run = try MeetingFixture(home: meetingHome(), openHub: false)
+        var presentations = 0
+        let controller = controller(run) { _ in presentations += 1 }
+        try startFromCard(run, controller)
+        let session = try XCTUnwrap(run.windows.session)
+        advance(controller, .init([zoom]), seconds: 16)
+        advance(controller, .init([]), seconds: 1)
+        let panel = try XCTUnwrap(controller.endPanel)
+        session.audio(Data(count: 32_000), level: 0)
+        run.hear("Still here", final: true, source: .system)
+        advance(controller, .init([]), seconds: 12)
+        session.audio(Data(count: 32_000), level: 0)
+        let reply = MeetingTurn(source: .system, startMS: 600, endMS: 950, text: "Me too")
+        session.receive(.init(id: try XCTUnwrap(run.request), turns: [reply]))
+        advance(controller, .init([]), seconds: 22)
+        XCTAssertTrue(panel.warning.paused)
+        XCTAssertEqual(run.stops, 0)
+        XCTAssertTrue(controller.endPanel === panel)
+        XCTAssertEqual(presentations, 1)
+        // Refreshing the timer replaced the offscreen root view. Expose its controls again.
+        let host = try XCTUnwrap(panel.host)
+        host.rootView = AnyView(host.rootView.environment(\.accessibilityEnabled, true))
+        try run.press("meeting-end-stop", in: panel)
+        XCTAssertEqual(run.stops, 1)
+        run.end()
+    }
+
     func testPermissionRetryBackgroundTimeoutDrainsTailAndReopens() throws {
         let run = try MeetingFixture(home: meetingHome())
         let controller = controller(run)
@@ -247,13 +418,17 @@ final class MeetingEndWindowTests: XCTestCase {
         run.windows.noteWindow?.performClose(nil)
         XCTAssertNotNil(run.windows.pill)
         advance(controller, .init([chrome, zoom]), seconds: 20)
-        advance(controller, .init([chrome]), seconds: 6)
+        advance(controller, .init([chrome]), seconds: 1)
         let panel = try XCTUnwrap(controller.endPanel)
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
         XCTAssertFalse(panel.canBecomeMain)
         XCTAssertEqual(run.stops, 0)
         let stale = try XCTUnwrap(panel.action)
-        advance(controller, .init([chrome]), seconds: 12)
+        advance(controller, .init([chrome]), seconds: 9)
+        XCTAssertEqual(run.stops, 0)
+        advance(controller, .init([chrome]), seconds: 1)
+        XCTAssertEqual(run.stops, 1)
+        advance(controller, .init([chrome]), seconds: 2)
         XCTAssertEqual(session.phase, .stopping)
         XCTAssertEqual(run.sent, ["start", "audio", "tail", "stop"])
         XCTAssertTrue(run.requests.isEmpty)

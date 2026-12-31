@@ -4,14 +4,16 @@ import OpenHootInterface
 
 /// Counters on the current recording only. No audio or transcript is kept by the detector.
 package struct MeetingActivity {
-    var packets = 0
+    var frames = 0
     var speech = 0
-    var remote = 0
+    private(set) var remoteEndMS: Double?
     var playbackSamples = 0
+    var audioMS: Double { Double(frames) / 16 }
+    var hasRemoteEvidence: Bool { remoteEndMS != nil || playbackSamples >= 3 * 16_000 }
 
     mutating func received(_ pcm: Data) {
         guard pcm.count >= 4 else { return }
-        packets += 1
+        frames += pcm.count / 4
         // The second Int16 of each 16 kHz stereo pair is system playback. Sample at
         // 1 kHz for a conservative activity hint. Never use loudness as proof of speech.
         pcm.withUnsafeBytes { bytes in
@@ -34,7 +36,7 @@ package struct MeetingActivity {
                 })
             else { continue }
             speech += 1
-            if turn.source != .microphone { remote += 1 }
+            if turn.source != .microphone { remoteEndMS = max(remoteEndMS ?? 0, turn.endMS) }
         }
     }
 }
@@ -47,6 +49,8 @@ package struct MeetingEnd {
         package let kind: Kind
         private var budget: TimeInterval
         private var resumed: TimeInterval?
+        private var userPaused = false
+        private var audioPaused = false
         package var paused: Bool { resumed == nil }
 
         init(_ kind: Kind, at now: TimeInterval) {
@@ -61,7 +65,17 @@ package struct MeetingEnd {
 
         mutating func pause(_ paused: Bool, at now: TimeInterval) {
             budget = remaining(at: now)
-            resumed = paused ? nil : now
+            userPaused = paused
+            resumed = userPaused || audioPaused ? nil : now
+        }
+
+        // Keep Stop now available. Give the user a full countdown once audio settles,
+        // without overriding a pause from hover or keyboard focus.
+        mutating func holdForAudio(_ active: Bool, at now: TimeInterval) {
+            guard kind == .call, active != audioPaused else { return }
+            audioPaused = active
+            budget = 10
+            resumed = userPaused || audioPaused ? nil : now
         }
     }
 
@@ -71,7 +85,7 @@ package struct MeetingEnd {
     private var candidate: (owner: String, since: TimeInterval)?
     private var joined: TimeInterval?
     private var established = false
-    private var lost: TimeInterval?
+    private var lost: (at: TimeInterval, activity: MeetingActivity)?
     private var quiet: TimeInterval?
     private var lastRemote: TimeInterval?
     private var lastPlayback: TimeInterval?
@@ -114,18 +128,28 @@ package struct MeetingEnd {
     package mutating func sample(_ snapshot: CallSnapshot?, activity: MeetingActivity, at now: TimeInterval) -> Bool {
         if let lastSample, now - lastSample > 3 { resetConfirmation() }
         lastSample = now
-        let capturing = activity.packets != previous.packets
+        let capturing = activity.frames != previous.frames
         let speaking = activity.speech != previous.speech
-        if activity.remote != previous.remote { lastRemote = now }
-        if activity.playbackSamples != previous.playbackSamples { lastPlayback = now }
+        // Recognition can finish well after hang-up. Compare the words' position on
+        // the shared 16 kHz capture clock with the first missing sample.
+        if let lost {
+            if let end = activity.remoteEndMS, end != previous.remoteEndMS, end > lost.activity.audioMS {
+                lastRemote = now
+            }
+            if activity.playbackSamples != previous.playbackSamples { lastPlayback = now }
+        }
         previous = activity
 
         guard let snapshot else {
             resetConfirmation()
             return false
         }
-        if let device, device != snapshot.device { resetConfirmation() }
+        let switched = device != nil && device != snapshot.device
         device = snapshot.device
+        if switched {
+            resetConfirmation()
+            if owner != nil { return false }
+        }
 
         if owner == nil { adopt(snapshot, at: now) }
         if let owner {
@@ -140,7 +164,7 @@ package struct MeetingEnd {
             quiet = since
             if now - since >= 600, warning == nil { warning = Warning(.silence, at: now) }
         }
-        guard let warning, warning.remaining(at: now) <= 0 else { return false }
+        guard let warning, !warning.paused, warning.remaining(at: now) <= 0 else { return false }
         keepRecording()
         return warning.kind != .uncertain
     }
@@ -164,13 +188,15 @@ package struct MeetingEnd {
 
     private mutating func checkCall(_ owner: String, _ snapshot: CallSnapshot, at now: TimeInterval) {
         let control = snapshot.controls[owner]
+        if control == .waiting && !established {
+            resetConfirmation()
+            return
+        }
         if snapshot.inputs.contains(owner) || control == .live {
             // Only observed presence can establish a call. Time spent missing, asleep or
             // waiting for a device must never turn a short input test into a long call.
-            if control == .waiting && !established {
-                joined = nil
-            } else if control != .waiting {
-                if joined == nil { joined = now }
+            if control != .waiting {
+                if joined == nil || (lost != nil && !established) { joined = now }
                 if control == .live || now - (joined ?? now) >= 15 {
                     established = true
                     handled = false
@@ -178,31 +204,28 @@ package struct MeetingEnd {
             }
             warning = nil
             lost = nil
+            lastRemote = nil
+            lastPlayback = nil
             return
         }
         guard !handled, joined != nil else { return }
-        let since = lost ?? now
-        lost = since
-        let browser = CallSnapshot.browsers.contains(owner)
-        let remoteEvidence = previous.remote > 0 || previous.playbackSamples >= 3 * 16_000
-        guard !browser || remoteEvidence else { return }
+        // One more active poll filters a transient input gap. A verified process exit
+        // already confirms departure, including when it follows the last input by a poll.
+        if lost == nil { lost = (now, previous) }
         let quit = control == .gone
-        // A short microphone test or an abandoned preview is not an established call.
-        guard established || quit || remoteEvidence else {
-            joined = nil
-            return
+        guard let lost, quit || now > lost.at else { return }
+        if warning == nil {
+            let browser = CallSnapshot.browsers.contains(owner)
+            // Later playback cannot turn a short microphone test into a call.
+            let tail = previous.remoteEndMS.map { $0 <= lost.activity.audioMS } ?? false
+            guard lost.activity.hasRemoteEvidence || tail || (!browser && (established || quit)) else {
+                if !browser { joined = nil }
+                return
+            }
+            warning = Warning(browser ? .uncertain : .call, at: now)
         }
-        let fast =
-            quit
-            || (remoteEvidence
-                && ["com.tinyspeck.slackmacgap", "com.hnc.Discord", "net.whatsapp.WhatsApp"].contains(owner))
-        let delay = fast ? 2.0 : (browser || !remoteEvidence ? 5.5 : 3.5)
         let recentWords = lastRemote.map { now - $0 < 30 } ?? false
-        let playback = now - since < 30 && (lastPlayback.map { now - $0 < 3 } ?? false)
-        guard !recentWords, !playback, now - since >= delay else {
-            warning = nil
-            return
-        }
-        if warning == nil { warning = Warning(browser ? .uncertain : .call, at: now) }
+        let playback = now - lost.at < 30 && (lastPlayback.map { now - $0 < 3 } ?? false)
+        warning?.holdForAudio(recentWords || playback, at: now)
     }
 }
