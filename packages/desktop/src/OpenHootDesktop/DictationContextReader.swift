@@ -4,8 +4,8 @@ import OpenHootInterface
 import ScreenCaptureKit
 import Vision
 
-/// Local screen context bound to one recording. The optional window trial uses only
-/// the original front window. The ordinary reader is confined to the editor column.
+/// A recording can read only its original front window. The Accessibility fallback
+/// stays within the column above the verified editor.
 package enum DictationContextReader {
     package enum Source: String, Sendable {
         case accessibility, ocr, windowOCR

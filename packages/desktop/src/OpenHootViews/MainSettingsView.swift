@@ -273,7 +273,7 @@ struct ProofreadingSetting: View {
         let description = L10n.text(
             "帮你纠正人名、产品名等专有名词，可能消耗 AI 订阅额度。",
             "Corrects names of people, products and other proper nouns. May use your AI subscription quota.")
-        SettingsControlRow(title, description: description) {
+        SettingsControlRow(title, description: description + OnboardingText.windowContextNote()) {
             Toggle(title, isOn: $enabled)
                 .labelsHidden().toggleStyle(MainSwitchStyle())
                 .accessibilityHint(accessibilityHint).accessibilityIdentifier("dictation.proofreading")

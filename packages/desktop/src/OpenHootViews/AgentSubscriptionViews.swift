@@ -415,23 +415,19 @@ struct SubscriptionSheet: View {
 
 /// Agent capabilities disclosed on Home and in Settings.
 enum OnboardingText {
-    static var proofreadingNote: String {
-        if AppPreferences.parallelProofreadingRequested() {
-            return L10n.text(
-                "已启用并行校对。Codex 可在录音时向 OpenAI 发送未脱敏正文、词条、转写和录音。取消后已发送的片段无法撤回，可能消耗订阅额度。",
-                "Parallel proofreading can send unredacted context, terms, transcripts and audio to OpenAI through Codex while you speak. Cancelling cannot recall sent clips. This can use credits."
-            )
-        }
-        if AppPreferences.supportsVisibleContext() {
-            return L10n.text(
-                "校对默认开启。连接 Codex 后，录音时可能向 OpenAI 发送输入框上方的未脱敏正文，随后发送转写和词条，按需发送录音。可能消耗订阅额度。",
-                "Proofreading is on by default. Codex may send unredacted text above the field to OpenAI while you speak, then transcripts, terms and audio as needed. This can use credits."
-            )
-        }
+    static func windowContextNote(in bundle: Bundle = .main) -> String {
+        guard AppPreferences.supportsVisibleContext(in: bundle) else { return "" }
         return L10n.text(
-            "校对默认开启，含无法回读的输入框。连接后，Codex 会将每段可校对的转写和词条发给 OpenAI，按需发送录音，可能消耗订阅额度。",
-            "Proofreading is on by default, even in fields without readback. Codex sends each eligible transcript and dictionary terms to OpenAI, plus audio when needed. This can use credits."
+            "录音时，整个前台窗口的可见文字（含侧栏和草稿）可能未经脱敏发送给 OpenAI。听写中用到的专名可自动加入词典。",
+            " While you speak, OpenAI may receive unredacted text from the entire front window, including sidebars and drafts. Names you dictate can be saved to your dictionary automatically."
         )
+    }
+
+    static var proofreadingNote: String {
+        L10n.text(
+            "校对默认开启，可能消耗订阅额度。粘贴后，Codex 可将草稿、原始转写和整段录音发送给 OpenAI。普通输入框还会发送全部已启用词条，含自动学习的词条。无法识别输入框时不发送词典。",
+            "Proofreading is on by default and can use credits. After paste, Codex can send OpenAI the draft, first transcript and full recording. Ordinary fields also send all enabled terms, including learned names. Unidentified fields omit the dictionary."
+        ) + windowContextNote()
     }
 
     static var subscriptionNote: String {

@@ -365,9 +365,6 @@ extension AppController {
                 {
                     inlineDictation = InlineDictation(origin: origin)
                 }
-                let parallel =
-                    eligible && microphoneInput && AppPreferences.mayExtractVisibleBody()
-                    && AppPreferences.parallelProofreadingRequested()
                 let localRiskOnly = eligible && privacy == .unknown && origin.pid != nil
                 let useAstra = eligible && !sensitive
                 if microphoneInput, speechModels.supportsSavedVocabulary {
@@ -377,14 +374,12 @@ extension AppController {
                     astraCaptureID = self.dictation.id
                     reviewDraftPID = origin.pid
                     astraReview.begin(
-                        id: self.dictation.id, deferPreparation: localRiskOnly, origin: origin,
-                        parallel: parallel)
+                        id: self.dictation.id, deferPreparation: localRiskOnly, origin: origin)
                 }
                 client.send(
                     .dictationStart(
                         id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio,
-                        astraReview: useAstra, localRiskOnly: localRiskOnly,
-                        earlyReview: useAstra && parallel)
+                        astraReview: useAstra, localRiskOnly: localRiskOnly)
                 )
                 if systemAudio {
                     let audio = SystemDictationAudio(

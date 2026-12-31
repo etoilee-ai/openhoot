@@ -1,5 +1,6 @@
 import Foundation
 import OpenHootContracts
+import OpenHootPresentation
 import Synchronization
 import Testing
 
@@ -19,6 +20,7 @@ struct ParallelReviewTests {
         var selected = [String]()
         var privateNames = [String]()
         var checks = [[String]]()
+        var transcripts = [[String]]()
         var calls = [String]()
         var pcm = [Data]()
         var evidence = [[String]]()
@@ -30,50 +32,135 @@ struct ParallelReviewTests {
         var waitLuna: (@MainActor () async -> Void)?
         let trace = ContextTrace()
 
-        func start(
-            parallel: Bool = true, deferred: Bool = false, context: TemporaryDictionary? = nil
-        ) -> Review {
-            let session: @MainActor @Sendable () -> Review.Session = { [self] in
-                .init(
-                    request: { [self] data, text, hints in
-                        calls.append(text)
-                        pcm.append(data)
-                        evidence.append(hints.dictionaryMatches)
-                        audioSpellings.append(hints.spellings)
-                        await waitAudio?()
-                        return makeResult(text)
-                    }, cancel: { self.stops += 1 })
-            }
+        func start(context: TemporaryDictionary? = nil) -> Review {
             let review = Review(
-                enabled: { self.enabled }, preparePrefix: session,
+                enabled: { self.enabled },
                 prepare: {
-                    var result = session()
-                    result.luna = Review.QuickCheck(
-                        request: { [self] _, _, body, spellings in
-                            checks.append(body)
-                            textSpellings.append(spellings)
-                            await waitLuna?()
-                            return quick.map {
-                                .init(review: $0, terms: selected, edits: suggestions, privateNames: privateNames)
-                            }
-                        }, cancel: {}, enabled: { self.enabled })
-                    return result
+                    .init(
+                        request: { [self] data, text, hints in
+                            calls.append(text)
+                            pcm.append(data)
+                            evidence.append(hints.dictionaryMatches)
+                            audioSpellings.append(hints.spellings)
+                            await waitAudio?()
+                            return makeResult(text)
+                        }, cancel: { self.stops += 1 },
+                        luna: .init(
+                            request: { [self] raw, draft, body, spellings in
+                                checks.append(body)
+                                transcripts.append([raw, draft])
+                                textSpellings.append(spellings)
+                                await waitLuna?()
+                                return quick.map {
+                                    .init(review: $0, terms: selected, edits: suggestions, privateNames: privateNames)
+                                }
+                            }, cancel: {}, enabled: { self.enabled }))
                 })
-            review.begin(id: "test", deferPreparation: deferred, parallel: parallel) {
-                context
-                    ?? TemporaryDictionary(
-                        enabled: { self.enabled }, trace: trace, verifyEditor: { self.current }, read: { nil })
-            }
+            review.begin(id: "test") { context }
             return review
         }
     }
 
-    private func finish(_ review: Review, raw: String, polished: String? = nil, high: Bool = true) async -> Result {
+    private func finish(_ review: Review, raw: String, high: Bool = true) async -> Result {
         review.seal(id: "test")
         review.stageDraft(raw, id: "test")
         return await review.finish(
-            id: "test", text: polished ?? raw,
+            id: "test", text: raw,
             risk: .init(score: high ? 0.99 : 0.01, suspects: []), transcript: high ? raw : nil)
+    }
+
+    @Test(arguments: [false, true])
+    func bothChecksStartTogetherAtFinishWithTheEntireRecording(_ hasContext: Bool) async throws {
+        let log = Recorder()
+        let body = ["IvyGrid release notes"]
+        let context =
+            hasContext
+            ? TemporaryDictionary(
+                enabled: { true }, extractDuringRecording: false,
+                read: { .init(lines: body, frontmost: { true }, isCurrent: { true }) })
+            : nil
+        let dictionary = ProofreadingDictionary()
+        try dictionary.save(.init(term: "BlueDesk", alias: "Blue Desk", enabled: true))
+        try dictionary.save(.init(term: "Disabled", enabled: false))
+        let learned = (1...21).map { "Orbit\($0)" } + ["IvyGrid", "Briteno"]
+        try dictionary.learn(learned)
+
+        // Neither reviewer may complete until the other has received its request.
+        let audio = AsyncStream<Void>.makeStream()
+        let luna = AsyncStream<Void>.makeStream()
+        log.waitAudio = {
+            audio.continuation.finish()
+            for await _ in luna.stream {}
+        }
+        log.waitLuna = {
+            luna.continuation.finish()
+            for await _ in audio.stream {}
+        }
+        let review = log.start(context: context)
+        let first = Data(repeating: 1, count: 20 * 32_000)
+        let last = Data(repeating: 2, count: 8 * 32_000)
+        let raw = "Um, begin with BlueDesk then open IvyGrid"
+        let draft = "Begin with BlueDesk, then open IvyGrid."
+        review.append(first, id: "test")
+        await context?.work?.value
+        review.append(last, id: "test")
+        review.seal(id: "test")
+        await context?.verification?.value
+        review.stageDraft(raw, id: "test")
+        #expect(log.checks.isEmpty && log.calls.isEmpty)
+
+        // Fail a sequential regression instead of leaving one stub blocked forever.
+        let deadline = Task {
+            try await Task.sleep(for: .milliseconds(500))
+            Issue.record("Both reviewers must start before either returns.")
+            audio.continuation.finish()
+            luna.continuation.finish()
+        }
+        defer { deadline.cancel() }
+        let result = await review.finish(
+            id: "test", text: draft, risk: .init(score: 0.01, suspects: []), transcript: nil, dictionary: dictionary)
+        #expect(result.failure == nil && !result.releasedByLuna)
+        #expect(log.checks == [hasContext ? body : []])
+        #expect(log.transcripts == [[raw, draft]])
+        #expect(log.textSpellings.map { $0.sorted() } == [(["BlueDesk"] + learned).sorted()])
+        #expect(log.calls == [draft] && log.pcm == [first + last])
+        #expect(log.audioSpellings == log.textSpellings)
+        #expect(log.evidence.map { $0.sorted() } == [["BlueDesk", "IvyGrid"]])
+    }
+
+    @Test(arguments: [true, false])
+    func repeatedNamesSurviveAnIndependentChangeInsideTheirAnchor(_ fromLuna: Bool) async throws {
+        let dictionary = ProofreadingDictionary()
+        try dictionary.learn((1...32).map { "Orbit\($0)" } + ["Brightmo"])
+        let draft = "bright mode，帮把 bright mode 加进团队。"
+        let suggestions = #"""
+            ["bright mode","Brightmo","bright mode，"],["bright mode","Brightmo","帮把 bright mode"]
+            """#
+        let response = fromLuna ? suggestions : ""
+        let decision = try AstraWordReviewExchange.corrections(
+            #"{"review":1,"edits":[\#(response)],"candidates":[]}"#, draft: draft,
+            context: [], spellings: dictionary.enabledSpellings)
+        let log = Recorder()
+        log.quick = decision.review
+        log.suggestions = decision.edits
+        let other = fromLuna ? "" : "," + suggestions
+        let audio = try AstraWordReviewExchange.parse(
+            #"{"edits":[["帮把","帮忙把"]\#(other)]}"#, transcript: draft)
+        log.makeResult = { _ in audio }
+        let review = log.start()
+        review.append(Data([1, 2]), id: "test")
+        review.seal(id: "test")
+        review.stageDraft(draft, id: "test")
+        let result = await review.finish(
+            id: "test", text: draft, risk: .init(score: 0.99, suspects: []), transcript: draft,
+            dictionary: dictionary)
+        #expect(log.audioSpellings == [dictionary.enabledSpellings] && log.audioSpellings == log.textSpellings)
+        #expect(log.audioSpellings.first?.last == "Brightmo")
+        var edits = try #require(DictationCorrections(original: draft, edits: result.edits))
+        #expect(edits.revised == "Brightmo，帮忙把 Brightmo 加进团队。")
+        #expect(edits.wordRanges(applied: true).count == 3)
+        edits.exclude(0)
+        #expect(edits.revised == "bright mode，帮忙把 Brightmo 加进团队。")
     }
 
     @Test func releaseReturnsBeforeSpeculationEvenWhenAudioIgnoresCancellation() async {
@@ -255,26 +342,6 @@ struct ParallelReviewTests {
         #expect(log.stops == 1)
     }
 
-    @Test(arguments: [Result.Failure.timeout, .model])
-    func verifiedLongPrefixSurvivesAnUnavailableTail(_ failure: Result.Failure) async {
-        let log = Recorder()
-        let review = log.start()
-        let prefix = "First Mist."
-        let part = Data(repeating: 1, count: 20 * 32_000)
-        log.makeResult = { text in
-            text == prefix ? .init(edits: [.init(original: "Mist", replacement: "Miss")]) : .init(failure: failure)
-        }
-        review.append(part, id: "test")
-        review.stagePrefix(.init(text: prefix, endSample: part.count / 2), id: "test", dictionary: nil)
-        await review.prefixes?.preparing?.value
-        _ = await review.prefixes?.latest?.value
-        log.suggestions = [.init(original: "Secon", replacement: "Second")]
-        review.append(Data([3, 4]), id: "test")
-        let result = await finish(review, raw: prefix + " Secon.")
-        #expect(log.calls == [prefix, "Secon."])
-        #expect(result.edits.map(\.replacement) == ["Miss", "Second"])
-    }
-
     @Test(arguments: [true, false])
     func aScreenFragmentCannotOverrideOrEstablishDictionaryEvidence(_ saved: Bool) async throws {
         let log = Recorder()
@@ -298,25 +365,41 @@ struct ParallelReviewTests {
         #expect(result.edits.map(\.replacement) == [saved ? "Ann" : "Anna"])
     }
 
-    @Test func removedSpellingCannotOverruleConflictingAudio() async throws {
+    @Test(arguments: ["release", "refer", "removed"])
+    func lunaKeepsALearnedCorrectionUnlessRemovedBeforeAnAudioConflict(_ route: String) async throws {
         let log = Recorder()
         let dictionary = ProofreadingDictionary()
-        try dictionary.save(.init(term: "BlueDeck", enabled: true))
+        try dictionary.learn(["Briteno"])
         let key = try #require(dictionary.entries.first?.id)
-        log.selected = ["BlueDeck"]
-        log.suggestions = [.init(original: "BluDesk", replacement: "BlueDeck")]
-        log.waitLuna = { try? dictionary.remove(key) }
-        log.makeResult = { _ in .init(edits: [.init(original: "BluDesk", replacement: "BlueDisc")]) }
+        let text = "把 Brightno 加进去。"
+        log.quick = route != "release"
+        log.selected = ["Briteno"]
+        log.suggestions = [.init(original: "Brightno", replacement: "Briteno")]
+        let started = AsyncStream<Void>.makeStream()
+        log.waitAudio = { started.continuation.finish() }
+        log.waitLuna = {
+            for await _ in started.stream {}
+            if route == "removed" { try? dictionary.remove(key) }
+        }
+        log.makeResult = { _ in
+            .init(edits: [
+                .init(original: "Brightno", replacement: "BrightNow"),
+                .init(original: "加进去", replacement: "写进去"),
+            ])
+        }
         let review = log.start()
-        let text = "Open BluDesk"
         review.append(Data([1, 2]), id: "test")
+        review.append(Data([3, 4]), id: "test")
         review.seal(id: "test")
         review.stageDraft(text, id: "test")
         let result = await review.finish(
             id: "test", text: text, risk: .init(score: 0.01, suspects: []), transcript: nil,
             dictionary: dictionary)
-        #expect(dictionary.entries.isEmpty)
-        #expect(result.edits.map(\.replacement) == ["BlueDisc"])
+        #expect(log.checks == [[]] && log.textSpellings == [["Briteno"]])
+        #expect(log.calls == [text] && log.pcm == [Data([1, 2, 3, 4])])
+        #expect(dictionary.entries.isEmpty == (route == "removed"))
+        let spelling = route == "removed" ? "BrightNow" : "Briteno"
+        #expect(result.edits.map(\.replacement) == (route == "release" ? [spelling] : [spelling, "写进去"]))
     }
 
     @Test(arguments: [true, false])
@@ -493,169 +576,5 @@ struct ParallelReviewTests {
         learning.keep("Open BlueDeck for IvyBridge and then close it.", in: dictionary)
         await learning.work?.value
         #expect(dictionary.entries.contains { $0.term == "IvyBridge" })
-    }
-
-    @Test(arguments: ["normal", "stale", "unmapped", "revoked", "wrongID", "failed", "serial", "noFocus", "polished"])
-    func prefixAndTailUseOnlyTheirOwnSamplesAndLiteralSpans(_ scenario: String) async {
-        let log = Recorder()
-        let first = Data(repeating: 1, count: 20 * 32_000)
-        let last = Data(repeating: 2, count: 8 * 32_000)
-        let prefix = "Um, Acna is the project for today."
-        let raw = (scenario == "stale" ? "Another project for today." : prefix) + " Next is Welda."
-        let draft: String =
-            switch scenario {
-            case "unmapped": "Acna and Welda."
-            case "polished": "Acme is the project for today. Next is Welda."
-            default: "Acna is the project for today! Next is Welda."
-            }
-        let review = log.start(parallel: scenario != "serial")
-        log.current = scenario != "noFocus"
-        log.makeResult = { text in
-            if text == prefix {
-                if scenario == "failed" { return .init(failure: .model) }
-                return .init(edits: [.init(original: "Acna", replacement: "Acme")])
-            }
-            return .init(edits: [.init(original: "Welda", replacement: "Vexa")])
-        }
-        review.append(first, id: "test")
-        let point = DictationTranscript.ReviewPrefix(text: prefix, endSample: first.count / 2)
-        review.stagePrefix(point, id: scenario == "wrongID" ? "other" : "test", dictionary: nil)
-        await review.prefixes?.preparing?.value
-        _ = await review.prefixes?.latest?.value
-        review.append(last, id: "test")
-        if scenario == "revoked" {
-            log.enabled = false
-            review.cancel()
-        }
-        let result = await finish(review, raw: raw, polished: draft)
-        if scenario == "revoked" {
-            #expect(log.pcm == [first] && result.failure != nil)
-        } else if scenario == "noFocus" {
-            #expect(log.pcm.isEmpty && result.failure != nil)
-        } else if scenario == "normal" || scenario == "polished" {
-            #expect(log.pcm == [first, last])
-            #expect(log.calls.last == "Next is Welda.")
-            #expect(log.trace.entry.tailMS == 8_000)
-            #expect(result.edits.map(\.replacement) == (scenario == "normal" ? ["Acme", "Vexa"] : ["Vexa"]))
-        } else {
-            #expect(log.pcm.last == first + last)
-            #expect(log.calls.last == draft)
-            #expect(result.edits.map(\.replacement) == ["Vexa"])
-            if ["wrongID", "serial"].contains(scenario) { #expect(log.calls.count == 1) }
-        }
-    }
-
-    @Test func cumulativeCheckpointsDoNotReplayEarlierAudioOrConfuseRepeatedTerms() async {
-        let log = Recorder()
-        let review = log.start()
-        let part = Data(repeating: 1, count: 20 * 32_000)
-        log.makeResult = { text in
-            .init(edits: [.init(original: "Mist", replacement: "Miss", anchor: text == "Mist again." ? text : nil)])
-        }
-        var raw = ""
-        for i in 1...2 {
-            raw += i == 1 ? "Mist once." : " Mist again."
-            review.append(part, id: "test")
-            review.stagePrefix(.init(text: raw, endSample: part.count / 2 * i), id: "test", dictionary: nil)
-            await review.prefixes?.preparing?.value
-            _ = await review.prefixes?.latest?.value
-        }
-        let tail = Data([3, 4])
-        review.append(tail, id: "test")
-        let result = await finish(review, raw: raw + " End.")
-        #expect(log.pcm == [part, part, tail])
-        #expect(log.calls == ["Mist once.", "Mist again.", "End."])
-        #expect(result.edits.map(\.anchor) == ["Mist again."])
-    }
-
-    @Test func locationsPreserveTheModelReplacementAndRejectAmbiguousOrChangedValues() {
-        let edit = Result.Edit(original: "dyna 三六零 Go", replacement: "Dyna360 GO")
-        let raw = "Try dyna 三六零 Go tomorrow."
-        let found = PrefixReview.locate(edit, raw: raw, draft: "Try Dyna 360 Go tomorrow.")
-        #expect(found == .init(original: "Dyna 360 Go", replacement: edit.replacement))
-        for draft in ["Try Dyna 361 Go", "Dyna 360 Go and DYNA360Go", "Dyna 36 Go", "Dyna 360\nGo", "Other 360 Go"] {
-            #expect(PrefixReview.locate(edit, raw: raw, draft: draft) == nil)
-        }
-        #expect(PrefixReview.locate(edit, raw: raw + raw, draft: raw) == nil)
-        let anchored = Result.Edit(original: edit.original, replacement: edit.replacement, anchor: raw)
-        #expect(PrefixReview.locate(anchored, raw: raw, draft: "Try Dyna 360 Go tomorrow.") == nil)
-    }
-
-    @Test func polishCannotMoveALiteralQuoteToAnotherFormattedOccurrence() {
-        for (original, variant) in [("Luna", "luna"), ("BlueDock", "Blue Dock"), ("360", "三六零")] {
-            let edit = Result.Edit(original: original, replacement: "Revised")
-            let raw = "First \(original), then \(variant)."
-            let shifted = "First Revised, then \(original)."
-            #expect(PrefixReview.locate(edit, raw: raw, draft: shifted) == nil)
-            #expect(PrefixReview.locate(edit, raw: shifted, draft: raw) == nil)
-            #expect(PrefixReview.locate(edit, raw: raw, draft: raw) == edit)
-        }
-    }
-
-    @Test func literalAnchorCanDisambiguateAQuoteAfterFormatting() {
-        let edit = Result.Edit(original: "Luna", replacement: "Luma", anchor: "First Luna")
-        let raw = "First Luna, then luna."
-        #expect(PrefixReview.locate(edit, raw: raw, draft: "First Luna, then Luna.") == edit)
-        #expect(PrefixReview.locate(edit, raw: raw, draft: "First Luma, then Luna.") == nil)
-        #expect(PrefixReview.locate(edit, raw: raw, draft: "First luna, then Luna.") == nil)
-    }
-
-    @Test func lostFocusNeverReplaysAnIntervalWhenTheEditorReturns() async {
-        let log = Recorder()
-        let review = log.start()
-        let part = Data(repeating: 0, count: 20 * 32_000)
-        for i in 1...2 {
-            log.current = i == 2
-            review.append(part, id: "test")
-            review.stagePrefix(
-                .init(text: i == 1 ? "First" : "First second", endSample: part.count / 2 * i),
-                id: "test", dictionary: nil)
-            await review.prefixes?.preparing?.value
-        }
-        let result = await finish(review, raw: "First second")
-        #expect(result.failure != nil && log.pcm.isEmpty)
-    }
-
-    @Test func dictionaryEvidenceBelongsOnlyToTheActualAudioBlock() async throws {
-        let log = Recorder()
-        let review = log.start()
-        let dictionary = ProofreadingDictionary()
-        for name in ["BlueDesk", "IvyGrid"] {
-            try dictionary.save(.init(term: name, enabled: true))
-        }
-        let first = Data(repeating: 1, count: 20 * 32_000)
-        review.append(first, id: "test")
-        let prefix = "Begin with BlueDesk."
-        review.stagePrefix(.init(text: prefix, endSample: first.count / 2), id: "test", dictionary: dictionary)
-        await review.prefixes?.preparing?.value
-        _ = await review.prefixes?.latest?.value
-        review.append(Data([3, 4]), id: "test")
-        review.seal(id: "test")
-        let raw = prefix + " Then IvyGrid."
-        review.stageDraft(raw, id: "test")
-        _ = await review.finish(
-            id: "test", text: raw, risk: .init(score: 0.9, suspects: []), transcript: raw, dictionary: dictionary)
-        #expect(log.evidence == [["BlueDesk"], ["IvyGrid"]])
-    }
-
-    @Test func mergedBlocksCannotRedirectAnEditToAnotherOccurrence() async {
-        let log = Recorder()
-        let review = log.start()
-        let first = "最前面的人叫小明。"
-        let second = first + "第二段带来了小明再去吃午饭吧。"
-        log.makeResult = { text in
-            .init(edits: text == first ? [.init(original: "小明", replacement: "小敏")] : [])
-        }
-        let part = Data(repeating: 1, count: 20 * 32_000)
-        for (i, words) in [first, second].enumerated() {
-            review.append(part, id: "test")
-            review.stagePrefix(.init(text: words, endSample: (i + 1) * part.count / 2), id: "test", dictionary: nil)
-            await review.prefixes?.preparing?.value
-            _ = await review.prefixes?.latest?.value
-        }
-        review.append(Data([3, 4]), id: "test")
-        let result = await finish(review, raw: second + "最后再说。", polished: "最前面的人叫小敏，接下来带来了小明再去吃午饭吧。最后再说。")
-        #expect(result.edits.isEmpty && log.trace.entry.prefixCount == 2)
-        #expect(log.calls.last == "最后再说。")
     }
 }
