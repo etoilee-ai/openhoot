@@ -41,9 +41,7 @@ let application = NSApplication.shared
 application.appearance = NSAppearance(named: .aqua)
 do {
     try DesktopLaunch.connectDevConsole()
-    DesktopLaunch.devConsole?.onDisconnect {
-        Task { @MainActor in NSApp.terminate(nil) }
-    }
+    DesktopLaunch.devConsole?.onDisconnect { AppController.requestQuit() }
 } catch {
     FileHandle.standardError.write(Data("Could not connect to the OpenHoot Dev terminal: \(error)\n".utf8))
     exit(1)

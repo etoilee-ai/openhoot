@@ -24,6 +24,27 @@ package enum AppPreferences {
     }
     package static let microphoneKey = "openhoot.microphoneUID"
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
+    package static let speakingDisplayKey = "openhoot.speakingDisplay"
+
+    package enum SpeakingDisplay: String, CaseIterable, Sendable {
+        case voice, bottom
+        case cursor = "inline"
+
+        /// Only the all-fields switch opted into drafts in unverified and password fields.
+        package init(choice: String?, liveText: Bool) {
+            // The old "cursor" preview never authorized typing into another app.
+            if let choice {
+                self = Self(rawValue: choice) ?? .voice
+            } else {
+                self = liveText ? .bottom : .voice
+            }
+        }
+    }
+
+    package static var inlineDictationEnabled: Bool {
+        UserDefaults.standard.string(forKey: speakingDisplayKey) == SpeakingDisplay.cursor.rawValue
+    }
+
     /// Preferences are independent of the current Codex connection.
     package static let astraDictationReviewKey = "openhoot.astraDictationReview"
     private static let proofreadingDefaultsAppliedKey = "openhoot.proofreadingDefaultsApplied"

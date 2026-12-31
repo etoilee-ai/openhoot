@@ -122,6 +122,7 @@ extension AppController {
         if !connected {
             meetings.summaries.cancelAll()
             meetings.session?.disconnected()
+            discardInlineDictation()
             dictationArchive.cancel()
             dictationRecordings.cancel()
             cancelAstraReview()

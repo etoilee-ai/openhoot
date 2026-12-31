@@ -29,7 +29,6 @@ struct MainSettingsView<Details: View>: View {
     @AppStorage(AppPreferences.dictationSystemAudioKey) private var dictationSystemAudio = false
     @AppStorage(AppPreferences.recordingRetentionKey) private var retention = RecordingRetention.week
     @AppStorage(AppPreferences.microphoneKey) private var microphoneUID = ""
-    @AppStorage(AppPreferences.capsuleLiveTextKey) private var capsuleLiveText = false
     @AppStorage(AppPreferences.astraDictationReviewKey) private var proofreading = true
 
     var body: some View {
@@ -57,16 +56,7 @@ struct MainSettingsView<Details: View>: View {
                         .labelsHidden().toggleStyle(MainSwitchStyle()).disabled(captureBusy)
                 }
                 SettingsDivider()
-                let liveTextTitle = L10n.text("显示实时文字", "Show live text")
-                let liveTextDescription = L10n.text(
-                    "即使光标在密码框中，胶囊也会显示实时文字。语音输入时如果录制系统音频，还可能显示其他应用中的语音。",
-                    "Drafts appear on screen even when the cursor is in a password field. "
-                        + "If you include system audio in dictation, drafts can also show speech from other apps.")
-                row(liveTextTitle, description: liveTextDescription) {
-                    Toggle(liveTextTitle, isOn: $capsuleLiveText)
-                        .labelsHidden().toggleStyle(MainSwitchStyle())
-                        .accessibilityHint(liveTextDescription)
-                }
+                SpeakingDisplaySetting()
                 SettingsDivider()
                 ProofreadingSetting(
                     enabled: Binding(get: { proofreading }, set: { AppPreferences.setProofreading($0) }),
