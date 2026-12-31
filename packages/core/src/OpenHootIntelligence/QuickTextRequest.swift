@@ -13,13 +13,11 @@ package struct QuickTextRequest: Sendable {
     /// Even a missing or cut selection cannot turn "translate this" into an action.
     static func intent(for finalSpeech: String) -> SpokenRequestIntent {
         let words = finalSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
-        if spokenParagraph(words) != nil || command(words) != nil || inline(words) != nil { return .textOnly }
-        // A complete edit directive can also require context or a subsequent operation.
-        // Only the detector may authorize such an action. Never replay the whole source.
-        if let first = words.firstIndex(where: separators.contains), command(String(words[..<first])) != nil {
-            return .editWithContext
-        }
-        return .general
+        if spokenParagraph(words) != nil || command(words) != nil { return .textOnly }
+        guard let inline = splitInstruction(words) else { return .general }
+        // A recognized edit can still need context. Only the detector may authorize a
+        // subsequent action, regardless of which end of the utterance held the command.
+        return inline.source == nil ? .editWithContext : .textOnly
     }
 
     package init?(_ frame: DetectionFrame) {
@@ -51,8 +49,8 @@ package struct QuickTextRequest: Sendable {
             source = body
             closing = true
         } else {
-            guard let (command, body) = Self.inline(words) else { return nil }
-            edit = command
+            guard let inline = Self.splitInstruction(words), let body = inline.source else { return nil }
+            edit = inline.edit
             source = body
             closing = false
         }
@@ -140,53 +138,64 @@ package struct QuickTextRequest: Sendable {
         return nil
     }
 
-    private static func inline(_ words: String) -> (Edit, String)? {
-        guard let (edit, body) = splitInstruction(words) else { return nil }
-        // An explicitly quoted imperative is source data. Outside quotes a continuation
-        // such as "and post it" asks for a separate operation.
-        if let quoted = body.wholeMatch(of: #/“([^”]+)”[.!?。！？]?/#) { return (edit, String(quoted.1)) }
-        if let quoted = body.wholeMatch(of: #/"([^"]+)"[.!?。！？]?/#) { return (edit, String(quoted.1)) }
-        return standalone(body) ? (edit, body) : nil
+    private struct InlineEdit {
+        let edit: Edit
+        let body: String
+        var openingSeparator: Character?
+
+        var source: String? {
+            if let quoted = body.wholeMatch(of: #/“([^”]+)”[.!?。！？]?/#) { return String(quoted.1) }
+            if let quoted = body.wholeMatch(of: #/"([^"]+)"[.!?。！？]?/#) { return String(quoted.1) }
+            guard standalone(body) else { return nil }
+            // A closing directive fixes the end of the source. Only speech following
+            // an opening command can append a separate delivery instruction.
+            if let openingSeparator {
+                if ",，".contains(openingSeparator), requestsDelivery(body[...]) { return nil }
+                for boundary in body.ranges(of: #/(?i)\band\s+|[,，]\s*/#) {
+                    if requestsDelivery(body[boundary.upperBound...], after: body[..<boundary.lowerBound]) {
+                        return nil
+                    }
+                }
+            }
+            return body
+        }
     }
 
-    private static let separators = "，,：:。"
-
-    private static func splitInstruction(_ words: String) -> (Edit, String)? {
+    private static func splitInstruction(_ words: String) -> InlineEdit? {
+        let separators = "，,：:。"
         if let first = words.firstIndex(where: separators.contains),
             let edit = command(String(words[..<first]))
         {
             let body = words[words.index(after: first)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            // A colon introduces source text. A comma can also introduce another command.
-            if ",，".contains(words[first]), requestsDelivery(body[...]) { return nil }
-            return (edit, body)
+            return InlineEdit(edit: edit, body: body, openingSeparator: words[first])
         }
         let phrase = words.replacing(#/[。.!！]$/#, with: "")
         if let last = phrase.lastIndex(where: separators.contains),
             let edit = command(String(phrase[phrase.index(after: last)...]))
         {
-            return (edit, String(phrase[..<last]).trimmingCharacters(in: .whitespacesAndNewlines))
+            return InlineEdit(edit: edit, body: phrase[..<last].trimmingCharacters(in: .whitespacesAndNewlines))
         }
         // Without a separator, require a quoted source or a short, self-contained first-person statement.
         if let match = phrase.wholeMatch(of: #/((?:请|麻烦)?(?:帮我|给我)?翻译?[成为].{2,5}?)(我.+)/#),
             let edit = command(String(match.1)), let body = inlineSource(String(match.2))
         {
-            return (edit, body)
+            return InlineEdit(edit: edit, body: body)
         }
         if let match = phrase.wholeMatch(of: #/(我.+?)(帮我翻译?[成为].{2,5})/#),
             let edit = command(String(match.2)), let body = inlineSource(String(match.1))
         {
-            return (edit, body)
+            return InlineEdit(edit: edit, body: body)
         }
         if let match = phrase.wholeMatch(
             of: #/(?:请|麻烦)?(?:帮我|给我)?把(.+?)(?:翻译?|译)[成为](.{2,5})/#),
             let edit = translation(match.2), let body = inlineSource(String(match.1))
         {
-            return (edit, body)
+            return InlineEdit(edit: edit, body: body)
         }
         if let match = phrase.wholeMatch(of: #/(?i)(?:please )?translate (.+?) (?:in)?to ([a-z]+)/#),
             let edit = translation(match.2), let body = inlineSource(String(match.1))
         {
-            return (edit, body)
+            return InlineEdit(edit: edit, body: body)
         }
         return nil
     }
@@ -196,8 +205,8 @@ package struct QuickTextRequest: Sendable {
         return text.starts(with: #/(?i)(?:I(?: |['’])|we |我(?:们)?(?:明天|今天|下周|会|要|想|已经))/#) ? text : nil
     }
 
-    /// Only a delivery verb whose object refers to the edit can authorize a follow-up.
-    /// A destination after a different object ("share data with partners") is source text.
+    /// A destination directly after the verb can imply the edited text ("post to Slack").
+    /// A different object ("share data with partners") belongs to the source.
     private static func requestsDelivery(_ clause: Substring, after source: Substring = "") -> Bool {
         if clause.starts(with: #/请?(?:发到|转发到|分享到|发布到|上传到)/#) { return true }
         guard
@@ -205,6 +214,7 @@ package struct QuickTextRequest: Sendable {
                 of: #/(?i)(?:please\s+)?(?:post|share|publish|forward|upload|submit)\s+/#)
         else { return false }
         let object = clause[verb.range.upperBound...]
+        if object.starts(with: #/(?i)(?:to|on|in|with|via)\s+\S/#) { return true }
         if object.starts(
             with:
                 #/(?i)(?:(?:the|this|that|my|our|a)\s+)?(?:translation|result|output|rewrite|translated|polished|edited|(?:\w+\s+)?version)\b/#
@@ -214,7 +224,7 @@ package struct QuickTextRequest: Sendable {
         let separate =
             source.isEmpty || source.hasSuffix("”") || source.hasSuffix("\"")
             || clause.starts(with: #/(?i)please\s+/#)
-        if separate { return object.starts(with: #/(?i)(?:it|this|that|them|the text|to|on|in|with|via)\b/#) }
+        if separate { return object.starts(with: #/(?i)(?:it|this|that|them|the text)\b/#) }
         guard let reference = object.prefixMatch(of: #/(?i)(?:it|this|that|the text)\b\s*/#) else { return false }
         let remainder = object[reference.range.upperBound...]
         // “Share it with partners” can describe the source. A named or definite recipient
@@ -231,9 +241,6 @@ package struct QuickTextRequest: Sendable {
     private static func standalone(_ text: String) -> Bool {
         let body = text.lowercased()
         guard !body.isEmpty, !body.starts(with: #/(?:and\b|并|再把|再将|接着|之后)/#),
-            !text.ranges(of: #/(?i)\band\s+|[,，]\s*/#).contains(where: {
-                requestsDelivery(text[$0.upperBound...], after: text[..<$0.lowerBound])
-            }),
             !body.starts(with: #/(?:这|那|它|我?刚才|上面|下面|选中|当前|屏幕|之前|前面|the |this\b|that\b|it\b|my |your |selected )/#),
             !body.contains(#/翻译|润色|取消|算了|不用了|停止|然后|顺便|并且|帮我|给我|发给|发送|发消息|提醒|创建|打开|搜索|查询|查一下|保存|删除|复制|粘贴|几个版本/#),
             !body.contains(

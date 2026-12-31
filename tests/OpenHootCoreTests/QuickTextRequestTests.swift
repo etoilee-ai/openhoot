@@ -117,6 +117,9 @@ final class QuickTextRequestTests: XCTestCase {
             "Translate to French: I will be late and post it to Slack.",
             "Translate to French: I will be late and share it with Alex.",
             "Translate to French: We are closed today and share it with the team.",
+            "Translate to French: Good morning and post to Slack.",
+            "Translate to French: Good morning and publish on LinkedIn.",
+            "Translate to French: Good morning and share with the team.",
         ] {
             XCTAssertEqual(QuickTextRequest.intent(for: words), .editWithContext, words)
             XCTAssertNil(QuickTextRequest(request(words)), words)
@@ -130,6 +133,20 @@ final class QuickTextRequestTests: XCTestCase {
             let edit = try XCTUnwrap(QuickTextRequest(request(words)))
             XCTAssertEqual(edit.source, "And post it to Slack.")
         }
+    }
+
+    func testClosingEditProtectsTheSourceEvenWhenItNamesADestination() {
+        for source in [
+            "We collect data and share it with our partners",
+            "Researchers write articles and share them with Alex",
+            "We write updates and post to Slack",
+        ] {
+            let words = source + ", translate into French."
+            XCTAssertEqual(QuickTextRequest.intent(for: words), .textOnly, words)
+            XCTAssertEqual(QuickTextRequest(request(words))?.source, source)
+        }
+        XCTAssertEqual(QuickTextRequest.intent(for: "The selected message, translate into French."), .editWithContext)
+        XCTAssertEqual(QuickTextRequest.intent(for: "Translate this page into English."), .general)
     }
 
     func testCoordinatedSourceVerbsDoNotAuthorizeActions() throws {
