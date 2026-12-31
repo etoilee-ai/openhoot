@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import OpenHootModelLibrary
 
 /// One recording owns at most one range. Never paste a second copy after an uncertain edit.
 @MainActor
@@ -62,7 +63,9 @@ package final class InlineDictation {
                 guard let old = initial.replacing(with: before), let next = initial.replacing(with: after),
                     matches(old)
                 else { return .rejected }
-                if !before.utf16.elementsEqual(after.utf16) { view.insertText(after, replacementRange: old.range) }
+                if let edit = old.edit(to: after) {
+                    view.insertText(edit.text, replacementRange: edit.selection)
+                }
                 return matches(next) ? .verified : .uncertain
             }
         }
@@ -71,6 +74,7 @@ package final class InlineDictation {
     private let destination: Task<Target?, Never>
     private var writer: Task<Void, Never>?
     private var pending: String?
+    private var transcript = LiveTranscript()
     private var written: String?
     private var interrupted = false
     private var stopped = false
@@ -113,10 +117,39 @@ package final class InlineDictation {
         destination = Task { await prepare() }
     }
 
-    /// Recognizers revise the whole phrase. Coalesce packets while an editor is busy.
+    /// The recognizer can revise earlier words. Track its boundary separately from the
+    /// growing draft and from the exact string that has reached the editor.
+    private struct LiveTranscript {
+        private var recognized = ""
+        private var draft = ""
+
+        mutating func append(_ packet: String) -> String? {
+            // An automatic period often disappears on the next packet. Wait for more
+            // speech or the final transcript before publishing trailing punctuation.
+            var words = packet[...]
+            while let last = words.last, last.isWhitespace || ".,!?;:。，！？；：、…".contains(last) {
+                words.removeLast()
+            }
+            let count = words.count
+            let previous = recognized.count
+            guard count >= previous else { return nil }
+            let current = String(words)
+            defer { recognized = current }
+            guard count > previous else { return nil }
+            // Bound the edit-distance calculation on the main actor. Large rewrites
+            // can wait for finish. A subsequent extension can still append immediately.
+            let boundary = StreamingTextAlignment.boundary(of: recognized, in: current, maximumRevision: 128)
+            guard boundary < current.endIndex else { return nil }
+            draft += current[boundary...]
+            return draft
+        }
+    }
+
+    /// Align every packet before coalescing writes. Only finish or discard can revise
+    /// text that has already reached the editor.
     package func preview(_ text: String) {
-        guard !stopped, !interrupted else { return }
-        pending = text
+        guard !stopped, !interrupted, let draft = transcript.append(text) else { return }
+        pending = draft
         guard writer == nil else { return }
         writer = Task {
             defer { writer = nil }
@@ -124,7 +157,8 @@ package final class InlineDictation {
             while let next = pending, !stopped {
                 pending = nil
                 let previous = written ?? ""
-                if previous.utf16.elementsEqual(next.utf16) { continue }
+                // A suffix that changes the last grapheme would require selecting it.
+                guard next.hasPrefix(previous) else { continue }
                 switch await target.update(previous, next) {
                 case .verified, .posted: written = next
                 case .deferred: continue

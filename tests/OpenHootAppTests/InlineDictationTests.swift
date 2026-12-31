@@ -13,7 +13,7 @@ final class InlineDictationTests: XCTestCase {
         return view
     }
 
-    func testRevisesOnlyOurDraftThenHandsFinalTextToProofreading() async throws {
+    func testDefersRevisionsUntilFinishThenHandsFinalTextToProofreading() async throws {
         let view = editor()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -23,7 +23,7 @@ final class InlineDictationTests: XCTestCase {
         session.preview("周四")
         try await waitForLayout(in: view) { view.string == "A周四|B" }
         session.preview("周五 🌱")
-        try await waitForLayout(in: view) { view.string == "A周五 🌱|B" }
+        try await waitForLayout(in: view) { view.string == "A周四 🌱|B" }
         session.stopUpdating()
         session.preview("late")
         let result = await session.finish("周五见", review: true, board: board)
@@ -46,6 +46,7 @@ final class InlineDictationTests: XCTestCase {
         let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
         let start = try XCTUnwrap(InlineField(start: CFRange(location: 1, length: 0), text: "", count: 3))
         var pastes: [String] = []
+        var selections: [NSRange] = []
         var delayed = false
 
         @MainActor func paste(_ before: String, _ after: String) async -> InlineDictation.Update {
@@ -56,7 +57,10 @@ final class InlineDictationTests: XCTestCase {
                 delayed = true
                 return .deferred
             }
-            view.setSelectedRange(edit.selection)
+            if edit.selection.length > 0 {
+                selections.append(edit.selection)
+                view.setSelectedRange(edit.selection)
+            }
             let result = await DictationPaste.replace(
                 edit.text, board: board,
                 verified: { view.selectedRange() == edit.selection && view.string == "A\(before)|B" },
@@ -81,12 +85,17 @@ final class InlineDictationTests: XCTestCase {
         try await waitForLayout(in: view) { delayed }
         session.preview("周五开会")
         try await waitForLayout(in: view) { view.string == "A周五开会|B" }
-        session.preview("周四开会")
-        try await waitForLayout(in: view) { view.string == "A周四开会|B" }
+        session.preview("周四开会，上午。")
+        try await waitForLayout(in: view) { view.string == "A周五开会，上午|B" }
+        session.preview("周四开会，上午十点。")
+        try await waitForLayout(in: view) { view.string == "A周五开会，上午十点|B" }
+        XCTAssertTrue(selections.isEmpty)
+        XCTAssertEqual(pastes, ["周五", "开会", "，上午", "十点"])
         let final = "周四见。\n通知大家。"
         let result = await session.finish(final, review: true, board: board)
         XCTAssertEqual(result?.0, .inserted(app: local.app))
         XCTAssertEqual(view.string, "A\(final)|B")
+        XCTAssertEqual(selections, [NSRange(location: 1, length: "周五开会，上午十点".utf16.count)])
         let review = try XCTUnwrap(result?.1)
         let polished = "周四见。\n请通知大家。"
         let applied = await review.replace(final, polished)
@@ -95,8 +104,59 @@ final class InlineDictationTests: XCTestCase {
         let undone = await review.replace(polished, final)
         XCTAssertEqual(undone, .changed)
         XCTAssertEqual(view.string, "A\(final)|B")
-        XCTAssertEqual(pastes, ["周五", "开会", "周四开会", final, polished, final])
+        XCTAssertEqual(pastes, ["周五", "开会", "，上午", "十点", final, polished, final])
         XCTAssertEqual(board.string(forType: .string), "keep me")
+    }
+
+    func testPartialPunctuationAndEarlierEditsNeverReselectOrDuplicateTheDraft() async throws {
+        let view = editor()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+        var appends: [String] = []
+        let session = InlineDictation {
+            .init(app: local.app, bundleID: nil, editor: local.editor) { before, after in
+                XCTAssertTrue(after.hasPrefix(before))
+                appends.append(String(after.dropFirst(before.count)))
+                return await local.update(before, after)
+            }
+        }
+        session.preview("今天。")
+        try await waitForLayout(in: view) { view.string == "A今天|B" }
+        session.preview("今天开会。")
+        try await waitForLayout(in: view) { view.string == "A今天开会|B" }
+        session.preview("今天")
+        session.preview("")
+        session.preview("今天再开会，下午。")
+        try await waitForLayout(in: view) { view.string == "A今天开会，下午|B" }
+        session.preview("今天开会，下午三点。")
+        try await waitForLayout(in: view) { view.string == "A今天开会，下午三点|B" }
+        let result = await session.finish("今天开会，下午三点。", review: true, board: board)
+        XCTAssertEqual(result?.0, .inserted(app: local.app))
+        XCTAssertEqual(appends, ["今天", "开会", "，下午", "三点", "。"])
+        XCTAssertEqual(view.string, "A今天开会，下午三点。|B")
+    }
+
+    func testEqualLengthCorrectionsAndRepeatedPacketsCanOnlyAppendTheNextWords() async throws {
+        let view = editor()
+        let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+        var writes: [String] = []
+        let session = InlineDictation {
+            .init(app: local.app, bundleID: nil, editor: local.editor) { before, after in
+                writes.append(after)
+                return await local.update(before, after)
+            }
+        }
+        session.preview("one two.")
+        try await waitForLayout(in: view) { view.string == "Aone two|B" }
+        for packet in ["one two!", "one one", "one", ""] {
+            session.preview(packet)
+        }
+        session.preview("one one more 👩🏽‍💻")
+        try await waitForLayout(in: view) { view.string == "Aone two more 👩🏽‍💻|B" }
+        XCTAssertEqual(writes, ["one two", "one two more 👩🏽‍💻"])
+        await session.discard()
+        XCTAssertEqual(view.string, "A|B")
     }
 
     func testUnconfirmedFinalPasteIsNeverRepeatedOrLeftOnTheClipboard() async throws {
@@ -133,8 +193,8 @@ final class InlineDictationTests: XCTestCase {
             try await waitForLayout(in: view) { view.string == "AFirst|B" }
             session.preview("First\n\nSecond")
             try await waitForLayout(in: view) { view.string == "AFirst\n\nSecond|B" }
-            session.preview("First\r\nNext")
-            try await waitForLayout(in: view) { view.string == "AFirst\r\nNext|B" }
+            session.preview("First\n\nSecond\n\nNext.")
+            try await waitForLayout(in: view) { view.string == "AFirst\n\nSecond\n\nNext|B" }
             XCTAssertEqual(board.changeCount, generation)
             if cancel {
                 await session.discard()
