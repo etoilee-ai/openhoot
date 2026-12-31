@@ -11,6 +11,15 @@ package final class MeetingReminderController {
     private let available: () -> Bool
     private let settings: () -> Void
     private let present: (NSPanel) -> Void
+    private let clock: () -> TimeInterval
+    private var invitations = true
+    private var autoEnd = true
+    private var end: MeetingEnd?
+    private(set) var endPanel: MeetingEndPanel?
+    package var trackingOwner: String? { end?.owner }
+    package var tracking: Bool { autoEnd && end != nil }
+    package var needsObservations: Bool { end == nil ? invitations : autoEnd }
+    package var onRecordingChange: (() -> Void)?
     private var state = MeetingReminder()
     private var timeout: Task<Void, Never>?
     private(set) var panel: MeetingReminderPanel?
@@ -20,24 +29,97 @@ package final class MeetingReminderController {
 
     package init(
         windows: MeetingWindows, available: @escaping () -> Bool, settings: @escaping () -> Void,
+        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         present: @escaping (NSPanel) -> Void = { $0.orderFrontRegardless() }
     ) {
+        self.clock = clock
         self.windows = windows
         self.available = available
         self.settings = settings
         self.present = present
         // Like sleep, a recording consumes all current calls, even if it ends before the next poll.
-        windows.onRecordingStart = { [weak self] in self?.sleep() }
+        windows.onRecordingStart = { [weak self] owner in
+            guard let self else { return }
+            state.sleep()
+            hide()
+            end = MeetingEnd(owner: owner, at: clock())
+            onRecordingChange?()
+        }
+        windows.onRecordingStop = { [weak self] in
+            guard let self else { return }
+            end = nil
+            hideEnd()
+            onRecordingChange?()
+        }
     }
 
     private var canOffer: Bool {
         windows.canStartNewMeeting && available()
     }
 
-    package func sample(_ owners: Set<String>, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    package func configure(invitations: Bool, autoEnd: Bool) {
+        if self.invitations && !invitations { disable() }
+        if self.autoEnd && !autoEnd {
+            end?.suspend()
+            hideEnd()
+        }
+        self.invitations = invitations
+        self.autoEnd = autoEnd
+    }
+
+    package func observe(_ snapshot: CallSnapshot?, at now: TimeInterval) {
+        if invitations {
+            if let snapshot {
+                sample(snapshot.eligible, at: now, preferred: snapshot.live)
+            } else {
+                state.unavailable()
+            }
+        }
+        guard tracking, let session = windows.session, session.phase == .recording else { return }
+        if end?.sample(snapshot, activity: session.activity, at: now) == true {
+            session.stop()
+            return
+        }
+        if let warning = end?.warning, let endPanel, endPanel.warning.id == warning.id {
+            if warning != endPanel.warning { endPanel.warning = warning }
+            return
+        }
+        hideEnd()
+        guard let warning = end?.warning else { return }
+        let panel = MeetingEndPanel(warning: warning, clock: clock)
+        panel.dictationBarFrame = windows.pill?.frame
+        endPanel = panel
+        panel.onPause = { [weak self, weak panel] paused in
+            guard let self, end?.warning?.id == warning.id else { return }
+            end?.pause(paused, at: clock())
+            if let current = end?.warning { panel?.warning = current }
+        }
+        panel.action = { [weak self, weak session] action in
+            guard let self, let session, session === windows.session, session.phase == .recording,
+                end?.warning?.id == warning.id
+            else { return }
+            switch action {
+            case .stop: session.stop()
+            case .keep:
+                end?.keepRecording()
+                hideEnd()
+            }
+        }
+        panel.install()
+        present(panel)
+    }
+
+    private func hideEnd() {
+        endPanel?.dismiss()
+        endPanel = nil
+    }
+
+    func sample(
+        _ owners: Set<String>, at now: TimeInterval = ProcessInfo.processInfo.systemUptime, preferred: Set<String> = []
+    ) {
         state.sample(
             owners, at: now, available: !owners.isEmpty && canOffer,
-            recording: windows.session?.hasLiveRecording == true)
+            recording: windows.session?.hasLiveRecording == true, preferred: preferred)
         guard state.offer?.id != panel?.offer.id else { return }
         hide()
         guard let offer = state.offer else { return }
@@ -68,6 +150,8 @@ package final class MeetingReminderController {
     }
 
     package func sleep() {
+        end?.suspend()
+        hideEnd()
         state.sleep()
         hide()
     }
@@ -87,7 +171,7 @@ package final class MeetingReminderController {
 
     private func pause(_ paused: Bool, id: UUID) {
         guard state.offer?.id == id else { return }
-        state.pause(paused, id: id, at: ProcessInfo.processInfo.systemUptime)
+        state.pause(paused, id: id, at: clock())
         guard let offer = state.offer else { return hide() }
         panel?.offer = offer
         scheduleTimeout()
@@ -96,7 +180,7 @@ package final class MeetingReminderController {
     private func scheduleTimeout() {
         timeout?.cancel()
         guard let offer = state.offer, !offer.paused else { return }
-        let remaining = offer.remaining(at: ProcessInfo.processInfo.systemUptime)
+        let remaining = offer.remaining(at: clock())
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
             guard !Task.isCancelled else { return }
@@ -106,7 +190,7 @@ package final class MeetingReminderController {
 
     private func perform(_ action: MeetingReminderCard.Action, id: UUID) {
         guard let offer = state.offer, offer.id == id else { return }
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = clock()
         guard offer.remaining(at: now) > 0, canOffer else {
             state.dismiss(id: id)
             return hide()
@@ -127,51 +211,33 @@ package final class MeetingReminderController {
         let disclosedAgent = panel?.agent
         hide()
         switch action {
-        case .start: windows.start(disclosing: disclosedAgent)
+        case .start: windows.start(disclosing: disclosedAgent, owner: offer.owner)
         case .settings: settings()
         default: break
         }
     }
 }
 
-final class MeetingReminderPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+final class MeetingReminderPanel: MeetingPromptPanel {
     var action: ((MeetingReminderCard.Action) -> Void)?
-    var onPause: ((Bool) -> Void)?
     var offer: MeetingReminder.Offer {
         didSet { host?.rootView = AnyView(card) }
     }
-    private var host: NSHostingView<AnyView>?
-    private var hovering = false
-    private var accessibleFocus = false
-    private var trackingMenu: NSMenu?
     private let icon: NSImage?
-    var dictationBarFrame: CGRect? {
-        didSet {
-            if host != nil, let screen { position(in: screen.visibleFrame) }
-        }
-    }
-
     let agent: ExecutorsSnapshot.ID?
 
     init(offer: MeetingReminder.Offer, agent: ExecutorsSnapshot.ID?) {
         self.offer = offer
         self.agent = agent
         icon = NSRunningApplication.runningApplications(withBundleIdentifier: offer.owner).first?.icon
-        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        isReleasedWhenClosed = false
-        isExcludedFromWindowsMenu = true
-        isRestorable = false
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        acceptsMouseMovedEvents = true
-        becomesKeyOnlyIfNeeded = true
-        hidesOnDeactivate = false
-        canHide = false
-        level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        super.init()
+    }
+
+    func install() { install(AnyView(card)) }
+
+    override func dismiss() {
+        action = nil
+        super.dismiss()
     }
 
     private var card: MeetingReminderCard {
@@ -180,86 +246,7 @@ final class MeetingReminderPanel: NSPanel {
             action: { [weak self] in self?.action?($0) },
             focusChanged: { [weak self] focused in
                 self?.accessibleFocus = focused
-                self?.updatePause()
             })
-    }
-
-    static func placement(in area: CGRect, avoiding bar: CGRect? = nil) -> CGRect {
-        let width = min(432, area.width)
-        let height: CGFloat = width < 336 ? 136 : 96
-        var frame = CGRect(
-            x: area.midX - width / 2, y: area.minY + DictationBarController.margin, width: width, height: height)
-        if let bar, frame.intersects(bar) { frame.origin.y = bar.maxY + 6 }
-        frame.origin.y = min(frame.minY, area.maxY - height)
-        return frame
-    }
-
-    func install() {
-        reposition()
-        let host = ReminderHost(rootView: AnyView(card))
-        host.sizingOptions = []
-        self.host = host
-        contentView = host
-        host.addTrackingArea(
-            NSTrackingArea(
-                rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                owner: self, userInfo: nil))
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(reposition(_:)),
-            name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(reposition(_:)),
-            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            alphaValue = 0
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
-                animator().alphaValue = 1
-            }
-        }
-    }
-
-    @objc private func reposition(_ notification: Notification? = nil) {
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        if let screen { position(in: screen.visibleFrame) }
-    }
-
-    private func position(in area: CGRect) {
-        setFrame(Self.placement(in: area, avoiding: dictationBarFrame), display: false)
-    }
-
-    func dismiss() {
-        action = nil
-        onPause = nil
-        trackingMenu?.cancelTracking()
-        NotificationCenter.default.removeObserver(self)
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
-        orderOut(nil)
-    }
-
-    override func becomeKey() {
-        super.becomeKey()
-        updatePause()
-    }
-
-    override func resignKey() {
-        super.resignKey()
-        updatePause()
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        updatePause()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovering = false
-        updatePause()
-    }
-
-    private func updatePause() {
-        let paused = hovering || isKeyWindow || accessibleFocus || trackingMenu != nil
-        if paused != offer.paused { onPause?(paused) }
     }
 
     override func cancelOperation(_ sender: Any?) { action?(.close) }
@@ -305,6 +292,118 @@ final class MeetingReminderPanel: NSPanel {
 
     @objc private func snooze() { action?(.snooze) }
     @objc private func settings() { action?(.settings) }
+}
+
+class MeetingPromptPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    var onPause: ((Bool) -> Void)?
+    private(set) var host: NSHostingView<AnyView>?
+    fileprivate var hovering = false
+    var accessibleFocus = false { didSet { updatePause() } }
+    fileprivate var trackingMenu: NSMenu?
+    private var paused = false
+    var dictationBarFrame: CGRect? {
+        didSet {
+            if host != nil, let screen { position(in: screen.visibleFrame) }
+        }
+    }
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isReleasedWhenClosed = false
+        isExcludedFromWindowsMenu = true
+        isRestorable = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        acceptsMouseMovedEvents = true
+        becomesKeyOnlyIfNeeded = true
+        hidesOnDeactivate = false
+        canHide = false
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    }
+
+    static func placement(in area: CGRect, avoiding bar: CGRect? = nil) -> CGRect {
+        let width = min(432, area.width)
+        let height: CGFloat = width < 336 ? 136 : 96
+        var frame = CGRect(
+            x: area.midX - width / 2, y: area.minY + DictationBarController.margin, width: width, height: height)
+        if let bar, frame.intersects(bar) { frame.origin.y = bar.maxY + 6 }
+        frame.origin.y = min(frame.minY, area.maxY - height)
+        return frame
+    }
+
+    func install(_ content: AnyView) {
+        reposition()
+        let host = ReminderHost(rootView: content)
+        host.sizingOptions = []
+        self.host = host
+        contentView = host
+        host.addTrackingArea(
+            NSTrackingArea(
+                rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self, userInfo: nil))
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(reposition(_:)),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(reposition(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            alphaValue = 0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                animator().alphaValue = 1
+            }
+        }
+    }
+
+    @objc private func reposition(_ notification: Notification? = nil) {
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        if let screen { position(in: screen.visibleFrame) }
+    }
+
+    private func position(in area: CGRect) {
+        setFrame(Self.placement(in: area, avoiding: dictationBarFrame), display: false)
+    }
+
+    func dismiss() {
+        onPause = nil
+        trackingMenu?.cancelTracking()
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        orderOut(nil)
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        updatePause()
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        updatePause()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        updatePause()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        updatePause()
+    }
+
+    fileprivate func updatePause() {
+        let paused = hovering || isKeyWindow || accessibleFocus || trackingMenu != nil
+        guard self.paused != paused else { return }
+        self.paused = paused
+        onPause?(paused)
+    }
+
 }
 
 private final class ReminderHost: NSHostingView<AnyView> {

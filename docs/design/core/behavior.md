@@ -101,7 +101,13 @@ The app can cancel a task or send a reply. Cancellation stops the agent process 
 
 ## Meetings
 
-The desktop saves each note locally after the last transcription update. Only a successful user stop can start automatic [title and summary generation](../../guides/usage.md#meetings). Interrupted sessions and quitting never start it. Starting another meeting cancels outstanding generation. The user can retry from a saved note.
+The desktop owns [call detection and end prompts](../../guides/usage.md#meetings). It groups Core Audio input clients by their host app. A shared WebKit service without a verified host stays anonymous. The app checks supported control identifiers with existing Accessibility permission and falls back to microphone activity if controls are unavailable. It does not monitor clicks or inspect web pages. The helper receives no call identifiers or detection metadata.
+
+For an established call, the desktop shows the end prompt on confirmed app exit or after two consecutive observations without microphone input or live call controls, normally half a second apart. An unreadable input list, sleep or a device change cancels a pending warning.
+
+The desktop uses the audio clock to distinguish late transcription from speech captured after the first missing input. New system speech pauses automatic stopping for 30 seconds. Mixed playback alone can pause it for up to 30 seconds from the first missing input. The full ten-second countdown starts again when the pause ends. **Stop now** stays available throughout. The desktop cannot identify individual browser calls or reliably distinguish a long mute from leaving. [Issue #51](https://github.com/etoilee-ai/openhoot/issues/51) tracks call-end handling.
+
+Both **Stop now** and a confirmed automatic stop use the existing [stop and drain protocol](../../contracts/app-helper.md#meetings). The desktop saves each note locally after the last transcription update. A blank recording leaves no note. Only a successful stop with a saved note and the same previously disclosed agent can start automatic [title and summary generation](../../guides/usage.md#meetings). Interrupted sessions and quitting never start it. Starting another meeting cancels outstanding generation. The user can retry from a saved note.
 
 The [private request](../../contracts/app-helper.md#meetings) uses the explicit **Agent tasks** selection. It runs one text-only inference with tools disabled, outside the task ledger. A missing sign-in, unsupported CLI, oversized note or invalid response leaves the note intact. Codex must confirm an isolated ephemeral thread. Claude Code must support restricted mode. The app never switches agents to recover.
 

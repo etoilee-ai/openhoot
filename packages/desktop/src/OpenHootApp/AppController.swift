@@ -368,6 +368,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             send: { [weak self] in self?.client.send($0) },
             resolvePort: { [weak self] in self?.resolvedCorePort })
         mainWindow.onboardingFlow.onListeningChanged = { [weak self] in self?.practiceListening($0) }
+        reminders.onRecordingChange = { [weak self] in self?.updateCallDetection() }
         appUpdates.start()
         installApplicationMenu()
         languageObserver = NotificationCenter.default.addObserver(
@@ -453,22 +454,29 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func updateCallDetection() {
-        let enabled = !sleeping && !mainWindow.showsOnboarding && AppPreferences.detectCalls()
+        reminders.configure(invitations: AppPreferences.detectCalls(), autoEnd: AppPreferences.autoEndMeetings())
+        let enabled = !sleeping && !mainWindow.showsOnboarding && reminders.needsObservations
+        if sleeping { reminders.sleep() }
         guard enabled != (callDetection != nil) else { return }
         guard enabled else {
             callDetection?.cancel()
             callDetection = nil
-            if sleeping { reminders.sleep() } else { reminders.disable() }
             return
         }
-        // Re-enumerate on a utility executor so device changes and coreaudiod restarts
-        // need no persistent per-process listeners. Discard in-flight results after disabling.
+        // Re-enumerating avoids retaining device listeners across coreaudiod restarts.
         callDetection = Task(priority: .utility) { [weak self, detector = CallDetector()] in
             while !Task.isCancelled, self != nil {
-                let owners = await detector.activeApplications()
+                let recording = self?.meetings.session?.noteID
+                let owner = self?.reminders.trackingOwner
+                let snapshot = await detector.snapshot(tracking: owner)
                 guard !Task.isCancelled else { return }
-                self?.reminders.sample(owners)
-                do { try await Task.sleep(for: .milliseconds(1500), tolerance: .milliseconds(250)) } catch { return }
+                if recording == self?.meetings.session?.noteID {
+                    self?.reminders.observe(snapshot, at: ProcessInfo.processInfo.systemUptime)
+                }
+                let active = self?.reminders.tracking == true || snapshot?.inputs.isEmpty == false
+                do {
+                    try await Task.sleep(for: .milliseconds(active ? 500 : 1500), tolerance: .milliseconds(75))
+                } catch { return }
             }
         }
     }

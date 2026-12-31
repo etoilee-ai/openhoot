@@ -16,6 +16,10 @@ The `meeting-detected-*@2x.png` previews show the reminder in English and Chines
 
 The button’s tooltip and accessibility hint should ask for consent and repeat any agent and cloud notice. Test the button, Return and Space. Switching agents after the reminder appears must never send text to the new agent automatically. Actual Core Audio attribution, app icons, focus and full-screen placement need a separate manual check.
 
+Compare the English and Chinese `meeting-settings-*@2x.png` and `meeting-end-*@2x.png` previews. Check that **Stopping in** and **Keeps recording** distinguish the timeout actions. The manual silence warning starts at 30 seconds. Verify the two switches separately.
+
+`MeetingEndTests` advances synthetic microphone, playback, transcript and control observations. `MeetingEndWindowTests` uses the actual reminder, Note and end buttons with simulated input. Check that a blocked start keeps its source through retry, closing the Note keeps detection active, and an expired warning drains the tail once before saving. For a separate authorized live check, try leaving Zoom while keeping the app open, quitting Teams, muting, switching devices, reconnecting and ending a browser call. Check that the prompt leaves the calling app focused.
+
 ## Optional real Codex check
 
 This check can spend account credits. Run it separately only if you want to send one invented kite meeting to a signed-in Codex CLI. Use the absolute path to your installed CLI. The example uses the native binary bundled with ChatGPT. For Codex.app, replace `ChatGPT.app` with `Codex.app` if it has the same layout.

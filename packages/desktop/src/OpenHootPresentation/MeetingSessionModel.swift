@@ -142,6 +142,8 @@ package final class MeetingSessionModel {
     @ObservationIgnored package var validateSavedCopy: () -> Bool = { false }
     @ObservationIgnored package var removeCheckpoint: (() throws -> Void)?
     @ObservationIgnored private let save: (MeetingNote) throws -> Void
+    @ObservationIgnored package private(set) var activity = MeetingActivity()
+    @ObservationIgnored package var onRecordingStop: (() -> Void)?
     @ObservationIgnored package var onRecordingStart: (() -> Void)?
     @ObservationIgnored package var onFinish: (() -> Void)?
     @ObservationIgnored private var autosave: Task<Void, Never>?
@@ -198,7 +200,9 @@ package final class MeetingSessionModel {
             input.openMeetingAudio(self)
         }
         if !update.ended || !update.turns.isEmpty {
-            while note.turns.last?.isFinal == false { note.turns.removeLast() }
+            let drafts = note.turns.lastIndex(where: \.isFinal).map { $0 + 1 } ?? 0
+            activity.received(update.turns, replacing: note.turns[drafts...])
+            note.turns.removeSubrange(drafts...)
             note.turns.append(contentsOf: update.turns)
             if update.turns.contains(where: \.isFinal) { scheduleSave() }
         }
@@ -220,6 +224,7 @@ package final class MeetingSessionModel {
         // Stop or a capture failure may drain the first packet before audioReady.
         // Count it for the final save and interruption flag without changing phase.
         if !started && !data.isEmpty { started = true }
+        activity.received(data)
         self.level = level
         input.sendMeeting(.meetingAudio(id: request, pcm: data))
     }
@@ -235,6 +240,7 @@ package final class MeetingSessionModel {
         checkpointTime()
         stoppedRecording = phase == .recording
         phase = .stopping
+        if stoppedRecording { onRecordingStop?() }
         // A synchronous tail callback must still be tagged and accepted before meeting.stop.
         if audioOpen {
             input.closeMeetingAudio(deliverTail: true)
@@ -261,6 +267,7 @@ package final class MeetingSessionModel {
         if audioOpen { input.closeMeetingAudio(deliverTail: false) }
         audioOpen = false
         failure = failure ?? problem
+        if phase == .recording { onRecordingStop?() }
         phase = !started && failure != nil ? .blocked : .ended
         if failure == nil { note.turns.removeAll { !$0.isFinal } }
         note.interrupted = failure != nil && started
