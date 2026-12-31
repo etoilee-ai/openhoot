@@ -55,11 +55,13 @@ import XCTest
         element(.button, title, in: node)
     }
 
-    private func element(_ role: NSAccessibility.Role, _ title: String, in node: AnyObject) -> AnyObject? {
-        if node.accessibilityRole?() == role,
-            node.accessibilityLabel?() == title || node.accessibilityTitle?() == title
-        {
-            return node
+    private func element(_ role: NSAccessibility.Role, _ title: String? = nil, in node: AnyObject) -> AnyObject? {
+        if node.accessibilityRole?() == role {
+            guard let title else { return node }
+            let value: String? = role == .staticText ? node.accessibilityValue?() : nil
+            if node.accessibilityLabel?() == title || node.accessibilityTitle?() == title || value == title {
+                return node
+            }
         }
         for child in node.accessibilityChildren?() ?? [] {
             if let match = element(role, title, in: child as AnyObject) { return match }
@@ -68,15 +70,21 @@ import XCTest
     }
 
     func testHomeKeepsSpeechModelRecoveryInTheSetupCard() async throws {
-        try await checkSpeechRecovery(deferred: false)
+        try await checkSpeechRecovery(size: CGSize(width: 1040, height: 720), deferred: false)
     }
 
     func testCompactHomeWithOptionalSubscription() async throws {
-        guard ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil else { return }
-        try await checkSpeechRecovery(deferred: true)
+        try await checkSpeechRecovery(size: MainWindowPlacement.minimum, deferred: true)
     }
 
-    private func checkSpeechRecovery(deferred: Bool) async throws {
+    func testHomeSetupPreviews() async throws {
+        guard ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil else { return }
+        try await checkSpeechRecovery(size: CGSize(width: 1040, height: 720), deferred: true)
+        try await checkSpeechRecovery(size: CGSize(width: 960, height: 640), deferred: true)
+        try await checkSpeechRecovery(size: MainWindowPlacement.minimum, deferred: true, words: 0)
+    }
+
+    private func checkSpeechRecovery(size: CGSize, deferred: Bool, words: Int = 12571) async throws {
         let suite = "home-recovery-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let home = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
@@ -88,10 +96,19 @@ import XCTest
         }
         defaults.set(AppPreferences.language().rawValue, forKey: AppPreferences.languageKey)
         defaults.set(true, forKey: AppPreferences.homeSetupDismissedKey)
+        defaults.set(words, forKey: AppPreferences.openHootInputWordsKey)
+        if words > 0 { defaults.set(3740, forKey: AppPreferences.openHootInputSecondsKey) }
         let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache"), systemLanguages: ["en"])
         let models = TranscriptionModels(library: library, session: session)
         let notice = try XCTUnwrap(models.captureNotice(forDictation: true))
         let overlay = connectedOverlay()
+        if words > 0 {
+            overlay.apply(
+                .task(
+                    TaskSnapshot(
+                        id: "sample", seq: 1, origin: .user, kind: .note, title: "Sample task",
+                        dispatchText: "Example", status: .done, startedAt: 1000, revision: 1)))
+        }
         if deferred {
             overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .missing)])))
         }
@@ -105,7 +122,6 @@ import XCTest
         overlay.click()
         XCTAssertTrue(openedHome)
         let meetings = MeetingFixture(home: home, openHub: false)
-        let size = deferred ? MainWindowPlacement.minimum : CGSize(width: 1040, height: 720)
         let state = MainWindowState(defaults: defaults)
         let (window, host) = try pageHost(
             size: size, defaults: defaults, state: state,
@@ -113,12 +129,28 @@ import XCTest
             dictionary: DictionaryModel(dictionary: ProofreadingDictionary()))
         defer { window.contentView = nil }
         let heading = NSAccessibility.Role(rawValue: "AXHeading")
-        try await waitForLayout(in: host) { element(heading, setupAction.label, in: host) != nil }
+        let title =
+            words > 0
+            ? L10n.text("语音输入 \(words) 字", "\(words) words dictated")
+            : L10n.text("随时可以开始", "Ready when you are")
+        let summary = HomeSummary.text(
+            openHootTasks: 1, savedMinutes: OpenHootInputTally(defaults: defaults).savedMinutes)
+        // The checklist scrolls with the shortcuts. The wave stays above the scroll area.
+        func scrollHeight() -> CGFloat {
+            element(.scrollArea, in: host)?.accessibilityFrame?().height ?? 0
+        }
+        try await waitForLayout(in: host) {
+            element(heading, title, in: host) != nil && scrollHeight() > size.height / 2
+        }
+        let titleFrame = try XCTUnwrap(element(heading, title, in: host)?.accessibilityFrame?())
+        let summaryFrame = element(.staticText, summary, in: host)?.accessibilityFrame?()
+        if words > 0 { XCTAssertNotNil(summaryFrame) }
         XCTAssertNil(button(notice.action.text, in: host))
         XCTAssertNil(button(setupAction.label, in: host))
         let previews = ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil
+        let name = deferred ? "home-\(Int(size.width))" + (words == 0 ? "-empty" : "") : "home-model"
         if previews {
-            try renderPreview(deferred ? "home-subscription-connect" : "home-model-missing", in: host)
+            try renderPreview("\(name)-missing", in: host)
         }
         if deferred {
             overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .ready)])))
@@ -131,14 +163,16 @@ import XCTest
         models.refresh()
         XCTAssertNil(models.captureNotice(forDictation: true))
         try await waitForLayout(in: host) {
-            element(heading, L10n.text("随时可以开始", "Ready when you are"), in: host) != nil && overlay.localProblem == nil
+            scrollHeight() > 0 && scrollHeight() < size.height / 2 && overlay.localProblem == nil
         }
+        XCTAssertEqual(element(heading, title, in: host)?.accessibilityFrame?(), titleFrame)
+        XCTAssertEqual(element(.staticText, summary, in: host)?.accessibilityFrame?(), summaryFrame)
         XCTAssertNil(overlay.problemAction)
         XCTAssertNil(overlay.toast)
         XCTAssertNil(button(notice.action.text, in: host))
         XCTAssertNil(button(setupAction.label, in: host))
         if previews {
-            try renderPreview(deferred ? "home-subscription-connected" : "home-model-restored", in: host)
+            try renderPreview("\(name)-restored", in: host)
         }
 
         let settings = AppText("打开系统设置", "Open System Settings")

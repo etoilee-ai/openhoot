@@ -5,19 +5,32 @@ import SwiftUI
 /// Home keeps a deferred subscription available until Voice Assistant is connected.
 struct HomeSetupCard: View {
     let setup: HomeSetup
-    let tight: Bool
+    let stageHeight: CGFloat
     /// How a voice task starts, for the line once everything is set up.
     let gesture: String
     let act: (HomeSetup.Action) -> Void
     let dismiss: () -> Void
 
+    /// Keep room above and below the steps, including the one-time completion button.
+    private var rowHeight: CGFloat {
+        let rows = setup.items.count + (setup.complete ? 1 : 0)
+        return min(76, (stageHeight - 2 * MainTheme.rowInset) / CGFloat(rows))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(setup.items.enumerated()), id: \.offset) { index, item in
-                row(item, primary: index == setup.items.firstIndex { $0.action != nil })
+            Grid(alignment: .leading, horizontalSpacing: MainTheme.rowInset, verticalSpacing: 0) {
+                ForEach(Array(setup.items.enumerated()), id: \.offset) { index, item in
+                    if index > 0 {
+                        Rectangle().fill(MainTheme.line).frame(height: 1)
+                            .gridCellUnsizedAxes(.horizontal).accessibilityHidden(true)
+                    }
+                    row(item, primary: index == setup.items.firstIndex { $0.action != nil })
+                }
             }
             if setup.complete { completion }
         }
+        .frame(minHeight: stageHeight)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("完成设置", "Finish setting up"))
     }
@@ -31,32 +44,28 @@ struct HomeSetupCard: View {
                 .buttonStyle(MainButtonStyle(primary: true, large: true))
                 .accessibilityIdentifier("home.setup.dismiss")
         }
-        .padding(.top, tight ? MainTheme.controlGap : 20)
+        .frame(minHeight: rowHeight)
     }
 
     /// Only the first item that can be acted on has the filled button.
     private func row(_ item: HomeSetup.Item, primary: Bool) -> some View {
-        HStack(spacing: MainTheme.rowInset) {
-            SetupNode(mark: item.mark)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.title).font(.system(size: 16, weight: .semibold)).frame(minHeight: 22)
-                Text(item.status).font(.system(size: 14)).lineSpacing(3)
-                    .foregroundStyle(item.mark == .problem ? MainTheme.danger : MainTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        GridRow {
+            SetupNode(mark: item.mark).frame(minHeight: rowHeight)
+            Text(item.title).font(.system(size: 16, weight: .semibold)).fixedSize()
+            Text(item.status).font(.system(size: 14)).lineSpacing(3)
+                .foregroundStyle(item.mark == .problem ? MainTheme.danger : MainTheme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, MainTheme.rowInset)
+                .padding(.vertical, 6)
             if let action = item.action, let title = item.actionTitle {
                 Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: primary, large: true))
                     .fixedSize()
+                    .gridColumnAlignment(.trailing)
                     .accessibilityLabel("\(item.title) · \(title)")
                     .accessibilityIdentifier(action.identifier)
             }
         }
-        .padding(.vertical, tight ? 6 : MainTheme.rowInset).frame(minHeight: tight ? 56 : 80)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
-        }
-        .accessibilityElement(children: .contain)
     }
 }
 

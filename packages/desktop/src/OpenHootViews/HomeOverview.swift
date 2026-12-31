@@ -6,8 +6,7 @@ import SwiftUI
 
 struct HomeOverview: View {
     let hotkey: HotkeyMonitor
-    let tally: OpenHootInputTally
-    let openHootTasks: Int
+    let stageHeight: CGFloat
 
     /// The speech model, the permissions and the optional AI subscription; nil until the permissions were
     /// read once, so nothing shows as missing for a moment at launch.
@@ -34,13 +33,9 @@ struct HomeOverview: View {
         VStack(alignment: .leading, spacing: 0) {
             if let setup = shownSetup {
                 HomeSetupCard(
-                    setup: setup, tight: tight, gesture: hotkey.openHootTaskGesture.text, act: act,
-                    dismiss: state.dismissSetupCompletion
+                    setup: setup, stageHeight: stageHeight, gesture: hotkey.openHootTaskGesture.text,
+                    act: act, dismiss: state.dismissSetupCompletion
                 )
-                // Everywhere else the large title shows the numbers.
-                HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
-                    .padding(.top, tight ? 10 : MainTheme.pageBottom)
-                    .padding(.bottom, tight ? 10 : MainTheme.sectionGap)
             }
             HStack(alignment: .top, spacing: tight ? MainTheme.controlGap : MainTheme.rowInset) {
                 HomeShortcutCard(
@@ -59,25 +54,8 @@ struct HomeOverview: View {
     }
 }
 
-/// Dictated words and estimated time saved on this Mac.
-struct HomeStats: View {
-    let words: Int
-    let openHootTasks: Int
-    let savedMinutes: Int
-
-    var body: some View {
-        HStack(alignment: .top, spacing: MainTheme.rowInset) {
-            cell(L10n.text("语音输入", "Dictation"), [(words.formatted(), L10n.text("字", "words"))])
-            cell(
-                ShortcutPurpose.openHootTask.title,
-                [("\(openHootTasks)", L10n.text("次", openHootTasks == 1 ? "request" : "requests"))])
-            cell(L10n.text("节省时间", "Time saved"), Self.saved(savedMinutes), info: Self.savedNote)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(L10n.text("使用统计", "Usage"))
-    }
-
+/// Time saved is presented the same way on Home and Insights.
+enum HomeStats {
     static var savedNote: String {
         L10n.text(
             "按打字每分钟 \(Int(OpenHootInputTally.typingPerMinute)) 字估算，已减去说话的时间",
@@ -90,35 +68,6 @@ struct HomeStats: View {
         guard minutes >= 60 else { return [("\(minutes)", L10n.text("分钟", "min"))] }
         let hours = [("\(minutes / 60)", L10n.text("小时", "h"))]
         return minutes % 60 == 0 ? hours : hours + [("\(minutes % 60)", L10n.text("分", "min"))]
-    }
-
-    private func cell(_ title: String, _ parts: [(String, String)], info: String? = nil)
-        -> some View
-    {
-        VStack(spacing: 4) {
-            HStack(spacing: 4) {
-                Text(title)
-                if let info {
-                    Image(systemName: "info.circle").font(.system(size: 11.5)).help(info)
-                        .accessibilityLabel(info)
-                }
-            }
-            .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                ForEach(parts.indices, id: \.self) { index in
-                    Text(parts[index].0).font(.system(size: 26, weight: .semibold)).tracking(-0.6)
-                        .foregroundStyle(MainTheme.text).monospacedDigit()
-                    if !parts[index].1.isEmpty {
-                        Text(parts[index].1).font(.system(size: 13))
-                            .foregroundStyle(MainTheme.muted)
-                            .padding(.trailing, index < parts.count - 1 ? 4 : 0)
-                    }
-                }
-            }
-            .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -267,10 +216,7 @@ struct SetupHintTag: View {
             Text(L10n.text("未完成设置", "Setup unfinished"))
         }
         .font(.system(size: 13, weight: .medium)).foregroundStyle(MainTheme.running)
-        .help(
-            L10n.text(
-                "在上面的「完成设置」里接着设置", "Finish it in Finish setting up above")
-        )
+        .help(L10n.text("请在上方继续设置", "Continue with the setup steps above"))
         .accessibilityElement(children: .combine)
     }
 }

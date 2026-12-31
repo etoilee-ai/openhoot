@@ -29,21 +29,21 @@ The app verifies and activates speech before starting optional polish. A failed 
 
 ## Home
 
-[Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists three steps. Only the first two count toward the number remaining.
+The [setup checklist](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) replaces the particle wave between the headline and the shortcut cards. The word count and single line of usage statistics stay at the top. The checklist has three steps.
 
 1. **Speech model** offers only **Download** for a missing model. OpenHoot uses the recommendation for the confirmed dictation language. The same row shows progress during installation, **Use** for a cached model or **Retry** after a failed download. If the saved selection is unavailable or settings cannot be read, **View settings** opens **Dictation** for repair.
 2. **Permissions** offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available.
 3. **AI subscription (optional)** offers **Connect**, **Sign in** or **Retry**. Only first-launch onboarding offers **Set up later**. Closing the sign-in dialog on Home leaves the connection action on the third row.
 
-When only the subscription needs attention, Home says **Ready to dictate**. Dictation works without a subscription. The Voice Assistant shortcut checks the selected task model and both agent roles. Optional polish and usage sharing never count as missing.
+When only the subscription needs attention, the Dictation card still shows how to dictate. Dictation works without a subscription. The Voice Assistant shortcut checks the selected task model and both agent roles. Optional polish and usage sharing never count as missing.
 
 ![Home shows the Dictation shortcut and a Connect button on the AI subscription row.](../../images/home-without-subscription.png)
 
-The checklist replaces the idle stage when a setup item needs attention. Home waits for the first permission reading. Routine speech model verification and subscription checks alone do not open the checklist. An active capture always keeps its stage.
+Home waits for the first permission reading. Routine speech model verification and subscription checks alone do not open the checklist. An active capture always keeps its stage.
 
 If a shortcut needs a speech model, **Finish setting up** on the island opens the Home checklist. Home keeps model actions in the checklist and leaves the title clear. Once the model for that shortcut is available, the island drops the reminder, even if the window is closed or the reminder is still queued.
 
-Once all three steps are complete, **Got it** dismisses **All set**. OpenHoot remembers the dismissal across window closures and app restarts. A missing model, a failed check, a disconnected subscription or a revoked permission still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
+Once all three steps are complete, **Got it** dismisses the checklist and restores the wave. OpenHoot remembers the dismissal across window closures and app restarts. A missing model, a failed check, a disconnected subscription or a revoked permission still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
 
 Signing back in from Home preserves separate agents for intent detection and execution. Choosing a subscription explicitly sets both roles.
 

@@ -15,7 +15,7 @@ On the two permission screens, each click or shortcut requests one permission. T
 
 Shortcut practice is optional. Choose **Change shortcut** to try another key or combination. If access is missing, use the shortcut to request it. After granting all permissions for a step, press the shortcut again to practice. Voice Assistant shows scripted examples. Practice shows your microphone level without taking screenshots, inserting text, saving your words or running a task.
 
-Use **Back** to revisit a step. Quitting before you finish saves your place. After setup, **Home → Finish setting up** shows missing models and permissions. If you chose **Set up later**, you can connect your subscription on the **Voice Assistant** row on **Home**.
+Use **Back** to revisit a step. Quitting before you finish saves your place. After setup, the checklist on **Home** shows missing models and permissions. If you chose **Set up later**, select **Connect** on the **AI subscription (optional)** row.
 
 To try real dictation, wait for the speech model to finish installing. Click inside a new TextEdit document, tap right ⌥ Option, say “Bring the notes at three,” then tap again. Check the inserted text.
 

@@ -780,7 +780,7 @@ final class OnboardingViewTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = MainWindowState(defaults: defaults)
         let hotkey = HotkeyMonitor(defaults: defaults)
-        let tally = OpenHootInputTally(defaults: defaults)
+        let stageHeight: CGFloat = 184
         var requests: [HomeSetup.Action] = []
         let missing = HomeSetup(
             model: .missing, taskModelReady: false,
@@ -792,10 +792,10 @@ final class OnboardingViewTests: XCTestCase {
         }
         func home(_ setup: HomeSetup?) -> some View {
             HomeOverview(
-                hotkey: hotkey, tally: tally, openHootTasks: 0, setup: setup, state: state,
-                act: { requests.append($0) }
+                hotkey: hotkey, stageHeight: stageHeight, setup: setup, state: state,
+                act: { requests.append($0) }, tight: true
             )
-            .padding(24).frame(width: 730, height: 600, alignment: .top)
+            .padding(24).frame(width: 730).fixedSize(horizontal: false, vertical: true)
             .background(MainTheme.panel).environment(\.colorScheme, .light)
             .environment(\.accessibilityEnabled, true)
         }
@@ -806,6 +806,7 @@ final class OnboardingViewTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil }
         try await waitForLayout(in: host) { state.setupCompletionPending }
+        let setupHeight = host.fittingSize.height
         XCTAssertNil(accessibilityNode("home.setup.dismiss", in: host))
         try renderPreview("setup-home", in: host)
         XCTAssertNil(accessibilityNode("home.setup.chooseModel", in: host))
@@ -822,6 +823,7 @@ final class OnboardingViewTests: XCTestCase {
             snapshot: .init(preferred: .codex, executors: [.init(id: .codex, state: .missing)]), intent: .codex)
         host.rootView = home(deferred)
         try await waitForLayout(in: host) { accessibilityNode("home.setup.models", in: host) == nil }
+        XCTAssertEqual(host.fittingSize.height, setupHeight)
         XCTAssertFalse(deferred.inputUnset)
         XCTAssertNil(accessibilityNode("home.setup.skipSubscription", in: host))
         XCTAssertNil(accessibilityNode("home.setup.dismiss", in: host))
@@ -835,9 +837,11 @@ final class OnboardingViewTests: XCTestCase {
         }
         host.rootView = home(granted(.ready))
         try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) != nil }
+        XCTAssertEqual(host.fittingSize.height, setupHeight)
         let dismiss = try XCTUnwrap(accessibilityNode("home.setup.dismiss", in: host))
         XCTAssertEqual(dismiss.accessibilityPerformPress?(), true)
         try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) == nil }
+        XCTAssertEqual(setupHeight - host.fittingSize.height, stageHeight, accuracy: 1)
         XCTAssertTrue(defaults.bool(forKey: AppPreferences.homeSetupDismissedKey))
 
         // Reopen with the same window state while permissions and installed files are checked.
