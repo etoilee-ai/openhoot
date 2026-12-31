@@ -216,12 +216,10 @@ package struct MeetingEnd {
         guard let lost, quit || now > lost.at else { return }
         if warning == nil {
             let browser = CallSnapshot.browsers.contains(owner)
-            // Later playback cannot turn a short microphone test into a call.
+            // Keep the first loss pending for a delayed transcript or verified exit.
+            // Only audio captured by that first missing sample can confirm a short call.
             let tail = previous.remoteEndMS.map { $0 <= lost.activity.audioMS } ?? false
-            guard lost.activity.hasRemoteEvidence || tail || (!browser && (established || quit)) else {
-                if !browser { joined = nil }
-                return
-            }
+            guard lost.activity.hasRemoteEvidence || tail || (!browser && (established || quit)) else { return }
             warning = Warning(browser ? .uncertain : .call, at: now)
         }
         let recentWords = lastRemote.map { now - $0 < 30 } ?? false

@@ -226,12 +226,23 @@ final class MeetingEndTests: XCTestCase {
         }
     }
 
+    func testShortCallReconnectionStartsANewPresenceInterval() {
+        var end = MeetingEnd(owner: teams, at: 0)
+        for second in 0...90 {
+            // Neither ten-second input interval establishes a call, even across a long absence.
+            let present = second < 10 || (40..<50).contains(second)
+            XCTAssertFalse(end.sample(.init(present ? [teams] : []), activity: .init(), at: Double(second)))
+            XCTAssertNil(end.warning)
+        }
+    }
+
     func testAudioAfterAShortMicTestCannotEstablishACall() {
         for owner in [zoom, chrome] {
             var end = MeetingEnd(owner: owner, at: 0)
             var activity = MeetingActivity()
             for tick in 0...40 {
                 activity.frames += 8000
+                if tick >= 8 { activity.playbackSamples += 8000 }
                 if tick == 5 {
                     activity.received(
                         [.init(source: .system, startMS: 2600, endMS: 3000, text: "Video")], replacing: [])
@@ -400,6 +411,29 @@ final class MeetingEndWindowTests: XCTestCase {
         try run.press("meeting-end-stop", in: panel)
         XCTAssertEqual(run.stops, 1)
         run.end()
+    }
+
+    func testShortCallWaitsForDelayedSpeechOrConfirmedExit() throws {
+        for quit in [false, true] {
+            let run = try MeetingFixture(home: meetingHome(), openHub: false)
+            let controller = controller(run)
+            try startFromCard(run, controller)
+            let session = try XCTUnwrap(run.windows.session)
+            session.audio(Data(repeating: 4, count: 64_000), level: 0)  // One second of playback.
+            advance(controller, .init([zoom]), seconds: 4)
+            advance(controller, .init([]), seconds: 2)
+            XCTAssertNil(controller.endPanel)
+
+            if !quit { run.hear("Goodbye", final: true, source: .system) }
+            now += 0.5
+            controller.observe(.init([], controls: quit ? [zoom: .gone] : [:]), at: now)
+            let warning = controller.endPanel?.warning
+            XCTAssertEqual(warning?.kind, .call, quit ? "Delayed exit" : "Delayed transcript")
+            XCTAssertEqual(warning?.remaining(at: now), 10)
+            XCTAssertEqual(run.stops, 0)
+            session.stop()
+            run.end()
+        }
     }
 
     func testPermissionRetryBackgroundTimeoutDrainsTailAndReopens() throws {
