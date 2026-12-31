@@ -302,7 +302,8 @@ final class DictionaryViewTests: XCTestCase {
         defer { XCTAssertTrue(meetings.sent.isEmpty) }
         let main = MainWindowView(
             model: overlay, state: state, details: CaptureDetailStore(port: 0, resolvePort: { nil }),
-            inputDevices: AudioInputDevices(), hotkey: HotkeyMonitor(defaults: defaults),
+            inputDevices: AudioInputDevices(snapshot: .init(devices: [], defaultID: nil)),
+            hotkey: HotkeyMonitor(defaults: defaults),
             recordActions: RecordActions(), meetings: meetings.windows,
             speechModels: TranscriptionModels(
                 library: SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache"))),

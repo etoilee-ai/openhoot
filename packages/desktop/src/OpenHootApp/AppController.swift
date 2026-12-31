@@ -120,9 +120,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         coreProcess == nil ? corePort : coreProcess?.listeningPort
     }
 
-    var connectionProblem: AppText?
-    var captureProblem: AppText?
-    var captureProblemAction: ActivityOverlayModel.IslandAction?
     var failedAttempts = 0
     /// Identifies the current start request, so a late permission answer or timeout of an older one is ignored.
     var captureGeneration = 0

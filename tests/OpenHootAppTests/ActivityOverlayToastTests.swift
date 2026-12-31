@@ -1,3 +1,4 @@
+import Observation
 import Testing
 
 @testable import OpenHootClient
@@ -10,6 +11,53 @@ import Testing
 
 @Suite @MainActor
 struct ActivityOverlayToastTests {
+    @MainActor @Observable
+    fileprivate final class SpeechStatus {
+        var problem: AppText? = AppText("缺少语音模型", "Speech model missing")
+    }
+
+    @Test func speechRecoveryWithdrawsTheQueuedNoticeAndKeepsUnrelatedNews() async throws {
+        let overlay = model()
+        let status = SpeechStatus()
+        let news = AppText("已复制", "Copied")
+        overlay.inform(news)
+        overlay.reportHomeSetup(problem: { [weak status] in status?.problem }, showHome: {})
+        #expect(overlay.localProblem == status.problem?.text)
+        #expect(overlay.homeProblemAction == nil)
+        #expect(overlay.queue.count == 1)
+        status.problem = nil
+        try await eventually("speech recovery") { overlay.localProblem == nil }
+        #expect(overlay.queue.isEmpty)
+        #expect(overlay.toast == .info(news, action: nil))
+        overlay.showNext()
+        #expect(overlay.toast == nil)
+    }
+
+    @Test func speechRecoveryRespectsConnectionErrorsAndNewerCaptureProblems() async throws {
+        let overlay = model()
+        let status = SpeechStatus()
+        let connection = AppText("连接中", "Connecting")
+        overlay.reportHomeSetup(problem: { [weak status] in status?.problem }, showHome: {})
+        overlay.connectionProblem = connection
+        #expect(overlay.localProblem == connection.text && overlay.problemAction == nil)
+        overlay.connectionProblem = nil
+        #expect(overlay.localProblem == status.problem?.text && overlay.problemAction != nil)
+        overlay.connectionProblem = connection
+        status.problem = nil
+        try await eventually("model restored during reconnect") { overlay.captureProblem == nil }
+        #expect(overlay.localProblem == connection.text)
+        overlay.connectionProblem = nil
+        #expect(overlay.localProblem == nil && overlay.problemAction == nil)
+
+        status.problem = AppText("请重新选择模型", "Choose another model")
+        overlay.reportHomeSetup(problem: { [weak status] in status?.problem }, showHome: {})
+        status.problem = nil
+        let microphone = AppText("未检测到声音", "Silent microphone")
+        overlay.report(problem: microphone, action: .init(label: AppText("设置", "Settings")) {})
+        await Task.yield()
+        #expect(overlay.localProblem == microphone.text && overlay.homeProblemAction != nil)
+    }
+
     private func model() -> ActivityOverlayModel {
         ActivityOverlayModel(
             geometry: NotchGeometry(

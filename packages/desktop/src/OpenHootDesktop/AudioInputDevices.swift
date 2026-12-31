@@ -184,8 +184,13 @@ package final class AudioInputDevices {
     package private(set) var snapshot: AudioInputSnapshot
     @ObservationIgnored private var observation: AudioInputObservation?
 
-    package init() {
-        snapshot = AudioInputHardware.snapshot()
+    /// A fixed device list without a live Core Audio subscription.
+    init(snapshot: AudioInputSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    package convenience init() {
+        self.init(snapshot: AudioInputHardware.snapshot())
         observation = AudioInputObservation { [weak self] in
             Task { @MainActor in self?.refresh() }
         }

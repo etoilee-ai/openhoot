@@ -335,12 +335,43 @@ extension ActivityOverlayModel {
         listeningChanged()
     }
 
+    /// A download, a repaired selection or a verification can unblock the original shortcut
+    /// even while the window is closed. Only the latest attempt may update the island.
+    package func reportHomeSetup(
+        problem: @escaping @MainActor () -> AppText?, showHome: @escaping @MainActor () -> Void
+    ) {
+        let id = UUID()
+        let text = withObservationTracking {
+            problem()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.captureProblem?.action?.homeSetupID == id else { return }
+                self.reportHomeSetup(problem: problem, showHome: showHome)
+            }
+        }
+        report(
+            problem: text,
+            action: IslandAction(label: AppText("完成设置", "Finish setting up"), homeSetupID: id, run: showHome))
+    }
+
     /// Sets or clears the app-side problem. A new one drops the island for a moment so it is not missed.
     package func report(problem: AppText?, action: IslandAction? = nil) {
-        problemAction = problem == nil ? nil : action
-        guard problem != localProblemText else { return }
+        captureProblem = problem.map { ($0, action) }
+        refreshProblem()
+    }
+
+    func refreshProblem() {
+        let wasSetup = problemAction?.homeSetupID != nil
+        let problem = connectionProblem ?? captureProblem?.message
+        problemAction = connectionProblem == nil ? captureProblem?.action : nil
+        let isSetup = problemAction?.homeSetupID != nil
+        guard problem != localProblemText || wasSetup != isSetup else { return }
         localProblemText = problem
-        if let problem { enqueue(.notice(problem)) }
+        if wasSetup {
+            queue.removeAll { if case .homeSetup = $0 { return true } else { return false } }
+            if case .homeSetup = toast { showNext() }
+        }
+        if let problem { enqueue(isSetup ? .homeSetup : .notice(problem)) }
     }
 
     package func show(hint: AppText?) {

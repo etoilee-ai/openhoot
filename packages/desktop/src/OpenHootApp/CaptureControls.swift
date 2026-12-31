@@ -48,8 +48,7 @@ extension AppController {
     func toggleCapture(origin: CaptureOrigin? = nil) {
         guard !mainWindow.showsOnboarding, meetings.session?.isLive != true else { return }
         if capturing && dictating { return finishDictation() }
-        clearCaptureProblem()
-        refreshProblem()
+        model.report(problem: nil)
         switch model.captureControl {
         case .stopping: return
         case .stopAttached:
@@ -70,31 +69,28 @@ extension AppController {
         if model.connected {
             startCapture(origin: origin)
         } else {
-            connectionProblem =
-                connectionProblem ?? AppText("还没连上核心，正在重试", "Connecting to the core. Retrying.")
-            refreshProblem()
+            model.connectionProblem =
+                model.connectionProblem ?? AppText("还没连上核心，正在重试", "Connecting to the core. Retrying.")
         }
     }
 
     /// Check before the start sound, capsule, or any audio reservation. Keep synthetic input offline.
     func needsMicrophoneSettings() -> Bool {
         guard microphone.isPhysicalMicrophone, SystemPermissions.microphoneStatus == .denied else { return false }
-        clearCaptureProblem()
-        refreshProblem()
+        model.report(problem: nil)
         mainWindow.openMicrophoneSettings()
         return true
     }
 
-    /// An unavailable model keeps the microphone off. The island opens transcription settings for recovery.
+    /// The island opens the same checklist that Home shows while speech is unavailable.
     func lacksSpeechModel(forDictation: Bool = false) -> Bool {
-        guard let notice = speechModels.captureNotice(forDictation: forDictation) else { return false }
-        captureProblem = notice.message
-        captureProblemAction = ActivityOverlayModel.IslandAction(label: notice.action) {
-            [weak self] in
-            self?.endLaunch(ready: false)
-            self?.mainWindow.showSettings(.transcription)
-        }
-        refreshProblem()
+        guard speechModels.captureNotice(forDictation: forDictation) != nil else { return false }
+        model.reportHomeSetup(
+            problem: { [weak speechModels] in speechModels?.captureNotice(forDictation: forDictation)?.message },
+            showHome: { [weak self] in
+                self?.endLaunch(ready: false)
+                self?.mainWindow.showHome()
+            })
         return true
     }
 
@@ -444,11 +440,11 @@ extension AppController {
 
     private func captureAudioFailed(_ problem: AudioSourceError, generation: Int) {
         guard generation == captureGeneration else { return }
-        captureProblemAction = SettingsPage.microphoneRecoveryAction(for: problem.reason) { [weak self] page in
+        let action = SettingsPage.microphoneRecoveryAction(for: problem.reason) { [weak self] page in
             self?.endLaunch(ready: false)
             self?.mainWindow.showSettings(page)
         }
-        abandonCapture(tellCore: true, problem: problem.message)
+        abandonCapture(tellCore: true, problem: problem.message, action: action)
     }
 
     private func forward(_ frame: SampledAudioFrame, generation: Int) {
@@ -572,7 +568,9 @@ extension AppController {
         client.send(.dictationStop(id: id, vocabulary: current ? context : [], savedVocabulary: current ? saved : []))
     }
 
-    private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
+    private func abandonCapture(
+        tellCore: Bool, problem: AppText?, action: ActivityOverlayModel.IslandAction? = nil, discard: Bool = false
+    ) {
         caretDraft.end()
         dictationArchive.cancel()
         cancelAstraReview()
@@ -582,7 +580,6 @@ extension AppController {
             removeEscapeMonitor()
         }
         stopCapture(tellCore: tellCore, discard: discard)
-        captureProblem = problem
-        refreshProblem()
+        model.report(problem: problem, action: action)
     }
 }

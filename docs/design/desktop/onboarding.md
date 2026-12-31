@@ -23,19 +23,27 @@ Preview and stable releases preselect the sharing checkbox above the last step�
 
 On first launch, start preparing the recommended models for the system language immediately. Check installed models and the local Hugging Face cache before downloading missing files. If **Next** confirms a different language, stop the previous setup download and prepare the new recommendations using any matching files. Otherwise, leave the download running. Changing the interface language has no effect on model selection.
 
-Show speech progress on all four steps. The progress display has no action or popover. After setup, use Home or Settings to change models, cancel, resume or retry. **Show more** lists alternative models.
+Show speech progress on all four steps. The progress display has no action or popover. After setup, use **Settings → AI models → Dictation** to manage downloads. Open **Advanced…** to choose a different model.
 
 The app verifies and activates speech before starting optional polish. A failed or cancelled speech installation stops the sequence. Show **Speech model ready** while polish continues in the background. After an interruption, resume the matching setup download on the next launch, even after **Set up later**. A cancellation or a different model choice ends that automatic retry.
 
 ## Home
 
-[Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists two items in order: the speech model and the permissions. The model row offers direct download, activation or retry alongside the picker. If a permission is revoked after setup, Home offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available. The AI subscription is optional. Until one is connected, the Voice Assistant card offers **Connect**, **Sign in** or **Retry** in place of its shortcut. The line beside the title says how to dictate. The button opens the selection or sign-in dialog, and pressing the shortcut says what to connect. A missing subscription, optional polish and usage sharing never count as missing. Dictation does not require an agent. The Voice Assistant shortcut also checks the selected task model and both agent roles.
+The [setup checklist](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) replaces the particle wave between the headline and the shortcut cards. The word count and single line of usage statistics stay at the top. The checklist has three steps.
 
-![Home without an AI subscription. Dictation shows its shortcut and Voice Assistant offers Connect.](../../images/home-without-subscription.png)
+1. **Speech model** offers only **Download** for a missing model. OpenHoot uses the recommendation for the confirmed dictation language. The same row shows progress during installation, **Use** for a cached model or **Retry** after a failed download. If the saved selection is unavailable or settings cannot be read, **View settings** opens **Dictation** for repair.
+2. **Permissions** offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available.
+3. **AI subscription** offers **Connect**, **Sign in** or **Retry**. The reminder explains that without an AI subscription, proper nouns won’t be checked. Only first-launch onboarding offers **Set up later**. Closing the sign-in dialog on Home leaves the connection action on the third row.
 
-The checklist replaces the idle stage when a setup item needs attention. Home waits for the first permission reading. Routine speech model verification and the state of the subscription do not open the checklist. An active capture always keeps its stage.
+When only the subscription needs attention, the Dictation card still shows how to dictate. Dictation works without a subscription. The Voice Assistant shortcut checks the selected task model and both agent roles. Optional polish and usage sharing never count as missing.
 
-When the last outstanding item becomes ready, **Got it** dismisses **All set**. OpenHoot remembers this choice across window closures and app restarts, separately from first-launch setup. A missing model, a failed check or a revoked permission still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
+![Home shows the Dictation shortcut and a Connect button on the AI subscription row.](../../images/home-without-subscription.png)
+
+Home waits for the first permission reading. Routine speech model verification and subscription checks alone do not open the checklist. An active capture always keeps its stage.
+
+If a shortcut needs a speech model, **Finish setting up** on the island opens the Home checklist. Home keeps model actions in the checklist and leaves the title clear. Once the model for that shortcut is available, the island drops the reminder, even if the window is closed or the reminder is still queued.
+
+Once all three steps are complete, **Got it** dismisses the checklist and restores the wave. OpenHoot remembers the dismissal across window closures and app restarts. A missing model, a failed check, a disconnected subscription or a revoked permission still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
 
 Signing back in from Home preserves separate agents for intent detection and execution. Choosing a subscription explicitly sets both roles.
 

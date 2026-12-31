@@ -2,8 +2,7 @@ import Foundation
 import OpenHootContracts
 import OpenHootInterface
 
-/// Home's 「完成设置」 (docs/design/desktop/onboarding.md): the speech model and the permissions, each
-/// done or what is left of it. The AI subscription is optional and only Voice Assistant needs it.
+/// Home keeps the subscription step visible after first-launch setup is deferred.
 package struct HomeSetup: Equatable {
     /// The node beside an item.
     package enum Mark: Equatable {
@@ -15,7 +14,7 @@ package struct HomeSetup: Equatable {
 
     package enum Action: Equatable {
         case startModel
-        case chooseModel
+        case modelSettings
         case allowPermissions
         case reopen
         case connect
@@ -35,6 +34,7 @@ package struct HomeSetup: Equatable {
 
     package enum Model: Equatable {
         case ready, missing, downloaded, failed, unavailable, verificationPending, settingsUnavailable
+        case waitingForInstaller
         case downloading(Int?)
     }
 
@@ -60,17 +60,17 @@ package struct HomeSetup: Equatable {
         subscription = Self.agent(snapshot, intent: intent)
     }
 
-    package var items: [Item] { [model, permissions] }
-    package var remaining: Int { items.filter { !$0.done }.count }
-    package var complete: Bool { remaining == 0 }
-    private var checkingSubscription: Bool { subscription.mark == .busy(nil) && subscription.action == nil }
-    package var onlyChecking: Bool { permissions.done && taskModelReady && checkingSpeech }
-    /// The subscription while Voice Assistant cannot run without attention to it. A routine check is
-    /// not reported, so nothing changes for a moment at launch.
-    package var assistantNeeds: Item? { subscription.done || checkingSubscription ? nil : subscription }
+    package var items: [Item] { [model, permissions, subscription] }
+    /// A deferred subscription keeps its connection action without delaying dictation.
+    package var requiredRemaining: Int { [model, permissions].filter { !$0.done }.count }
+    package var complete: Bool { requiredRemaining == 0 && subscription.done }
+    package var onlyChecking: Bool {
+        guard permissions.done, taskModelReady, subscription.action == nil else { return false }
+        return checkingSpeech || (model.done && !subscription.done)
+    }
     package var inputUnset: Bool { !dictationReady || !dictationPermissionsGranted }
     package var taskUnset: Bool {
-        !taskModelReady || !permissions.done || assistantNeeds != nil
+        !taskModelReady || !permissions.done || subscription.action != nil
     }
     private let dictationReady: Bool
 
@@ -106,25 +106,28 @@ package struct HomeSetup: Equatable {
 
     private static func speech(_ model: Model, taskModelReady: Bool) -> Item {
         let title = L10n.text("语音模型", "Speech model")
-        let choose = L10n.text("选择模型", "Choose model")
+        let settings = L10n.text("查看设置", "View settings")
         switch model {
         case .ready where taskModelReady:
             return Item(title: title, status: L10n.text("已就绪", "Ready"), mark: .done, action: nil, actionTitle: nil)
         case .ready:
             return Item(
-                title: title, status: L10n.text("为语音助手选择模型", "Choose a model for Voice Assistant"),
-                mark: .todo, action: .chooseModel, actionTitle: choose)
+                title: title, status: L10n.text("语音助手的语音模型不可用", "Speech model unavailable for Voice Assistant"),
+                mark: .todo, action: .modelSettings, actionTitle: settings)
         case .verificationPending:
             return Item(
                 title: title, status: L10n.text("待校验", "Verification pending"),
-                mark: .todo, action: .chooseModel, actionTitle: L10n.text("查看", "View"))
+                mark: .todo, action: nil, actionTitle: nil)
+        case .waitingForInstaller:
+            return Item(
+                title: title, status: L10n.text("等待当前模型操作完成", "Waiting for the current model operation to finish"),
+                mark: .busy(nil), action: nil, actionTitle: nil)
         case .downloading(let percent):
             return Item(
                 title: title,
                 status: percent.map { L10n.text("正在下载 \($0)%", "Downloading \($0)%") }
                     ?? L10n.text("正在校验", "Verifying"),
-                mark: .busy(percent.map { Double($0) / 100 }), action: .chooseModel,
-                actionTitle: L10n.text("查看", "View"))
+                mark: .busy(percent.map { Double($0) / 100 }), action: nil, actionTitle: nil)
         case .failed:
             return Item(
                 title: title, status: L10n.text("安装未完成", "Installation incomplete"),
@@ -140,11 +143,11 @@ package struct HomeSetup: Equatable {
         case .settingsUnavailable:
             return Item(
                 title: title, status: L10n.text("无法读取语音输入设置", "Can't read dictation settings"),
-                mark: .problem, action: .chooseModel, actionTitle: L10n.text("查看设置", "View settings"))
+                mark: .problem, action: .modelSettings, actionTitle: settings)
         case .unavailable:
             return Item(
                 title: title, status: L10n.text("所选语音模型不可用", "Speech model unavailable"),
-                mark: .problem, action: .chooseModel, actionTitle: choose)
+                mark: .problem, action: .modelSettings, actionTitle: settings)
         }
     }
 
@@ -169,10 +172,16 @@ package struct HomeSetup: Equatable {
                 status: L10n.text("在浏览器里登录 \(name)", "Sign in to \(name) in your browser"),
                 mark: .busy(nil), action: .signIn(agent.id), actionTitle: L10n.text("登录", "Sign in"))
         }
+        // One agent may already be connected while a different role still needs attention.
+        let hasSubscription = snapshot.executors.contains(where: AgentSetup.isConnected)
+        let proofreading = L10n.text(
+            "没有 AI 订阅，就无法使用专有名词校对",
+            "Without an AI subscription, proper nouns won’t be checked.")
         if let agent = needed.first(where: { $0.state == .signedOut }) {
             let name = AgentSetup.name(agent.id)
             return Item(
-                title: title, status: L10n.text("\(name) 需要登录", "Sign in to \(name)"),
+                title: title,
+                status: hasSubscription ? L10n.text("\(name) 需要登录", "Sign in to \(name)") : proofreading,
                 mark: .todo, action: .signIn(agent.id), actionTitle: L10n.text("登录", "Sign in"))
         }
         if needed.contains(where: { $0.state == .checking }) { return checking }
@@ -182,7 +191,8 @@ package struct HomeSetup: Equatable {
                 mark: .problem, action: .connect, actionTitle: L10n.text("重试", "Retry"))
         }
         return Item(
-            title: title, status: L10n.text("连接 Claude 或 ChatGPT 后可用", "Connect Claude or ChatGPT to use it"),
+            title: title,
+            status: hasSubscription ? L10n.text("请连接所选的 AI 订阅", "Connect the selected subscription") : proofreading,
             mark: .todo, action: .connect, actionTitle: L10n.text("连接", "Connect"))
     }
 }

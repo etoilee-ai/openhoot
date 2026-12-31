@@ -84,7 +84,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         defer { UserDefaults.standard.set(previous, forKey: AppPreferences.languageKey) }
         UserDefaults.standard.set(language.rawValue, forKey: AppPreferences.languageKey)
         let host = NSHostingView(
-            rootView: TranscriptionModelSettings(models: models, onboarding: true).font(.system(size: 14))
+            rootView: TranscriptionModelSettings(models: models).font(.system(size: 14))
                 .foregroundStyle(MainTheme.text).padding(20).frame(width: 640, height: 500, alignment: .top)
                 .background(MainTheme.side)
                 .environment(\.colorScheme, .light).environment(\.accessibilityEnabled, true))
@@ -92,7 +92,7 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
             contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.contentView = host
-        try await waitForLayout(in: host) { accessibilityNode("onboarding.downloadModels", in: host) != nil }
+        try await waitForLayout(in: host) { accessibilityNode("dictation.download", in: host) != nil }
         try renderPreview("model-setup-\(language.rawValue)", in: host)
         try await expandModelControls(in: host)
         try renderPreview("model-advanced-\(language.rawValue)", in: host)
@@ -229,6 +229,26 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         XCTAssertEqual(models.selectionID, speech.id)
         XCTAssertNil(library.resumingDownload())
         XCTAssertEqual(defaults.persistentDomain(forName: name)?[key] as? [String: String], shared)
+    }
+
+    func testHomeOffersSpeechDownloadOnlyWhenItCanStart() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "hub"), systemLanguages: ["en"])
+        let session = ModelDownloadFixture.session([.init("abc")])
+        defer { session.invalidateAndCancel() }
+        let models = TranscriptionModels(library: library, session: session)
+        func speechAction() -> HomeSetup.Action? {
+            HomeSetup(model: models.setupStatus, taskModelReady: false, missing: [], snapshot: nil, intent: nil)
+                .model.action
+        }
+        XCTAssertEqual(speechAction(), .startModel)
+        let polish = try XCTUnwrap(models.polishPickerModel)
+        models.choose(fixture(for: polish))
+        XCTAssertEqual(models.busyID, polish.id)
+        XCTAssertNil(speechAction())
+        try await finish(models)
+        XCTAssertEqual(speechAction(), .startModel)
     }
 
     func testDownloadsAndActivatesSpeechThenPolishOnlyAfterVerification() async throws {

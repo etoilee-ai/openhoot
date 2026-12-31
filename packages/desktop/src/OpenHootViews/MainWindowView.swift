@@ -36,7 +36,6 @@ package struct MainWindowView: View {
     package var launchAtLogin = LaunchAtLoginModel()
     @Environment(AppUpdates.self) private var updates: AppUpdates?
     @State private var connecting: SubscriptionConnect?
-    @State private var choosingModels = false
     @State private var insightsUsage = DictionaryUsage()
     @State private var updateOpen = true
     /// The window's content, which sets the margins and the stage's height.
@@ -95,7 +94,7 @@ package struct MainWindowView: View {
         .environment(\.colorScheme, .light).ignoresSafeArea()
         .environment(\.locale, language.locale).environment(\.replyMeter, meter)
         .id(language)
-        // Home and onboarding show speech readiness even after the picker closes.
+        // Keep speech readiness current across Home, onboarding and Settings.
         .task(id: state.visible ? speechModels.selectionCheckID : nil) {
             if state.visible { await speechModels.checkSelection() }
         }
@@ -199,12 +198,6 @@ package struct MainWindowView: View {
         return !HomeOverview.showsCard(setup, state: state)
     }
 
-    /// 「完成设置」 takes the idle stage's place while it shows; a capture always has its stage.
-    private var shownSetup: HomeSetup? {
-        guard !captureActive, let setup = homeSetup, HomeOverview.showsCard(setup, state: state) else { return nil }
-        return setup
-    }
-
     static func captureBusy(_ model: ActivityOverlayModel, meetings: MeetingWindows) -> Bool {
         model.capturing || model.core.capture != .off || meetings.summaries.recording
     }
@@ -274,7 +267,7 @@ package struct MainWindowView: View {
     }
 
     /// Home sets its title larger while the stage is under it.
-    private var headline: Bool { state.selection == .home && !transcribing && (captureActive || idleStage) }
+    private var headline: Bool { state.selection == .home && !transcribing }
 
     @ViewBuilder private var header: some View {
         if headline {
@@ -321,8 +314,6 @@ package struct MainWindowView: View {
                     elapsed.foregroundStyle(MainTheme.muted)
                 }
             }
-        } else if let setup = shownSetup {
-            Text(setup.complete ? L10n.text("都设置好了", "All set") : L10n.text("完成设置", "Finish setting up"))
         } else if openHootInputTally.words > 0 {
             HomeWords(words: openHootInputTally.words, compact: compactStage)
         } else {
@@ -330,20 +321,17 @@ package struct MainWindowView: View {
         }
     }
 
-    /// Under the large title: the microphone while capturing, what stops a capture from starting, or
-    /// the rest of the numbers.
+    /// The shortcut card shows registration errors. Keep existing usage in the headline.
     @ViewBuilder private var headlineNote: some View {
         let tasks = OpenHootHistory.entries(model.allTasks).count
         if captureActive {
             captureNote
         } else if !model.connected {
             Text(L10n.text("连接中…", "Connecting…"))
-        } else if model.captureShortcut == nil && homeSetup?.subscription.done == true {
-            Text(model.startHint).foregroundStyle(MainTheme.danger)
         } else if tasks > 0 || openHootInputTally.savedMinutes > 0 {
             HomeSummary(openHootTasks: tasks, savedMinutes: openHootInputTally.savedMinutes)
-        } else if homeSetup?.assistantNeeds != nil {
-            Text(HomeSetup.dictationHint)
+        } else if model.captureShortcut == nil && homeSetup?.subscription.done == true {
+            Text(model.startHint).foregroundStyle(MainTheme.danger)
         }
     }
 
@@ -354,20 +342,16 @@ package struct MainWindowView: View {
     }
 
     @ViewBuilder private var problemButton: some View {
-        if let action = model.problemAction {
+        if let action = model.homeProblemAction {
             Button(action.label, action: action.run).buttonStyle(MainButtonStyle())
         }
     }
 
-    /// Beside Home's title: the microphone once words arrive, or what is left to set up.
+    /// The microphone beside Home's title once words arrive.
     private var homeNote: some View {
         let sphere = transcribing && !model.understandingCapture
         return HStack(spacing: MainTheme.rowInset) {
-            if captureActive {
-                captureNote
-            } else if let setup = shownSetup, !setup.complete {
-                Text(L10n.text("还差 \(setup.remaining) 项", "\(setup.remaining) left"))
-            }
+            if captureActive { captureNote }
             problemButton
         }
         .frame(minHeight: transcribing ? 20 : nil)
@@ -422,24 +406,23 @@ package struct MainWindowView: View {
         return model.core.capture == .on ? L10n.text("正在听", "Listening") : L10n.text("正在开始", "Starting")
     }
 
-    /// Home (owner 2026-12-02): the stage above, then the numbers and the shortcuts. Once words
-    /// arrive, the transcript is the page.
+    /// Setup occupies the wave's space between the headline and shortcuts. Once words arrive,
+    /// the transcript is the page.
     private var home: some View {
         VStack(spacing: 0) {
             if transcribing {
                 liveTranscript.transition(wordsTransition)
             } else {
-                if captureActive || idleStage {
-                    Color.clear.frame(height: Self.stageTop + stageHeight)
-                } else {
-                    MainPageRule().padding(.horizontal, side).padding(.top, MainTheme.sectionGap).opacity(
-                        shownSetup == nil ? 0 : 1)
+                // Keep shortcuts below the fixed particle layer while scrolling. The checklist
+                // scrolls with the shortcuts so longer permission messages can wrap.
+                let height = Self.stageTop + stageHeight
+                if captureActive || idleStage || !permissions.known {
+                    Color.clear.frame(height: height)
                 }
                 HistoryScrollView(state: state) {
                     HomeOverview(
-                        hotkey: hotkey, tally: openHootInputTally,
-                        openHootTasks: OpenHootHistory.entries(model.allTasks).count,
-                        setup: homeSetup, state: state, act: setupAction, tight: tight
+                        hotkey: hotkey, stageHeight: height,
+                        setup: captureActive ? nil : homeSetup, state: state, act: setupAction, tight: tight
                     )
                 }
                 .transition(.opacity)
@@ -460,9 +443,6 @@ package struct MainWindowView: View {
             }
         }
         .modifier(PermissionRefresh(permissions: permissions, kinds: PermissionsSection.all))
-        .sheet(isPresented: $choosingModels) {
-            OnboardingModelPicker(models: speechModels)
-        }
     }
 
     /// What is being said. It follows the newest words; opened in full, it stays where it is read.
@@ -516,8 +496,11 @@ package struct MainWindowView: View {
 
     private func setupAction(_ action: HomeSetup.Action) {
         switch action {
-        case .startModel: speechModels.startSetup()
-        case .chooseModel: choosingModels = true
+        case .startModel:
+            // A completed download may already have advanced setup to optional polish.
+            guard speechModels.busyID == nil, let model = speechModels.setupModel, model.polish == nil else { return }
+            speechModels.startSetup()
+        case .modelSettings: state.showSettings(.transcription)
         case .allowPermissions:
             guard !permissions.statuses.values.contains(.asking),
                 let kind = PermissionsSection.all.first(where: {
@@ -556,7 +539,7 @@ package struct MainWindowView: View {
         }
     }
 
-    /// The subscription spoken tasks use, as Home's 「完成设置」 counts it.
+    /// The subscription spoken tasks use.
     private var subscriptionInUse: ExecutorsSnapshot.ID? {
         intentModels.agent ?? model.currentExecutors?.preferred
     }
@@ -579,7 +562,7 @@ package struct MainWindowView: View {
             // A failed or cancelled connection leaves the previous choice intact.
             AgentConnectDialog(
                 id: id, model: model, send: send,
-                close: { connecting = nil }, later: { connecting = nil },
+                close: { connecting = nil },
                 connected: { _ in
                     guard connecting == step else { return }
                     if let selected = step.selectionOnSuccess {

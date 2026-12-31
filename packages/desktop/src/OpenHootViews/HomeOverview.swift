@@ -6,8 +6,7 @@ import SwiftUI
 
 struct HomeOverview: View {
     let hotkey: HotkeyMonitor
-    let tally: OpenHootInputTally
-    let openHootTasks: Int
+    let stageHeight: CGFloat
 
     /// The speech model, the permissions and the optional AI subscription; nil until the permissions were
     /// read once, so nothing shows as missing for a moment at launch.
@@ -34,13 +33,9 @@ struct HomeOverview: View {
         VStack(alignment: .leading, spacing: 0) {
             if let setup = shownSetup {
                 HomeSetupCard(
-                    setup: setup, gesture: hotkey.openHootTaskGesture.text, act: act,
-                    dismiss: state.dismissSetupCompletion
+                    setup: setup, stageHeight: stageHeight, gesture: hotkey.openHootTaskGesture.text,
+                    act: act, dismiss: state.dismissSetupCompletion
                 )
-                // Everywhere else the large title shows the numbers.
-                HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
-                    .padding(.top, MainTheme.pageBottom)
-                    .padding(.bottom, tight ? MainTheme.rowInset : MainTheme.sectionGap)
             }
             HStack(alignment: .top, spacing: tight ? MainTheme.controlGap : MainTheme.rowInset) {
                 HomeShortcutCard(
@@ -48,8 +43,7 @@ struct HomeOverview: View {
                     unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootTask, tight: tight,
-                    unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil,
-                    needs: setup?.assistantNeeds, act: act)
+                    unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil)
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -60,25 +54,8 @@ struct HomeOverview: View {
     }
 }
 
-/// Dictated words and estimated time saved on this Mac.
-struct HomeStats: View {
-    let words: Int
-    let openHootTasks: Int
-    let savedMinutes: Int
-
-    var body: some View {
-        HStack(alignment: .top, spacing: MainTheme.rowInset) {
-            cell(L10n.text("语音输入", "Dictation"), [(words.formatted(), L10n.text("字", "words"))])
-            cell(
-                ShortcutPurpose.openHootTask.title,
-                [("\(openHootTasks)", L10n.text("次", openHootTasks == 1 ? "request" : "requests"))])
-            cell(L10n.text("节省时间", "Time saved"), Self.saved(savedMinutes), info: Self.savedNote)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(L10n.text("使用统计", "Usage"))
-    }
-
+/// Time saved is presented the same way on Home and Insights.
+enum HomeStats {
     static var savedNote: String {
         L10n.text(
             "按打字每分钟 \(Int(OpenHootInputTally.typingPerMinute)) 字估算，已减去说话的时间",
@@ -92,35 +69,6 @@ struct HomeStats: View {
         let hours = [("\(minutes / 60)", L10n.text("小时", "h"))]
         return minutes % 60 == 0 ? hours : hours + [("\(minutes % 60)", L10n.text("分", "min"))]
     }
-
-    private func cell(_ title: String, _ parts: [(String, String)], info: String? = nil)
-        -> some View
-    {
-        VStack(spacing: 4) {
-            HStack(spacing: 4) {
-                Text(title)
-                if let info {
-                    Image(systemName: "info.circle").font(.system(size: 11.5)).help(info)
-                        .accessibilityLabel(info)
-                }
-            }
-            .font(.system(size: 13)).foregroundStyle(MainTheme.muted)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                ForEach(parts.indices, id: \.self) { index in
-                    Text(parts[index].0).font(.system(size: 26, weight: .semibold)).tracking(-0.6)
-                        .foregroundStyle(MainTheme.text).monospacedDigit()
-                    if !parts[index].1.isEmpty {
-                        Text(parts[index].1).font(.system(size: 13))
-                            .foregroundStyle(MainTheme.muted)
-                            .padding(.trailing, index < parts.count - 1 ? 4 : 0)
-                    }
-                }
-            }
-            .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
 }
 
 /// One use of the shortcut on a card of its own: what it does, and its keys in a grey well, which
@@ -132,10 +80,6 @@ struct HomeShortcutCard: View {
     /// Setup this use needs is not finished: a hint in place of the description, nothing more
     /// (docs/design/desktop/onboarding.md).
     var unset = false
-    /// The AI subscription this use waits for: its status and button stand in place of the
-    /// description and the keys, which would do nothing yet.
-    var needs: HomeSetup.Item?
-    var act: (HomeSetup.Action) -> Void = { _ in }
     @State private var hovered = false
 
     private var recordingHere: Bool { hotkey.recordingPurpose == use }
@@ -156,15 +100,15 @@ struct HomeShortcutCard: View {
             HStack(spacing: 12) {
                 Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                if resettable && needs == nil {
-                    reset
-                }
+                if resettable { reset }
             }
             .frame(height: 32)
             note.frame(minHeight: 20).padding(.top, 4)
             // Wells stay level when one card's note runs longer.
             Spacer(minLength: tight ? MainTheme.controlGap : MainTheme.rowInset)
-            well
+            binding.onDisappear {
+                if recordingHere { hotkey.cancelRecording() }
+            }
         }
         .padding(.top, tight ? MainTheme.controlGap : MainTheme.rowInset)
         .padding([.horizontal, .bottom], tight ? MainTheme.rowInset : MainTheme.cardInset)
@@ -180,38 +124,17 @@ struct HomeShortcutCard: View {
     }
 
     @ViewBuilder private var note: some View {
-        if let needs {
-            words(needs.status, warns: needs.mark == .problem)
-        } else if unset && !recordingHere && !description.warns {
+        if unset && !recordingHere && !description.warns {
             SetupHintTag()
         } else {
-            words(description.text, warns: description.warns)
-        }
-    }
-
-    private func words(_ text: String, warns: Bool) -> some View {
-        Text(text).font(.system(size: 13)).lineSpacing(3)
-            .foregroundStyle(warns ? MainTheme.danger : MainTheme.muted)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder private var well: some View {
-        if let action = needs?.action, let label = needs?.actionTitle {
-            ground(MainTheme.stage) {
-                Button(label) { act(action) }
-                    .buttonStyle(CapturePillStyle(height: ShortcutCap.height)).fixedSize()
-                    .accessibilityLabel("\(title) · \(label)")
-                    .accessibilityIdentifier("home.setup.subscription")
-            }
-        } else {
-            binding.onDisappear {
-                if recordingHere { hotkey.cancelRecording() }
-            }
+            Text(description.text).font(.system(size: 13)).lineSpacing(3)
+                .foregroundStyle(description.warns ? MainTheme.danger : MainTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func ground<Content: View>(
-        _ color: Color, showHint: Bool = false, @ViewBuilder content: () -> Content
+        _ color: Color, showHint: Bool, @ViewBuilder content: () -> Content
     ) -> some View {
         HStack(spacing: 8) {
             content()
@@ -293,10 +216,7 @@ struct SetupHintTag: View {
             Text(L10n.text("未完成设置", "Setup unfinished"))
         }
         .font(.system(size: 13, weight: .medium)).foregroundStyle(MainTheme.running)
-        .help(
-            L10n.text(
-                "在上面的「完成设置」里接着设置", "Finish it in Finish setting up above")
-        )
+        .help(L10n.text("请在上方继续设置", "Continue with the setup steps above"))
         .accessibilityElement(children: .combine)
     }
 }

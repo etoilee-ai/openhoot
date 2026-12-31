@@ -240,7 +240,7 @@ final class OnboardingViewTests: XCTestCase {
         func dialog(_ visit: Int, model: ActivityOverlayModel) -> some View {
             AgentConnectDialog(
                 id: .codex, model: model,
-                send: { _ in XCTFail("Already signed in") }, close: {}, later: {},
+                send: { _ in XCTFail("Already signed in") }, close: {},
                 connected: { ready in
                     XCTAssertEqual(ready, model.readySubscription(.codex))
                     completions.append(visit)
@@ -266,7 +266,9 @@ final class OnboardingViewTests: XCTestCase {
         host.rootView = dialog(2, model: model)
         try await waitForLayout(in: host) { showsSuccess(host) }
         model.setConnected(false)
-        try await waitForLayout(in: host) { !showsSuccess(host) }
+        try await waitForLayout(in: host) { accessibilityNode("subscription.close", in: host) != nil }
+        XCTAssertFalse(showsSuccess(host))
+        XCTAssertNil(accessibilityNode("subscription.later", in: host))
         // Reconnecting retains the previous agent list until the new helper reports in.
         model.setConnected(true)
         XCTAssertNil(model.executorSessionID)
@@ -778,7 +780,7 @@ final class OnboardingViewTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = MainWindowState(defaults: defaults)
         let hotkey = HotkeyMonitor(defaults: defaults)
-        let tally = OpenHootInputTally(defaults: defaults)
+        let stageHeight: CGFloat = 184
         var requests: [HomeSetup.Action] = []
         let missing = HomeSetup(
             model: .missing, taskModelReady: false,
@@ -790,10 +792,11 @@ final class OnboardingViewTests: XCTestCase {
         }
         func home(_ setup: HomeSetup?) -> some View {
             HomeOverview(
-                hotkey: hotkey, tally: tally, openHootTasks: 0, setup: setup, state: state,
-                act: { requests.append($0) }
+                hotkey: hotkey, stageHeight: stageHeight, setup: setup, state: state,
+                act: { requests.append($0) }, tight: true
             )
-            .padding(24).frame(width: 730, height: 600, alignment: .top)
+            .padding(.horizontal, MainTheme.side(in: Self.minimum.width)).padding(.vertical, 24)
+            .frame(width: Self.minimum.width).fixedSize(horizontal: false, vertical: true)
             .background(MainTheme.panel).environment(\.colorScheme, .light)
             .environment(\.accessibilityEnabled, true)
         }
@@ -804,18 +807,42 @@ final class OnboardingViewTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil }
         try await waitForLayout(in: host) { state.setupCompletionPending }
+        let setupHeight = host.fittingSize.height
         XCTAssertNil(accessibilityNode("home.setup.dismiss", in: host))
         try renderPreview("setup-home", in: host)
-        for id in ["models", "chooseModel", "permissions", "subscription"] {
+        XCTAssertNil(accessibilityNode("home.setup.chooseModel", in: host))
+        XCTAssertNil(accessibilityNode("home.setup.skipSubscription", in: host))
+        let download = try XCTUnwrap(accessibilityNode("home.setup.models", in: host))
+        XCTAssertEqual(download.accessibilityLabel?(), L10n.text("语音模型 · 下载", "Speech model · Download"))
+        for id in ["models", "permissions", "subscription"] {
             let action = try XCTUnwrap(accessibilityNode("home.setup.\(id)", in: host))
             XCTAssertEqual(action.accessibilityPerformPress?(), true)
         }
-        XCTAssertEqual(requests, [.startModel, .chooseModel, .allowPermissions, .connect])
+        XCTAssertEqual(requests, [.startModel, .allowPermissions, .connect])
+        let deferred = HomeSetup(
+            model: .ready, taskModelReady: true, missing: [],
+            snapshot: .init(preferred: .codex, executors: [.init(id: .codex, state: .missing)]), intent: .codex)
+        host.rootView = home(deferred)
+        try await waitForLayout(in: host) { accessibilityNode("home.setup.models", in: host) == nil }
+        XCTAssertEqual(host.fittingSize.height, setupHeight)
+        XCTAssertFalse(deferred.inputUnset)
+        XCTAssertNil(accessibilityNode("home.setup.skipSubscription", in: host))
+        XCTAssertNil(accessibilityNode("home.setup.dismiss", in: host))
+        let connect = try XCTUnwrap(accessibilityNode("home.setup.subscription", in: host))
+        let title = try XCTUnwrap(deferred.subscription.actionTitle)
+        XCTAssertEqual(connect.accessibilityLabel?(), "\(deferred.subscription.title) · \(title)")
+        XCTAssertEqual(connect.accessibilityPerformPress?(), true)
+        XCTAssertEqual(requests.last, .connect)
+        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+            try renderPreview("home-dictation-without-subscription", in: host)
+        }
         host.rootView = home(granted(.ready))
         try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) != nil }
+        XCTAssertEqual(host.fittingSize.height, setupHeight)
         let dismiss = try XCTUnwrap(accessibilityNode("home.setup.dismiss", in: host))
         XCTAssertEqual(dismiss.accessibilityPerformPress?(), true)
         try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) == nil }
+        XCTAssertEqual(setupHeight - host.fittingSize.height, stageHeight, accuracy: 1)
         XCTAssertTrue(defaults.bool(forKey: AppPreferences.homeSetupDismissedKey))
 
         // Reopen with the same window state while permissions and installed files are checked.
