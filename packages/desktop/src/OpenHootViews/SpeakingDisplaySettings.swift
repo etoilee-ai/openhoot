@@ -14,25 +14,55 @@ struct SpeakingPreference: DynamicProperty {
 
 struct SpeakingDisplaySetting: View {
     private var preference = SpeakingPreference()
+    @State private var pending: AppPreferences.SpeakingDisplay?
 
     var body: some View {
         let title = L10n.text("说话时", "While you speak")
+        let disclosure = L10n.text(
+            "即使光标在密码框中，屏幕上也会显示实时文字。录制系统音频时，还可能显示其他应用里的语音内容。",
+            "Drafts appear on screen even in password fields. If you record system audio, "
+                + "drafts may also include speech from other apps.")
         let phrases =
             AppPreferences.language() == .chinese
             ? ["周五", "周五下午", "周五下午见"] : ["See", "See you", "See you Friday"]
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(.system(size: 15, weight: .semibold))
-            HStack(alignment: .top, spacing: 20) {
-                ForEach(AppPreferences.SpeakingDisplay.allCases, id: \.self) { option in
-                    SpeakingDisplayTile(display: option, selected: option == preference.display, phrases: phrases) {
-                        preference.display = option
+            if let option = pending {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(disclosure).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Spacer()
+                        Button(L10n.text("取消", "Cancel")) { pending = nil }
+                            .buttonStyle(MainButtonStyle()).accessibilityIdentifier("speaking.cancel")
+                        Button(option.title) {
+                            preference.display = option
+                            pending = nil
+                        }
+                        .buttonStyle(MainButtonStyle(primary: true))
+                        .accessibilityHint(disclosure).accessibilityIdentifier("speaking.confirm")
                     }
                 }
+                .padding(16).frame(minHeight: 134)
+                .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                HStack(alignment: .top, spacing: 20) {
+                    ForEach(AppPreferences.SpeakingDisplay.allCases, id: \.self) { option in
+                        SpeakingDisplayTile(display: option, selected: option == preference.display, phrases: phrases) {
+                            if preference.display == .voice && option != .voice {
+                                pending = option
+                            } else {
+                                preference.display = option
+                            }
+                        }
+                        .accessibilityHint(option == .voice ? "" : disclosure)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .accessibilityElement(children: .contain).accessibilityLabel(title)
             }
-            .padding(.horizontal, 4)
-            .accessibilityElement(children: .contain).accessibilityLabel(title)
         }
         .padding(.vertical, MainTheme.rowInset)
+        .onDisappear { pending = nil }
     }
 }
 

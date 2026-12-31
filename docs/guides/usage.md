@@ -141,7 +141,7 @@ In **Settings → Capture → While you speak**, choose how to preview dictation
 - **Text at the bottom** shows the latest words beside the waveform.
 - **Text by the pointer** shows the draft in a small window that follows the mouse pointer. The waveform stays at the bottom. Moving the pointer alone doesn’t change where the final text goes. Voice Assistant requests still show their drafts at the bottom.
 
-Both text modes can display drafts even in password fields. If you include system audio in dictation, drafts can also show speech from other apps. Choose **Waveform at the bottom** or stop or cancel the recording to hide the draft.
+When you switch from the waveform to either text mode, OpenHoot asks you to confirm before showing drafts. Both text modes can display drafts even in password fields. If you include system audio in dictation, drafts can also show speech from other apps. Choose **Waveform at the bottom** or stop or cancel the recording to hide the draft.
 
 New installations start with **Waveform at the bottom**. OpenHoot keeps your **Show live text** choice as **Text at the bottom** if it was on, or **Waveform at the bottom** if it was off. If you last enabled it in a version that hid drafts in password fields, choose a text mode again to see drafts in all fields.
 
