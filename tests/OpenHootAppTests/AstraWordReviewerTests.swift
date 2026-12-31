@@ -743,6 +743,8 @@ struct LunaWordReviewerTests {
         let prompt = try #require(thread["baseInstructions"] as? String)
         #expect(thread["input"] == nil && !prompt.contains("BlueDock"))
         #expect(prompt.contains("edits") && prompt.contains("review") && prompt.contains("candidates"))
+        #expect(prompt.contains(AstraWordReviewExchange.personalNamePolicy))
+        #expect(prompt.contains("只从 candidates 中逐字选出"))
         cli.frames += [
             cli.message(
                 #"{"edits":[["Mira","Mera"],["Blue Doc","BlueDock"]],"candidates":["Mera","BlueDock"],"privateNames":["Mera","Absent"],"review":1}"#
@@ -1052,11 +1054,10 @@ struct LunaWordReviewerTests {
         #expect(names == ["Mira Chen", "KiteDeck"])
         let thread = try #require(cli.sent.first { $0["method"] as? String == "thread/start" }?["params"] as? Frame)
         let instructions = try #require(thread["baseInstructions"] as? String)
-        #expect(instructions.contains("team updates") && instructions.contains("contributor credits"))
-        #expect(instructions.contains("both HINTS and CORRECTIONS"))
-        #expect(instructions.contains("Exclude task descriptions, generic feature labels"))
-        #expect(instructions.contains("extract just that name"))
-        #expect(instructions.contains("public figures") && instructions.contains("external bylines"))
+        #expect(instructions.contains(AstraWordReviewExchange.personalNamePolicy))
+        #expect(instructions.contains("已经写对") && instructions.contains("也要收录"))
+        #expect(instructions.contains("知名品牌") && instructions.contains("通用技术和缩写不收"))
+        #expect(instructions.contains("示例只说明判断方法") && instructions.contains("没有个人专名，不收录"))
         let params = try #require(cli.sent.last?["params"] as? Frame)
         #expect(params["model"] as? String == "gpt-6-luna")
         #expect(params["effort"] as? String == "none")
