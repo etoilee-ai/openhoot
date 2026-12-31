@@ -76,6 +76,32 @@ OPENHOOT_TRACE_REQUESTS=0 pnpm dev
 
 See [desktop settings](.env.example) and [local records](docs/guides/usage.md#local-data). Keep existing data directories intact.
 
+### Combine local features in one Preview
+
+On a development Mac, keep a trusted, dedicated manager checkout. Run the following once from a clean commit containing the Preview controls.
+
+```sh
+node scripts/local-preview.mjs init
+```
+
+The default application lives at `output/local-preview/live/OpenHoot.app` in the primary worktree. To adopt an existing local build at `output/preview-123/OpenHoot.app`, use `init preview-123` instead. Save ongoing work and quit any unmanaged Preview before the first switch. Only local Preview bundles are eligible. Keep the manager checkout available. The manager stores its own pinned revision, private Git checkout, runtime and backups under `output/local-preview/`.
+
+Follow [Shared local Preview](AGENTS.md#shared-local-preview) from each feature worktree. Only submit trusted commits. The manager will run their build scripts and executables with your local permissions. The first submission starts a per-login worker. Subsequent submissions to the same branch replace its pin. The worker batches requests, builds against the local `origin/main` and checks for updates to that ref. Fetch main normally when appropriate. Features already included in main are retired when their merge adds no changes. No remote push, release or PR merge occurs.
+
+The menu bar's **OpenHoot Local Preview** item lists the active features and commits. Use **Remove from Preview**, **Rebuild Now**, **Roll Back to Previous Build** or **Open Build Log**. A rollback restores the previous selection. After a successful switch the manager retains the previous build and retires the older managed backup. It preserves the original unmanaged app. An older unmanaged build has no menu. Quit it before switching again. The same controls are available from a worktree in Terminal.
+
+```sh
+manager="$(git rev-parse --path-format=absolute --git-common-dir)/../output/local-preview/manager.mjs"
+node "$manager" status
+node "$manager" remove henry-example
+node "$manager" rebuild
+node "$manager" rollback
+```
+
+Use `start` or `stop` for the worker and `open` to relaunch a closed managed Preview. Launching directly from Finder bypasses the menu and automatic quit handshake. Use the manager to reopen it. Build and signature checks happen before requesting a restart. The app waits for its helper connection and two idle observations. If it remains busy for 30 minutes, retry after work finishes. A failed build leaves the live bundle in place. A launch that exits before connecting restores the previous bundle. If a process stops responding, inspect the build log and the backup before intervening.
+
+For a conflict, inspect `status` and `output/local-preview/runtime/build.log`. A conflicting update can keep its previous usable commit. Git records reviewed conflict resolutions only in the private clone. To review a conflict there, stop the worker, reproduce the merge, resolve it, stage and commit the resolution, and rebuild. A compatibility edit needed only for a specific combination can be committed separately in that clone and pinned with a local Git ref. List it in `output/local-preview/fixes.json` as an array of objects with `requires` (the full prerequisite commit IDs) and `commit` (the full compatibility commit ID). Rebuild to apply it. Keep integration commits out of feature branches.
+
 ### Test onboarding from the beginning
 
 **This resets permissions and settings for every OpenHoot Dev copy on this Mac under your account.** Save your work and quit Dev copies from other checkouts. For routine development, use `pnpm dev` to keep your setup.

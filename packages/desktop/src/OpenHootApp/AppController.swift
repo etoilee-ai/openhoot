@@ -14,6 +14,9 @@ import OpenHootViews
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate {
     var onWillTerminate: (() -> Void)?
+    var localPreview: LocalPreview?
+    var localPreviewMenu: LocalPreviewMenu?
+    var pendingTaskInsertions = 0
     private static let defaultPort = 47_601
     static let startAcknowledgeTimeout = 6.0
     /// How long the island waits at launch for OpenHoot to be ready before it stops saying so.
@@ -435,6 +438,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         client.start()
         hotkey.start()
+        startLocalPreview()
         captureShortcutChanged()
         updateSpokenReplyConnection()
         panel.show()

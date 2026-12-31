@@ -54,6 +54,7 @@ package final class MeetingSummaries {
     package private(set) var automaticAgent: ExecutorsSnapshot.ID?
     package var agent: ExecutorsSnapshot.ID? { input?.meetingAgent }
     package var busy: Bool { jobs.count >= 2 }
+    package var hasPendingGeneration: Bool { !jobs.isEmpty }
 
     package init(input: any MeetingInput) { self.input = input }
 
