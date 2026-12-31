@@ -265,6 +265,19 @@ struct AudioDraftSegmentsTests {
         #expect(AudioDraftSegments.revise("快 10%。测试版 X？", previous: previous, with: edits) == nil)
     }
 
+    @Test func aNumericGroupIsNotAnIndependentSuffixOnEitherSideOfItsSeparator() {
+        let edits = [AudioDraftOutput.Revision(before: "500.", after: "600.")]
+        for separator in ["\u{202F}", "\u{00A0}", "\u{2009}", " ", "’", "'"] {
+            let draft = "Ship 1" + separator + "500."
+            #expect(AudioDraftSegments.revise(draft, previous: "Ship 500.", with: edits) == nil)
+            #expect(!AudioDraftOutput.hasWholeSuffix(separator + "500.", in: draft))
+            #expect(!AudioDraftOutput.hasWholeSuffix("600.", in: "Ship 1" + separator + "600."))
+        }
+        #expect(AudioDraftSegments.revise("Send 500.", previous: "Ship 500.", with: edits) == "Send 600.")
+        #expect(AudioDraftOutput.hasWholeSuffix(" 500.", in: "Send 500."))
+        #expect(AudioDraftOutput.hasWholeSuffix("500.", in: "Day 1\n500."))
+    }
+
     @Test func adjacentTurnsCanFinishTheSameParagraphWithoutDuplicatingIt() {
         let original = "前文。罗技正在调。"
         let edits = [AudioDraftOutput.Revision(before: "罗技正在调。", after: "\n\nLogitech 正在调整。")]

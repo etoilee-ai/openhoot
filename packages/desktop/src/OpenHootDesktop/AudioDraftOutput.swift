@@ -97,8 +97,9 @@ struct AudioDraftOutput: Equatable, Sendable {
 
     /// A stale quote may still be a suffix inside a different name or number.
     private static func canStartSuffix(at start: String.Index, in text: String) -> Bool {
-        if start == text.startIndex || text[start].isWhitespace { return true }
-        return !splitsNumber(text[...], at: start) && AstraDictationReview.isWholeSpan(start..<text.endIndex, in: text)
+        if start == text.startIndex { return true }
+        if splitsNumber(text[...], at: start) { return false }
+        return text[start].isWhitespace || AstraDictationReview.isWholeSpan(start..<text.endIndex, in: text)
     }
 
     /// Keep both sides of a decimal or grouping separator with the number.
@@ -106,9 +107,12 @@ struct AudioDraftOutput: Equatable, Sendable {
         guard start > text.startIndex, start < text.endIndex else { return false }
         if text[start].isNumber && text[text.index(before: start)].isNumber { return true }
         let separator = text[start].isNumber ? text.index(before: start) : start
-        return ".,．，٫٬".contains(text[separator]) && separator > text.startIndex
-            && text[text.index(before: separator)].isNumber
-            && text[text.index(after: separator)...].first?.isNumber == true
+        guard separator > text.startIndex, text[text.index(before: separator)].isNumber,
+            text[text.index(after: separator)...].first?.isNumber == true
+        else { return false }
+        // Unicode spaces can separate digit groups. Tabs and newlines still separate fields.
+        let mark = text[separator]
+        return mark.unicodeScalars.first?.properties.generalCategory == .spaceSeparator || ".,．，٫٬’'".contains(mark)
     }
 
     private static func validText(_ text: String) -> Bool {
