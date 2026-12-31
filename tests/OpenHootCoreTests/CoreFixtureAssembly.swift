@@ -106,6 +106,8 @@ private final class FixtureDetector: TaskDetecting {
         currentRequest = nil
         base.reset()
     }
+    func prepare() { base.prepare() }
+    func cancelPreparation() { base.cancelPreparation() }
     func cancel(preservingCompleted: Bool) {
         currentRequest = nil
         base.cancel(preservingCompleted: preservingCompleted)

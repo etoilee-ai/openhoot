@@ -207,12 +207,16 @@ final class DetectionWorkflow {
         openHootTaskDiscarded = false
         publishWakeState()
         heard(id)
+        // Only a confirmed task may start an intent client. Keep it through beginStopping()
+        // so the final transcript can use it even when the person releases the key early.
+        detector.prepare()
     }
     /// Esc on a spoken task (owner 2026-12-05): the detection in flight is dropped with its answer,
     /// and the final drain, the dispatch of unplaced words and the outcome are skipped.
     func discardOpenHootTask() {
         guard openHootTask != nil else { return }
         openHootTaskDiscarded = true
+        detector.cancelPreparation()
         generation += 1
         cancelWake()
         invalidateDetection(preservingCompleted: false)
@@ -296,6 +300,7 @@ final class DetectionWorkflow {
         return openHootTask
     }
     func endCapture() {
+        detector.cancelPreparation()
         openHootTask = nil
         openHootTaskHeld = false
         openHootTaskEndedAtPause = false
@@ -307,6 +312,7 @@ final class DetectionWorkflow {
         capture = "off"
     }
     func shutdown() {
+        detector.cancelPreparation()
         openHootTask = nil
         openHootTaskScreen = nil
         cancelWake()

@@ -30,13 +30,20 @@ final class OpenHootTaskCaptureTests: XCTestCase {
                 return LocalIntentInference(provider: "codex", model: "fixture") { frames in
                     XCTAssertTrue(frames.last?.contains(words) == true)
                     XCTAssertTrue(frames.last?.contains(#""openHootTask":true"#) == true)
-                    return LocalModelReply(text: try jsonText(["updates": [Self.create(origin: "user", quote: words)]]))
+                    let task: [String: Any] = [
+                        "source": "addressed", "kind": "metric", "key": "weekly-active-users",
+                        "title": "查询上周活跃用户", "dispatchText": "正在查询上周活跃用户", "repo": NSNull(),
+                    ]
+                    return LocalModelReply(text: try jsonText(["updates": [task]]))
                 }
             })
         var runs = 0
         let core = try CoreEngine(
             config: config,
-            execution: { _, _, _ in
+            execution: { task, _, _ in
+                XCTAssertEqual(task.kind, "metric")
+                XCTAssertEqual(task.instruction, words)
+                XCTAssertEqual(task.quotes, [words])
                 runs += 1
                 return ("done", "SUMMARY: ok\nok")
             }, streamFactory: { stream }, detector: detector)
@@ -663,8 +670,10 @@ final class OpenHootTaskCaptureTests: XCTestCase {
 
     /// Typed where the focus takes text or where OpenHoot cannot see it (apps that draw their own
     /// interface); shown where the focus is known to take none.
-    func testWhereAQuickResultGoesFollowsTheFocus() throws {
-        let input = try TaskUpdate(Self.input(text: "Hello", quote: "翻译一下"))
+    func testWhereAQuickResultGoesFollowsTheFocus() async throws {
+        let updates = try await detect(
+            [["kind": "input", "key": "translate", "title": "翻译", "result": "Hello"]], addressed: "翻译一下")
+        let input = try XCTUnwrap(updates.first)
         func placed(_ focused: String?) -> TaskUpdate? {
             let screen = focused.map {
                 TaskScreen(app: "App", bundleID: nil, window: nil, focused: $0, selection: "你好")
@@ -888,12 +897,23 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         var requests: [[String]] = []
         var ran: [TaskRecord] = []
         let english = "Could you send me the report by Friday?"
-        let (core, stream) = try engine(
-            home: home,
-            detection: { messages in
-                requests.append(messages)
-                return [Self.input(text: english, quote: "把这段翻译成英文")]
-            }, ran: { ran.append($0) })
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
+        let stream = TestStream()
+        let detector = TaskDetector(
+            config: config,
+            selectLocal: {
+                LocalIntentInference(provider: "codex", model: "fixture") { messages in
+                    requests.append(messages)
+                    let input = ["kind": "input", "key": "report", "title": "翻译成英文", "result": english]
+                    return LocalModelReply(text: try jsonText(["updates": [input]]))
+                }
+            })
+        let core = try CoreEngine(
+            config: config,
+            execution: { task, _, _ in
+                ran.append(task)
+                return ("done", "SUMMARY: ok\nok")
+            }, streamFactory: { stream }, detector: detector)
         let client = UUID()
         let other = UUID()
         let output = Messages()
@@ -932,6 +952,106 @@ final class OpenHootTaskCaptureTests: XCTestCase {
                 "selection": "你能周五前把报告发我吗？",
             ], "The detector reads the screen as text")
         XCTAssertFalse(newest.contains("c3ludGhldGlj"), "The picture goes to the agent only")
+        await core.shutdown()
+    }
+
+    private func detect(_ updates: [[String: Any]], addressed: String?, judgeFrom: Int = 1) async throws -> [TaskUpdate]
+    {
+        let home = home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = try Configuration(environment: ["OPENHOOT_HOME": home.path])
+        let response = try jsonText(["updates": updates])
+        let detector = TaskDetector(
+            config: config,
+            selectLocal: {
+                LocalIntentInference(provider: "claude", model: "fixture") { _ in LocalModelReply(text: response) }
+            })
+        detector.reset()
+        var request = DetectionFrame(addressed: addressed)
+        request.openHootTask = true
+        request.judgeFrom = judgeFrom
+        return try await detector.detect(
+            messages: [DetectionFrame(addressed: "Previous request"), request], automaticRecovery: false)
+    }
+
+    func testCompactCreateCannotReplayEarlierSpeechOrTargetAnExistingTask() async throws {
+        let words = "Please read the README in sample/widget."
+        let create: [String: Any] = [
+            "source": "addressed", "kind": "code", "key": "read", "repo": "sample/widget",
+            "title": "Read the README", "dispatchText": "Reading the README",
+        ]
+        let updates = try await detect([create], addressed: words)
+        let update = try XCTUnwrap(updates.first)
+        XCTAssertEqual(update.action, "create")
+        XCTAssertNil(update.id)
+        XCTAssertEqual(update.instruction, words)
+        XCTAssertEqual(update.quote, words)
+        XCTAssertEqual(update.repo, "sample/widget")
+        XCTAssertEqual(update.dispatchText, "Reading the README")
+        for (key, value) in [
+            ("source", "taskState"), ("action", "resume"), ("id", "old"),
+            ("instruction", "other words"), ("kind", "input"), ("kind", "answer"), ("dispatchText", ""),
+        ] {
+            var invalid = create
+            invalid[key] = value
+            do {
+                _ = try await detect([invalid], addressed: words)
+                XCTFail("Accepted invalid field \(key)")
+            } catch is CoreFailure {}
+        }
+        do {
+            _ = try await detect([create], addressed: words, judgeFrom: 25)
+            XCTFail("A later detection window must not dispatch the entire transcript")
+        } catch is CoreFailure {}
+    }
+
+    func testCompactAnswerKeepsTheSpokenRequestAndFinishesWithoutAnExecutor() async throws {
+        let words = "翻译一下。用英文。"
+        let result = "How was your day?"
+        let updates = try await detect(
+            [["kind": "answer", "key": "translate", "title": "翻译成英文", "result": result]], addressed: words)
+        let answer = try XCTUnwrap(updates.first)
+        XCTAssertNil(answer.text)
+        let ledger = TaskLedger()
+        let effects = try ledger.apply(answer)
+        let task = try XCTUnwrap(ledger.tasks.first)
+        XCTAssertEqual(effects, [.answered(task.id)])
+        XCTAssertEqual(task.status, "done")
+        XCTAssertEqual(task.key, "translate")
+        XCTAssertEqual(task.instruction, words)
+        XCTAssertEqual(task.quotes, [words])
+        XCTAssertEqual(task.detail, result)
+
+        let legacy = Self.input(text: result, quote: "Original quote")
+        let full = try await detect([legacy], addressed: words)
+        XCTAssertEqual(full, [try TaskUpdate(legacy)])
+    }
+
+    func testCompactResultsRequireOneValidResultForTheCurrentRequest() async throws {
+        let quick: [String: Any] = ["kind": "input", "key": "translate", "title": "翻译", "result": "Hello"]
+        let agent = Self.create(origin: "user", quote: "查一下活跃用户")
+        func changed(_ field: String, _ value: Any?) -> [String: Any] {
+            var copy = quick
+            copy[field] = value
+            return copy
+        }
+        func reject(_ batch: [[String: Any]], addressed: String? = "翻译。") async throws {
+            do {
+                _ = try await detect(batch, addressed: addressed)
+                XCTFail("Accepted an invalid compact result")
+            } catch is CoreFailure {}
+        }
+        try await reject([quick], addressed: nil)
+        try await reject([quick, agent])
+        try await reject([agent, quick])
+        try await reject([quick, quick])
+        try await reject([changed("action", "resume")])
+        try await reject([changed("quote", "Other words")])
+        try await reject([changed("kind", "action")])
+        try await reject([changed("result", NSNull())])
+        try await reject([changed("result", "  ")])
+        try await reject([changed("result", String(repeating: "x", count: TaskUpdate.inputLimit + 1))])
+        try await reject([changed("title", nil)])
     }
 
     func testAnInputCarriesItsTextAndNothingElseDoes() throws {
@@ -965,13 +1085,26 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         XCTAssertTrue(spoken.instructions.contains("# Quick tasks"))
         XCTAssertFalse(spoken.instructions.contains("# Answering questions directly"))
         let spokenItem = try item(spoken)
-        let spokenFields = try XCTUnwrap(spokenItem["properties"] as? [String: Any])
-        let spokenKinds = (spokenFields["kind"] as? [String: Any])?["enum"] as? [String]
-        XCTAssertTrue(spokenKinds?.contains(TaskUpdate.inputKind) == true)
-        XCTAssertTrue(spokenKinds?.contains("answer") == true, "A quick result to read")
-        let spokenRequired = spokenItem["required"] as? [String] ?? []
-        XCTAssertTrue(spokenRequired.contains("text") && spokenRequired.contains("answer"))
-        XCTAssertNotNil(spokenFields["answer"])
+        let variants = try XCTUnwrap(spokenItem["anyOf"] as? [[String: Any]])
+        XCTAssertEqual(variants.count, 3)
+        for variant in variants {
+            let fields = try XCTUnwrap(variant["properties"] as? [String: Any])
+            let kinds = try XCTUnwrap((fields["kind"] as? [String: Any])?["enum"] as? [String])
+            XCTAssertEqual(variant["additionalProperties"] as? Bool, false)
+            XCTAssertEqual(Set(try XCTUnwrap(variant["required"] as? [String])), Set(fields.keys))
+            if fields["result"] != nil {
+                XCTAssertEqual(Set(kinds), [TaskUpdate.inputKind, "answer"])
+                XCTAssertEqual(Set(fields.keys), ["kind", "key", "title", "result"])
+            } else if fields["source"] != nil {
+                XCTAssertEqual(Set(kinds), ["code", "metric", "research", "note", "action"])
+                XCTAssertEqual(Set(fields.keys), ["kind", "source", "key", "title", "dispatchText", "repo"])
+            } else {
+                XCTAssertEqual(Set(kinds), ["code", "metric", "research", "note", "action"])
+                XCTAssertNotNil(fields["action"])
+                XCTAssertNotNil(fields["instruction"])
+                XCTAssertNotNil(fields["quote"])
+            }
+        }
     }
 
     // MARK: Fixture

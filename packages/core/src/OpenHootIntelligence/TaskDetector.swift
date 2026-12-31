@@ -56,6 +56,7 @@ package final class TaskDetector: TaskDetecting {
     }
 
     package func reset() {
+        cancelPreparation()
         cancel()
         local = Result { try selectLocal() }
         localEvents.removeAll()
@@ -63,6 +64,14 @@ package final class TaskDetector: TaskDetecting {
         answeredRequestID = nil
         historyInput = DetectionHistoryInput()
         generation += 1
+    }
+
+    package func prepare() {
+        (try? local.get())?.prepare()
+    }
+
+    package func cancelPreparation() {
+        (try? local.get())?.cancelPreparation()
     }
 
     package func cancel(preservingCompleted: Bool = false) {
@@ -93,39 +102,46 @@ package final class TaskDetector: TaskDetecting {
         -> [TaskUpdate]
     {
         try await complete(
-            messages: historyInput.encode(messages), automaticRecovery: automaticRecovery
-        ).map(TaskUpdate.init)
+            messages: historyInput.encode(messages), automaticRecovery: automaticRecovery,
+            request: messages.last)
     }
 
     package func complete(
-        messages: [String], automaticRecovery: Bool = true
+        messages: [String], automaticRecovery: Bool = true, request: DetectionFrame? = nil
     ) async throws
-        -> [[String: Any]]
+        -> [TaskUpdate]
     {
         let model: LocalIntentInference?
         do { model = try local.get() } catch {
             throw CoreFailure(CoreProblem("model.intent_settings", text: "意图识别模型设置无法读取，请在设置中重新选择模型。"))
         }
         if let model {
-            return try await completeLocal(
-                model, messages: messages)
+            return try await completeLocal(model, messages: messages, request: request)
         }
         throw CoreFailure(CoreProblem("model.intent_settings", text: "请在设置中选择已登录的本机 Agent。"))
     }
 
-    private static func updates(_ content: String) throws -> [[String: Any]] {
+    private static func updates(_ content: String, request: DetectionFrame?) throws -> [TaskUpdate] {
         guard let parsed = try? jsonObject(Data(content.utf8)) else { throw DetectionResponseFailure.invalidJSON }
-        guard let updates = parsed["updates"] as? [[String: Any]], updates.count <= 8 else {
-            throw CoreFailure(CoreProblem("model.invalid_response", text: "模型响应格式无效，转写已保留 / Invalid model response."))
+        guard parsed.count == 1, let updates = parsed["updates"] as? [[String: Any]], updates.count <= 8 else {
+            throw DetectionResponseFailure.invalidResponse
         }
-        _ = try updates.map(TaskUpdate.init)
-        return updates
+        guard updates.contains(where: { $0["result"] != nil || $0["source"] != nil }) else {
+            return try updates.map(TaskUpdate.init)
+        }
+        // A compact update consumes the whole utterance. Never combine it with another
+        // command or re-dispatch earlier sentences on a later detection pass.
+        guard updates.count == 1, let update = updates.first, request?.openHootTask == true,
+            let addressed = request?.addressed, !addressed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            update["source"] == nil || request?.judgeFrom == 1
+        else { throw DetectionResponseFailure.invalidResponse }
+        return [try TaskUpdate(compact: update, addressed: addressed)]
     }
 
     private func completeLocal(
-        _ model: LocalIntentInference, messages: [String]
+        _ model: LocalIntentInference, messages: [String], request: DetectionFrame?
     ) async throws
-        -> [[String: Any]]
+        -> [TaskUpdate]
     {
         try Task.checkCancellation()
         cancel()
@@ -179,7 +195,7 @@ package final class TaskDetector: TaskDetecting {
                 }, snapshot: true)
             answer["responseTrace"] = responseTrace as Any? ?? NSNull()
             guard localRequest?.id == id, !Task.isCancelled else { throw CancellationError() }
-            let changes = try Self.updates(reply.text)
+            let changes = try Self.updates(reply.text, request: request)
             localAnswer = model.provider
             answeredRequestID = id
             state = "answered"

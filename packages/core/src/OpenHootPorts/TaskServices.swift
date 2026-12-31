@@ -20,6 +20,8 @@ package protocol TaskDetecting: AnyObject {
         tasks: [(id: String, revision: Int, action: String)], elapsedMS: Int, superseded: Bool,
         issues: [String])
     func reset()
+    func prepare()
+    func cancelPreparation()
     func cancel(preservingCompleted: Bool)
     func routes() -> [String: Any]
     func spendSnapshot() -> [String: Any]

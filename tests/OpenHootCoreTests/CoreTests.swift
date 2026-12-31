@@ -1198,9 +1198,11 @@ final class CoreTests: XCTestCase {
         let schema = try XCTUnwrap(spoken["schema"] as? [String: Any])
         let updates = try XCTUnwrap(
             (schema["properties"] as? [String: Any])?["updates"] as? [String: Any])
-        let fields = try XCTUnwrap(
-            (updates["items"] as? [String: Any])?["properties"] as? [String: Any])
-        let kinds = try XCTUnwrap((fields["kind"] as? [String: Any])?["enum"] as? [String])
+        let variants = try XCTUnwrap((updates["items"] as? [String: Any])?["anyOf"] as? [[String: Any]])
+        let kinds = try variants.flatMap { variant -> [String] in
+            let fields = try XCTUnwrap(variant["properties"] as? [String: Any])
+            return try XCTUnwrap((fields["kind"] as? [String: Any])?["enum"] as? [String])
+        }
         XCTAssertTrue(kinds.contains("action"))
         let kindRules = try XCTUnwrap(policy["kindRules"] as? [String: String])
         for kind in kinds {

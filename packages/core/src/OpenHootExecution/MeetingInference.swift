@@ -53,26 +53,6 @@ struct MeetingInference {
         return source.filter { allowed.contains($0.key.uppercased()) }
     }
 
-    // Mirror the desktop proofreader's isolated Codex session. No meeting content goes in arguments.
-    static func codexArguments(_ cwd: URL) -> [String] {
-        [
-            "--log-dir", cwd.path, "-c", "features.shell_tool=false", "-c", "features.apps=false",
-            "-c", "mcp_servers={}", "-c", "features.view_image=false", "-c", "features.image_generation=false",
-            "-c", "features.plugins=false", "-c", "web_search=\"disabled\"", "-c", "features.multi_agent=false",
-            "-c", "features.hooks=false", "-c", "features.memories=false", "-c", "history.persistence=\"none\"",
-            "-c", "notify=[]", "-c", "analytics.enabled=false", "-c", "otel.log_user_prompt=false",
-        ]
-    }
-
-    static func isolate(_ thread: inout [String: Any]) {
-        thread["isolatedDynamicTools"] = true
-        thread["dynamicTools"] = []
-        thread["selectedCapabilityRoots"] = []
-        thread["environments"] = []
-        thread["allowProviderModelFallback"] = false
-        thread["developerInstructions"] = "Output only the requested JSON."
-    }
-
     static func validate(_ opened: [String: Any]) throws {
         guard opened["modelProvider"] as? String == "openai", opened["isolatedDynamicTools"] as? Bool == true,
             let thread = opened["thread"] as? [String: Any], thread["ephemeral"] as? Bool == true,

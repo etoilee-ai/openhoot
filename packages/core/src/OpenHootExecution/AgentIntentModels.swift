@@ -79,32 +79,72 @@ package final class AgentIntentModels {
         prefer(nil)
     }
 
-    /// Snapshot preferences at the capture boundary. Expensive CLI verification waits for inference.
+    private struct PreparedThread {
+        let client: IntentAgentConnection
+        let thread: IntentAgentConnection.CodexThread
+    }
+
+    /// Snapshot preferences at the capture boundary. Dictation also selects a detector,
+    /// so only prepare() for a confirmed spoken task may start work before inference.
     package func selection() throws -> LocalIntentInference? {
         let (options, agent, executors) = try configuration()
         let selection = UUID()
         latestSelection = selection
         var cached: ExecutorLaunch?
-        return LocalIntentInference(provider: agent.rawValue, model: options.model) {
-            messages in
-            try Task.checkCancellation()
-            guard !self.closed else { throw CancellationError() }
-            // One capture runs multiple detection passes. Discover the CLI once, but repeat the
-            // lookup if the executable is replaced or a symlink changes underneath us.
-            let launch: ExecutorLaunch
-            if let cached, cached.isCurrent {
-                launch = cached
-            } else {
-                launch = try await self.launch(agent, settings: executors)
-                cached = launch
-            }
-            let request = try self.detectionTarget(
-                options, agent: agent, launch: launch)
-            // A slower lookup for an older capture must not replace the new capture's warm client.
-            if self.latestSelection == selection { self.prefer(request) }
-            return try await self.complete(
-                request, options: options, messages: messages)
-        }
+        var preparation: Task<Void, Error>?
+        var prepared: PreparedThread?
+        return LocalIntentInference(
+            provider: agent.rawValue, model: options.model,
+            prepare: {
+                guard preparation == nil else { return }
+                preparation = Task {
+                    let launch = try await self.launch(agent, settings: executors)
+                    guard self.latestSelection == selection else { return }
+                    cached = launch
+                    let target = try self.detectionTarget(options, agent: agent, launch: launch)
+                    self.prefer(target)
+                    let client = try self.connection(for: target)
+                    if let thread = try await client.prepare(
+                        options: options, instructions: self.policy.get().prompt.instructions)
+                    {
+                        if Task.isCancelled {
+                            client.release(thread)
+                        } else {
+                            prepared = PreparedThread(client: client, thread: thread)
+                        }
+                    }
+                }
+            },
+            cancelPreparation: {
+                preparation?.cancel()
+                preparation = nil
+                if let prepared { prepared.client.release(prepared.thread) }
+                prepared = nil
+            },
+            respond: { messages in
+                // An early release joins the lookup. Failure here precedes any turn, so the
+                // ordinary path can safely check the installation and start a fresh session.
+                _ = await preparation?.result
+                try Task.checkCancellation()
+                guard !self.closed else { throw CancellationError() }
+                // One capture runs multiple detection passes. Discover the CLI once, but repeat the
+                // lookup if the executable is replaced or a symlink changes underneath us.
+                let launch: ExecutorLaunch
+                if let cached, cached.isCurrent {
+                    launch = cached
+                } else {
+                    launch = try await self.launch(agent, settings: executors)
+                    cached = launch
+                }
+                let request = try self.detectionTarget(
+                    options, agent: agent, launch: launch)
+                // A slower lookup for an older capture must not replace the new capture's warm client.
+                if self.latestSelection == selection { self.prefer(request) }
+                let first = prepared
+                prepared = nil
+                return try await self.complete(
+                    request, options: options, messages: messages, prepared: first)
+            })
     }
 
     /// Warm the card's judge while it listens. Closing the card also cancels unfinished verification.
@@ -333,18 +373,20 @@ package final class AgentIntentModels {
     }
 
     private func complete(
-        _ target: Target, options: IntentModelSettings.Options, messages: [String]
+        _ target: Target, options: IntentModelSettings.Options, messages: [String], prepared: PreparedThread?
     ) async throws -> LocalModelReply {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         let prompt = try policy.get().prompt
         let client = try connection(for: target)
+        if let prepared, prepared.client !== client { prepared.client.release(prepared.thread) }
         defer { if client !== standby { client.retire() } }
         // Claude Code owns one conversation per process. Never share it across captures.
         if target.kind.agent == .claude, client === standby { standby = nil }
         return try await client.complete(
             options: options, instructions: prompt.instructions,
-            schema: (prompt.name, prompt.schema), messages: messages)
+            schema: (prompt.name, prompt.schema), messages: messages,
+            prepared: prepared?.client === client ? prepared?.thread : nil)
     }
 
     private func connection(for target: Target) throws -> IntentAgentConnection {

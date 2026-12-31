@@ -4,6 +4,7 @@ import OpenHootContracts
 import OpenHootExecution
 import OpenHootIntelligence
 import OpenHootSupport
+import Synchronization
 import XCTest
 
 @testable import OpenHootApplication
@@ -34,6 +35,116 @@ enum IntentAgentFixture {
 
 @MainActor
 final class AgentIntentModelTests: XCTestCase {
+    func testOnlyASpokenTaskPreparesAnEmptyThreadAndReleaseSubmitsOnce() async throws {
+        let responses = [
+            [#"{"id":1,"result":{}}"#], [],
+            [#"{"id":2,"result":{"thread":{"id":"ready","ephemeral":true}}}"#],
+            [
+                #"{"method":"item/completed","params":{"threadId":"ready","item":{"type":"agentMessage","text":"{\"updates\":[{\"kind\":\"input\",\"key\":\"greeting\",\"title\":\"Translate\",\"result\":\"Hello\"}]}"}}}"#,
+                #"{"method":"turn/completed","params":{"threadId":"ready","turn":{"status":"completed"}}}"#,
+            ],
+            [#"{"id":4,"result":{"status":"unsubscribed"}}"#],
+        ]
+        try await withAgent(.codex, responses: responses) { config, models in
+            let detector = TaskDetector(config: config, selectLocal: models.selection)
+            let stream = TestStream()
+            let core = try CoreEngine(config: config, streamFactory: { stream }, detector: detector)
+            let client = UUID()
+            let typed = Mutex([String]())
+            core.subscribe(id: client) { event in
+                if case .openHootTaskInput(_, let text) = event { typed.withLock { $0.append(text) } }
+            }
+            @MainActor func methods() -> [String] {
+                (try? self.calls(config).compactMap { $0["method"] as? String }) ?? []
+            }
+            core.send(id: client, command: .dictationStart(id: nil))
+            try await until { stream.started }
+            core.send(id: client, command: .dictationDiscard)
+            try await until { core.active?.phase == .off }
+            XCTAssertTrue(methods().isEmpty)
+            core.send(id: client, command: .openHootTaskStart())
+            try await until { methods().count >= 3 }
+            XCTAssertEqual(methods(), ["initialize", "initialized", "thread/start"])
+            let thread = try XCTUnwrap(self.calls(config).last?["params"] as? [String: Any])
+            XCTAssertEqual(thread["ephemeral"] as? Bool, true)
+            XCTAssertEqual(thread["isolatedDynamicTools"] as? Bool, true)
+            XCTAssertEqual(thread["sandbox"] as? String, "read-only")
+            XCTAssertNil(thread["input"])
+            XCTAssertEqual((thread["dynamicTools"] as? [String])?.count, 0)
+            let flags = try String(contentsOf: config.home.appending(path: "runtime/intent/arguments"), encoding: .utf8)
+            for flag in ["features.plugins=false", "mcp_servers={}", "features.shell_tool=false"] {
+                XCTAssertTrue(flags.contains(flag))
+            }
+            stream.emit("用英文写你好")
+            XCTAssertTrue(typed.withLock({ $0.isEmpty }))
+            core.send(id: client, command: .captureStop)
+            try await until { methods().last == "thread/unsubscribe" && !typed.withLock({ $0.isEmpty }) }
+            XCTAssertEqual(typed.withLock { $0 }, ["Hello"])
+            XCTAssertEqual(
+                methods(), ["initialize", "initialized", "thread/start", "turn/start", "thread/unsubscribe"])
+            let turn = try XCTUnwrap(self.calls(config).dropFirst(3).first?["params"] as? [String: Any])
+            XCTAssertEqual(turn["threadId"] as? String, "ready")
+            XCTAssertEqual(turn["serviceTier"] as? String, "fast")
+            XCTAssertEqual(turn["effort"] as? String, "low")
+            await core.shutdown()
+        }
+    }
+
+    func testDiscardReleasesTheEmptyThreadAndKeepsCodexReadyForTheNextTask() async throws {
+        let responses = [
+            [#"{"id":1,"result":{}}"#], [],
+            [#"{"id":2,"result":{"thread":{"id":"unused","ephemeral":true}}}"#],
+            [#"{"id":3,"result":{"status":"unsubscribed"}}"#],
+            [#"{"id":4,"result":{"thread":{"id":"next","ephemeral":true}}}"#],
+            [
+                #"{"method":"item/completed","params":{"threadId":"next","item":{"type":"agentMessage","text":"ok"}}}"#,
+                #"{"method":"turn/completed","params":{"threadId":"next","turn":{"status":"completed"}}}"#,
+            ],
+            [#"{"id":6,"result":{"status":"unsubscribed"}}"#],
+        ]
+        try await withAgent(.codex, responses: responses) { config, models in
+            let first = try XCTUnwrap(models.selection())
+            first.prepare()
+            try await until { (try? self.calls(config).count) == 3 }
+            first.cancelPreparation()
+            try await until { (try? self.calls(config).count) == 4 }
+            let second = try XCTUnwrap(models.selection())
+            second.prepare()
+            let reply = try await second.respond(["next request"])
+            XCTAssertEqual(reply.text, "ok")
+            try await until { (try? self.calls(config).count) == 7 }
+            let calls = try self.calls(config)
+            XCTAssertEqual(
+                calls.compactMap { $0["method"] as? String },
+                [
+                    "initialize", "initialized", "thread/start", "thread/unsubscribe",
+                    "thread/start", "turn/start", "thread/unsubscribe",
+                ])
+            XCTAssertEqual(
+                calls.compactMap { ($0["params"] as? [String: Any])?["threadId"] as? String },
+                ["unused", "next", "next"])
+        }
+    }
+
+    func testClaudePreparesOnlyInitializationBeforeTheRequest() async throws {
+        let responses = [
+            [
+                #"{"type":"control_response","response":{"request_id":"init","subtype":"success","response":{"fast_mode_state":"on"}}}"#
+            ],
+            [#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#],
+        ]
+        try await withAgent(.claude, responses: responses) { config, models in
+            let capture = try XCTUnwrap(models.selection())
+            capture.prepare()
+            capture.prepare()
+            try await until { (try? self.calls(config).count) == 1 }
+            XCTAssertEqual(try self.calls(config).first?["type"] as? String, "control_request")
+            let reply = try await capture.respond(["sample"])
+            XCTAssertEqual(reply.text, "ok")
+            XCTAssertEqual(try self.calls(config).compactMap { $0["type"] as? String }, ["control_request", "user"])
+        }
+    }
+
     func testOnlyExplicitCardActionsCanReplaceTheTranscript() {
         let confirm = ReviewSpeechCard(kind: .confirmation, text: "Send this message?")
         let waiting = ReviewSpeechCard(kind: .question, text: "Wait?", options: ["Keep waiting", "Cancel task"])

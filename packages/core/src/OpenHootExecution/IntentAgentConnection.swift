@@ -32,6 +32,15 @@ final class IntentAgentConnection {
     private let cwd: URL
     private let checkMeetingSelection: (() throws -> Void)?
     private var isMeeting: Bool { checkMeetingSelection != nil }
+    // Keep tools, plugins and their instructions out of text-only inference.
+    // Model discovery keeps the user's configuration.
+    private static let textOnlyArguments = [
+        "-c", "features.shell_tool=false", "-c", "features.apps=false",
+        "-c", "mcp_servers={}", "-c", "features.view_image=false", "-c", "features.image_generation=false",
+        "-c", "features.plugins=false", "-c", "web_search=\"disabled\"", "-c", "features.multi_agent=false",
+        "-c", "features.hooks=false", "-c", "features.memories=false", "-c", "history.persistence=\"none\"",
+        "-c", "notify=[]", "-c", "analytics.enabled=false", "-c", "otel.log_user_prompt=false",
+    ]
     private var nextID = 0
     private var pending: [String: CheckedContinuation<Data, Error>] = [:]
     private var startup: Task<Void, Error>?
@@ -39,6 +48,7 @@ final class IntentAgentConnection {
     /// Each intent request has its own ephemeral thread on the shared Codex process.
     private struct CodexTurn {
         let key: String
+        let thread: CodexThread
         var state = CodexTurnState()
         var cancelled = false
     }
@@ -79,7 +89,8 @@ final class IntentAgentConnection {
         switch kind.agent {
         case .codex:
             command.append("app-server")
-            if isMeeting { command += MeetingInference.codexArguments(cwd) }
+            if isMeeting { command += ["--log-dir", cwd.path] }
+            if kind == .codex { command += Self.textOnlyArguments }
         case .claude:
             environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
             environment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
@@ -125,7 +136,7 @@ final class IntentAgentConnection {
                     var params: [String: Any] = [
                         "clientInfo": ["name": "openhoot", "title": "OpenHoot", "version": "1"]
                     ]
-                    if isMeeting { params["capabilities"] = ["experimentalApi": true] }
+                    if kind == .codex { params["capabilities"] = ["experimentalApi": true] }
                     _ = try await rpc("initialize", params)
                     try await process.send(["method": "initialized", "params": [:] as [String: String]], trace: false)
                     if isMeeting {
@@ -257,7 +268,8 @@ final class IntentAgentConnection {
     /// Claude Code has its schema in the system prompt.
     func complete(
         options: IntentModelSettings.Options, instructions: String,
-        schema: (name: String, json: String)? = nil, messages: [String]
+        schema: (name: String, json: String)? = nil, messages: [String],
+        prepared: CodexThread? = nil
     ) async throws -> LocalModelReply {
         guard !retiring else { throw CancellationError() }
         borrowers += 1
@@ -280,13 +292,15 @@ final class IntentAgentConnection {
             defer { timer.cancel() }
             var attempt = options
             var fallback = CodexModelFallback()
+            var first = prepared
             while true {
                 try Task.checkCancellation()
                 do {
                     return try await codexIntent(
                         options: attempt, instructions: instructions, schema: schema, messages: messages,
-                        deadline: deadline)
+                        deadline: deadline, prepared: first)
                 } catch let rejection as CodexModelFallback.Rejection {
+                    first = nil
                     guard !isMeeting else { throw CoreFailure("Codex refused the selected meeting model.") }
                     guard attempt.model == "default" || attempt.model == rejection.model else { throw rejection }
                     let next = try await fallback.next(after: rejection.model) {
@@ -317,27 +331,70 @@ final class IntentAgentConnection {
         }
     }
 
-    /// Give each attempt its own ephemeral thread so an echoed input cannot be sent twice on one thread.
-    private func codexIntent(
-        options: IntentModelSettings.Options, instructions: String,
-        schema: (name: String, json: String)?, messages: [String], deadline: InferenceDeadline
-    ) async throws -> LocalModelReply {
+    struct CodexThread {
+        let id: String
+        let model: String?
+        let ephemeral: Bool
+    }
+
+    /// Initialize the selected CLI and at most one empty thread. No user input or turn is sent.
+    func prepare(options: IntentModelSettings.Options, instructions: String) async throws -> CodexThread? {
+        try await startup?.value
+        try Task.checkCancellation()
+        guard canReuse, kind == .codex, !isMeeting else { return nil }
+        // Once thread/start is written, keep its bounded reply alive even on Esc. The caller
+        // needs the returned ID to unsubscribe an unused thread on the resident process.
+        return try await Task {
+            try await openThread(options: options, instructions: instructions, deadline: nil)
+        }.value
+    }
+
+    func release(_ thread: CodexThread) {
+        guard thread.ephemeral, !retiring else { return }
+        Task { _ = try? await rpc("thread/unsubscribe", ["threadId": thread.id]) }
+    }
+
+    private func openThread(
+        options: IntentModelSettings.Options, instructions: String, deadline: InferenceDeadline?
+    ) async throws -> CodexThread {
         // Inference stays on the CLI's private pipe. OpenHoot never reads account tokens.
         var thread: [String: Any] = [
             "ephemeral": true, "cwd": cwd.path, "approvalPolicy": "never",
             "sandbox": "read-only", "baseInstructions": instructions,
             "config": ["skills.include_instructions": false, "features.shell_tool": false],
+            "isolatedDynamicTools": true, "dynamicTools": [], "selectedCapabilityRoots": [],
+            "environments": [], "developerInstructions": "Output only the requested JSON.",
         ]
         if options.model != "default" { thread["model"] = options.model }
-        if isMeeting { MeetingInference.isolate(&thread) }
+        if isMeeting {
+            thread["allowProviderModelFallback"] = false
+        } else {
+            thread["serviceTier"] = options.fast ? "fast" : "default"
+        }
         let opened = try await rpc("thread/start", thread, deadline: deadline)
         if let checkMeetingSelection {
             try MeetingInference.validate(opened)
             try checkMeetingSelection()
         }
-        guard let id = (opened["thread"] as? [String: Any])?["id"] as? String else {
+        guard let info = opened["thread"] as? [String: Any], let id = info["id"] as? String, !id.isEmpty else {
             throw CoreFailure("Codex did not start an intent session.")
         }
+        return CodexThread(id: id, model: opened["model"] as? String, ephemeral: info["ephemeral"] as? Bool == true)
+    }
+
+    /// Give each attempt its own ephemeral thread so an echoed input cannot be sent twice on one thread.
+    private func codexIntent(
+        options: IntentModelSettings.Options, instructions: String,
+        schema: (name: String, json: String)?, messages: [String], deadline: InferenceDeadline,
+        prepared: CodexThread?
+    ) async throws -> LocalModelReply {
+        let thread: CodexThread
+        if let prepared {
+            thread = prepared
+        } else {
+            thread = try await openThread(options: options, instructions: instructions, deadline: deadline)
+        }
+        let id = thread.id
         var turn: [String: Any] = [
             "threadId": id, "input": [["type": "text", "text": messages.joined(separator: "\n")]],
             "serviceTier": options.fast ? "fast" : "default",
@@ -347,13 +404,13 @@ final class IntentAgentConnection {
         nextID += 1
         let request = nextID
         let key = String(request)
-        var active = CodexTurn(key: key)
+        var active = CodexTurn(key: key, thread: thread)
         active.state.threadID = id
         active.state.start(request: request)
         turns[id] = active
         defer {
             // An early cancellation still needs the ID from the pending start response.
-            if turns[id]?.cancelled != true { turns[id] = nil }
+            if turns[id]?.cancelled == false { finishThread(id) }
             answers[id] = nil
             usage[id] = nil
         }
@@ -375,7 +432,7 @@ final class IntentAgentConnection {
         else { throw CoreFailure("Codex did not return a complete intent response.") }
         let tokens = usage[id]
         return LocalModelReply(
-            text: answer, model: opened["model"] as? String, inputTokens: tokens?["inputTokens"],
+            text: answer, model: thread.model, inputTokens: tokens?["inputTokens"],
             outputTokens: tokens?["outputTokens"], cachedInputTokens: tokens?["cachedInputTokens"])
     }
 
@@ -436,8 +493,12 @@ final class IntentAgentConnection {
         }
     }
 
+    private func finishThread(_ id: String) {
+        if let finished = turns.removeValue(forKey: id), !isMeeting { release(finished.thread) }
+    }
+
     private func interrupt(thread: String, id: String) {
-        turns[thread] = nil
+        guard let interrupted = turns.removeValue(forKey: thread) else { return }
         // A successful write does not mean Codex accepted the interrupt. Only reuse the
         // process after the RPC succeeds, and let existing borrowers finish on failure.
         interrupts += 1
@@ -445,6 +506,7 @@ final class IntentAgentConnection {
             defer { interrupts -= 1 }
             do {
                 _ = try await rpc("turn/interrupt", ["threadId": thread, "turnId": id])
+                if !isMeeting { release(interrupted.thread) }
             } catch {
                 retire()
             }
@@ -481,7 +543,7 @@ final class IntentAgentConnection {
                     return
                 }
                 if turn.cancelled {
-                    if method == "turn/completed" { turns[thread] = nil }
+                    if method == "turn/completed" { finishThread(thread) }
                     return
                 }
                 guard turns[thread]?.state.accepts(method, params: params) == true else { return }
@@ -508,7 +570,7 @@ final class IntentAgentConnection {
                         started(thread: thread, params: frame["result"] as? [String: Any])
                         return
                     }
-                    if turns[thread]?.cancelled == true { turns[thread] = nil }
+                    if turns[thread]?.cancelled == true { finishThread(thread) }
                 }
             }
         case .claude:
