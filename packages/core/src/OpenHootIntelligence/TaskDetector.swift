@@ -74,8 +74,8 @@ package final class TaskDetector: TaskDetecting {
         (try? local.get())?.prepare()
     }
 
-    package func requiresTextResult(_ frame: DetectionFrame) -> Bool {
-        QuickTextRequest.requiresTextResult(frame)
+    package func requiresTextResult(for finalSpeech: String) -> Bool {
+        QuickTextRequest.requiresTextResult(for: finalSpeech)
     }
 
     package func canFinishText(_ frame: DetectionFrame) -> Bool {

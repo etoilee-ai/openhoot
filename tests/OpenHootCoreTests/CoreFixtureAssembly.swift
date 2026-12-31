@@ -85,7 +85,7 @@ private final class FixtureDetector: TaskDetecting {
         self.operation = operation
     }
     var configured: Bool { operation != nil || base.configured }
-    func requiresTextResult(_ frame: DetectionFrame) -> Bool { base.requiresTextResult(frame) }
+    func requiresTextResult(for finalSpeech: String) -> Bool { base.requiresTextResult(for: finalSpeech) }
     func canFinishText(_ frame: DetectionFrame) -> Bool { operation == nil && base.canFinishText(frame) }
     var answeredRequestID: UUID? { base.answeredRequestID }
     var events: [[String: Any]] { base.events }

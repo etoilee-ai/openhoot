@@ -687,6 +687,17 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         XCTAssertEqual(shown.answer, "Hello")
         XCTAssertEqual(shown.title, input.title)
         XCTAssertNil(shown.text)
+        let full = TaskScreen(
+            app: "Editor", bundleID: nil, window: nil, focused: "text_field editable",
+            selection: String(repeating: "x", count: TaskScreen.selectionLimit))
+        var legacy = try jsonObject(JSONEncoder().encode(full))
+        legacy.removeValue(forKey: "selectionTruncated")
+        let unknown = try JSONDecoder().decode(TaskScreen.self, from: jsonData(legacy))
+        XCTAssertTrue(unknown.selectionMayBeTruncated)
+        XCTAssertEqual(DetectionWorkflow.openHootTaskUpdates([input], screen: unknown).first?.answer, "Hello")
+        XCTAssertEqual(
+            DetectionWorkflow.openHootTaskUpdates([input], screen: full, selectionWasTruncated: true).first?.answer,
+            "Hello", "A later screen update must not override the prefix the detector saw")
         XCTAssertEqual(
             TaskScreen(app: "WeChat", bundleID: nil, window: nil, focused: nil, selection: nil)
                 .focusEditable, nil, "No focus known")
@@ -983,6 +994,108 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         }
     }
 
+    func testClosingDirectiveCoversAllWindowsBeforeAnyEffectAndLongErrorsNeverDispatch() async throws {
+        for outcome in ["answer", "action", "empty", "timeout"] {
+            let home = home()
+            defer { try? FileManager.default.removeItem(at: home) }
+            let short = (1...24).map { "查一下第\($0)班车。" }
+            let long = [String(repeating: "甲", count: 700) + "。"]
+            let sentences = (outcome == "answer" || outcome == "action" ? short : long) + ["然后把这一段翻译成英文。"]
+            let words = sentences.joined(separator: " ")
+            var requests = 0
+            let (core, stream) = try engine(
+                home: home,
+                detection: { frames in
+                    requests += 1
+                    let last = try XCTUnwrap(frames.last)
+                    let frame = try jsonObject(Data(last.utf8))
+                    XCTAssertEqual(frame["addressed"] as? String, words)
+                    XCTAssertEqual(frame["judgeFrom"] as? Int, 1)
+                    switch outcome {
+                    case "answer": return [Self.input(text: "Translation", quote: words)]
+                    case "action": return [Self.create(origin: "user", quote: sentences[0])]
+                    case "timeout": throw URLError(.timedOut)
+                    default: return []
+                    }
+                }, ran: { _ in XCTFail("Source speech ran as a task") })
+            let client = UUID()
+            let output = Messages()
+            core.subscribe(id: client) { output.append($0) }
+            core.send(id: client, command: .openHootTaskStart())
+            try await until { stream.started }
+            stream.onTokens(sentences.map { SpeechToken(text: $0, isFinal: true) })
+            core.send(id: client, command: .captureStop)
+            try await until { output.captures.last == .off }
+            XCTAssertEqual(requests, 1)
+            XCTAssertEqual(output.inputs.map(\.text), outcome == "answer" ? ["Translation"] : [])
+            XCTAssertTrue(output.statuses.isEmpty)
+            await core.shutdown()
+        }
+    }
+
+    func testSeparateWorkStillUsesWindowsAndAllowsAnExplicitPost() async throws {
+        let home = home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let words = "Translate this into French, and post it to Slack."
+        var starts: [Int] = []
+        var runs = 0
+        let (core, stream) = try engine(
+            home: home,
+            detection: { frames in
+                let last = try XCTUnwrap(frames.last)
+                let frame = try jsonObject(Data(last.utf8))
+                starts.append(try XCTUnwrap(frame["judgeFrom"] as? Int))
+                return starts.count == 1 ? [] : [Self.create(origin: "user", quote: words)]
+            }, ran: { _ in runs += 1 })
+        let client = UUID()
+        let output = Messages()
+        core.subscribe(id: client) { output.append($0) }
+        core.send(id: client, command: .openHootTaskStart())
+        try await until { stream.started }
+        let sentences = Array(repeating: "Another sentence!", count: 24) + [words]
+        stream.onTokens(sentences.map { SpeechToken(text: $0, isFinal: true) })
+        core.send(id: client, command: .captureStop)
+        try await until { output.captures.last == .off && runs == 1 }
+        XCTAssertEqual(starts, [1, 25])
+        XCTAssertTrue(output.inputs.isEmpty)
+        await core.shutdown()
+    }
+
+    func testTruncatedSelectionShowsOneManualResultAndLeavesTheOriginalIntact() async throws {
+        for count in [TaskScreen.selectionLimit - 1, TaskScreen.selectionLimit, TaskScreen.selectionLimit + 1] {
+            let home = home()
+            defer { try? FileManager.default.removeItem(at: home) }
+            let cut = count > TaskScreen.selectionLimit
+            let words = "Translate this into English."
+            let (core, stream) = try engine(
+                home: home,
+                detection: { frames in
+                    let last = try XCTUnwrap(frames.last)
+                    let frame = try jsonObject(Data(last.utf8))
+                    let screen = try XCTUnwrap(frame["screen"] as? [String: Any])
+                    XCTAssertEqual(screen["selectionTruncated"] as? Bool, cut ? true : nil)
+                    return [Self.input(text: "Result", quote: words)]
+                }, ran: { _ in XCTFail("Unexpected agent") })
+            let client = UUID()
+            let output = Messages()
+            core.subscribe(id: client) { output.append($0) }
+            core.send(id: client, command: .openHootTaskStart())
+            try await until { stream.started }
+            let screen = TaskScreen(
+                app: "Browser", bundleID: nil, window: nil, focused: "text_field (focused, editable)",
+                selection: String(repeating: "界", count: count))
+            let wire = try JSONEncoder().encode(AppMessage.openHootTaskScreen(screen))
+            core.message(id: client, data: wire)
+            stream.emit(words)
+            core.send(id: client, command: .captureStop)
+            try await until { output.captures.last == .off }
+            XCTAssertEqual(output.inputs.map(\.text), cut ? [] : ["Result"])
+            XCTAssertEqual(output.statuses, cut ? [.done] : [])
+            XCTAssertEqual(output.doneWakes.count, cut ? 1 : 0)
+            await core.shutdown()
+        }
+    }
+
     func testQuickPauseSubmitsOnlyFinalWordsAndNeverRunsAnAgentOnRewriteFailure() async throws {
         for held in [false, true] {
             let home = home()
@@ -1240,6 +1353,7 @@ final class OpenHootTaskCaptureTests: XCTestCase {
         let spoken = policy.prompt
         XCTAssertTrue(spoken.instructions.contains("# Quick tasks"))
         XCTAssertTrue(spoken.instructions.contains("whole preceding passage source text"))
+        XCTAssertTrue(spoken.instructions.contains("screen.selectionTruncated"))
         XCTAssertFalse(spoken.instructions.contains("# Answering questions directly"))
         let spokenItem = try item(spoken)
         let variants = try XCTUnwrap(spokenItem["anyOf"] as? [[String: Any]])

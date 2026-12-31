@@ -34,11 +34,15 @@ package struct DetectionFrame: Codable, Equatable, Sendable {
         package let window: String?
         package let focused: String?
         package let selection: String?
-        package init(app: String, window: String?, focused: String?, selection: String?) {
+        package let selectionTruncated: Bool?
+        package init(
+            app: String, window: String?, focused: String?, selection: String?, selectionTruncated: Bool? = nil
+        ) {
             self.app = app
             self.window = window
             self.focused = focused
             self.selection = selection
+            self.selectionTruncated = selectionTruncated
         }
     }
     package var speech: [Sentence]?

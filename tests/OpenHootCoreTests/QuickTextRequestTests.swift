@@ -1,9 +1,10 @@
 import OpenHootConfiguration
 import OpenHootContracts
 import OpenHootDomain
-import OpenHootIntelligence
 import OpenHootPorts
 import XCTest
+
+@testable import OpenHootIntelligence
 
 final class QuickTextRequestTests: XCTestCase {
     private func request(
@@ -51,14 +52,14 @@ final class QuickTextRequestTests: XCTestCase {
         XCTAssertFalse(detector.canFinishText(request("今天几点开门？然后把这一段翻译")))
         let update = try await detector.detect(messages: [polish], automaticRecovery: false)
         XCTAssertEqual(update.first?.text, "我们明天见。")
-        XCTAssertTrue(detector.requiresTextResult(polish))
+        XCTAssertTrue(detector.requiresTextResult(for: try XCTUnwrap(polish.addressed)))
         XCTAssertEqual(calls, ["我们我们明天见。"])
         detector.reset()
         let translation = request("翻译成英文。", selection: "来开会吧。")
         let changes = try await detector.detect(
             messages: [DetectionFrame(addressed: "Old request"), translation], automaticRecovery: false)
         XCTAssertTrue(changes.isEmpty)
-        XCTAssertTrue(detector.requiresTextResult(translation))
+        XCTAssertTrue(detector.requiresTextResult(for: try XCTUnwrap(translation.addressed)))
         XCTAssertEqual(calls, ["我们我们明天见。", "unavailable", "general"])
     }
 
@@ -84,6 +85,37 @@ final class QuickTextRequestTests: XCTestCase {
             "不要把这一段翻译成英文。", "明天见，然后把这一段翻译成英文，再发给他。",
         ] {
             XCTAssertNil(QuickTextRequest(request(text)), text)
+        }
+    }
+
+    func testTextAuthorizationIsIndependentOfShortEditCapacity() {
+        for words in [
+            String(repeating: "甲", count: 700) + "。然后把这一段翻译成英文。",
+            "Polish: " + String(repeating: "A", count: 2_050),
+        ] {
+            XCTAssertNil(QuickTextRequest(request(words)))
+            XCTAssertTrue(QuickTextRequest.requiresTextResult(for: words))
+        }
+    }
+
+    func testAdditionalOperationsAreNotInlineSourcesButQuotedImperativesAre() throws {
+        for words in [
+            "Translate this into French, and post it to Slack.",
+            "Translate this into French, and forward it.",
+            "Polish the selection, and publish it.", "翻译成英文，并发到群里。",
+            "Translate to French: Good morning and post it to Slack.",
+        ] {
+            XCTAssertFalse(QuickTextRequest.requiresTextResult(for: words), words)
+            XCTAssertNil(QuickTextRequest(request(words)), words)
+            XCTAssertNil(QuickTextRequest(request(words, selection: "Message")), words)
+        }
+        for words in [
+            "Translate into French: “And post it to Slack.”",
+            "Translate “And post it to Slack.” into French.",
+        ] {
+            XCTAssertTrue(QuickTextRequest.requiresTextResult(for: words))
+            let edit = try XCTUnwrap(QuickTextRequest(request(words)))
+            XCTAssertEqual(edit.source, "And post it to Slack.")
         }
     }
 

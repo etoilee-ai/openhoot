@@ -8,6 +8,12 @@ package struct TaskScreen: Codable, Equatable, Sendable {
     /// The focused element as OpenHoot Computer Use describes it, such as `text_field "Message"`.
     package var focused: String?
     package var selection: String?
+    // Older senders did not distinguish an exact-limit selection from a cut prefix.
+    private let selectionTruncated: Bool?
+    package var selectionMayBeTruncated: Bool {
+        guard let selection else { return false }
+        return selectionTruncated ?? (selection.count >= Self.selectionLimit)
+    }
     /// The picture of the window, a JPEG file the core saved with the task on this Mac. The App
     /// sends the picture itself next to this description (`capture.screen` `image`), never a path.
     package var image: String?
@@ -24,7 +30,13 @@ package struct TaskScreen: Codable, Equatable, Sendable {
         self.bundleID = bundleID
         self.window = window
         self.focused = focused
-        self.selection = selection.map { String($0.prefix(Self.selectionLimit)) }
+        let prefix = selection?.prefix(Self.selectionLimit)
+        self.selection = prefix.map(String.init)
+        if let selection, let prefix, prefix.count == Self.selectionLimit {
+            selectionTruncated = prefix.endIndex != selection.endIndex
+        } else {
+            selectionTruncated = nil
+        }
         self.image = image
     }
 
@@ -48,7 +60,7 @@ package struct TaskScreen: Codable, Equatable, Sendable {
         if let focused { lines.append("Focused: \(focused)") }
         if let selection {
             let cut =
-                selection.count >= Self.selectionLimit ? " (cut; read_content reads all of it)" : ""
+                selectionMayBeTruncated ? " (cut; read_content reads all of it)" : ""
             lines.append("Selected text\(cut):\n\(selection)")
         }
         if image != nil { lines.append("A picture of this window as it looked is attached.") }

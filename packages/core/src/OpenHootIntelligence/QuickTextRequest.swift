@@ -11,14 +11,9 @@ package struct QuickTextRequest: Sendable {
 
     /// Identify what the person authorized independently of model availability and focus.
     /// Even a missing or cut selection cannot turn "translate this" into an action.
-    static func requiresTextResult(_ frame: DetectionFrame) -> Bool {
-        guard frame.openHootTask == true, frame.judgeFrom == 1, !frame.hasMoreSpeech,
-            let spoken = frame.addressed, spoken.utf8.count <= 2_048
-        else { return false }
-        let words = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if command(words) != nil || spokenParagraph(words) != nil { return true }
-        guard let (_, body) = inline(words) else { return false }
-        return standalone(body)
+    static func requiresTextResult(for finalSpeech: String) -> Bool {
+        let words = finalSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
+        return spokenParagraph(words) != nil || command(words) != nil || inline(words) != nil
     }
 
     package init?(_ frame: DetectionFrame) {
@@ -50,7 +45,7 @@ package struct QuickTextRequest: Sendable {
             source = body
             closing = true
         } else {
-            guard let (command, body) = Self.inline(words), Self.standalone(body) else { return nil }
+            guard let (command, body) = Self.inline(words) else { return nil }
             edit = command
             source = body
             closing = false
@@ -140,6 +135,15 @@ package struct QuickTextRequest: Sendable {
     }
 
     private static func inline(_ words: String) -> (Edit, String)? {
+        guard let (edit, body) = splitInstruction(words) else { return nil }
+        // An explicitly quoted imperative is source data. Outside quotes a continuation
+        // such as "and post it" asks for a separate operation.
+        if let quoted = body.wholeMatch(of: #/“([^”]+)”[.!?。！？]?/#) { return (edit, String(quoted.1)) }
+        if let quoted = body.wholeMatch(of: #/"([^"]+)"[.!?。！？]?/#) { return (edit, String(quoted.1)) }
+        return standalone(body) ? (edit, body) : nil
+    }
+
+    private static func splitInstruction(_ words: String) -> (Edit, String)? {
         let separators = "，,：:。"
         if let first = words.firstIndex(where: separators.contains),
             let edit = command(String(words[..<first]))
@@ -178,7 +182,7 @@ package struct QuickTextRequest: Sendable {
     }
 
     private static func inlineSource(_ text: String) -> String? {
-        if let match = text.wholeMatch(of: #/[“"](.+)[”"]/#) { return String(match.1) }
+        if text.wholeMatch(of: #/“[^”]+”|"[^"]+"/#) != nil { return text }
         return text.starts(with: #/(?i)(?:I(?: |['’])|we |我(?:们)?(?:明天|今天|下周|会|要|想|已经))/#) ? text : nil
     }
 
@@ -186,7 +190,9 @@ package struct QuickTextRequest: Sendable {
     /// Selected content is inert data and never goes through these tests.
     private static func standalone(_ text: String) -> Bool {
         let body = text.lowercased()
-        guard !body.starts(with: #/(?:这|那|它|我?刚才|上面|下面|选中|当前|屏幕|之前|前面|the |this\b|that\b|it\b|my |your |selected )/#),
+        guard !body.isEmpty, !body.starts(with: #/(?:and\b|并|再把|再将|接着|之后)/#),
+            !body.contains(#/\b(?:and|then)\s+(?:please\s+)?(?:post|share|publish|forward|upload|submit)\b/#),
+            !body.starts(with: #/(?:这|那|它|我?刚才|上面|下面|选中|当前|屏幕|之前|前面|the |this\b|that\b|it\b|my |your |selected )/#),
             !body.contains(#/翻译|润色|取消|算了|不用了|停止|然后|顺便|并且|帮我|给我|发给|发送|发消息|提醒|创建|打开|搜索|查询|查一下|保存|删除|复制|粘贴|几个版本/#),
             !body.contains(
                 #/\b(?:translate|polish|cancel|stop|send|email|open|search|save|delete|copy|paste|create|remind)\b/#),

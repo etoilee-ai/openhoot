@@ -331,6 +331,10 @@ final class DetectionWorkflow {
     }
     func drain() async {
         guard !openHootTaskDiscarded else { return }
+        // A closing edit directive can change the meaning of every earlier sentence.
+        // Decide before the first batch can produce effects or time out.
+        let finalSpeech = Self.spoken(assembler.sentences + assembler.tail) ?? ""
+        requiresTextResult = detector.requiresTextResult(for: finalSpeech)
         let drainID = UUID()
         finalDrainID = drainID
         // Stopping cancels old recovery waits, but retains the final transcript drain. The
@@ -460,11 +464,18 @@ final class DetectionWorkflow {
     /// for a running task is dropped. Cancelling a task and answering an agent's question stay as
     /// they are. An input meant for a focus the `screen` shows takes no text is shown instead:
     /// nothing there would receive it.
-    static func openHootTaskUpdates(_ updates: [TaskUpdate], screen: TaskScreen?) -> [TaskUpdate] {
+    static func openHootTaskUpdates(
+        _ updates: [TaskUpdate], screen: TaskScreen?, selectionWasTruncated: Bool = false
+    ) -> [TaskUpdate] {
         updates.compactMap { update in
             if update.presentationOnly == true { return nil }
             if update.kind == TaskUpdate.inputKind {
-                guard screen?.focusEditable == false, let text = update.text else { return update }
+                // A partial translation must never replace a larger selection. Leave the
+                // result in Tasks for manual use, even if focus was editable.
+                guard
+                    selectionWasTruncated || screen?.selectionMayBeTruncated == true || screen?.focusEditable == false,
+                    let text = update.text
+                else { return update }
                 return TaskUpdate(
                     action: "create", id: nil, key: update.key, origin: "user", kind: "answer",
                     title: update.title, dispatchText: update.dispatchText,
@@ -506,7 +517,7 @@ final class DetectionWorkflow {
             covered < assembler.sentences.count
         else { return false }
         let current = generation
-        let through = min(covered + 24, assembler.sentences.count)
+        let through = requiresTextResult ? assembler.sentences.count : min(covered + 24, assembler.sentences.count)
         let speech = assembler.sentences.enumerated().filter {
             $0.offset >= covered && $0.offset < through
         }
@@ -528,7 +539,6 @@ final class DetectionWorkflow {
         trailing.hasMoreSpeech = through < assembler.sentences.count
         trailing.openHootTask = true
         trailing.screen = openHootTaskScreen.map(Self.detectionScreen)
-        if detector.requiresTextResult(trailing) { requiresTextResult = true }
         let requestScreen = openHootTaskScreen
         let requestID = UUID()
         detectionRequest = (requestID, ledgerRevisionSignature)
@@ -576,7 +586,9 @@ final class DetectionWorkflow {
                 // must not invalidate this batch while external revisions invalidate pending work.
                 // Validate every response shape before applying ledger updates.
                 let shown = (openHootTask?.id == requestOpenHootTask ? openHootTaskScreen : nil) ?? requestScreen
-                let decoded = Self.openHootTaskUpdates(updates, screen: shown?.screen)
+                let decoded = Self.openHootTaskUpdates(
+                    updates, screen: shown?.screen,
+                    selectionWasTruncated: requestScreen?.screen.selectionMayBeTruncated == true)
                 if !decoded.isEmpty, openHootTask?.id == requestOpenHootTask {
                     openHootTaskPlaced = true
                 }
@@ -708,7 +720,7 @@ extension DetectionWorkflow {
     static func detectionScreen(_ shown: OpenHootTaskScreen) -> DetectionFrame.Screen {
         DetectionFrame.Screen(
             app: shown.screen.app, window: shown.screen.window, focused: shown.screen.focused,
-            selection: shown.screen.selection)
+            selection: shown.screen.selection, selectionTruncated: shown.screen.selectionMayBeTruncated ? true : nil)
     }
 }
 

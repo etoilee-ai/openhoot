@@ -100,6 +100,8 @@ Only an app-hosted helper accepts requests from Voice Assistant. The parent can 
 
 For `task.archived`, the helper presents unfinished turns as interrupted or cancelled. It leaves saved revisions intact. When a waiting task or an unanswered question has an external arrangement, `task.external_may_be_active` includes its reference for manual verification. Local cancellation does not undo work in another service. Opening history never starts work, schedules a timer or requests an answer. A user can still explicitly open a supported local session or delete a record. An active turn keeps its session until it ends.
 
+For `capture.screen`, the app sends at most 4,000 characters of selected text. At that limit it sends `screen.selectionTruncated` to distinguish an exact fit (`false`) from a prefix (`true`). Older clients can omit the flag. The helper treats an unmarked selection at the limit as potentially incomplete and shows the result in Tasks without replacing the selection.
+
 ### Replies to a visible card
 
 The app opens a dedicated microphone session with `review.speech.start`, `capturing: false` and a card. Starting dictation or another task suspends card listening. The helper rejects requests to share a capture, including requests from older clients. The app sends `review.speech.audio` for previews and `review.speech.clip` for the complete utterance. The helper sends `review.speech.partial` while listening and `review.speech.result` for the transcript. Missing text indicates a transcription failure. Blank text leaves the card listening.
