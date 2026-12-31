@@ -25,6 +25,24 @@ struct InlineField {
             count: remaining + replacement.utf16.count)
     }
 
+    func afterPlaceholder(_ anchor: PasteVerification.PasteAnchor) -> Self? {
+        guard range.location > 0, count - range.upperBound == anchor.trailing else { return nil }
+        return Self(
+            start: CFRange(location: 0, length: 0), text: text, count: count - range.location)
+    }
+
+    /// Most recognition packets append words. Leave the caret alone in that case.
+    /// A revision or cancellation can replace only the verified draft.
+    func webEdit(to next: String) -> (selection: NSRange, text: String)? {
+        if next.utf16.starts(with: text.utf16), next.hasPrefix(text) {
+            let suffix = String(next.dropFirst(text.count))
+            guard !suffix.isEmpty, WebTextInput.canType(suffix) else { return nil }
+            return (caret, suffix)
+        }
+        guard range.length > 0, WebTextInput.canType(next) else { return nil }
+        return (range, next)
+    }
+
     func matches(_ selection: CFRange?, selected: Bool, read: (CFRange) -> String?) -> Bool {
         let expected = selected ? range : caret
         guard let selection, selection.location == expected.location, selection.length == expected.length else {
@@ -51,46 +69,64 @@ extension PasteVerification {
             let span = InlineField(start: start, text: "", count: field.inlineCount),
             let role = TextInsertion.readFocus(field, kAXRoleAttribute, 0.03) as? String,
             role == kAXTextFieldRole || role == kAXTextAreaRole,
-            field.isAttributeSettable(kAXSelectedTextRangeAttribute),
-            field.isAttributeSettable(kAXSelectedTextAttribute),
-            case .native = AppElements().ancestry(of: field)
+            field.isAttributeSettable(kAXSelectedTextRangeAttribute)
         else { return false }
+        let shortcut: CaptureShortcut?
+        switch AppElements().ancestry(of: field) {
+        case .native:
+            guard field.isAttributeSettable(kAXSelectedTextAttribute) else { return false }
+            shortcut = nil
+        case .web:
+            shortcut = CaptureShortcuts.saved().openHootInput
+        case .unknown: return false
+        }
         var names: CFArray?
         guard AXUIElementCopyParameterizedAttributeNames(field, &names) == .success,
             (names as? [String])?.contains(kAXStringForRangeParameterizedAttribute) == true
         else { return false }
         guard await currentInline(span), !Task.isCancelled else { return false }
-        inlineDraft = span
+        inlineDraft = (span, shortcut)
         return true
     }
 
     /// Serialized by the recording. A failed write is ambiguous and must never be retried.
     func updateInline(from before: String, to after: String) async -> InlineDictation.Update {
-        guard !Task.isCancelled, let (_, field, _) = original, before.isEmpty || pasteVerified,
-            let old = inlineDraft, old.text.utf16.elementsEqual(before.utf16),
+        guard !Task.isCancelled, let (pid, field, _) = original, before.isEmpty || pasteVerified,
+            let (old, shortcut) = inlineDraft, old.text.utf16.elementsEqual(before.utf16),
             let next = old.replacing(with: after), await currentInline(old), !Task.isCancelled
         else { return .rejected }
         if before.utf16.elementsEqual(after.utf16) { return .verified }
-        if !before.isEmpty {
-            guard field.select(old.range), await currentInline(old, selected: true), !Task.isCancelled else {
+        let edit = shortcut == nil ? (selection: old.range, text: after) : old.webEdit(to: after)
+        guard let edit else { return .rejected }
+        if edit.selection.length > 0 {
+            guard field.select(old.range) else { return .rejected }
+            if shortcut != nil { await waitForSelectionChange(field, from: old.caret) }
+            guard await currentInline(old, selected: true), !Task.isCancelled else {
                 await restoreInlineCaret(old)
                 return .rejected
             }
         }
         guard !IsSecureEventInputEnabled() else { return .rejected }
-        guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, after as CFString) == .success
-        else {
+        if let shortcut {
+            guard WebTextInput.send(edit.text, to: pid, selection: edit.selection, holding: shortcut) else {
+                if edit.selection.length > 0 { await restoreInlineCaret(old) }
+                return .rejected
+            }
+            // A posted key event completes asynchronously. Never resend if readback is late.
+            await waitForSelectionChange(field, from: edit.selection)
+        } else if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, after as CFString)
+            != .success
+        {
             if !before.isEmpty { await restoreInlineCaret(old) }
             return .uncertain
         }
-        guard await currentInline(next) else { return .uncertain }
-        inlineDraft = next
-        // Keep the original insertion point for the normal proofreading and Undo path.
-        if !after.isEmpty && !pasteVerified { return await confirmed(after) ? .verified : .uncertain }
+        let written = pasteVerified ? next : await confirmInlineStart(next, web: shortcut != nil)
+        guard let written, await currentInline(written) else { return .uncertain }
+        inlineDraft = (written, shortcut)
         return .verified
     }
 
-    private func currentInline(_ draft: InlineField, selected: Bool = false) async -> Bool {
+    func currentInline(_ draft: InlineField, selected: Bool = false) async -> Bool {
         guard let (pid, field, _) = original, await Self.frontmost(pid), sameEditor(),
             field.inlineCount == draft.count, !IsSecureEventInputEnabled(),
             draft.matches(field.selectedTextRange(), selected: selected, read: field.string(in:)),

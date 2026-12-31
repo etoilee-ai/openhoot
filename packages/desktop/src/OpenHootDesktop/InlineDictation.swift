@@ -51,6 +51,20 @@ package final class InlineDictation {
     private var interrupted = false
     private var stopped = false
 
+    /// Chromium can expose only the page until an assistive app asks it to build its tree.
+    /// Request the tree on activation without reading content or moving the recording's target.
+    package static func prepareFrontmostEditor() {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0, pid != getpid(),
+            AXIsProcessTrusted(), !IsSecureEventInputEnabled()
+        else { return }
+        Task.detached {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, AppElements.messagingTimeout)
+            guard await PasteVerification.frontmost(pid) else { return }
+            AppElements().expose(app, wait: false)
+        }
+    }
+
     package convenience init(origin: CaptureOrigin) {
         self.init {
             guard let pid = origin.pid, let app = NSWorkspace.shared.frontmostApplication,

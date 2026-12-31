@@ -398,6 +398,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Mac, so due questions can be put.
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(willSleep(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(prepareInlineEditor(_:)), name: NSWorkspace.didActivateApplicationNotification,
+            object: nil)
+        prepareInlineEditor(nil)
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -443,6 +447,10 @@ final class AppController: NSObject, NSApplicationDelegate {
             launching = true
             launchOnIsland()
         }
+    }
+
+    @objc private func prepareInlineEditor(_ notification: Notification?) {
+        if AppPreferences.inlineDictationEnabled { InlineDictation.prepareFrontmostEditor() }
     }
 
     @objc private func willSleep(_ notification: Notification) {

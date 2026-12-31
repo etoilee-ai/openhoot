@@ -1,10 +1,74 @@
 import AppKit
+import Carbon.HIToolbox
 import Testing
 
 @testable import OpenHootDesktop
 
 struct InlineFieldTests {
     private let start = CFRange(location: 4, length: 0)
+
+    @Test func webDraftTypesOnlyNewWordsAndRevisesItsOwnRange() throws {
+        let empty = try #require(InlineField(start: start, text: "", count: 10))
+        let first = try #require(empty.webEdit(to: "明天"))
+        #expect(first.selection == empty.caret)
+        #expect(first.text == "明天")
+        let draft = try #require(empty.replacing(with: first.text))
+        let append = try #require(draft.webEdit(to: "明天见🌱"))
+        #expect(append.selection == draft.caret)
+        #expect(append.text == "见🌱")
+        let revised = try #require(draft.webEdit(to: "周五见"))
+        #expect(revised.selection == draft.range)
+        #expect(revised.text == "周五见")
+        let cancelled = try #require(draft.webEdit(to: ""))
+        #expect(cancelled.selection == draft.range)
+        #expect(cancelled.text.isEmpty)
+        #expect(empty.webEdit(to: "") == nil)
+    }
+
+    @Test func webDraftNeverPressesReturnOrDeletesAtAnEmptyCaret() throws {
+        let caret = NSRange(location: 5, length: 0)
+        let selected = NSRange(location: 5, length: 2)
+        for text in ["send\n", "send\r", "\t", "\u{2028}", "\u{1B}"] {
+            #expect(WebTextInput.events(for: text, selection: selected) == nil)
+        }
+        #expect(WebTextInput.events(for: "", selection: caret) == nil)
+        let deletion = try #require(WebTextInput.events(for: "", selection: selected))
+        #expect(deletion.first?.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_Delete))
+        let text = "周五见🌱"
+        let events = try #require(WebTextInput.events(for: text, selection: caret))
+        #expect(events.map(\.type) == [.keyDown, .keyUp])
+        for event in events {
+            #expect(event.flags.isEmpty)
+            #expect(event.getIntegerValueField(.eventSourceUserData) == DictationEditor.editEventTag)
+            var bytes = [UniChar](repeating: 0, count: 32)
+            var length = 0
+            event.keyboardGetUnicodeString(maxStringLength: 32, actualStringLength: &length, unicodeString: &bytes)
+            #expect(bytes.prefix(length).elementsEqual(text.utf16))
+        }
+    }
+
+    @Test func firstWebDraftCanReplaceAPlaceholderWithoutOwningTheSuffix() throws {
+        let before = CFRange(location: 17, length: 0)
+        let text = "周五见"
+        let anchor = try #require(
+            PasteVerification.PasteAnchor(
+                before: before, originalCount: 22, cursor: CFRange(location: 3, length: 0), count: 8, draft: text))
+        let planned = try #require(InlineField(start: before, text: text, count: 25))
+        let shifted = try #require(planned.afterPlaceholder(anchor))
+        #expect(shifted.range == NSRange(location: 0, length: 3))
+        #expect(shifted.count == 8)
+        #expect(shifted.replacing(with: "")?.count == 5)
+        #expect(InlineField(start: before, text: text, count: 26)?.afterPlaceholder(anchor) == nil)
+    }
+
+    @Test func onlyTheDictationShortcutCanBeHeldDuringWebInput() {
+        #expect(WebTextInput.permits([], holding: nil))
+        #expect(WebTextInput.permits(.option, holding: .standard))
+        #expect(!WebTextInput.permits(.option, holding: nil))
+        #expect(!WebTextInput.permits([.command, .option], holding: .standard))
+        #expect(!WebTextInput.permits(.control, holding: .mouseButton(4)))
+        #expect(WebTextInput.permits(.control, holding: .combination(keyCode: 3, modifiers: .control)))
+    }
 
     @Test func anUnboundFieldCannotAcceptADraft() async {
         let check = PasteVerification()

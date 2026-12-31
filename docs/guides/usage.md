@@ -135,17 +135,17 @@ While sharing is on, the app sends new usage outcomes, timings and reliability c
 
 ### Live text
 
-In **Settings → Capture → While you speak**, choose how to preview dictation. The three previews animate automatically without using the microphone or typing into your apps.
+In **Settings → Capture → While you speak**, select a card to apply it immediately. The three previews animate automatically without using the microphone or typing into your apps.
 
 - **Waveform at the bottom** shows only the waveform while you speak.
 - **Text at the bottom** shows the latest words beside the waveform.
 - **Type at the caret** writes and revises the draft directly in a compatible text field while you speak. The waveform stays at the bottom. The insertion point in the field determines where words go. Moving the mouse has no effect.
 
-OpenHoot asks for confirmation before enabling either text mode. **Text at the bottom** can show speech even when the cursor is in a password field. If you include system audio, drafts can include speech from other apps. This mode also shows Voice Assistant drafts. Switch to **Waveform at the bottom** to hide them.
+**Text at the bottom** can show speech even when the cursor is in a password field. If you include system audio, drafts can include speech from other apps. This mode also shows Voice Assistant drafts. Switch to **Waveform at the bottom** to hide them.
 
-**Type at the caret** gives the receiving app access to unfinished words. Start with a single insertion point in an editable native macOS text field. OpenHoot needs to verify the field, the selection and the draft before replacing it. Each revision changes only the current dictation. Stopping finalizes that range once, then normal proofreading can run. Cancelling removes a draft only if its range and contents still match. If you type, move the caret or switch apps after a draft appears, OpenHoot may leave it in place and copy the final text privately to avoid overwriting your edits.
+**Type at the caret** gives the receiving app access to unfinished words. Start with a single insertion point in an editable macOS or web text field. OpenHoot needs to verify the field, the selection and the draft before replacing it. Each revision changes only the current dictation. Stopping finalizes that range once, then normal proofreading can run. Cancelling removes a draft only if its range and contents still match. If you type, move the caret or switch apps after a draft appears, OpenHoot may leave it in place and copy the final text privately to avoid overwriting your edits.
 
-Live typing is for microphone dictation. In password fields, web editors, fields with selected text or fields OpenHoot cannot verify, only the waveform appears while you speak. Those fields keep the usual end-of-dictation behavior. The same applies when including system audio or using **On stop**.
+Live typing is for microphone dictation. In password fields, fields with selected text or editors that cannot report their current selection and text range, only the waveform appears while you speak. Those fields keep the usual end-of-dictation behavior. The same applies when including system audio or using **On stop**.
 
 New installations start with **Waveform at the bottom**. OpenHoot keeps your previous all-fields **Show live text** choice as **Text at the bottom** if it was on, or **Waveform at the bottom** if it was off. Earlier pointer previews do not enable live typing.
 

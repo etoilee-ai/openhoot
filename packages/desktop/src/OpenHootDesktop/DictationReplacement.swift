@@ -80,11 +80,7 @@ extension DictationEditor {
         }
 
         /// Keep all approved changes in one text event, including any intervening words.
-        var canType: Bool {
-            !replacement.unicodeScalars.contains {
-                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
-            }
-        }
+        var canType: Bool { WebTextInput.canType(replacement) }
     }
 }
 
@@ -195,7 +191,7 @@ extension PasteVerification {
             }
         case .web:
             // A direct AXSelectedText assignment in a browser can bypass the page's input handler.
-            guard Self.type(edit, in: pid) else {
+            guard WebTextInput.send(edit.replacement, to: pid, selection: edit.range) else {
                 restoreSelection(field, if: edit.range, to: caret)
                 return .unsupported
             }
@@ -238,7 +234,7 @@ extension PasteVerification {
         return unchanged(text, in: original.field, at: start, selection: range) && original.field.hasSelection(range)
     }
 
-    private func waitForSelectionChange(_ field: AXUIElement, from previous: NSRange) async {
+    func waitForSelectionChange(_ field: AXUIElement, from previous: NSRange) async {
         for _ in 0..<8 {
             guard !Task.isCancelled, sameEditor(), field.hasSelection(previous) else { break }
             try? await Task.sleep(for: .milliseconds(10))
@@ -248,24 +244,54 @@ extension PasteVerification {
     private func restoreSelection(_ field: AXUIElement, if selection: NSRange, to caret: NSRange) {
         if sameEditor(), field.hasSelection(selection) { _ = field.select(caret) }
     }
+}
 
-    private static func type(_ edit: DictationEditor.Edit, in pid: pid_t) -> Bool {
-        guard edit.canType, !IsSecureEventInputEnabled(),
-            CGEventSource.flagsState(.combinedSessionState).intersection([
-                .maskCommand, .maskControl, .maskAlternate, .maskShift,
-            ])
-            .isEmpty,
-            let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-            let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+/// Web editors need a text event so that the renderer updates its own document model.
+enum WebTextInput {
+    static func canType(_ text: String) -> Bool {
+        !text.unicodeScalars.contains {
+            CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+        }
+    }
+
+    static func permits(_ flags: NSEvent.ModifierFlags, holding shortcut: CaptureShortcut?) -> Bool {
+        let modifiers = ShortcutModifiers(flags)
+        if modifiers.isEmpty { return true }
+        switch shortcut?.physical {
+        case .modifierTap(let code):
+            return modifiers == ModifierKey.modifier(of: code)
+                && ModifierKey.isDown(code, flags: flags, previouslyDown: false)
+        case .combination(_, let expected): return modifiers == expected
+        default: return false
+        }
+    }
+
+    static func send(
+        _ text: String, to pid: pid_t, selection: NSRange, holding shortcut: CaptureShortcut? = nil
+    ) -> Bool {
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        guard permits(.init(rawValue: UInt(flags.rawValue)), holding: shortcut),
+            let events = events(for: text, selection: selection), !IsSecureEventInputEnabled(), !Task.isCancelled
         else { return false }
-        let characters = Array(edit.replacement.utf16)
+        for event in events { event.postToPid(pid) }
+        return true
+    }
+
+    static func events(for text: String, selection: NSRange) -> [CGEvent]? {
+        let key = text.isEmpty ? CGKeyCode(kVK_Delete) : 0
+        guard !text.isEmpty || selection.length > 0, canType(text),
+            let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+        else { return nil }
+        let characters = Array(text.utf16)
         for event in [down, up] {
             event.flags = []
             event.setIntegerValueField(.eventSourceUserData, value: DictationEditor.editEventTag)
-            event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
-            event.postToPid(pid)
+            if !characters.isEmpty {
+                event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
+            }
         }
-        return true
+        return [down, up]
     }
 }
 

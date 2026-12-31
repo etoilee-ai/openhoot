@@ -10,12 +10,13 @@ protocol DictationDraftVerification: Sendable {
 actor PasteVerification: DictationDraftVerification {
     private(set) var original: (pid: pid_t, field: AXUIElement, selection: CFRange?)?
     private(set) var pasteVerified = false
-    var inlineDraft: InlineField?
+    var inlineDraft: (span: InlineField, webShortcut: CaptureShortcut?)?
     private var originalCount: Int?
     private var pasted: PasteAnchor?
 
     func inspect(_ pid: pid_t, browser: Bool, sensitive: Bool) -> DictationPaste.Destination {
         original = nil
+        inlineDraft = nil
         originalCount = nil
         pasted = nil
         pasteVerified = false
@@ -97,6 +98,19 @@ actor PasteVerification: DictationDraftVerification {
         case rejected, unanchored
         case range(NSRange)
         case fromCaret(end: Int)
+    }
+
+    /// A rich editor can remove a placeholder when it sees the first character.
+    /// Reuse the paste verifier's evidence and require an exact read at the new origin.
+    func confirmInlineStart(_ draft: InlineField, web: Bool) async -> InlineField? {
+        if await confirmed(draft.text) { return draft }
+        guard web, let pasted, let (pid, field, _) = original,
+            let shifted = draft.afterPlaceholder(pasted), await currentInline(shifted)
+        else { return nil }
+        original = (pid, field, CFRange(location: 0, length: 0))
+        originalCount = pasted.trailing
+        self.pasted = nil
+        return await confirmed(shifted.text) ? shifted : nil
     }
 
     /// Rich editors may drop placeholder nodes when the first paste arrives.

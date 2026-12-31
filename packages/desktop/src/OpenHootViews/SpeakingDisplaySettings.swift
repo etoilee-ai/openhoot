@@ -13,54 +13,27 @@ struct SpeakingPreference: DynamicProperty {
 
 struct SpeakingDisplaySetting: View {
     private var preference = SpeakingPreference()
-    @State private var pending: AppPreferences.SpeakingDisplay?
 
     var body: some View {
         let title = L10n.text("说话时", "While you speak")
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(.system(size: 15, weight: .semibold))
-            if let option = pending {
-                let disclosure = option.disclosure
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(disclosure).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Spacer()
-                        Button(L10n.text("取消", "Cancel")) { pending = nil }
-                            .buttonStyle(MainButtonStyle()).accessibilityIdentifier("speaking.cancel")
-                        Button(option.title) {
-                            preference.display = option
-                            pending = nil
-                        }
-                        .buttonStyle(MainButtonStyle(primary: true))
-                        .accessibilityHint(disclosure).accessibilityIdentifier("speaking.confirm")
+            HStack(alignment: .top, spacing: SpeakingDisplayTile.spacing) {
+                ForEach(AppPreferences.SpeakingDisplay.allCases, id: \.self) { option in
+                    SpeakingDisplayTile(display: option, selected: option == preference.display) {
+                        preference.display = option
                     }
+                    .accessibilityHint(option.disclosure)
                 }
-                .padding(16).frame(minHeight: 134)
-                .background(MainTheme.soft, in: RoundedRectangle(cornerRadius: 12))
-            } else {
-                HStack(alignment: .top, spacing: SpeakingDisplayTile.spacing) {
-                    ForEach(AppPreferences.SpeakingDisplay.allCases, id: \.self) { option in
-                        SpeakingDisplayTile(display: option, selected: option == preference.display) {
-                            guard option != preference.display else { return }
-                            if option == .voice {
-                                preference.display = option
-                            } else {
-                                pending = option
-                            }
-                        }
-                        .accessibilityHint(option.disclosure)
-                    }
-                }
-                .overlay(alignment: .top) {
-                    SpeakingPictures().frame(height: SpeakingDisplayTile.pictureHeight)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-                .padding(.horizontal, 4)
-                .accessibilityElement(children: .contain).accessibilityLabel(title)
             }
+            .overlay(alignment: .top) {
+                SpeakingPictures().frame(height: SpeakingDisplayTile.pictureHeight)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 4)
+            .accessibilityElement(children: .contain).accessibilityLabel(title)
         }
         .padding(.vertical, MainTheme.rowInset)
-        .onDisappear { pending = nil }
     }
 }
 

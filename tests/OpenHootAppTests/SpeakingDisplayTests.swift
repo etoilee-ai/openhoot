@@ -57,50 +57,20 @@ final class SpeakingDisplayTests: XCTestCase {
         let key = AppPreferences.speakingDisplayKey
         XCTAssertNil(defaults.string(forKey: key))
         try renderPreview("speaking-" + language.rawValue + "-default", in: host)
-        func press(_ id: String) throws {
-            let button = try XCTUnwrap(accessibilityNode("speaking." + id, in: host))
-            XCTAssertEqual(button.accessibilityPerformPress?(), true)
-        }
         typealias Display = AppPreferences.SpeakingDisplay
         XCTAssertEqual(Display.cursor.title, language == .chinese ? "光标处输入文字" : "Type at the caret")
-        func choose(_ option: Display, from previous: Display?, cancel: Bool = false) async throws {
-            try press(option.rawValue)
-            if option != .voice {
-                try await waitForLayout(in: host) { accessibilityNode("speaking.confirm", in: host) != nil }
-                let confirm = try XCTUnwrap(accessibilityNode("speaking.confirm", in: host))
-                XCTAssertEqual(confirm.accessibilityLabel?() ?? confirm.accessibilityTitle?(), option.title)
-                let warning = try XCTUnwrap(confirm.accessibilityHelp?())
-                if option == .cursor {
-                    XCTAssertTrue(
-                        warning.contains(language == .chinese ? "写入支持的输入框" : "directly into supported fields"))
-                    XCTAssertTrue(warning.contains(language == .chinese ? "其他应用可能读到" : "Other apps may read"))
-                    XCTAssertTrue(warning.contains(language == .chinese ? "底部仅显示声波" : "only the waveform"))
-                } else {
-                    XCTAssertTrue(warning.contains(language == .chinese ? "密码框" : "password fields"))
-                    XCTAssertTrue(warning.contains(language == .chinese ? "系统音频" : "system audio"))
-                }
-                XCTAssertEqual(defaults.string(forKey: key), previous?.rawValue)
-                if previous == nil {
-                    try renderPreview("speaking-" + language.rawValue + "-privacy-" + option.rawValue, in: host)
-                }
-                try press(cancel ? "cancel" : "confirm")
-            }
-            let expected = cancel ? previous : option
-            try await waitForLayout(in: host) {
-                defaults.string(forKey: key) == expected?.rawValue
-                    && accessibilityNode("speaking.voice", in: host) != nil
-            }
+        for option in [Display.bottom, .cursor, .voice] {
             let button = try XCTUnwrap(accessibilityNode("speaking." + option.rawValue, in: host))
             XCTAssertEqual(button.accessibilityLabel?() ?? button.accessibilityTitle?(), option.title)
-            XCTAssertNil(accessibilityNode("speaking.close", in: host))
-            if !cancel {
-                try renderPreview("speaking-" + language.rawValue + "-" + option.rawValue, in: host)
+            XCTAssertEqual(button.accessibilityPerformPress?(), true)
+            try await waitForLayout(in: host) { defaults.string(forKey: key) == option.rawValue }
+            XCTAssertNil(accessibilityNode("speaking.confirm", in: host))
+            XCTAssertNil(accessibilityNode("speaking.cancel", in: host))
+            for choice in Display.allCases {
+                let tile = try XCTUnwrap(accessibilityNode("speaking." + choice.rawValue, in: host))
+                XCTAssertEqual(tile.isAccessibilitySelected?(), choice == option)
             }
+            try renderPreview("speaking-" + language.rawValue + "-" + option.rawValue, in: host)
         }
-        try await choose(.cursor, from: nil, cancel: true)
-        try await choose(.bottom, from: nil)
-        try await choose(.cursor, from: .bottom)
-        try await choose(.bottom, from: .cursor, cancel: true)
-        try await choose(.voice, from: .cursor)
     }
 }
