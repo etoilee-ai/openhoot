@@ -196,7 +196,8 @@ package struct QuickTextRequest: Sendable {
         return text.starts(with: #/(?i)(?:I(?: |['’])|we |我(?:们)?(?:明天|今天|下周|会|要|想|已经))/#) ? text : nil
     }
 
-    /// Require a result or destination so "we write and publish books" stays on the text path.
+    /// Only a delivery verb whose object refers to the edit can authorize a follow-up.
+    /// A destination after a different object ("share data with partners") is source text.
     private static func requestsDelivery(_ clause: Substring, after source: Substring = "") -> Bool {
         if clause.starts(with: #/请?(?:发到|转发到|分享到|发布到|上传到)/#) { return true }
         guard
@@ -210,13 +211,19 @@ package struct QuickTextRequest: Sendable {
         ) {
             return true
         }
-        // In a coordinated statement the verb can share the source's subject and "it" can
-        // refer to a noun in that statement. An explicit reference to the edit wins above.
-        if source.starts(with: #/^(?:i|we|you|he|she|they|our|their|his|her)\b/#), !clause.hasPrefix("please ") {
-            return false
+        let separate =
+            source.isEmpty || source.hasSuffix("”") || source.hasSuffix("\"")
+            || clause.starts(with: #/(?i)please\s+/#)
+        if separate { return object.starts(with: #/(?i)(?:it|this|that|them|the text|to|on|in|with|via)\b/#) }
+        guard let reference = object.prefixMatch(of: #/(?i)(?:it|this|that|the text)\b\s*/#) else { return false }
+        let remainder = object[reference.range.upperBound...]
+        // “Share it with partners” can describe the source. A named or definite recipient
+        // distinguishes “share it with Alex” or “share it with the team”.
+        if let with = remainder.prefixMatch(of: #/(?i)with\s+/#) {
+            return remainder[with.range.upperBound...].starts(
+                with: #/(?:[\p{Lu}@#]|(?i:the|my|our|your|me|us|him|her|them)\b)/#)
         }
-        return object.starts(with: #/(?i)(?:it|this|that|them|the text|to|on|in|with|via)\b/#)
-            || object.contains(#/(?i)\s(?:to|on|with|via)\s+\S/#)
+        return remainder.isEmpty || remainder.starts(with: #/(?i)(?:[.!?。！？]|(?:to|on|in|via)\s+)/#)
     }
 
     /// Spoken content alone can contain a second instruction or refer to an earlier task.
@@ -224,8 +231,8 @@ package struct QuickTextRequest: Sendable {
     private static func standalone(_ text: String) -> Bool {
         let body = text.lowercased()
         guard !body.isEmpty, !body.starts(with: #/(?:and\b|并|再把|再将|接着|之后)/#),
-            !body.ranges(of: #/\band\s+/#).contains(where: {
-                requestsDelivery(body[$0.upperBound...], after: body[..<$0.lowerBound])
+            !text.ranges(of: #/(?i)\band\s+|[,，]\s*/#).contains(where: {
+                requestsDelivery(text[$0.upperBound...], after: text[..<$0.lowerBound])
             }),
             !body.starts(with: #/(?:这|那|它|我?刚才|上面|下面|选中|当前|屏幕|之前|前面|the |this\b|that\b|it\b|my |your |selected )/#),
             !body.contains(#/翻译|润色|取消|算了|不用了|停止|然后|顺便|并且|帮我|给我|发给|发送|发消息|提醒|创建|打开|搜索|查询|查一下|保存|删除|复制|粘贴|几个版本/#),

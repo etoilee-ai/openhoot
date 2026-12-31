@@ -111,6 +111,12 @@ final class QuickTextRequestTests: XCTestCase {
             "Translate to French: Good morning and post the French version to Slack.",
             "Translate to French: Good morning and share the translated message with the team.",
             "Translate to French: We collect data and post the French version to Slack.",
+            "Translate to French: “Good morning”, post it to Slack.",
+            "Translate to French: Good morning, post it to Slack.",
+            "Translate to French: We are closed today and post it to Slack.",
+            "Translate to French: I will be late and post it to Slack.",
+            "Translate to French: I will be late and share it with Alex.",
+            "Translate to French: We are closed today and share it with the team.",
         ] {
             XCTAssertEqual(QuickTextRequest.intent(for: words), .editWithContext, words)
             XCTAssertNil(QuickTextRequest(request(words)), words)
@@ -131,6 +137,10 @@ final class QuickTextRequestTests: XCTestCase {
             ("Translate into French: We write and publish books.", "We write and publish books."),
             ("Polish: We cook and share meals.", "We cook and share meals."),
             ("Polish: We cook and share it with friends.", "We cook and share it with friends."),
+            (
+                "Translate into French: Researchers collect and share data with partners.",
+                "Researchers collect and share data with partners."
+            ),
             (
                 "Translate into French: We collect data, share it with partners, and retain it for a year.",
                 "We collect data, share it with partners, and retain it for a year."
