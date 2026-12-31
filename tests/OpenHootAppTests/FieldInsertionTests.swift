@@ -160,10 +160,14 @@ final class FieldInsertionTests: XCTestCase {
         let view = NSTextView(frame: .zero)
         view.isEditable = false
         for candidate in [nil, view] {
-            let result = TextInsertion.insertHere("private", view: candidate, board: board, sensitive: false)
-            XCTAssertEqual(result, .copiedPrivately)
-            XCTAssertTrue(result.concealed)
-            XCTAssertTrue(board.types?.contains(TextPasteboard.concealedType) == true)
+            // Stopping in the main window leaves no editor: an ordinary dictation still enters History.
+            for (sensitive, secure) in [(false, false), (true, false), (false, true)] {
+                let result = TextInsertion.insertHere(
+                    "words", view: candidate, board: board, sensitive: sensitive, secure: secure)
+                XCTAssertEqual(result, sensitive || secure ? .copiedPrivately : .copied)
+                XCTAssertTrue(result.countsAsDelivery)
+                XCTAssertEqual(board.types?.contains(TextPasteboard.concealedType) == true, sensitive || secure)
+            }
             XCTAssertEqual(view.string, "")
         }
         view.isEditable = true

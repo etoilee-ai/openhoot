@@ -10,20 +10,7 @@ struct InsightsRangePicker: View {
     var body: some View {
         HStack(spacing: 20) {
             ForEach(InsightsOverview.Range.allCases) { range in
-                let selected = state.insightsRange == range
-                Button {
-                    state.insightsRange = range
-                } label: {
-                    Text(range.title).font(.system(size: 14, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? MainTheme.text : MainTheme.muted)
-                        .padding(.vertical, 5)
-                        .overlay(alignment: .bottom) {
-                            if selected { Capsule().fill(MainTheme.text).frame(height: 2) }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                MainTab(title: range.title, selected: state.insightsRange == range) { state.insightsRange = range }
             }
         }
         .accessibilityElement(children: .contain)
@@ -36,12 +23,18 @@ struct InsightsView: View {
     let overview: InsightsOverview
     let dictionary: [DictionaryUsage.RankedTerm]
     let dictionaryError: String?
+    /// The longest figures would not fit at full size.
+    let narrow: Bool
+    static let fullSizeWidth: CGFloat = 940
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             MainPageRule()
             figures
             line
+            days.padding(.vertical, MainTheme.rowInset)
+            line
+            rankings.padding(.top, 14)
             if overview.partlyTimed {
                 let total = overview.words.formatted()
                 let timed = overview.timedWords.formatted()
@@ -52,11 +45,8 @@ struct InsightsView: View {
                             "共 \(total) 字，其中 \(timed) 字有时长记录。语速和节省时间按这部分计算。",
                             "\(total) words · Speed and time saved are based on \(timed) timed words.")
                 )
-                .font(.system(size: 12.5)).foregroundStyle(MainTheme.muted).padding(.top, 10)
+                .font(.system(size: 12.5)).foregroundStyle(MainTheme.muted).padding(.top, 14)
             }
-            days.padding(.vertical, MainTheme.rowInset)
-            line
-            rankings.padding(.top, MainTheme.rowInset)
         }
     }
 
@@ -65,31 +55,36 @@ struct InsightsView: View {
     // MARK: Figures
 
     private var figures: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 0) {
-                figure(
-                    [(overview.pace.map { $0.formatted() } ?? "–", "")], L10n.text("每分钟字数", "words a minute"),
-                    first: true)
-                figure(
-                    [(overview.dictations.formatted(), "")],
-                    L10n.text("次语音输入", overview.dictations == 1 ? "dictation" : "dictations"))
-                figure(Self.time(overview.seconds), L10n.text("说话时间", "speaking"))
-                figure(
-                    Self.time(overview.savedSeconds),
-                    L10n.text("比打字节省", "saved over typing"), help: HomeStats.savedNote)
-            }
-            .fixedSize(horizontal: false, vertical: true)
+        InsightsFigureRow {
+            figure(
+                [(overview.pace.map { $0.formatted() } ?? "–", "")], L10n.text("每分钟字数", "words a minute"),
+                first: true)
+            figure(
+                [(overview.dictations.formatted(), "")],
+                L10n.text("次语音输入", overview.dictations == 1 ? "dictation" : "dictations"))
+            figure(Self.time(overview.seconds), L10n.text("说话时间", "speaking"))
+            figure(
+                Self.time(overview.savedSeconds),
+                L10n.text("比打字节省", "saved over typing"), last: true, help: HomeStats.savedNote)
         }
     }
 
+    static func figureInset(narrow: Bool) -> CGFloat { narrow ? 14 : 20 }
+    static let figureTrailing: CGFloat = 12
+
     private func figure(
-        _ parts: [(String, String)], _ label: String, first: Bool = false, help: String? = nil
+        _ parts: [(String, String)], _ label: String, first: Bool = false, last: Bool = false, help: String? = nil
     ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(Self.value(parts)).foregroundStyle(MainTheme.text).lineLimit(1).minimumScaleFactor(0.6)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(Self.value(parts, narrow: narrow)).foregroundStyle(MainTheme.text)
+                .lineLimit(1).minimumScaleFactor(0.5)
+                // The large digits' own side, so that they stand on the label's edge.
+                .padding(.leading, narrow ? -1 : -1.5)
             Text(label).font(.system(size: 14)).foregroundStyle(MainTheme.muted).lineLimit(1)
         }
-        .padding(.leading, first ? 0 : 20).padding(.trailing, 12).padding(.vertical, 16)
+        .padding(.leading, first ? 0 : Self.figureInset(narrow: narrow))
+        .padding(.trailing, last ? 0 : Self.figureTrailing)
+        .padding(.top, 10).padding(.bottom, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .leading) {
             if !first { Rectangle().fill(MainTheme.line).frame(width: 1) }
@@ -98,17 +93,18 @@ struct InsightsView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Numbers large, their units small, on one line.
-    private static func value(_ parts: [(String, String)]) -> AttributedString {
+    /// The numbers lead the page, larger than its title; their units are about half as large.
+    static func value(_ parts: [(String, String)], narrow: Bool) -> AttributedString {
         var text = AttributedString()
         for (index, part) in parts.enumerated() {
             var number = AttributedString((index > 0 ? " " : "") + part.0)
-            number.font = .system(size: 34, weight: .semibold).monospacedDigit()
-            number.tracking = -1
+            number.font = .system(size: narrow ? 40 : 54, weight: .semibold)
+            number.tracking = narrow ? -1.5 : -2
             text += number
             guard !part.1.isEmpty else { continue }
             var unit = AttributedString(" " + part.1)
-            unit.font = .system(size: 17, weight: .semibold)
+            unit.font = .system(size: narrow ? 18 : 26, weight: .semibold)
+            unit.tracking = -0.6
             text += unit
         }
         return text
@@ -135,7 +131,7 @@ struct InsightsView: View {
                         ? L10n.text("连续 \(overview.streak) 天", Self.count(overview.streak, "day") + " in a row")
                         : L10n.text("最近没有连续使用", "No days in a row right now")
                 )
-                .font(.system(size: 20, weight: .semibold)).tracking(-0.4)
+                .font(.system(size: 22, weight: .semibold)).tracking(-0.5)
                 .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 12)
                 if overview.longest > 0 {
@@ -242,7 +238,7 @@ struct InsightsView: View {
                 Capsule().fill(MainTheme.text)
                     .frame(width: min(geometry.size.width, max(2, geometry.size.width * ratio)))
             }
-            .frame(height: 8).accessibilityHidden(true)
+            .frame(height: 10).accessibilityHidden(true)
             Text(Self.percent(share)).monospacedDigit().foregroundStyle(MainTheme.muted)
                 .frame(width: 48, alignment: .trailing)
         }
@@ -276,6 +272,32 @@ struct InsightsView: View {
                 .contentShape(Rectangle()).help(entry.term)
                 .accessibilityElement(children: .combine)
             }
+        }
+    }
+}
+
+/// The four figures side by side. Times are longer than counts and get wider columns, so every
+/// figure keeps the same size.
+struct InsightsFigureRow: Layout {
+    private static let shares: [CGFloat] = [16, 15, 25, 28]
+
+    static func widths(in width: CGFloat) -> [CGFloat] {
+        shares.map { width * $0 / shares.reduce(0, +) }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        let heights = zip(subviews, Self.widths(in: width)).map {
+            $0.sizeThatFits(ProposedViewSize(width: $1, height: nil)).height
+        }
+        return CGSize(width: width, height: heights.max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (view, width) in zip(subviews, Self.widths(in: bounds.width)) {
+            view.place(at: CGPoint(x: x, y: bounds.minY), proposal: .init(width: width, height: bounds.height))
+            x += width
         }
     }
 }

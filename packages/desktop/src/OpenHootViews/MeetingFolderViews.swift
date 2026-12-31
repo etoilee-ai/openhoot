@@ -33,8 +33,8 @@ struct MeetingFolderChip: View {
             }
             .font(.system(size: 12))
             .padding(.horizontal, 9).frame(height: 26)
-            .foregroundStyle(unfiled ? colors.muted : colors.ink.opacity(0.8))
-            .background(hovered || showing ? colors.line : .clear, in: shape)
+            .foregroundStyle(unfiled ? colors.muted : colors.muted)
+            .background(hovered || showing ? colors.fill : .clear, in: shape)
             .overlay {
                 if unfiled {
                     shape.strokeBorder(colors.muted.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
@@ -94,7 +94,7 @@ struct MeetingFolderPicker: View {
             FolderNotice(folders: folders, error: error).padding(.horizontal, 16)
             colors.line.frame(height: 1).padding(.top, 8)
             if creating {
-                FolderForm(initial: query, colors: colors) { name in
+                FolderNameEditor(folders: folders, place: .row, initial: query, colors: colors) { name in
                     try folders.create(name, assigning: noteID)
                     query = ""
                 } dismiss: {
@@ -118,7 +118,7 @@ struct MeetingFolderPicker: View {
         }
         .frame(width: 320)
         .font(.system(size: 14)).foregroundStyle(colors.ink)
-        .background(colors.color(0xffffff, 0x262524))
+        .background(colors.paper)
         .onAppear { searching = true }
         .disabled(folders.readError)
     }
@@ -153,9 +153,11 @@ struct MeetingFolderBrowser: View {
     let query: String
     let selected: UUID?
     let select: (UUID) -> Void
+    /// The folder being named, for the panel beside the grid.
+    var naming: (MeetingFolderDraft?) -> Void = { _ in }
     let open: (UUID) -> Void
     @Environment(\.colorScheme) private var scheme
-    @State private var creating = false
+    @State private var draft: MeetingFolderDraft?
     private var colors: MeetingNoteColors { .init(scheme: scheme) }
 
     var body: some View {
@@ -174,7 +176,7 @@ struct MeetingFolderBrowser: View {
                             ForEach(matches) { folder in
                                 tile(
                                     folder, count: folder.noteIDs.intersection(visible).count,
-                                    active: folder.id == current?.id)
+                                    active: draft == nil && folder.id == current?.id)
                             }
                             if !folders.readError { createTile }
                         }
@@ -188,22 +190,31 @@ struct MeetingFolderBrowser: View {
             }
         }
         .font(.system(size: 14)).buttonStyle(.plain)
+        .onChange(of: draft) { naming(draft) }
+        .onDisappear { naming(nil) }
+    }
+
+    private func editor(_ open: MeetingFolderDraft, name: String, save: @escaping (String) throws -> Void) -> some View
+    {
+        FolderNameEditor(
+            folders: folders, place: .tile, renaming: open.id, initial: name, colors: colors,
+            typed: { draft?.name = $0 }, save: save,
+            // Naming another folder may already have begun.
+            dismiss: { if draft?.opened == open.opened { draft = nil } }
+        )
+        // The lazy grid keeps a closed editor's state for the next one in its place.
+        .id(open.opened)
     }
 
     @ViewBuilder private var createTile: some View {
-        if creating {
-            FolderForm(initial: query, colors: colors) { name in
-                select(try folders.create(name))
-            } dismiss: {
-                creating = false
-            }
-            .padding(12)
+        if let draft, draft.id == nil {
+            editor(draft, name: query) { select(try folders.create($0)) }
         } else {
             Button {
-                creating = true
+                draft = MeetingFolderDraft(name: query)
             } label: {
                 HStack(spacing: 12) {
-                    icon("plus")
+                    FolderIcon(symbol: "plus", colors: colors)
                     Text(L10n.text("新建文件夹", "Create folder"))
                     Spacer(minLength: 0)
                 }
@@ -214,32 +225,38 @@ struct MeetingFolderBrowser: View {
         }
     }
 
-    private func icon(_ symbol: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8)
-        return Image(systemName: symbol).font(.system(size: 12))
-            .frame(width: 32, height: 32)
-            .background(colors.color(0xffffff, 0x262524), in: shape)
-            .overlay(shape.strokeBorder(colors.line))
+    @ViewBuilder private func tile(_ folder: MeetingFolder, count: Int, active: Bool) -> some View {
+        if let draft, draft.id == folder.id {
+            editor(draft, name: folder.name) {
+                try folders.rename(folder.id, to: $0)
+                select(folder.id)
+            }
+        } else {
+            shown(folder, count: count, active: active)
+        }
     }
 
-    private func tile(_ folder: MeetingFolder, count: Int, active: Bool) -> some View {
+    private func shown(_ folder: MeetingFolder, count: Int, active: Bool) -> some View {
         HStack(spacing: 8) {
             Button {
                 open(folder.id)
             } label: {
                 HStack(spacing: 12) {
-                    icon("folder")
+                    FolderIcon(symbol: "folder", colors: colors)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(folder.name).lineLimit(1)
                         Text(L10n.text("\(count) 场会议", count == 1 ? "1 meeting" : "\(count) meetings"))
-                            .font(.system(size: 12)).foregroundStyle(colors.ink.opacity(0.8))
+                            .font(.system(size: 12)).foregroundStyle(colors.muted)
                     }
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 12).frame(height: 64).contentShape(Rectangle())
             }
             .accessibilityIdentifier("meeting-folder-open-\(folder.id)")
-            FolderMenu(folders: folders, folder: folder).padding(.trailing, 12)
+            FolderMenu(folders: folders, folder: folder) {
+                draft = MeetingFolderDraft(id: folder.id, name: folder.name)
+            }
+            .padding(.trailing, 12)
         }
         .background(active ? colors.soft : .clear, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
@@ -252,6 +269,7 @@ struct MeetingFolderHeader: View {
     let folder: MeetingFolder
     let back: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @State private var renaming = false
 
     var body: some View {
         let colors = MeetingNoteColors(scheme: scheme)
@@ -264,10 +282,20 @@ struct MeetingFolderHeader: View {
             .buttonStyle(FolderButtonStyle(colors: colors))
             .accessibilityLabel(L10n.text("返回文件夹列表", "Back to folders"))
             .accessibilityIdentifier("meeting-folder-back")
-            HStack(spacing: 4) {
-                Text(folder.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                FolderMenu(folders: folders, folder: folder, onDelete: back)
+            if renaming {
+                FolderNameEditor(
+                    folders: folders, place: .title, renaming: folder.id, initial: folder.name, colors: colors
+                ) {
+                    try folders.rename(folder.id, to: $0)
+                } dismiss: {
+                    renaming = false
+                }
+            } else {
+                HStack(spacing: 4) {
+                    Text(folder.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                    FolderMenu(folders: folders, folder: folder, rename: { renaming = true }, onDelete: back)
+                }
             }
         }
         .padding(.top, 24)
@@ -277,16 +305,14 @@ struct MeetingFolderHeader: View {
 private struct FolderMenu: View {
     let folders: MeetingFolders
     let folder: MeetingFolder
+    let rename: () -> Void
     var onDelete: () -> Void = {}
-    @Environment(\.colorScheme) private var scheme
-    @State private var renaming = false
     @State private var removing = false
     @State private var error: String?
 
     var body: some View {
-        let colors = MeetingNoteColors(scheme: scheme)
         Menu {
-            Button(L10n.text("重命名", "Rename")) { renaming = true }
+            Button(L10n.text("重命名", "Rename"), action: rename)
             Button(L10n.text("删除文件夹", "Delete folder"), role: .destructive) { removing = true }
         } label: {
             Image(systemName: "ellipsis").frame(width: 28, height: 28).contentShape(Rectangle())
@@ -294,15 +320,6 @@ private struct FolderMenu: View {
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel(L10n.text("更多操作", "More actions"))
         .accessibilityIdentifier("meeting-folder-more-\(folder.id)")
-        .popover(isPresented: $renaming) {
-            FolderForm(initial: folder.name, colors: colors) { name in
-                try folders.rename(folder.id, to: name)
-            } dismiss: {
-                renaming = false
-            }
-            .padding(12).frame(width: 320)
-            .background(colors.paper)
-        }
         .alert(L10n.text("删除文件夹？", "Delete folder?"), isPresented: $removing) {
             Button(L10n.text("取消", "Cancel"), role: .cancel) {}
             Button(L10n.text("删除", "Delete"), role: .destructive) {
@@ -364,44 +381,137 @@ private struct FolderNotice: View {
     }
 }
 
-private struct FolderForm: View {
-    let initial: String
+private struct FolderIcon: View {
+    let symbol: String
     let colors: MeetingNoteColors
-    let save: (String) throws -> Void
-    let dismiss: () -> Void
-    @State private var name = ""
-    @State private var error: String?
-    @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading) {
-            HStack {
-                TextField(L10n.text("文件夹名称", "Folder name"), text: $name)
-                    .textFieldStyle(.plain).focused($focused).onSubmit(submit).onExitCommand(perform: dismiss)
-                    .padding(.horizontal, 10).frame(height: 36)
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(colors.line))
-                    .accessibilityIdentifier("meeting-folder-name")
-                Button(action: dismiss) { Image(systemName: "xmark").frame(width: 28, height: 28) }
-                    .accessibilityLabel(L10n.text("取消", "Cancel"))
-                    .accessibilityIdentifier("meeting-folder-cancel")
-                Button(action: submit) { Image(systemName: "checkmark").frame(width: 28, height: 28) }
-                    .accessibilityLabel(L10n.text("保存", "Save"))
-                    .accessibilityIdentifier("meeting-folder-save")
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let shape = RoundedRectangle(cornerRadius: 8)
+        Image(systemName: symbol).font(.system(size: 12))
+            .frame(width: 32, height: 32)
+            .background(colors.paper, in: shape)
+            .overlay(shape.strokeBorder(colors.line))
+    }
+}
+
+/// A folder's name while it is typed. No `id` means the folder is new.
+struct MeetingFolderDraft: Equatable {
+    var id: UUID?
+    var name: String
+    let opened = UUID()
+}
+
+/// Names a folder where its name will stand. Return or a click elsewhere keeps the name, Escape
+/// drops it. A name that can't be used stays open and says why.
+private struct FolderNameEditor: View {
+    enum Place { case tile, row, title }
+
+    let folders: MeetingFolders
+    let place: Place
+    var renaming: UUID?
+    let initial: String
+    let colors: MeetingNoteColors
+    var typed: (String) -> Void = { _ in }
+    let save: (String) throws -> Void
+    let dismiss: () -> Void
+    @State private var name: String?
+    @State private var error: String?
+    @State private var focus = 0
+    @State private var finished = false
+
+    private var text: String { name ?? initial }
+    private var blank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var problem: String? {
+        error
+            ?? (folders.taken(text, excluding: renaming)
+                ? MeetingFolders.Problem.message(for: MeetingFolders.Problem.duplicate) : nil)
+    }
+
+    var body: some View {
+        content
+            .background { OutsideClick(active: true, action: leave) }
+            // Opening another page or closing the popover is a click elsewhere too.
+            .onDisappear {
+                if !finished, !blank, problem == nil { commit() }
+                close()
             }
-            .buttonStyle(FolderButtonStyle(colors: colors))
-            if let error { Text(error).foregroundStyle(.red).font(.system(size: 12)) }
-        }
-        .onAppear {
-            name = initial
-            focused = true
+    }
+
+    @ViewBuilder private var content: some View {
+        switch place {
+        case .tile:
+            HStack(spacing: 12) {
+                FolderIcon(symbol: "folder", colors: colors)
+                VStack(alignment: .leading, spacing: 4) {
+                    field
+                    note
+                }
+            }
+            .padding(.horizontal, 12).frame(minHeight: 64)
+            .background(colors.soft, in: RoundedRectangle(cornerRadius: 12))
+        case .row:
+            HStack(spacing: 8) {
+                Image(systemName: "folder").frame(width: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    field
+                    note
+                }
+            }
+            .padding(.horizontal, 10).frame(minHeight: 36)
+        case .title:
+            // The note uses the space above the list, so nothing moves.
+            field.frame(height: 28)
+                .overlay(alignment: .bottomLeading) { note.fixedSize().offset(y: 14) }
         }
     }
 
-    private func submit() {
+    private var field: some View {
+        InlineTextField(
+            title: L10n.text("文件夹名称", "Folder name"), identifier: "meeting-folder-name",
+            text: Binding(
+                get: { text },
+                set: {
+                    name = $0
+                    error = nil
+                    typed($0)
+                }),
+            focus: focus,
+            font: .systemFont(ofSize: place == .title ? 16 : 14, weight: place == .title ? .semibold : .regular),
+            ink: colors.ink, muted: colors.muted, submit: commit, cancel: close
+        )
+        .frame(height: place == .title ? 20 : 17)
+    }
+
+    private var note: some View {
+        Text(
+            problem
+                ?? (renaming == nil
+                    ? L10n.text("按回车创建", "Press Return to create") : L10n.text("按回车保存", "Press Return to save"))
+        )
+        .font(.system(size: 12)).foregroundStyle(problem == nil ? colors.muted : colors.danger)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("meeting-folder-note")
+    }
+
+    private func commit() {
+        guard !finished, !blank, problem == nil || error != nil else { return }
+        if renaming != nil, text.trimmingCharacters(in: .whitespacesAndNewlines) == initial { return close() }
         do {
-            try save(name)
-            dismiss()
+            try save(text)
+            close()
         } catch { self.error = MeetingFolders.Problem.message(for: error) }
+    }
+
+    private func leave() {
+        guard !finished else { return }
+        guard !blank else { return close() }
+        commit()
+        if !finished { focus += 1 }
+    }
+
+    private func close() {
+        guard !finished else { return }
+        finished = true
+        dismiss()
     }
 }

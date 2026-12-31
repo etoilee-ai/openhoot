@@ -22,6 +22,7 @@ struct MeetingListState {
 struct MeetingHub: View {
     @Bindable var windows: MeetingWindows
     @FocusState private var inSearch: Bool
+    @State private var draft: MeetingFolderDraft?
     @Environment(\.colorScheme) private var scheme
     private var colors: MeetingNoteColors { .init(scheme: scheme) }
     private var live: Bool { windows.session?.isLive == true }
@@ -104,7 +105,8 @@ struct MeetingHub: View {
                     if grid {
                         MeetingFolderBrowser(
                             folders: windows.folders, notes: saved, matches: matches, query: list.query,
-                            selected: list.highlightedFolder, select: { windows.list.highlightedFolder = $0 }
+                            selected: list.highlightedFolder, select: { windows.list.highlightedFolder = $0 },
+                            naming: { draft = $0 }
                         ) { id in
                             windows.list = MeetingListState(browsingFolders: true, folderID: id, highlightedFolder: id)
                         }
@@ -122,7 +124,7 @@ struct MeetingHub: View {
                         }
                     }
                 }
-                .padding(.horizontal, proxy.size.width < 910 ? 28 : 40).padding(.top, 40)
+                .padding(.horizontal, MainTheme.side(in: proxy.size.width))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 if sidebar {
                     colors.line.frame(width: 1)
@@ -130,12 +132,12 @@ struct MeetingHub: View {
                         if let preview {
                             overview(windows.current(preview))
                         } else if let info {
-                            folderInfo(info, count: saved.filter { info.noteIDs.contains($0.id) }.count)
+                            let named = draft.map { draft in windows.folders.items.first { $0.id == draft.id } } ?? info
+                            folderInfo(info, count: saved.filter { named?.noteIDs.contains($0.id) == true }.count)
                         }
                     }
                     .frame(width: width, alignment: .leading)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .background(colors.color(0xfaf9f7, 0x262524))
                 }
             }
         }
@@ -147,6 +149,7 @@ struct MeetingHub: View {
             windows.list = MeetingListState(browsingFolders: folders)
         } label: {
             Text(label).font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(active ? colors.ink : colors.muted)
                 .padding(.vertical, 14).contentShape(Rectangle())
                 .overlay(alignment: .bottom) { if active { colors.ink.frame(height: 2) } }
         }
@@ -155,8 +158,12 @@ struct MeetingHub: View {
     }
 
     private func folderInfo(_ folder: MeetingFolder, count: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(folder.name).font(.system(size: 18, weight: .semibold)).lineLimit(3)
+        let typed = draft?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let unnamed = draft != nil && draft?.id == nil && typed.isEmpty
+        let name = unnamed ? L10n.text("新文件夹", "New folder") : typed.isEmpty ? folder.name : typed
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(name).font(.system(size: 18, weight: .semibold)).lineLimit(3)
+                .foregroundStyle(unnamed ? colors.muted : colors.ink)
             Text(L10n.text("\(count) 篇笔记", count == 1 ? "1 note" : "\(count) notes"))
             Label(L10n.text("私密", "PRIVATE"), systemImage: "lock")
                 .font(.system(size: 12, weight: .semibold)).tracking(1)
@@ -182,27 +189,30 @@ struct MeetingHub: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Text(L10n.text("会议", "Meetings")).font(.system(size: 24, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 8)
-            Button {
-                windows.list.searching = true
-                inSearch = true
-            } label: {
-                Label(L10n.text("搜索", "Search"), systemImage: "magnifyingglass")
+        MainPageHeader {
+            Text(L10n.text("会议", "Meetings"))
+        } accessory: {
+            HStack(spacing: 8) {
+                Button {
+                    windows.list.searching = true
+                    inSearch = true
+                } label: {
+                    Label(L10n.text("搜索", "Search"), systemImage: "magnifyingglass")
+                }
+                .buttonStyle(MainButtonStyle(large: true))
+                .keyboardShortcut("f").accessibilityIdentifier("meeting-search")
+                Button(action: windows.start) {
+                    Label(
+                        live ? L10n.text("返回会议", "Return to Meeting") : L10n.text("开始会议", "Start Meeting"),
+                        systemImage: "record.circle")
+                }
+                .buttonStyle(MainButtonStyle(primary: true, large: true))
+                .keyboardShortcut(list.searching || grid ? nil : KeyboardShortcut("n", modifiers: .command))
+                .accessibilityIdentifier("meeting-start")
             }
-            .keyboardShortcut("f").accessibilityIdentifier("meeting-search")
-            Button(action: windows.start) {
-                Label(
-                    live ? L10n.text("返回会议", "Return to Meeting") : L10n.text("开始会议", "Start Meeting"),
-                    systemImage: "record.circle")
-            }
-            .keyboardShortcut(list.searching || grid ? nil : KeyboardShortcut("n", modifiers: .command))
-            .accessibilityIdentifier("meeting-start")
+            .labelStyle(.titleAndIcon).fixedSize()
         }
-        .lineLimit(1).fixedSize(horizontal: false, vertical: true)
-        .buttonStyle(MeetingButtonStyle(fill: colors.line))
+        .padding(.bottom, 4)
     }
 
     private var searchField: some View {
@@ -236,7 +246,7 @@ struct MeetingHub: View {
                     ForEach(days.keys.sorted(by: >), id: \.self) { day in
                         Text(dayTitle(day).uppercased(with: locale))
                             .font(.system(size: 12, weight: .semibold)).tracking(1.1)
-                            .foregroundStyle(colors.ink.opacity(0.76))
+                            .foregroundStyle(colors.muted)
                             .padding(.leading, 5).padding(.top, 26).padding(.bottom, 11)
                         ForEach(days[day] ?? []) { note in
                             MeetingRow(
@@ -282,7 +292,7 @@ struct MeetingHub: View {
                 .accessibilityIdentifier("meeting-popout")
             }
             Text("\(dayTitle(note.startedAt)) · \(time)")
-                .foregroundStyle(colors.ink.opacity(0.77)).padding(.top, 12)
+                .foregroundStyle(colors.muted).padding(.top, 12)
             colors.line.frame(height: 1).padding(.horizontal, -24).padding(.vertical, 26)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -307,16 +317,6 @@ struct MeetingHub: View {
     }
 }
 
-private struct MeetingButtonStyle: ButtonStyle {
-    let fill: Color
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.labelStyle(.titleAndIcon).font(.system(size: 14, weight: .semibold))
-            .padding(.horizontal, 12).frame(height: 32)
-            .background(fill, in: RoundedRectangle(cornerRadius: 8))
-            .opacity(configuration.isPressed ? 0.65 : 1)
-    }
-}
-
 private struct MeetingRow: View {
     let windows: MeetingWindows
     let note: MeetingNote
@@ -338,13 +338,13 @@ private struct MeetingRow: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "doc.text").foregroundStyle(colors.ink.opacity(0.8))
-                        .frame(width: 36, height: 36).background(colors.line, in: RoundedRectangle(cornerRadius: 8))
+                        .frame(width: 36, height: 36).background(colors.fill, in: RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 5) {
                         Text(note.displayTitle).lineLimit(1)
                         Text(
                             note.startedAt.formatted(.dateTime.hour().minute().locale(AppPreferences.language().locale))
                         )
-                        .font(.system(size: 12)).foregroundStyle(colors.ink.opacity(0.76))
+                        .font(.system(size: 12)).foregroundStyle(colors.muted)
                     }
                     Spacer(minLength: 0)
                 }

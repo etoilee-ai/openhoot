@@ -232,14 +232,18 @@ package enum TextInsertion {
         return concealed ? .copiedPrivately : .copied
     }
 
-    /// Ordinary dictation can edit our own responder synchronously.
+    /// Ordinary dictation can edit our own responder synchronously. Without an editor there, as after
+    /// the main window's Stop, the text is copied. That is private only beside a password field.
     static func insertHere(
         _ text: String, view: NSTextView?, board: NSPasteboard, sensitive: Bool,
         secure: Bool = IsSecureEventInputEnabled()
     ) -> Outcome {
         guard let view, view.isEditable, !(view.delegate is NSSecureTextField),
             !view.isFieldEditor || view.delegate != nil
-        else { return copy(text, to: board, concealed: true) }
+        else {
+            let ordinary = view.map { !$0.isFieldEditor } ?? true
+            return copy(text, to: board, concealed: sensitive || secure || !ordinary)
+        }
         view.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         return .inserted(app: NSRunningApplication.current.localizedName ?? "", concealed: sensitive || secure)
     }

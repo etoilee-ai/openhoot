@@ -13,22 +13,38 @@ import OpenHootInterface
         ?? NSApplication.shared.applicationIconImage
 
     package static func image(for choice: AppIconChoice) -> NSImage? {
-        choice.style == .original ? original : choice.saved.flatMap(artwork)
+        guard let name = choice.saved else { return original }
+        return switch choice {
+        case .original: original
+        case .owl: artwork(name)
+        case .bars(let bars, let look): cached(name) { SoundBarsArt.icon(bars, look) }
+        }
     }
 
-    /// The owl alone, for the sidebar.
+    /// The icon without its tile, for the navigation bar; nothing for the default icon.
     package static func mark(for choice: AppIconChoice) -> NSImage? {
-        choice.mark.flatMap(artwork)
+        switch choice {
+        case .original: nil
+        case .owl(let owl, _): artwork("\(owl.rawValue)-mark")
+        case .bars(let bars, let look):
+            cached("\(bars.rawValue)-\(look.rawValue)-mark") { SoundBarsArt.mark(bars, look) }
+        }
     }
 
     /// Shows the saved choice in the Dock. Without its artwork, the Dock keeps the app's own icon.
     package static func apply(_ choice: AppIconChoice = AppPreferences.appIcon()) {
-        NSApplication.shared.applicationIconImage = choice.saved.flatMap(artwork)
+        NSApplication.shared.applicationIconImage = choice == .original ? nil : image(for: choice)
     }
 
     private static func artwork(_ name: String) -> NSImage? {
+        cached(name) {
+            CoreResources.url(forResource: name, withExtension: "png").flatMap(NSImage.init(contentsOf:))
+        }
+    }
+
+    private static func cached(_ name: String, make: () -> NSImage?) -> NSImage? {
         if let image = loaded[name] { return image }
-        let image = CoreResources.url(forResource: name, withExtension: "png").flatMap(NSImage.init(contentsOf:))
+        let image = make()
         loaded[name] = image
         return image
     }

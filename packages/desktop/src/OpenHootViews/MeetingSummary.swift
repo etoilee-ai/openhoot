@@ -155,7 +155,7 @@ struct MeetingSummary: View {
                 .accessibilityIdentifier("meeting-copy-summary")
             }
         }
-        .buttonStyle(MeetingHoverStyle(fill: colors.line))
+        .buttonStyle(MeetingHoverStyle(fill: colors.fill))
         .foregroundStyle(colors.muted).frame(height: 48)
         .padding(.leading, 14).padding(.trailing, 8)
         .background(colors.soft, in: RoundedRectangle(cornerRadius: 8))
@@ -276,7 +276,7 @@ struct MeetingSummaryActions: View {
                             Label(action, systemImage: retry || existing ? "arrow.clockwise" : "sparkle")
                                 .font(.system(size: 13, weight: .semibold)).foregroundStyle(colors.ink)
                                 .padding(.horizontal, 12).frame(height: 30)
-                                .background(colors.line, in: RoundedRectangle(cornerRadius: 8))
+                                .background(colors.fill, in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
                     .disabled(summaries.busy)

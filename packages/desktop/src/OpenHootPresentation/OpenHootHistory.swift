@@ -19,6 +19,8 @@ package enum OpenHootHistory {
         /// Epoch milliseconds.
         package let at: Double
         package let taskIDs: [String]
+        /// What History keeps about a dictation.
+        package var input: OpenHootInputHistory.Item?
     }
 
     /// OpenHoot tasks and dictations in one list, newest first.
@@ -26,7 +28,7 @@ package enum OpenHootHistory {
         -> [Entry]
     {
         let typed = inputs.map {
-            Entry(id: $0.id, kind: .input, said: $0.text, at: $0.at, taskIDs: [])
+            Entry(id: $0.id, kind: .input, said: $0.text, at: $0.at, taskIDs: [], input: $0)
         }
         return (entries(tasks) + typed).sorted { $0.at > $1.at }
     }

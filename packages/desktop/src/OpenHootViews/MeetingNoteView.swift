@@ -2,21 +2,31 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
+/// The main window's colors. A note in its own window also follows the system's dark appearance.
 struct MeetingNoteColors {
     let scheme: ColorScheme
 
-    func color(_ light: Int, _ dark: Int) -> Color {
-        let rgb = scheme == .light ? light : dark
+    private func color(_ light: Color, _ dark: Int) -> Color {
+        guard scheme == .dark else { return light }
         return Color(
-            red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
-            blue: Double(rgb & 255) / 255)
+            red: Double(dark >> 16) / 255, green: Double((dark >> 8) & 255) / 255,
+            blue: Double(dark & 255) / 255)
     }
 
-    var paper: Color { color(0xfbfbfa, 0x202020) }
-    var ink: Color { color(0x1b1b1b, 0xf6f4f1) }
-    var muted: Color { color(0x716f6b, 0xb9b6b0) }
-    var line: Color { color(0xefebe4, 0x403d39) }
-    var soft: Color { color(0xf6f4f1, 0x302e2b) }
+    var paper: Color { color(MainTheme.panel, 0x1d1e20) }
+    var ink: Color { color(MainTheme.text, 0xf3f4f6) }
+    var muted: Color { color(MainTheme.muted, 0xb2b7c0) }
+    var line: Color { color(MainTheme.line, 0x3b3e43) }
+    /// Behind icons and small controls.
+    var fill: Color { color(MainTheme.hover, 0x3b3e43) }
+    /// The selected row and other quiet areas.
+    var soft: Color { color(MainTheme.soft, 0x2a2c30) }
+    var accent: Color { color(MainTheme.accent, 0xa9bbdf) }
+    var accentSoft: Color { color(MainTheme.accentSoft, 0x2a3242) }
+    var warning: Color { color(MainTheme.running, 0xffb570) }
+    var danger: Color { color(MainTheme.danger, 0xff8a94) }
+    /// Red on the black stop button, which turns light in the dark appearance.
+    var stop: Color { scheme == .dark ? MainTheme.stop : Color(red: 1, green: 0.46, blue: 0.42) }
 }
 
 /// Format the transcript only on an explicit copy or share, never on each draft update.
@@ -77,7 +87,7 @@ struct MeetingNoteView: View {
             let inline = navigation != nil
             VStack(alignment: .leading, spacing: 0) {
                 titleBar
-                    .padding(.horizontal, inline ? (narrow ? 16 : 40) : 0)
+                    .padding(.horizontal, inline ? MainTheme.side(in: proxy.size.width) : 0)
                     .padding(.top, inline && !short ? 17 : 0)
                 VStack(alignment: .leading, spacing: 0) {
                     heading(short: short).padding(.horizontal, inset)
@@ -97,7 +107,7 @@ struct MeetingNoteView: View {
 
                     VStack(alignment: .leading, spacing: 0) {
                         if let notice {
-                            Text(notice).font(.system(size: 13)).foregroundStyle(colors.color(0x9e4a00, 0xffb570))
+                            Text(notice).font(.system(size: 13)).foregroundStyle(colors.warning)
                                 .textSelection(.enabled).lineLimit(4).help(notice).padding(.bottom, 10)
                         }
                         switch session.tab {
@@ -133,7 +143,7 @@ struct MeetingNoteView: View {
         return HStack(spacing: 6) {
             Button(action: back) {
                 Image(systemName: "chevron.left").frame(width: 32, height: 32)
-                    .background(colors.line, in: RoundedRectangle(cornerRadius: 8))
+                    .background(colors.fill, in: RoundedRectangle(cornerRadius: 8))
             }
             .help(label).accessibilityLabel(label).accessibilityIdentifier("meeting-back")
             Spacer(minLength: 0)
@@ -195,7 +205,7 @@ struct MeetingNoteView: View {
                 }
             }
             .copyConfirmation($copied)
-            .background(colors.line, in: RoundedRectangle(cornerRadius: 8))
+            .background(colors.fill, in: RoundedRectangle(cornerRadius: 8))
             if let navigation {
                 actionButton(
                     "chevron.left", L10n.text("上一篇笔记", "Previous note"), "meeting-previous", navigation.previous)
@@ -233,17 +243,17 @@ struct MeetingNoteView: View {
                 .textFieldStyle(.plain).focused($renaming).onSubmit { renaming = false }
                 .background(alignment: .leading) {
                     if session.title.isEmpty {
-                        Text(title).lineLimit(1).foregroundStyle(colors.color(0xa09d99, 0xb4b0ac))
+                        Text(title).lineLimit(1).foregroundStyle(colors.muted)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-                .font(.custom("Baskerville", fixedSize: short ? 28 : 35))
-                .tracking(-1).fixedSize(horizontal: false, vertical: true).frame(minHeight: short ? 36 : 46)
+                .font(.system(size: short ? 24 : 30, weight: .semibold))
+                .tracking(-0.7).fixedSize(horizontal: false, vertical: true).frame(minHeight: short ? 36 : 46)
                 .help(session.note.displayTitle)
                 .accessibilityLabel(L10n.text("笔记标题", "Note title")).accessibilityIdentifier("meeting-title")
             HStack(spacing: 8) {
                 Text(Calendar.current.isDateInToday(day) ? L10n.text("今天", "Today") : date)
-                    .font(.system(size: 12)).foregroundStyle(colors.ink.opacity(0.8))
+                    .font(.system(size: 12)).foregroundStyle(colors.muted)
                     .padding(.horizontal, 9).frame(height: short ? 22 : 26)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(colors.line)).fixedSize()
                 if session.hasSavedCopy && (session.phase == .ended || session.phase == .recording) {
@@ -262,7 +272,7 @@ struct MeetingNoteView: View {
             HStack(spacing: 6) {
                 if tab == .transcript, session.phase == .recording {
                     MeetingWaveform(session: session)
-                        .foregroundStyle(colors.color(0x00b980, 0x54e7ae))
+                        .foregroundStyle(colors.accent)
                 } else if tab == .summary {
                     if session.summaries.pending(session.note.id) != nil && !selected {
                         ProgressView().controlSize(.mini)
@@ -273,7 +283,7 @@ struct MeetingNoteView: View {
                 Text(title).lineLimit(1)
             }
             .frame(maxHeight: .infinity).contentShape(Rectangle())
-            .foregroundStyle(colors.ink.opacity(selected ? 1 : 0.76))
+            .foregroundStyle(selected ? colors.ink : colors.muted)
             .overlay(alignment: .bottom) { if selected { colors.ink.frame(height: 2) } }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -356,7 +366,7 @@ struct MeetingNoteView: View {
             MeetingSharing(summaries: session.summaries, colors: colors)
             Button(action: session.stop) {
                 HStack(spacing: 8) {
-                    Image(systemName: "stop.fill").foregroundStyle(colors.color(0xff766c, 0xb32626))
+                    Image(systemName: "stop.fill").foregroundStyle(colors.stop)
                     Text(
                         session.phase == .stopping
                             ? L10n.text("正在停止…", "Stopping…") : L10n.text("停止录音", "Stop recording"))
@@ -374,7 +384,7 @@ struct MeetingNoteView: View {
             Button(L10n.text("重试", "Try again"), action: session.retry)
                 .accessibilityIdentifier("meeting-retry")
                 .padding(.horizontal, 20).frame(height: 36)
-                .background(colors.line, in: Capsule())
+                .background(colors.fill, in: Capsule())
                 .frame(maxWidth: .infinity).padding(.vertical, 12)
         }
     }

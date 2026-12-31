@@ -5,14 +5,19 @@ import OpenHootPresentation
 import SwiftUI
 
 /// 语音记录: what was said by day on the left, spoken tasks and dictations together, and the chosen
-/// record in full on the right. Every record copies its words; one that became a task also opens it
-/// on the tasks page.
+/// record in full on the right.
 struct OpenHootHistoryView: View {
     let entries: [OpenHootHistory.Entry]
     @Bindable var state: MainWindowState
     let side: CGFloat
     let narrow: Bool
+    let capturing: Bool
+    let recordActions: RecordActions
+    let tasks: [TaskSnapshot]
+    let dictionary: ProofreadingDictionary
+    let recordings: DictationRecordings?
     let openTask: (String) -> Void
+    @State private var player = RecordingPlayer()
 
     /// The record last chosen while it is there, otherwise the newest.
     static func shown(_ id: String?, in entries: [OpenHootHistory.Entry]) -> OpenHootHistory.Entry? {
@@ -20,74 +25,60 @@ struct OpenHootHistoryView: View {
     }
 
     var body: some View {
+        let filter = state.historyFilter
+        let entries = filter.entries(in: self.entries)
         if let entry = Self.shown(state.historyFocus, in: entries) {
+            let recording = entry.input?.recorded == true ? recordings?.url(id: entry.id) : nil
+            let task = entry.taskIDs.count == 1 ? tasks.first { $0.id == entry.id } : nil
             MainSplit(side: side) {
                 MainDayList(
                     items: entries, selection: entry.id, at: \.at, title: \.said,
-                    accessibility: L10n.text("语音记录", "History"), open: { state.historyFocus = $0 }
+                    accessibility: L10n.text("语音记录", "History"), open: { state.historyFocus = $0 },
+                    play: recording.flatMap { url in capturing ? nil : { player.toggle(url) } },
+                    delete: OpenHootHistoryDetail.deletion(entry, task: task, actions: recordActions),
+                    highlight: filter.words, counts: true
                 ) { entry in
-                    Text(Self.kind(entry)) + Text(L10n.text("，", ", ")) + recordTime(entry.at)
+                    Text(entry.input?.app.map { InstalledApp.known($0).name } ?? Self.kind(entry))
+                        + Text(L10n.text("，", ", ")) + recordTime(entry.at)
                 }
+                // A new choice starts at the top.
+                .id(filter)
             } detail: {
-                OpenHootHistoryDetail(entry: entry, side: side, narrow: narrow, openTask: openTask)
-                    .id(entry.id)
+                OpenHootHistoryDetail(
+                    entry: entry, side: side, narrow: narrow, capturing: capturing, recordActions: recordActions,
+                    task: task, dictionary: dictionary, player: player, recording: recording, openTask: openTask,
+                    highlight: filter.words
+                )
+                .id(entry.id)
             }
+            .onChange(of: entry.id) { player.stop() }
+            .onChange(of: capturing) { player.stop() }
+            .onChange(of: state.visible) { if !state.visible { player.stop() } }
+            .onDisappear { player.stop() }
+        } else {
+            nothing(filter.words)
         }
+    }
+
+    private func nothing(_ words: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MainPageRule().padding(.bottom, MainTheme.sectionGap)
+            Text(
+                words.isEmpty
+                    ? L10n.text("没有符合的记录", "Nothing to show")
+                    : L10n.text("没有找到“\(words)”", "Nothing matches “\(words)”")
+            )
+            .font(.system(size: 22, weight: .semibold)).tracking(-0.5).lineLimit(2)
+            .accessibilityAddTraits(.isHeader)
+            Button(L10n.text("查看全部记录", "Show all history")) { state.historyFilter = HistoryFilter() }
+                .buttonStyle(.plain).font(.system(size: 14, weight: .medium)).foregroundStyle(MainTheme.accent)
+                .padding(.top, MainTheme.controlGap)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, side)
     }
 
     static func kind(_ entry: OpenHootHistory.Entry) -> String {
         entry.kind == .task ? ShortcutPurpose.openHootTask.title : ShortcutPurpose.openHootInput.title
-    }
-}
-
-private struct OpenHootHistoryDetail: View {
-    let entry: OpenHootHistory.Entry
-    let side: CGFloat
-    let narrow: Bool
-    let openTask: (String) -> Void
-
-    /// A sentence or two reads large; a long dictation reads as a page.
-    private var size: CGFloat { entry.said.count > 280 ? 18 : narrow ? 24 : 30 }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(OpenHootHistoryView.kind(entry))
-                Spacer(minLength: 12)
-                TaskStartTime(startedAt: entry.at)
-            }
-            .font(.system(size: 14)).foregroundStyle(MainTheme.muted).frame(height: 44)
-            .padding(.trailing, side)
-            ScrollView {
-                Text(entry.said).font(.system(size: size, weight: .medium))
-                    .tracking(size >= 24 ? -0.6 : 0).lineSpacing(size >= 24 ? 6 : 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, MainTheme.controlGap).padding(.trailing, side).padding(.bottom, MainTheme.pageBottom)
-                    .background { HistoryScrollBar() }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .overlay(alignment: .bottom) {
-                // Long words fade out before the line instead of being cut by it.
-                LinearGradient(
-                    colors: [MainTheme.panel.opacity(0), MainTheme.panel], startPoint: .top, endPoint: .bottom
-                )
-                .frame(height: 32).padding(.trailing, side)
-                .allowsHitTesting(false).accessibilityHidden(true)
-            }
-            HStack(spacing: MainTheme.rowInset) {
-                CopyTextButton(text: entry.said, title: L10n.text("复制", "Copy"), primary: true)
-                if entry.kind == .task {
-                    Button(L10n.text("查看任务", "View task")) { openTask(entry.id) }
-                        .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(MainTheme.muted)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).frame(height: MainTheme.actionBarHeight)
-            .overlay(alignment: .top) {
-                Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
-            }
-            .padding(.trailing, side)
-        }
-        .padding(.leading, MainTheme.sectionGap)
     }
 }

@@ -25,7 +25,7 @@ OpenHoot does not keep a status icon in the system menu bar. Closing the window 
 
 On first launch, OpenHoot registers to open when you log in to your Mac. If setup is unfinished, the setup window comes to the front at login. After setup, only the island appears and the main window stays closed. To turn this off, go to **Settings → General → Launch OpenHoot at login**. If macOS asks for approval, allow OpenHoot in **System Settings → General → Login Items**. Updates keep your existing choice.
 
-To change the icon in the Dock and the navigation bar, choose one under **Settings → App icon**. **Background** switches the four alternatives between light and dark. The default icon is always dark. The Dock shows your choice while OpenHoot is running, and the default icon returns after you quit. Finder always shows the default icon.
+To change the icon in the Dock and the navigation bar, choose one under **Settings → App icon**. **Owl** has the default icon and four alternatives with a light or dark background. The default icon is always dark. **Sound bars** has 21 icons: three shapes, each in seven colors. Choose **More** to see every shape. The Dock shows your choice while OpenHoot is running, and the default icon returns after you quit. Finder always shows the default icon.
 
 ## Permissions
 
@@ -97,7 +97,7 @@ The arrows move through all saved notes, newest first, even when you opened the 
 
 Click **Add to folder** or the folder name on a row or beside the date. Search for a folder or choose **Create new folder** to create one and file the note. You can check several folders. Click a checkmarked folder to remove the note from it.
 
-Under **Folders**, choose **Create folder** to make an empty folder, or open a folder to browse its notes. Right-click a note and choose **Remove from folder** to unfile it. Use the folder’s **…** menu to rename it or choose **Delete folder**. Confirming folder deletion keeps every note.
+Under **Folders**, choose **Create folder** to make an empty folder, or open a folder to browse its notes. Type the name in place and press Return or click elsewhere to keep it. Press Esc to cancel. Right-click a note and choose **Remove from folder** to unfile it. Use the folder’s **…** menu to rename it or choose **Delete folder**. Confirming folder deletion keeps every note.
 
 To permanently delete a saved note, choose **… → Delete** on the row or in the editor, then confirm. This removes the note, transcript and summary from this Mac. It cannot recall text you already shared or sent to an agent. Wait until recording and transcription have finished before deleting a meeting.
 
@@ -109,16 +109,35 @@ When you dictate into another app, OpenHoot puts the finished text on this Mac�
 
 Some apps draw their own text boxes and can receive a paste even when macOS cannot identify the field. In browsers, OpenHoot sends **⌘V** only when it can verify that the focused field is editable. Otherwise, you can paste the text yourself. Inside OpenHoot, dictation can insert text directly without changing the clipboard.
 
-**Avoid dictating passwords or other secrets.** OpenHoot can paste into password fields. It never reads their contents to check a paste. Detected secure input skips polish, proofreading, History, statistics and audio retention. An unidentified field also skips polish, History and statistics. The optional [Preview replay trial](#local-data) can retain its audio. The clipboard copy stays on this Mac, where other apps and clipboard managers may read it.
+**Avoid dictating passwords or other secrets.** OpenHoot can paste into password fields. It never reads their contents to check a paste. Detected secure input skips polish, proofreading, History, statistics and audio retention. An unidentified field also skips polish, History, its recordings and statistics. The optional [Preview replay trial](#local-data) can retain its audio. The clipboard copy stays on this Mac, where other apps and clipboard managers may read it.
 
 - **Copied to clipboard** means you can paste the words yourself. Check the field first, then press **⌘V** if the words are missing.
 - **Check whether the text was pasted** means the clipboard changed during delivery. OpenHoot keeps the newer copy. Check the editor before trying again. OpenHoot asks VoiceOver to announce this warning once without moving focus or reading your dictation aloud.
 
 Home keeps your cumulative word count and estimated time saved on this Mac.
 
+### History
+
+**History** lists your dictations and Voice Assistant requests by day. Choose one to read it in full.
+
+- **All**, **Dictation** and **Voice Assistant** choose what to list. **All apps** narrows dictations to the app that received the text. Entries from earlier versions and Voice Assistant requests have no app.
+- Click the magnifying glass to search the final text. OpenHoot marks matches in bold and ignores case and accents. Press **Esc** to clear and close the search.
+- **Polished**, **Changes** and **As spoken** appear when polish or proofreading changed your words. **Changes** strikes out what was removed and underlines what was added. After a complete rewrite it shows both texts.
+- The line below the text counts words and changes and says how long OpenHoot keeps the recording.
+- Press the play button or **Space** to hear the dictation. Click the waveform to jump. Playback stops when a recording starts.
+- **Add to Dictionary** saves a spelling for future dictations.
+- **Report a problem** opens OpenHoot’s public bug form on GitHub with your OpenHoot and macOS versions filled in. It never includes your text or recording. You write and submit the report.
+- **Delete** asks first, then removes the text and its recording. Voice Assistant requests delete their task and result.
+
+OpenHoot saves recordings of ordinary microphone dictation. It never saves audio for detected password fields, secure input, unidentified fields, system audio, practice, Voice Assistant requests or cancelled dictation. Entries from earlier versions have no original words or recording.
+
+Choose how long to keep recordings in **Settings → History**. **7 days** is the default: recordings are deleted after 7 days and text after 30. **Forever** keeps both until you delete them. An hour of audio takes about 15 MB. OpenHoot asks before a shorter time deletes anything.
+
+If you stop a dictation from the OpenHoot window, the text is copied and saved in History.
+
 ### Insights
 
-**Insights** shows your speaking pace, dictations, speaking time and estimated time saved. Choose **7 days** or **30 days** for the figures and both rankings. The activity grid spans the dates shown below the figures. Darker squares mark the times when you dictated more.
+**Insights** shows your speaking pace, dictations, speaking time and estimated time saved. Choose **7 days** or **30 days** for the figures and both rankings. If older dictations have no timing data, a note at the bottom says how many words the pace and time saved are based on. The activity grid spans the dates shown below the figures. Darker squares mark the times when you dictated more.
 
 - **Where your words went** shows each app’s share of words with a known destination. With more than five apps, the last row combines all but the top four.
 - **Your dictionary in your dictations** shows the five most used spellings in your current [Dictionary](#dictionary). Each spelling counts once per dictation retained in **History**, even if you said it several times. Verified corrections and **Undo** update the counts.
@@ -294,7 +313,8 @@ If you used `Voice.app`, quit it before starting OpenHoot. The two apps use the 
 
 | Path | Contents |
 | --- | --- |
-| `openhoot-input/history.json` | Recent dictation text, subject to a 30-day retention period. |
+| `openhoot-input/history.json` | Recent dictation text, the original words when they differ, the receiving app and speaking time, kept for 30 days or [until you delete it](#history). |
+| `openhoot-input/recordings/*.m4a` | [History](#history) recordings, compressed and readable only by your macOS account. Removed with their dictation, or after 7 days unless you keep them forever. |
 | `openhoot-input/replay-audio/*.wav` | Optional Preview microphone recordings, separate from History. |
 | `openhoot-input/insights.json` | Insights keeps daily word counts, speaking time and hourly counts without text. It removes app identifiers outside the last 30 calendar days at launch, hourly while running and when recording a dictation. |
 | `state/openhoot.sqlite` | SQLite is an embedded file format for local records. OpenHoot can read saved work without restarting it. |

@@ -29,6 +29,8 @@ package struct MainWindowView: View {
     package var openHootInputTally = OpenHootInputTally()
     /// 语音记录's dictations; the App passes the one it keeps.
     package var openHootInputHistory = OpenHootInputHistory()
+    /// The recordings of those dictations; without them nothing plays.
+    var dictationRecordings: DictationRecordings?
     let dictionaryModel: DictionaryModel
     /// Insights' counts; the App passes the one it keeps.
     package var openHootInsights = OpenHootInsights()
@@ -56,7 +58,7 @@ package struct MainWindowView: View {
     private var recording: Bool { model.captureControl != .start }
     /// Home shows a capture until what was said in it is worked out.
     private var captureActive: Bool { recording || model.understandingCapture }
-    /// The current capture has transcript text: the stage folds away and the conversation takes over.
+    /// The current capture has transcript text: its newest lines show under the bars.
     private var heard: Bool {
         guard captureActive else { return false }
         if let detail = details.detail, detail.hasTranscript { return true }
@@ -65,7 +67,7 @@ package struct MainWindowView: View {
     private var stageAnimation: Animation? {
         reduceMotion ? nil : .timingCurve(0.3, 0.7, 0.2, 1, duration: 0.75)
     }
-    /// The old words are gone before the sphere crosses them; the new ones wait until it has passed.
+    /// The old page is gone before the new one shows.
     private var wordsTransition: AnyTransition {
         guard !reduceMotion else { return .opacity }
         return .asymmetric(
@@ -75,8 +77,8 @@ package struct MainWindowView: View {
     private var side: CGFloat { MainTheme.side(in: panel.width) }
     private var narrow: Bool { panel.width < 960 }
     private var tight: Bool { panel.height < 640 }
-    /// The transcript takes the page over from the stage, the numbers and the shortcuts.
-    private var transcribing: Bool { captureActive && heard }
+    /// The whole transcript takes the page over from the stage and the shortcuts, only when asked to.
+    private var transcribing: Bool { heard && state.liveTranscriptOpen }
 
     package var body: some View {
         Group {
@@ -148,17 +150,19 @@ package struct MainWindowView: View {
                 permissions.refresh(checkForReopen: false)
             }
         }
-        .overlayPreferenceValue(CaptureParticleAnchors.self) { anchors in
+        .overlayPreferenceValue(CaptureParticleStage.self) { anchor in
             GeometryReader { proxy in
-                if state.selection == .home, let stage = anchors[.stage] {
+                if state.selection == .home, let anchor {
+                    let stage = proxy[anchor]
                     CaptureParticles(
-                        // Beside a transcript the small sphere fades where it is instead of flying off.
-                        gathered: recording && !model.understandingCapture || heard, compact: heard,
+                        // With words under them the bars rest as a row of dots instead of flying off.
+                        gathered: recording && !model.understandingCapture || heard, row: heard,
                         thinking: model.understandingCapture,
                         // The meter also follows the microphone of a spoken reply.
                         meter: model.understandingCapture ? nil : meter,
-                        active: state.visible, stage: proxy[stage],
-                        slot: anchors[.slot].map { proxy[$0] })
+                        active: state.visible, stage: stage, wave: stageLayout.wave(in: stage, side: side)
+                    )
+                    .transition(.opacity)
                 }
             }
         }
@@ -192,6 +196,7 @@ package struct MainWindowView: View {
         .animation(stageAnimation, value: captureActive)
         .animation(stageAnimation, value: idleStage)
         .animation(stageAnimation, value: heard)
+        .animation(stageAnimation, value: transcribing)
     }
 
     private var idleStage: Bool {
@@ -222,7 +227,7 @@ package struct MainWindowView: View {
                     overview: openHootInsights.overview(
                         state.insightsRange, columns: InsightsGrid.columns(in: width), now: context.date),
                     dictionary: insightsUsage.ranking(in: snapshot.entries),
-                    dictionaryError: dictionary.loadError?.message.text
+                    dictionaryError: dictionary.loadError?.message.text, narrow: width < InsightsView.fullSizeWidth
                 )
                 .task(id: snapshot) { await insightsUsage.refresh(snapshot) }
             }
@@ -240,7 +245,7 @@ package struct MainWindowView: View {
                 model: model, captureBusy: Self.captureBusy(model, meetings: meetings), inputDevices: inputDevices,
                 hotkey: hotkey,
                 speechModels: speechModels, intentModels: intentModels, openDebug: openDebug,
-                permissions: permissions, launchAtLogin: launchAtLogin,
+                permissions: permissions, launchAtLogin: launchAtLogin, recordActions: recordActions,
                 open: Binding(get: { state.openSettings }, set: { state.openSettings = $0 }),
                 details: settingsDetails
             )
@@ -283,6 +288,7 @@ package struct MainWindowView: View {
             } note: {
                 headlineNote
             } action: {
+                if heard { openTranscript }
                 problemButton
             }
         } else {
@@ -300,6 +306,12 @@ package struct MainWindowView: View {
         } accessory: {
             if state.selection == .home { homeNote }
             if state.selection == .insights { InsightsRangePicker(state: state) }
+        }
+        .overlay(alignment: .bottom) {
+            if state.selection == .records, !historyEntries.isEmpty {
+                // Its words sit on the line the other pages' notes do.
+                HistoryControls(entries: historyEntries, state: state, narrow: narrow).padding(.bottom, 4.5)
+            }
         }
     }
 
@@ -334,7 +346,11 @@ package struct MainWindowView: View {
     /// the rest of the numbers.
     @ViewBuilder private var headlineNote: some View {
         let tasks = OpenHootHistory.entries(model.allTasks).count
-        if captureActive {
+        if captureActive && details.unavailable {
+            Label(
+                L10n.text("完整转写暂不可用，正在重试。", "Full transcript unavailable. Retrying."),
+                systemImage: "text.bubble")
+        } else if captureActive {
             captureNote
         } else if !model.connected {
             Text(L10n.text("连接中…", "Connecting…"))
@@ -359,10 +375,9 @@ package struct MainWindowView: View {
         }
     }
 
-    /// Beside Home's title: the microphone once words arrive, or what is left to set up.
+    /// Beside Home's smaller title: the microphone, or what is left to set up.
     private var homeNote: some View {
-        let sphere = transcribing && !model.understandingCapture
-        return HStack(spacing: MainTheme.rowInset) {
+        HStack(spacing: MainTheme.rowInset) {
             if captureActive {
                 captureNote
             } else if let setup = shownSetup, !setup.complete {
@@ -371,25 +386,22 @@ package struct MainWindowView: View {
             problemButton
         }
         .frame(minHeight: transcribing ? 20 : nil)
-        // The note takes the small sphere's place once that has faded.
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.35).delay(sphere ? 0 : 0.4)) {
-            $0.padding(.trailing, sphere ? 60 : 0)
-        }
-        .overlay(alignment: .trailing) {
-            if transcribing {
-                // The small sphere settles here; its dots end on the page's edge.
-                Color.clear.frame(width: 48, height: 48)
-                    .anchorPreference(key: CaptureParticleAnchors.self, value: .bounds) { [.slot: $0] }
-                    .padding(.trailing, -6).accessibilityHidden(true)
-            }
-        }
     }
 
-    /// The stage before any words, over the window's whole width: lower in a short window, so both
+    private var openTranscript: some View {
+        Button(L10n.text("查看全文", "View full transcript")) {
+            state.liveTranscriptFollows = true
+            state.liveTranscriptOpen = true
+        }
+        .buttonStyle(.plain).font(.system(size: 14, weight: .medium)).foregroundStyle(MainTheme.muted)
+    }
+
+    /// The stage, over the window's whole width: lower in a short window, so both
     /// shortcuts below stay in view.
     private var stageHeight: CGFloat { min(400, max(136, panel.height - (compactStage ? 384 : 448))) }
     private var compactStage: Bool { narrow || tight }
     private static let stageTop: CGFloat = 8
+    private var stageLayout: LiveStageLayout { LiveStageLayout(stageHeight: stageHeight) }
 
     @ViewBuilder private var elapsed: some View {
         if model.connected, let start = details.captureStartedAt {
@@ -422,8 +434,8 @@ package struct MainWindowView: View {
         return model.core.capture == .on ? L10n.text("正在听", "Listening") : L10n.text("正在开始", "Starting")
     }
 
-    /// Home (owner 2026-12-02): the stage above, then the numbers and the shortcuts. Once words
-    /// arrive, the transcript is the page.
+    /// Home (owner 2026-12-02): the stage above, then the numbers and the shortcuts. It keeps this
+    /// layout while words arrive; the whole transcript is a page of its own.
     private var home: some View {
         VStack(spacing: 0) {
             if transcribing {
@@ -431,6 +443,9 @@ package struct MainWindowView: View {
             } else {
                 if captureActive || idleStage {
                     Color.clear.frame(height: Self.stageTop + stageHeight)
+                        .overlay(alignment: .top) {
+                            if heard { liveStage.padding(.top, Self.stageTop + stageLayout.words) }
+                        }
                 } else {
                     MainPageRule().padding(.horizontal, side).padding(.top, MainTheme.sectionGap).opacity(
                         shownSetup == nil ? 0 : 1)
@@ -448,14 +463,15 @@ package struct MainWindowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(alignment: .top) {
             // The particles keep this place while the page over it changes.
-            if captureActive || idleStage {
+            if (captureActive || idleStage) && !transcribing {
                 Color.clear
-                    .overlay { CaptureParticles.stageGlow(height: stageHeight).opacity(heard ? 0 : 1) }
-                    .frame(height: stageHeight)
-                    // Added to the slot the title row reports, which a plain anchor preference would replace.
-                    .transformAnchorPreference(key: CaptureParticleAnchors.self, value: .bounds) {
-                        $0[.stage] = $1
+                    // The glow belongs to the field and the sphere.
+                    .overlay {
+                        CaptureParticles.stageGlow(height: stageHeight)
+                            .opacity(heard ? 0 : 1)
                     }
+                    .frame(height: stageHeight)
+                    .anchorPreference(key: CaptureParticleStage.self, value: .bounds) { $0 }
                     .padding(.top, Self.stageTop)
             }
         }
@@ -465,11 +481,47 @@ package struct MainWindowView: View {
         }
     }
 
-    /// What is being said. It follows the newest words; opened in full, it stays where it is read.
+    /// Under the bars: the newest two lines, and the newest task they started.
+    private var liveStage: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LiveWords(sentences: liveSentences, layout: stageLayout, width: panel.width - 2 * side)
+            if let task = liveTasks.tasks.last {
+                LiveTaskLine(task: task) {
+                    model.onTaskDetailOpened?("main_window")
+                    state.revealTask(task.id)
+                }
+            }
+        }
+        .padding(.horizontal, side)
+        // The sphere makes room first.
+        .transition(
+            reduceMotion
+                ? .opacity
+                : .asymmetric(
+                    insertion: .opacity.animation(.easeOut(duration: 0.35).delay(0.4)),
+                    removal: .opacity.animation(.easeOut(duration: 0.18))))
+    }
+
+    private var liveSentences: [LiveWords.Sentence] {
+        if let detail = details.detail, detail.hasTranscript {
+            let confirmed = detail.sentences.count
+            let shown = max(0, confirmed + detail.tail.count - LiveWords.kept)
+            return (shown..<confirmed + detail.tail.count).map { index in
+                let provisional = index >= confirmed
+                let sentence = provisional ? detail.tail[index - confirmed] : detail.sentences[index]
+                return .init(index: index, text: sentence.text, provisional: provisional)
+            }
+        }
+        guard let latest = latestTranscript, !latest.text.isEmpty else { return [] }
+        return [.init(index: 0, text: latest.text, provisional: !latest.final)]
+    }
+
+    /// Everything said so far, as a page. It follows the newest words, or stays at the sentence it
+    /// was opened to show.
     private var liveTranscript: some View {
         VStack(spacing: 0) {
             MainPageRule().padding(.horizontal, side)
-            if state.liveTranscriptOpen {
+            if !state.liveTranscriptFollows {
                 HistoryScrollView(state: state) {
                     VStack(alignment: .leading, spacing: 0) {
                         transcript
@@ -485,13 +537,8 @@ package struct MainWindowView: View {
                 .padding(.horizontal, side)
             }
             HStack {
-                // The words say where the transcript goes rather than what the page does.
-                Button(
-                    state.liveTranscriptOpen
-                        ? L10n.text("回到实时", "Back to live")
-                        : L10n.text("查看全文", "View full transcript")
-                ) { state.liveTranscriptOpen.toggle() }
-                .buttonStyle(.plain).font(.system(size: 14, weight: .medium)).foregroundStyle(MainTheme.muted)
+                Button(L10n.text("回到实时", "Back to live")) { state.liveTranscriptOpen = false }
+                    .buttonStyle(.plain).font(.system(size: 14, weight: .medium)).foregroundStyle(MainTheme.muted)
                 Spacer(minLength: 12)
                 copyTranscript
             }
@@ -593,8 +640,12 @@ package struct MainWindowView: View {
         }
     }
 
+    private var historyEntries: [OpenHootHistory.Entry] {
+        OpenHootHistory.entries(model.allTasks, inputs: openHootInputHistory.items)
+    }
+
     @ViewBuilder private var records: some View {
-        let entries = OpenHootHistory.entries(model.allTasks, inputs: openHootInputHistory.items)
+        let entries = historyEntries
         if entries.isEmpty {
             MainPageRule().padding(.horizontal, side)
             MainEmptyState(
@@ -605,7 +656,9 @@ package struct MainWindowView: View {
             ) { EmptyView() }
         } else {
             OpenHootHistoryView(
-                entries: entries, state: state, side: side, narrow: narrow,
+                entries: entries, state: state, side: side, narrow: narrow, capturing: recording || model.dictating,
+                recordActions: recordActions, tasks: model.allTasks, dictionary: dictionaryModel.dictionary,
+                recordings: dictationRecordings,
                 openTask: {
                     model.onTaskDetailOpened?("main_window")
                     state.revealTask($0)

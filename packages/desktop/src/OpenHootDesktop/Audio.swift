@@ -24,6 +24,19 @@ package final class LevelMeter: @unchecked Sendable {
     private var value: Float = 0
     private var samples = [Float](repeating: 0, count: windowSize)
     private var next = 0
+    private var beats: [Float] = []
+    private var beatCount = 0
+    private var beatSum: Float = 0
+    private var beatSamples = 0
+
+    /// The loudness of each 60 ms of sound, however the microphone groups its samples.
+    package static let beatSize = 960
+    private static let beatsKept = 8
+
+    /// How many beats there have been, and the loudness, 0...1, of the latest ones, oldest first.
+    package var latestBeats: (count: Int, levels: [Float]) {
+        lock.withLock { (beatCount, beats) }
+    }
 
     package var level: Float {
         lock.withLock { value }
@@ -42,15 +55,29 @@ package final class LevelMeter: @unchecked Sendable {
                 for offset in stride(from: 0, to: raw.count - 1, by: 2) {
                     let sample = raw.loadUnaligned(fromByteOffset: offset, as: Int16.self)
                     samples[next] = Float(Int16(littleEndian: sample)) / 32_768
+                    beatSum += samples[next] * samples[next]
+                    beatSamples += 1
+                    if beatSamples == Self.beatSize { endBeat() }
                     next = (next + 1) % Self.windowSize
                 }
             }
         }
     }
 
+    private func endBeat() {
+        beats.append(Self.normalized(rms: (beatSum / Float(beatSamples)).squareRoot()))
+        if beats.count > Self.beatsKept { beats.removeFirst() }
+        beatCount += 1
+        beatSum = 0
+        beatSamples = 0
+    }
+
     package func silence() {
         lock.withLock {
             value = 0
+            beats = []
+            beatSum = 0
+            beatSamples = 0
             samples = [Float](repeating: 0, count: Self.windowSize)
             next = 0
         }

@@ -24,7 +24,7 @@ struct DictionaryUsageTests {
         history.revise(id: "two", from: "请用 kitedeck 试一下。", to: "请问青岚。")
         await update()
         #expect(usage.counts == [brand.id: 1, name.id: 2])
-        history.expire(at: now.addingTimeInterval(OpenHootInputHistory.keptFor + 5))
+        history.expire(at: now.addingTimeInterval(30 * 86_400 + 5))
         await update()
         #expect(usage.counts.isEmpty)
     }

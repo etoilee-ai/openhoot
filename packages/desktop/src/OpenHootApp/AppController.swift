@@ -28,6 +28,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Shared across captures. Nil once termination starts so late notifications cannot rewarm the workers.
     private var reviewResidentsEnabled: Bool? = false
     private(set) lazy var dictationArchive = PreviewDictationArchive(home: openHootHome)
+    /// The recordings behind History, kept and removed with its dictations.
+    private(set) lazy var dictationRecordings = DictationRecordings(home: openHootHome)
+    /// The current dictation's words before polish, until its text is delivered.
+    var dictationSpoken: (id: String, text: String)?
     private(set) lazy var contextDiagnostics = ContextDiagnostics(home: openHootHome)
     private(set) lazy var proofreadingDictionary = ProofreadingDictionary(home: openHootHome)
     var pendingDictionaryLearning = [String: DictionaryLearning]()
@@ -355,10 +359,15 @@ final class AppController: NSObject, NSApplicationDelegate {
             launchAtLogin.applyFirstLaunchDefault()
         }
 
+        recordActions.deleteDictation = { [weak self] in self?.deleteDictation($0) }
+        recordActions.chooseRetention = { [weak self] in self?.chooseRetention($0) }
+        recordActions.applyRetention = { [weak self] in self?.applyRetention($0) }
+        recordActions.openReport = { [weak self] in self?.openProblemReport() }
         mainWindow = MainWindowController(
             model: model, meter: meter, hotkey: hotkey, port: corePort,
             recordActions: recordActions, meetings: meetings, speechModels: speechModels, intentModels: intentModels,
             openHootInputTally: openHootInputTally, openHootInputHistory: openHootInputHistory,
+            dictationRecordings: dictationRecordings,
             proofreadingDictionary: self.proofreadingDictionary,
             openHootInsights: openHootInsights,
             usageSharing: usageSharing, updates: appUpdates.updates, launchAtLogin: launchAtLogin,
