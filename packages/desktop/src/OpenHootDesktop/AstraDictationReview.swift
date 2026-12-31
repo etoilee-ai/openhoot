@@ -227,6 +227,7 @@ package final class AstraDictationReview {
     package func finish(
         id: String, text: String, risk: DictationRisk?, transcript: String?,
         dictionary: ProofreadingDictionary? = nil, learning: DictionaryLearning? = nil,
+        pastedAt: ContinuousClock.Instant = .now,
         permitted: @escaping @MainActor () -> Bool = { true }
     ) async -> DictationTranscript.AstraReview {
         guard id == self.id, pending == nil else { return .init(failure: .unavailable) }
@@ -268,6 +269,10 @@ package final class AstraDictationReview {
         let allowed: @MainActor () -> Bool = { [enabled] in enabled() && permitted() }
         let work = Task { [audio, deferPreparation, temporary, privateDelivery] in
             guard allowed(), !Task.isCancelled else { return Result(failure: .unavailable) }
+            if !privateDelivery, dictionary != nil, let temporary {
+                await temporary.waitForSubmittedExtraction(since: pastedAt, using: .continuous)
+                guard allowed(), !Task.isCancelled else { return Result(failure: .unavailable) }
+            }
             return await Self.review(
                 audio: audio, text: text, raw: raw, temporary: deferPreparation ? nil : temporary,
                 deferredWindow: deferPreparation ? temporary : nil,

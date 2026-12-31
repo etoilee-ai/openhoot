@@ -532,13 +532,56 @@ struct TemporaryDictionaryTests {
         #expect(state.calls == expected)
     }
 
+    @Test(arguments: ["arrives", "failed", "deadline", "cancelled", "revoked", "expired"])
+    func reviewWaitIsBoundedByTheOriginalPaste(_ outcome: String) async throws {
+        let clock = ManualClock()
+        let started = AsyncStream<Void>.makeStream()
+        let reply = AsyncStream<Void>.makeStream()
+        defer { reply.continuation.finish() }
+        let context = TemporaryDictionary(
+            enabled: { true },
+            extract: { _ in
+                started.continuation.finish()
+                for await _ in reply.stream {}
+                return outcome == "failed" ? nil : ["Lin Qiao"]
+            },
+            read: { .init(window: ["Lin Qiao"], permitted: { true }) })
+        await context.work?.value
+        context.recordingStarted()
+        for await _ in started.stream {}
+        context.seal()
+        let paste = clock.now
+        clock.advance(by: .milliseconds(outcome == "expired" ? 1_500 : 300))
+        let waiter = Task { await context.waitForSubmittedExtraction(since: paste, using: clock) }
+        if outcome != "expired" {
+            try await eventually("pending hint deadline") { clock.sleeping == 1 }
+            clock.advance(by: .milliseconds(781))
+            #expect(clock.sleeping == 1)
+            switch outcome {
+            case "arrives", "failed": reply.continuation.finish()
+            case "cancelled": waiter.cancel()
+            case "revoked": context.cancel()
+            default:
+                clock.advance(by: .milliseconds(418))
+                #expect(clock.sleeping == 1)
+                clock.advance(by: .milliseconds(1))
+            }
+        }
+        await waiter.value
+        #expect(clock.sleeping == 0)
+        #expect(context.candidates == (outcome == "arrives" ? ["Lin Qiao"] : nil))
+        context.cancel()
+    }
+
     @Test(arguments: ["ready", "moved", "paused", "cancelled", "stale"])
     func onlyCurrentEarlyNamesReachTheLocalDecoder(_ scenario: String) async throws {
         @MainActor final class State {
             var same = true
             var calls = [[String]]()
+            var audio = [Data]()
         }
         let state = State()
+        let trace = ContextTrace()
         let pause = AsyncStream<Void>.makeStream()
         let started = AsyncStream<Void>.makeStream()
         defer {
@@ -550,7 +593,7 @@ struct TemporaryDictionaryTests {
         try dictionary.save(.init(term: "NotOnScreen", enabled: true))
         let names = ["BlueDock", "Excluded", "RiverBay"]
         let context = TemporaryDictionary(
-            enabled: { true },
+            enabled: { true }, trace: trace,
             cancelExtraction: { Issue.record("A submitted turn can finish after release.") },
             extract: { lines in
                 #expect(lines == names)
@@ -565,7 +608,8 @@ struct TemporaryDictionaryTests {
             enabled: { true },
             prepare: {
                 .init(
-                    request: { _, _, hints in
+                    request: { audio, _, hints in
+                        state.audio.append(audio)
                         #expect(hints.spellings == ["NotOnScreen", "BlueDock", "RiverBay"])
                         return .init(edits: [])
                     }, cancel: {},
@@ -591,12 +635,6 @@ struct TemporaryDictionaryTests {
         review.seal(id: target, dictionary: dictionary, includeSaved: true) { context, saved in
             state.calls.append(context + saved)
         }
-        if scenario == "paused" {
-            await context.verification?.value
-            #expect(state.calls == [["NotOnScreen"]])
-            pause.continuation.finish()
-            await extraction.value
-        }
         if scenario == "cancelled" { review.cancel() }
         await context.verification?.value
         let expected =
@@ -608,10 +646,20 @@ struct TemporaryDictionaryTests {
         #expect(state.calls == [expected])
         if scenario == "ready" || scenario == "paused" {
             review.stageDraft("draft", id: "a")
-            let answer = await review.finish(
-                id: "a", text: "draft", risk: .init(score: 0.8, suspects: []),
-                transcript: "draft", dictionary: dictionary)
+            let result = Task {
+                await review.finish(
+                    id: "a", text: "draft", risk: .init(score: 0.8, suspects: []),
+                    transcript: "draft", dictionary: dictionary)
+            }
+            if scenario == "paused" {
+                try await eventually("post-paste wait") { trace.timing.offsets()?["hintWaitStart"] != nil }
+                #expect(state.audio.isEmpty)
+                pause.continuation.finish()
+            }
+            let answer = await result.value
             #expect(answer.failure == nil)
+            #expect(state.audio == [Data([0, 0])])
+            #expect((trace.timing.offsets()?["hintWaitEnd"] != nil) == (scenario == "paused"))
         }
         review.cancel()
         #expect(state.calls.count == 1)

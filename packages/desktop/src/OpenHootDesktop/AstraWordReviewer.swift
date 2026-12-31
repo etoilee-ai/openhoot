@@ -250,8 +250,10 @@ struct AstraWordReviewExchange {
         SPELLINGS and MATCHED_DICTIONARY together may contain the entire enabled dictionary. \
         Most entries may be unrelated. A name can be split into ordinary words or lose its ending in \
         transcription, especially when languages mix. Compare the whole phrase with the supplied spellings. \
-        For a direct greeting, a matching contact spelling can disambiguate a phonetically identical \
-        name in the draft. Do not infer that a third person is the addressee. \
+        Check contact names in greetings and mentions, including someone the speaker wants to contact. \
+        When the full spoken name uniquely matches a supplied pinyin spelling and the draft uses plausible \
+        homophonic Chinese characters, prefer that contact's exact spelling, including case and spaces. \
+        Preserve an explicitly spelled or dictionary-confirmed name. Do not infer that a third person is the addressee. \
         Prefer the exact spelling only \
         when both the sound and the sentence support that specific name. Keep ordinary words and unrelated \
         names even if they sound identical. Never insert a name just because it is listed. \
