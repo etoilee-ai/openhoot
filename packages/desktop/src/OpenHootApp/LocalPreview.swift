@@ -7,19 +7,27 @@ import OpenHootViews
 extension AppController {
     func startLocalPreview() {
         guard coreProcess != nil,
-            var preview = LocalPreview(path: ProcessInfo.processInfo.environment["OPENHOOT_LOCAL_PREVIEW"])
+            let preview = LocalPreview(path: ProcessInfo.processInfo.environment["OPENHOOT_LOCAL_PREVIEW"])
         else { return }
+        localPreview = preview
         localPreviewMenu = LocalPreviewMenu(directory: preview.directory)
-        Task { [weak self] in
-            while let self {
-                // Only a snapshot from this connection enables record actions.
-                if preview.shouldRestart(
-                    connected: self.coreConnected && self.recordActions.available, idle: self.idleForPreviewRestart)
-                {
-                    NSApp.terminate(nil)
-                }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        // AppKit can spin a nested event loop during terminateLater. Enter it from the run loop
+        // so the main dispatch queue remains free to finish cleanup and reply to AppKit.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
             }
+            MainActor.assumeIsolated { self.pollLocalPreview() }
+        }
+        RunLoop.main.add(timer, forMode: .default)
+    }
+
+    private func pollLocalPreview() {
+        // Only a snapshot from this connection enables record actions.
+        let connected = coreConnected && recordActions.available
+        if localPreview?.shouldRestart(connected: connected, idle: idleForPreviewRestart) == true {
+            NSApp.terminate(nil)
         }
     }
 

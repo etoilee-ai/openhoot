@@ -14,6 +14,7 @@ import OpenHootViews
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate {
     var onWillTerminate: (() -> Void)?
+    var localPreview: LocalPreview?
     var localPreviewMenu: LocalPreviewMenu?
     var pendingTaskInsertions = 0
     private static let defaultPort = 47_601
