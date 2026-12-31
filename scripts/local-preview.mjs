@@ -222,9 +222,15 @@ function build(state, result) {
   };
 }
 
+function needsRefresh(state, base) {
+  return base !== state.base || ["queued", "building", "waiting"].includes(state.phase);
+}
+
 async function processQueue(state, files, base) {
   const { action, consumed } = consume(state, files);
-  if (action === "rejected") {
+  // A later submission can be stale even though a previous build deferred installation for it.
+  const resume = needsRefresh(state, base);
+  if (action === "rejected" && !resume) {
     for (const file of consumed) rmSync(file);
     throw new Error("No valid Preview requests. Check the build log.");
   }
@@ -264,7 +270,8 @@ async function processQueue(state, files, base) {
       JSON.stringify(result.features) === JSON.stringify(state.live.features);
     if (
       action !== "rebuild" &&
-      (same || (!result.features.length && !state.live.managed && result.conflicts.length))
+      ((same && !resume) ||
+        (!result.features.length && !state.live.managed && result.conflicts.length))
     ) {
       save(state, result.conflicts.length ? "conflict" : "idle");
       return;
@@ -316,11 +323,7 @@ async function worker(once) {
     try {
       if (files.length || once || poll++ % 15 === 0) {
         const base = main();
-        if (
-          files.length ||
-          base !== state.base ||
-          ["queued", "building", "waiting"].includes(state.phase)
-        ) {
+        if (files.length || needsRefresh(state, base)) {
           await processQueue(state, files, base);
         }
       }

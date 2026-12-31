@@ -210,6 +210,31 @@ test(
   },
 );
 
+test(
+  "a rejected batch resumes a queued selection but cannot cause a build by itself",
+  macOnly,
+  (t) => {
+    const { home, cli, git, feature, enqueue } = cliFixture(t);
+    const queued = feature("display", "capture");
+    const stale = feature("tasks", "timer");
+    git("commit", "--amend", "-m", "Replace the queued task commit");
+    const file = join(home, "state.json");
+    const state = JSON.parse(readFileSync(file, "utf8"));
+    enqueue({ action: "ready", ...stale });
+    assert.throws(() => cli("once"), /No valid Preview requests/);
+    assert.equal(JSON.parse(cli("status")).phase, "failed");
+
+    // Another request arrived as the previous build finished. Only the saved selection is usable.
+    writeFileSync(file, JSON.stringify({ ...state, phase: "queued", features: [queued] }));
+    enqueue({ action: "ready", ...stale });
+    assert.throws(() => cli("once"), /scripts\/build.sh/);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).features, [queued]);
+    assert.deepEqual(JSON.parse(cli("status")).pending, []);
+    const log = readFileSync(join(home, "runtime/build.log"), "utf8");
+    assert.equal(log.match(/^synthetic-build-attempt$/gm)?.length, 1);
+  },
+);
+
 test("a failed rollback leaves later ready and remove requests for the next pass", macOnly, (t) => {
   const { cli, feature, enqueue } = cliFixture(t);
   const pin = feature("display", "capture");
